@@ -10,6 +10,9 @@ __all__ = [
     "LinuxRuntimeBundle",
     "create_linux_window_target",
     "build_linux_runtime_bundle",
+    "WindowsWindowTarget",
+    "WindowsTargetBundle",
+    "create_windows_target",
 ]
 
 _MODULE_MAP = {
@@ -24,6 +27,9 @@ _MODULE_MAP = {
     "LinuxRuntimeBundle": ".linux_target",
     "create_linux_window_target": ".linux_target",
     "build_linux_runtime_bundle": ".linux_target",
+    "WindowsWindowTarget": ".windows_target",
+    "WindowsTargetBundle": ".windows_target",
+    "create_windows_target": ".windows_target",
 }
 
 
