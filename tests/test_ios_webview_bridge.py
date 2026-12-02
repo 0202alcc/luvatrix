@@ -730,3 +730,148 @@ class TestIOSNativeTemplateContractsAndParity:
         with patch.object(runner, "_default_repo_ios_project", return_value=None):
             with pytest.raises(RuntimeError, match="init-native"):
                 runner._resolve_ios_project(bare_app)
+
+    def test_project_yml_process_pypackages_adhoc_codesign_and_resign_on_simulator(
+        self, tmp_path: Path
+    ) -> None:
+        """Simulator builds default empty signing identity to '-' and re-sign after PlistBuddy."""
+        for label, yml_path in (
+            ("ios", IOS_DIR / "project.yml"),
+            ("template", TEMPLATE_IOS_DIR / "project.yml"),
+        ):
+            lines = yml_path.read_text(encoding="utf-8").splitlines()
+            start_idx = next(
+                i
+                for i, line in enumerate(lines)
+                if "name: Process PyPackages native extensions" in line
+            )
+            script_idx = next(
+                i for i in range(start_idx + 1, len(lines)) if lines[i].strip() == "script: |"
+            )
+            body_lines: list[str] = []
+            base_indent: int | None = None
+            for line in lines[script_idx + 1 :]:
+                if not line.strip():
+                    body_lines.append("")
+                    continue
+                indent = len(line) - len(line.lstrip(" "))
+                if base_indent is None:
+                    base_indent = indent
+                if indent < base_indent:
+                    break
+                body_lines.append(line[base_indent:])
+            script = "\n".join(body_lines) + "\n"
+
+            assert "/usr/libexec/PlistBuddy" in script
+            assert "/usr/bin/codesign" in script
+
+            for case, platform_name, code_sign_id, expanded_id, signing_allowed, expected_id in (
+                ("sim_unsigned_empty", "iphonesimulator", "", "", "NO", "-"),
+                ("device_signed", "iphoneos", "", "Apple Development: Test", "YES", "Apple Development: Test"),
+            ):
+                proj_dir = tmp_path / f"{label}_{case}"
+                build_dir = proj_dir / "Python" / "PythonSupport.xcframework" / "build"
+                build_dir.mkdir(parents=True)
+                (build_dir / "iOS-dylib-Info-template.plist").write_text("<plist/>", encoding="utf-8")
+
+                log_file = proj_dir / "calls.log"
+                stub_dir = proj_dir / "stubs"
+                stub_dir.mkdir()
+
+                plistbuddy_stub = stub_dir / "PlistBuddy"
+                plistbuddy_stub.write_text(
+                    "#!/usr/bin/env bash\n"
+                    'if [ "$2" = "Print :CFBundleExecutable" ]; then\n'
+                    '  basename "$(dirname "$3")" .framework\n'
+                    "  exit 0\n"
+                    "fi\n"
+                    f'printf "PLISTBUDDY|%s|%s\\n" "$2" "$3" >> "{log_file}"\n',
+                    encoding="utf-8",
+                )
+                plistbuddy_stub.chmod(0o755)
+
+                codesign_stub = stub_dir / "codesign"
+                codesign_stub.write_text(
+                    "#!/usr/bin/env bash\n"
+                    f'printf "CODESIGN|%s\\n" "$*" >> "{log_file}"\n',
+                    encoding="utf-8",
+                )
+                codesign_stub.chmod(0o755)
+
+                (build_dir / "utils.sh").write_text(
+                    "process_dylibs() {\n"
+                    '  if [ -z "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then\n'
+                    '    echo ": no identity found" >&2\n'
+                    "    return 1\n"
+                    "  fi\n"
+                    f'  printf "PROCESS_DYLIBS|id=%s|name=%s\\n" "$EXPANDED_CODE_SIGN_IDENTITY" "${{EXPANDED_CODE_SIGN_IDENTITY_NAME:-}}" >> "{log_file}"\n'
+                    '  mkdir -p "$CODESIGNING_FOLDER_PATH/Frameworks/Python.framework"\n'
+                    '  printf "<plist/>" > "$CODESIGNING_FOLDER_PATH/Frameworks/Python.framework/Info.plist"\n'
+                    '  mkdir -p "$CODESIGNING_FOLDER_PATH/Frameworks/_multiarray.framework"\n'
+                    '  printf "<plist/>" > "$CODESIGNING_FOLDER_PATH/Frameworks/_multiarray.framework/Info.plist"\n'
+                    "}\n",
+                    encoding="utf-8",
+                )
+
+                built_products = proj_dir / "built"
+                (built_products / "Luvatrix.app").mkdir(parents=True)
+
+                env = {
+                    "PATH": "/usr/bin:/bin",
+                    "PROJECT_DIR": str(proj_dir),
+                    "BUILT_PRODUCTS_DIR": str(built_products),
+                    "PRODUCT_NAME": "Luvatrix",
+                    "PRODUCT_BUNDLE_IDENTIFIER": "ai.nomic.assistant",
+                    "PLATFORM_NAME": platform_name,
+                    "CODE_SIGN_IDENTITY": code_sign_id,
+                    "EXPANDED_CODE_SIGN_IDENTITY": expanded_id,
+                    "CODE_SIGNING_ALLOWED": signing_allowed,
+                    "PLISTBUDDY": str(plistbuddy_stub),
+                    "CODESIGN": str(codesign_stub),
+                }
+                proc = subprocess.run(
+                    ["bash", "-c", script],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                assert proc.returncode == 0, (
+                    f"{label}/{case} failed (rc={proc.returncode}): {proc.stderr}"
+                )
+                entries = log_file.read_text(encoding="utf-8").splitlines()
+                assert any(
+                    line.startswith(f"PROCESS_DYLIBS|id={expected_id}|") for line in entries
+                ), f"{label}/{case} unexpected process_dylibs log: {entries}"
+                if case == "sim_unsigned_empty":
+                    assert any(
+                        line == "PROCESS_DYLIBS|id=-|name=ad-hoc" for line in entries
+                    ), f"{label}/{case} missing ad-hoc name: {entries}"
+
+                pb_idx = next(
+                    (
+                        i
+                        for i, line in enumerate(entries)
+                        if line.startswith(
+                            "PLISTBUDDY|Set :CFBundleIdentifier ai.nomic.assistant.pyext.multiarray|"
+                        )
+                    ),
+                    None,
+                )
+                assert pb_idx is not None, f"{label}/{case} PlistBuddy not called: {entries}"
+
+                cs_idx = next(
+                    (
+                        i
+                        for i, line in enumerate(entries)
+                        if line.startswith(
+                            f"CODESIGN|--force --sign {expected_id} --preserve-metadata=identifier,entitlements,flags --timestamp=none "
+                        )
+                        and line.endswith("/Frameworks/_multiarray.framework")
+                    ),
+                    None,
+                )
+                assert cs_idx is not None, f"{label}/{case} codesign not called properly: {entries}"
+                assert cs_idx > pb_idx, f"{label}/{case} codesign must run after PlistBuddy: {entries}"
+                # Python.framework itself must be skipped by the pyext loop.
+                assert not any("Python.framework" in line for line in entries), entries
