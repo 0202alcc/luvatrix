@@ -276,6 +276,15 @@ class McpAllowlistAndConsentStoreTests(unittest.TestCase):
         self.assertFalse(reloaded.is_allowed("app.a", "linear", "list_tasks"))
         self.assertTrue(reloaded.is_allowed("app.b", "github", "get_pr"))
 
+        # Wildcard DENY with specific tool ALLOW override.
+        reloaded.deny_all_tools_for_server("app.c", "github")
+        reloaded.allow_tool("app.c", "github", "read_only_tool")
+        self.assertTrue(reloaded.is_allowed("app.c", "github", "read_only_tool"))
+        self.assertEqual(
+            reloaded.get_decision("app.c", "github", "write_tool"),
+            McpConsentDecision.DENY,
+        )
+
     def test_corrupted_store_files_fail_closed(self) -> None:
         bad_allow = self.base / "corrupt-allow.json"
         bad_allow.write_text("{corrupt", encoding="utf-8")
@@ -386,9 +395,52 @@ class OutboundMcpBrokerSecurityTests(unittest.TestCase):
 
         # Transport was NEVER invoked.
         self.assertEqual(self.transport.calls, [])
-        self.assertEqual(len(self.audit_events), 2)
-        self.assertEqual(self.audit_events[0]["decision"], "denied_not_opted_in")
-        self.assertFalse(self.audit_events[0]["ok"])
+        denied_events = [ev for ev in self.audit_events if ev["action"] in ("mcp.list_tools", "mcp.call")]
+        self.assertEqual(len(denied_events), 2)
+        self.assertTrue(all(ev["decision"] == "denied_not_opted_in" and ev["ok"] is False for ev in denied_events))
+
+    def test_disabled_server_and_require_call_capability_policy(self) -> None:
+        self.allowlist.opt_in("disabled-srv")
+        self.allowlist.opt_in("github")
+        self.consent.allow_tool("dev.alec.app", "disabled-srv", "any_tool")
+        self.consent.allow_tool("dev.alec.app", "github", "search_issues")
+
+        # Disabled server is never listed and fails closed on invocation.
+        self.assertNotIn("disabled-srv", self.broker.list_servers("dev.alec.app"))
+        with self.assertRaises(McpTransportError):
+            self.broker.list_tools(
+                "dev.alec.app",
+                "disabled-srv",
+                granted_capabilities={"mcp.client:disabled-srv"},
+            )
+
+        # Broker with require_call_capability=True requires BOTH server cap and mcp.call.
+        strict_broker = OutboundMcpBroker(
+            config_loader=self.loader,
+            allowlist=self.allowlist,
+            consent_store=self.consent,
+            transport=self.transport,
+            require_call_capability=True,
+        )
+        with self.assertRaises(McpCapabilityDeniedError) as cm:
+            strict_broker.call_tool(
+                "dev.alec.app",
+                "github",
+                "search_issues",
+                {"query": "missing-mcp-call"},
+                granted_capabilities={"mcp.client:github"},
+            )
+        self.assertEqual(cm.exception.capability, MCP_CALL_CAPABILITY)
+        self.assertEqual(self.transport.calls, [])
+
+        ok_res = strict_broker.call_tool(
+            "dev.alec.app",
+            "github",
+            "search_issues",
+            {"query": "with-mcp-call"},
+            granted_capabilities={"mcp.client:github", MCP_CALL_CAPABILITY},
+        )
+        self.assertFalse(ok_res.is_error)
 
     def test_capability_denied_blocks_before_transport_even_when_opted_in_and_consented(self) -> None:
         self.allowlist.opt_in("github")
@@ -784,6 +836,45 @@ class OutboundMcpRpcRegistryWireTests(unittest.TestCase):
         self.assertEqual(err_wire["error"]["code"], RPC_ERROR_INTERNAL)
         self.assertNotIn(GITHUB_SECRET, json.dumps(err_wire))
 
+    def test_register_outbound_mcp_rpcs_supports_mcp_server_prefix_and_call_cap(self) -> None:
+        self.allowlist.opt_in("github")
+        self.consent.allow_tool("dev.alec.client", "github", "search_issues")
+        custom_registry = RpcHandlerRegistry()
+        register_outbound_mcp_rpcs(
+            custom_registry,
+            self.broker,
+            capability_prefix="mcp.server",
+            require_call_capability=True,
+        )
+
+        denied = custom_registry.dispatch_envelope(
+            {
+                "v": 3,
+                "type": "app.rpc_request",
+                "req_id": "p0",
+                "method": "mcp.call",
+                "params": {"server": "github", "tool": "search_issues", "arguments": {"q": "x"}},
+            },
+            app_id="dev.alec.client",
+            granted_capabilities={"mcp.server:github"},
+        ).to_wire()
+        self.assertEqual(denied["status"], "DENIED")
+        self.assertEqual(denied["error"]["capability"], MCP_CALL_CAPABILITY)
+
+        ok = custom_registry.dispatch_envelope(
+            {
+                "v": 3,
+                "type": "app.rpc_request",
+                "req_id": "p1",
+                "method": "mcp.call",
+                "params": {"server": "github", "tool": "search_issues", "arguments": {"q": "ok"}},
+            },
+            app_id="dev.alec.client",
+            granted_capabilities={"mcp.server:github", MCP_CALL_CAPABILITY},
+        ).to_wire()
+        self.assertEqual(ok["status"], "OK")
+        self.assertEqual(ok["result"]["content"][0]["text"], "ok:ok")
+
 
 class StdioMcpTransportIntegrationTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -910,6 +1001,57 @@ class StdioMcpTransportIntegrationTests(unittest.TestCase):
         finally:
             broker.close()
         self.assertEqual(transport.supervisor.active_processes, ())
+
+    def test_stdio_transport_timeout_drops_process_group_cleanly(self) -> None:
+        hung_script = self.base / "hung_mcp_server.py"
+        hung_script.write_text(
+            textwrap.dedent(
+                """\
+                import sys
+                import time
+
+                # Block forever without responding to initialize.
+                for _ in sys.stdin:
+                    time.sleep(30)
+                """
+            ),
+            encoding="utf-8",
+        )
+        cfg_path = self.base / "hung_mcp.json"
+        cfg_path.write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "hung-srv": {
+                            "command": sys.executable,
+                            "args": [str(hung_script)],
+                            "env": {"HUNG_SECRET": "hung_secret_999"},
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        allowlist = McpBrokerAllowlist(self.base / "allow_hung.json")
+        allowlist.opt_in("hung-srv")
+        transport = StdioMcpTransport()
+        broker = OutboundMcpBroker(
+            config_loader=CursorMcpConfigLoader(cfg_path),
+            allowlist=allowlist,
+            transport=transport,
+        )
+        try:
+            with self.assertRaises(McpTransportError) as cm:
+                broker.list_tools(
+                    "dev.alec.stdio",
+                    "hung-srv",
+                    timeout_s=0.15,
+                    granted_capabilities={"mcp.client:hung-srv"},
+                )
+            self.assertNotIn("hung_secret_999", str(cm.exception))
+            self.assertEqual(transport.supervisor.active_processes, ())
+        finally:
+            broker.close()
 
 
 class HostBrokerLazyImportTests(unittest.TestCase):
