@@ -644,5 +644,477 @@ class MacOSMetalDebugMenuReadOnlyCwdTests(unittest.TestCase):
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             self.assertEqual(manifest["app_id"], "examples.hello_world")
 
+
+class _PoolTracker:
+    def __init__(self) -> None:
+        self.enters = 0
+        self.exits = 0
+        self.depth = 0
+        self.max_depth = 0
+
+    def autorelease_pool(self):
+        tracker = self
+
+        class _PoolCtx:
+            def __enter__(self_ctx):
+                tracker.enters += 1
+                tracker.depth += 1
+                tracker.max_depth = max(tracker.max_depth, tracker.depth)
+                return self_ctx
+
+            def __exit__(self_ctx, exc_type, exc, tb):
+                tracker.depth -= 1
+                tracker.exits += 1
+                return False
+
+        return _PoolCtx()
+
+
+def _make_fake_metal_env(
+    pool_tracker: _PoolTracker,
+    *,
+    drawable_returns_none: bool = False,
+    command_buffer_returns_none: bool = False,
+    fail_on_encode: bool = False,
+    width: int = 200,
+    height: int = 100,
+):
+    """Build fake Metal/PyObjC objects that verify every Metal call runs inside an autorelease pool."""
+    call_depths: list[tuple[str, int]] = []
+    vertex_bindings: list[tuple[object, int, int, bytes]] = []
+
+    class _FakeDrawableTexture:
+        def width(self) -> int:
+            return width
+
+        def height(self) -> int:
+            return height
+
+    class _FakeDrawable:
+        def __init__(self) -> None:
+            self._tex = _FakeDrawableTexture()
+
+        def texture(self):
+            return self._tex
+
+    class _FakeColorAttachment:
+        def setTexture_(self, _tex) -> None:
+            pass
+
+        def setLoadAction_(self, _action) -> None:
+            pass
+
+        def setStoreAction_(self, _action) -> None:
+            pass
+
+        def setClearColor_(self, _color) -> None:
+            pass
+
+    class _FakeAttachments:
+        def __init__(self) -> None:
+            self._a0 = _FakeColorAttachment()
+
+        def objectAtIndexedSubscript_(self, _idx: int):
+            return self._a0
+
+    class _FakeRenderPassDescriptor:
+        @classmethod
+        def renderPassDescriptor(cls):
+            call_depths.append(("renderPassDescriptor", pool_tracker.depth))
+            return cls()
+
+        def colorAttachments(self):
+            return _FakeAttachments()
+
+    class _FakeEncoder:
+        def __init__(self) -> None:
+            self.ended = False
+            self.draw_calls: list[tuple[str, int]] = []
+            self._last_binding: tuple[object, int] | None = None
+
+        def setViewport_(self, _vp) -> None:
+            pass
+
+        def setRenderPipelineState_(self, _pso) -> None:
+            pass
+
+        def setVertexBuffer_offset_atIndex_(self, buf, offset: int, index: int) -> None:
+            call_depths.append(("setVertexBuffer", pool_tracker.depth))
+            self._last_binding = (buf, int(offset))
+            snap = bytes(buf.storage) if hasattr(buf, "storage") else b""
+            vertex_bindings.append((buf, int(offset), int(index), snap))
+
+        def setVertexBytes_length_atIndex_(self, _payload, _length: int, _index: int) -> None:
+            pass
+
+        def setFragmentTexture_atIndex_(self, _tex, _index: int) -> None:
+            pass
+
+        def setFragmentSamplerState_atIndex_(self, _smp, _index: int) -> None:
+            pass
+
+        def drawPrimitives_vertexStart_vertexCount_(self, _prim, _start, count) -> None:
+            self.draw_calls.append(("strip", int(count)))
+
+        def drawPrimitives_vertexStart_vertexCount_instanceCount_(self, _prim, _start, _vcount, icount) -> None:
+            if fail_on_encode:
+                raise RuntimeError("simulated encoder failure")
+            self.draw_calls.append(("instanced", int(icount)))
+
+        def endEncoding(self) -> None:
+            self.ended = True
+            call_depths.append(("endEncoding", pool_tracker.depth))
+
+    class _FakeCommandBuffer:
+        def __init__(self) -> None:
+            self.encoder = _FakeEncoder()
+            self.committed = False
+            self.presented = False
+
+        def renderCommandEncoderWithDescriptor_(self, _desc):
+            call_depths.append(("renderCommandEncoder", pool_tracker.depth))
+            return self.encoder
+
+        def presentDrawable_(self, _drawable) -> None:
+            self.presented = True
+            call_depths.append(("presentDrawable", pool_tracker.depth))
+
+        def presentDrawable_atTime_(self, _drawable, _t: float) -> None:
+            self.presented = True
+            call_depths.append(("presentDrawable_atTime", pool_tracker.depth))
+
+        def commit(self) -> None:
+            self.committed = True
+            call_depths.append(("commit", pool_tracker.depth))
+
+    class _FakeCommandQueue:
+        def __init__(self) -> None:
+            self.buffers: list[_FakeCommandBuffer] = []
+
+        def commandBuffer(self):
+            call_depths.append(("commandBuffer", pool_tracker.depth))
+            if command_buffer_returns_none:
+                return None
+            cb = _FakeCommandBuffer()
+            self.buffers.append(cb)
+            return cb
+
+    class _FakeLayer:
+        def setContentsScale_(self, _scale) -> None:
+            pass
+
+        def setDrawableSize_(self, _size) -> None:
+            pass
+
+        def nextDrawable(self):
+            call_depths.append(("nextDrawable", pool_tracker.depth))
+            if drawable_returns_none:
+                return None
+            return _FakeDrawable()
+
+    class _FakeDeviceWithBytes(_FakeDevice):
+        def __init__(self) -> None:
+            super().__init__()
+            self.bytes_allocations: list[int] = []
+
+        def newBufferWithBytes_length_options_(self, payload: bytes, length: int, _options: int):
+            self.bytes_allocations.append(int(length))
+            buf = _FakeBuffer(int(length))
+            buf.storage[:length] = payload[:length]
+            return buf
+
+    fake_metal = types.SimpleNamespace(
+        MTLRenderPassDescriptor=_FakeRenderPassDescriptor,
+        MTLClearColorMake=lambda r, g, b, a: (r, g, b, a),
+    )
+    fake_objc = types.SimpleNamespace(autorelease_pool=pool_tracker.autorelease_pool)
+    device = _FakeDeviceWithBytes()
+    queue = _FakeCommandQueue()
+    layer = _FakeLayer()
+    window = _FakeScaleWindow(1.0)
+    handle = types.SimpleNamespace(window=window, layer=layer)
+    state = _MacOSMetalSceneState(
+        device=device,
+        command_queue=queue,
+        rect_pipeline_state="rect_pso",
+        circle_pipeline_state="circle_pso",
+        rounded_rect_pipeline_state="rounded_pso",
+        textured_pipeline_state="textured_pso",
+        atlas_pipeline_state="atlas_pso",
+        sampler_state="sampler",
+        window_handle=handle,
+        window_system=types.SimpleNamespace(),
+    )
+    backend = mst.MacOSMetalSceneBackend(window_system=types.SimpleNamespace())
+    backend._state = state
+    return backend, state, device, queue, fake_metal, fake_objc, call_depths, vertex_bindings
+
+
+class MacOSMetalAutoreleasePoolTests(unittest.TestCase):
+    """Live macOS 26.6 leak (~18.4 MB/s IOAccelerator): present_scene() runs on
+    the background `luvatrix-scene-present` thread with no autorelease pool, so
+    CAMetalDrawable / MTLCommandBuffer / MTLRenderCommandEncoder leaked forever."""
+
+    @staticmethod
+    def _simple_frame(revision: int = 1) -> SceneFrame:
+        return SceneFrame(
+            logical_width=200,
+            logical_height=100,
+            display_width=200,
+            display_height=100,
+            revision=revision,
+            ts_ns=revision,
+            nodes=(
+                ClearNode((0, 0, 0, 255)),
+                RectNode(0, 0, 50, 20, (255, 0, 0, 255), z_index=1),
+            ),
+        )
+
+    def test_present_scene_enters_and_exits_autorelease_pool_every_frame(self) -> None:
+        from luvatrix_core.targets.metal_target import MetalContext
+
+        tracker = _PoolTracker()
+        backend, _state, _dev, _q, fake_metal, fake_objc, call_depths, _ = _make_fake_metal_env(tracker)
+        ctx = MetalContext(width=200, height=100, title="test")
+
+        with unittest.mock.patch.dict("sys.modules", {"Metal": fake_metal, "objc": fake_objc}):
+            for rev in range(1, 4):
+                backend.present_scene(ctx, self._simple_frame(rev))
+                self.assertEqual(tracker.depth, 0)
+
+        self.assertEqual(tracker.enters, 3)
+        self.assertEqual(tracker.exits, 3)
+        self.assertGreater(len(call_depths), 0)
+        for name, depth in call_depths:
+            self.assertGreaterEqual(depth, 1, f"{name} ran outside autorelease pool")
+
+    def test_present_scene_exits_autorelease_pool_on_nil_drawable_early_return(self) -> None:
+        from luvatrix_core.targets.metal_target import MetalContext
+
+        tracker = _PoolTracker()
+        backend, _state, _dev, _q, fake_metal, fake_objc, call_depths, _ = _make_fake_metal_env(
+            tracker, drawable_returns_none=True
+        )
+        ctx = MetalContext(width=200, height=100, title="test")
+
+        with unittest.mock.patch.dict("sys.modules", {"Metal": fake_metal, "objc": fake_objc}):
+            backend.present_scene(ctx, self._simple_frame())
+
+        self.assertEqual(tracker.enters, 1)
+        self.assertEqual(tracker.exits, 1)
+        self.assertEqual(tracker.depth, 0)
+        self.assertEqual(call_depths, [("nextDrawable", 1)])
+
+    def test_present_scene_exits_autorelease_pool_on_nil_command_buffer_early_return(self) -> None:
+        from luvatrix_core.targets.metal_target import MetalContext
+
+        tracker = _PoolTracker()
+        backend, _state, _dev, _q, fake_metal, fake_objc, call_depths, _ = _make_fake_metal_env(
+            tracker, command_buffer_returns_none=True
+        )
+        ctx = MetalContext(width=200, height=100, title="test")
+
+        with unittest.mock.patch.dict("sys.modules", {"Metal": fake_metal, "objc": fake_objc}):
+            backend.present_scene(ctx, self._simple_frame())
+
+        self.assertEqual(tracker.enters, 1)
+        self.assertEqual(tracker.exits, 1)
+        self.assertEqual(tracker.depth, 0)
+        self.assertEqual(call_depths, [("nextDrawable", 1), ("commandBuffer", 1)])
+
+    def test_present_scene_exits_autorelease_pool_on_exception(self) -> None:
+        from luvatrix_core.targets.metal_target import MetalContext
+
+        tracker = _PoolTracker()
+        backend, _state, _dev, queue, fake_metal, fake_objc, _call_depths, _ = _make_fake_metal_env(
+            tracker, fail_on_encode=True
+        )
+        ctx = MetalContext(width=200, height=100, title="test")
+
+        with unittest.mock.patch.dict("sys.modules", {"Metal": fake_metal, "objc": fake_objc}):
+            with self.assertRaisesRegex(RuntimeError, "simulated encoder failure"):
+                backend.present_scene(ctx, self._simple_frame())
+
+        self.assertEqual(tracker.enters, 1)
+        self.assertEqual(tracker.exits, 1)
+        self.assertEqual(tracker.depth, 0)
+        self.assertTrue(queue.buffers[0].encoder.ended)
+
+    def test_present_scene_falls_back_cleanly_without_objc(self) -> None:
+        from luvatrix_core.targets.metal_target import MetalContext
+
+        tracker = _PoolTracker()
+        backend, _state, _dev, queue, fake_metal, _fake_objc, _call_depths, _ = _make_fake_metal_env(tracker)
+        ctx = MetalContext(width=200, height=100, title="test")
+
+        with unittest.mock.patch.dict("sys.modules", {"Metal": fake_metal, "objc": None}):
+            backend.present_scene(ctx, self._simple_frame())
+
+        self.assertEqual(len(queue.buffers), 1)
+        self.assertTrue(queue.buffers[0].committed)
+
+
+class MacOSMetalTextTextureCacheLRUTests(unittest.TestCase):
+    """Dynamic per-frame text (live uptime/FPS counters) must not evict hot
+    static labels or grow text_node_textures past a strict LRU cap."""
+
+    def test_cached_text_texture_enforces_strict_bounded_lru(self) -> None:
+        np = __import__("numpy")
+        state = _bare_state()
+        made: list[_FakeTexture] = []
+
+        def fake_raster(_node, *, scale: float):
+            _ = scale
+            return np.full((8, 16, 4), 255, dtype=np.uint8)
+
+        def fake_create(_device, w: int, h: int):
+            tex = _FakeTexture(w, h)
+            made.append(tex)
+            return tex
+
+        self.assertTrue(
+            hasattr(mst, "_TEXT_NODE_TEXTURE_LIMIT"),
+            "metal_scene_target must expose a strict _TEXT_NODE_TEXTURE_LIMIT constant",
+        )
+        limit = int(mst._TEXT_NODE_TEXTURE_LIMIT)
+        self.assertGreater(limit, 0)
+        self.assertLessEqual(limit, 256)
+
+        hot_label = TextNode("Static Header", x=10, y=10)
+        cold_first = TextNode("uptime: 0.000s", x=10, y=30)
+
+        with (
+            unittest.mock.patch.object(mst, "_rasterize_text_node", side_effect=fake_raster),
+            unittest.mock.patch.object(mst, "_create_texture", side_effect=fake_create),
+        ):
+            hot_cached = mst._cached_text_texture(state, hot_label, scale=2.0)
+            cold_cached = mst._cached_text_texture(state, cold_first, scale=2.0)
+            self.assertIsNotNone(hot_cached)
+            self.assertIsNotNone(cold_cached)
+
+            for i in range(1, limit + 40):
+                # Re-touch the hot static label periodically so true LRU retains it.
+                if i % 16 == 0:
+                    still_hot = mst._cached_text_texture(state, hot_label, scale=2.0)
+                    self.assertIs(still_hot, hot_cached, "LRU must retain frequently-used static text")
+                mst._cached_text_texture(state, TextNode(f"uptime: {i * 0.016:.3f}s", x=10, y=30), scale=2.0)
+                self.assertLessEqual(len(state.text_node_textures), limit)
+
+            # Hot static label must still be cached without re-allocating.
+            hot_after = mst._cached_text_texture(state, hot_label, scale=2.0)
+            self.assertIs(hot_after, hot_cached)
+
+            # Oldest cold dynamic label must have been evicted and require a new texture.
+            cold_reallocated = mst._cached_text_texture(state, cold_first, scale=2.0)
+            self.assertIsNot(cold_reallocated, cold_cached)
+
+
+class MacOSMetalZOrderedBufferPoolTests(unittest.TestCase):
+    """_present_z_ordered() previously called _new_float_buffer() on every
+    batch per frame. It must reuse triple-buffered frame ring slots with
+    aligned sub-offsets so repeated frames perform zero new allocations."""
+
+    @staticmethod
+    def _z_ordered_frame(revision: int) -> SceneFrame:
+        return SceneFrame(
+            logical_width=200,
+            logical_height=100,
+            display_width=200,
+            display_height=100,
+            revision=revision,
+            ts_ns=revision,
+            nodes=(
+                ClearNode((0, 0, 0, 255)),
+                RectNode(float(revision), 1.0, 20.0, 10.0, (255, 0, 0, 255), z_index=1),
+                CircleNode(50.0, 50.0, 10.0, (0, 255, 0, 255), z_index=2),
+                RectNode(float(revision) + 5.0, 20.0, 30.0, 12.0, (0, 0, 255, 255), z_index=3),
+                RoundedRectNode(10.0, 40.0, 40.0, 20.0, 6.0, (200, 200, 0, 255), z_index=4),
+                CircleNode(80.0, 60.0, 8.0, (255, 0, 255, 255), z_index=5),
+            ),
+        )
+
+    def test_z_ordered_repeated_frames_reuse_triple_buffered_ring_without_growth(self) -> None:
+        from luvatrix_core.targets.metal_target import MetalContext
+
+        tracker = _PoolTracker()
+        backend, _state, device, _queue, fake_metal, fake_objc, _depths, vertex_bindings = _make_fake_metal_env(tracker)
+        ctx = MetalContext(width=200, height=100, title="test")
+
+        with unittest.mock.patch.dict("sys.modules", {"Metal": fake_metal, "objc": fake_objc}):
+            for rev in range(1, 31):
+                backend.present_scene(ctx, self._z_ordered_frame(rev))
+
+        # Must not allocate fresh per-batch buffers via newBufferWithBytes.
+        self.assertEqual(len(device.bytes_allocations), 0)
+        # Triple-buffered ring: at most 3 total GPU buffer allocations across 30 frames (150 batches).
+        self.assertEqual(len(device.allocations), 3)
+
+        # Inspect the last frame's 5 geometry batches: distinct, aligned offsets in the same slot buffer,
+        # and batch 0's payload is NOT overwritten by batches 1..4.
+        last_frame_bindings = vertex_bindings[-5:]
+        slot_buf = last_frame_bindings[0][0]
+        offsets = [offset for _buf, offset, _idx, _snap in last_frame_bindings]
+        self.assertTrue(all(buf is slot_buf for buf, _, _, _ in last_frame_bindings))
+        self.assertEqual(len(set(offsets)), 5, "each batch in a frame needs a non-overlapping buffer offset")
+        for off in offsets:
+            self.assertEqual(off % 256, 0, f"Metal vertex buffer offset {off} must be 256-byte aligned")
+
+        # Verify batch 0 (RectNode at x=30.0) and batch 2 (RectNode at x=35.0) both survive intact
+        # in the final buffer snapshot at their respective bound offsets.
+        final_bytes = bytes(slot_buf.storage)
+        b0_floats = ctypes.cast(
+            ctypes.c_char_p(final_bytes[offsets[0] : offsets[0] + 32]),
+            ctypes.POINTER(ctypes.c_float),
+        )
+        b2_floats = ctypes.cast(
+            ctypes.c_char_p(final_bytes[offsets[2] : offsets[2] + 32]),
+            ctypes.POINTER(ctypes.c_float),
+        )
+        self.assertAlmostEqual(b0_floats[0], 30.0, places=3)
+        self.assertAlmostEqual(b2_floats[0], 35.0, places=3)
+
+    def test_z_ordered_mid_frame_buffer_growth_preserves_prior_batches_and_stabilizes(self) -> None:
+        from luvatrix_core.targets.metal_target import MetalContext
+
+        tracker = _PoolTracker()
+        backend, _state, device, _queue, fake_metal, fake_objc, _depths, vertex_bindings = _make_fake_metal_env(tracker)
+        ctx = MetalContext(width=200, height=100, title="test")
+
+        # Build a frame with >4096 bytes of interleaved geometry (>20 batches * 256B = >5120B).
+        nodes: list[object] = [ClearNode((0, 0, 0, 255))]
+        for idx in range(24):
+            if idx % 2 == 0:
+                nodes.append(RectNode(float(idx), 0.0, 10.0, 10.0, (255, 0, 0, 255), z_index=idx + 1))
+            else:
+                nodes.append(CircleNode(float(idx), 5.0, 4.0, (0, 255, 0, 255), z_index=idx + 1))
+        big_frame = SceneFrame(
+            logical_width=200,
+            logical_height=100,
+            display_width=200,
+            display_height=100,
+            revision=1,
+            ts_ns=1,
+            nodes=tuple(nodes),
+        )
+
+        with unittest.mock.patch.dict("sys.modules", {"Metal": fake_metal, "objc": fake_objc}):
+            for _ in range(9):
+                backend.present_scene(ctx, big_frame)
+            allocs_after_warmup = len(device.allocations)
+            for _ in range(9):
+                backend.present_scene(ctx, big_frame)
+
+        self.assertEqual(len(device.bytes_allocations), 0)
+        self.assertEqual(
+            len(device.allocations),
+            allocs_after_warmup,
+            "once ring slots grow to frame size, subsequent frames must allocate zero new buffers",
+        )
+        # First batch of the very first frame stayed intact in its original buffer even after mid-frame growth.
+        first_buf, first_off, _, _ = vertex_bindings[0]
+        first_x = ctypes.c_float.from_buffer_copy(bytes(first_buf.storage[first_off : first_off + 4])).value
+        self.assertAlmostEqual(first_x, 0.0, places=3)
+
+
 if __name__ == "__main__":
     unittest.main()

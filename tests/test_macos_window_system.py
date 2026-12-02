@@ -177,5 +177,64 @@ class MacOSWindowSystemTargetClassTests(unittest.TestCase):
         self.assertIsInstance(target, window_system._MenuActionTarget)
 
 
+class MacOSWindowSystemPumpEventsAutoreleaseTests(unittest.TestCase):
+    def test_pump_events_wraps_event_drain_in_autorelease_pool(self) -> None:
+        events_seen: list[tuple[str, int]] = []
+        pool_state = {"enters": 0, "exits": 0, "depth": 0}
+
+        class _Pool:
+            def __enter__(self):
+                pool_state["enters"] += 1
+                pool_state["depth"] += 1
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                pool_state["depth"] -= 1
+                pool_state["exits"] += 1
+                return False
+
+        class _FakePumpApp:
+            def __init__(self) -> None:
+                self._events = ["ev1", None]
+
+            def nextEventMatchingMask_untilDate_inMode_dequeue_(self, *_args):
+                events_seen.append(("nextEvent", pool_state["depth"]))
+                return self._events.pop(0)
+
+            def sendEvent_(self, ev) -> None:
+                events_seen.append((f"sendEvent:{ev}", pool_state["depth"]))
+
+            def updateWindows(self) -> None:
+                events_seen.append(("updateWindows", pool_state["depth"]))
+
+        app = _FakePumpApp()
+        fake_appkit = type(
+            "AppKit",
+            (),
+            {"NSDefaultRunLoopMode": "default", "NSEventMaskAny": 0xFFFFFFFF},
+        )
+        fake_foundation = type(
+            "Foundation",
+            (),
+            {"NSDate": type("NSDate", (), {"dateWithTimeIntervalSinceNow_": staticmethod(lambda _t: "now")})},
+        )
+        fake_objc = type("objc", (), {"autorelease_pool": staticmethod(lambda: _Pool())})
+
+        ws = window_system.AppKitWindowSystem()
+        with (
+            patch.object(ws, "_imports", return_value={"NSApp": lambda: app}),
+            patch.dict(
+                "sys.modules",
+                {"AppKit": fake_appkit, "Foundation": fake_foundation, "objc": fake_objc},
+            ),
+        ):
+            ws.pump_events()
+
+        self.assertEqual(pool_state["enters"], 1)
+        self.assertEqual(pool_state["exits"], 1)
+        self.assertEqual(pool_state["depth"], 0)
+        self.assertTrue(all(depth >= 1 for _, depth in events_seen))
+
+
 if __name__ == "__main__":
     unittest.main()
