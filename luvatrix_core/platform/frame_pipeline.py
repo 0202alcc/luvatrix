@@ -6,12 +6,9 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import torch
 
-try:
-    import torch
-    import torch.nn.functional as F
-except Exception:
-    torch = None  # type: ignore[assignment]
-    F = None  # type: ignore[assignment]
+torch = None  # type: ignore[assignment]
+F = None  # type: ignore[assignment]
+_torch_probed = False
 
 
 class PresentationMode(str, Enum):
@@ -28,6 +25,18 @@ def normalize_presentation_mode(mode: PresentationMode | str) -> PresentationMod
 
 
 def _require_torch() -> None:
+    global torch, F, _torch_probed
+    if torch is None or F is None:
+        if not _torch_probed:
+            _torch_probed = True
+            try:
+                import torch as _torch
+                import torch.nn.functional as _F
+            except Exception:
+                pass
+            else:
+                torch = _torch
+                F = _F
     if torch is None or F is None:
         raise RuntimeError("frame resizing requires torch; use the desktop extra or a platform-native presenter path")
 

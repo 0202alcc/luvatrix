@@ -23,14 +23,26 @@ from luvatrix_core.core import (
     SensorEnergySafetyController,
     SensorManagerThread,
     EnergySafetyPolicy,
-    UnifiedRuntime,
-    WindowMatrix,
 )
 from luvatrix_core.platform import PresentationMode, normalize_presentation_mode
 from luvatrix_core.targets.base import DisplayFrame, RenderTarget
 
 
 LOGGER = logging.getLogger(__name__)
+
+
+def __getattr__(name: str) -> Any:
+    if name == "UnifiedRuntime":
+        from luvatrix_core.core.unified_runtime import UnifiedRuntime
+
+        globals()[name] = UnifiedRuntime
+        return UnifiedRuntime
+    if name == "WindowMatrix":
+        from luvatrix_core.core.window_matrix import WindowMatrix
+
+        globals()[name] = WindowMatrix
+        return WindowMatrix
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class _NoopHDISource:
@@ -185,6 +197,7 @@ def build_parser(cli_registry: CliCommandRegistry | None = None) -> argparse.Arg
             "headless",
             "macos",
             "macos-metal",
+            "macos-scene",
             "ios-simulator",
             "ios-device",
             "android-emulator",
@@ -333,6 +346,7 @@ def build_parser(cli_registry: CliCommandRegistry | None = None) -> argparse.Arg
             "headless",
             "macos",
             "macos-metal",
+            "macos-scene",
             "ios-simulator",
             "ios-device",
             "android-emulator",
@@ -583,7 +597,12 @@ def main(
             icon_candidate_path = Path(display_icon)
             icon_path = str(icon_candidate_path if icon_candidate_path.is_absolute() else Path(args.app_dir) / icon_candidate_path)
 
-        if has_native and args.render in ("macos", "macos-metal"):
+        if args.render == "macos-scene" and args.render_mode == "matrix":
+            raise SystemExit(
+                "--render macos-scene only supports scene rendering (use --render-mode auto or scene)"
+            )
+
+        if has_native and args.render in ("macos", "macos-metal", "macos-scene"):
             screen = _detect_screen_size() or (2560, 1440)
             raw_scale = min(screen[0] * 0.82 / native_w, screen[1] * 0.82 / native_h)
             scale = max(1, int(raw_scale))
@@ -597,7 +616,8 @@ def main(
         matrix_width = max(1, int(round(float(logical_width) * render_scale)))
         matrix_height = max(1, int(round(float(logical_height) * render_scale)))
 
-        matrix = WindowMatrix(height=matrix_height, width=matrix_width)
+        matrix_cls = globals().get("WindowMatrix") or __getattr__("WindowMatrix")
+        matrix = matrix_cls(height=matrix_height, width=matrix_width)
         providers = {}
         hdi_source = None
         if args.sensor_backend == "macos":
@@ -625,7 +645,7 @@ def main(
                     ),
                     target_extent_provider=lambda: (float(matrix_width), float(matrix_height)),
                 )
-            elif args.render in ("macos", "macos-metal") and args.render_mode in ("auto", "scene"):
+            elif args.render in ("macos", "macos-metal", "macos-scene") and args.render_mode in ("auto", "scene"):
                 from luvatrix_core.platform.macos.metal_scene_target import MacOSMetalSceneBackend, MacOSMetalSceneTarget
 
                 scene_backend = MacOSMetalSceneBackend(
@@ -733,7 +753,8 @@ def main(
 
             energy_safety = _build_energy_safety(args, sensors, audit_logger)
 
-            runtime = UnifiedRuntime(
+            runtime_cls = globals().get("UnifiedRuntime") or __getattr__("UnifiedRuntime")
+            runtime = runtime_cls(
                 matrix=matrix,
                 target=target,
                 hdi=hdi,
@@ -831,7 +852,7 @@ def _resolve_run_dimensions(render: str, width: int | None, height: int | None) 
     if height is not None and height <= 0:
         height = None
 
-    if render in ("macos", "macos-metal") and width is None and height is None:
+    if render in ("macos", "macos-metal", "macos-scene") and width is None and height is None:
         screen = _detect_screen_size()
         if screen:
             w, h = screen

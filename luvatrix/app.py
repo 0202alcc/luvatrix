@@ -50,6 +50,7 @@ RENDER_PLATFORM: dict[str, str | None] = {
     "headless": None,
     "macos": PLATFORM_MACOS,
     "macos-metal": PLATFORM_MACOS,
+    "macos-scene": PLATFORM_MACOS,
     "ios-simulator": PLATFORM_IOS,
     "ios-device": PLATFORM_IOS,
     "android-emulator": PLATFORM_ANDROID,
@@ -65,6 +66,9 @@ RENDER_EXTRA_MODULES: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
     ),
     "macos-metal": (
         ("macos", ("AppKit", "Quartz", "Metal", "objc")),
+    ),
+    "macos-scene": (
+        ("macos-scene", ("AppKit", "Quartz", "Metal", "objc")),
     ),
     "ios-simulator": (
         ("ios", ()),
@@ -1810,14 +1814,18 @@ def validate_app_install(
     return validation
 
 
+class _ManifestMatrix:
+    width = 1
+    height = 1
+
+
 def _manifest_runtime(*, host_os: str | None = None, host_arch: str | None = None) -> AppRuntime:
     from luvatrix_core.core.app_runtime import AppRuntime
     from luvatrix_core.core.hdi_thread import HDIThread
     from luvatrix_core.core.sensor_manager import SensorManagerThread
-    from luvatrix_core.core.window_matrix import WindowMatrix
 
     return AppRuntime(
-        matrix=WindowMatrix(1, 1),
+        matrix=_ManifestMatrix(),  # type: ignore[arg-type]
         hdi=HDIThread(source=_NoopHDISource()),
         sensor_manager=SensorManagerThread(providers={}),
         host_os=host_os,
