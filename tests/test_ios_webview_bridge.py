@@ -875,3 +875,285 @@ class TestIOSNativeTemplateContractsAndParity:
                 assert cs_idx > pb_idx, f"{label}/{case} codesign must run after PlistBuddy: {entries}"
                 # Python.framework itself must be skipped by the pyext loop.
                 assert not any("Python.framework" in line for line in entries), entries
+
+    def test_uiscene_manifest_in_info_plist_and_project_yml(self) -> None:
+        """Both ios/ and template declare UIApplicationSceneManifest for iOS 27+ UIScene."""
+        for base in (IOS_DIR, TEMPLATE_IOS_DIR):
+            with (base / "Luvatrix" / "Info.plist").open("rb") as fh:
+                plist = plistlib.load(fh)
+            manifest = plist.get("UIApplicationSceneManifest")
+            assert isinstance(manifest, dict), f"missing UIApplicationSceneManifest in {base}/Luvatrix/Info.plist"
+            assert manifest.get("UIApplicationSupportsMultipleScenes") is False
+            configs = manifest.get("UISceneConfigurations", {})
+            app_roles = configs.get("UIWindowSceneSessionRoleApplication", [])
+            assert len(app_roles) >= 1
+            assert app_roles[0].get("UISceneConfigurationName") == "Default Configuration"
+            assert app_roles[0].get("UISceneDelegateClassName") == "$(PRODUCT_MODULE_NAME).SceneDelegate"
+
+            yml = (base / "project.yml").read_text(encoding="utf-8")
+            for token in (
+                "UIApplicationSceneManifest:",
+                "UIApplicationSupportsMultipleScenes: false",
+                "UISceneConfigurations:",
+                "UIWindowSceneSessionRoleApplication:",
+                "UISceneConfigurationName: Default Configuration",
+                'UISceneDelegateClassName: "$(PRODUCT_MODULE_NAME).SceneDelegate"',
+            ):
+                assert token in yml, f"expected {token!r} in {base}/project.yml"
+
+    def test_scene_delegate_and_uiscene_window_lifecycle_parity(self) -> None:
+        """AppDelegate/SceneDelegate adopt UIScene lifecycle and stay synced with template."""
+        repo_delegate = IOS_DIR / "Luvatrix" / "AppDelegate.swift"
+        tmpl_delegate = TEMPLATE_IOS_DIR / "Luvatrix" / "AppDelegate.swift"
+        source = repo_delegate.read_text(encoding="utf-8")
+        assert source == tmpl_delegate.read_text(encoding="utf-8")
+
+        for token in (
+            "class SceneDelegate: UIResponder, UIWindowSceneDelegate",
+            "UIWindow(windowScene:",
+            "configurationForConnecting",
+            "config.delegateClass = SceneDelegate.self",
+            "sceneWillResignActive",
+            "sceneDidBecomeActive",
+            "sceneDidEnterBackground",
+            "sceneWillEnterForeground",
+            "hasStartedRuntime",
+            "connectedScenes",
+        ):
+            assert token in source, f"expected {token!r} in AppDelegate.swift"
+
+        assert "UIWindow(frame:" not in source
+        assert "UIScreen.main" not in source
+
+        bridge_source = (IOS_DIR / "Luvatrix" / "LuvatrixWebViewBridge.swift").read_text(
+            encoding="utf-8"
+        )
+        assert bridge_source == (
+            TEMPLATE_IOS_DIR / "Luvatrix" / "LuvatrixWebViewBridge.swift"
+        ).read_text(encoding="utf-8")
+        assert "connectedScenes" in bridge_source
+        assert ".foregroundActive" in bridge_source
+
+    def test_python_setup_ui_reuses_uiscene_window_without_detached_window(self) -> None:
+        """runner.setup_ui reuses UIWindowScene's window and avoids detached UIWindow(frame:)."""
+        from luvatrix_core.platform.ios import runner
+
+        inserted_layers: list[tuple[object, int | None]] = []
+
+        class _FakeLayer:
+            def insertSublayer_atIndex_(self, layer: object, index: int) -> None:
+                inserted_layers.append((layer, index))
+
+            def addSublayer_(self, layer: object) -> None:
+                inserted_layers.append((layer, None))
+
+        class _FakeView:
+            def __init__(self) -> None:
+                self.layer = _FakeLayer()
+
+        class _FakeVC:
+            def __init__(self) -> None:
+                self.view = _FakeView()
+
+        class _FakeScreen:
+            bounds = ((0.0, 0.0), (393.0, 852.0))
+            scale = 3.0
+
+        class _FakeWindow:
+            def __init__(self, scene: object, *, is_key: bool = True, has_vc: bool = True) -> None:
+                self.windowScene = scene
+                self.isKeyWindow = is_key
+                self.bounds = ((0.0, 0.0), (393.0, 852.0))
+                self.rootViewController = _FakeVC() if has_vc else None
+                self.make_key_calls = 0
+
+            def makeKeyAndVisible(self) -> None:
+                self.make_key_calls += 1
+
+        class _FakeWindowScene:
+            def __init__(self) -> None:
+                self.screen = _FakeScreen()
+                self.windows: list[_FakeWindow] = []
+
+        class _FakeSet:
+            def __init__(self, items: list[object]) -> None:
+                self._items = items
+
+            def allObjects(self) -> list[object]:
+                return list(self._items)
+
+        scene = _FakeWindowScene()
+        existing_window = _FakeWindow(scene, is_key=True, has_vc=True)
+        scene.windows.append(existing_window)
+
+        ui_window_alloc_calls: list[str] = []
+
+        class _FakeUIWindowClass:
+            @classmethod
+            def alloc(cls):
+                ui_window_alloc_calls.append("alloc")
+
+                class _InitProxy:
+                    def initWithWindowScene_(self, sc):
+                        ui_window_alloc_calls.append("initWithWindowScene")
+                        return _FakeWindow(sc, is_key=True, has_vc=False)
+
+                    def initWithFrame_(self, _bounds):
+                        ui_window_alloc_calls.append("initWithFrame")
+                        raise AssertionError("Must not allocate detached UIWindow(frame:) under UIScene")
+
+                return _InitProxy()
+
+        class _FakeCAMetalLayer:
+            @classmethod
+            def alloc(cls):
+                class _Init:
+                    def init(self):
+                        return _FakeCAMetalLayer()
+
+                return _Init()
+
+        class _FakeUIApplication:
+            sharedApplication = MagicMock(
+                connectedScenes=_FakeSet([scene]),
+                delegate=MagicMock(window=existing_window),
+            )
+
+        class _FakeUIScreen:
+            mainScreen = _FakeScreen()
+
+        class _FakeUIViewController:
+            @classmethod
+            def alloc(cls):
+                class _Init:
+                    def init(self):
+                        return _FakeVC()
+
+                return _Init()
+
+        class_map = {
+            "UIApplication": _FakeUIApplication,
+            "UIScreen": _FakeUIScreen,
+            "UIWindow": _FakeUIWindowClass,
+            "UIViewController": _FakeUIViewController,
+            "CAMetalLayer": _FakeCAMetalLayer,
+        }
+
+        fake_rubicon = MagicMock()
+        fake_rubicon.ObjCClass = lambda name: class_map[name]
+
+        with (
+            patch.dict(sys.modules, {"rubicon": MagicMock(), "rubicon.objc": fake_rubicon}),
+            patch.object(runner, "_setup_syslog_redirect"),
+            patch.object(runner, "_ios_import_probe_requested", return_value=False),
+        ):
+            runner.setup_ui(393, 852)
+
+        assert ui_window_alloc_calls == [], f"unexpected UIWindow allocs: {ui_window_alloc_calls}"
+        assert runner._window is existing_window
+        assert runner._vc is existing_window.rootViewController
+        assert len(inserted_layers) == 1
+
+        # Also verify when a UIWindowScene exists without a window, initWithWindowScene_ is used.
+        scene_empty = _FakeWindowScene()
+        _FakeUIApplication.sharedApplication = MagicMock(
+            connectedScenes=_FakeSet([scene_empty]),
+            delegate=MagicMock(window=None),
+        )
+        ui_window_alloc_calls.clear()
+        with (
+            patch.dict(sys.modules, {"rubicon": MagicMock(), "rubicon.objc": fake_rubicon}),
+            patch.object(runner, "_setup_syslog_redirect"),
+            patch.object(runner, "_ios_import_probe_requested", return_value=False),
+        ):
+            runner.setup_ui(393, 852)
+        assert ui_window_alloc_calls == ["alloc", "initWithWindowScene"]
+
+    def test_project_yml_process_pypackages_cleans_stale_incomplete_frameworks(
+        self, tmp_path: Path
+    ) -> None:
+        """Stale .framework dirs missing Info.plist are removed before process_dylibs runs."""
+        for label, yml_path in (
+            ("ios", IOS_DIR / "project.yml"),
+            ("template", TEMPLATE_IOS_DIR / "project.yml"),
+        ):
+            lines = yml_path.read_text(encoding="utf-8").splitlines()
+            start_idx = next(
+                i
+                for i, line in enumerate(lines)
+                if "name: Process PyPackages native extensions" in line
+            )
+            script_idx = next(
+                i for i in range(start_idx + 1, len(lines)) if lines[i].strip() == "script: |"
+            )
+            body_lines: list[str] = []
+            base_indent: int | None = None
+            for line in lines[script_idx + 1 :]:
+                if not line.strip():
+                    body_lines.append("")
+                    continue
+                indent = len(line) - len(line.lstrip(" "))
+                if base_indent is None:
+                    base_indent = indent
+                if indent < base_indent:
+                    break
+                body_lines.append(line[base_indent:])
+            script = "\n".join(body_lines) + "\n"
+
+            proj_dir = tmp_path / f"{label}_stale"
+            build_dir = proj_dir / "Python" / "PythonSupport.xcframework" / "build"
+            build_dir.mkdir(parents=True)
+            (build_dir / "iOS-dylib-Info-template.plist").write_text("<plist/>", encoding="utf-8")
+
+            built_products = proj_dir / "built"
+            frameworks_dir = built_products / "Luvatrix.app" / "Frameworks"
+            stale_fw = frameworks_dir / "numpy.core._umath_tests.framework"
+            stale_fw.mkdir(parents=True)
+            valid_fw = frameworks_dir / "Python.framework"
+            valid_fw.mkdir(parents=True)
+            (valid_fw / "Info.plist").write_text("<plist/>", encoding="utf-8")
+
+            (build_dir / "utils.sh").write_text(
+                "process_dylibs() {\n"
+                '  if [ -d "$CODESIGNING_FOLDER_PATH/Frameworks/numpy.core._umath_tests.framework" ]; then\n'
+                '    echo "STALE_FRAMEWORK_STILL_PRESENT" >&2\n'
+                "    return 1\n"
+                "  fi\n"
+                '  if [ ! -f "$CODESIGNING_FOLDER_PATH/Frameworks/Python.framework/Info.plist" ]; then\n'
+                '    echo "VALID_FRAMEWORK_REMOVED" >&2\n'
+                "    return 1\n"
+                "  fi\n"
+                '  echo "CLEAN_OK"\n'
+                "}\n",
+                encoding="utf-8",
+            )
+
+            stub_dir = proj_dir / "stubs"
+            stub_dir.mkdir()
+            noop = stub_dir / "noop"
+            noop.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            noop.chmod(0o755)
+
+            env = {
+                "PATH": "/usr/bin:/bin",
+                "PROJECT_DIR": str(proj_dir),
+                "BUILT_PRODUCTS_DIR": str(built_products),
+                "PRODUCT_NAME": "Luvatrix",
+                "PLATFORM_NAME": "iphonesimulator",
+                "CODE_SIGNING_ALLOWED": "NO",
+                "PLISTBUDDY": str(noop),
+                "CODESIGN": str(noop),
+            }
+            proc = subprocess.run(
+                ["bash", "-c", script],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert proc.returncode == 0, (
+                f"{label} failed (rc={proc.returncode}): {proc.stderr}"
+            )
+            assert "CLEAN_OK" in proc.stdout
+            assert not stale_fw.exists()
+            assert (valid_fw / "Info.plist").is_file()
