@@ -239,6 +239,74 @@ def test_install_manager_pinned_lifecycle_and_source_preservation(tmp_path: Path
     assert 'MARKER = "v1"' in (src_dir / "app_main.py").read_text(encoding="utf-8")
 
 
+def test_install_manager_macos_bundle_defaults_to_macos_metal_and_respects_overrides(
+    tmp_path: Path,
+) -> None:
+    install_root = tmp_path / "install_root"
+    apps_dir = tmp_path / "Applications"
+    src_dir = _write_python_app(
+        tmp_path / "workspace" / "gui_default_app",
+        app_id="dev.luvatrix.guidefault",
+        version="1.0.0",
+        display_name="GUI Default App",
+    )
+
+    manager = InstallManager(
+        install_root=install_root,
+        applications_dir=apps_dir,
+        runtime_override=Path(sys.executable).resolve(),
+        runtime_args=(str(REPO_ROOT / "main.py"),),
+        compile_launcher=False,
+    )
+    installed = manager.install_app(src_dir)
+    assert installed.bundle is not None
+    cfg = json.loads(installed.bundle.launcher_config_path.read_text(encoding="utf-8"))
+    assert cfg["extra_args"] == ["--render", "macos-metal"]
+
+    # Runtime --render headless override still works end-to-end through the installed .app launcher.
+    launch_proc = subprocess.run(
+        [
+            str(installed.bundle.executable_path),
+            "--render",
+            "headless",
+            "--ticks",
+            "1",
+            "--energy-safety",
+            "off",
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert launch_proc.returncode == 0, launch_proc.stderr
+    assert "run complete: ticks=1" in launch_proc.stdout
+
+    # Updating the app keeps the macos-metal default in the regenerated bundle.
+    _write_python_app(
+        src_dir,
+        app_id="dev.luvatrix.guidefault",
+        version="1.1.0",
+        display_name="GUI Default App",
+        body_marker="v2",
+    )
+    updated = manager.update_app("dev.luvatrix.guidefault")
+    assert updated.bundle is not None
+    upd_cfg = json.loads(updated.bundle.launcher_config_path.read_text(encoding="utf-8"))
+    assert upd_cfg["extra_args"] == ["--render", "macos-metal"]
+
+    # Explicit extra_args override is respected on install and update.
+    overridden = manager.install_app(
+        src_dir,
+        replace_existing=True,
+        extra_args=("--render", "macos-scene"),
+    )
+    assert overridden.bundle is not None
+    ov_cfg = json.loads(overridden.bundle.launcher_config_path.read_text(encoding="utf-8"))
+    assert ov_cfg["extra_args"] == ["--render", "macos-scene"]
+
+
+
 def test_install_manager_editable_uninstall_preserves_workspace(tmp_path: Path) -> None:
     install_root = tmp_path / "install_root"
     apps_dir = tmp_path / "Applications"

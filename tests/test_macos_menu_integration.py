@@ -193,3 +193,35 @@ class MacOSMenuIntegrationTests(unittest.TestCase):
                 os.environ.pop("LUVATRIX_MACOS_DEBUG_MENU_FUNCTIONAL_ACTIONS", None)
             else:
                 os.environ["LUVATRIX_MACOS_DEBUG_MENU_FUNCTIONAL_ACTIONS"] = old
+
+    def test_configure_debug_menu_falls_back_on_read_only_cwd_erofs(self) -> None:
+        import errno
+        import unittest.mock
+
+        backend = MoltenVKMacOSBackend(window_system=_FakeWindowSystem())
+        orig_mkdir = Path.mkdir
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fallback_root = Path(tmp)
+
+            def _erofs_on_relative(path_self: Path, *args, **kwargs):
+                if not path_self.is_absolute():
+                    raise OSError(errno.EROFS, "Read-only file system", str(path_self))
+                return orig_mkdir(path_self, *args, **kwargs)
+
+            with (
+                unittest.mock.patch.object(Path, "mkdir", autospec=True, side_effect=_erofs_on_relative),
+                unittest.mock.patch("tempfile.gettempdir", return_value=str(fallback_root)),
+                unittest.mock.patch("sys.platform", "linux"),
+            ):
+                backend.configure_debug_menu(
+                    app_id="examples.app",
+                    profile=self._profile(),
+                )
+                self.assertTrue(backend._debug_menu_artifact_dir.is_absolute())
+                self.assertTrue(backend._debug_menu_artifact_dir.is_relative_to(fallback_root))
+                manifest_path = backend._debug_menu_artifact_dir / "manifest.json"
+                self.assertTrue(manifest_path.is_file())
+                payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+                self.assertEqual(payload["app_id"], "examples.app")
+
