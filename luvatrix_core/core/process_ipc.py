@@ -1645,6 +1645,8 @@ class _ControlRecord:
                 props["value"] = val
         elif self.kind == "web_view":
             can_go_back = getattr(self.handle, "can_go_back", None)
+            if callable(can_go_back):
+                can_go_back = bool(can_go_back())
             if isinstance(can_go_back, bool):
                 props["can_go_back"] = can_go_back
         return {

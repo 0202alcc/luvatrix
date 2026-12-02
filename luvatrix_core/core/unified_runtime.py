@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
+import math
 from pathlib import Path
 import time
 from typing import TYPE_CHECKING, Any, Callable
@@ -275,7 +276,11 @@ class UnifiedRuntime:
                 protocol_version=manifest.protocol_version,
             )
         else:
-            lifecycle = self._app_runtime.load_lifecycle(resolved.module_dir, resolved.entrypoint)
+            lifecycle = self._app_runtime.load_lifecycle(
+                resolved.module_dir,
+                resolved.entrypoint,
+                app_root=app_path,
+            )
         self._active_lifecycle = lifecycle
         # For in-process apps, start MCP serving right after the lifecycle
         # object exists. For process-lane apps, start right after
@@ -310,6 +315,61 @@ class UnifiedRuntime:
         started = True
         if on_targets_started is not None:
             on_targets_started()
+
+        last_known_size: list[tuple[float, float]] = [
+            (float(ctx.display_width_px), float(ctx.display_height_px))
+        ]
+        resizable_targets: list[object] = [
+            t for t in active_targets if bool(getattr(t, "resizable", False))
+        ]
+
+        def _apply_live_resize(raw_w: float, raw_h: float) -> None:
+            w = float(raw_w)
+            h = float(raw_h)
+            if w <= 0.0 or h <= 0.0 or not (math.isfinite(w) and math.isfinite(h)):
+                return
+            prev_w, prev_h = last_known_size[0]
+            if abs(prev_w - w) <= 1e-6 and abs(prev_h - h) <= 1e-6:
+                return
+            last_known_size[0] = (w, h)
+            ctx.set_logical_size(w, h)
+            from .native_controls import active_native_control_bridge
+
+            bridge = active_native_control_bridge()
+            if bridge is not None:
+                set_extent = getattr(bridge, "set_logical_extent", None)
+                if callable(set_extent):
+                    try:
+                        set_extent(w, h)
+                    except Exception:  # noqa: BLE001
+                        pass
+            set_hdi_extent = getattr(ctx.hdi, "set_target_extent", None)
+            if callable(set_hdi_extent):
+                try:
+                    set_hdi_extent(w, h)
+                except Exception:  # noqa: BLE001
+                    pass
+            for r_target in resizable_targets:
+                updater = getattr(r_target, "update_size", None)
+                if callable(updater):
+                    try:
+                        updater(w, h)
+                    except Exception:  # noqa: BLE001
+                        pass
+            invalidate_fn = getattr(lifecycle, "invalidate", None)
+            if callable(invalidate_fn):
+                try:
+                    invalidate_fn()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        for r_target in resizable_targets:
+            reg_cb = getattr(r_target, "set_resize_callback", None)
+            if callable(reg_cb):
+                try:
+                    reg_cb(_apply_live_resize)
+                except Exception:  # noqa: BLE001
+                    pass
         scene_present_loop_started = False
         if self._scene_display_runtime is not None and self._scene_target in active_targets:
             effective_present_fps = present_fps or target_fps
@@ -359,6 +419,15 @@ class UnifiedRuntime:
                 tick_started_at = time.perf_counter()
                 for active_target in active_targets:
                     active_target.pump_events()
+                for r_target in resizable_targets:
+                    size_getter = getattr(r_target, "content_size", None)
+                    if callable(size_getter):
+                        try:
+                            live_size = size_getter()
+                        except Exception:  # noqa: BLE001
+                            live_size = None
+                        if live_size is not None and len(live_size) == 2:
+                            _apply_live_resize(live_size[0], live_size[1])
                 if (
                     scene_present_loop_started
                     and self._scene_display_runtime is not None
@@ -404,7 +473,22 @@ class UnifiedRuntime:
                     True if scene_present_loop_started else matrix_present_due
                 )
                 ctx.hdi.collect_once()
+                scene_rev_before = self._scene_buffer.revision if self._scene_buffer is not None else 0
+                matrix_rev_before = int(self._matrix.revision)
                 lifecycle.loop(ctx, dt)
+                scene_rev_after = self._scene_buffer.revision if self._scene_buffer is not None else 0
+                matrix_rev_after = int(self._matrix.revision)
+                submitted_this_tick = (
+                    scene_rev_after != scene_rev_before or matrix_rev_after != matrix_rev_before
+                )
+                continuous_render = bool(
+                    getattr(
+                        lifecycle,
+                        "continuous_render",
+                        getattr(lifecycle, "_continuous_render", True),
+                    )
+                )
+                allow_precision_spin = continuous_render or submitted_this_tick
                 if mcp_session is not None:
                     mcp_session.bridge.drain_app_calls()
                 self._app_loop_ticks += 1
@@ -438,6 +522,7 @@ class UnifiedRuntime:
                     loop_started_at=tick_started_at,
                     loop_finished_at=time.perf_counter(),
                     throttle_multiplier=throttle_multiplier,
+                    allow_precision_spin=allow_precision_spin,
                 )
         except KeyboardInterrupt:
             # Treat Ctrl+C the same way as a normal target-close stop so callers
@@ -461,6 +546,12 @@ class UnifiedRuntime:
                         if self._scene_display_runtime.frames_presented == 0:
                             self._scene_display_runtime.run_once(timeout=0.0, repeat_latest=True)
                     for active_target in reversed(active_targets):
+                        reg_cb = getattr(active_target, "set_resize_callback", None)
+                        if callable(reg_cb):
+                            try:
+                                reg_cb(None)
+                            except Exception:  # noqa: BLE001
+                                pass
                         active_target.stop()
                 if mcp_session is not None:
                     mcp_session.shutdown(app_path)

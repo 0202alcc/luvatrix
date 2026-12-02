@@ -19,10 +19,18 @@ from __future__ import annotations
 import sys
 import threading
 
+from typing import Callable
+
 from luvatrix_core.core.native_controls import (
+    SAFARI_MACOS_USER_AGENT,
     GatedHDIEventSource,
     NativeInputGate,
+    _CallableBool,
+    classify_webview_navigation,
+    host_matches_pattern,
     register_native_control_bridge,
+    resolve_webview_user_agent,
+    unique_download_path,
     unregister_native_control_bridge,
 )
 
@@ -116,14 +124,26 @@ class AppKitNativeControlBridge:
 
     def create_web_view(
         self,
+        x: float = 0.0,
+        y: float = 0.0,
+        width: float = 0.0,
+        height: float = 0.0,
+        url: str | None = None,
         *,
-        x: float,
-        y: float,
-        width: float,
-        height: float,
-        redirect_prefix: str = "",
-        on_redirect=None,
-        on_navigation_state=None,
+        redirect_prefix: str | None = None,
+        on_redirect: Callable[[str], None] | None = None,
+        on_navigation_state: Callable[[], None] | None = None,
+        persistent: bool = True,
+        in_app_hosts: tuple[str, ...] | list[str] | None = None,
+        open_external_links: bool = True,
+        allow_file_uploads: bool = True,
+        allow_downloads: bool = True,
+        allow_back_forward_gestures: bool = True,
+        custom_user_agent: str | None = None,
+        inspectable: bool = True,
+        on_url_change: Callable[[str], None] | None = None,
+        on_title_change: Callable[[str], None] | None = None,
+        fill_window: bool = False,
     ) -> "_AppKitWebView":
         self._require_main_thread()
         if not self.available:
@@ -140,13 +160,71 @@ class AppKitNativeControlBridge:
             y=y,
             width=width,
             height=height,
+            url=url,
             redirect_prefix=redirect_prefix,
             on_redirect=on_redirect,
             on_navigation_state=on_navigation_state,
+            persistent=persistent,
+            in_app_hosts=in_app_hosts,
+            open_external_links=open_external_links,
+            allow_file_uploads=allow_file_uploads,
+            allow_downloads=allow_downloads,
+            allow_back_forward_gestures=allow_back_forward_gestures,
+            custom_user_agent=custom_user_agent,
+            inspectable=inspectable,
+            on_url_change=on_url_change,
+            on_title_change=on_title_change,
+            fill_window=fill_window,
         )
         self._web_views.append(view)
         self._install_button_monitor()
         return view
+
+    def set_window_title(self, title: str) -> None:
+        """Safely update the macOS window title on the main thread."""
+        if self._closed:
+            return
+        try:
+            self._window_handle.window.setTitle_(str(title))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def set_logical_extent(self, width: float, height: float) -> None:
+        """Update the logical scene extent after a live window resize and re-layout fill controls."""
+        w = float(width)
+        h = float(height)
+        if w <= 0.0 or h <= 0.0:
+            return
+        self._logical_extent = (w, h)
+        for view in list(self._web_views):
+            if not view.destroyed and view._fill_window:
+                try:
+                    view.set_frame(0.0, 0.0, w, h)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def handle_web_view_shortcut(self, key: str, *, cmd: bool = False) -> bool:
+        """Route standard macOS WebView shortcuts (Cmd+R, Cmd+[, Cmd+]) to the active WebView."""
+        if not cmd:
+            return False
+        target = None
+        for view in reversed(self._web_views):
+            if not view.destroyed and view.is_visible:
+                target = view
+                break
+        if target is None:
+            return False
+        normalized = str(key).strip().lower()
+        if normalized == "r":
+            target.reload()
+            return True
+        if normalized == "[":
+            target.go_back()
+            return True
+        if normalized == "]":
+            target.go_forward()
+            return True
+        return False
 
     def create_button(
         self,
@@ -518,47 +596,164 @@ class _AppKitGlassSurface:
 
 
 class _AppKitWebView:
-    """One WKWebView in scene logical coordinates with redirect interception.
+    """One WKWebView in scene logical coordinates with full desktop web-app capabilities.
 
-    The navigation delegate cancels navigations matching ``redirect_prefix``
-    and reports the full URL — the embedded-OAuth pattern: the provider's
-    page runs in the view, the loopback redirect never leaves the app.
+    Supports redirect interception, host-scoped external link routing,
+    persistent vs ephemeral website data stores, WKUIDelegate (window.open,
+    NSOpenPanel uploads, JS alert/confirm/prompt), WKDownloadDelegate,
+    back/forward gestures, Web Inspector, custom User-Agent, window-fill
+    autoresizing, and URL/title observation callbacks.
     """
 
     _DELEGATE_CLASS = None
 
-    def __init__(self, bridge: AppKitNativeControlBridge, *, x, y, width, height,
-                 redirect_prefix, on_redirect, on_navigation_state=None) -> None:
-        from AppKit import NSMakeRect  # type: ignore
-        from WebKit import WKWebView  # type: ignore
+    def __init__(
+        self,
+        bridge: AppKitNativeControlBridge,
+        *,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        url: str | None = None,
+        redirect_prefix: str | None = None,
+        on_redirect=None,
+        on_navigation_state=None,
+        persistent: bool = True,
+        in_app_hosts: tuple[str, ...] | list[str] | None = None,
+        open_external_links: bool = True,
+        allow_file_uploads: bool = True,
+        allow_downloads: bool = True,
+        allow_back_forward_gestures: bool = True,
+        custom_user_agent: str | None = None,
+        inspectable: bool = True,
+        on_url_change=None,
+        on_title_change=None,
+        fill_window: bool = False,
+    ) -> None:
+        import AppKit  # type: ignore
+        import WebKit  # type: ignore
+
+        NSMakeRect = AppKit.NSMakeRect
+        WKWebView = WebKit.WKWebView
 
         self._bridge = bridge
-        self._redirect_prefix = redirect_prefix
+        self._redirect_prefix = redirect_prefix or ""
         self._on_redirect = on_redirect
         self._on_nav_state = on_navigation_state
+        self._persistent = bool(persistent)
+        self._in_app_hosts = None if in_app_hosts is None else tuple(in_app_hosts)
+        self._open_external_links = bool(open_external_links)
+        self._allow_file_uploads = bool(allow_file_uploads)
+        self._allow_downloads = bool(allow_downloads)
+        self._allow_back_forward_gestures = bool(allow_back_forward_gestures)
+        self._custom_user_agent = resolve_webview_user_agent(custom_user_agent)
+        self._inspectable = bool(inspectable)
+        self._on_url_change = on_url_change
+        self._on_title_change = on_title_change
+        self._fill_window = bool(fill_window)
+        self._last_reported_url: str | None = None
+        self._last_reported_title: str | None = None
+        self._kvo_key_paths: list[str] = []
         self.destroyed = False
-        self._wk = WKWebView.alloc().initWithFrame_(
-            NSMakeRect(0.0, 0.0, float(width), float(height)))
+
+        if self._fill_window and (float(width) <= 0.0 or float(height) <= 0.0):
+            try:
+                bounds = bridge._content_view().bounds().size
+                width = float(bounds.width)
+                height = float(bounds.height)
+            except Exception:  # noqa: BLE001
+                pass
+
+        init_rect = NSMakeRect(0.0, 0.0, float(width), float(height))
+        wk_config_cls = getattr(WebKit, "WKWebViewConfiguration", None)
+        wk_store_cls = getattr(WebKit, "WKWebsiteDataStore", None)
+        wk_alloc = WKWebView.alloc()
+        if (
+            wk_config_cls is not None
+            and wk_store_cls is not None
+            and hasattr(wk_alloc, "initWithFrame_configuration_")
+        ):
+            config = wk_config_cls.alloc().init()
+            store = (
+                wk_store_cls.defaultDataStore()
+                if self._persistent
+                else wk_store_cls.nonPersistentDataStore()
+            )
+            config.setWebsiteDataStore_(store)
+            self._wk = wk_alloc.initWithFrame_configuration_(init_rect, config)
+        else:
+            self._wk = wk_alloc.initWithFrame_(init_rect)
+
+        if hasattr(self._wk, "setAllowsBackForwardNavigationGestures_"):
+            try:
+                self._wk.setAllowsBackForwardNavigationGestures_(self._allow_back_forward_gestures)
+            except Exception:  # noqa: BLE001
+                pass
+
+        if self._inspectable and hasattr(self._wk, "respondsToSelector_"):
+            try:
+                if self._wk.respondsToSelector_("setInspectable:"):
+                    self._wk.setInspectable_(True)
+            except Exception:  # noqa: BLE001
+                pass
+
+        if self._custom_user_agent and hasattr(self._wk, "setCustomUserAgent_"):
+            try:
+                self._wk.setCustomUserAgent_(self._custom_user_agent)
+            except Exception:  # noqa: BLE001
+                pass
+
+        if self._fill_window and hasattr(self._wk, "setAutoresizingMask_"):
+            try:
+                width_sizable = int(getattr(AppKit, "NSViewWidthSizable", 2))
+                height_sizable = int(getattr(AppKit, "NSViewHeightSizable", 16))
+                self._wk.setAutoresizingMask_(width_sizable | height_sizable)
+            except Exception:  # noqa: BLE001
+                pass
+
         self._owner_key: int | None = None
         self._delegate = self._make_delegate()
         self._wk.setNavigationDelegate_(self._delegate)
-        # WKWebView.canGoBack is KVO-compliant; the delegate doubles as the
-        # observer so the app can arm/disarm its Back button on every change.
-        try:
-            self._wk.addObserver_forKeyPath_options_context_(
-                self._delegate, "canGoBack", 0, None)
-        except Exception:  # noqa: BLE001
-            pass
-        # Insert below every sibling: the compositing WKWebView can obscure
-        # native controls on the layer tree regardless of NSView add order
-        # (Cancel never visibly rendered on the Mac build). Native buttons and
-        # glass must always composite above the page.
-        from AppKit import NSWindowBelow  # type: ignore
+        if hasattr(self._wk, "setUIDelegate_"):
+            try:
+                self._wk.setUIDelegate_(self._delegate)
+            except Exception:  # noqa: BLE001
+                pass
 
+        # WKWebView.canGoBack is always observed; title/URL are added when callbacks exist
+        # so minimal embedded sheets never attach unused KVO paths.
+        kvo_paths = ["canGoBack"]
+        if self._on_title_change is not None:
+            kvo_paths.append("title")
+        if self._on_url_change is not None:
+            kvo_paths.append("URL")
+        for key_path in kvo_paths:
+            try:
+                self._wk.addObserver_forKeyPath_options_context_(
+                    self._delegate, key_path, 0, None
+                )
+                self._kvo_key_paths.append(key_path)
+            except Exception:  # noqa: BLE001
+                pass
+
+        # Insert below every sibling: the compositing WKWebView can obscure
+        # native controls on the layer tree regardless of NSView add order.
+        NSWindowBelow = AppKit.NSWindowBelow
         bridge._content_view().addSubview_positioned_relativeTo_(
-            self._wk, NSWindowBelow, None)
+            self._wk, NSWindowBelow, None
+        )
         self._logical_frame = (float(x), float(y), float(width), float(height))
         self.set_frame(x, y, width, height)
+
+        if self._fill_window:
+            try:
+                bridge._window_handle.window.makeFirstResponder_(self._wk)
+            except Exception:  # noqa: BLE001
+                pass
+
+        if url:
+            self.navigate(str(url))
 
     # -- NativeWebView protocol -------------------------------------------------
 
@@ -566,17 +761,29 @@ class _AppKitWebView:
     def frame(self) -> tuple[float, float, float, float]:
         return self._logical_frame
 
-    def load_url(self, url: str) -> None:
+    def navigate(self, url: str) -> None:
         from Foundation import NSURL, NSURLRequest  # type: ignore
 
-        self._wk.loadRequest_(NSURLRequest.requestWithURL_(NSURL.URLWithString_(str(url))))
+        ns_url = NSURL.URLWithString_(str(url))
+        if ns_url is None:
+            return
+        self._wk.loadRequest_(NSURLRequest.requestWithURL_(ns_url))
+
+    def load_url(self, url: str) -> None:
+        self.navigate(url)
+
+    def reload(self) -> None:
+        try:
+            self._wk.reload()
+        except Exception:  # noqa: BLE001
+            pass
 
     @property
-    def can_go_back(self) -> bool:
+    def can_go_back(self) -> _CallableBool:
         try:
-            return bool(self._wk.canGoBack())
+            return _CallableBool(bool(self._wk.canGoBack()))
         except Exception:  # noqa: BLE001
-            return False
+            return _CallableBool(False)
 
     def go_back(self) -> None:
         try:
@@ -584,11 +791,76 @@ class _AppKitWebView:
         except Exception:  # noqa: BLE001
             pass
 
+    @property
+    def can_go_forward(self) -> _CallableBool:
+        try:
+            return _CallableBool(bool(self._wk.canGoForward()))
+        except Exception:  # noqa: BLE001
+            return _CallableBool(False)
+
+    def go_forward(self) -> None:
+        try:
+            self._wk.goForward()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def current_url(self) -> str:
+        try:
+            url_obj = self._wk.URL()
+            if url_obj is None:
+                return ""
+            return str(url_obj.absoluteString() or "")
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _current_title(self) -> str:
+        try:
+            title = self._wk.title()
+            return "" if title is None else str(title)
+        except Exception:  # noqa: BLE001
+            return ""
+
     def _notify_nav_state(self) -> None:
         if self._on_nav_state is None:
             return
         try:
             self._on_nav_state()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _notify_url_change(self, url: str | None = None) -> None:
+        if self._on_url_change is None:
+            return
+        current = self.current_url() if url is None else str(url)
+        if not current or current == self._last_reported_url:
+            return
+        self._last_reported_url = current
+        try:
+            self._on_url_change(current)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _notify_title_change(self, title: str | None = None) -> None:
+        if self._on_title_change is None:
+            return
+        current = self._current_title() if title is None else str(title)
+        if not current or current == self._last_reported_title:
+            return
+        self._last_reported_title = current
+        try:
+            self._on_title_change(current)
+        except Exception:  # noqa: BLE001
+            pass
+
+    @staticmethod
+    def _open_external_url(url: str) -> None:
+        try:
+            from AppKit import NSWorkspace  # type: ignore
+            from Foundation import NSURL  # type: ignore
+
+            ns_url = NSURL.URLWithString_(str(url))
+            if ns_url is not None:
+                NSWorkspace.sharedWorkspace().openURL_(ns_url)
         except Exception:  # noqa: BLE001
             pass
 
@@ -613,13 +885,17 @@ class _AppKitWebView:
         if self._owner_key is not None:
             _AppKitWebView._delegate_owners.pop(self._owner_key, None)
             self._owner_key = None
-        try:
-            # A leaked KVO observer crashes on the next notification.
-            self._wk.removeObserver_forKeyPath_(self._delegate, "canGoBack")
-        except Exception:  # noqa: BLE001
-            pass
+        for key_path in list(self._kvo_key_paths):
+            try:
+                # A leaked KVO observer crashes on the next notification.
+                self._wk.removeObserver_forKeyPath_(self._delegate, key_path)
+            except Exception:  # noqa: BLE001
+                pass
+        self._kvo_key_paths.clear()
         try:
             self._wk.setNavigationDelegate_(None)
+            if hasattr(self._wk, "setUIDelegate_"):
+                self._wk.setUIDelegate_(None)
             self._wk.removeFromSuperview()
         except Exception:  # noqa: BLE001
             pass
@@ -629,7 +905,7 @@ class _AppKitWebView:
     def ns_web_view(self):
         return self._wk
 
-    # -- navigation delegate ------------------------------------------------------
+    # -- navigation / UI / download delegate -------------------------------------
 
     @classmethod
     def _delegate_class(cls):
@@ -648,30 +924,284 @@ class _AppKitWebView:
             pass
 
         def webView_decidePolicyForNavigationAction_decisionHandler_(  # noqa: N802
-                self, webview, action, handler):
+            self, webview, action, handler
+        ):
             owner = _AppKitWebView._delegate_owners.get(self._owner_key)
             url = ""
             try:
-                url = str(action.request().URL().absoluteString())
+                url = str(action.request().URL().absoluteString() or "")
             except Exception:  # noqa: BLE001
                 pass
-            if (owner is not None and owner._redirect_prefix
-                    and url.startswith(owner._redirect_prefix)):
+            if (
+                owner is not None
+                and owner._redirect_prefix
+                and url.startswith(owner._redirect_prefix)
+            ):
                 handler(0)  # WKNavigationActionPolicyCancel
                 if owner._on_redirect is not None:
                     owner._on_redirect(url)
                 return
+
+            if owner is not None and owner._allow_downloads:
+                should_download_fn = getattr(action, "shouldPerformDownload", None)
+                if callable(should_download_fn):
+                    try:
+                        if bool(should_download_fn()):
+                            handler(2)  # WKNavigationActionPolicyDownload
+                            return
+                    except Exception:  # noqa: BLE001
+                        pass
+
+            if owner is not None:
+                target_frame_fn = getattr(action, "targetFrame", None)
+                is_new_window = False
+                is_subframe = False
+                if callable(target_frame_fn):
+                    try:
+                        target_frame = target_frame_fn()
+                        if target_frame is None:
+                            is_new_window = True
+                        elif hasattr(target_frame, "isMainFrame") and not bool(target_frame.isMainFrame()):
+                            is_subframe = True
+                    except Exception:  # noqa: BLE001
+                        pass
+
+                if is_subframe:
+                    # Keep third-party iframes (Turnstile/SSO/embeds) in-page for web schemes,
+                    # without popping external browser tabs.
+                    decision = classify_webview_navigation(
+                        url,
+                        in_app_hosts=None,
+                        open_external_links=False,
+                        is_new_window=False,
+                    )
+                    handler(1 if decision == "allow" else 0)
+                    return
+
+                if owner._in_app_hosts is not None or is_new_window:
+                    decision = classify_webview_navigation(
+                        url,
+                        in_app_hosts=owner._in_app_hosts,
+                        open_external_links=owner._open_external_links,
+                        is_new_window=is_new_window,
+                    )
+                    if decision == "allow":
+                        handler(1)
+                        return
+                    if decision == "open_external":
+                        handler(0)
+                        owner._open_external_url(url)
+                        return
+                    handler(0)
+                    return
+
             handler(1)  # WKNavigationActionPolicyAllow
+
+        def webView_decidePolicyForNavigationResponse_decisionHandler_(  # noqa: N802
+            self, webview, response, handler
+        ):
+            owner = _AppKitWebView._delegate_owners.get(self._owner_key)
+            if owner is not None and owner._allow_downloads:
+                can_show_fn = getattr(response, "canShowMIMEType", None)
+                if callable(can_show_fn):
+                    try:
+                        if not bool(can_show_fn()):
+                            handler(2)  # WKNavigationResponsePolicyDownload
+                            return
+                    except Exception:  # noqa: BLE001
+                        pass
+            handler(1)  # WKNavigationResponsePolicyAllow
+
+        def webView_navigationAction_didBecomeDownload_(  # noqa: N802
+            self, webview, action, download
+        ):
+            try:
+                download.setDelegate_(self)
+            except Exception:  # noqa: BLE001
+                pass
+
+        def webView_navigationResponse_didBecomeDownload_(  # noqa: N802
+            self, webview, response, download
+        ):
+            try:
+                download.setDelegate_(self)
+            except Exception:  # noqa: BLE001
+                pass
+
+        def download_decideDestinationUsingResponse_suggestedFilename_completionHandler_(  # noqa: N802
+            self, download, response, suggested_filename, completion_handler
+        ):
+            try:
+                from Foundation import NSURL  # type: ignore
+
+                dest = unique_download_path(suggested_filename)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                completion_handler(NSURL.fileURLWithPath_(str(dest)))
+            except Exception:  # noqa: BLE001
+                try:
+                    completion_handler(None)
+                except Exception:  # noqa: BLE001
+                    pass
+
+        def downloadDidFinish_(self, download):  # noqa: N802
+            _ = download
+
+        def download_didFailWithError_resumeData_(self, download, error, resume_data):  # noqa: N802
+            _ = download, resume_data
+            print(f"[luvatrix] webview download failed: {error!r}", file=sys.stderr, flush=True)
+
+        def webView_didCommitNavigation_(self, webview, navigation):  # noqa: N802
+            _ = navigation
+            owner = _AppKitWebView._delegate_owners.get(self._owner_key)
+            if owner is not None:
+                owner._notify_url_change()
+                owner._notify_nav_state()
+
+        def webView_didFinishNavigation_(self, webview, navigation):  # noqa: N802
+            _ = navigation
+            owner = _AppKitWebView._delegate_owners.get(self._owner_key)
+            if owner is not None:
+                owner._notify_url_change()
+                owner._notify_title_change()
+                owner._notify_nav_state()
+
+        def webView_createWebViewWithConfiguration_forNavigationAction_windowFeatures_(  # noqa: N802
+            self, webview, configuration, action, window_features
+        ):
+            _ = configuration, window_features
+            owner = _AppKitWebView._delegate_owners.get(self._owner_key)
+            if owner is None:
+                return None
+            url = ""
+            try:
+                url = str(action.request().URL().absoluteString() or "")
+            except Exception:  # noqa: BLE001
+                pass
+            if owner._redirect_prefix and url.startswith(owner._redirect_prefix):
+                if owner._on_redirect is not None:
+                    owner._on_redirect(url)
+                return None
+            decision = classify_webview_navigation(
+                url,
+                in_app_hosts=owner._in_app_hosts,
+                open_external_links=owner._open_external_links,
+                is_new_window=True,
+            )
+            if decision == "allow":
+                owner.navigate(url)
+            elif decision == "open_external":
+                owner._open_external_url(url)
+            return None
+
+        def webView_runOpenPanelWithParameters_initiatedByFrame_completionHandler_(  # noqa: N802
+            self, webview, parameters, frame, completion_handler
+        ):
+            _ = webview, frame
+            owner = _AppKitWebView._delegate_owners.get(self._owner_key)
+            if owner is None or not owner._allow_file_uploads:
+                completion_handler(None)
+                return
+            try:
+                import AppKit  # type: ignore
+
+                panel = AppKit.NSOpenPanel.openPanel()
+                allows_multi = bool(
+                    parameters.allowsMultipleSelection()
+                    if hasattr(parameters, "allowsMultipleSelection")
+                    else False
+                )
+                allows_dirs = bool(
+                    parameters.allowsDirectories()
+                    if hasattr(parameters, "allowsDirectories")
+                    else False
+                )
+                panel.setCanChooseFiles_(True)
+                panel.setCanChooseDirectories_(allows_dirs)
+                panel.setAllowsMultipleSelection_(allows_multi)
+                ok_code = int(getattr(AppKit, "NSModalResponseOK", 1))
+                if int(panel.runModal()) == ok_code:
+                    completion_handler(list(panel.URLs()))
+                else:
+                    completion_handler(None)
+            except Exception:  # noqa: BLE001
+                completion_handler(None)
+
+        def webView_runJavaScriptAlertPanelWithMessage_initiatedByFrame_completionHandler_(  # noqa: N802
+            self, webview, message, frame, completion_handler
+        ):
+            _ = webview, frame
+            try:
+                import AppKit  # type: ignore
+
+                alert = AppKit.NSAlert.alloc().init()
+                alert.setMessageText_(str(message or ""))
+                alert.addButtonWithTitle_("OK")
+                alert.runModal()
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                completion_handler()
+
+        def webView_runJavaScriptConfirmPanelWithMessage_initiatedByFrame_completionHandler_(  # noqa: N802
+            self, webview, message, frame, completion_handler
+        ):
+            _ = webview, frame
+            confirmed = False
+            try:
+                import AppKit  # type: ignore
+
+                alert = AppKit.NSAlert.alloc().init()
+                alert.setMessageText_(str(message or ""))
+                alert.addButtonWithTitle_("OK")
+                alert.addButtonWithTitle_("Cancel")
+                ok_code = int(getattr(AppKit, "NSAlertFirstButtonReturn", 1000))
+                confirmed = int(alert.runModal()) == ok_code
+            except Exception:  # noqa: BLE001
+                confirmed = False
+            finally:
+                completion_handler(confirmed)
+
+        def webView_runJavaScriptTextInputPanelWithPrompt_defaultText_initiatedByFrame_completionHandler_(  # noqa: N802
+            self, webview, prompt, default_text, frame, completion_handler
+        ):
+            _ = webview, frame
+            result: str | None = None
+            try:
+                import AppKit  # type: ignore
+
+                alert = AppKit.NSAlert.alloc().init()
+                alert.setMessageText_(str(prompt or ""))
+                alert.addButtonWithTitle_("OK")
+                alert.addButtonWithTitle_("Cancel")
+                field = AppKit.NSTextField.alloc().initWithFrame_(
+                    AppKit.NSMakeRect(0.0, 0.0, 260.0, 24.0)
+                )
+                field.setStringValue_(str(default_text or ""))
+                alert.setAccessoryView_(field)
+                ok_code = int(getattr(AppKit, "NSAlertFirstButtonReturn", 1000))
+                if int(alert.runModal()) == ok_code:
+                    result = str(field.stringValue())
+            except Exception:  # noqa: BLE001
+                result = None
+            finally:
+                completion_handler(result)
 
         def initWithOwnerKey_(self, key):
             self._owner_key = key
             return self
 
         def observeValueForKeyPath_ofObject_change_context_(  # noqa: N802
-                self, key_path, _obj, _change, _ctx):
+            self, key_path, _obj, _change, _ctx
+        ):
             owner = _AppKitWebView._delegate_owners.get(self._owner_key)
-            if owner is not None and key_path == "canGoBack":
+            if owner is None:
+                return
+            if key_path == "canGoBack":
                 owner._notify_nav_state()
+            elif key_path == "title":
+                owner._notify_title_change()
+            elif key_path == "URL":
+                owner._notify_url_change()
 
         cls._DELEGATE_CLASS = type(
             name,
@@ -679,6 +1209,28 @@ class _AppKitWebView:
             {
                 "webView_decidePolicyForNavigationAction_decisionHandler_":
                     webView_decidePolicyForNavigationAction_decisionHandler_,
+                "webView_decidePolicyForNavigationResponse_decisionHandler_":
+                    webView_decidePolicyForNavigationResponse_decisionHandler_,
+                "webView_navigationAction_didBecomeDownload_":
+                    webView_navigationAction_didBecomeDownload_,
+                "webView_navigationResponse_didBecomeDownload_":
+                    webView_navigationResponse_didBecomeDownload_,
+                "download_decideDestinationUsingResponse_suggestedFilename_completionHandler_":
+                    download_decideDestinationUsingResponse_suggestedFilename_completionHandler_,
+                "downloadDidFinish_": downloadDidFinish_,
+                "download_didFailWithError_resumeData_": download_didFailWithError_resumeData_,
+                "webView_didCommitNavigation_": webView_didCommitNavigation_,
+                "webView_didFinishNavigation_": webView_didFinishNavigation_,
+                "webView_createWebViewWithConfiguration_forNavigationAction_windowFeatures_":
+                    webView_createWebViewWithConfiguration_forNavigationAction_windowFeatures_,
+                "webView_runOpenPanelWithParameters_initiatedByFrame_completionHandler_":
+                    webView_runOpenPanelWithParameters_initiatedByFrame_completionHandler_,
+                "webView_runJavaScriptAlertPanelWithMessage_initiatedByFrame_completionHandler_":
+                    webView_runJavaScriptAlertPanelWithMessage_initiatedByFrame_completionHandler_,
+                "webView_runJavaScriptConfirmPanelWithMessage_initiatedByFrame_completionHandler_":
+                    webView_runJavaScriptConfirmPanelWithMessage_initiatedByFrame_completionHandler_,
+                "webView_runJavaScriptTextInputPanelWithPrompt_defaultText_initiatedByFrame_completionHandler_":
+                    webView_runJavaScriptTextInputPanelWithPrompt_defaultText_initiatedByFrame_completionHandler_,
                 "observeValueForKeyPath_ofObject_change_context_":
                     observeValueForKeyPath_ofObject_change_context_,
                 "initWithOwnerKey_": initWithOwnerKey_,

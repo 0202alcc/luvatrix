@@ -149,6 +149,7 @@ class MacOSMetalBackend:
     bar_color_rgba: tuple[int, int, int, int] = field(default=(0, 0, 0, 255))
     resizable: bool = field(default=True)
     icon_path: str | None = field(default=None)
+    titlebar_style: str = field(default="default")
     _state: _MetalState | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -170,6 +171,7 @@ class MacOSMetalBackend:
                 lock_window_size=not self.resizable,
                 bar_color_rgba=self.bar_color_rgba,
                 icon_path=self.icon_path,
+                titlebar_style=self.titlebar_style,
             )
             layer = window_handle.layer
 

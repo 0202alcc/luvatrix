@@ -214,6 +214,15 @@ _STANDARD_EDIT_MENU_ITEMS: tuple[tuple[str, str, str], ...] = (
     ("Select All", "selectAll:", "a"),
 )
 
+# Standard View-menu navigation items: nil target dispatches down the responder
+# chain so focused WKWebView controls handle Cmd+R (reload), Cmd+[ (back), and
+# Cmd+] (forward) natively.
+_STANDARD_VIEW_MENU_ITEMS: tuple[tuple[str, str, str], ...] = (
+    ("Reload", "reload:", "r"),
+    ("Back", "goBack:", "["),
+    ("Forward", "goForward:", "]"),
+)
+
 
 class MacOSWindowSystem(Protocol):
     def create_window(
@@ -247,6 +256,8 @@ class AppKitWindowSystem:
 
     def __init__(self) -> None:
         self._menu_targets: list[object] = []
+        self._window_delegates: dict[int, object] = {}
+        self._window_titlebar_meta: dict[int, tuple[TitlebarStyle, tuple[float, float] | None]] = {}
 
     def _imports(self):
         try:
@@ -382,6 +393,7 @@ class AppKitWindowSystem:
             frame, style, ns["NSBackingStoreBuffered"], False
         )
         window.setTitle_(title)
+        self._window_titlebar_meta[id(window)] = (normalized_titlebar, normalized_inset)
         self.apply_titlebar_style(
             window,
             normalized_titlebar,
@@ -583,8 +595,59 @@ class AppKitWindowSystem:
         except Exception:
             return None
 
+    def attach_resize_callback(
+        self,
+        handle: MacOSWindowHandle,
+        callback: Callable[[float, float], None] | None,
+    ) -> None:
+        """Attach or detach an NSWindowDelegate that fires on live window resize."""
+        window = handle.window
+        win_key = id(window)
+        if callback is None:
+            prev = self._window_delegates.pop(win_key, None)
+            if prev is not None and hasattr(window, "setDelegate_"):
+                try:
+                    window.setDelegate_(None)
+                except Exception:  # noqa: BLE001
+                    pass
+            return
+
+        meta = self._window_titlebar_meta.get(win_key)
+
+        def _reapply_titlebar(win: object) -> None:
+            if meta is None:
+                return
+            style, inset = meta
+            if style == "hidden_inset":
+                self._apply_traffic_light_buttons(
+                    win,
+                    style,
+                    constants=self._load_titlebar_constants(),
+                    inset=inset,
+                )
+
+        delegate = _WindowResizeDelegate.alloc().initWithCallback_titlebarReapply_(
+            callback,
+            _reapply_titlebar,
+        )
+        self._window_delegates[win_key] = delegate
+        if hasattr(window, "setDelegate_"):
+            try:
+                window.setDelegate_(delegate)
+            except Exception:  # noqa: BLE001
+                pass
+
     def destroy_window(self, handle: MacOSWindowHandle) -> None:
         window = handle.window
+        win_key = id(window)
+        self._window_titlebar_meta.pop(win_key, None)
+        if win_key in self._window_delegates:
+            self._window_delegates.pop(win_key, None)
+            if hasattr(window, "setDelegate_"):
+                try:
+                    window.setDelegate_(None)
+                except Exception:  # noqa: BLE001
+                    pass
         try:
             window.orderOut_(None)
             window.close()
@@ -636,6 +699,12 @@ class AppKitWindowSystem:
                 self._populate_debug_section(section_menu=section_menu, menu_config=menu_config)
             elif section == "Edit":
                 for title, action, key_equivalent in _STANDARD_EDIT_MENU_ITEMS:
+                    item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+                        title, action, key_equivalent
+                    )
+                    section_menu.addItem_(item)
+            elif section == "View":
+                for title, action, key_equivalent in _STANDARD_VIEW_MENU_ITEMS:
                     item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
                         title, action, key_equivalent
                     )
@@ -717,4 +786,69 @@ class _MenuActionTarget:
         try:
             self._callback(str(self._action_id))
         except Exception:
+            return
+
+
+_WINDOW_RESIZE_DELEGATE_CLASS_NAME = "_LuvatrixWindowResizeDelegate"
+_WINDOW_RESIZE_DELEGATE_CLASS: type[object] | None = None
+
+
+def _resolve_window_resize_delegate_class() -> type[object] | None:
+    global _WINDOW_RESIZE_DELEGATE_CLASS
+    if _WINDOW_RESIZE_DELEGATE_CLASS is not None:
+        return _WINDOW_RESIZE_DELEGATE_CLASS
+    try:
+        from Foundation import NSObject  # type: ignore
+    except Exception:
+        return None
+    try:
+        import objc  # type: ignore
+
+        existing = objc.lookUpClass(_WINDOW_RESIZE_DELEGATE_CLASS_NAME)
+        if existing is not None:
+            _WINDOW_RESIZE_DELEGATE_CLASS = existing
+            return existing
+    except Exception:
+        pass
+    dynamic = type(
+        _WINDOW_RESIZE_DELEGATE_CLASS_NAME,
+        (NSObject,),
+        {
+            "initWithCallback_titlebarReapply_": _WindowResizeDelegate.initWithCallback_titlebarReapply_,
+            "windowDidResize_": _WindowResizeDelegate.windowDidResize_,
+        },
+    )
+    _WINDOW_RESIZE_DELEGATE_CLASS = dynamic
+    return dynamic
+
+
+class _WindowResizeDelegate:
+    @classmethod
+    def alloc(cls):
+        target_cls = _resolve_window_resize_delegate_class()
+        if target_cls is None:
+            return cls()
+        return target_cls.alloc()
+
+    def initWithCallback_titlebarReapply_(self, callback, titlebar_reapply):
+        self._callback = callback
+        self._titlebar_reapply = titlebar_reapply
+        return self
+
+    def windowDidResize_(self, notification) -> None:
+        try:
+            window = notification.object() if hasattr(notification, "object") else None
+            if window is None:
+                return
+            if callable(self._titlebar_reapply):
+                self._titlebar_reapply(window)
+            content_view = window.contentView() if hasattr(window, "contentView") else None
+            if content_view is None:
+                return
+            rect = content_view.bounds() if hasattr(content_view, "bounds") else content_view.frame()
+            w = float(rect.size.width)
+            h = float(rect.size.height)
+            if w > 0.0 and h > 0.0 and math.isfinite(w) and math.isfinite(h):
+                self._callback(w, h)
+        except Exception:  # noqa: BLE001
             return

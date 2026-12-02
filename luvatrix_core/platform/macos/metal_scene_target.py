@@ -13,6 +13,7 @@ import tempfile
 import time
 import zlib
 from dataclasses import dataclass, field
+from typing import Callable
 
 from luvatrix_core import accel
 from luvatrix_core.core.debug_capture import build_screenshot_artifact_bundle
@@ -367,8 +368,10 @@ class MacOSMetalSceneBackend:
     bar_color_rgba: tuple[int, int, int, int] = (0, 0, 0, 255)
     resizable: bool = True
     icon_path: str | None = None
+    titlebar_style: str = "default"
     preferred_fps: int = 120
     _state: _MacOSMetalSceneState | None = field(default=None, init=False, repr=False)
+    _resize_callback: Callable[[float, float], None] | None = field(default=None, init=False, repr=False)
     _present_commits: int = field(default=0, init=False, repr=False)
     _slow_frame_count: int = field(default=0, init=False, repr=False)
     _last_frame_ms: float = field(default=0.0, init=False, repr=False)
@@ -415,7 +418,12 @@ class MacOSMetalSceneBackend:
                 lock_window_size=not self.resizable,
                 bar_color_rgba=self.bar_color_rgba,
                 icon_path=self.icon_path,
+                titlebar_style=self.titlebar_style,
             )
+            if self._resize_callback is not None:
+                attacher = getattr(self.window_system, "attach_resize_callback", None)
+                if callable(attacher):
+                    attacher(window_handle, self._resize_callback)
             layer = window_handle.layer
             device = Metal.MTLCreateSystemDefaultDevice()
             if device is None:
@@ -489,6 +497,32 @@ class MacOSMetalSceneBackend:
         state = self._state
         return state.window_handle if state is not None else None
 
+    def set_resize_callback(self, callback: Callable[[float, float], None] | None) -> None:
+        self._resize_callback = callback
+        state = self._state
+        if state is not None:
+            attacher = getattr(state.window_system, "attach_resize_callback", None)
+            if callable(attacher):
+                attacher(state.window_handle, callback)
+
+    def content_size(self) -> tuple[float, float] | None:
+        state = self._state
+        if state is None:
+            return None
+        try:
+            window = state.window_handle.window
+            content_view = window.contentView() if hasattr(window, "contentView") else None
+            if content_view is None:
+                return None
+            rect = content_view.bounds() if hasattr(content_view, "bounds") else content_view.frame()
+            w = float(rect.size.width)
+            h = float(rect.size.height)
+            if w > 0.0 and h > 0.0 and math.isfinite(w) and math.isfinite(h):
+                return (w, h)
+        except Exception:  # noqa: BLE001
+            return None
+        return None
+
     @property
     def last_backing_scale(self) -> float:
         """Most recent window backingScaleFactor seen while sizing the layer.
@@ -508,6 +542,14 @@ class MacOSMetalSceneBackend:
 
             self._latest_frame = frame
             started = time.perf_counter()
+            if self.resizable:
+                live_size = self.content_size()
+                if live_size is not None:
+                    live_w = max(1, int(round(live_size[0])))
+                    live_h = max(1, int(round(live_size[1])))
+                    if live_w != context.width or live_h != context.height:
+                        context.width = live_w
+                        context.height = live_h
             scale = _resize_layer_for_window(
                 state.window_handle.layer, state.window_handle, context.width, context.height,
                 _log_state=state.layer_log_state,
@@ -1146,6 +1188,30 @@ class MacOSMetalSceneTarget(SceneRenderTarget):
 
     def should_close(self) -> bool:
         return self._started and self.backend.should_close()
+
+    @property
+    def resizable(self) -> bool:
+        return bool(getattr(self.backend, "resizable", False))
+
+    def content_size(self) -> tuple[float, float] | None:
+        if not self._started:
+            return None
+        getter = getattr(self.backend, "content_size", None)
+        return getter() if callable(getter) else None
+
+    def update_size(self, width: float, height: float) -> None:
+        w = max(1, int(round(float(width))))
+        h = max(1, int(round(float(height))))
+        self.width = w
+        self.height = h
+        if self._context is not None:
+            self._context.width = w
+            self._context.height = h
+
+    def set_resize_callback(self, callback: Callable[[float, float], None] | None) -> None:
+        setter = getattr(self.backend, "set_resize_callback", None)
+        if callable(setter):
+            setter(callback)
 
     def consume_telemetry(self) -> dict[str, int]:
         return self.backend.consume_telemetry()

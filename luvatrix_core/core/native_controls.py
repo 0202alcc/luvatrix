@@ -17,9 +17,156 @@ events inside a native control's frame must not also trigger scene hits.
 """
 from __future__ import annotations
 
-from typing import Callable, Protocol, runtime_checkable
+from pathlib import Path, PurePosixPath
+from typing import Callable, Literal, Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
 from luvatrix_core.core.hdi_thread import HDIEvent, HDIEventSource
+
+
+SAFARI_MACOS_USER_AGENT: str = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+    "Version/18.0 Safari/605.1.15"
+)
+
+_INLINE_WEBVIEW_SCHEMES: frozenset[str] = frozenset({"about", "blob", "data"})
+_HTTP_WEBVIEW_SCHEMES: frozenset[str] = frozenset({"http", "https"})
+_DEFAULT_EXTERNAL_SCHEMES: tuple[str, ...] = ("mailto",)
+
+
+def resolve_webview_user_agent(custom_user_agent: str | None) -> str | None:
+    """Resolve ``custom_user_agent`` into a concrete User-Agent header or ``None``."""
+    if custom_user_agent is None or not isinstance(custom_user_agent, str):
+        return None
+    stripped = custom_user_agent.strip()
+    if not stripped:
+        return None
+    if stripped.lower() == "safari":
+        return SAFARI_MACOS_USER_AGENT
+    return stripped
+
+
+def host_matches_pattern(host: str, pattern: str) -> bool:
+    """Return True if ``host`` matches an exact host or ``*.domain`` wildcard suffix."""
+    if not isinstance(host, str) or not isinstance(pattern, str):
+        return False
+    norm_host = host.strip().lower().rstrip(".")
+    norm_pattern = pattern.strip().lower().rstrip(".")
+    if not norm_host or not norm_pattern:
+        return False
+    if norm_pattern.startswith("*."):
+        suffix = norm_pattern[2:]
+        if not suffix or "*" in suffix or any(ch.isspace() for ch in suffix):
+            return False
+        return norm_host.endswith("." + suffix) and len(norm_host) > len(suffix) + 1
+    if "*" in norm_pattern:
+        return False
+    return norm_host == norm_pattern
+
+
+def classify_webview_navigation(
+    url: str | None,
+    *,
+    in_app_hosts: tuple[str, ...] | list[str] | None = None,
+    open_external_links: bool = True,
+    is_new_window: bool = False,
+    allowed_external_schemes: tuple[str, ...] = _DEFAULT_EXTERNAL_SCHEMES,
+) -> Literal["allow", "open_external", "block"]:
+    """Decide whether a WebView navigation stays in-app, opens externally, or is blocked."""
+    if not isinstance(url, str):
+        return "block"
+    raw = url.strip()
+    if not raw or any(ch.isspace() for ch in raw):
+        return "block"
+    try:
+        parsed = urlsplit(raw)
+        scheme = (parsed.scheme or "").lower()
+        hostname = parsed.hostname
+    except ValueError:
+        return "block"
+
+    if not scheme:
+        return "block"
+    if scheme in _INLINE_WEBVIEW_SCHEMES:
+        return "allow"
+
+    if scheme in _HTTP_WEBVIEW_SCHEMES:
+        host = (hostname or "").strip().lower().rstrip(".")
+        if not host:
+            return "block"
+        if in_app_hosts is None:
+            if is_new_window:
+                return "open_external" if open_external_links else "block"
+            return "allow"
+        if any(host_matches_pattern(host, pat) for pat in in_app_hosts):
+            return "allow"
+        return "open_external" if open_external_links else "block"
+
+    allowed_ext = {s.strip().lower() for s in allowed_external_schemes if isinstance(s, str) and s.strip()}
+    if scheme in allowed_ext:
+        return "open_external" if open_external_links else "block"
+    return "block"
+
+
+def unique_download_path(
+    suggested_filename: str | None,
+    *,
+    download_dir: Path | str | None = None,
+) -> Path:
+    """Return a non-clobbering, path-traversal-safe path inside ``download_dir``."""
+    base_dir = Path(download_dir) if download_dir is not None else (Path.home() / "Downloads")
+    raw = "" if not isinstance(suggested_filename, str) else suggested_filename
+    normalized = raw.replace("\\", "/")
+    leaf = PurePosixPath(normalized).name
+    cleaned = "".join(ch for ch in leaf if ord(ch) >= 32 and ch != "\x7f").strip()
+    cleaned = cleaned.lstrip(".")
+    if not cleaned or cleaned in {".", ".."}:
+        cleaned = "download"
+
+    candidate = base_dir / cleaned
+    if not candidate.exists():
+        return candidate
+
+    stem = Path(cleaned).stem
+    suffix = Path(cleaned).suffix
+    if not stem:
+        stem = "download"
+    index = 1
+    while True:
+        numbered = base_dir / f"{stem} ({index}){suffix}"
+        if not numbered.exists():
+            return numbered
+        index += 1
+
+
+class _CallableBool:
+    """Boolean-compatible value that can also be invoked as a zero-arg method.
+
+    Supports both method-style calls (``view.can_go_back()``) and legacy
+    property-style reads (``bool(view.can_go_back)``, ``if view.can_go_back:``).
+    """
+
+    __slots__ = ("_value",)
+
+    def __init__(self, value: bool) -> None:
+        self._value = bool(value)
+
+    def __call__(self) -> bool:
+        return self._value
+
+    def __bool__(self) -> bool:
+        return self._value
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _CallableBool):
+            return self._value == other._value
+        if isinstance(other, bool):
+            return self._value == other
+        return NotImplemented
+
+    def __repr__(self) -> str:
+        return repr(self._value)
 
 
 @runtime_checkable
@@ -172,24 +319,37 @@ class NativeButton(Protocol):
 class NativeWebView(Protocol):
     """Handle for one embedded native web view (e.g. WKWebView).
 
-    Used for embedded OAuth: the app loads the provider's authorize page, and
-    the bridge cancels any navigation matching ``redirect_prefix`` and reports
-    the full URL instead — credentials never touch app code. Coordinates are
-    window-local, top-left origin, logical points.
+    Supports full-bleed desktop web apps as well as embedded OAuth flows.
+    Coordinates are window-local, top-left origin, logical points.
     """
 
     @property
     def frame(self) -> tuple[float, float, float, float]: ...
 
+    def navigate(self, url: str) -> None: ...
+
     def load_url(self, url: str) -> None: ...
 
-    @property
+    def reload(self) -> None: ...
+
     def can_go_back(self) -> bool:
         """True when the view has page history to step back through."""
         ...
 
     def go_back(self) -> None:
         """Step back one page in the view's history (no-op when none)."""
+        ...
+
+    def can_go_forward(self) -> bool:
+        """True when the view has forward page history."""
+        ...
+
+    def go_forward(self) -> None:
+        """Step forward one page in the view's history (no-op when none)."""
+        ...
+
+    def current_url(self) -> str:
+        """Return the view's current URL string, or empty string if none."""
         ...
 
     def set_frame(self, x: float, y: float, width: float, height: float) -> None: ...
@@ -215,15 +375,31 @@ class NativeControlBridge(Protocol):
 
     def create_web_view(
         self,
+        x: float = 0.0,
+        y: float = 0.0,
+        width: float = 0.0,
+        height: float = 0.0,
+        url: str | None = None,
         *,
-        x: float,
-        y: float,
-        width: float,
-        height: float,
-        redirect_prefix: str = "",
+        redirect_prefix: str | None = None,
         on_redirect: Callable[[str], None] | None = None,
         on_navigation_state: Callable[[], None] | None = None,
+        persistent: bool = True,
+        in_app_hosts: tuple[str, ...] | list[str] | None = None,
+        open_external_links: bool = True,
+        allow_file_uploads: bool = True,
+        allow_downloads: bool = True,
+        allow_back_forward_gestures: bool = True,
+        custom_user_agent: str | None = None,
+        inspectable: bool = True,
+        on_url_change: Callable[[str], None] | None = None,
+        on_title_change: Callable[[str], None] | None = None,
+        fill_window: bool = False,
     ) -> NativeWebView: ...
+
+    def set_window_title(self, title: str) -> None: ...
+
+    def set_logical_extent(self, width: float, height: float) -> None: ...
 
     def create_button(
         self,
@@ -364,28 +540,81 @@ class _NullNativeButton:
 class _NullWebView:
     """In-memory stand-in for a web view on unsupported hosts."""
 
-    def __init__(self, *, x, y, width, height, redirect_prefix, on_redirect,
-                 on_navigation_state=None) -> None:
-        self.frame = (x, y, width, height)
-        self.redirect_prefix = redirect_prefix
+    def __init__(
+        self,
+        *,
+        x,
+        y,
+        width,
+        height,
+        url=None,
+        redirect_prefix=None,
+        on_redirect=None,
+        on_navigation_state=None,
+        persistent=True,
+        in_app_hosts=None,
+        open_external_links=True,
+        allow_file_uploads=True,
+        allow_downloads=True,
+        allow_back_forward_gestures=True,
+        custom_user_agent=None,
+        inspectable=True,
+        on_url_change=None,
+        on_title_change=None,
+        fill_window=False,
+    ) -> None:
+        self.frame = (float(x), float(y), float(width), float(height))
+        self.redirect_prefix = redirect_prefix or ""
         self._on_redirect = on_redirect
         self._on_navigation_state = on_navigation_state
+        self.persistent = bool(persistent)
+        self.in_app_hosts = None if in_app_hosts is None else tuple(in_app_hosts)
+        self.open_external_links = bool(open_external_links)
+        self.allow_file_uploads = bool(allow_file_uploads)
+        self.allow_downloads = bool(allow_downloads)
+        self.allow_back_forward_gestures = bool(allow_back_forward_gestures)
+        self.custom_user_agent = resolve_webview_user_agent(custom_user_agent)
+        self.inspectable = bool(inspectable)
+        self._on_url_change = on_url_change
+        self._on_title_change = on_title_change
+        self.fill_window = bool(fill_window)
         self.is_visible = True
         self.destroyed = False
         self.loaded_urls: list[str] = []
+        self._current_url = ""
+        if url:
+            self.navigate(str(url))
+
+    def navigate(self, url: str) -> None:
+        target = str(url)
+        self.loaded_urls.append(target)
+        self._current_url = target
 
     def load_url(self, url: str) -> None:
-        self.loaded_urls.append(url)
+        self.navigate(url)
+
+    def reload(self) -> None:
+        pass
 
     @property
-    def can_go_back(self) -> bool:
-        return False
+    def can_go_back(self) -> _CallableBool:
+        return _CallableBool(False)
 
     def go_back(self) -> None:
         pass
 
+    @property
+    def can_go_forward(self) -> _CallableBool:
+        return _CallableBool(False)
+
+    def go_forward(self) -> None:
+        pass
+
+    def current_url(self) -> str:
+        return self._current_url
+
     def set_frame(self, x: float, y: float, width: float, height: float) -> None:
-        self.frame = (x, y, width, height)
+        self.frame = (float(x), float(y), float(width), float(height))
 
     def show(self) -> None:
         self.is_visible = True
@@ -408,16 +637,56 @@ class NullNativeControlBridge:
     def available(self) -> bool:
         return False
 
-    def create_web_view(self, **kwargs) -> _NullWebView:
+    def create_web_view(
+        self,
+        x: float = 0.0,
+        y: float = 0.0,
+        width: float = 0.0,
+        height: float = 0.0,
+        url: str | None = None,
+        *,
+        redirect_prefix: str | None = None,
+        on_redirect: Callable[[str], None] | None = None,
+        on_navigation_state: Callable[[], None] | None = None,
+        persistent: bool = True,
+        in_app_hosts: tuple[str, ...] | list[str] | None = None,
+        open_external_links: bool = True,
+        allow_file_uploads: bool = True,
+        allow_downloads: bool = True,
+        allow_back_forward_gestures: bool = True,
+        custom_user_agent: str | None = None,
+        inspectable: bool = True,
+        on_url_change: Callable[[str], None] | None = None,
+        on_title_change: Callable[[str], None] | None = None,
+        fill_window: bool = False,
+    ) -> _NullWebView:
         return _NullWebView(
-            x=kwargs.get("x", 0.0),
-            y=kwargs.get("y", 0.0),
-            width=kwargs.get("width", 0.0),
-            height=kwargs.get("height", 0.0),
-            redirect_prefix=kwargs.get("redirect_prefix", ""),
-            on_redirect=kwargs.get("on_redirect"),
-            on_navigation_state=kwargs.get("on_navigation_state"),
+            x=x,
+            y=y,
+            width=width,
+            height=height,
+            url=url,
+            redirect_prefix=redirect_prefix,
+            on_redirect=on_redirect,
+            on_navigation_state=on_navigation_state,
+            persistent=persistent,
+            in_app_hosts=in_app_hosts,
+            open_external_links=open_external_links,
+            allow_file_uploads=allow_file_uploads,
+            allow_downloads=allow_downloads,
+            allow_back_forward_gestures=allow_back_forward_gestures,
+            custom_user_agent=custom_user_agent,
+            inspectable=inspectable,
+            on_url_change=on_url_change,
+            on_title_change=on_title_change,
+            fill_window=fill_window,
         )
+
+    def set_window_title(self, title: str) -> None:
+        self._last_window_title = str(title)
+
+    def set_logical_extent(self, width: float, height: float) -> None:
+        self._last_logical_extent = (float(width), float(height))
 
     def create_button(self, **kwargs) -> _NullNativeButton:
         return _NullNativeButton(

@@ -95,6 +95,14 @@ class HDIThread:
         """Wake the background HDI polling loop immediately when input arrives."""
         self._wakeup.set()
 
+    def set_target_extent(self, width: float, height: float) -> None:
+        """Update the logical target extent used for pointer normalization on live resize."""
+        w = float(width)
+        h = float(height)
+        if w <= 0.0 or h <= 0.0 or not (math.isfinite(w) and math.isfinite(h)):
+            return
+        self._target_extent_provider = lambda _w=w, _h=h: (_w, _h)
+
     def _attach_source_wakeup(self) -> None:
         setter = getattr(self._source, "set_wakeup_callback", None)
         if callable(setter):

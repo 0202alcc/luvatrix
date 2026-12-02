@@ -230,7 +230,8 @@ class TestNullBridgeGlass:
         bridge = NullNativeControlBridge()
         view = bridge.create_web_view(x=0, y=0, width=1280, height=800,
                                       on_navigation_state=lambda: None)
-        assert view.can_go_back is False
+        assert view.can_go_back() is False
+        assert bool(view.can_go_back) is False
         view.go_back()  # inert, must not raise
         view.destroy()
 
@@ -954,10 +955,12 @@ class TestAppKitWebViews:
         states = []
         view = bridge.create_web_view(
             x=0, y=0, width=1280, height=800,
-            on_navigation_state=lambda: states.append(view.can_go_back))
-        assert view.can_go_back is False
+            on_navigation_state=lambda: states.append(bool(view.can_go_back)))
+        assert view.can_go_back() is False
+        assert bool(view.can_go_back) is False
         view._wk.set_can_go_back(True)
-        assert view.can_go_back is True
+        assert view.can_go_back() is True
+        assert bool(view.can_go_back) is True
         assert states == [True]  # KVO change notified the app callback
         view.go_back()
         assert view._wk.went_back == 1

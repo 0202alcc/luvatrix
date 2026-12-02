@@ -189,8 +189,11 @@ class AppManifest:
     min_runtime_protocol_version: str | None = None
     max_runtime_protocol_version: str | None = None
     debug_policy: AppDebugPolicy = field(default_factory=AppDebugPolicy)
+    display_width: int | None = None
+    display_height: int | None = None
     display_native_width: int | None = None
     display_native_height: int | None = None
+    display_resizable: bool | None = None
     display_title: str | None = None
     display_icon: str | None = None
     display_bar_color_rgba: tuple[int, int, int, int] = (0, 0, 0, 255)
@@ -279,6 +282,37 @@ class AppContext:
     @property
     def display_height_px(self) -> float:
         return float(self.logical_height_px if self.logical_height_px is not None else self.matrix.height)
+
+    def set_logical_size(self, width: float, height: float) -> bool:
+        """Update logical viewport dimensions after a live window resize.
+
+        Returns True when the dimensions actually changed.
+        """
+        w = float(width)
+        h = float(height)
+        if w <= 0.0 or h <= 0.0 or w != w or h != h:
+            return False
+        cur_w = float(self.logical_width_px) if self.logical_width_px is not None else float(self.matrix.width)
+        cur_h = float(self.logical_height_px) if self.logical_height_px is not None else float(self.matrix.height)
+        if abs(cur_w - w) <= 1e-6 and abs(cur_h - h) <= 1e-6:
+            return False
+        self.logical_width_px = w
+        self.logical_height_px = h
+        if self.coordinate_frames is not None:
+            setter = getattr(self.coordinate_frames, "set_viewport", None)
+            if callable(setter):
+                setter(max(1, int(round(w))), max(1, int(round(h))))
+        return True
+
+    def set_window_title(self, title: str) -> None:
+        """Update the host window title when a native control bridge is active."""
+        from .native_controls import active_native_control_bridge
+
+        bridge = active_native_control_bridge()
+        if bridge is not None:
+            setter = getattr(bridge, "set_window_title", None)
+            if callable(setter):
+                setter(str(title))
 
     def submit_write_batch(self, batch: WriteBatch) -> CallBlitEvent:
         self._require_capability("window.write")
@@ -1190,6 +1224,66 @@ class AppContext:
         )
 
 
+@dataclass(frozen=True)
+class AppDisplayConfig:
+    """Parsed ``[display]`` section fields used for pre-launch window sizing."""
+
+    width: int | None = None
+    height: int | None = None
+    native_width: int | None = None
+    native_height: int | None = None
+    resizable: bool | None = None
+    bar_color_rgba: tuple[int, int, int, int] = (0, 0, 0, 255)
+    title: str | None = None
+    icon: str | None = None
+
+
+def _coerce_optional_positive_int(value: object, field_name: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{field_name} must be a positive integer")
+    return int(value)
+
+
+def _coerce_optional_bool(value: object, field_name: str) -> bool | None:
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise ValueError(f"{field_name} must be a boolean")
+    return value
+
+
+def read_app_display_spec(app_dir: str | Path) -> AppDisplayConfig:
+    """Read the full ``[display]`` configuration from ``app.toml``."""
+    toml_path = Path(app_dir) / "app.toml"
+    if not toml_path.exists():
+        return AppDisplayConfig()
+    with toml_path.open("rb") as f:
+        raw = tomllib.load(f)
+    d = raw.get("display", {})
+    if not isinstance(d, dict):
+        return AppDisplayConfig()
+    width = _coerce_optional_positive_int(d.get("width"), "display.width") if "width" in d else None
+    height = _coerce_optional_positive_int(d.get("height"), "display.height") if "height" in d else None
+    native_w = _coerce_optional_positive_int(d.get("native_width"), "display.native_width") if "native_width" in d else None
+    native_h = _coerce_optional_positive_int(d.get("native_height"), "display.native_height") if "native_height" in d else None
+    resizable = _coerce_optional_bool(d.get("resizable"), "display.resizable") if "resizable" in d else None
+    bar = d.get("bar_color_rgba", [0, 0, 0, 255])
+    title = str(d["title"]) if "title" in d else None
+    icon = str(d["icon"]) if "icon" in d else None
+    return AppDisplayConfig(
+        width=width,
+        height=height,
+        native_width=native_w,
+        native_height=native_h,
+        resizable=resizable,
+        bar_color_rgba=(int(bar[0]), int(bar[1]), int(bar[2]), int(bar[3])),
+        title=title,
+        icon=icon,
+    )
+
+
 def read_app_display_config(
     app_dir: str | Path,
 ) -> tuple[int | None, int | None, tuple[int, int, int, int], str | None, str | None]:
@@ -1199,18 +1293,8 @@ def read_app_display_config(
     before constructing UnifiedRuntime.  Returns (None, None, (0,0,0,255), None, None)
     when the [display] section is absent or the file does not exist.
     """
-    toml_path = Path(app_dir) / "app.toml"
-    if not toml_path.exists():
-        return None, None, (0, 0, 0, 255), None, None
-    with toml_path.open("rb") as f:
-        raw = tomllib.load(f)
-    d = raw.get("display", {})
-    w = int(d["native_width"]) if "native_width" in d else None
-    h = int(d["native_height"]) if "native_height" in d else None
-    bar = d.get("bar_color_rgba", [0, 0, 0, 255])
-    title = str(d["title"]) if "title" in d else None
-    icon = str(d["icon"]) if "icon" in d else None
-    return w, h, (int(bar[0]), int(bar[1]), int(bar[2]), int(bar[3])), title, icon
+    spec = read_app_display_spec(app_dir)
+    return spec.native_width, spec.native_height, spec.bar_color_rgba, spec.title, spec.icon
 
 
 class AppRuntime:
@@ -1277,8 +1361,33 @@ class AppRuntime:
         )
         debug_policy = _coerce_debug_policy(raw.get("debug_policy", None))
         display_raw = raw.get("display", {})
-        display_native_width = int(display_raw["native_width"]) if "native_width" in display_raw else None
-        display_native_height = int(display_raw["native_height"]) if "native_height" in display_raw else None
+        if not isinstance(display_raw, dict):
+            raise ValueError("display must be a table/object")
+        display_width = (
+            _coerce_optional_positive_int(display_raw.get("width"), "display.width")
+            if "width" in display_raw
+            else None
+        )
+        display_height = (
+            _coerce_optional_positive_int(display_raw.get("height"), "display.height")
+            if "height" in display_raw
+            else None
+        )
+        display_native_width = (
+            _coerce_optional_positive_int(display_raw.get("native_width"), "display.native_width")
+            if "native_width" in display_raw
+            else None
+        )
+        display_native_height = (
+            _coerce_optional_positive_int(display_raw.get("native_height"), "display.native_height")
+            if "native_height" in display_raw
+            else None
+        )
+        display_resizable = (
+            _coerce_optional_bool(display_raw.get("resizable"), "display.resizable")
+            if "resizable" in display_raw
+            else None
+        )
         display_title = _coerce_optional_str(display_raw.get("title"), "display.title")
         display_icon = _coerce_optional_str(display_raw.get("icon"), "display.icon")
         bar_raw = display_raw.get("bar_color_rgba", [0, 0, 0, 255])
@@ -1310,8 +1419,11 @@ class AppRuntime:
             min_runtime_protocol_version=min_runtime_protocol_version,
             max_runtime_protocol_version=max_runtime_protocol_version,
             debug_policy=debug_policy,
+            display_width=display_width,
+            display_height=display_height,
             display_native_width=display_native_width,
             display_native_height=display_native_height,
+            display_resizable=display_resizable,
             display_title=display_title,
             display_icon=display_icon,
             display_bar_color_rgba=display_bar_color_rgba,
@@ -1347,7 +1459,11 @@ class AppRuntime:
         resolved = self.resolve_variant(app_path, manifest)
         if resolved.entrypoint is None:
             raise ValueError(f"app `{manifest.app_id}` requires an entrypoint for in-process execution")
-        lifecycle = self.load_lifecycle(resolved.module_dir, resolved.entrypoint)
+        lifecycle = self.load_lifecycle(
+            resolved.module_dir,
+            resolved.entrypoint,
+            app_root=app_path,
+        )
 
         self._hdi.start()
         self._sensor_manager.start()
@@ -1450,9 +1566,16 @@ class AppRuntime:
             "host_os": self._host_os,
         }
 
-    def load_lifecycle(self, app_dir: Path, entrypoint: str) -> AppLifecycle:
+    def load_lifecycle(
+        self,
+        app_dir: Path,
+        entrypoint: str,
+        *,
+        app_root: Path | None = None,
+    ) -> AppLifecycle:
         module_name, symbol_name = _parse_entrypoint(entrypoint)
-        module = _load_module_from_app_dir(app_dir, module_name)
+        extra_paths = (app_root,) if app_root is not None else ()
+        module = _load_module_from_app_dir(app_dir, module_name, extra_sys_paths=extra_paths)
         if not hasattr(module, symbol_name):
             raise ValueError(f"entrypoint symbol not found: {entrypoint}")
         symbol = getattr(module, symbol_name)
@@ -2094,13 +2217,88 @@ def _parse_entrypoint(entrypoint: str) -> tuple[str, str]:
     return module_name, symbol_name
 
 
-def _load_module_from_app_dir(app_dir: Path, module_name: str):
+_MANAGED_APP_SYS_PATHS: set[str] = set()
+_PROTECTED_TOP_LEVEL_MODULES: frozenset[str] = frozenset(
+    {"luvatrix", "luvatrix_core", "luvatrix_ui", "luvatrix_plot", "pytest"}
+)
+
+
+def _is_path_within(path: Path, parent: Path) -> bool:
+    return path == parent or parent in path.parents
+
+
+def _has_local_top_level_module(search_dirs: tuple[Path, ...], top_name: str) -> bool:
+    for directory in search_dirs:
+        if (
+            (directory / f"{top_name}.py").is_file()
+            or (directory / f"{top_name}.pyc").is_file()
+            or (directory / top_name / "__init__.py").is_file()
+            or (directory / top_name).is_dir()
+        ):
+            return True
+    return False
+
+
+def _ensure_app_import_paths(search_dirs: tuple[Path, ...]) -> None:
+    """Keep app directories on ``sys.path`` without duplicates and prevent stale sibling shadowing."""
+    ordered_dirs: list[Path] = []
+    seen_strs: set[str] = set()
+    for raw_dir in search_dirs:
+        resolved = Path(raw_dir).resolve()
+        resolved_str = str(resolved)
+        if resolved_str not in seen_strs and resolved.is_dir():
+            seen_strs.add(resolved_str)
+            ordered_dirs.append(resolved)
+    if not ordered_dirs:
+        return
+
+    ordered_tuple = tuple(ordered_dirs)
+    previous_managed_dirs = tuple(
+        Path(p) for p in _MANAGED_APP_SYS_PATHS if p not in seen_strs
+    )
+
+    if previous_managed_dirs:
+        for mod_name, mod_obj in list(sys.modules.items()):
+            top_name = mod_name.split(".", 1)[0]
+            if top_name in _PROTECTED_TOP_LEVEL_MODULES or mod_name.startswith("luvatrix_app_"):
+                continue
+            mod_file = getattr(mod_obj, "__file__", None)
+            if not isinstance(mod_file, str) or not mod_file:
+                continue
+            try:
+                mod_path = Path(mod_file).resolve()
+            except OSError:
+                continue
+            if any(_is_path_within(mod_path, cur_dir) for cur_dir in ordered_tuple):
+                continue
+            if any(_is_path_within(mod_path, prev_dir) for prev_dir in previous_managed_dirs):
+                if _has_local_top_level_module(ordered_tuple, top_name):
+                    sys.modules.pop(mod_name, None)
+
+    # Place current app search dirs at the front in priority order without duplicates.
+    # Persists on sys.path so lazy sibling imports inside create()/init()/loop() resolve.
+    for directory in reversed(ordered_dirs):
+        dir_str = str(directory)
+        while dir_str in sys.path:
+            sys.path.remove(dir_str)
+        sys.path.insert(0, dir_str)
+        _MANAGED_APP_SYS_PATHS.add(dir_str)
+    importlib.invalidate_caches()
+
+
+def _load_module_from_app_dir(
+    app_dir: Path,
+    module_name: str,
+    *,
+    extra_sys_paths: tuple[Path, ...] = (),
+):
     rel_parts = module_name.split(".")
     module_path = app_dir.joinpath(*rel_parts).with_suffix(".py")
     if not module_path.exists():
         module_path = module_path.with_suffix(".pyc")
     if not module_path.exists():
         raise ValueError(f"entrypoint module file not found: {module_name}")
+    _ensure_app_import_paths((module_path.parent, app_dir, *extra_sys_paths))
     unique_name = f"luvatrix_app_{abs(hash((str(app_dir), module_name)))}"
     spec = importlib.util.spec_from_file_location(unique_name, module_path)
     if spec is None or spec.loader is None:
