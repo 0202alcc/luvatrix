@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import importlib.util
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import logging
 import platform
 import re
@@ -27,6 +27,7 @@ from .coordinates import PRESET_CARTESIAN_BL, PRESET_CARTESIAN_CENTER, PRESET_SC
 from .frame_rate_controller import FrameRateController
 from .mcp_protocol import MCP_ALLOW_NAMES
 from .protocol_governance import CURRENT_PROTOCOL_VERSION, check_protocol_compatibility
+from .sandbox import is_blocked_secret_env_var
 from .scene_graph import (
     Camera3DNode,
     CircleNode,
@@ -137,11 +138,47 @@ class AppMcpConfig:
     allow: tuple[str, ...] = ("inspect", "input", "control", "app")
 
 
+INSTALL_TITLEBAR_STYLES: tuple[str, ...] = ("default", "hidden_inset", "hidden")
+SANDBOX_PROFILES: tuple[str, ...] = ("strict", "standard")
+
+
+@dataclass(frozen=True)
+class AppInstallConfig:
+    """``[install]`` manifest section for desktop app packaging and launch behavior."""
+
+    display_name: str | None = None
+    bundle_id: str | None = None
+    icon: str | None = None
+    categories: tuple[str, ...] = ()
+    url_schemes: tuple[str, ...] = ()
+    background_agent: bool = False
+    titlebar_style: Literal["default", "hidden_inset", "hidden"] = "default"
+    editable: bool = False
+    assets: tuple[str, ...] = ()
+
+    @property
+    def background_mode(self) -> bool:
+        return self.background_agent
+
+
+@dataclass(frozen=True)
+class AppSandboxConfig:
+    """``[runtime.sandbox]`` manifest section for OS-sandboxed process-lane apps."""
+
+    enabled: bool = True
+    profile: Literal["strict", "standard"] = "strict"
+    allow_read: tuple[str, ...] = ()
+    allow_write: tuple[str, ...] = ()
+    allow_env: tuple[str, ...] = ()
+    allow_network: bool = False
+    allow_subprocess_exec: bool = False
+
+
 @dataclass(frozen=True)
 class AppManifest:
     app_id: str
     protocol_version: str
-    entrypoint: str
+    entrypoint: str | None
     required_capabilities: list[str]
     optional_capabilities: list[str]
     platform_support: list[str]
@@ -162,6 +199,12 @@ class AppManifest:
     render_fallbacks: list[str] = field(default_factory=lambda: ["scene", "ui", "matrix"])
     web: AppWebConfig = field(default_factory=AppWebConfig)
     mcp: AppMcpConfig = field(default_factory=AppMcpConfig)
+    install: AppInstallConfig = field(default_factory=AppInstallConfig)
+    sandbox: AppSandboxConfig = field(default_factory=AppSandboxConfig)
+
+    @property
+    def runtime_sandbox(self) -> AppSandboxConfig:
+        return self.sandbox
 
 
 @dataclass(frozen=True)
@@ -171,13 +214,15 @@ class AppVariant:
     arch: list[str]
     module_root: str | None = None
     entrypoint: str | None = None
+    command: list[str] | None = None
 
 
 @dataclass(frozen=True)
 class ResolvedAppVariant:
     variant_id: str
-    entrypoint: str
+    entrypoint: str | None
     module_dir: Path
+    command: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -1208,9 +1253,18 @@ class AppRuntime:
         try:
             app_id = str(raw["app_id"])
             protocol_version = str(raw["protocol_version"])
-            entrypoint = str(raw["entrypoint"])
         except KeyError as exc:
             raise ValueError(f"manifest missing required field: {exc.args[0]}") from exc
+        runtime_raw = raw.get("runtime", {})
+        runtime_kind, runtime_transport, process_command, sandbox_config = _coerce_runtime_config(runtime_raw)
+        raw_entrypoint = raw.get("entrypoint")
+        if raw_entrypoint is None:
+            if runtime_kind == "process":
+                entrypoint: str | None = None
+            else:
+                raise ValueError("manifest missing required field: entrypoint")
+        else:
+            entrypoint = _coerce_optional_str(raw_entrypoint, "entrypoint")
         required = _coerce_string_list(raw.get("required_capabilities", []), "required_capabilities")
         optional = _coerce_string_list(raw.get("optional_capabilities", []), "optional_capabilities")
         platform_support = _coerce_string_list(raw.get("platform_support", []), "platform_support")
@@ -1221,8 +1275,6 @@ class AppRuntime:
         max_runtime_protocol_version = _coerce_optional_str(
             raw.get("max_runtime_protocol_version"), "max_runtime_protocol_version"
         )
-        runtime_raw = raw.get("runtime", {})
-        runtime_kind, runtime_transport, process_command = _coerce_runtime_config(runtime_raw)
         debug_policy = _coerce_debug_policy(raw.get("debug_policy", None))
         display_raw = raw.get("display", {})
         display_native_width = int(display_raw["native_width"]) if "native_width" in display_raw else None
@@ -1239,6 +1291,11 @@ class AppRuntime:
         render_preferred, render_fallbacks = _coerce_render_config(render_raw)
         web_config = _coerce_web_config(raw.get("web", None), display_title=display_title, display_icon=display_icon)
         mcp_config = _coerce_mcp_config(raw.get("mcp", None))
+        install_config = _coerce_install_config(
+            raw.get("install", None),
+            display_title=display_title,
+            display_icon=display_icon,
+        )
         manifest = AppManifest(
             app_id=app_id,
             protocol_version=protocol_version,
@@ -1263,6 +1320,8 @@ class AppRuntime:
             render_fallbacks=render_fallbacks,
             web=web_config,
             mcp=mcp_config,
+            install=install_config,
+            sandbox=sandbox_config,
         )
         self._validate_manifest(manifest)
         return manifest
@@ -1286,6 +1345,8 @@ class AppRuntime:
         granted = self.resolve_capabilities(manifest)
         ctx = self.build_context(granted_capabilities=granted, manifest=manifest)
         resolved = self.resolve_variant(app_path, manifest)
+        if resolved.entrypoint is None:
+            raise ValueError(f"app `{manifest.app_id}` requires an entrypoint for in-process execution")
         lifecycle = self.load_lifecycle(resolved.module_dir, resolved.entrypoint)
 
         self._hdi.start()
@@ -1409,10 +1470,13 @@ class AppRuntime:
                 f"supported={','.join(sorted(manifest.platform_support))}"
             )
         if not manifest.variants:
+            command = list(manifest.process_command)
+            _validate_resolved_command_within_app_dir(app_dir, app_dir, command, variant_id="default")
             return ResolvedAppVariant(
                 variant_id="default",
                 entrypoint=manifest.entrypoint,
                 module_dir=app_dir,
+                command=command,
             )
 
         candidates: list[AppVariant] = []
@@ -1436,10 +1500,13 @@ class AppRuntime:
             if candidate != app_root and app_root not in candidate.parents:
                 raise ValueError(f"variant `{selected.variant_id}` module_root escapes app directory")
             module_dir = candidate
+        command = list(selected.command) if selected.command is not None else list(manifest.process_command)
+        _validate_resolved_command_within_app_dir(app_dir, module_dir, command, variant_id=selected.variant_id)
         return ResolvedAppVariant(
             variant_id=selected.variant_id,
             entrypoint=selected.entrypoint or manifest.entrypoint,
             module_dir=module_dir,
+            command=command,
         )
 
     def _validate_manifest(self, manifest: AppManifest) -> None:
@@ -1465,12 +1532,22 @@ class AppRuntime:
                 _normalize_os_name(os_name)
             for arch_name in variant.arch:
                 _normalize_arch_name(arch_name)
-        _parse_entrypoint(manifest.entrypoint)
+        if manifest.runtime_kind == "python_inproc":
+            if manifest.entrypoint is None:
+                raise ValueError("manifest missing required field: entrypoint")
+            _parse_entrypoint(manifest.entrypoint)
+        elif manifest.entrypoint is not None:
+            _parse_entrypoint(manifest.entrypoint)
         for variant in manifest.variants:
             if variant.entrypoint is not None:
                 _parse_entrypoint(variant.entrypoint)
+            if variant.command is not None:
+                _validate_command(variant.command, f"variant `{variant.variant_id}` command")
+        if manifest.process_command:
+            _validate_command(manifest.process_command, "runtime.command")
         if manifest.runtime_kind == "process" and not manifest.process_command:
-            raise ValueError("runtime.kind=process requires runtime.command")
+            if not manifest.variants or any(not variant.command for variant in manifest.variants):
+                raise ValueError("runtime.kind=process requires runtime.command or per-variant command")
         if manifest.runtime_transport != "stdio_jsonl":
             raise ValueError(f"unsupported runtime transport: {manifest.runtime_transport}")
         if manifest.debug_policy.schema_version != 1:
@@ -1493,6 +1570,8 @@ class AppRuntime:
         for idx, asset in enumerate(manifest.web.assets):
             if Path(asset).is_absolute() or ".." in Path(asset).parts:
                 raise ValueError(f"web.assets[{idx}] must be a relative path inside the app directory")
+        _validate_install_config(manifest.install)
+        _validate_sandbox_config(manifest.sandbox)
 
     def _audit_capability(self, action: str, capability: str) -> None:
         if self._capability_audit_logger is None:
@@ -1526,9 +1605,297 @@ def _coerce_optional_str(value: object, field_name: str) -> str | None:
     return value
 
 
-def _coerce_runtime_config(value: object) -> tuple[Literal["python_inproc", "process"], Literal["stdio_jsonl"], list[str]]:
+_BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9][A-Za-z0-9_-]*)+$")
+_URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*$")
+_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+_WINDOWS_ABS_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
+
+
+def _is_absolute_path(value: str) -> bool:
+    return (
+        value.startswith("/")
+        or value.startswith("\\")
+        or Path(value).is_absolute()
+        or PurePosixPath(value).is_absolute()
+        or PureWindowsPath(value).is_absolute()
+        or bool(_WINDOWS_ABS_DRIVE_RE.match(value))
+    )
+
+
+def _validate_relative_app_path(value: str, field_name: str, *, allow_dot: bool = False) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field_name} must be a non-empty relative path inside the app directory")
+    if "\x00" in value:
+        raise ValueError(f"{field_name} must not contain null bytes")
+    if value == "~" or value.startswith("~/") or value.startswith("~\\"):
+        raise ValueError(f"{field_name} must be a relative path inside the app directory")
+    if _is_absolute_path(value) or _WINDOWS_DRIVE_RE.match(value):
+        raise ValueError(f"{field_name} must be a relative path inside the app directory (absolute paths are not allowed)")
+    segments = [seg for seg in re.split(r"[\\/]+", value) if seg]
+    if ".." in segments:
+        raise ValueError(f"{field_name} must not contain '..' path escapes")
+    if not allow_dot and (not segments or all(seg == "." for seg in segments)):
+        raise ValueError(f"{field_name} must point to a path inside the app directory")
+    return value
+
+
+def _validate_command(command: list[str], field_name: str) -> list[str]:
+    if not isinstance(command, list) or not command:
+        raise ValueError(f"{field_name} must be a non-empty list of strings")
+    for idx, item in enumerate(command):
+        if not isinstance(item, str) or not item.strip() or "\x00" in item:
+            raise ValueError(f"{field_name}[{idx}] must be a non-empty string without null bytes")
+    executable = command[0]
+    if executable == "~" or executable.startswith("~/") or executable.startswith("~\\"):
+        raise ValueError(f"{field_name}[0] must not use home-directory path expansion")
+    if _WINDOWS_DRIVE_RE.match(executable) and not _WINDOWS_ABS_DRIVE_RE.match(executable):
+        raise ValueError(f"{field_name}[0] must not use a drive-relative path")
+    segments = [seg for seg in re.split(r"[\\/]+", executable) if seg]
+    if ".." in segments:
+        raise ValueError(f"{field_name}[0] must not contain '..' path escapes")
+    if not _is_absolute_path(executable) and (not segments or all(seg == "." for seg in segments)):
+        raise ValueError(f"{field_name}[0] must reference an executable, not the current directory")
+    return command
+
+
+def _validate_resolved_command_within_app_dir(
+    app_dir: Path,
+    base_dir: Path,
+    command: list[str],
+    *,
+    variant_id: str,
+) -> None:
+    if not command:
+        return
+    executable = command[0]
+    if _is_absolute_path(executable):
+        return
+    if "/" not in executable and "\\" not in executable and not executable.startswith("."):
+        return
+    candidate = (base_dir / executable).resolve()
+    app_root = app_dir.resolve()
+    if candidate == app_root or app_root not in candidate.parents:
+        raise ValueError(f"variant `{variant_id}` command escapes app directory: {executable}")
+
+
+def _coerce_command(value: object, field_name: str, *, allow_empty: bool) -> list[str]:
+    if not isinstance(value, list):
+        raise ValueError(f"{field_name} must be a list")
+    if not value:
+        if allow_empty:
+            return []
+        raise ValueError(f"{field_name} must be a non-empty list of strings")
+    command: list[str] = []
+    for idx, item in enumerate(value):
+        if not isinstance(item, str) or not item.strip() or "\x00" in item:
+            raise ValueError(f"{field_name}[{idx}] must be a non-empty string without null bytes")
+        command.append(item)
+    return _validate_command(command, field_name)
+
+
+def _coerce_strict_bool(value: object, field_name: str, *, default: bool) -> bool:
     if value is None:
-        return ("python_inproc", "stdio_jsonl", [])
+        return default
+    if not isinstance(value, bool):
+        raise ValueError(f"{field_name} must be a boolean")
+    return value
+
+
+def _validate_sandbox_config(config: AppSandboxConfig) -> None:
+    if not isinstance(config.enabled, bool):
+        raise ValueError("runtime.sandbox.enabled must be a boolean")
+    if config.profile not in SANDBOX_PROFILES:
+        raise ValueError(
+            "runtime.sandbox.profile must be one of: " + ", ".join(SANDBOX_PROFILES)
+        )
+    for idx, path in enumerate(config.allow_read):
+        _validate_relative_app_path(path, f"runtime.sandbox.allow_read[{idx}]", allow_dot=True)
+    for idx, path in enumerate(config.allow_write):
+        _validate_relative_app_path(path, f"runtime.sandbox.allow_write[{idx}]", allow_dot=True)
+    for idx, env_name in enumerate(config.allow_env):
+        if not isinstance(env_name, str) or not _ENV_NAME_RE.fullmatch(env_name):
+            raise ValueError(f"runtime.sandbox.allow_env[{idx}] must be a valid environment variable name")
+        if is_blocked_secret_env_var(env_name):
+            raise ValueError(
+                f"runtime.sandbox.allow_env[{idx}] cannot include blocked secret or host variable: {env_name!r}"
+            )
+    if not isinstance(config.allow_network, bool):
+        raise ValueError("runtime.sandbox.allow_network must be a boolean")
+    if not isinstance(config.allow_subprocess_exec, bool):
+        raise ValueError("runtime.sandbox.allow_subprocess_exec must be a boolean")
+
+
+def _coerce_sandbox_config(value: object) -> AppSandboxConfig:
+    if value is None:
+        return AppSandboxConfig()
+    if not isinstance(value, dict):
+        raise ValueError("runtime.sandbox must be a table/object")
+    enabled = _coerce_strict_bool(value.get("enabled"), "runtime.sandbox.enabled", default=True)
+    raw_profile = _coerce_optional_str(value.get("profile"), "runtime.sandbox.profile")
+    profile = "strict" if raw_profile is None else raw_profile
+    if profile not in SANDBOX_PROFILES:
+        raise ValueError(
+            "runtime.sandbox.profile must be one of: " + ", ".join(SANDBOX_PROFILES)
+        )
+    allow_read = tuple(
+        _validate_relative_app_path(item, f"runtime.sandbox.allow_read[{idx}]", allow_dot=True)
+        for idx, item in enumerate(_coerce_string_list(value.get("allow_read", []), "runtime.sandbox.allow_read"))
+    )
+    allow_write = tuple(
+        _validate_relative_app_path(item, f"runtime.sandbox.allow_write[{idx}]", allow_dot=True)
+        for idx, item in enumerate(_coerce_string_list(value.get("allow_write", []), "runtime.sandbox.allow_write"))
+    )
+    allow_env_list = _coerce_string_list(value.get("allow_env", []), "runtime.sandbox.allow_env")
+    allow_env: list[str] = []
+    for idx, env_name in enumerate(allow_env_list):
+        if not _ENV_NAME_RE.fullmatch(env_name):
+            raise ValueError(f"runtime.sandbox.allow_env[{idx}] must be a valid environment variable name")
+        if is_blocked_secret_env_var(env_name):
+            raise ValueError(
+                f"runtime.sandbox.allow_env[{idx}] cannot include blocked secret or host variable: {env_name!r}"
+            )
+        allow_env.append(env_name)
+    allow_network = _coerce_strict_bool(value.get("allow_network"), "runtime.sandbox.allow_network", default=False)
+    allow_subprocess_exec = _coerce_strict_bool(
+        value.get("allow_subprocess_exec"),
+        "runtime.sandbox.allow_subprocess_exec",
+        default=False,
+    )
+    return AppSandboxConfig(
+        enabled=enabled,
+        profile=profile,  # type: ignore[arg-type]
+        allow_read=allow_read,
+        allow_write=allow_write,
+        allow_env=tuple(allow_env),
+        allow_network=allow_network,
+        allow_subprocess_exec=allow_subprocess_exec,
+    )
+
+
+def _validate_install_config(config: AppInstallConfig) -> None:
+    if config.display_name is not None and not config.display_name.strip():
+        raise ValueError("install.display_name must be a non-empty string")
+    if config.bundle_id is not None:
+        if len(config.bundle_id) > 255 or not _BUNDLE_ID_RE.fullmatch(config.bundle_id):
+            raise ValueError(
+                f"install.bundle_id must be a valid reverse-DNS bundle identifier: {config.bundle_id!r}"
+            )
+    if config.icon is not None:
+        _validate_relative_app_path(config.icon, "install.icon", allow_dot=False)
+    for idx, category in enumerate(config.categories):
+        if not isinstance(category, str) or not category.strip():
+            raise ValueError(f"install.categories[{idx}] must be a non-empty string")
+    for idx, scheme in enumerate(config.url_schemes):
+        if not isinstance(scheme, str) or not _URL_SCHEME_RE.fullmatch(scheme):
+            raise ValueError(f"install.url_schemes[{idx}] must be a valid URL scheme: {scheme!r}")
+    if not isinstance(config.background_agent, bool):
+        raise ValueError("install.background_agent must be a boolean")
+    if config.titlebar_style not in INSTALL_TITLEBAR_STYLES:
+        raise ValueError(
+            "install.titlebar_style must be one of: " + ", ".join(INSTALL_TITLEBAR_STYLES)
+        )
+    if not isinstance(config.editable, bool):
+        raise ValueError("install.editable must be a boolean")
+    for idx, asset in enumerate(config.assets):
+        _validate_relative_app_path(asset, f"install.assets[{idx}]", allow_dot=False)
+
+
+def _coerce_install_config(
+    value: object,
+    *,
+    display_title: str | None,
+    display_icon: str | None,
+) -> AppInstallConfig:
+    if value is None:
+        return AppInstallConfig(display_name=display_title, icon=display_icon)
+    if not isinstance(value, dict):
+        raise ValueError("install must be a table/object")
+
+    if "display_name" in value:
+        raw_display_name = _coerce_optional_str(value.get("display_name"), "install.display_name")
+        if raw_display_name is None or not raw_display_name.strip():
+            raise ValueError("install.display_name must be a non-empty string")
+        display_name: str | None = raw_display_name
+    else:
+        display_name = display_title
+
+    bundle_id = _coerce_optional_str(value.get("bundle_id"), "install.bundle_id")
+    if bundle_id is not None and (len(bundle_id) > 255 or not _BUNDLE_ID_RE.fullmatch(bundle_id)):
+        raise ValueError(f"install.bundle_id must be a valid reverse-DNS bundle identifier: {bundle_id!r}")
+
+    if "icon" in value:
+        raw_icon = _coerce_optional_str(value.get("icon"), "install.icon")
+        if raw_icon is None:
+            raise ValueError("install.icon must be a non-empty relative path inside the app directory")
+        icon: str | None = _validate_relative_app_path(raw_icon, "install.icon", allow_dot=False)
+    else:
+        icon = display_icon
+
+    has_categories = "categories" in value
+    has_category = "category" in value
+    if has_categories and has_category:
+        raise ValueError("install cannot declare both `category` and `categories`")
+    if has_category:
+        single_cat = _coerce_optional_str(value.get("category"), "install.category")
+        if single_cat is None or not single_cat.strip():
+            raise ValueError("install.category must be a non-empty string")
+        categories: tuple[str, ...] = (single_cat,)
+    else:
+        raw_categories = _coerce_string_list(value.get("categories", []), "install.categories")
+        for idx, cat in enumerate(raw_categories):
+            if not cat.strip():
+                raise ValueError(f"install.categories[{idx}] must be a non-empty string")
+        categories = tuple(raw_categories)
+
+    raw_schemes = _coerce_string_list(value.get("url_schemes", []), "install.url_schemes")
+    normalized_schemes: list[str] = []
+    for idx, scheme in enumerate(raw_schemes):
+        if not _URL_SCHEME_RE.fullmatch(scheme):
+            raise ValueError(f"install.url_schemes[{idx}] must be a valid URL scheme: {scheme!r}")
+        normalized_schemes.append(scheme.lower())
+
+    has_bg_agent = "background_agent" in value
+    has_bg_mode = "background_mode" in value
+    bg_agent = _coerce_strict_bool(value.get("background_agent"), "install.background_agent", default=False)
+    bg_mode = _coerce_strict_bool(value.get("background_mode"), "install.background_mode", default=False)
+    if has_bg_agent and has_bg_mode and bg_agent != bg_mode:
+        raise ValueError("install.background_agent and install.background_mode must match if both are provided")
+    background_agent = bg_agent if has_bg_agent else bg_mode
+
+    raw_titlebar = _coerce_optional_str(value.get("titlebar_style"), "install.titlebar_style")
+    titlebar_style = "default" if raw_titlebar is None else raw_titlebar
+    if titlebar_style not in INSTALL_TITLEBAR_STYLES:
+        raise ValueError(
+            "install.titlebar_style must be one of: " + ", ".join(INSTALL_TITLEBAR_STYLES)
+        )
+
+    editable = _coerce_strict_bool(value.get("editable"), "install.editable", default=False)
+    raw_assets = _coerce_string_list(value.get("assets", []), "install.assets")
+    assets = tuple(
+        _validate_relative_app_path(asset, f"install.assets[{idx}]", allow_dot=False)
+        for idx, asset in enumerate(raw_assets)
+    )
+    config = AppInstallConfig(
+        display_name=display_name,
+        bundle_id=bundle_id,
+        icon=icon,
+        categories=categories,
+        url_schemes=tuple(normalized_schemes),
+        background_agent=background_agent,
+        titlebar_style=titlebar_style,  # type: ignore[arg-type]
+        editable=editable,
+        assets=assets,
+    )
+    _validate_install_config(config)
+    return config
+
+
+def _coerce_runtime_config(
+    value: object,
+) -> tuple[Literal["python_inproc", "process"], Literal["stdio_jsonl"], list[str], AppSandboxConfig]:
+    if value is None:
+        return ("python_inproc", "stdio_jsonl", [], AppSandboxConfig())
     if not isinstance(value, dict):
         raise ValueError("runtime must be a table/object")
     raw_kind = _coerce_optional_str(value.get("kind"), "runtime.kind") or "python_inproc"
@@ -1538,14 +1905,9 @@ def _coerce_runtime_config(value: object) -> tuple[Literal["python_inproc", "pro
         raise ValueError(f"unsupported runtime kind: {raw_kind}")
     if raw_transport != "stdio_jsonl":
         raise ValueError(f"unsupported runtime transport: {raw_transport}")
-    if not isinstance(command_raw, list):
-        raise ValueError("runtime.command must be a list")
-    command: list[str] = []
-    for item in command_raw:
-        if not isinstance(item, str) or not item.strip():
-            raise ValueError("runtime.command entries must be non-empty strings")
-        command.append(item)
-    return (raw_kind, raw_transport, command)
+    command = _coerce_command(command_raw, "runtime.command", allow_empty=True)
+    sandbox = _coerce_sandbox_config(value.get("sandbox", None))
+    return (raw_kind, raw_transport, command, sandbox)
 
 
 def _coerce_render_config(value: object) -> tuple[str, list[str]]:
@@ -1705,6 +2067,9 @@ def _coerce_variants(value: object) -> list[AppVariant]:
         arch_list = _coerce_string_list(item.get("arch", []), f"variants[{idx}].arch")
         module_root = _coerce_optional_str(item.get("module_root"), f"variants[{idx}].module_root")
         entrypoint = _coerce_optional_str(item.get("entrypoint"), f"variants[{idx}].entrypoint")
+        command: list[str] | None = None
+        if "command" in item and item["command"] is not None:
+            command = _coerce_command(item["command"], f"variants[{idx}].command", allow_empty=False)
         variants.append(
             AppVariant(
                 variant_id=variant_id,
@@ -1712,6 +2077,7 @@ def _coerce_variants(value: object) -> list[AppVariant]:
                 arch=[_normalize_arch_name(x) for x in arch_list],
                 module_root=module_root,
                 entrypoint=entrypoint,
+                command=command,
             )
         )
     return variants
