@@ -1031,6 +1031,7 @@ def _build_ios_device_app(
     *,
     bundle_id: str | None = None,
     display_name: str | None = None,
+    device_id: str | None = None,
 ) -> Path:
     derived_data_dir = ios_dir / ".build-device"
 
@@ -1043,16 +1044,18 @@ def _build_ios_device_app(
     resolved_bundle_id = bundle_id or _DEFAULT_IOS_BUNDLE_ID
     resolved_display_name = display_name or _DEFAULT_IOS_DISPLAY_NAME
     resolved_team_id = team_id or os.environ.get("DEVELOPMENT_TEAM")
+    destination = f"platform=iOS,id={device_id}" if device_id else "generic/platform=iOS"
 
     print(f"[ios] building fresh signed device app '{resolved_display_name}' ({resolved_bundle_id})")
     command = [
         "xcodebuild", "build",
         "-project", str(ios_dir / "Luvatrix.xcodeproj"),
         "-scheme", "Luvatrix",
-        "-destination", "generic/platform=iOS",
+        "-destination", destination,
         "-derivedDataPath", str(derived_data_dir),
         "-configuration", "Debug",
         "-allowProvisioningUpdates",
+        "-allowProvisioningDeviceRegistration",
         "-quiet",
         f"LUVATRIX_IMPORT_PROBE={'1' if import_probe else '0'}",
         f"PRODUCT_BUNDLE_IDENTIFIER={resolved_bundle_id}",
@@ -1678,6 +1681,7 @@ def _run_ios_device(
         import_probe=import_probe,
         bundle_id=branding.bundle_id,
         display_name=branding.display_name,
+        device_id=device_id,
     )
     print(f"[ios] using fresh Xcode build: {app_path}")
     _validate_ios_xcode_app_python_abi(app_path, packages_dir, "device")
@@ -1990,9 +1994,12 @@ def _find_device_id(device_name: str | None) -> tuple[str, str]:
                 name = dev.get("deviceProperties", {}).get("name", "")
                 hardware = dev.get("hardwareProperties", {})
                 connection = dev.get("connectionProperties", {})
-                identifier = hardware.get("udid") or dev.get("identifier", "")
-                if device_name and name != device_name:
-                    continue
+                udid = hardware.get("udid", "")
+                core_id = dev.get("identifier", "")
+                identifier = udid or core_id
+                if device_name and device_name not in (name, udid, core_id):
+                    if device_name.lower() not in (udid.lower(), core_id.lower()):
+                        continue
                 if identifier:
                     state = dev.get("state", "unknown")
                     tunnel_state = connection.get("tunnelState", "unknown")
