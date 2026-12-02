@@ -396,6 +396,8 @@ def compile_seatbelt_profile(
         ),
         "",
         ";; Essential macOS runtime libraries, dyld, and safe devices",
+        ";; macOS dyld4::CacheFinder bootstrap requires literal root file-read-data (never subpath reads)",
+        '(allow file-read-data (literal "/"))',
         _format_rule_block(
             "allow file-read*",
             [
