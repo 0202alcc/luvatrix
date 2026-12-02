@@ -495,7 +495,9 @@ def _render_node_template_files(
 import readline from "node:readline";
 
 const V = 3;
+const CLEAR_RGBA = [18, 22, 32, 255];
 let ticks = 0;
+let supportsSceneGraph = true;
 
 function send(msg) {
   process.stdout.write(`${JSON.stringify(msg)}\\n`);
@@ -514,6 +516,7 @@ rl.on("line", (rawLine) => {
   }
 
   if (msg.type === "host.hello") {
+    supportsSceneGraph = Boolean(msg.render?.supports_scene_graph ?? true);
     send({
       v: V,
       type: "app.ready",
@@ -533,38 +536,46 @@ rl.on("line", (rawLine) => {
   if (msg.type === "host.tick") {
     ticks += 1;
     if (msg.render_permitted !== false) {
-      send({
-        v: V,
-        type: "scene.submit",
-        clear_rgba: [18, 22, 32, 255],
-        retained: true,
-        content_offset: [0, 0],
-        adaptive_quality_tier: 0,
-        nodes: [
-          {
-            type: "RectNode",
-            x: 16,
-            y: 16,
-            width: 128,
-            height: 40,
-            color_rgba: [40, 160, 240, 255],
-            z_index: 1,
-          },
-          {
-            type: "TextNode",
-            text: `ticks=${ticks}`,
-            x: 16,
-            y: 72,
-            font_family: "Comic Mono",
-            font_size_px: 12,
-            color_rgba: [240, 244, 248, 255],
-            z_index: 2,
-            max_width_px: null,
-            rotation_deg: 0,
-            cache_key: null,
-          },
-        ],
-      });
+      if (supportsSceneGraph) {
+        send({
+          v: V,
+          type: "scene.submit",
+          clear_rgba: CLEAR_RGBA,
+          retained: true,
+          content_offset: [0, 0],
+          adaptive_quality_tier: 0,
+          nodes: [
+            {
+              type: "RectNode",
+              x: 16,
+              y: 16,
+              width: 128,
+              height: 40,
+              color_rgba: [40, 160, 240, 255],
+              z_index: 1,
+            },
+            {
+              type: "TextNode",
+              text: `ticks=${ticks}`,
+              x: 16,
+              y: 72,
+              font_family: "Comic Mono",
+              font_size_px: 12,
+              color_rgba: [240, 244, 248, 255],
+              z_index: 2,
+              max_width_px: null,
+              rotation_deg: 0,
+              cache_key: null,
+            },
+          ],
+        });
+      } else {
+        send({
+          v: V,
+          type: "matrix.submit",
+          ops: [{ op: "solid_fill", rgba: CLEAR_RGBA }],
+        });
+      }
     }
     send({ v: V, type: "app.mcp_state_update", state: { ticks } });
     send({ v: V, type: "app.tick_done" });
