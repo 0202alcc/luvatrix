@@ -168,7 +168,7 @@ def test_default_macos_applications_dir(tmp_path: Path) -> None:
     [
         ("hello_world", "com.luvatrix.app.hello-world"),
         ("dev.alec.json_inspector", "com.luvatrix.app.dev.alec.json-inspector"),
-        ("My Cool App! 2.0", "com.luvatrix.app.my-cool-app.2.0"),
+        ("My Cool App! 2.0", "com.luvatrix.app.my-cool-app-2.0"),
         ("UPPER_Case--Name", "com.luvatrix.app.upper-case-name"),
         ("..a..b..c..", "com.luvatrix.app.a.b.c"),
     ],
@@ -727,3 +727,67 @@ def test_native_c_launcher_compiles_under_100kb_and_execs_safely(tmp_path: Path)
     res.launcher_config_path.write_text(json.dumps(cfg), encoding="utf-8")
     bad_proc = subprocess.run([str(res.executable_path)], capture_output=True, text=True, check=False)
     assert bad_proc.returncode != 0
+
+    # Tampered app_id is rejected by C launcher.
+    cfg["runtime_executable"] = str(runtime_exe)
+    cfg["app_id"] = "../evil;id"
+    res.launcher_config_path.write_text(json.dumps(cfg), encoding="utf-8")
+    bad_id_proc = subprocess.run([str(res.executable_path)], capture_output=True, text=True, check=False)
+    assert bad_id_proc.returncode != 0
+
+    # Symlinked luvatrix-app.json is rejected by C launcher (O_NOFOLLOW + lstat).
+    outside_cfg = tmp_path / "outside_native.json"
+    cfg["app_id"] = "dev.luvatrix.native"
+    outside_cfg.write_text(json.dumps(cfg), encoding="utf-8")
+    res.launcher_config_path.unlink()
+    res.launcher_config_path.symlink_to(outside_cfg)
+    symlink_proc = subprocess.run([str(res.executable_path)], capture_output=True, text=True, check=False)
+    assert symlink_proc.returncode != 0
+
+
+def test_darwin_auto_mode_falls_back_to_stub_when_clang_missing_and_rejects_oversized_binary(
+    tmp_path: Path,
+) -> None:
+    src = _write_app(tmp_path / "app_src", app_id="dev.luvatrix.fallback", display_name="Fallback App")
+    manifest = load_app_manifest(src)
+    apps_dir = tmp_path / "Apps"
+
+    # Auto mode on darwin with unavailable clang falls back cleanly to POSIX stub.
+    res = generate_macos_app_bundle(
+        manifest,
+        applications_dir=apps_dir,
+        runtime_executable=sys.executable,
+        platform_name="darwin",
+        compile_launcher=None,
+        clang_path="/nonexistent/clang",
+    )
+    assert res.launcher_kind == "posix_stub"
+    assert res.bundle_path.is_dir()
+
+    # Oversized compiled binary (>= 100 KB) is rejected without clobbering existing bundle.
+    fake_clang = tmp_path / "fake-clang"
+    fake_clang.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "out_idx = sys.argv.index('-o') + 1\n"
+        f"Path(sys.argv[out_idx]).write_bytes(b'X' * ({MAX_COMPILED_LAUNCHER_BYTES} + 16))\n",
+        encoding="utf-8",
+    )
+    os.chmod(fake_clang, 0o755)
+
+    v1_plist_before = res.info_plist_path.read_bytes()
+    with pytest.raises(LauncherBuildError, match="102400"):
+        generate_macos_app_bundle(
+            manifest,
+            applications_dir=apps_dir,
+            runtime_executable=sys.executable,
+            version="9.9.9",
+            compile_launcher=True,
+            clang_path=fake_clang,
+        )
+
+    # Existing v1 bundle remains completely intact and no .tmp dirs remain.
+    assert res.info_plist_path.read_bytes() == v1_plist_before
+    assert [p.name for p in apps_dir.iterdir()] == ["Fallback App.app"]
+
