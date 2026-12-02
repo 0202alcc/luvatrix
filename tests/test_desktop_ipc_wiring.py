@@ -93,6 +93,8 @@ def _make_manifest(app_id: str, capabilities: set[str]) -> AppManifest:
         entrypoint="",
         required_capabilities=tuple(sorted(capabilities)),
         optional_capabilities=(),
+        platform_support=(),
+        variants=(),
         runtime_kind="process",
         process_command=("python3", "-c", "pass"),
     )
@@ -460,6 +462,46 @@ class StorageRpcWiringTests(unittest.TestCase):
             hdi_alpha.stop()
             hdi_beta.stop()
 
+    def test_storage_rejects_missing_host_app_id_and_enforces_service_gate(self) -> None:
+        # Missing host app_id fails closed even if untrusted params try to inject app_id
+        ctx_no_manifest, hdi = _make_context(app_id="dev.test.ignored", granted={"storage.app"})
+        ctx_no_manifest.app_manifest = None
+        try:
+            wire = _dispatch_rpc(
+                self.dispatcher,
+                ctx_no_manifest,
+                "storage.kv.get",
+                {"key": "k", "app_id": "spoofed.app"},
+                app_id=None,
+            )
+            self.assertFalse(wire["ok"])
+            self.assertEqual(wire["status"], "ERROR")
+            self.assertEqual(wire["error"]["code"], RPC_ERROR_INVALID_PARAMS)
+        finally:
+            hdi.stop()
+
+        # Defense-in-depth: service capability_gate denying app_id returns DENIED
+        gated_audit: list[dict[str, object]] = []
+        gated_svc = AppStorageService(
+            base_dir=self.storage_dir / "gated",
+            capability_gate=lambda app_id, cap: app_id == "dev.test.allowed",
+            audit_logger=gated_audit.append,
+        )
+        reg = RpcHandlerRegistry()
+        register_storage_rpcs(reg, gated_svc)
+        disp = RpcDispatcher()
+        attach_rpc_registry(disp, reg)
+        ctx_blocked, hdi_b = _make_context(app_id="dev.test.blocked", granted={"storage.app"})
+        try:
+            denied = _dispatch_rpc(disp, ctx_blocked, "storage.kv.set", {"key": "k", "value": 1})
+            self.assertFalse(denied["ok"])
+            self.assertEqual(denied["status"], "DENIED")
+            self.assertEqual(denied["error"]["code"], RPC_ERROR_CAPABILITY_DENIED)
+            self.assertTrue(any(ev.get("status") == "DENIED" for ev in gated_audit))
+        finally:
+            gated_svc.close()
+            hdi_b.stop()
+
     def test_storage_rpcs_denied_without_storage_app_capability(self) -> None:
         ctx, hdi = _make_context(app_id="dev.test.denied", granted={"window.write"})
         try:
@@ -729,12 +771,19 @@ class DesktopHooksRpcWiringTests(unittest.TestCase):
             self.assertTrue(ov_get["ok"])
             self.assertTrue(ov_get["result"]["state"]["always_on_top"])
 
-            # Draining desktop events yields all 5 events in chronological order
+            # Draining desktop events yields all 6 events in chronological order
             drained = handle.drain_desktop_events()
             event_types = [ev["event_type"] for ev in drained]
             self.assertEqual(
                 set(event_types),
-                {"notification.click", "tray.menu_action", "tray.click", "shortcut.triggered", "overlay.changed"},
+                {
+                    "notification.click",
+                    "tray.background_mode_changed",
+                    "tray.menu_action",
+                    "tray.click",
+                    "shortcut.triggered",
+                    "overlay.changed",
+                },
             )
             self.assertEqual(handle.drain_desktop_events(), [])
 
@@ -782,7 +831,9 @@ class DesktopHooksRpcWiringTests(unittest.TestCase):
                 ("desktop.notify", {"title": "Hello Linux"}),
                 ("desktop.tray.set", {"title": "Tray"}),
                 ("desktop.shortcuts.register", {"shortcut_id": "k1", "accelerator": "Cmd+K"}),
+                ("desktop.shortcuts.list", {}),
                 ("desktop.overlay.set", {"always_on_top": True}),
+                ("desktop.overlay.get", {}),
             ):
                 with self.subTest(method=method):
                     wire = _dispatch_rpc(dispatcher, ctx, method, params)
@@ -790,6 +841,20 @@ class DesktopHooksRpcWiringTests(unittest.TestCase):
                     self.assertEqual(wire["status"], "OK")
                     self.assertEqual(wire["result"]["status"], "UNAVAILABLE")
             self.assertEqual(handle.drain_desktop_events(), [])
+
+            # Invalid parameters return INVALID_PARAMS cleanly
+            for method, bad_params in (
+                ("desktop.notify", {"title": "   "}),
+                ("desktop.tray.set_background_mode", {"enabled": "yes"}),
+                ("desktop.shortcuts.register", {"shortcut_id": "k2", "accelerator": "BogusMod+K"}),
+                ("desktop.overlay.set", {"opacity": 1.5}),
+                ("desktop.overlay.set", {"always_on_top": "true"}),
+            ):
+                with self.subTest(invalid=method):
+                    err_wire = _dispatch_rpc(dispatcher, ctx, method, bad_params)
+                    self.assertFalse(err_wire["ok"])
+                    self.assertEqual(err_wire["status"], "ERROR")
+                    self.assertEqual(err_wire["error"]["code"], RPC_ERROR_INVALID_PARAMS)
         finally:
             hdi.stop()
 
@@ -897,6 +962,7 @@ class UnifiedAssemblyAndProcessLaneRoundTripTests(unittest.TestCase):
                     if msg is None:
                         break
                     if msg.get("type") == "host.stop":
+                        Path({str(result_path)!r}).write_text(json.dumps(recorded), encoding="utf-8")
                         send({{"v": 3, "type": "app.stop_ok"}})
                         break
                     if msg.get("type") == "host.tick":
@@ -918,8 +984,6 @@ class UnifiedAssemblyAndProcessLaneRoundTripTests(unittest.TestCase):
                             recorded["rpcs"]["net_ok"] = rpc("r14", "net.http_request", {{"url": "https://api.example.com/v1/ping"}})
                             recorded["rpcs"]["net_denied"] = rpc("r15", "net.http_request", {{"url": "https://evil.example.org/steal"}})
                         send({{"v": 3, "type": "app.tick_done"}})
-
-                Path({str(result_path)!r}).write_text(json.dumps(recorded), encoding="utf-8")
                 """
             ).strip()
             + "\n",
@@ -1022,6 +1086,46 @@ class LazyImportIsolationTests(unittest.TestCase):
         payload = json.loads(proc.stdout.strip())
         self.assertTrue(payload["has_builder"])
         self.assertEqual(payload["loaded"], [])
+
+    def test_building_default_bundle_loads_zero_torch_or_pyobjc_frameworks(self) -> None:
+        code = textwrap.dedent(
+            """
+            import json
+            import sys
+            import tempfile
+            from luvatrix_core.core.desktop_rpc_handlers import build_default_desktop_rpc_registry
+
+            with tempfile.TemporaryDirectory() as tmp:
+                bundle = build_default_desktop_rpc_registry(
+                    storage_base_dir=tmp,
+                    desktop_platform_name="linux",
+                )
+                drained = bundle.drain_desktop_events()
+                bundle.close()
+
+            forbidden = [
+                "torch",
+                "AppKit",
+                "Foundation",
+                "Quartz",
+                "objc",
+                "Security",
+                "UserNotifications",
+            ]
+            loaded = [name for name in forbidden if name in sys.modules]
+            print(json.dumps({"loaded": loaded, "drained": drained}))
+            """
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=str(REPOSITORY_ROOT),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        payload = json.loads(proc.stdout.strip())
+        self.assertEqual(payload["loaded"], [])
+        self.assertEqual(payload["drained"], [])
 
 
 if __name__ == "__main__":
