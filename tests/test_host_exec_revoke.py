@@ -23,6 +23,7 @@ from luvatrix_core.core.host_exec_rpc import (
     HOST_PTY_RPC_METHODS,
     HostExecCapabilityDeniedError,
     HostExecContext,
+    HostExecLimitError,
     HostExecService,
     HostExecSessionNotFoundError,
     HostExecValidationError,
@@ -899,6 +900,108 @@ class HostPtyAndRevocationTests(unittest.TestCase):
         serialized = json.dumps(self.audit_events)
         self.assertNotIn(secret_stdin, serialized)
         self.assertNotIn(secret_env, serialized)
+
+    def test_pty_validation_error_paths_session_limits_and_unrelated_revoke_noop(self) -> None:
+        # Invalid PTY resize / open / write params return ERROR / INVALID_PARAMS.
+        bad_open = self._dispatch(
+            "host.pty.open",
+            {"argv": [sys.executable, "-c", "pass"], "rows": 0, "cols": 80},
+            req_id="pty-bad-rows",
+            granted_capabilities={CAPABILITY_HOST_PTY},
+        )
+        self.assertEqual(bad_open["status"], "ERROR")
+        self.assertEqual(bad_open["error"]["code"], RPC_ERROR_INVALID_PARAMS)
+
+        # Spawn failure on nonexistent executable audits ERROR and leaves no tracked session.
+        missing_open = self._dispatch(
+            "host.pty.open",
+            {"argv": ["/nonexistent/luvatrix-pty-bin-xyz"]},
+            req_id="pty-missing-bin",
+            granted_capabilities={CAPABILITY_HOST_PTY},
+        )
+        self.assertEqual(missing_open["status"], "ERROR")
+        self.assertTrue(
+            any(e["action"] == "host.pty.open" and e["status"] == "ERROR" for e in self.audit_events)
+        )
+
+        # Missing data param on host.pty.write -> INVALID_PARAMS.
+        bad_write = self._dispatch(
+            "host.pty.write",
+            {"session_id": "pty_unknown"},
+            req_id="pty-missing-data",
+            granted_capabilities={CAPABILITY_HOST_PTY},
+        )
+        self.assertEqual(bad_write["status"], "ERROR")
+        self.assertEqual(bad_write["error"]["code"], RPC_ERROR_INVALID_PARAMS)
+
+        # Per-app session limit enforcement + unrelated capability revoke is a no-op.
+        limited_svc = HostExecService(
+            audit_logger=self.audit_events.append,
+            default_cwd=self.base,
+            max_sessions_per_app=1,
+            revoke_timeout_s=0.2,
+        )
+        try:
+            s1 = limited_svc.spawn(
+                [sys.executable, "-c", "import time; time.sleep(30)"],
+                app_id="dev.test.limited",
+                granted_capabilities={CAPABILITY_HOST_PROCESS_EXEC},
+            )
+            with self.assertRaises(HostExecLimitError):
+                limited_svc.spawn(
+                    [sys.executable, "-c", "import time; time.sleep(30)"],
+                    app_id="dev.test.limited",
+                    granted_capabilities={CAPABILITY_HOST_PROCESS_EXEC},
+                )
+            noop = limited_svc.revoke_app("dev.test.limited", capability="storage.app")
+            self.assertEqual(noop["killed_count"], 0)
+            self.assertTrue(_pid_is_alive(int(s1["pid"])))
+        finally:
+            limited_svc.close()
+
+    def test_dynamic_capability_checker_revocation_blocks_subsequent_rpcs(self) -> None:
+        active_grants = {CAPABILITY_HOST_PROCESS_EXEC}
+        ctx = HostExecContext(
+            app_id="dev.test.dynamic",
+            capability_checker=lambda cap: cap in active_grants,
+        )
+        resp1 = self.registry.dispatch_envelope(
+            {
+                "v": 3,
+                "type": "app.rpc_request",
+                "req_id": "dyn-1",
+                "method": "host.process.spawn",
+                "params": {"argv": [sys.executable, "-c", "import time; time.sleep(30)"]},
+            },
+            context=ctx,
+            app_id="dev.test.dynamic",
+            capability_checker=ctx.capability_checker,
+        ).to_wire()
+        self.assertEqual(resp1["status"], "OK")
+        pid = int(resp1["result"]["pid"])
+        self.assertTrue(_pid_is_alive(pid))
+
+        # Simulate permission revocation in policy + immediate teardown in HostExecService.
+        active_grants.discard(CAPABILITY_HOST_PROCESS_EXEC)
+        rev = self.service.revoke_app("dev.test.dynamic", capability=CAPABILITY_HOST_PROCESS_EXEC)
+        self.assertEqual(rev["killed_count"], 1)
+        self.assertTrue(_wait_pid_dead(pid))
+
+        # Subsequent RPC is immediately DENIED.
+        resp2 = self.registry.dispatch_envelope(
+            {
+                "v": 3,
+                "type": "app.rpc_request",
+                "req_id": "dyn-2",
+                "method": "host.process.exec",
+                "params": {"argv": [sys.executable, "-c", "print('nope')"]},
+            },
+            context=ctx,
+            app_id="dev.test.dynamic",
+            capability_checker=ctx.capability_checker,
+        ).to_wire()
+        self.assertEqual(resp2["status"], "DENIED")
+        self.assertEqual(resp2["error"]["code"], RPC_ERROR_CAPABILITY_DENIED)
 
 
 class LazyImportHygieneTests(unittest.TestCase):
