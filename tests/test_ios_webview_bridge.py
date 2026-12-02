@@ -1,0 +1,617 @@
+"""Tests for iOS Simulator NativeWebView (WKWebView) support:
+1. Platform-aware Safari User-Agent (SAFARI_IOS_USER_AGENT + resolve_webview_user_agent).
+2. Python UIKitNativeControlBridge / _UIKitWebView protocol, JSON bridge contract,
+   event draining, input gating, and lazy-import isolation.
+3. iOS runner Xcode 27.1 Simulator/DeviceHub launch fallback, manifest branding
+   (display_name / bundle_id / icon), and multi-file sibling import sys.path support.
+4. Package sync inclusion of luvatrix_core/platform/ios/native_controls.py.
+5. Native Swift bridge / AppDelegate / project.yml / Info.plist / setup_ios.sh
+   contracts and parity between ios/ and luvatrix_core/templates/native/ios/.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import plistlib
+import subprocess
+import sys
+import tempfile
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from luvatrix_core.core.hdi_thread import HDIEvent
+from luvatrix_core.core.native_controls import (
+    GatedHDIEventSource,
+    NativeControlBridge,
+    NativeWebView,
+    active_native_control_bridge,
+    unregister_native_control_bridge,
+)
+
+
+ROOT = Path(__file__).resolve().parents[1]
+IOS_DIR = ROOT / "ios"
+TEMPLATE_IOS_DIR = ROOT / "luvatrix_core" / "templates" / "native" / "ios"
+
+
+class _FakeHDISource:
+    def __init__(self, events: list[HDIEvent] | None = None) -> None:
+        self._events = list(events or [])
+        self.closed = False
+
+    def poll(self, window_active: bool, ts_ns: int) -> list[HDIEvent]:
+        _ = window_active, ts_ns
+        out = list(self._events)
+        self._events.clear()
+        return out
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _FakeSwiftWebViewBridge:
+    """In-memory double for `@objc LuvatrixWebViewBridge.shared`."""
+
+    def __init__(self) -> None:
+        self._next_id = 1
+        self.created: dict[str, dict] = {}
+        self.calls: list[tuple[str, tuple]] = []
+        self.state: dict[str, dict] = {}
+        self.events: list[dict] = []
+
+    def createWebView_(self, config_json: str) -> str:
+        payload = json.loads(config_json)
+        view_id = f"wv-{self._next_id}"
+        self._next_id += 1
+        self.created[view_id] = payload
+        self.state[view_id] = {
+            "url": payload.get("url", ""),
+            "title": "",
+            "can_go_back": False,
+            "can_go_forward": False,
+            "visible": True,
+            "frame": (
+                payload.get("x", 0.0),
+                payload.get("y", 0.0),
+                payload.get("width", 0.0),
+                payload.get("height", 0.0),
+            ),
+        }
+        self.calls.append(("createWebView_", (payload,)))
+        return view_id
+
+    def navigate_url_(self, view_id: str, url: str) -> None:
+        self.calls.append(("navigate_url_", (view_id, url)))
+        if view_id in self.state:
+            self.state[view_id]["url"] = url
+
+    def reload_(self, view_id: str) -> None:
+        self.calls.append(("reload_", (view_id,)))
+
+    def goBack_(self, view_id: str) -> None:
+        self.calls.append(("goBack_", (view_id,)))
+
+    def goForward_(self, view_id: str) -> None:
+        self.calls.append(("goForward_", (view_id,)))
+
+    def canGoBack_(self, view_id: str) -> bool:
+        return bool(self.state.get(view_id, {}).get("can_go_back", False))
+
+    def canGoForward_(self, view_id: str) -> bool:
+        return bool(self.state.get(view_id, {}).get("can_go_forward", False))
+
+    def currentURL_(self, view_id: str) -> str:
+        return str(self.state.get(view_id, {}).get("url", ""))
+
+    def currentTitle_(self, view_id: str) -> str:
+        return str(self.state.get(view_id, {}).get("title", ""))
+
+    def setFrame_x_y_width_height_(
+        self, view_id: str, x: float, y: float, width: float, height: float
+    ) -> None:
+        self.calls.append(("setFrame", (view_id, x, y, width, height)))
+        if view_id in self.state:
+            self.state[view_id]["frame"] = (x, y, width, height)
+
+    def setVisible_visible_(self, view_id: str, visible: bool) -> None:
+        self.calls.append(("setVisible", (view_id, bool(visible))))
+        if view_id in self.state:
+            self.state[view_id]["visible"] = bool(visible)
+
+    def destroy_(self, view_id: str) -> None:
+        self.calls.append(("destroy_", (view_id,)))
+        self.state.pop(view_id, None)
+
+    def destroyAll(self) -> None:
+        self.calls.append(("destroyAll", ()))
+        self.state.clear()
+
+    def drainEventsJson(self) -> str:
+        out = list(self.events)
+        self.events.clear()
+        return json.dumps(out)
+
+
+# ---------------------------------------------------------------------------
+# 1. Platform-aware Safari User-Agent
+# ---------------------------------------------------------------------------
+
+
+class TestPlatformAwareSafariUserAgent:
+    def test_safari_ios_user_agent_exported_and_mobile_shaped(self) -> None:
+        import luvatrix.app as public_app
+        from luvatrix_core.core.native_controls import (
+            SAFARI_IOS_USER_AGENT,
+            SAFARI_MACOS_USER_AGENT,
+            resolve_webview_user_agent,
+        )
+
+        assert public_app.SAFARI_IOS_USER_AGENT == SAFARI_IOS_USER_AGENT
+        assert "iPhone" in SAFARI_IOS_USER_AGENT
+        assert "Mobile/" in SAFARI_IOS_USER_AGENT
+        assert "Safari/" in SAFARI_IOS_USER_AGENT
+        assert "AppleWebKit/" in SAFARI_IOS_USER_AGENT
+        assert "Macintosh" not in SAFARI_IOS_USER_AGENT
+
+        # Default remains macOS for backward compatibility.
+        assert resolve_webview_user_agent("safari") == SAFARI_MACOS_USER_AGENT
+        assert resolve_webview_user_agent("SAFARI", platform="macos") == SAFARI_MACOS_USER_AGENT
+
+        # iOS platform selects Mobile Safari UA.
+        assert resolve_webview_user_agent("safari", platform="ios") == SAFARI_IOS_USER_AGENT
+        assert resolve_webview_user_agent("  SaFaRi  ", platform="IOS") == SAFARI_IOS_USER_AGENT
+
+        # Explicit custom UA and empty values behave consistently on iOS.
+        assert resolve_webview_user_agent("CustomBrowser/2.0", platform="ios") == "CustomBrowser/2.0"
+        assert resolve_webview_user_agent(None, platform="ios") is None
+        assert resolve_webview_user_agent("   ", platform="ios") is None
+
+
+# ---------------------------------------------------------------------------
+# 2. UIKitNativeControlBridge & _UIKitWebView
+# ---------------------------------------------------------------------------
+
+
+class TestUIKitNativeControlBridge:
+    def tearDown(self) -> None:
+        unregister_native_control_bridge()
+
+    def test_lazy_import_isolation_no_apple_or_torch_modules(self) -> None:
+        code = (
+            "import sys\n"
+            "import luvatrix_core.platform.ios.native_controls\n"
+            "forbidden = {'rubicon', 'rubicon.objc', 'AppKit', 'WebKit', 'Foundation', 'Quartz', 'Metal', 'torch'}\n"
+            "loaded = sorted(m for m in forbidden if m in sys.modules)\n"
+            "assert not loaded, f'eagerly imported: {loaded}'\n"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0, res.stderr
+
+    def test_bridge_and_webview_protocol_and_json_contract(self) -> None:
+        from luvatrix_core.core.native_controls import SAFARI_IOS_USER_AGENT
+        from luvatrix_core.platform.ios.native_controls import UIKitNativeControlBridge
+
+        fake = _FakeSwiftWebViewBridge()
+        bridge = UIKitNativeControlBridge(native_bridge=fake, logical_extent=(393.0, 852.0))
+        assert bridge.available is True
+        assert isinstance(bridge, NativeControlBridge)
+
+        redirects: list[str] = []
+        urls: list[str] = []
+        titles: list[str] = []
+        nav_changes: list[int] = []
+
+        view = bridge.create_web_view(
+            x=0.0,
+            y=0.0,
+            width=393.0,
+            height=852.0,
+            url="https://alec.drive-research.nomic.ai/assistant",
+            redirect_prefix="nomic://callback",
+            on_redirect=redirects.append,
+            on_navigation_state=lambda: nav_changes.append(1),
+            persistent=True,
+            in_app_hosts=(
+                "alec.drive-research.nomic.ai",
+                "*.workos.com",
+                "*.authkit.app",
+            ),
+            open_external_links=True,
+            allow_file_uploads=True,
+            allow_downloads=True,
+            allow_back_forward_gestures=True,
+            custom_user_agent="safari",
+            inspectable=True,
+            on_url_change=urls.append,
+            on_title_change=titles.append,
+            fill_window=True,
+        )
+        assert isinstance(view, NativeWebView)
+        assert len(fake.created) == 1
+        view_id, payload = next(iter(fake.created.items()))
+        assert payload["url"] == "https://alec.drive-research.nomic.ai/assistant"
+        assert payload["persistent"] is True
+        assert payload["in_app_hosts"] == [
+            "alec.drive-research.nomic.ai",
+            "*.workos.com",
+            "*.authkit.app",
+        ]
+        assert payload["open_external_links"] is True
+        assert payload["allow_back_forward_gestures"] is True
+        assert payload["custom_user_agent"] == SAFARI_IOS_USER_AGENT
+        assert payload["inspectable"] is True
+        assert payload["fill_window"] is True
+        assert payload["redirect_prefix"] == "nomic://callback"
+
+        # Navigation methods + callable-bool parity.
+        assert view.can_go_back() is False
+        assert bool(view.can_go_back) is False
+        fake.state[view_id]["can_go_back"] = True
+        fake.state[view_id]["can_go_forward"] = True
+        assert view.can_go_back() is True
+        assert bool(view.can_go_back) is True
+        assert view.can_go_forward() is True
+        assert bool(view.can_go_forward) is True
+
+        view.navigate("https://alec.drive-research.nomic.ai/chat")
+        assert view.current_url() == "https://alec.drive-research.nomic.ai/chat"
+        view.load_url("https://alec.drive-research.nomic.ai/settings")
+        assert view.current_url() == "https://alec.drive-research.nomic.ai/settings"
+        view.reload()
+        view.go_back()
+        view.go_forward()
+        view.set_frame(10.0, 20.0, 300.0, 600.0)
+        assert view.frame == (10.0, 20.0, 300.0, 600.0)
+        view.hide()
+        assert view.is_visible is False
+        view.show()
+        assert view.is_visible is True
+
+        # Input gating & no-op desktop methods.
+        bridge.set_window_title("Nomic Assistant")
+        assert bridge.suppress_keyboard() is True
+        assert bridge.consume_point(100.0, 200.0) is True
+
+        # Event draining dispatches Python callbacks safely on the Python thread.
+        fake.events.extend(
+            [
+                {"type": "url_change", "view_id": view_id, "url": "https://alec.drive-research.nomic.ai/assistant"},
+                {"type": "url_change", "view_id": view_id, "url": "https://alec.drive-research.nomic.ai/assistant"},
+                {"type": "title_change", "view_id": view_id, "title": "Nomic Assistant"},
+                {"type": "navigation_state", "view_id": view_id},
+                {"type": "redirect", "view_id": view_id, "url": "nomic://callback?code=abc"},
+            ]
+        )
+        bridge.drain_events()
+        assert urls == ["https://alec.drive-research.nomic.ai/assistant"]
+        assert titles == ["Nomic Assistant"]
+        assert len(nav_changes) == 1
+        assert redirects == ["nomic://callback?code=abc"]
+
+        # Resize & cleanup.
+        bridge.set_logical_extent(430.0, 932.0)
+        assert view.frame == (0.0, 0.0, 430.0, 932.0)
+
+        view.destroy()
+        assert view.destroyed is True
+        assert bridge.suppress_keyboard() is False
+        bridge.close()
+        assert bridge.available is False
+
+    def test_wire_ios_native_controls_registers_bridge_and_gates_hdi(self) -> None:
+        from luvatrix_core.platform.ios.native_controls import wire_ios_native_controls
+
+        unregister_native_control_bridge()
+        try:
+            fake = _FakeSwiftWebViewBridge()
+            raw_source = _FakeHDISource(
+                [
+                    HDIEvent(
+                        event_id=1,
+                        ts_ns=10,
+                        window_id="ios.main",
+                        device="keyboard",
+                        event_type="key",
+                        status="OK",
+                        payload={"key": "a", "phase": "down"},
+                    ),
+                    HDIEvent(
+                        event_id=2,
+                        ts_ns=11,
+                        window_id="ios.main",
+                        device="mouse",
+                        event_type="click",
+                        status="OK",
+                        payload={"x": 50.0, "y": 50.0, "phase": "down"},
+                    ),
+                ]
+            )
+            gated, bridge = wire_ios_native_controls(
+                raw_source,
+                logical_extent=(393.0, 852.0),
+                native_bridge=fake,
+            )
+            assert isinstance(gated, GatedHDIEventSource)
+            assert active_native_control_bridge() is bridge
+            assert bridge is not None
+            bridge.create_web_view(
+                url="https://alec.drive-research.nomic.ai/assistant",
+                fill_window=True,
+            )
+            # Keyboard and click events inside the live WebView are gated out.
+            assert gated.poll(window_active=True, ts_ns=12) == []
+            gated.close()
+            assert active_native_control_bridge() is None
+        finally:
+            unregister_native_control_bridge()
+
+
+# ---------------------------------------------------------------------------
+# 3. iOS runner: Xcode 27.1 Simulator/DeviceHub fallback, branding, sys.path
+# ---------------------------------------------------------------------------
+
+
+class TestIOSRunnerSimulatorEnhancements:
+    def test_open_simulator_gui_falls_back_to_device_hub_on_xcode_27(self) -> None:
+        from luvatrix_core.platform.ios.runner import _open_simulator_gui
+
+        invocations: list[list[str]] = []
+
+        def fake_run(cmd, **kwargs):
+            invocations.append(list(cmd))
+            res = MagicMock()
+            res.returncode = 0
+            return res
+
+        device_hub = "/Applications/Xcode.app/Contents/Applications/DeviceHub.app"
+        opened = _open_simulator_gui(
+            run_fn=fake_run,
+            path_exists=lambda p: str(p) == device_hub,
+        )
+        assert opened == device_hub
+        assert invocations == [["open", "-a", device_hub]]
+
+    def test_open_simulator_gui_never_raises_when_gui_open_fails(self) -> None:
+        from luvatrix_core.platform.ios.runner import _open_simulator_gui
+
+        def failing_run(cmd, **kwargs):
+            res = MagicMock()
+            res.returncode = 1
+            res.stderr = "Unable to find application"
+            return res
+
+        opened = _open_simulator_gui(
+            run_fn=failing_run,
+            path_exists=lambda _p: False,
+        )
+        assert opened is None
+
+    def test_read_ios_app_branding_from_app_toml(self, tmp_path: Path) -> None:
+        from luvatrix_core.platform.ios.runner import _read_ios_app_branding
+
+        assets = tmp_path / "assets"
+        assets.mkdir()
+        icon_file = assets / "nomic_icon.png"
+        icon_file.write_bytes(b"\x89PNG\r\n\x1a\n")
+        (tmp_path / "app.toml").write_text(
+            'app_id = "nomic.assistant"\n'
+            'protocol_version = "3"\n'
+            'entrypoint = "app_main:create"\n'
+            'platform_support = ["macos", "ios"]\n'
+            "\n"
+            "[display]\n"
+            'title = "Fallback Title"\n'
+            "\n"
+            "[install]\n"
+            'display_name = "Nomic Assistant"\n'
+            'bundle_id = "ai.nomic.assistant"\n'
+            'icon = "assets/nomic_icon.png"\n',
+            encoding="utf-8",
+        )
+        branding = _read_ios_app_branding(tmp_path)
+        assert branding.display_name == "Nomic Assistant"
+        assert branding.bundle_id == "ai.nomic.assistant"
+        assert branding.icon_path == icon_file.resolve()
+
+    def test_read_ios_app_branding_defaults_and_rejects_traversal(self, tmp_path: Path) -> None:
+        from luvatrix_core.platform.ios.runner import _read_ios_app_branding
+
+        (tmp_path / "app.toml").write_text(
+            'app_id = "demo.app"\n'
+            'protocol_version = "3"\n'
+            'entrypoint = "app_main:create"\n'
+            "[install]\n"
+            'icon = "../escape.png"\n',
+            encoding="utf-8",
+        )
+        branding = _read_ios_app_branding(tmp_path)
+        assert branding.display_name == "demo.app"
+        assert branding.bundle_id == "com.luvatrix.app"
+        assert branding.icon_path is None
+
+    def test_ensure_app_dir_on_sys_path_supports_sibling_imports(self, tmp_path: Path) -> None:
+        from luvatrix_core.platform.ios.runner import _ensure_app_dir_on_sys_path
+
+        resolved = str(tmp_path.resolve())
+        original = list(sys.path)
+        try:
+            sys.path[:] = [p for p in sys.path if p != resolved]
+            _ensure_app_dir_on_sys_path(tmp_path)
+            assert sys.path[0] == resolved
+            # Idempotent — calling again does not duplicate.
+            _ensure_app_dir_on_sys_path(tmp_path)
+            assert sys.path.count(resolved) == 1
+        finally:
+            sys.path[:] = original
+
+    def test_run_ios_simulator_passes_branding_and_uses_gui_fallback(self, tmp_path: Path) -> None:
+        from luvatrix_core.platform.ios import runner
+
+        app_dir = tmp_path / "drive_app"
+        (app_dir / "assets").mkdir(parents=True)
+        (app_dir / "assets" / "nomic.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        (app_dir / "app.toml").write_text(
+            'app_id = "nomic.assistant"\n'
+            'protocol_version = "3"\n'
+            'entrypoint = "app_main:create"\n'
+            'platform_support = ["macos", "ios"]\n'
+            "[install]\n"
+            'display_name = "Nomic Assistant"\n'
+            'bundle_id = "ai.nomic.assistant"\n'
+            'icon = "assets/nomic.png"\n',
+            encoding="utf-8",
+        )
+
+        ios_proj = tmp_path / "ios_proj"
+        (ios_proj / "PyPackages-simulator" / "numpy").mkdir(parents=True)
+        (ios_proj / "PyPackages-simulator" / "numpy" / "_core.cpython-312-iphonesimulator.so").write_bytes(b"")
+        (ios_proj / "Luvatrix" / "Assets.xcassets" / "AppIcon.appiconset").mkdir(parents=True)
+        built_app = ios_proj / ".build" / "Build" / "Products" / "Debug-iphonesimulator" / "Luvatrix.app"
+        built_app.mkdir(parents=True)
+
+        calls: list[list[str]] = []
+
+        def fake_subprocess_run(cmd, **kwargs):
+            calls.append(list(cmd))
+            res = MagicMock()
+            res.returncode = 0
+            if cmd[:3] == ["xcrun", "simctl", "list"]:
+                res.stdout = json.dumps(
+                    {
+                        "devices": {
+                            "com.apple.CoreSimulator.SimRuntime.iOS-27-1": [
+                                {
+                                    "name": "iPhone 18 Pro",
+                                    "udid": "UDID-18-PRO",
+                                    "isAvailable": True,
+                                    "state": "Booted",
+                                }
+                            ]
+                        }
+                    }
+                )
+            else:
+                res.stdout = ""
+            return res
+
+        with (
+            patch.object(runner, "_sync_luvatrix_packages"),
+            patch.object(runner, "_open_simulator_gui", return_value="/Applications/Xcode.app/Contents/Applications/DeviceHub.app") as mock_gui,
+            patch.object(runner.subprocess, "run", side_effect=fake_subprocess_run),
+        ):
+            runner._run_ios_simulator(
+                app_dir,
+                simulator_name="iPhone 18 Pro",
+                native_project_dir=ios_proj,
+            )
+
+        mock_gui.assert_called_once()
+        xcodebuild_cmds = [c for c in calls if c and c[0] == "xcodebuild"]
+        assert len(xcodebuild_cmds) == 1
+        assert "PRODUCT_BUNDLE_IDENTIFIER=ai.nomic.assistant" in xcodebuild_cmds[0]
+        assert "LUVATRIX_DISPLAY_NAME=Nomic Assistant" in xcodebuild_cmds[0]
+
+        launch_cmds = [c for c in calls if c[:3] == ["xcrun", "simctl", "launch"]]
+        assert len(launch_cmds) == 1
+        assert launch_cmds[0][-1] == "ai.nomic.assistant"
+
+        copied_icon = ios_proj / "Luvatrix" / "Assets.xcassets" / "AppIcon.appiconset" / "icon.png"
+        assert copied_icon.read_bytes() == b"\x89PNG\r\n\x1a\n"
+
+
+# ---------------------------------------------------------------------------
+# 4. Package sync includes iOS native_controls.py
+# ---------------------------------------------------------------------------
+
+
+class TestIOSPackageSyncIncludesNativeControls:
+    def test_sync_luvatrix_packages_includes_ios_native_controls(self) -> None:
+        from luvatrix_core.platform.ios.runner import _sync_luvatrix_packages
+
+        with tempfile.TemporaryDirectory() as td:
+            packages_dir = Path(td) / "PyPackages-simulator"
+            _sync_luvatrix_packages(packages_dir)
+
+            ios_pkg = packages_dir / "luvatrix_core" / "platform" / "ios"
+            assert (ios_pkg / "native_controls.py").is_file()
+            assert not (packages_dir / "luvatrix_core" / "platform" / "macos").exists()
+
+
+# ---------------------------------------------------------------------------
+# 5. Native Swift bridge, AppDelegate, project.yml, Info.plist & setup_ios.sh parity
+# ---------------------------------------------------------------------------
+
+
+class TestIOSNativeTemplateContractsAndParity:
+    def test_swift_webview_bridge_exists_and_matches_template(self) -> None:
+        repo_swift = IOS_DIR / "Luvatrix" / "LuvatrixWebViewBridge.swift"
+        tmpl_swift = TEMPLATE_IOS_DIR / "Luvatrix" / "LuvatrixWebViewBridge.swift"
+        assert repo_swift.is_file(), f"missing {repo_swift}"
+        assert tmpl_swift.is_file(), f"missing {tmpl_swift}"
+        source = repo_swift.read_text(encoding="utf-8")
+        assert source == tmpl_swift.read_text(encoding="utf-8")
+
+        # Key Swift/WebKit contracts.
+        for token in (
+            "import WebKit",
+            "@objc(LuvatrixWebViewBridge)",
+            "WKNavigationDelegate",
+            "WKUIDelegate",
+            "WKWebsiteDataStore.default()",
+            "WKWebsiteDataStore.nonPersistent()",
+            "safeAreaLayoutGuide",
+            "allowsBackForwardNavigationGestures",
+            "#available(iOS 16.4, *)",
+            "isInspectable",
+            "navigationType != .linkActivated",
+            'httpMethod != "GET"',
+            "createWebViewWith",
+            "UIApplication.shared.open",
+            "UIAlertController",
+            "NSURLErrorCancelled",
+            "containsPoint",
+            "DispatchQueue.main.async",
+        ):
+            assert token in source, f"expected {token!r} in LuvatrixWebViewBridge.swift"
+
+        # Never deadlock the Python GIL against the UIKit main thread.
+        assert "DispatchQueue.main.sync" not in source
+
+    def test_app_delegate_hit_test_passthrough_and_template_parity(self) -> None:
+        repo_delegate = IOS_DIR / "Luvatrix" / "AppDelegate.swift"
+        tmpl_delegate = TEMPLATE_IOS_DIR / "Luvatrix" / "AppDelegate.swift"
+        source = repo_delegate.read_text(encoding="utf-8")
+        assert source == tmpl_delegate.read_text(encoding="utf-8")
+        assert "override func hitTest(" in source
+        assert "LuvatrixWebViewBridge.shared.containsPoint" in source
+
+    def test_project_yml_and_info_plist_webkit_and_display_name(self) -> None:
+        for base in (IOS_DIR, TEMPLATE_IOS_DIR):
+            yml = (base / "project.yml").read_text(encoding="utf-8")
+            assert "- sdk: WebKit.framework" in yml
+            assert "CFBundleDisplayName" in yml
+            assert "LUVATRIX_DISPLAY_NAME" in yml
+
+            with (base / "Luvatrix" / "Info.plist").open("rb") as fh:
+                plist = plistlib.load(fh)
+            assert plist.get("CFBundleDisplayName") == "$(LUVATRIX_DISPLAY_NAME)"
+
+    def test_setup_ios_scripts_support_pip_override_uv_and_python_version(self) -> None:
+        for script_path in (
+            IOS_DIR / "scripts" / "setup_ios.sh",
+            TEMPLATE_IOS_DIR / "scripts" / "setup_ios.sh",
+        ):
+            text = script_path.read_text(encoding="utf-8")
+            assert "PIP_CMD" in text
+            assert "uv run" in text
+            assert '--python-version "$PYTHON_VER"' in text
+            # install_pure_package itself must also include --python-version "$PYTHON_VER".
+            pure_section = text.split("install_pure_package()", 1)[1].split("}", 1)[0]
+            assert '--python-version "$PYTHON_VER"' in pure_section
