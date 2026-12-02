@@ -219,9 +219,12 @@ targets:
               if [ -n "$safe_suffix" ]; then
                 "$PLISTBUDDY" -c "Set :CFBundleIdentifier ${PRODUCT_BUNDLE_IDENTIFIER}.pyext.${safe_suffix}" "$info_plist"
               fi
-              if [ "$PLATFORM_NAME" = "iphonesimulator" ] || [ "${CODE_SIGNING_ALLOWED:-YES}" != "NO" ]; then
+              if [ "$PLATFORM_NAME" = "iphonesimulator" ]; then
                 SIGN_IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY}"
                 "$CODESIGN" --force --sign "$SIGN_IDENTITY" --preserve-metadata=identifier,entitlements,flags --timestamp=none "$framework"
+              elif [ "${CODE_SIGNING_ALLOWED:-YES}" != "NO" ]; then
+                SIGN_IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY}"
+                "$CODESIGN" --force --sign "$SIGN_IDENTITY" "$framework"
               fi
             done
           fi

@@ -860,18 +860,27 @@ class TestIOSNativeTemplateContractsAndParity:
                 )
                 assert pb_idx is not None, f"{label}/{case} PlistBuddy not called: {entries}"
 
+                if case == "sim_unsigned_empty":
+                    expected_cs_prefix = (
+                        f"CODESIGN|--force --sign {expected_id} "
+                        "--preserve-metadata=identifier,entitlements,flags --timestamp=none "
+                    )
+                else:
+                    expected_cs_prefix = f"CODESIGN|--force --sign {expected_id} "
+
                 cs_idx = next(
                     (
                         i
                         for i, line in enumerate(entries)
-                        if line.startswith(
-                            f"CODESIGN|--force --sign {expected_id} --preserve-metadata=identifier,entitlements,flags --timestamp=none "
-                        )
+                        if line.startswith(expected_cs_prefix)
                         and line.endswith("/Frameworks/_multiarray.framework")
                     ),
                     None,
                 )
                 assert cs_idx is not None, f"{label}/{case} codesign not called properly: {entries}"
+                if case == "device_signed":
+                    assert "--preserve-metadata=identifier" not in entries[cs_idx]
+                    assert "--timestamp=none" not in entries[cs_idx]
                 assert cs_idx > pb_idx, f"{label}/{case} codesign must run after PlistBuddy: {entries}"
                 # Python.framework itself must be skipped by the pyext loop.
                 assert not any("Python.framework" in line for line in entries), entries
@@ -1260,3 +1269,245 @@ class TestIOSNativeTemplateContractsAndParity:
             )
             assert bundled_toml.is_file()
             assert expected_app_id in bundled_toml.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# 6. Physical iOS device deploy: NameError fix, branding/icon, --bundle-id,
+#    and Personal Team automatic signing entitlements
+# ---------------------------------------------------------------------------
+
+
+class TestIOSDeviceDeployAndBranding:
+    def test_run_ios_device_no_name_error_and_propagates_branding_icon_and_bundle_id(
+        self, tmp_path: Path
+    ) -> None:
+        from luvatrix_core.platform.ios import runner
+
+        app_dir = tmp_path / "nomic_app"
+        (app_dir / "assets").mkdir(parents=True)
+        (app_dir / "assets" / "nomic.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        (app_dir / "app.toml").write_text(
+            'app_id = "nomic.assistant"\n'
+            'protocol_version = "3"\n'
+            'entrypoint = "app_main:create"\n'
+            'platform_support = ["macos", "ios"]\n'
+            "[install]\n"
+            'display_name = "Nomic Assistant"\n'
+            'bundle_id = "ai.nomic.assistant"\n'
+            'icon = "assets/nomic.png"\n',
+            encoding="utf-8",
+        )
+
+        ios_proj = tmp_path / "ios_proj"
+        (ios_proj / "PyPackages-device" / "numpy").mkdir(parents=True)
+        (ios_proj / "PyPackages-device" / "numpy" / "_core.cpython-312-iphoneos.so").write_bytes(b"")
+        (ios_proj / "Luvatrix" / "Assets.xcassets" / "AppIcon.appiconset").mkdir(parents=True)
+        built_app = ios_proj / ".build-device" / "Build" / "Products" / "Debug-iphoneos" / "Luvatrix.app"
+        built_app.mkdir(parents=True)
+
+        calls: list[list[str]] = []
+        install_attempts = {"count": 0}
+
+        def fake_subprocess_run(cmd, **kwargs):
+            calls.append(list(cmd))
+            if cmd[:5] == ["xcrun", "devicectl", "device", "install", "app"]:
+                install_attempts["count"] += 1
+                if install_attempts["count"] == 1:
+                    raise subprocess.CalledProcessError(1, cmd)
+            res = MagicMock()
+            res.returncode = 0
+            res.stdout = ""
+            res.stderr = ""
+            return res
+
+        with (
+            patch.object(runner, "_sync_luvatrix_packages"),
+            patch.object(runner, "_find_device_id", return_value=("DEV-UDID-18", "Alec's iPhone 18 Pro")),
+            patch.object(runner, "_validate_ios_xcode_app_python_abi"),
+            patch.object(runner, "_validate_ios_extension_framework_layout"),
+            patch.object(runner, "_validate_ios_bundle_symlinks"),
+            patch.object(runner, "_start_device_log_stream", return_value=(None, None)),
+            patch.object(runner, "_get_mac_local_ip", return_value=""),
+            patch.object(runner.subprocess, "run", side_effect=fake_subprocess_run),
+        ):
+            runner._run_ios_device(
+                app_dir,
+                device_name="iPhone 18 Pro",
+                team_id="PERSONAL7D",
+                native_project_dir=ios_proj,
+            )
+
+        xcodebuild_cmds = [c for c in calls if c and c[0] == "xcodebuild"]
+        assert len(xcodebuild_cmds) == 1
+        assert "PRODUCT_BUNDLE_IDENTIFIER=ai.nomic.assistant" in xcodebuild_cmds[0]
+        assert "LUVATRIX_DISPLAY_NAME=Nomic Assistant" in xcodebuild_cmds[0]
+        assert "DEVELOPMENT_TEAM=PERSONAL7D" in xcodebuild_cmds[0]
+        assert "-allowProvisioningUpdates" in xcodebuild_cmds[0]
+        assert "-allowProvisioningDeviceRegistration" in xcodebuild_cmds[0]
+        dest_idx = xcodebuild_cmds[0].index("-destination")
+        assert xcodebuild_cmds[0][dest_idx + 1] == "platform=iOS,id=DEV-UDID-18"
+
+        copied_icon = ios_proj / "Luvatrix" / "Assets.xcassets" / "AppIcon.appiconset" / "icon.png"
+        assert copied_icon.read_bytes() == b"\x89PNG\r\n\x1a\n"
+
+        uninstall_cmds = [c for c in calls if c[:5] == ["xcrun", "devicectl", "device", "uninstall", "app"]]
+        assert len(uninstall_cmds) == 1
+        assert uninstall_cmds[0][-1] == "ai.nomic.assistant"
+
+        launch_cmds = [c for c in calls if c[:4] == ["xcrun", "devicectl", "device", "process"] and "launch" in c]
+        assert len(launch_cmds) == 1
+        launch_cmd = launch_cmds[0]
+        assert launch_cmd[-1] == "ai.nomic.assistant"
+        assert "--environment-variables" in launch_cmd
+        env_idx = launch_cmd.index("--environment-variables")
+        env_payload = json.loads(launch_cmd[env_idx + 1])
+        assert env_payload["LUVATRIX_RENDER_MODE"] == "auto"
+        assert "LUVATRIX_IOS_RENDER_SCALE" in env_payload
+
+    def test_bundle_id_override_in_branding_and_cli(self, tmp_path: Path) -> None:
+        import main as cli_main
+        from luvatrix_core.platform.ios import runner
+
+        app_dir = tmp_path / "nomic_app"
+        app_dir.mkdir()
+        (app_dir / "app.toml").write_text(
+            'app_id = "nomic.assistant"\n'
+            'protocol_version = "3"\n'
+            'entrypoint = "app_main:create"\n'
+            'platform_support = ["macos", "ios"]\n'
+            "[install]\n"
+            'display_name = "Nomic Assistant"\n'
+            'bundle_id = "ai.nomic.assistant"\n',
+            encoding="utf-8",
+        )
+        (app_dir / "app_main.py").write_text("def create():\n    return object()\n", encoding="utf-8")
+
+        branding = runner._read_ios_app_branding(app_dir, bundle_id_override="com.alec.personal.nomic")
+        assert branding.bundle_id == "com.alec.personal.nomic"
+        assert branding.display_name == "Nomic Assistant"
+
+        with patch("luvatrix_core.platform.ios.runner._run_ios_device") as mock_device:
+            cli_main.main(
+                [
+                    "run-app",
+                    str(app_dir),
+                    "--render",
+                    "ios-device",
+                    "--team-id",
+                    "PERSONAL7D",
+                    "--bundle-id",
+                    "com.alec.personal.nomic",
+                ]
+            )
+        mock_device.assert_called_once()
+        assert mock_device.call_args.kwargs["bundle_id"] == "com.alec.personal.nomic"
+        assert mock_device.call_args.kwargs["team_id"] == "PERSONAL7D"
+
+        with patch("luvatrix_core.platform.ios.runner._run_ios_simulator") as mock_sim:
+            cli_main.main(
+                [
+                    "run-app",
+                    str(app_dir),
+                    "--render",
+                    "ios-simulator",
+                    "--bundle-id",
+                    "com.alec.sim.nomic",
+                ]
+            )
+        mock_sim.assert_called_once()
+        assert mock_sim.call_args.kwargs["bundle_id"] == "com.alec.sim.nomic"
+
+    def test_ios_entitlements_clean_for_automatic_personal_team_signing(self) -> None:
+        repo_ent = IOS_DIR / "Luvatrix" / "Luvatrix.entitlements"
+        tmpl_ent = TEMPLATE_IOS_DIR / "Luvatrix" / "Luvatrix.entitlements"
+        assert repo_ent.read_text(encoding="utf-8") == tmpl_ent.read_text(encoding="utf-8")
+        for path in (repo_ent, tmpl_ent):
+            with path.open("rb") as fh:
+                ent = plistlib.load(fh)
+            assert isinstance(ent, dict)
+            for conflicting_key in (
+                "application-identifier",
+                "com.apple.developer.team-identifier",
+                "get-task-allow",
+                "keychain-access-groups",
+            ):
+                assert conflicting_key not in ent, (
+                    f"{path} should not hardcode {conflicting_key!r} under Automatic signing"
+                )
+
+    def test_build_ios_device_app_destination_fallback_and_find_device_id_matches_udid(
+        self, tmp_path: Path
+    ) -> None:
+        from luvatrix_core.platform.ios import runner
+
+        ios_proj = tmp_path / "ios_proj"
+        built_app = ios_proj / ".build-device" / "Build" / "Products" / "Debug-iphoneos" / "Luvatrix.app"
+        built_app.mkdir(parents=True)
+
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(list(cmd))
+            res = MagicMock()
+            res.returncode = 0
+            res.stdout = ""
+            res.stderr = ""
+            return res
+
+        with patch.object(runner.subprocess, "run", side_effect=fake_run):
+            runner._build_ios_device_app(ios_proj, device_id=None)
+            runner._build_ios_device_app(ios_proj, device_id="00008160-001945EA1E70000A")
+
+        xb = [c for c in calls if c and c[0] == "xcodebuild"]
+        assert len(xb) == 2
+        assert xb[0][xb[0].index("-destination") + 1] == "generic/platform=iOS"
+        assert "-allowProvisioningUpdates" in xb[0]
+        assert "-allowProvisioningDeviceRegistration" in xb[0]
+
+        assert xb[1][xb[1].index("-destination") + 1] == "platform=iOS,id=00008160-001945EA1E70000A"
+        assert "-allowProvisioningUpdates" in xb[1]
+        assert "-allowProvisioningDeviceRegistration" in xb[1]
+
+        devicectl_payload = {
+            "result": {
+                "devices": [
+                    {
+                        "identifier": "CORE-UUID-123",
+                        "state": "available",
+                        "deviceProperties": {
+                            "name": "Alec's iPhone",
+                            "ddiServicesAvailable": True,
+                        },
+                        "hardwareProperties": {
+                            "udid": "00008160-001945EA1E70000A",
+                        },
+                        "connectionProperties": {
+                            "tunnelState": "connected",
+                        },
+                    }
+                ]
+            }
+        }
+
+        def fake_devicectl(cmd, **kwargs):
+            out_path = Path(cmd[cmd.index("--json-output") + 1])
+            out_path.write_text(json.dumps(devicectl_payload), encoding="utf-8")
+            res = MagicMock()
+            res.returncode = 0
+            res.stdout = ""
+            res.stderr = ""
+            return res
+
+        with patch.object(runner.subprocess, "run", side_effect=fake_devicectl):
+            assert runner._find_device_id("Alec's iPhone") == (
+                "00008160-001945EA1E70000A",
+                "Alec's iPhone",
+            )
+            assert runner._find_device_id("00008160-001945EA1E70000A") == (
+                "00008160-001945EA1E70000A",
+                "Alec's iPhone",
+            )
+            assert runner._find_device_id("CORE-UUID-123") == (
+                "00008160-001945EA1E70000A",
+                "Alec's iPhone",
+            )
