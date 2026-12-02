@@ -1342,6 +1342,10 @@ class TestIOSDeviceDeployAndBranding:
         assert "PRODUCT_BUNDLE_IDENTIFIER=ai.nomic.assistant" in xcodebuild_cmds[0]
         assert "LUVATRIX_DISPLAY_NAME=Nomic Assistant" in xcodebuild_cmds[0]
         assert "DEVELOPMENT_TEAM=PERSONAL7D" in xcodebuild_cmds[0]
+        assert "-allowProvisioningUpdates" in xcodebuild_cmds[0]
+        assert "-allowProvisioningDeviceRegistration" in xcodebuild_cmds[0]
+        dest_idx = xcodebuild_cmds[0].index("-destination")
+        assert xcodebuild_cmds[0][dest_idx + 1] == "platform=iOS,id=DEV-UDID-18"
 
         copied_icon = ios_proj / "Luvatrix" / "Assets.xcassets" / "AppIcon.appiconset" / "icon.png"
         assert copied_icon.read_bytes() == b"\x89PNG\r\n\x1a\n"
@@ -1430,3 +1434,80 @@ class TestIOSDeviceDeployAndBranding:
                 assert conflicting_key not in ent, (
                     f"{path} should not hardcode {conflicting_key!r} under Automatic signing"
                 )
+
+    def test_build_ios_device_app_destination_fallback_and_find_device_id_matches_udid(
+        self, tmp_path: Path
+    ) -> None:
+        from luvatrix_core.platform.ios import runner
+
+        ios_proj = tmp_path / "ios_proj"
+        built_app = ios_proj / ".build-device" / "Build" / "Products" / "Debug-iphoneos" / "Luvatrix.app"
+        built_app.mkdir(parents=True)
+
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(list(cmd))
+            res = MagicMock()
+            res.returncode = 0
+            res.stdout = ""
+            res.stderr = ""
+            return res
+
+        with patch.object(runner.subprocess, "run", side_effect=fake_run):
+            runner._build_ios_device_app(ios_proj, device_id=None)
+            runner._build_ios_device_app(ios_proj, device_id="00008160-001945EA1E70000A")
+
+        xb = [c for c in calls if c and c[0] == "xcodebuild"]
+        assert len(xb) == 2
+        assert xb[0][xb[0].index("-destination") + 1] == "generic/platform=iOS"
+        assert "-allowProvisioningUpdates" in xb[0]
+        assert "-allowProvisioningDeviceRegistration" in xb[0]
+
+        assert xb[1][xb[1].index("-destination") + 1] == "platform=iOS,id=00008160-001945EA1E70000A"
+        assert "-allowProvisioningUpdates" in xb[1]
+        assert "-allowProvisioningDeviceRegistration" in xb[1]
+
+        devicectl_payload = {
+            "result": {
+                "devices": [
+                    {
+                        "identifier": "CORE-UUID-123",
+                        "state": "available",
+                        "deviceProperties": {
+                            "name": "Alec's iPhone",
+                            "ddiServicesAvailable": True,
+                        },
+                        "hardwareProperties": {
+                            "udid": "00008160-001945EA1E70000A",
+                        },
+                        "connectionProperties": {
+                            "tunnelState": "connected",
+                        },
+                    }
+                ]
+            }
+        }
+
+        def fake_devicectl(cmd, **kwargs):
+            out_path = Path(cmd[cmd.index("--json-output") + 1])
+            out_path.write_text(json.dumps(devicectl_payload), encoding="utf-8")
+            res = MagicMock()
+            res.returncode = 0
+            res.stdout = ""
+            res.stderr = ""
+            return res
+
+        with patch.object(runner.subprocess, "run", side_effect=fake_devicectl):
+            assert runner._find_device_id("Alec's iPhone") == (
+                "00008160-001945EA1E70000A",
+                "Alec's iPhone",
+            )
+            assert runner._find_device_id("00008160-001945EA1E70000A") == (
+                "00008160-001945EA1E70000A",
+                "Alec's iPhone",
+            )
+            assert runner._find_device_id("CORE-UUID-123") == (
+                "00008160-001945EA1E70000A",
+                "Alec's iPhone",
+            )
