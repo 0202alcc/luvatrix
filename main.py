@@ -8,9 +8,13 @@ import os
 import subprocess
 import sys
 import sysconfig
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from luvatrix_core.cli.registry import CliCommandRegistry
 
 from luvatrix.app import MissingOptionalDependencyError, validate_app_install
 from luvatrix_core.core import (
@@ -135,7 +139,23 @@ def _dev_run_web_shortcut(app_dir: Path, host: str | None, port: int | None, smo
     subprocess.run(command, cwd=resolved_app_dir, check=True)
 
 
-def main() -> None:
+_BUILTIN_CLI_COMMANDS: frozenset[str] = frozenset(
+    {
+        "run-app",
+        "build-web",
+        "serve-web",
+        "run",
+        "dev",
+        "validate-app",
+        "init-app",
+        "init-native",
+        "upgrade-native",
+        "mcp-proxy",
+    }
+)
+
+
+def build_parser(cli_registry: CliCommandRegistry | None = None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Luvatrix high-performance UI runtime")
     subparsers = parser.add_subparsers(dest="command")
 
@@ -353,7 +373,32 @@ def main() -> None:
         help="App directory (containing .luvatrix/mcp-session.json) or a session file path",
     )
 
-    args = parser.parse_args()
+    if cli_registry is None:
+        from luvatrix_core.cli.registry import get_default_cli_registry
+
+        cli_registry = get_default_cli_registry()
+    cli_registry.attach_subparsers(subparsers, reserved_names=_BUILTIN_CLI_COMMANDS)
+    return parser
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    cli_registry: CliCommandRegistry | None = None,
+) -> None:
+    if cli_registry is None:
+        from luvatrix_core.cli.registry import get_default_cli_registry
+
+        cli_registry = get_default_cli_registry()
+
+    parser = build_parser(cli_registry=cli_registry)
+    args = parser.parse_args(argv)
+
+    if getattr(args, "_cli_command_spec", None) is not None:
+        exit_code = cli_registry.dispatch(args)
+        if isinstance(exit_code, int) and exit_code != 0:
+            raise SystemExit(exit_code)
+        return
 
     if args.command == "mcp-proxy":
         from luvatrix_core.core.mcp_proxy import run_proxy

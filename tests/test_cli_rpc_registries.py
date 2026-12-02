@@ -286,9 +286,8 @@ class CliCommandRegistryTests(unittest.TestCase):
         self.assertIs(first, second)
 
     def test_importing_cli_and_rpc_registries_stays_lazy(self) -> None:
-        code = (
+        registry_code = (
             "import sys\n"
-            "import main\n"
             "import luvatrix_core.cli.registry\n"
             "import luvatrix_core.core.rpc_registry\n"
             "blocked_prefixes = (\n"
@@ -297,20 +296,44 @@ class CliCommandRegistryTests(unittest.TestCase):
             "    'luvatrix_core.platform.web',\n"
             "    'luvatrix_core.platform.android',\n"
             ")\n"
-            "blocked_modules = {'torch', 'AppKit', 'Quartz', 'Metal', 'objc', 'vulkan'}\n"
+            "blocked_modules = {'torch', 'AppKit', 'Quartz', 'Metal', 'objc', 'vulkan', 'websocket', 'websockets'}\n"
             "blocked = [name for name in sys.modules "
             "if name.startswith(blocked_prefixes) or name in blocked_modules]\n"
             "if blocked:\n"
             "    raise SystemExit('\\n'.join(blocked))\n"
         )
-        result = subprocess.run(
-            [sys.executable, "-c", code],
+        reg_result = subprocess.run(
+            [sys.executable, "-c", registry_code],
             cwd=Path(__file__).resolve().parents[1],
             capture_output=True,
             text=True,
             check=False,
         )
-        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+        self.assertEqual(reg_result.returncode, 0, reg_result.stderr or reg_result.stdout)
+
+        main_code = (
+            "import sys\n"
+            "import main\n"
+            "blocked_prefixes = (\n"
+            "    'luvatrix_core.platform.macos',\n"
+            "    'luvatrix_core.platform.ios',\n"
+            "    'luvatrix_core.platform.web',\n"
+            "    'luvatrix_core.platform.android',\n"
+            ")\n"
+            "blocked_modules = {'AppKit', 'Quartz', 'Metal', 'objc', 'vulkan', 'websocket', 'websockets'}\n"
+            "blocked = [name for name in sys.modules "
+            "if name.startswith(blocked_prefixes) or name in blocked_modules]\n"
+            "if blocked:\n"
+            "    raise SystemExit('\\n'.join(blocked))\n"
+        )
+        main_result = subprocess.run(
+            [sys.executable, "-c", main_code],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(main_result.returncode, 0, main_result.stderr or main_result.stdout)
 
 
 class RpcHandlerRegistryTests(unittest.TestCase):
