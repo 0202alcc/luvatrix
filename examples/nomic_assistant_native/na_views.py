@@ -107,6 +107,28 @@ def build_scene_primitives(
             "color": na_config.COLOR_FG,
         }
     )
+    if state.needs_login:
+        out.append(
+            {
+                "kind": "text",
+                "role": "header",
+                "x": layout.transcript.x + 24,
+                "y": 18,
+                "text": state.status_message or "Sign in to continue",
+                "color": na_config.COLOR_MUTED,
+            }
+        )
+    elif state.status_message:
+        out.append(
+            {
+                "kind": "text",
+                "role": "header",
+                "x": layout.transcript.x + 24,
+                "y": 18,
+                "text": state.status_message,
+                "color": na_config.COLOR_MUTED,
+            }
+        )
     out.append(
         {
             "kind": "text",

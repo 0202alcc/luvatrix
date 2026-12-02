@@ -737,15 +737,13 @@ public final class LuvatrixWebViewBridge: NSObject, @unchecked Sendable {
                 "sameSite": "",
             ]
             if let policy = cookie.sameSitePolicy {
-                switch policy {
-                case .lax:
+                // HTTPCookieStringPolicy is a typed NSString enum — not case .lax/.strict.
+                if policy == .sameSiteLax {
                     item["sameSite"] = "Lax"
-                case .strict:
+                } else if policy == .sameSiteStrict {
                     item["sameSite"] = "Strict"
-                case .none:
+                } else if policy.rawValue.lowercased() == "none" {
                     item["sameSite"] = "None"
-                @unknown default:
-                    break
                 }
             }
             if let expires = cookie.expiresDate {
@@ -1009,17 +1007,21 @@ public final class LuvatrixWebViewBridge: NSObject, @unchecked Sendable {
             stateLock.lock()
             let cached = cookieCache[viewId] ?? "[]"
             stateLock.unlock()
-            DispatchQueue.main.async { [weak self] in
-                self?.refreshCookieCache(viewId: viewId)
+            MainActor.assumeIsolated {
+                refreshCookieCache(viewId: viewId)
             }
             return cached
         }
 
         let box = _CookieJSONBox()
         let sem = DispatchSemaphore(value: 0)
-        DispatchQueue.main.async { [weak self] in
-            guard let self,
-                  let managed = _MainActorWebViewStore.shared.views[viewId] else {
+        onMain { [weak self] in
+            guard let self else {
+                box.value = "[]"
+                sem.signal()
+                return
+            }
+            guard let managed = _MainActorWebViewStore.shared.views[viewId] else {
                 box.value = "[]"
                 sem.signal()
                 return
@@ -1047,25 +1049,33 @@ public final class LuvatrixWebViewBridge: NSObject, @unchecked Sendable {
         }
 
         if Thread.isMainThread {
-            guard let managed = _MainActorWebViewStore.shared.views[viewId] else {
-                return false
+            return MainActor.assumeIsolated {
+                guard let managed = _MainActorWebViewStore.shared.views[viewId] else {
+                    return false
+                }
+                managed.webView.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
+                refreshCookieCache(viewId: viewId)
+                return true
             }
-            managed.webView.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
-            refreshCookieCache(viewId: viewId)
-            return true
         }
 
         let box = _CookieJSONBox()
         let sem = DispatchSemaphore(value: 0)
-        DispatchQueue.main.async { [weak self] in
-            guard let self,
-                  let managed = _MainActorWebViewStore.shared.views[viewId] else {
+        onMain { [weak self] in
+            guard let self else {
+                box.ok = false
+                sem.signal()
+                return
+            }
+            guard let managed = _MainActorWebViewStore.shared.views[viewId] else {
                 box.ok = false
                 sem.signal()
                 return
             }
             managed.webView.configuration.websiteDataStore.httpCookieStore.setCookie(cookie) {
-                self.refreshCookieCache(viewId: viewId)
+                MainActor.assumeIsolated {
+                    self.refreshCookieCache(viewId: viewId)
+                }
                 box.ok = true
                 sem.signal()
             }
@@ -1074,6 +1084,7 @@ public final class LuvatrixWebViewBridge: NSObject, @unchecked Sendable {
         return box.ok
     }
 
+    @MainActor
     private func refreshCookieCache(viewId: String) {
         guard let managed = _MainActorWebViewStore.shared.views[viewId] else {
             stateLock.lock()

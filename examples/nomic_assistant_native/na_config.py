@@ -9,6 +9,27 @@ DOCS_SESSION_URL = f"{BASE_URL}/api/docs-session"
 SESSION_COOKIE_NAME = "wos-session"
 APP_ID = "ai.nomic.drive.assistant.native"
 BUNDLE_DISPLAY_NAME = "Nomic Assistant"
+DEFAULT_WIDTH = 393.0
+DEFAULT_HEIGHT = 852.0
+
+# Keep WorkOS / AuthKit / IdP hosts inside the login sheet (not Safari).
+DEFAULT_IN_APP_HOSTS: tuple[str, ...] = (
+    "alec.drive-research.nomic.ai",
+    "alec.app-research.nomic.ai",
+    "*.drive-research.nomic.ai",
+    "*.app-research.nomic.ai",
+    "auth.nomic.ai",
+    "login.nomic.ai",
+    "*.workos.com",
+    "*.authkit.app",
+    "accounts.google.com",
+    "*.google.com",
+    "accounts.youtube.com",
+    "*.googleapis.com",
+    "*.gstatic.com",
+    "login.microsoftonline.com",
+    "appleid.apple.com",
+)
 
 # Spotify-light-adjacent Nomic palette (light mode MVP).
 COLOR_BG = (250, 250, 250, 255)  # --background / gray-50

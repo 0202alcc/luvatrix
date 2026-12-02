@@ -275,8 +275,13 @@ class TestIOSWebViewCookieSwiftContract:
             "@objc(setCookieJson:json:)",
             "HTTPCookie",
             "HTTPCookiePropertyKey",
+            ".sameSiteLax",
+            ".sameSiteStrict",
+            "MainActor.assumeIsolated",
         ):
             assert token in repo_swift, f"expected {token!r} in LuvatrixWebViewBridge.swift"
+        assert "case .lax:" not in repo_swift
+        assert "private func refreshCookieCache" in repo_swift
 
 
 class TestSecureStringStoreForSessionCookie:
