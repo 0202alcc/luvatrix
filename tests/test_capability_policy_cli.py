@@ -176,6 +176,7 @@ class RuntimeCapabilityCliWiringTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             app_dir = _write_test_app(Path(td) / "app", app_id="test.wired.decider")
+            expected_hash = compute_app_content_hash(app_dir)
             store_path = Path(td) / "permissions.json"
             with (
                 patch.object(
@@ -202,7 +203,7 @@ class RuntimeCapabilityCliWiringTests(unittest.TestCase):
         self.assertIsInstance(decider, PolicyCapabilityDecider)
         assert isinstance(decider, PolicyCapabilityDecider)
         self.assertEqual(decider.app_id, "test.wired.decider")
-        self.assertEqual(decider.content_hash, compute_app_content_hash(app_dir))
+        self.assertEqual(decider.content_hash, expected_hash)
 
     def test_denied_required_capability_fails_fast_and_records_audit(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -425,6 +426,70 @@ class RuntimeCapabilityCliWiringTests(unittest.TestCase):
                 )
             )
 
+            # TOML policy file explicitly denying Tier 0 window.write fails fast
+            deny_toml = root / "deny.toml"
+            deny_toml.write_text('deny = ["window.write"]\n', encoding="utf-8")
+            deny_proc = _run_cli_subprocess(
+                "run-app",
+                str(app_dir),
+                "--render",
+                "headless",
+                "--ticks",
+                "1",
+                "--energy-safety",
+                "off",
+                "--permissions-store",
+                str(store_path),
+                "--policy-file",
+                str(deny_toml),
+            )
+            self.assertNotEqual(deny_proc.returncode, 0)
+            self.assertIn("window.write", deny_proc.stderr + deny_proc.stdout)
+
+    def test_run_app_cli_grant_flag_and_deny_all_precedence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app_dir = _write_test_app(
+                root / "app",
+                app_id="test.cli.grant",
+                required_capabilities=["window.write", "desktop.notifications"],
+            )
+            store_path = root / "permissions.json"
+
+            ok_proc = _run_cli_subprocess(
+                "run-app",
+                str(app_dir),
+                "--render",
+                "headless",
+                "--ticks",
+                "1",
+                "--energy-safety",
+                "off",
+                "--permissions-store",
+                str(store_path),
+                "--grant",
+                "desktop.notifications",
+            )
+            self.assertEqual(ok_proc.returncode, 0, msg=f"stdout={ok_proc.stdout}\nstderr={ok_proc.stderr}")
+
+            # --deny-all always overrides --grant
+            blocked_proc = _run_cli_subprocess(
+                "run-app",
+                str(app_dir),
+                "--render",
+                "headless",
+                "--ticks",
+                "1",
+                "--energy-safety",
+                "off",
+                "--permissions-store",
+                str(store_path),
+                "--grant",
+                "desktop.notifications",
+                "--deny-all",
+            )
+            self.assertNotEqual(blocked_proc.returncode, 0)
+
     def test_unchanged_scope_grant_persists_across_hash_update_and_escalation_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -606,6 +671,25 @@ class PermissionsCliPluginTests(unittest.TestCase):
                 "--json",
             )
             self.assertEqual(r_reset.returncode, 0, msg=r_reset.stderr)
+            self.assertEqual(PermissionStore(store_path).list_apps(), [])
+
+            # 7b. Reset --all across multiple apps & pre-subcommand --store flag position
+            store_multi = PermissionStore(store_path)
+            store_multi.grant("app.alpha", "h1", "window.write")
+            store_multi.grant("app.beta", "h2", "desktop.notifications")
+            r_pre = _run_cli_subprocess("permissions", "--store", str(store_path), "--json", "list")
+            self.assertEqual(r_pre.returncode, 0, msg=r_pre.stderr)
+            self.assertEqual(len(json.loads(r_pre.stdout)["apps"]), 2)
+            r_reset_all = _run_cli_subprocess(
+                "permissions",
+                "reset",
+                "--all",
+                "--store",
+                str(store_path),
+                "--json",
+            )
+            self.assertEqual(r_reset_all.returncode, 0, msg=r_reset_all.stderr)
+            self.assertEqual(json.loads(r_reset_all.stdout)["apps_cleared"], 2)
             self.assertEqual(PermissionStore(store_path).list_apps(), [])
 
             # 8. Invalid capability returns non-zero exit
