@@ -171,15 +171,16 @@ targets:
       - name: Process PyPackages native extensions
         script: |
           set -e
-          if [ "$PLATFORM_NAME" = "iphonesimulator" ]; then
+          PYTHON_XCFRAMEWORK_PATH="Python/PythonSupport.xcframework"
+          if [ "$PLATFORM_NAME" = "iphonesimulator" ] && [ -f "$PROJECT_DIR/$PYTHON_XCFRAMEWORK_PATH/build/iOS-simulator-dylib-Info-template.plist" ]; then
             PLATFORM_FAMILY_NAME="iOS-simulator"
           else
             PLATFORM_FAMILY_NAME="iOS"
           fi
           CODESIGNING_FOLDER_PATH="$BUILT_PRODUCTS_DIR/$PRODUCT_NAME.app"
           PRODUCT_BUNDLE_IDENTIFIER="${PRODUCT_BUNDLE_IDENTIFIER:-com.luvatrix.app}"
-          . "$PROJECT_DIR/Python/PythonSupport.xcframework/build/utils.sh"
-          process_dylibs "Python/PythonSupport.xcframework" "PyPackages"
+          . "$PROJECT_DIR/$PYTHON_XCFRAMEWORK_PATH/build/utils.sh"
+          process_dylibs "$PYTHON_XCFRAMEWORK_PATH" "PyPackages"
           FRAMEWORK_ROOT="$BUILT_PRODUCTS_DIR/$PRODUCT_NAME.app/Frameworks"
           if [ -d "$FRAMEWORK_ROOT" ]; then
             find "$FRAMEWORK_ROOT" -maxdepth 1 -name "*.framework" -type d -print | while IFS= read -r framework; do

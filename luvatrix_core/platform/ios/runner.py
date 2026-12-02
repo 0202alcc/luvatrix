@@ -984,10 +984,29 @@ def _sync_luvatrix_packages(packages_dir: Path) -> None:
         print(f"[ios] synced {src} → {dst}")
 
 
+def _default_repo_ios_project() -> Path | None:
+    """Return the Luvatrix repo checkout's ios/ project directory when present."""
+    parents = Path(__file__).resolve().parents
+    if len(parents) < 4:
+        return None
+    candidate = parents[3] / "ios"
+    if (candidate / "project.yml").is_file():
+        return candidate
+    return None
+
+
 def _resolve_ios_project(app_dir: Path, explicit: Path | None = None) -> Path:
-    project = resolve_native_project_dir(app_dir, "ios", explicit)
+    if explicit is not None:
+        return Path(explicit)
+    app_local_ios = Path(app_dir) / "ios"
+    if (app_local_ios / "project.yml").is_file() or (app_local_ios / "Luvatrix.xcodeproj").is_dir():
+        return app_local_ios
+    project = resolve_native_project_dir(app_dir, "ios", None)
     if project is not None:
         return project
+    repo_project = _default_repo_ios_project()
+    if repo_project is not None:
+        return repo_project
     raise RuntimeError(
         "iOS native project not found. Run "
         "`luvatrix init-native APP_DIR --target ios --out APP_DIR/ios` "
