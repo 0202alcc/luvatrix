@@ -4,6 +4,7 @@ from collections import deque
 import time
 
 from luvatrix_core.core.hdi_thread import HDIEvent, HDIEventSource
+from luvatrix_core.platform.macos.window_system import _autorelease_pool
 
 
 class MacOSWindowHDISource(HDIEventSource):
@@ -218,19 +219,20 @@ class MacOSWindowHDISource(HDIEventSource):
     # ── poll ──────────────────────────────────────────────────────────────────
 
     def poll(self, window_active: bool, ts_ns: int) -> list[HDIEvent]:
-        out: list[HDIEvent] = []
+        with _autorelease_pool():
+            out: list[HDIEvent] = []
 
-        if self._iohid is not None:
-            out.extend(self._poll_iohid(window_active, ts_ns))
-        else:
-            out.extend(self._poll_nsevent(ts_ns))
+            if self._iohid is not None:
+                out.extend(self._poll_iohid(window_active, ts_ns))
+            else:
+                out.extend(self._poll_nsevent(ts_ns))
 
-        # Always drain NSEvent queue (trackpad gestures, or full events on fallback).
-        while self._queued_events:
-            out.append(self._queued_events.popleft())
+            # Always drain NSEvent queue (trackpad gestures, or full events on fallback).
+            while self._queued_events:
+                out.append(self._queued_events.popleft())
 
-        self._last_window_active_local = window_active
-        return out
+            self._last_window_active_local = window_active
+            return out
 
     def _queue_event(self, event: HDIEvent) -> None:
         if event.event_type == "scroll":

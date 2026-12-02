@@ -38,8 +38,10 @@ from luvatrix_core.platform.macos.metal_backend import (
     _MTL_STORE_ACTION_STORE,
     _MTL_TEXTURE_USAGE_SHADER_READ,
     _MTLClearColor,
+    _autorelease_pool,
     _create_sampler,
     _create_texture,
+    ensure_metal_ownership_metadata,
 )
 from luvatrix_core.targets.metal_target import MetalContext
 from luvatrix_core.targets.scene_target import SceneRenderTarget
@@ -47,6 +49,11 @@ from luvatrix_core.targets.scene_target import SceneRenderTarget
 
 _MTL_PRIMITIVE_TYPE_TRIANGLE = 3
 _TEXTURE_USAGE_RENDER_TARGET = 4
+_MTL_BUFFER_OFFSET_ALIGNMENT = 256
+_STREAM_BUFFER_SLOTS = 3
+_TEXT_NODE_TEXTURE_LIMIT = 256
+_GLYPH_ATLAS_LIMIT = 32
+_ATLAS_VERTEX_BUFFER_LIMIT = 128
 
 
 _SCENE_MSL = """
@@ -314,20 +321,35 @@ class _MacOSMetalSceneState:
     window_handle: object
     window_system: object
     layer_log_state: dict = field(default_factory=dict)
-    text_node_textures: dict[tuple[object, ...], _CachedTextTexture] = field(default_factory=dict)
-    glyph_atlases: dict[tuple[str, float, float], _GlyphAtlas] = field(default_factory=dict)
-    atlas_vertex_buffers: dict[tuple[object, ...], tuple[object, int]] = field(default_factory=dict)
-    rect_vertex_buffers: dict[tuple[object, ...], tuple[object, int]] = field(default_factory=dict)
-    circle_vertex_buffers: dict[tuple[object, ...], tuple[object, int]] = field(default_factory=dict)
-    rounded_rect_vertex_buffers: dict[tuple[object, ...], tuple[object, int]] = field(default_factory=dict)
+    text_node_textures: OrderedDict[tuple[object, ...], _CachedTextTexture] = field(
+        default_factory=OrderedDict
+    )
+    glyph_atlases: OrderedDict[tuple[object, ...], _GlyphAtlas] = field(
+        default_factory=OrderedDict
+    )
+    atlas_vertex_buffers: OrderedDict[tuple[object, ...], tuple[object, int]] = field(
+        default_factory=OrderedDict
+    )
+    rect_vertex_buffers: OrderedDict[tuple[object, ...], tuple[object, int]] = field(
+        default_factory=OrderedDict
+    )
+    circle_vertex_buffers: OrderedDict[tuple[object, ...], tuple[object, int]] = field(
+        default_factory=OrderedDict
+    )
+    rounded_rect_vertex_buffers: OrderedDict[tuple[object, ...], tuple[object, int]] = field(
+        default_factory=OrderedDict
+    )
     rect_stream_buffers: list[_ReusableMetalBuffer] = field(
-        default_factory=lambda: [_ReusableMetalBuffer() for _ in range(3)]
+        default_factory=lambda: [_ReusableMetalBuffer() for _ in range(_STREAM_BUFFER_SLOTS)]
     )
     circle_stream_buffers: list[_ReusableMetalBuffer] = field(
-        default_factory=lambda: [_ReusableMetalBuffer() for _ in range(3)]
+        default_factory=lambda: [_ReusableMetalBuffer() for _ in range(_STREAM_BUFFER_SLOTS)]
     )
     rounded_rect_stream_buffers: list[_ReusableMetalBuffer] = field(
-        default_factory=lambda: [_ReusableMetalBuffer() for _ in range(3)]
+        default_factory=lambda: [_ReusableMetalBuffer() for _ in range(_STREAM_BUFFER_SLOTS)]
+    )
+    z_ordered_stream_buffers: list[_ReusableMetalBuffer] = field(
+        default_factory=lambda: [_ReusableMetalBuffer() for _ in range(_STREAM_BUFFER_SLOTS)]
     )
     stream_buffer_index: int = 0
     # CpuLayer/Image textures keyed by pixel content: Metal samples at
@@ -378,54 +400,57 @@ class MacOSMetalSceneBackend:
                 self._auto_capture_frame = None
 
     def initialize(self, width: int, height: int, title: str) -> MetalContext:
-        import Metal
+        with _autorelease_pool():
+            import Metal
 
-        window_handle = self.window_system.create_window(
-            width,
-            height,
-            title,
-            use_metal_layer=True,
-            lock_window_size=not self.resizable,
-            bar_color_rgba=self.bar_color_rgba,
-            icon_path=self.icon_path,
-        )
-        layer = window_handle.layer
-        device = Metal.MTLCreateSystemDefaultDevice()
-        if device is None:
-            raise RuntimeError("MTLCreateSystemDefaultDevice returned nil - no Metal GPU available")
-        command_queue = device.newCommandQueue()
-        if command_queue is None:
-            raise RuntimeError("failed to create MTLCommandQueue")
+            ensure_metal_ownership_metadata()
 
-        layer.setDevice_(device)
-        layer.setPixelFormat_(_MTL_PIXEL_FORMAT_BGRA8_UNORM)
-        layer.setFramebufferOnly_(False)
-        try:
-            layer.setAllowsNextDrawableTimeout_(False)
-        except Exception:
-            pass
-        layer_log_state: dict = {}
-        scale = _resize_layer_for_window(
-            layer, window_handle, width, height, _log_state=layer_log_state)
-        if scale is not None:
-            self._last_backing_scale = scale
+            window_handle = self.window_system.create_window(
+                width,
+                height,
+                title,
+                use_metal_layer=True,
+                lock_window_size=not self.resizable,
+                bar_color_rgba=self.bar_color_rgba,
+                icon_path=self.icon_path,
+            )
+            layer = window_handle.layer
+            device = Metal.MTLCreateSystemDefaultDevice()
+            if device is None:
+                raise RuntimeError("MTLCreateSystemDefaultDevice returned nil - no Metal GPU available")
+            command_queue = device.newCommandQueue()
+            if command_queue is None:
+                raise RuntimeError("failed to create MTLCommandQueue")
 
-        self._state = _MacOSMetalSceneState(
-            device=device,
-            command_queue=command_queue,
-            rect_pipeline_state=_compile_pipeline(device, layer, "rect_vertex", "rect_fragment"),
-            circle_pipeline_state=_compile_pipeline(device, layer, "circle_vertex", "circle_fragment"),
-            rounded_rect_pipeline_state=_compile_pipeline(
-                device, layer, "rounded_rect_vertex", "rounded_rect_fragment"),
-            textured_pipeline_state=_compile_pipeline(device, layer, "textured_vertex", "textured_fragment"),
-            atlas_pipeline_state=_compile_pipeline(device, layer, "glyph_vertex", "glyph_fragment"),
-            sampler_state=_create_sampler(device),
-            window_handle=window_handle,
-            window_system=self.window_system,
-            layer_log_state=layer_log_state,
-        )
-        print(f"[macos-metal-scene] initialized native scene target {width}x{height}", file=sys.stderr, flush=True)
-        return MetalContext(width=width, height=height, title=title)
+            layer.setDevice_(device)
+            layer.setPixelFormat_(_MTL_PIXEL_FORMAT_BGRA8_UNORM)
+            layer.setFramebufferOnly_(False)
+            try:
+                layer.setAllowsNextDrawableTimeout_(False)
+            except Exception:
+                pass
+            layer_log_state: dict = {}
+            scale = _resize_layer_for_window(
+                layer, window_handle, width, height, _log_state=layer_log_state)
+            if scale is not None:
+                self._last_backing_scale = scale
+
+            self._state = _MacOSMetalSceneState(
+                device=device,
+                command_queue=command_queue,
+                rect_pipeline_state=_compile_pipeline(device, layer, "rect_vertex", "rect_fragment"),
+                circle_pipeline_state=_compile_pipeline(device, layer, "circle_vertex", "circle_fragment"),
+                rounded_rect_pipeline_state=_compile_pipeline(
+                    device, layer, "rounded_rect_vertex", "rounded_rect_fragment"),
+                textured_pipeline_state=_compile_pipeline(device, layer, "textured_vertex", "textured_fragment"),
+                atlas_pipeline_state=_compile_pipeline(device, layer, "glyph_vertex", "glyph_fragment"),
+                sampler_state=_create_sampler(device),
+                window_handle=window_handle,
+                window_system=self.window_system,
+                layer_log_state=layer_log_state,
+            )
+            print(f"[macos-metal-scene] initialized native scene target {width}x{height}", file=sys.stderr, flush=True)
+            return MetalContext(width=width, height=height, title=title)
 
     @property
     def _window_handle(self):
@@ -442,92 +467,94 @@ class MacOSMetalSceneBackend:
         return float(getattr(self, "_last_backing_scale", 1.0))
 
     def present_scene(self, context: MetalContext, frame: SceneFrame, *, target_present_time: float | None = None) -> None:
-        import Metal
+        with _autorelease_pool():
+            import Metal
 
-        state = self._state
-        if state is None:
-            raise RuntimeError("MacOSMetalSceneBackend is not initialized")
+            state = self._state
+            if state is None:
+                raise RuntimeError("MacOSMetalSceneBackend is not initialized")
 
-        self._latest_frame = frame
-        started = time.perf_counter()
-        scale = _resize_layer_for_window(
-            state.window_handle.layer, state.window_handle, context.width, context.height,
-            _log_state=state.layer_log_state,
-        )
-        if scale is not None:
-            self._last_backing_scale = scale
-        drawable = state.window_handle.layer.nextDrawable()
-        after_drawable = time.perf_counter()
-        if drawable is None:
-            return
-        cmd = state.command_queue.commandBuffer()
-        if cmd is None:
-            return
+            self._latest_frame = frame
+            started = time.perf_counter()
+            scale = _resize_layer_for_window(
+                state.window_handle.layer, state.window_handle, context.width, context.height,
+                _log_state=state.layer_log_state,
+            )
+            if scale is not None:
+                self._last_backing_scale = scale
+            drawable = state.window_handle.layer.nextDrawable()
+            after_drawable = time.perf_counter()
+            if drawable is None:
+                return
+            cmd = state.command_queue.commandBuffer()
+            if cmd is None:
+                return
 
-        clear = _clear_color(frame, self.bar_color_rgba)
-        pass_desc = Metal.MTLRenderPassDescriptor.renderPassDescriptor()
-        color_attach = pass_desc.colorAttachments().objectAtIndexedSubscript_(0)
-        color_attach.setTexture_(drawable.texture())
-        color_attach.setLoadAction_(_MTL_LOAD_ACTION_CLEAR)
-        color_attach.setStoreAction_(_MTL_STORE_ACTION_STORE)
-        color_attach.setClearColor_(Metal.MTLClearColorMake(
-            clear[0] / 255.0,
-            clear[1] / 255.0,
-            clear[2] / 255.0,
-            clear[3] / 255.0,
-        ))
+            clear = _clear_color(frame, self.bar_color_rgba)
+            pass_desc = Metal.MTLRenderPassDescriptor.renderPassDescriptor()
+            color_attach = pass_desc.colorAttachments().objectAtIndexedSubscript_(0)
+            color_attach.setTexture_(drawable.texture())
+            color_attach.setLoadAction_(_MTL_LOAD_ACTION_CLEAR)
+            color_attach.setStoreAction_(_MTL_STORE_ACTION_STORE)
+            color_attach.setClearColor_(Metal.MTLClearColorMake(
+                clear[0] / 255.0,
+                clear[1] / 255.0,
+                clear[2] / 255.0,
+                clear[3] / 255.0,
+            ))
 
-        enc = cmd.renderCommandEncoderWithDescriptor_(pass_desc)
-        after_encoder = time.perf_counter()
-        after_rects = after_encoder
-        after_circles = after_encoder
-        after_text = after_encoder
-        try:
-            drawable_w, drawable_h = _drawable_size(drawable, context)
-            vp_x, vp_y, vp_w, vp_h = _viewport(drawable_w, drawable_h, frame)
-            enc.setViewport_((vp_x, vp_y, vp_w, vp_h, 0.0, 1.0))
+            enc = cmd.renderCommandEncoderWithDescriptor_(pass_desc)
+            after_encoder = time.perf_counter()
+            after_rects = after_encoder
+            after_circles = after_encoder
+            after_rounded_rects = after_encoder
+            after_text = after_encoder
+            try:
+                drawable_w, drawable_h = _drawable_size(drawable, context)
+                vp_x, vp_y, vp_w, vp_h = _viewport(drawable_w, drawable_h, frame)
+                enc.setViewport_((vp_x, vp_y, vp_w, vp_h, 0.0, 1.0))
 
-            if _needs_z_ordered_batches(frame):
-                walked_at = self._present_z_ordered(
-                    enc, state, frame, drawable_w=drawable_w, drawable_h=drawable_h
-                )
-                after_rects = walked_at
-                after_circles = walked_at
-                after_rounded_rects = walked_at
-                after_text = walked_at
+                if _needs_z_ordered_batches(frame):
+                    walked_at = self._present_z_ordered(
+                        enc, state, frame, drawable_w=drawable_w, drawable_h=drawable_h
+                    )
+                    after_rects = walked_at
+                    after_circles = walked_at
+                    after_rounded_rects = walked_at
+                    after_text = walked_at
+                else:
+                    after_rects, after_circles, after_rounded_rects, after_text = self._present_kind_grouped(
+                        enc, state, frame, drawable_w=drawable_w, drawable_h=drawable_h
+                    )
+            finally:
+                enc.endEncoding()
+            if target_present_time is not None and target_present_time > 0.0:
+                cmd.presentDrawable_atTime_(drawable, target_present_time)
             else:
-                after_rects, after_circles, after_rounded_rects, after_text = self._present_kind_grouped(
-                    enc, state, frame, drawable_w=drawable_w, drawable_h=drawable_h
-                )
-        finally:
-            enc.endEncoding()
-        if target_present_time is not None and target_present_time > 0.0:
-            cmd.presentDrawable_atTime_(drawable, target_present_time)
-        else:
-            cmd.presentDrawable_(drawable)
-        cmd.commit()
-        state.stream_buffer_index = (state.stream_buffer_index + 1) % len(state.rect_stream_buffers)
+                cmd.presentDrawable_(drawable)
+            cmd.commit()
+            state.stream_buffer_index = (state.stream_buffer_index + 1) % len(state.rect_stream_buffers)
 
-        self._present_commits += 1
-        self._maybe_auto_capture_screenshot()
-        frame_ms = (time.perf_counter() - started) * 1000.0
-        self._last_frame_ms = frame_ms
-        if frame_ms > 50.0:
-            self._slow_frame_count += 1
-            if self._slow_frame_count <= 20 or self._slow_frame_count % 60 == 0:
-                print(
-                    f"[macos-metal-scene] slow frame #{self._slow_frame_count} "
-                    f"{frame_ms:.1f}ms "
-                    f"drawable={(after_drawable - started) * 1000.0:.1f} "
-                    f"setup={(after_encoder - after_drawable) * 1000.0:.1f} "
-                    f"rect={(after_rects - after_encoder) * 1000.0:.1f} "
-                    f"circle={(after_circles - after_rects) * 1000.0:.1f} "
-                    f"rounded={(after_rounded_rects - after_circles) * 1000.0:.1f} "
-                    f"text={(after_text - after_rounded_rects) * 1000.0:.1f} "
-                    f"rects={self._last_rect_count} text={self._last_text_count}",
-                    file=sys.stderr,
-                    flush=True,
-                )
+            self._present_commits += 1
+            self._maybe_auto_capture_screenshot()
+            frame_ms = (time.perf_counter() - started) * 1000.0
+            self._last_frame_ms = frame_ms
+            if frame_ms > 50.0:
+                self._slow_frame_count += 1
+                if self._slow_frame_count <= 20 or self._slow_frame_count % 60 == 0:
+                    print(
+                        f"[macos-metal-scene] slow frame #{self._slow_frame_count} "
+                        f"{frame_ms:.1f}ms "
+                        f"drawable={(after_drawable - started) * 1000.0:.1f} "
+                        f"setup={(after_encoder - after_drawable) * 1000.0:.1f} "
+                        f"rect={(after_rects - after_encoder) * 1000.0:.1f} "
+                        f"circle={(after_circles - after_rects) * 1000.0:.1f} "
+                        f"rounded={(after_rounded_rects - after_circles) * 1000.0:.1f} "
+                        f"text={(after_text - after_rounded_rects) * 1000.0:.1f} "
+                        f"rects={self._last_rect_count} text={self._last_text_count}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
 
     def _present_kind_grouped(
         self,
@@ -551,6 +578,7 @@ class MacOSMetalSceneBackend:
                 rect_key = _rect_vertex_buffer_key(rects, frame)
                 cached_rect_buffer = state.rect_vertex_buffers.get(rect_key)
                 if cached_rect_buffer is not None:
+                    state.rect_vertex_buffers.move_to_end(rect_key)
                     self._geometry_cache_hits += 1
             if cached_rect_buffer is None:
                 rect_array = _float_array(rects, width=8)
@@ -567,9 +595,8 @@ class MacOSMetalSceneBackend:
                     if len(rects) <= 512 or retain_geometry:
                         state.rect_vertex_buffers[rect_key] = cached_rect_buffer
                         cache_limit = 32 if retain_geometry else 128
-                        if len(state.rect_vertex_buffers) > cache_limit:
-                            first_key = next(iter(state.rect_vertex_buffers))
-                            state.rect_vertex_buffers.pop(first_key, None)
+                        while len(state.rect_vertex_buffers) > cache_limit:
+                            state.rect_vertex_buffers.popitem(last=False)
             scene_view = _scene_view_uniform(frame)
             enc.setRenderPipelineState_(state.rect_pipeline_state)
             if cached_rect_buffer is not None:
@@ -593,6 +620,7 @@ class MacOSMetalSceneBackend:
                 circle_key = _circle_vertex_buffer_key(circles, frame)
                 cached_circle_buffer = state.circle_vertex_buffers.get(circle_key)
                 if cached_circle_buffer is not None:
+                    state.circle_vertex_buffers.move_to_end(circle_key)
                     self._geometry_cache_hits += 1
             if cached_circle_buffer is None:
                 circle_array = (ctypes.c_float * (len(circles) * 16))()
@@ -612,9 +640,8 @@ class MacOSMetalSceneBackend:
                     if circle_key is not None:
                         state.circle_vertex_buffers[circle_key] = cached_circle_buffer
                         cache_limit = 32 if retain_geometry else 128
-                        if len(state.circle_vertex_buffers) > cache_limit:
-                            first_key = next(iter(state.circle_vertex_buffers))
-                            state.circle_vertex_buffers.pop(first_key, None)
+                        while len(state.circle_vertex_buffers) > cache_limit:
+                            state.circle_vertex_buffers.popitem(last=False)
             if cached_circle_buffer is not None:
                 scene_view = _scene_view_uniform(frame)
                 circle_buffer, circle_count = cached_circle_buffer
@@ -638,6 +665,7 @@ class MacOSMetalSceneBackend:
                 rr_key = _circle_vertex_buffer_key(rounded_rects, frame)
                 cached_rr_buffer = state.rounded_rect_vertex_buffers.get(rr_key)
                 if cached_rr_buffer is not None:
+                    state.rounded_rect_vertex_buffers.move_to_end(rr_key)
                     self._geometry_cache_hits += 1
             if cached_rr_buffer is None:
                 rr_array = (ctypes.c_float * (len(rounded_rects) * 16))()
@@ -657,9 +685,8 @@ class MacOSMetalSceneBackend:
                     if rr_key is not None:
                         state.rounded_rect_vertex_buffers[rr_key] = cached_rr_buffer
                         cache_limit = 32 if retain_geometry else 128
-                        if len(state.rounded_rect_vertex_buffers) > cache_limit:
-                            first_key = next(iter(state.rounded_rect_vertex_buffers))
-                            state.rounded_rect_vertex_buffers.pop(first_key, None)
+                        while len(state.rounded_rect_vertex_buffers) > cache_limit:
+                            state.rounded_rect_vertex_buffers.popitem(last=False)
             if cached_rr_buffer is not None:
                 scene_view = _scene_view_uniform(frame)
                 rr_buffer, rr_count = cached_rr_buffer
@@ -721,6 +748,10 @@ class MacOSMetalSceneBackend:
             "circle": _collect_circle_instances,
             "rounded": _collect_rounded_rect_instances,
         }
+        stream_slot = state.z_ordered_stream_buffers[
+            state.stream_buffer_index % len(state.z_ordered_stream_buffers)
+        ]
+        arena_offset = 0
         for kind, run in batches:
             if kind == "texture":
                 enc.setRenderPipelineState_(state.textured_pipeline_state)
@@ -741,9 +772,13 @@ class MacOSMetalSceneBackend:
             instances = collectors[kind](frame, nodes=run)
             if not instances:
                 continue
-            buffer = _new_float_buffer(state.device, _float_array(instances, width=8 if kind == "rect" else 16))
+            values = _float_array(instances, width=8 if kind == "rect" else 16)
+            buffer, bind_offset, arena_offset = _append_reusable_float_buffer(
+                state.device, stream_slot, values, arena_offset
+            )
             if buffer is None:
                 continue
+            self._stream_buffer_writes += 1
             if kind == "rect":
                 pipeline = state.rect_pipeline_state
             elif kind == "circle":
@@ -751,7 +786,7 @@ class MacOSMetalSceneBackend:
             else:
                 pipeline = state.rounded_rect_pipeline_state
             enc.setRenderPipelineState_(pipeline)
-            enc.setVertexBuffer_offset_atIndex_(buffer, 0, 0)
+            enc.setVertexBuffer_offset_atIndex_(buffer, bind_offset, 0)
             _set_vertex_bytes(enc, scene_view, 1)
             enc.drawPrimitives_vertexStart_vertexCount_instanceCount_(
                 _MTL_PRIMITIVE_TYPE_TRIANGLE,
@@ -770,7 +805,8 @@ class MacOSMetalSceneBackend:
         state = self._state
         if state is None:
             return
-        state.window_system.destroy_window(state.window_handle)
+        with _autorelease_pool():
+            state.window_system.destroy_window(state.window_handle)
         self._state = None
 
     def pump_events(self) -> None:
@@ -1387,6 +1423,10 @@ def _new_float_buffer(device, values):
     return device.newBufferWithBytes_length_options_(payload, len(payload), 0)
 
 
+def _align_up(value: int, alignment: int) -> int:
+    return (value + alignment - 1) & ~(alignment - 1)
+
+
 def _write_reusable_float_buffer(device, slot: _ReusableMetalBuffer, values):
     payload = bytes(values)
     required = len(payload)
@@ -1404,6 +1444,45 @@ def _write_reusable_float_buffer(device, slot: _ReusableMetalBuffer, values):
     else:
         ctypes.memmove(contents, payload, required)
     return slot.buffer
+
+
+def _append_reusable_float_buffer(
+    device,
+    slot: _ReusableMetalBuffer,
+    values,
+    offset: int,
+) -> tuple[object | None, int, int]:
+    """Sub-allocate aligned bytes from ``slot`` for one batch in a frame.
+
+    Returns ``(buffer, bind_offset, next_offset)``. When ``slot`` lacks space
+    at ``offset``, a fresh larger buffer replaces ``slot.buffer`` (leaving the
+    previous buffer untouched for earlier draw calls already encoded into the
+    current command buffer) and ``values`` is written at offset 0.
+    """
+    payload = bytes(values)
+    required = len(payload)
+    if required <= 0:
+        return None, 0, offset
+    bind_offset = offset
+    needed_total = bind_offset + required
+    if slot.buffer is None or slot.capacity_bytes < needed_total:
+        capacity = 1 << max(12, (needed_total - 1).bit_length())
+        new_buffer = device.newBufferWithLength_options_(capacity, _MTL_RESOURCE_STORAGE_MODE_SHARED)
+        if new_buffer is None:
+            return None, 0, offset
+        slot.buffer = new_buffer
+        slot.capacity_bytes = capacity
+        bind_offset = 0
+    end = bind_offset + required
+    contents = slot.buffer.contents()
+    if hasattr(contents, "as_buffer"):
+        contents.as_buffer(end)[bind_offset:end] = payload
+    elif isinstance(contents, ctypes.c_void_p):
+        ctypes.memmove(ctypes.c_void_p(int(contents.value or 0) + bind_offset), payload, required)
+    else:
+        ctypes.memmove(int(contents) + bind_offset, payload, required)
+    next_offset = _align_up(end, _MTL_BUFFER_OFFSET_ALIGNMENT)
+    return slot.buffer, bind_offset, next_offset
 
 
 def _set_vertex_bytes(enc, values, index: int) -> None:
@@ -1449,8 +1528,10 @@ def _draw_texture_quad(enc, state: _MacOSMetalSceneState, texture, x: float, y: 
 
 def _cached_text_texture(state: _MacOSMetalSceneState, node: TextNode, *, scale: float) -> _CachedTextTexture | None:
     key = _text_node_texture_key(node, scale)
-    cached = state.text_node_textures.get(key)
+    cache = state.text_node_textures
+    cached = cache.get(key)
     if cached is not None:
+        cache.move_to_end(key)
         return cached
     rgba = _rasterize_text_node(node, scale=scale)
     if rgba is None:
@@ -1465,10 +1546,9 @@ def _cached_text_texture(state: _MacOSMetalSceneState, node: TextNode, *, scale:
         w * 4,
     )
     cached = _CachedTextTexture(texture=texture, width=w, height=h)
-    state.text_node_textures[key] = cached
-    if len(state.text_node_textures) > 512:
-        first_key = next(iter(state.text_node_textures))
-        state.text_node_textures.pop(first_key, None)
+    cache[key] = cached
+    while len(cache) > _TEXT_NODE_TEXTURE_LIMIT:
+        cache.popitem(last=False)
     return cached
 
 
@@ -1505,7 +1585,9 @@ def _draw_atlas_text_nodes(enc, state: _MacOSMetalSceneState, frame: SceneFrame,
             continue
         buffer_key = _atlas_vertex_buffer_key(group, frame, scale)
         cached_buffer = state.atlas_vertex_buffers.get(buffer_key)
-        if cached_buffer is None:
+        if cached_buffer is not None:
+            state.atlas_vertex_buffers.move_to_end(buffer_key)
+        else:
             owner = _atlas_vertex_buffer(group, atlas, frame, scale)
             if owner is None:
                 continue
@@ -1517,9 +1599,8 @@ def _draw_atlas_text_nodes(enc, state: _MacOSMetalSceneState, frame: SceneFrame,
                 continue
             cached_buffer = (buffer, vertex_count)
             state.atlas_vertex_buffers[buffer_key] = cached_buffer
-            if len(state.atlas_vertex_buffers) > 128:
-                first_key = next(iter(state.atlas_vertex_buffers))
-                state.atlas_vertex_buffers.pop(first_key, None)
+            while len(state.atlas_vertex_buffers) > _ATLAS_VERTEX_BUFFER_LIMIT:
+                state.atlas_vertex_buffers.popitem(last=False)
         buffer, vertex_count = cached_buffer
         if vertex_count <= 0:
             continue
@@ -1542,6 +1623,7 @@ def _glyph_atlas(
     key = (font_family, round(float(font_size_px), 3), round(float(scale), 3), extras)
     cached = state.glyph_atlases.get(key)
     if cached is not None:
+        state.glyph_atlases.move_to_end(key)
         return cached
     try:
         from PIL import Image
@@ -1600,9 +1682,8 @@ def _glyph_atlas(
             )
         atlas = _GlyphAtlas(texture=texture, glyphs=glyphs, scale=scale)
         state.glyph_atlases[key] = atlas
-        if len(state.glyph_atlases) > 32:
-            first_key = next(iter(state.glyph_atlases))
-            state.glyph_atlases.pop(first_key, None)
+        while len(state.glyph_atlases) > _GLYPH_ATLAS_LIMIT:
+            state.glyph_atlases.popitem(last=False)
         return atlas
     except Exception as exc:
         print(f"[macos-metal-scene] glyph atlas unavailable: {exc}", file=sys.stderr, flush=True)

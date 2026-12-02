@@ -177,5 +177,183 @@ class MacOSWindowSystemTargetClassTests(unittest.TestCase):
         self.assertIsInstance(target, window_system._MenuActionTarget)
 
 
+class MacOSWindowSystemPumpEventsAutoreleaseTests(unittest.TestCase):
+    def test_pump_events_wraps_event_drain_in_autorelease_pool(self) -> None:
+        events_seen: list[tuple[str, int]] = []
+        pool_state = {"enters": 0, "exits": 0, "depth": 0}
+
+        class _Pool:
+            def __enter__(self):
+                pool_state["enters"] += 1
+                pool_state["depth"] += 1
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                pool_state["depth"] -= 1
+                pool_state["exits"] += 1
+                return False
+
+        class _FakePumpApp:
+            def __init__(self) -> None:
+                self._events = ["ev1", None]
+
+            def nextEventMatchingMask_untilDate_inMode_dequeue_(self, *_args):
+                events_seen.append(("nextEvent", pool_state["depth"]))
+                return self._events.pop(0)
+
+            def sendEvent_(self, ev) -> None:
+                events_seen.append((f"sendEvent:{ev}", pool_state["depth"]))
+
+            def updateWindows(self) -> None:
+                events_seen.append(("updateWindows", pool_state["depth"]))
+
+        app = _FakePumpApp()
+        fake_appkit = type(
+            "AppKit",
+            (),
+            {"NSDefaultRunLoopMode": "default", "NSEventMaskAny": 0xFFFFFFFF},
+        )
+        fake_foundation = type(
+            "Foundation",
+            (),
+            {"NSDate": type("NSDate", (), {"dateWithTimeIntervalSinceNow_": staticmethod(lambda _t: "now")})},
+        )
+        fake_objc = type("objc", (), {"autorelease_pool": staticmethod(lambda: _Pool())})
+
+        ws = window_system.AppKitWindowSystem()
+        with (
+            patch.object(ws, "_imports", return_value={"NSApp": lambda: app}),
+            patch.dict(
+                "sys.modules",
+                {"AppKit": fake_appkit, "Foundation": fake_foundation, "objc": fake_objc},
+            ),
+        ):
+            ws.pump_events()
+
+        self.assertEqual(pool_state["enters"], 1)
+        self.assertEqual(pool_state["exits"], 1)
+        self.assertEqual(pool_state["depth"], 0)
+        self.assertTrue(all(depth >= 1 for _, depth in events_seen))
+
+
+class MacOSMetalOwnershipMetadataTests(unittest.TestCase):
+    """pyobjc-framework-Metal==12.1 omits `already_retained: True` on Metal
+    `new*` selectors, leaving retainCount==2 and permanently leaking GPU
+    IOAccelerator allocations when Python drops/evicts MTLTexture/MTLBuffer."""
+
+    REQUIRED_SELECTORS = (
+        b"newTextureWithDescriptor:",
+        b"newBufferWithLength:options:",
+        b"newBufferWithBytes:length:options:",
+        b"newBufferWithBytesNoCopy:length:options:deallocator:",
+        b"newCommandQueue",
+        b"newSamplerStateWithDescriptor:",
+        b"newLibraryWithSource:options:error:",
+        b"newRenderPipelineStateWithDescriptor:error:",
+        b"newComputePipelineStateWithFunction:error:",
+        b"newFunctionWithName:",
+    )
+
+    def test_registers_already_retained_for_all_metal_new_selectors_and_codebase_calls(self) -> None:
+        from pathlib import Path
+        import re
+
+        recorded: list[tuple[bytes, bytes, dict]] = []
+
+        def fake_register(cls_name: bytes, selector: bytes, metadata: dict) -> None:
+            recorded.append((cls_name, selector, metadata))
+
+        fake_objc = type("objc", (), {"registerMetaDataForSelector": staticmethod(fake_register)})
+        with patch.dict("sys.modules", {"objc": fake_objc}):
+            ok = window_system.ensure_metal_ownership_metadata()
+
+        self.assertTrue(ok)
+        by_selector = {sel: (cls_name, meta) for cls_name, sel, meta in recorded}
+        for sel in self.REQUIRED_SELECTORS:
+            self.assertIn(sel, by_selector, f"missing ownership metadata for {sel!r}")
+            cls_name, meta = by_selector[sel]
+            self.assertEqual(cls_name, b"NSObject")
+            self.assertIs(meta.get("retval", {}).get("already_retained"), True)
+
+        # Preserve out-param and C-buffer argument metadata so Metal calls do not lose tuple unpacking or bytes marshaling.
+        self.assertEqual(
+            by_selector[b"newLibraryWithSource:options:error:"][1]["arguments"][4]["type_modifier"],
+            b"o",
+        )
+        self.assertEqual(
+            by_selector[b"newRenderPipelineStateWithDescriptor:error:"][1]["arguments"][3]["type_modifier"],
+            b"o",
+        )
+        self.assertEqual(
+            by_selector[b"newComputePipelineStateWithFunction:error:"][1]["arguments"][3]["type_modifier"],
+            b"o",
+        )
+        self.assertEqual(
+            by_selector[b"newBufferWithBytes:length:options:"][1]["arguments"][2],
+            {"type_modifier": b"n", "c_array_length_in_arg": 3},
+        )
+
+        # Static audit: every `.new[A-Z]...(` selector invoked in platform/macos/ must be registered.
+        macos_dir = Path(window_system.__file__).resolve().parent
+        discovered: set[bytes] = set()
+        for py_file in macos_dir.glob("*.py"):
+            source = py_file.read_text(encoding="utf-8")
+            for match in re.finditer(r"\.(new[A-Z][A-Za-z0-9_]*)\s*\(", source):
+                py_sel = match.group(1)
+                objc_sel = py_sel.replace("_", ":").encode("ascii")
+                discovered.add(objc_sel)
+        self.assertGreater(len(discovered), 0)
+        missing = discovered - set(by_selector.keys())
+        self.assertEqual(missing, set(), f"unregistered Metal new* selectors in platform/macos: {missing}")
+
+    def test_ensure_metal_ownership_metadata_is_idempotent_and_safe_without_objc(self) -> None:
+        calls: list[bytes] = []
+
+        def fake_register(_cls: bytes, selector: bytes, _meta: dict) -> None:
+            calls.append(selector)
+
+        fake_objc = type("objc", (), {"registerMetaDataForSelector": staticmethod(fake_register)})
+        with patch.dict("sys.modules", {"objc": fake_objc}):
+            first = window_system.ensure_metal_ownership_metadata()
+            count_after_first = len(calls)
+            second = window_system.ensure_metal_ownership_metadata()
+            count_after_second = len(calls)
+
+        self.assertTrue(first)
+        self.assertTrue(second)
+        self.assertGreater(count_after_first, 0)
+        self.assertEqual(
+            count_after_second,
+            count_after_first,
+            "repeat calls with same objc/Metal modules must be an idempotent no-op",
+        )
+
+        with patch.dict("sys.modules", {"objc": None}):
+            self.assertFalse(window_system.ensure_metal_ownership_metadata())
+
+        fake_objc_no_reg = type("objc", (), {})
+        with patch.dict("sys.modules", {"objc": fake_objc_no_reg}):
+            self.assertFalse(window_system.ensure_metal_ownership_metadata())
+
+    def test_importing_macos_metal_modules_stays_strictly_lazy(self) -> None:
+        import subprocess
+        import sys
+
+        code = (
+            "import sys\n"
+            "import main\n"
+            "import luvatrix.app\n"
+            "import luvatrix_core.platform.macos.window_system\n"
+            "bad_core = [m for m in ('torch', 'objc', 'AppKit', 'Foundation', 'Quartz', 'Metal') if m in sys.modules]\n"
+            "assert not bad_core, f'core/window_system loaded {bad_core}'\n"
+            "import luvatrix_core.platform.macos.metal_backend\n"
+            "import luvatrix_core.platform.macos.metal_scene_target\n"
+            "bad_objc = [m for m in ('objc', 'AppKit', 'Foundation', 'Quartz', 'Metal') if m in sys.modules]\n"
+            "assert not bad_objc, f'metal modules loaded {bad_objc}'\n"
+        )
+        proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+
+
 if __name__ == "__main__":
     unittest.main()

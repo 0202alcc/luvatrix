@@ -1,11 +1,138 @@
 from __future__ import annotations
 
+import contextlib
+import copy
 from dataclasses import dataclass
 import math
 from pathlib import Path
+import sys
+import threading
 from typing import Callable, Literal, Protocol
 
 from ..frame_pipeline import PresentationMode, normalize_presentation_mode
+
+
+def _autorelease_pool():
+    """Return a PyObjC autorelease pool context manager when objc is available.
+
+    Lazily imports ``objc`` so non-macOS hosts and headless/torch-free import
+    paths never pull in PyObjC at module import time.
+    """
+    try:
+        import objc  # type: ignore
+    except Exception:  # noqa: BLE001
+        return contextlib.nullcontext()
+    pool_factory = getattr(objc, "autorelease_pool", None)
+    if callable(pool_factory):
+        return pool_factory()
+    return contextlib.nullcontext()
+
+
+# pyobjc-framework-Metal==12.1 omits `already_retained: True` on Metal `new*`
+# selectors, leaving retainCount==2 on wrapped objects and permanently leaking
+# IOAccelerator GPU memory when Python drops or evicts textures/buffers.
+# Selectors with C-pointer or NSError** out-parameters carry their argument
+# metadata so registering on `b"NSObject"` preserves tuple unpacking and bytes
+# marshaling.
+_METAL_OWNED_SELECTOR_METADATA: tuple[tuple[bytes, dict[str, object]], ...] = (
+    (b"newTextureWithDescriptor:", {"retval": {"already_retained": True}}),
+    (b"newTextureViewWithPixelFormat:", {"retval": {"already_retained": True}}),
+    (
+        b"newTextureViewWithPixelFormat:textureType:levels:slices:",
+        {"retval": {"already_retained": True}},
+    ),
+    (b"newBufferWithLength:options:", {"retval": {"already_retained": True}}),
+    (
+        b"newBufferWithBytes:length:options:",
+        {
+            "retval": {"already_retained": True},
+            "arguments": {
+                2: {"type_modifier": b"n", "c_array_length_in_arg": 3},
+            },
+        },
+    ),
+    (
+        b"newBufferWithBytesNoCopy:length:options:deallocator:",
+        {
+            "retval": {"already_retained": True},
+            "arguments": {
+                2: {"type_modifier": b"N", "c_array_length_in_arg": 3},
+                5: {
+                    "null_accepted": True,
+                    "callable": {
+                        "retval": {"type": b"v"},
+                        "arguments": {
+                            0: {"type": b"^v"},
+                            1: {"type": b"^v"},
+                            2: {"type": b"Q"},
+                        },
+                    },
+                },
+            },
+        },
+    ),
+    (b"newCommandQueue", {"retval": {"already_retained": True}}),
+    (b"newCommandQueueWithMaxCommandBufferCount:", {"retval": {"already_retained": True}}),
+    (b"newSamplerStateWithDescriptor:", {"retval": {"already_retained": True}}),
+    (b"newDepthStencilStateWithDescriptor:", {"retval": {"already_retained": True}}),
+    (
+        b"newLibraryWithSource:options:error:",
+        {
+            "retval": {"already_retained": True},
+            "arguments": {
+                4: {"type_modifier": b"o", "null_accepted": True},
+            },
+        },
+    ),
+    (b"newDefaultLibrary", {"retval": {"already_retained": True}}),
+    (
+        b"newRenderPipelineStateWithDescriptor:error:",
+        {
+            "retval": {"already_retained": True},
+            "arguments": {
+                3: {"type_modifier": b"o", "null_accepted": True},
+            },
+        },
+    ),
+    (
+        b"newComputePipelineStateWithFunction:error:",
+        {
+            "retval": {"already_retained": True},
+            "arguments": {
+                3: {"type_modifier": b"o", "null_accepted": True},
+            },
+        },
+    ),
+    (b"newFunctionWithName:", {"retval": {"already_retained": True}}),
+)
+
+_METAL_OWNERSHIP_LOCK = threading.Lock()
+_METAL_OWNERSHIP_REGISTERED_KEY: tuple[int, int] | None = None
+
+
+def ensure_metal_ownership_metadata() -> bool:
+    """Register ``already_retained: True`` on Metal ``new*`` selectors in PyObjC.
+
+    Idempotent per ``(objc, Metal)`` module identity pair, thread-safe, and a
+    graceful no-op returning ``False`` when ``objc`` or
+    ``objc.registerMetaDataForSelector`` is unavailable.
+    """
+    global _METAL_OWNERSHIP_REGISTERED_KEY
+    try:
+        import objc  # type: ignore
+    except Exception:  # noqa: BLE001
+        return False
+    register = getattr(objc, "registerMetaDataForSelector", None)
+    if not callable(register):
+        return False
+    key = (id(objc), id(sys.modules.get("Metal")))
+    with _METAL_OWNERSHIP_LOCK:
+        if _METAL_OWNERSHIP_REGISTERED_KEY == key:
+            return True
+        for selector, metadata in _METAL_OWNED_SELECTOR_METADATA:
+            register(b"NSObject", selector, copy.deepcopy(metadata))
+        _METAL_OWNERSHIP_REGISTERED_KEY = key
+    return True
 
 
 TitlebarStyle = Literal["default", "hidden_inset", "hidden"]
@@ -466,24 +593,25 @@ class AppKitWindowSystem:
             return
 
     def pump_events(self) -> None:
-        ns = self._imports()
-        app = ns["NSApp"]()
-        if app is None:
-            return
-        from AppKit import NSDefaultRunLoopMode, NSEventMaskAny  # type: ignore
-        from Foundation import NSDate  # type: ignore
+        with _autorelease_pool():
+            ns = self._imports()
+            app = ns["NSApp"]()
+            if app is None:
+                return
+            from AppKit import NSDefaultRunLoopMode, NSEventMaskAny  # type: ignore
+            from Foundation import NSDate  # type: ignore
 
-        while True:
-            event = app.nextEventMatchingMask_untilDate_inMode_dequeue_(
-                NSEventMaskAny,
-                NSDate.dateWithTimeIntervalSinceNow_(0.0),
-                NSDefaultRunLoopMode,
-                True,
-            )
-            if event is None:
-                break
-            app.sendEvent_(event)
-        app.updateWindows()
+            while True:
+                event = app.nextEventMatchingMask_untilDate_inMode_dequeue_(
+                    NSEventMaskAny,
+                    NSDate.dateWithTimeIntervalSinceNow_(0.0),
+                    NSDefaultRunLoopMode,
+                    True,
+                )
+                if event is None:
+                    break
+                app.sendEvent_(event)
+            app.updateWindows()
 
     def is_window_open(self, handle: MacOSWindowHandle) -> bool:
         window = handle.window
