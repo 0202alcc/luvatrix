@@ -367,6 +367,20 @@ class TestWindowsAppContainerPolicyCompilation:
         with pytest.raises(SandboxPolicyError):
             compile_windows_sandbox_policy(policy, active_process_limit=True)  # type: ignore[arg-type]
 
+        # Compiled policy is immutable and hashable for backend caching
+        assert isinstance(hash(compiled), int)
+
+    def test_compile_policy_rejects_control_chars_in_acl_paths(self, tmp_path: Path) -> None:
+        app_dir = tmp_path / "app"
+        app_dir.mkdir()
+        policy = SandboxPolicy(
+            app_id="dev.luvatrix.bad_acl",
+            app_dir=app_dir,
+            read_only_paths=(tmp_path / "bad\npath",),
+        )
+        with pytest.raises(SandboxPolicyError):
+            compile_windows_sandbox_policy(policy)
+
 
 class TestWindowsSandboxBackendFailClosedAndLifecycle:
     def test_protocol_and_identity(self) -> None:
@@ -508,6 +522,34 @@ class TestWindowsSandboxBackendFailClosedAndLifecycle:
         assert adapter.assigned_pids[job_handle] == [spawned_pid]
         assert adapter.closed_jobs == [job_handle]
 
+    def test_direct_prepare_launch_scrubs_secrets_and_idempotent_cleanup(self, tmp_path: Path) -> None:
+        app_dir = tmp_path / "app"
+        app_dir.mkdir()
+        adapter = FakeWindowsSandboxAdapter()
+        backend = WindowsSandboxBackend(win32_adapter=adapter)
+        policy = SandboxPolicy(app_id="dev.luvatrix.direct_prep", app_dir=app_dir)
+
+        prepared = backend.prepare_launch(
+            [sys.executable, "-c", "pass"],
+            policy=policy,
+            env={
+                "PATH": "/usr/bin:/bin",
+                "AWS_SECRET_ACCESS_KEY": "must-not-pass",
+                "GITHUB_TOKEN": "must-not-pass",
+                "SAFE_KEY": "keep-me",
+            },
+            cwd=app_dir,
+        )
+        assert "AWS_SECRET_ACCESS_KEY" not in prepared.env
+        assert "GITHUB_TOKEN" not in prepared.env
+        assert prepared.env["SAFE_KEY"] == "keep-me"
+        assert prepared.env["LUVATRIX_APP_ID"] == "dev.luvatrix.direct_prep"
+
+        assert prepared.cleanup is not None
+        prepared.cleanup()
+        prepared.cleanup()
+        assert len(adapter.closed_jobs) == 1
+
     def test_register_windows_sandbox_custom_and_default_registry(self) -> None:
         custom_registry = SandboxBackendRegistry()
         registered = register_windows_sandbox(registry=custom_registry)
@@ -640,6 +682,42 @@ class TestWindowsAppUserModelIdAndStartMenuInstaller:
                 start_menu_dir=start_menu_dir,
                 missing_ok=False,
             )
+
+    def test_start_menu_callable_lnk_hook_atomic_overwrite_and_remove_by_path(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        start_menu_dir = tmp_path / "StartMenu"
+
+        def write_lnk_fn(lnk_path: Path, spec: WindowsShortcutSpec) -> Path:
+            lnk_path.write_text(f"target={spec.target};aumid={spec.app_user_model_id}", encoding="utf-8")
+            return lnk_path
+
+        first = install_windows_start_menu_entry(
+            app_id="dev.alec.notes",
+            display_name="Notes",
+            start_menu_dir=start_menu_dir,
+            extra_args=("--render", "windows"),
+            description="v1",
+            lnk_generator=write_lnk_fn,
+        )
+        second = install_windows_start_menu_entry(
+            app_id="dev.alec.notes",
+            display_name="Notes",
+            start_menu_dir=start_menu_dir,
+            description="v2",
+            lnk_generator=write_lnk_fn,
+        )
+        assert second.descriptor_path == first.descriptor_path
+        payload = json.loads(second.descriptor_path.read_text(encoding="utf-8"))
+        assert payload["description"] == "v2"
+        assert payload["arguments"] == ["run-app", "--installed", "dev.alec.notes"]
+        assert second.lnk_path is not None and second.lnk_path.is_file()
+
+        # Removal by descriptor Path removes both descriptor and sibling .lnk
+        assert remove_windows_start_menu_entry(second.descriptor_path, start_menu_dir=start_menu_dir) is True
+        assert not second.descriptor_path.exists()
+        assert not second.lnk_path.exists()
 
     def test_start_menu_rejects_traversal_reserved_names_symlinks_and_control_chars(
         self,
@@ -821,10 +899,18 @@ class TestWindowsCredentialManagerBackend:
             "oauth/google",
         ]
 
-        # Strict per-app isolation: beta cannot read, list, or delete alpha's secrets
+        # Strict per-app isolation: beta and prefix-adjacent alpha2 cannot read, list, or delete alpha's secrets
+        backend.set_secret("dev.alec.alpha2", "oauth/github", "ghp_alpha2_secret")
         assert backend.get_secret("dev.alec.beta", "oauth/github") is None
         assert backend.list_keys("dev.alec.beta") == []
         assert backend.delete_secret("dev.alec.beta", "oauth/github") is False
+        assert backend.list_keys("dev.alec.alpha") == [
+            "colon:key",
+            "empty_val",
+            "oauth/github",
+            "oauth/google",
+        ]
+        assert backend.list_keys("dev.alec.alpha2") == ["oauth/github"]
 
         backend.set_secret("dev.alec.beta", "oauth/github", "ghp_beta_secret")
         assert backend.get_secret("dev.alec.alpha", "oauth/github") == "ghp_alpha_secret"
@@ -846,6 +932,14 @@ class TestWindowsCredentialManagerBackend:
         with pytest.raises(WindowsCredentialError) as exc_info:
             backend.set_secret("dev.alec.alpha", "api_key", secret_value)
         assert secret_value not in str(exc_info.value)
+
+        # Non-string and NUL-containing values rejected without leaking payload
+        with pytest.raises(TypeError) as type_exc:
+            backend.set_secret("dev.alec.alpha", "api_key", {"raw": secret_value})  # type: ignore[arg-type]
+        assert secret_value not in str(type_exc.value)
+        with pytest.raises(ValueError) as nul_exc:
+            backend.set_secret("dev.alec.alpha", "api_key", f"{secret_value}\x00tail")
+        assert secret_value not in str(nul_exc.value)
 
     def test_integrates_with_p2_pr2_app_secrets_service(self) -> None:
         adapter = FakeWindowsCredentialAdapter()
