@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Iterator, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 import na_auth
 import na_config
+import na_sse
 
 
 class AuthRequiredError(RuntimeError):
@@ -159,3 +160,35 @@ class AssistantApiClient:
         if not isinstance(result, dict):
             raise RuntimeError("submit returned a non-object payload")
         return result
+
+    def fetch_session_list_sse_chunk(self, *, timeout_s: float = 5.0) -> str:
+        """One blocking read of the list-watch SSE endpoint (tests / poll loop).
+
+        Production will eventually keep a long-lived stream; this chunked read
+        is enough to apply frames and prove Cookie injection on the watch URL.
+        """
+        _ = timeout_s
+        path = na_sse.session_list_watch_path(kind="user")
+        url = f"{self.base_url}{path}"
+        headers = self._auth_headers()
+        headers["Accept"] = "text/event-stream"
+        response = self.transport.request("GET", url, headers=headers, body=None)
+        self._capture_set_cookie(response)
+        if response.status == 401:
+            if not self.refresh_session():
+                self.auth.clear()
+                raise AuthRequiredError("wos-session refresh failed; login required")
+            response = self.transport.request(
+                "GET",
+                url,
+                headers=self._auth_headers() | {"Accept": "text/event-stream"},
+                body=None,
+            )
+            self._capture_set_cookie(response)
+        if response.status >= 400:
+            raise RuntimeError(f"GET {path} failed with HTTP {response.status}")
+        return response.body.decode("utf-8", errors="replace")
+
+    def iter_session_list_frames(self) -> Iterator[dict[str, Any]]:
+        chunk = self.fetch_session_list_sse_chunk()
+        yield from na_sse.parse_sse_frames(chunk)

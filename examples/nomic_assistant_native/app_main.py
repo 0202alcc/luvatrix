@@ -13,11 +13,15 @@ APP_DIR = Path(__file__).resolve().parent
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
+import threading
+import uuid
+
 from luvatrix.app import App, native_controls
 
 import na_api
 import na_auth
 import na_config
+import na_sse
 import na_store
 import na_views
 
@@ -105,6 +109,9 @@ class NomicAssistantNativeApp(App):
         self._viewport_size: tuple[float, float] = (0.0, 0.0)
         self._continuous_render = False
         self._render_requested = True
+        self._list_watch_stop = threading.Event()
+        self._list_watch_thread: threading.Thread | None = None
+        self._list_watch_interval_s = 5.0
         self._sync_login_state()
 
     def _sync_login_state(self) -> None:
@@ -184,6 +191,7 @@ class NomicAssistantNativeApp(App):
         self.store.status_message = ""
         self._dismiss_login_sheet()
         self._bootstrap_session_state()
+        self._start_session_list_watch()
         self.invalidate()
 
     def _bootstrap_session_state(self) -> None:
@@ -194,6 +202,7 @@ class NomicAssistantNativeApp(App):
             docs = self.api.get_docs_session()
         except Exception as exc:  # noqa: BLE001
             self.store.status_message = f"Signed in — session hydrate pending ({exc.__class__.__name__})"
+            self._start_session_list_watch()
             return
         # docs-session shape varies; keep a light status + optional session stub.
         name = ""
@@ -206,6 +215,82 @@ class NomicAssistantNativeApp(App):
                 na_store.SessionSummary(id="local-bootstrap", title="New session", status="finished")
             ]
             self.store.active_session_id = "local-bootstrap"
+
+    def ingest_session_list_sse(self, raw: str) -> int:
+        """Parse an SSE chunk and patch the sidebar store. Returns frames applied."""
+        changed = na_sse.apply_list_frames(self.store, na_sse.parse_sse_frames(raw))
+        if changed:
+            self.invalidate()
+        return changed
+
+    def poll_session_list_watch_once(self) -> int:
+        if self.auth.needs_login():
+            return 0
+        try:
+            chunk = self.api.fetch_session_list_sse_chunk()
+        except na_api.AuthRequiredError:
+            self._sync_login_state()
+            self._present_login_sheet()
+            self.invalidate()
+            return 0
+        except Exception as exc:  # noqa: BLE001
+            self.store.status_message = f"Session list watch: {exc.__class__.__name__}"
+            return 0
+        return self.ingest_session_list_sse(chunk)
+
+    def _list_watch_loop(self) -> None:
+        while not self._list_watch_stop.wait(self._list_watch_interval_s):
+            if self.auth.needs_login():
+                continue
+            try:
+                self.poll_session_list_watch_once()
+            except Exception:  # noqa: BLE001
+                continue
+
+    def _start_session_list_watch(self) -> None:
+        if self._list_watch_thread is not None and self._list_watch_thread.is_alive():
+            return
+        if self.auth.needs_login():
+            return
+        self._list_watch_stop.clear()
+        self._list_watch_thread = threading.Thread(
+            target=self._list_watch_loop,
+            name="na-session-list-watch",
+            daemon=True,
+        )
+        self._list_watch_thread.start()
+
+    def _stop_session_list_watch(self) -> None:
+        self._list_watch_stop.set()
+        thread = self._list_watch_thread
+        self._list_watch_thread = None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=0.2)
+
+    def submit_composer(self) -> dict[str, Any] | None:
+        """POST composer text to the active session (Phase 1 stub without UITextField)."""
+        text = str(self.store.composer_text or "").strip()
+        session_id = self.store.active_session_id
+        if not text or not session_id or self.auth.needs_login():
+            return None
+        client_request_id = str(uuid.uuid4())
+        try:
+            result = self.api.submit_prompt(
+                session_id=session_id,
+                text=text,
+                client_request_id=client_request_id,
+            )
+        except na_api.AuthRequiredError:
+            self._sync_login_state()
+            self._present_login_sheet()
+            self.invalidate()
+            return None
+        self.store.messages.append(
+            na_store.ChatMessage(id=client_request_id, role="user", text=text)
+        )
+        self.store.composer_text = ""
+        self.invalidate()
+        return result
 
     def _present_login_sheet(self) -> None:
         if self._login_webview is not None:
@@ -274,6 +359,7 @@ class NomicAssistantNativeApp(App):
             self._present_login_sheet()
         else:
             self._bootstrap_session_state()
+            self._start_session_list_watch()
         self.invalidate()
 
     def update(self, dt: float) -> None:
@@ -330,6 +416,7 @@ class NomicAssistantNativeApp(App):
                     )
 
     def teardown(self) -> None:
+        self._stop_session_list_watch()
         self._dismiss_login_sheet()
 
 

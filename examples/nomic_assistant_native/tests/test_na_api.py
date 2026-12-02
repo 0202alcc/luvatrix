@@ -125,3 +125,25 @@ def test_client_marks_reauth_required_when_refresh_fails() -> None:
     except na_api.AuthRequiredError:
         pass
     assert auth.needs_login() is True
+
+
+def test_list_watch_sse_injects_cookie_and_parses_frames() -> None:
+    store = _MemoryStore("live-session")
+    auth = na_auth.AuthSession(store=store)
+    transport = _FakeTransport()
+    transport.responses.append(
+        na_api.HttpResponse(
+            status=200,
+            headers={"Content-Type": "text/event-stream"},
+            body=(
+                b"event: list.title\n"
+                b"data: {\"sessionId\":\"s9\",\"title\":\"From SSE\"}\n\n"
+            ),
+        )
+    )
+    client = na_api.AssistantApiClient(auth=auth, transport=transport)
+    frames = list(client.iter_session_list_frames())
+    assert transport.calls[0]["url"].endswith("/api/sessions/watch/list?kind=user")
+    assert transport.calls[0]["headers"]["Cookie"] == "wos-session=live-session"
+    assert frames[0]["event"] == "list.title"
+    assert frames[0]["data"]["title"] == "From SSE"

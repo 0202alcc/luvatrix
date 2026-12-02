@@ -163,3 +163,41 @@ def test_setup_skips_sheet_when_keychain_has_session(monkeypatch) -> None:
     assert bridge.created == []
     assert app.store.needs_login is False
     assert app._login_webview is None
+
+
+def test_submit_composer_posts_active_session(monkeypatch) -> None:
+    store = _MemoryStore("tok")
+    app = NomicAssistantNativeApp(session_store=store)
+
+    class _Api:
+        def __init__(self) -> None:
+            self.calls = []
+
+        def submit_prompt(self, **kwargs):
+            self.calls.append(kwargs)
+            return {"ok": True, **kwargs}
+
+    api = _Api()
+    app.api = api  # type: ignore[assignment]
+    app.store.active_session_id = "sess-1"
+    app.store.composer_text = "Hello Nomic"
+    app.store.needs_login = False
+    # Force auth store non-empty
+    assert app.auth.needs_login() is False
+    result = app.submit_composer()
+    assert result is not None
+    assert api.calls[0]["session_id"] == "sess-1"
+    assert api.calls[0]["text"] == "Hello Nomic"
+    assert app.store.composer_text == ""
+    assert app.store.messages[-1].text == "Hello Nomic"
+
+
+def test_ingest_session_list_sse_updates_sidebar() -> None:
+    app = NomicAssistantNativeApp(session_store=_MemoryStore("tok"))
+    changed = app.ingest_session_list_sse(
+        "event: list.title\n"
+        'data: {"sessionId":"sx","title":"Watched"}\n\n'
+    )
+    assert changed == 1
+    assert app.store.sessions[0].id == "sx"
+    assert app.store.sessions[0].title == "Watched"
