@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -459,6 +460,24 @@ class ProcessIpcV3SchemaAndCodecTests(unittest.TestCase):
                 elif isinstance(node, ast.ImportFrom):
                     if node.module:
                         self.assertNotEqual(node.module.split(".")[0], "torch", f"{rel} must not import torch")
+
+    def test_importing_process_ipc_and_runtime_does_not_load_torch(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        probe = (
+            "import sys; "
+            "import luvatrix_core.core.process_ipc; "
+            "import luvatrix_core.core.process_runtime; "
+            "loaded = [m for m in ('torch', 'luvatrix_core.accel') if m in sys.modules]; "
+            "assert not loaded, f'unexpectedly imported at module load: {loaded}'"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", probe],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr!r} stdout={proc.stdout!r}")
 
 
 class ProcessLifecycleClientV3IntegrationTests(unittest.TestCase):

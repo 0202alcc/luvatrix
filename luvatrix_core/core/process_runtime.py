@@ -7,11 +7,8 @@ from pathlib import Path
 import select
 import subprocess
 import time
-from typing import Any, Callable, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 
-from luvatrix_core import accel
-
-from .app_runtime import AppContext
 from .process_ipc import (
     AssetStore,
     IPC_PROTOCOL_V2,
@@ -39,7 +36,9 @@ from .process_ipc import (
     serialize_hdi_event,
     validate_envelope,
 )
-from .window_matrix import FullRewrite, ReplaceRect, ShiftFrame, WriteBatch, WriteOp
+
+if TYPE_CHECKING:
+    from .app_runtime import AppContext
 
 
 def _validate_rgba_list(rgba: Any, label: str = "rgba") -> tuple[int, int, int, int]:
@@ -531,6 +530,9 @@ class ProcessLifecycleClient:
         ops = payload.get("ops")
         if not isinstance(ops, list):
             raise IpcValidationError("matrix.submit.ops must be a list")
+        from luvatrix_core import accel
+        from .window_matrix import FullRewrite, ReplaceRect, ShiftFrame, WriteBatch, WriteOp
+
         pending: list[WriteOp] = []
 
         def _flush_pending() -> None:
@@ -612,6 +614,9 @@ class ProcessLifecycleClient:
         ops = msg.get("ops", [])
         if not isinstance(ops, list):
             raise IpcValidationError("app.commands.ops must be a list")
+        from luvatrix_core import accel
+        from .window_matrix import FullRewrite, WriteBatch
+
         for op in ops:
             if not isinstance(op, dict):
                 raise IpcValidationError("command op must be object")

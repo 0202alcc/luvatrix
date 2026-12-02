@@ -10,8 +10,6 @@ from pathlib import Path
 import threading
 from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Protocol
 
-from luvatrix_core import accel
-
 from .hdi_thread import HDIEvent
 from .scene_graph import (
     Camera3DNode,
@@ -404,6 +402,8 @@ def _bytes_to_rgba_array(raw: bytes, *, width: int, height: int) -> object:
     expected = width * height * 4
     if len(raw) != expected:
         raise IpcValidationError(f"RGBA buffer length mismatch: got {len(raw)}, expected {expected}")
+    from luvatrix_core import accel
+
     np = getattr(accel, "_np", None)
     torch_mod = getattr(accel, "_torch", None)
     if np is not None:
