@@ -34,6 +34,31 @@ from luvatrix_core.core.sandbox_macos import (
 )
 
 
+def _extract_sbpl_blocks(profile_text: str, header: str) -> str:
+    """Return the concatenated body text of all top-level SBPL blocks matching `(<header>`."""
+    prefix = f"({header}\n"
+    chunks: list[str] = []
+    search_from = 0
+    while True:
+        idx = profile_text.find(prefix, search_from)
+        if idx == -1:
+            break
+        end = profile_text.find("\n\n", idx)
+        chunk = profile_text[idx:] if end == -1 else profile_text[idx:end]
+        # Stop at the closing paren of this top-level rule block.
+        lines = chunk.splitlines()
+        block_lines: list[str] = []
+        depth = 0
+        for line in lines:
+            block_lines.append(line)
+            depth += line.count("(") - line.count(")")
+            if depth <= 0:
+                break
+        chunks.append("\n".join(block_lines))
+        search_from = idx + len(prefix)
+    return "\n".join(chunks)
+
+
 def _create_fake_sandbox_exec(directory: Path, *, record_path: Path | None = None, executable: bool = True) -> Path:
     """Create a tiny POSIX script mimicking `/usr/bin/sandbox-exec -f <profile> -- <cmd>`."""
     script_path = directory / "fake-sandbox-exec"
@@ -237,6 +262,265 @@ class SeatbeltProfileCompilerTests(unittest.TestCase):
             safe_policy = SandboxPolicy(app_id="dev.luvatrix.safe", app_dir=safe_app)
             with self.assertRaises(SandboxPolicyError):
                 compile_seatbelt_profile(safe_policy, executable_paths=("/tmp/evil\x00bin",))
+
+    @unittest.skipUnless(os.name == "posix", "POSIX symlink traversal checks")
+    def test_uv_multihop_file_and_directory_symlinks_are_explicitly_permitted_without_broad_home_access(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            app_dir = root / "app"
+            tmp_dir = root / "app_tmp"
+            fake_home = root / "Users" / "tester"
+            ssh_dir = fake_home / ".ssh"
+            uv_root = fake_home / ".local" / "share" / "uv" / "python"
+            real_prefix = uv_root / "cpython-3.14.10+freethreaded-macos-aarch64-none"
+            real_bin_dir = real_prefix / "bin"
+            real_bin = real_bin_dir / "python3.14t"
+            venv_dir = root / "worktree" / ".venv"
+            venv_bin_dir = venv_dir / "bin"
+
+            for d in (app_dir, tmp_dir, ssh_dir, real_bin_dir, venv_bin_dir):
+                d.mkdir(parents=True)
+            (ssh_dir / "id_rsa").write_text("private-key-material", encoding="utf-8")
+            real_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            os.chmod(real_bin, 0o755)
+
+            # uv's exact two-hop layout:
+            # 1) .venv/bin/python -> <uv_root>/cpython-3.14.../bin/python3.14t
+            # 2) <uv_root>/cpython-3.14... -> <uv_root>/cpython-3.14.10...
+            dir_symlink = uv_root / "cpython-3.14+freethreaded-macos-aarch64-none"
+            os.symlink(str(real_prefix), dir_symlink)
+            mid_exec = dir_symlink / "bin" / "python3.14t"
+            venv_python = venv_bin_dir / "python"
+            os.symlink(str(mid_exec), venv_python)
+
+            pyvenv_cfg = venv_dir / "pyvenv.cfg"
+            pyvenv_cfg.write_text(f"home = {dir_symlink / 'bin'}\n", encoding="utf-8")
+
+            policy = SandboxPolicy(
+                app_id="dev.luvatrix.uv_symlink_hops",
+                app_dir=app_dir,
+                temp_dir=tmp_dir,
+                runtime_read_paths=(venv_dir, real_prefix),
+                allow_network=False,
+                allow_subprocess_exec=False,
+            )
+
+            # Verify both direct compile_seatbelt_profile and MacOSSeatbeltBackend.prepare_launch.
+            profile_dir = root / "profiles"
+            profile_dir.mkdir()
+            fake_exec = _create_fake_sandbox_exec(root, executable=True)
+            backend = MacOSSeatbeltBackend(
+                sandbox_exec_path=fake_exec,
+                profile_dir=profile_dir,
+                platform_provider=lambda: "macos",
+            )
+            prepared = backend.prepare_launch([str(venv_python), "-c", "pass"], policy=policy, env={}, cwd=app_dir)
+            try:
+                backend_sbpl = Path(prepared.metadata["profile_path"]).read_text(encoding="utf-8")
+            finally:
+                assert prepared.cleanup is not None
+                prepared.cleanup()
+
+            direct_sbpl = compile_seatbelt_profile(policy, executable_paths=(venv_python,))
+            self.assertEqual(direct_sbpl, backend_sbpl)
+
+            metadata_block = _extract_sbpl_blocks(direct_sbpl, "allow file-read-metadata")
+            read_block = _extract_sbpl_blocks(direct_sbpl, "allow file-read*")
+            map_exec_block = _extract_sbpl_blocks(direct_sbpl, "allow file-map-executable")
+            proc_exec_block = _extract_sbpl_blocks(direct_sbpl, "allow process-exec")
+            rw_block = _extract_sbpl_blocks(direct_sbpl, "allow file-read* file-write*")
+
+            # Ancestor metadata traversal covers every hop's ancestor chain.
+            for ancestor in (
+                fake_home,
+                fake_home / ".local",
+                fake_home / ".local" / "share",
+                fake_home / ".local" / "share" / "uv",
+                uv_root,
+                dir_symlink,
+                dir_symlink / "bin",
+                real_prefix,
+                real_bin_dir,
+                venv_dir,
+                venv_bin_dir,
+            ):
+                self.assertIn(f'(literal "{ancestor}")', metadata_block)
+
+            # Every intermediate symlink hop (file AND directory symlink) + final binary is readable.
+            self.assertIn(f'(literal "{venv_python}")', read_block)
+            self.assertIn(f'(literal "{dir_symlink}")', read_block)
+            self.assertIn(f'(literal "{mid_exec}")', read_block)
+            self.assertIn(f'(literal "{real_bin}")', read_block)
+            self.assertIn(f'(literal "{pyvenv_cfg}")', read_block)
+
+            # Executable hops and final resolved binary are permitted for map-executable and process-exec,
+            # while the directory symlink and pyvenv.cfg are NOT granted exec rights.
+            for exec_hop in (venv_python, mid_exec, real_bin):
+                self.assertIn(f'(literal "{exec_hop}")', map_exec_block)
+                self.assertIn(f'(literal "{exec_hop}")', proc_exec_block)
+            self.assertNotIn(f'(literal "{dir_symlink}")', proc_exec_block)
+            self.assertNotIn(f'(literal "{dir_symlink}")', map_exec_block)
+            self.assertNotIn(f'(literal "{pyvenv_cfg}")', proc_exec_block)
+
+            # Strict isolation preserved: never grant broad $HOME, uv_root, dir_symlink subpath, or ~/.ssh.
+            self.assertIn("(deny default)", direct_sbpl)
+            self.assertIn("(deny network*)", direct_sbpl)
+            self.assertNotIn(f'(subpath "{fake_home}")', direct_sbpl)
+            self.assertNotIn(f'(literal "{fake_home}")', read_block)
+            self.assertNotIn(f'(subpath "{uv_root}")', direct_sbpl)
+            self.assertNotIn(f'(subpath "{dir_symlink}")', direct_sbpl)
+            self.assertNotIn(".ssh", direct_sbpl)
+            self.assertNotIn(str(venv_python), rw_block)
+            self.assertNotIn(str(dir_symlink), rw_block)
+            self.assertNotIn(str(real_bin), rw_block)
+
+            # Even without runtime_read_paths, pyvenv.cfg and all symlink hops are allowed read-only.
+            minimal_policy = SandboxPolicy(
+                app_id="dev.luvatrix.uv_minimal",
+                app_dir=app_dir,
+                temp_dir=tmp_dir,
+            )
+            minimal_sbpl = compile_seatbelt_profile(minimal_policy, executable_paths=(venv_python,))
+            minimal_read_block = _extract_sbpl_blocks(minimal_sbpl, "allow file-read*")
+            self.assertIn(f'(literal "{pyvenv_cfg}")', minimal_read_block)
+            self.assertIn(f'(literal "{dir_symlink}")', minimal_read_block)
+            self.assertIn(f'(literal "{mid_exec}")', minimal_read_block)
+            self.assertIn(f'(literal "{real_bin}")', minimal_read_block)
+            self.assertNotIn(f'(subpath "{fake_home}")', minimal_sbpl)
+            self.assertNotIn(".ssh", minimal_sbpl)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX symlink traversal checks")
+    def test_relative_multihop_chain_and_pyvenv_home_symlink_isolation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            app_dir = root / "app"
+            fake_home = root / "Users" / "tester"
+            ssh_dir = fake_home / ".ssh"
+            uv_root = fake_home / ".local" / "share" / "uv" / "python"
+            real_prefix = uv_root / "cpython-3.14.10"
+            real_bin_dir = real_prefix / "bin"
+            real_bin = real_bin_dir / "python3.14t"
+            venv_dir = root / ".venv"
+            venv_bin_dir = venv_dir / "bin"
+
+            for d in (app_dir, ssh_dir, real_bin_dir, venv_bin_dir):
+                d.mkdir(parents=True)
+            real_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            os.chmod(real_bin, 0o755)
+
+            # Relative directory symlink + intermediate relative file symlink:
+            # .venv/bin/python -> <uv_root>/cpython-3.14/bin/python3.14
+            # <uv_root>/cpython-3.14 -> cpython-3.14.10 (relative)
+            # <uv_root>/cpython-3.14.10/bin/python3.14 -> python3.14t (relative)
+            dir_symlink = uv_root / "cpython-3.14"
+            os.symlink("cpython-3.14.10", dir_symlink)
+            mid_file_link = real_bin_dir / "python3.14"
+            os.symlink("python3.14t", mid_file_link)
+            mid_via_dir_link = dir_symlink / "bin" / "python3.14"
+            venv_python = venv_bin_dir / "python"
+            os.symlink(str(mid_via_dir_link), venv_python)
+
+            # A hostile pyvenv.cfg pointing home at ~/.ssh must never grant ~/.ssh access.
+            (venv_dir / "pyvenv.cfg").write_text(f"home = {ssh_dir}\n", encoding="utf-8")
+
+            policy = SandboxPolicy(
+                app_id="dev.luvatrix.rel_hops",
+                app_dir=app_dir,
+                runtime_read_paths=(real_prefix,),
+            )
+            sbpl = compile_seatbelt_profile(policy, executable_paths=(venv_python,))
+            read_block = _extract_sbpl_blocks(sbpl, "allow file-read*")
+            proc_exec_block = _extract_sbpl_blocks(sbpl, "allow process-exec")
+
+            self.assertIn(f'(literal "{venv_python}")', read_block)
+            self.assertIn(f'(literal "{dir_symlink}")', read_block)
+            self.assertIn(f'(literal "{mid_via_dir_link}")', read_block)
+            self.assertIn(f'(literal "{mid_file_link}")', read_block)
+            self.assertIn(f'(literal "{real_bin}")', read_block)
+            for exec_hop in (venv_python, mid_via_dir_link, mid_file_link, real_bin):
+                self.assertIn(f'(literal "{exec_hop}")', proc_exec_block)
+            self.assertNotIn(".ssh", sbpl)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX symlink cycle checks")
+    def test_symlink_cycles_and_excessive_depth_terminate_safely(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            app_dir = root / "app"
+            app_dir.mkdir()
+            policy = SandboxPolicy(app_id="dev.luvatrix.cycles", app_dir=app_dir)
+
+            # 1) Direct self-cycle: self_link -> self_link
+            self_link = root / "self_link"
+            os.symlink(str(self_link), self_link)
+
+            # 2) Two-node file cycle: cycle_a -> cycle_b -> cycle_a
+            cycle_a = root / "cycle_a"
+            cycle_b = root / "cycle_b"
+            os.symlink(str(cycle_b), cycle_a)
+            os.symlink(str(cycle_a), cycle_b)
+
+            # 3) Two-node directory cycle: dir_a -> dir_b -> dir_a
+            dir_a = root / "dir_a"
+            dir_b = root / "dir_b"
+            os.symlink(str(dir_b), dir_a)
+            os.symlink(str(dir_a), dir_b)
+
+            # 4) Expanding directory cycle: expand_loop -> expand_loop/sub
+            expand_loop = root / "expand_loop"
+            os.symlink("expand_loop/sub", expand_loop)
+
+            # 5) Deep non-cyclic chain exceeding bounded hop limit (50 hops).
+            chain_dir = root / "deep_chain"
+            chain_dir.mkdir()
+            final_target = chain_dir / "hop_50"
+            final_target.write_text("#!/bin/sh\n", encoding="utf-8")
+            for idx in range(49, -1, -1):
+                os.symlink(f"hop_{idx + 1}", chain_dir / f"hop_{idx}")
+
+            for sample in (
+                self_link,
+                cycle_a,
+                dir_a / "bin" / "python",
+                expand_loop / "bin" / "python",
+                chain_dir / "hop_0",
+            ):
+                with self.subTest(sample=str(sample)):
+                    sbpl = compile_seatbelt_profile(policy, executable_paths=(sample,))
+                    self.assertIn("(version 1)", sbpl)
+                    self.assertIn("(deny default)", sbpl)
+                    self.assertIn(f'(literal "{sample}")', sbpl)
+
+            # Bounded depth stops before traversing all 50 hops.
+            deep_sbpl = compile_seatbelt_profile(policy, executable_paths=(chain_dir / "hop_0",))
+            self.assertIn(f'(literal "{chain_dir / "hop_1"}")', deep_sbpl)
+            self.assertNotIn(f'(literal "{final_target}")', deep_sbpl)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX symlink target validation checks")
+    def test_symlink_target_with_forbidden_sbpl_chars_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            app_dir = root / "app"
+            app_dir.mkdir()
+            policy = SandboxPolicy(app_id="dev.luvatrix.symlink_inject", app_dir=app_dir)
+
+            evil_link = root / "evil_python"
+            os.symlink('/tmp/evil") (allow default)', evil_link)
+            with self.assertRaises(SandboxPolicyError):
+                compile_seatbelt_profile(policy, executable_paths=(evil_link,))
+
+    def test_dyld_shared_cache_bootstrap_allows_literal_root_read_data_never_subpath_root(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            app_dir = Path(td).resolve() / "app"
+            app_dir.mkdir()
+            policy = SandboxPolicy(app_id="dev.luvatrix.dyld_root_literal", app_dir=app_dir)
+
+            sbpl = compile_seatbelt_profile(policy)
+            self.assertIn('(allow file-read-data (literal "/"))', sbpl)
+            self.assertNotIn('(allow file-read* (subpath "/"))', sbpl)
+            self.assertNotIn('(allow file-read-data (subpath "/"))', sbpl)
+            self.assertNotIn('(subpath "/")', sbpl)
 
 
 class MacOSSeatbeltBackendTests(unittest.TestCase):
