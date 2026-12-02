@@ -348,6 +348,45 @@ class TestScopedFilesAndPathTraversal:
             assert (outside_dir / "secret.txt").read_text(encoding="utf-8") == "host-data"
             assert service.list_files(app_id) == ["safe/ok.txt"]
 
+    def test_cross_app_symlink_and_symlink_loop_rejected(self, tmp_path: Path) -> None:
+        with AppStorageService(base_dir=tmp_path, capability_gate=_allow_storage) as service:
+            service.write_text("com.example.alpha", "seed.txt", "a")
+            service.write_text("com.example.beta", "secret.txt", "beta-secret")
+
+            alpha_files = service.app_root("com.example.alpha") / "files"
+            beta_secret = service.app_root("com.example.beta") / "files" / "secret.txt"
+            os.symlink(beta_secret, alpha_files / "steal.txt")
+            os.symlink(alpha_files / "loop.txt", alpha_files / "loop.txt")
+
+            with pytest.raises(StoragePathEscapeError):
+                service.read_file("com.example.alpha", "steal.txt")
+            with pytest.raises(StoragePathEscapeError):
+                service.write_file("com.example.alpha", "steal.txt", b"tamper")
+            with pytest.raises(StoragePathEscapeError):
+                service.read_file("com.example.alpha", "loop.txt")
+            with pytest.raises(StoragePathEscapeError):
+                service.write_file("com.example.alpha", "loop.txt", b"tamper")
+
+            assert service.read_text("com.example.beta", "secret.txt") == "beta-secret"
+
+    def test_concurrent_kv_and_file_writes_are_atomic(self, tmp_path: Path) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        app_id = "dev.alec.concurrent"
+        with AppStorageService(base_dir=tmp_path, capability_gate=_allow_storage) as service:
+            def worker(idx: int) -> None:
+                service.set(app_id, f"k/{idx}", {"idx": idx})
+                service.write_text(app_id, f"f/{idx}.txt", f"payload-{idx}")
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(worker, range(32)))
+
+            assert len(service.list_keys(app_id, prefix="k/")) == 32
+            assert len(service.list_files(app_id, prefix="f")) == 32
+            for idx in range(32):
+                assert service.get(app_id, f"k/{idx}") == {"idx": idx}
+                assert service.read_text(app_id, f"f/{idx}.txt") == f"payload-{idx}"
+
 
 class TestCapabilityGatingAuditAndDispatch:
     def test_fail_closed_when_no_gate_and_no_grants(self, tmp_path: Path) -> None:
@@ -426,6 +465,23 @@ class TestCapabilityGatingAuditAndDispatch:
             assert denied.capability == STORAGE_CAPABILITY
             assert denied.value is None
             assert denied.to_dict()["status"] == "DENIED"
+
+            # Capability check precedes parameter validation on denied RPCs
+            denied_set = service.dispatch(
+                app_id,
+                "storage.set",
+                {"key": "token"},
+                granted_capabilities=set(),
+            )
+            assert denied_set.status == "DENIED"
+
+            denied_write = service.dispatch(
+                app_id,
+                "storage.file_write",
+                {"path": "a.txt", "data": "!!!not-base64!!!", "encoding": "base64"},
+                granted_capabilities=set(),
+            )
+            assert denied_write.status == "DENIED"
 
             grants = {STORAGE_CAPABILITY}
             missing = service.dispatch(app_id, "storage.get", {"key": "token"}, granted_capabilities=grants)
