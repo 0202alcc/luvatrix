@@ -172,7 +172,26 @@ def build_parser(cli_registry: CliCommandRegistry | None = None) -> argparse.Arg
     subparsers = parser.add_subparsers(dest="command")
 
     run = subparsers.add_parser("run-app", help="Run a luvatrix app")
-    run.add_argument("app_dir", type=Path, help="Path to the app directory (containing app.toml)")
+    run.add_argument(
+        "app_dir",
+        nargs="?",
+        type=Path,
+        default=None,
+        help="Path to the app directory (containing app.toml)",
+    )
+    run.add_argument(
+        "--installed",
+        dest="installed_app_id",
+        default=None,
+        metavar="APP_ID",
+        help="Launch an installed app by app_id (verifies snapshot integrity and sandbox policy).",
+    )
+    run.add_argument(
+        "--install-root",
+        type=Path,
+        default=None,
+        help="Override installed-app root directory when launching with --installed.",
+    )
     run.add_argument(
         "--ticks",
         type=int,
@@ -540,6 +559,22 @@ def main(
         return
 
     if args.command == "run-app":
+        if args.installed_app_id is not None:
+            if args.app_dir is not None:
+                raise SystemExit("[luvatrix] pass either app_dir or --installed <app_id>, not both")
+            from luvatrix_core.install.manager import InstallManager
+
+            manager = InstallManager(install_root=args.install_root)
+            try:
+                launch_plan = manager.resolve_installed_launch(args.installed_app_id)
+            except Exception as exc:
+                raise SystemExit(f"[luvatrix] {exc}") from exc
+            args.app_dir = launch_plan.app_dir
+            if args.permissions_store is None:
+                args.permissions_store = launch_plan.permissions_store_path
+        elif args.app_dir is None:
+            raise SystemExit("[luvatrix] run-app requires an app_dir or --installed <app_id>")
+
         try:
             validation = validate_app_install(args.app_dir, render=args.render)
         except MissingOptionalDependencyError as exc:
