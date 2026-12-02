@@ -305,6 +305,11 @@ def build_parser(cli_registry: CliCommandRegistry | None = None) -> argparse.Arg
     run.add_argument("--simulator", default="iPhone 16", help="Simulator device name for --render ios-simulator.")
     run.add_argument("--device", default=None, help="Physical device name for --render ios-device (default: first connected device).")
     run.add_argument("--team-id", default=None, help="Apple Development Team ID for --render ios-device (or set DEVELOPMENT_TEAM env var).")
+    run.add_argument(
+        "--bundle-id",
+        default=None,
+        help="Override iOS bundle identifier for --render ios-device or --render ios-simulator (defaults to app.toml install.bundle_id).",
+    )
     run.add_argument("--android-device-id", default=None, help="ADB serial for --render android-device or android-emulator.")
     run.add_argument("--android-package", default="com.luvatrix.app", help="Android package name for native Android render modes.")
     run.add_argument(
@@ -647,6 +652,7 @@ def main(
                 target_fps=_resolve_target_fps(args.fps) if args.fps is not None else None,
                 present_fps=args.present_fps,
                 low_latency_mode=args.android_low_latency,
+                bundle_id=args.bundle_id,
             )
             return
         if args.render == "ios-device":
@@ -662,6 +668,7 @@ def main(
                 target_fps=_resolve_target_fps(args.fps) if args.fps is not None else None,
                 present_fps=args.present_fps,
                 low_latency_mode=args.android_low_latency,
+                bundle_id=args.bundle_id,
             )
             return
         if args.render == "android-emulator":

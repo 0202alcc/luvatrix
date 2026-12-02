@@ -81,7 +81,11 @@ def _resolve_safe_app_icon_path(app_dir: Path, rel: str | None) -> Path | None:
     return None
 
 
-def _read_ios_app_branding(app_dir: Path) -> _IOSAppBranding:
+def _read_ios_app_branding(
+    app_dir: Path,
+    *,
+    bundle_id_override: str | None = None,
+) -> _IOSAppBranding:
     """Read display name, bundle ID, and PNG icon path from ``app.toml`` safely."""
     app_root = Path(app_dir).resolve()
     manifest_path = app_root / "app.toml"
@@ -113,6 +117,15 @@ def _read_ios_app_branding(app_dir: Path) -> _IOSAppBranding:
         stripped_bundle_id = raw_bundle_id.strip()
         if _IOS_BUNDLE_ID_RE.fullmatch(stripped_bundle_id):
             bundle_id = stripped_bundle_id
+
+    if bundle_id_override is not None:
+        stripped_override = bundle_id_override.strip()
+        if not stripped_override or not _IOS_BUNDLE_ID_RE.fullmatch(stripped_override):
+            raise ValueError(
+                f"invalid iOS bundle identifier: {bundle_id_override!r} "
+                "(expected reverse-DNS format like 'com.example.app')"
+            )
+        bundle_id = stripped_override
 
     icon_path: Path | None = None
     for icon_candidate in (
@@ -891,6 +904,18 @@ def run_loop(app_dir: str) -> None:
         if vsync_read_fd is not None and _vsync_write_fd is not None:
             _destroy_vsync_pipe(vsync_read_fd, _vsync_write_fd)
             _os.environ.pop("LUVATRIX_IOS_VSYNC_WRITE_FD", None)
+def _copy_ios_app_icon(branding: _IOSAppBranding, ios_dir: Path) -> None:
+    import shutil
+
+    icon_dst = ios_dir / "Luvatrix" / "Assets.xcassets" / "AppIcon.appiconset" / "icon.png"
+    if branding.icon_path is not None:
+        icon_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(branding.icon_path, icon_dst)
+        print(f"[ios] copied icon {branding.icon_path} → {icon_dst}")
+    elif not icon_dst.exists():
+        print("[ios] warning: PNG app icon not found; app will have no icon")
+
+
 def _run_ios_simulator(
     app_dir: Path,
     simulator_name: str,
@@ -900,6 +925,7 @@ def _run_ios_simulator(
     target_fps: int | None = None,
     present_fps: int | None = None,
     low_latency_mode: bool = True,
+    bundle_id: str | None = None,
 ) -> None:
     import shutil
     _ = low_latency_mode
@@ -925,16 +951,8 @@ def _run_ios_simulator(
     shutil.copytree(app_dir, app_dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     print(f"[ios] synced {app_dir} → {app_dest}")
 
-    branding = _read_ios_app_branding(app_dir)
-
-    # Copy app icon into the asset catalog from manifest install/display icon or assets/icon.png.
-    icon_dst = ios_dir / "Luvatrix" / "Assets.xcassets" / "AppIcon.appiconset" / "icon.png"
-    if branding.icon_path is not None:
-        icon_dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(branding.icon_path, icon_dst)
-        print(f"[ios] copied icon {branding.icon_path} → {icon_dst}")
-    elif not icon_dst.exists():
-        print("[ios] warning: PNG app icon not found; app will have no icon")
+    branding = _read_ios_app_branding(app_dir, bundle_id_override=bundle_id)
+    _copy_ios_app_icon(branding, ios_dir)
 
     # Regenerate the Xcode project so any new source files (e.g. Assets.xcassets) are included.
     subprocess.run(
@@ -1010,6 +1028,9 @@ def _build_ios_device_app(
     ios_dir: Path,
     team_id: str | None = None,
     import_probe: bool = False,
+    *,
+    bundle_id: str | None = None,
+    display_name: str | None = None,
 ) -> Path:
     derived_data_dir = ios_dir / ".build-device"
 
@@ -1019,7 +1040,11 @@ def _build_ios_device_app(
         cwd=ios_dir,
     )
 
-    print("[ios] building fresh signed device app")
+    resolved_bundle_id = bundle_id or _DEFAULT_IOS_BUNDLE_ID
+    resolved_display_name = display_name or _DEFAULT_IOS_DISPLAY_NAME
+    resolved_team_id = team_id or os.environ.get("DEVELOPMENT_TEAM")
+
+    print(f"[ios] building fresh signed device app '{resolved_display_name}' ({resolved_bundle_id})")
     command = [
         "xcodebuild", "build",
         "-project", str(ios_dir / "Luvatrix.xcodeproj"),
@@ -1030,9 +1055,11 @@ def _build_ios_device_app(
         "-allowProvisioningUpdates",
         "-quiet",
         f"LUVATRIX_IMPORT_PROBE={'1' if import_probe else '0'}",
+        f"PRODUCT_BUNDLE_IDENTIFIER={resolved_bundle_id}",
+        f"LUVATRIX_DISPLAY_NAME={resolved_display_name}",
     ]
-    if team_id:
-        command.append(f"DEVELOPMENT_TEAM={team_id}")
+    if resolved_team_id:
+        command.append(f"DEVELOPMENT_TEAM={resolved_team_id}")
     subprocess.run(command, check=True, cwd=ios_dir)
 
     app_path = derived_data_dir / "Build" / "Products" / "Debug-iphoneos" / "Luvatrix.app"
@@ -1098,7 +1125,7 @@ def _write_ios_launch_config(
     target_fps: int | None,
     present_fps: int | None,
     import_probe: bool,
-) -> None:
+) -> dict[str, str]:
     launch_config = {
         "LUVATRIX_IOS_RENDER_SCALE": f"{render_scale:.6g}",
         "LUVATRIX_RENDER_MODE": render_mode,
@@ -1115,6 +1142,7 @@ def _write_ios_launch_config(
         json.dumps(launch_config, sort_keys=True),
         encoding="utf-8",
     )
+    return launch_config
 
 
 def _ios_packages_dir(ios_dir: Path, target: str) -> Path:
@@ -1609,6 +1637,7 @@ def _run_ios_device(
     target_fps: int | None = None,
     present_fps: int | None = None,
     low_latency_mode: bool = True,
+    bundle_id: str | None = None,
 ) -> None:
     import shutil
     _ = low_latency_mode
@@ -1619,8 +1648,8 @@ def _run_ios_device(
 
     # Find the connected device before building. If CoreDevice cannot open the
     # developer tunnel, install will fail no matter how clean the bundle is.
-    device_id, display_name = _find_device_id(device_name)
-    print(f"[ios] target device: {display_name} ({device_id})")
+    device_id, device_display_name = _find_device_id(device_name)
+    print(f"[ios] target device: {device_display_name} ({device_id})")
 
     app_dest = packages_dir / "luvatrix_app"
     if app_dest.exists():
@@ -1628,7 +1657,10 @@ def _run_ios_device(
     shutil.copytree(app_dir, app_dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     print(f"[ios] synced {app_dir} → {app_dest}")
 
-    _write_ios_launch_config(
+    branding = _read_ios_app_branding(app_dir, bundle_id_override=bundle_id)
+    _copy_ios_app_icon(branding, ios_dir)
+
+    launch_config = _write_ios_launch_config(
         packages_dir,
         render_scale=render_scale,
         render_mode=render_mode,
@@ -1640,7 +1672,13 @@ def _run_ios_device(
 
     # Build into repo-local DerivedData so stale global Xcode builds cannot
     # mismatch PythonSupport.xcframework and the bundled native wheels.
-    app_path = _build_ios_device_app(ios_dir, team_id=team_id, import_probe=import_probe)
+    app_path = _build_ios_device_app(
+        ios_dir,
+        team_id=team_id,
+        import_probe=import_probe,
+        bundle_id=branding.bundle_id,
+        display_name=branding.display_name,
+    )
     print(f"[ios] using fresh Xcode build: {app_path}")
     _validate_ios_xcode_app_python_abi(app_path, packages_dir, "device")
     _validate_ios_extension_framework_layout(app_path)
@@ -1649,7 +1687,7 @@ def _run_ios_device(
         print("[ios] import probe enabled; app runtime will not start")
     print(f"[ios] using Python packages: {packages_dir}")
 
-    print(f"[ios] installing on {display_name}…")
+    print(f"[ios] installing '{branding.display_name}' ({branding.bundle_id}) on {device_display_name}…")
     install_command = [
         "xcrun", "devicectl", "device", "install", "app",
         "--device", device_id, str(app_path),
@@ -1660,7 +1698,7 @@ def _run_ios_device(
         print("[ios] install failed; uninstalling existing app and retrying once…")
         subprocess.run(
             ["xcrun", "devicectl", "device", "uninstall", "app",
-             "--device", device_id, "com.luvatrix.app"],
+             "--device", device_id, branding.bundle_id],
             capture_output=True,
         )
         subprocess.run(install_command, check=True)
@@ -1669,6 +1707,8 @@ def _run_ios_device(
     udp_sock = None
     udp_stop = None
     udp_thread: threading.Thread | None = None
+    udp_port = 51423
+    mac_ip: str | None = None
     log_thread: threading.Thread | None = None
     log_proc = None
     if not import_probe:
@@ -1678,7 +1718,6 @@ def _run_ios_device(
             print("[ios] streaming device logs — Ctrl+C to stop", flush=True)
             time.sleep(0.5)
         else:
-            udp_port = 51423
             mac_ip = _get_mac_local_ip()
             if mac_ip:
                 try:
@@ -1690,7 +1729,7 @@ def _run_ios_device(
             else:
                 print("[ios] could not determine local IP — use Console.app to see logs", flush=True)
 
-    print(f"[ios] launching com.luvatrix.app on {display_name}")
+    print(f"[ios] launching {branding.bundle_id} on {device_display_name}")
     launch_ok = False
     launch_command = [
         "xcrun", "devicectl", "device", "process", "--timeout", "20", "launch",
@@ -1703,7 +1742,7 @@ def _run_ios_device(
         launch_env["LUVATRIX_MAC_LOG_PORT"] = str(udp_port)
     if launch_env:
         launch_command.extend(["--environment-variables", json.dumps(launch_env)])
-    launch_command.append("com.luvatrix.app")
+    launch_command.append(branding.bundle_id)
     if import_probe:
         launch_command.append("--luvatrix-import-probe")
     try:
@@ -1738,7 +1777,7 @@ def _run_ios_device(
                     "the development profile/certificate is not trusted on the "
                     "phone yet.\n"
                     "[ios] On the phone: Settings → General → VPN & Device "
-                    "Management → Apple Development: 0202alcc@gmail.com → Trust."
+                    "Management → Developer App → Trust."
                 )
             elif launch_output.strip():
                 print("[ios] launch output:")
@@ -1755,7 +1794,7 @@ def _run_ios_device(
                 )
         if import_probe:
             time.sleep(3.0)
-            _copy_ios_import_probe_report(device_id, ios_dir / ".build-device")
+            _copy_ios_import_probe_report(device_id, ios_dir / ".build-device", bundle_id=branding.bundle_id)
         launch_ok = True
         if log_thread is not None:
             log_thread.join()  # Block until stream exits or Ctrl+C
@@ -1764,7 +1803,7 @@ def _run_ios_device(
             log_proc.terminate()
         subprocess.run(
             ["xcrun", "devicectl", "device", "process", "terminate",
-             "--device", device_id, "--bundle-id", "com.luvatrix.app"],
+             "--device", device_id, "--bundle-id", branding.bundle_id],
             capture_output=True,
         )
     finally:
@@ -1900,14 +1939,19 @@ def _get_mac_local_ip() -> str:
         return ""
 
 
-def _copy_ios_import_probe_report(device_id: str, tmp_dir: Path) -> None:
+def _copy_ios_import_probe_report(
+    device_id: str,
+    tmp_dir: Path,
+    *,
+    bundle_id: str = _DEFAULT_IOS_BUNDLE_ID,
+) -> None:
     report_dst = tmp_dir / "luvatrix_import_probe.txt"
     result = subprocess.run(
         [
             "xcrun", "devicectl", "device", "copy", "from",
             "--device", device_id,
             "--domain-type", "appDataContainer",
-            "--domain-identifier", "com.luvatrix.app",
+            "--domain-identifier", bundle_id,
             "--source", "Documents/luvatrix_import_probe.txt",
             "--destination", str(report_dst),
         ],
