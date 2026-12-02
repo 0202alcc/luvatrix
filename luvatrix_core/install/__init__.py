@@ -1,10 +1,26 @@
-"""Installed-app registry, pinned SHA-256 snapshots, and editable workspace mode.
+"""Installed-app registry, pinned SHA-256 snapshots, editable workspace mode, and install manager.
 
 Stdlib-only package with zero eager platform or torch imports.
 """
 
 from __future__ import annotations
 
+from luvatrix_core.install.manager import (
+    MANAGED_RUNTIME_DIRNAME,
+    MANAGED_RUNTIME_FILENAME,
+    MANAGED_RUNTIME_SCHEMA_VERSION,
+    CapabilityApprovalRequiredError,
+    ConsentCallback,
+    InstallAppResult,
+    InstallManager,
+    InstallManagerError,
+    InstalledAppStatus,
+    InstalledLaunchPlan,
+    ManagedRuntimeInfo,
+    UninstallAppResult,
+    UpdateAppResult,
+    resolve_managed_runtime,
+)
 from luvatrix_core.install.registry import (
     REGISTRY_FILENAME,
     REGISTRY_SCHEMA_VERSION,
@@ -39,12 +55,23 @@ from luvatrix_core.install.snapshot import (
 __all__ = [
     "AppAlreadyInstalledError",
     "AppNotInstalledError",
+    "CapabilityApprovalRequiredError",
+    "ConsentCallback",
     "INSTALL_METADATA_DIRNAME",
     "INSTALL_METADATA_FILENAME",
+    "InstallAppResult",
+    "InstallManager",
+    "InstallManagerError",
     "InstallMode",
     "InstallRegistry",
     "InstallRegistryError",
     "InstalledAppRecord",
+    "InstalledAppStatus",
+    "InstalledLaunchPlan",
+    "MANAGED_RUNTIME_DIRNAME",
+    "MANAGED_RUNTIME_FILENAME",
+    "MANAGED_RUNTIME_SCHEMA_VERSION",
+    "ManagedRuntimeInfo",
     "REGISTRY_FILENAME",
     "REGISTRY_SCHEMA_VERSION",
     "ReapprovalRequiredError",
@@ -55,12 +82,15 @@ __all__ = [
     "SnapshotIntegrityError",
     "SnapshotRecord",
     "SnapshotVerificationResult",
+    "UninstallAppResult",
     "UninstallResult",
+    "UpdateAppResult",
     "UpdatePlan",
     "create_editable_record",
     "create_pinned_snapshot",
     "default_install_root_dir",
     "is_valid_sha256_hex",
     "read_install_provenance",
+    "resolve_managed_runtime",
     "verify_snapshot_integrity",
 ]
