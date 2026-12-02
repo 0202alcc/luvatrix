@@ -7,22 +7,39 @@ import hashlib
 import math
 import os
 from pathlib import Path
+import re
 import sys
 from typing import Any
 
-try:
-    import torch
-    import torch.nn.functional as F
-    _HAS_TORCH = True
-except ImportError:
-    torch = None  # type: ignore[assignment]
-    F = None  # type: ignore[assignment]
-    _HAS_TORCH = False
+torch = None  # type: ignore[assignment]
+F = None  # type: ignore[assignment]
+_HAS_TORCH = False
+_TORCH_PROBED = False
+
+
+def _ensure_torch() -> bool:
+    global torch, F, _HAS_TORCH, _TORCH_PROBED
+    if _TORCH_PROBED:
+        return _HAS_TORCH
+    _TORCH_PROBED = True
+    try:
+        import torch as _torch_mod
+        import torch.nn.functional as _F_mod
+    except ImportError:
+        torch = None  # type: ignore[assignment]
+        F = None  # type: ignore[assignment]
+        _HAS_TORCH = False
+    else:
+        torch = _torch_mod  # type: ignore[assignment]
+        F = _F_mod  # type: ignore[assignment]
+        _HAS_TORCH = True
+    return _HAS_TORCH
+
 
 from luvatrix_core import accel
 
 np = getattr(accel, "_np", None)
-if np is None and _HAS_TORCH:
+if np is None:
     try:
         import numpy as np  # type: ignore[no-redef]
     except ImportError:
@@ -94,6 +111,9 @@ class MatrixUIFrameRenderer:
     _stained_glass_cache_hits: int = 0
     _stained_glass_cache_misses: int = 0
     _last_font_source: str = "uninitialized"
+
+    def __post_init__(self) -> None:
+        _ensure_torch()
 
     def begin_frame(self, display: DisplayableArea, clear_color: tuple[int, int, int, int]) -> None:
         self._display = display
@@ -1399,7 +1419,16 @@ def _from_uint8_array(value: object) -> object:
     return np.asarray(value, dtype=np.uint8)
 
 
+_FONT_EXTENSIONS = frozenset({".ttf", ".otf", ".ttc"})
 _MONO_FAMILY_HINTS = ("mono", "menlo", "monaco", "courier", "console", "typewriter")
+_GENERIC_SANS_FAMILIES = frozenset({
+    "sans",
+    "sansserif",
+    "system",
+    "systemui",
+    "uisansserif",
+    "defaultsans",
+})
 _MONO_FALLBACK_PATTERNS = (
     "comicmono",
     "menlo",
@@ -1410,6 +1439,8 @@ _MONO_FALLBACK_PATTERNS = (
 )
 _SANS_FALLBACK_PATTERNS = (
     "helveticaneue",
+    "sfns",
+    "sfpro",
     "helvetica",
     "arial",
     "liberationsans",
@@ -1418,25 +1449,34 @@ _SANS_FALLBACK_PATTERNS = (
     "notosans",
 )
 _DISPLAY_FACE_MARKERS = ("bold", "italic", "oblique", "thin", "light", "black", "narrow", "condensed")
+_STYLE_WORDS = frozenset({
+    "regular",
+    "bold",
+    "italic",
+    "oblique",
+    "medium",
+    "light",
+    "thin",
+    "semibold",
+    "demibold",
+    "extrabold",
+    "ultralight",
+    "black",
+    "heavy",
+    "condensed",
+    "narrow",
+    "extended",
+    "display",
+    "text",
+    "ui",
+    "variable",
+    "vf",
+})
+_ARIAL_FALLBACK_EXCLUDED = ("unicode", "hebrew", "hb", "rounded", "arabic")
+_SFNS_FALLBACK_EXCLUDED = ("mono", "symbols", "arabic", "hebrew", "rounded")
 
 
-def _pick_regular_face(matches: list[Path]) -> Path:
-    """Prefer the regular upright face over Bold/Italic/Oblique/display cuts."""
-    for path in matches:
-        stem = path.stem.lower().replace(" ", "").replace("-", "")
-        if not any(marker in stem for marker in _DISPLAY_FACE_MARKERS):
-            return path
-    return matches[0]
-
-
-def _resolve_system_font_path(family: str) -> str:
-    wanted = (family.strip() or "Comic Mono").lower().replace(" ", "")
-    is_mono_request = any(hint in wanted for hint in _MONO_FAMILY_HINTS)
-    family_fallbacks = (
-        _MONO_FALLBACK_PATTERNS if is_mono_request
-        else (*_SANS_FALLBACK_PATTERNS, *_MONO_FALLBACK_PATTERNS)
-    )
-    patterns = (wanted, *family_fallbacks)
+def _font_search_dirs() -> tuple[Path, ...]:
     py_packages_dir = Path(__file__).resolve().parents[2]
     bundled_font_dirs = [
         py_packages_dir / "luvatrix_assets" / "fonts",
@@ -1450,7 +1490,7 @@ def _resolve_system_font_path(family: str) -> str:
         for item in os.getenv("LUVATRIX_FONT_DIRS", "").split(os.pathsep)
         if item.strip()
     ]
-    font_dirs = (
+    return (
         *extra_font_dirs,
         *bundled_font_dirs,
         Path.home() / "Library/Fonts",
@@ -1460,27 +1500,145 @@ def _resolve_system_font_path(family: str) -> str:
         Path("/usr/share/fonts"),
         Path("/usr/local/share/fonts"),
     )
+
+
+@lru_cache(maxsize=64)
+def _scan_font_dir(dir_str: str) -> tuple[Path, ...]:
+    base = Path(dir_str)
+    if not base.exists():
+        return ()
+    found: list[Path] = []
+    for root, dirs, files in os.walk(dir_str):
+        dirs.sort()
+        root_path = Path(root)
+        for filename in sorted(files):
+            suffix = os.path.splitext(filename)[1].lower()
+            if suffix in _FONT_EXTENSIONS:
+                found.append(root_path / filename)
+    return tuple(found)
+
+
+@lru_cache(maxsize=16)
+def _discover_system_font_files(dirs_key: tuple[str, ...]) -> tuple[Path, ...]:
+    walked_dirs: list[Path] = []
+    seen_realpaths: set[str] = set()
     candidates: list[Path] = []
-    for base in font_dirs:
+    for raw_dir in dirs_key:
+        if not raw_dir:
+            continue
+        base = Path(raw_dir)
         if not base.exists():
             continue
-        for ext in ("*.ttf", "*.otf", "*.ttc"):
-            candidates.extend(base.rglob(ext))
-    for pattern in patterns:
-        matches: list[Path] = []
-        for path in candidates:
-            name = path.name.lower().replace(" ", "")
-            stem = path.stem.lower().replace(" ", "")
-            if pattern not in name and pattern not in stem:
+        try:
+            resolved_dir = base.resolve()
+        except OSError:
+            resolved_dir = base
+        if any(resolved_dir == prev or resolved_dir.is_relative_to(prev) for prev in walked_dirs):
+            continue
+        walked_dirs.append(resolved_dir)
+        for font_path in _scan_font_dir(str(base)):
+            real = os.path.realpath(str(font_path))
+            if real in seen_realpaths:
                 continue
-            if "mono" not in pattern and "mono" in stem:
-                continue  # a sans pattern must not land on a mono cut (dejavusans⊂dejavusansmono)
-            matches.append(path)
+            seen_realpaths.add(real)
+            candidates.append(font_path)
+    return tuple(candidates)
+
+
+def _is_latin_noto_sans(path: Path) -> bool:
+    tokens = [tok for tok in re.split(r"[\s\-_]+", path.stem.lower()) if tok]
+    if not tokens:
+        return False
+    idx = 0
+    if tokens[0] == "notosans":
+        idx = 1
+    elif len(tokens) >= 2 and tokens[0] == "noto" and tokens[1] == "sans":
+        idx = 2
+    else:
+        return False
+    return all(tok in _STYLE_WORDS for tok in tokens[idx:])
+
+
+def _matches_font_pattern(path: Path, pattern: str, *, strict_fallback: bool) -> bool:
+    name = path.name.lower().replace(" ", "")
+    stem = path.stem.lower().replace(" ", "")
+    stem_clean = stem.replace("-", "").replace("_", "")
+    pat_clean = pattern.replace("-", "").replace("_", "")
+    if "-" in pattern or "_" in pattern:
+        if pattern not in name and pattern not in stem:
+            return False
+    elif pattern not in name and pattern not in stem and pat_clean not in stem_clean:
+        return False
+    if "mono" not in pat_clean and "mono" in stem_clean:
+        return False  # a sans pattern must not land on a mono cut (dejavusans⊂dejavusansmono)
+    if pat_clean == "notosans" and not _is_latin_noto_sans(path):
+        return False
+    if strict_fallback:
+        if pat_clean == "arial" and any(marker in stem_clean for marker in _ARIAL_FALLBACK_EXCLUDED):
+            return False
+        if pat_clean == "sfns" and any(marker in stem_clean for marker in _SFNS_FALLBACK_EXCLUDED):
+            return False
+    return True
+
+
+def _pick_regular_face(matches: list[Path], pattern: str = "") -> Path:
+    """Prefer exact/regular upright faces over Bold/Italic/Oblique/display cuts."""
+    pat_raw = pattern.lower().replace(" ", "")
+    pat_clean = pat_raw.replace("-", "").replace("_", "")
+    if pat_raw:
+        exact_targets = {pat_raw, f"{pat_raw}-regular", f"{pat_raw}_regular", f"{pat_raw}regular"}
+        for path in matches:
+            stem_raw = path.stem.lower().replace(" ", "")
+            stem_clean = stem_raw.replace("-", "").replace("_", "")
+            if stem_raw in exact_targets or (
+                "-" not in pat_raw and "_" not in pat_raw and stem_clean in {pat_clean, f"{pat_clean}regular"}
+            ):
+                return path
+    for path in matches:
+        stem = path.stem.lower().replace(" ", "").replace("-", "")
+        if not any(marker in stem for marker in _DISPLAY_FACE_MARKERS):
+            return path
+    return matches[0]
+
+
+@lru_cache(maxsize=256)
+def _resolve_system_font_path_cached(family: str, dirs_key: tuple[str, ...]) -> str:
+    wanted = (family.strip() or "Comic Mono").lower().replace(" ", "")
+    wanted_clean = wanted.replace("-", "").replace("_", "")
+    is_mono_request = any(hint in wanted_clean for hint in _MONO_FAMILY_HINTS)
+    is_generic_sans = wanted_clean in _GENERIC_SANS_FAMILIES
+    family_fallbacks = (
+        _MONO_FALLBACK_PATTERNS if is_mono_request
+        else (*_SANS_FALLBACK_PATTERNS, *_MONO_FALLBACK_PATTERNS)
+    )
+    pattern_entries: list[tuple[str, bool]] = []
+    if not is_generic_sans:
+        pattern_entries.append((wanted, False))
+    pattern_entries.extend((fallback, True) for fallback in family_fallbacks)
+
+    candidates = _discover_system_font_files(dirs_key)
+    for pattern, strict_fallback in pattern_entries:
+        matches = [
+            path
+            for path in candidates
+            if _matches_font_pattern(path, pattern, strict_fallback=strict_fallback)
+        ]
         if matches:
-            return str(_pick_regular_face(matches))
+            return str(_pick_regular_face(matches, pattern))
     if candidates:
         return str(candidates[0])
     return ""
+
+
+def _clear_font_discovery_cache() -> None:
+    _scan_font_dir.cache_clear()
+    _discover_system_font_files.cache_clear()
+    _resolve_system_font_path_cached.cache_clear()
+
+
+def _resolve_system_font_path(family: str) -> str:
+    dirs_key = tuple(str(base) for base in _font_search_dirs())
+    return _resolve_system_font_path_cached(family, dirs_key)
 
 
 def _parse_rgba_u8(hex_color: str, opacity: float) -> tuple[int, int, int, int]:

@@ -15,6 +15,9 @@ at the strike size and their renders scaled down to the requested px.
 """
 from __future__ import annotations
 
+from collections import deque
+from collections.abc import Sequence
+import os
 import sys
 from pathlib import Path
 
@@ -81,18 +84,32 @@ def fallback_font_paths() -> list[str]:
     global _FALLBACK_PATHS_CACHE
     if _FALLBACK_PATHS_CACHE is not None:
         return list(_FALLBACK_PATHS_CACHE)
-    candidates: list[Path] = []
-    for base in _font_dirs():
-        if base.exists():
-            for ext in ("*.ttf", "*.otf", "*.ttc"):
-                candidates.extend(base.rglob(ext))
+    from luvatrix_core.core.ui_frame_renderer import _discover_system_font_files, _pick_regular_face
+
+    dirs_key = tuple(str(base) for base in _font_dirs())
+    candidates = _discover_system_font_files(dirs_key)
     platform = "darwin" if sys.platform == "darwin" else "linux"
     ordered: list[str] = []
+    seen_realpaths: set[str] = set()
+    seen_names: set[str] = set()
     for pattern in _FALLBACK_BASENAMES[platform]:
+        matches: list[Path] = []
         for path in candidates:
-            if pattern in _norm(path.name) or pattern in _norm(path.stem):
-                ordered.append(str(path))
-                break
+            norm_name = _norm(path.name)
+            norm_stem = _norm(path.stem)
+            if pattern not in norm_name and pattern not in norm_stem:
+                continue
+            if "mono" not in pattern and "mono" in norm_stem:
+                continue
+            real = os.path.realpath(str(path))
+            if real in seen_realpaths or norm_name in seen_names:
+                continue
+            matches.append(path)
+        if matches:
+            chosen = _pick_regular_face(matches, pattern)
+            seen_realpaths.add(os.path.realpath(str(chosen)))
+            seen_names.add(_norm(chosen.name))
+            ordered.append(str(chosen))
     _FALLBACK_PATHS_CACHE = ordered
     return list(ordered)
 
@@ -179,10 +196,28 @@ def _load_chain_font(font_path: str, size_px: float) -> ChainFont | None:
 
 
 class FontChain:
-    def __init__(self, primary: ChainFont, fallbacks: list[ChainFont]) -> None:
+    def __init__(
+        self,
+        primary: ChainFont,
+        fallbacks: list[ChainFont] | None = None,
+        *,
+        fallback_paths: Sequence[str] = (),
+        size_px: float = 16.0,
+    ) -> None:
         self.primary = primary
-        self._fonts = [primary, *fallbacks]
+        self._fonts: list[ChainFont] = [primary, *(fallbacks or ())]
+        self._pending_fallback_paths: deque[str] = deque(fallback_paths)
+        self._size_px = float(size_px)
         self._pick_cache: dict[str, ChainFont] = {}
+
+    def _load_next_fallback(self) -> ChainFont | None:
+        while self._pending_fallback_paths:
+            path = self._pending_fallback_paths.popleft()
+            cfont = _load_chain_font(path, self._size_px)
+            if cfont is not None:
+                self._fonts.append(cfont)
+                return cfont
+        return None
 
     def font_for(self, ch: str) -> ChainFont:
         """First font covering the glyph; whitespace and total-misses stay on
@@ -194,9 +229,19 @@ class FontChain:
             pick = self.primary
         else:
             pick = self.primary
+            found = False
             for font in self._fonts:
                 if font.covers(ch):
                     pick = font
+                    found = True
+                    break
+            while not found:
+                next_font = self._load_next_fallback()
+                if next_font is None:
+                    break
+                if next_font.covers(ch):
+                    pick = next_font
+                    found = True
                     break
         self._pick_cache[ch] = pick
         return pick
@@ -218,14 +263,13 @@ def get_font_chain(font_family: str, size_px: float) -> FontChain:
     if primary is None:
         # Keep the historical last-resort behavior (PIL default / fallback font).
         primary = ChainFont(_load_font(primary_path, size_px))
-    fallbacks = []
+    primary_real = os.path.realpath(primary_path) if primary_path else ""
+    pending_paths: list[str] = []
     for path in fallback_font_paths():
-        if primary_path and Path(path) == Path(primary_path):
+        if primary_path and (Path(path) == Path(primary_path) or os.path.realpath(path) == primary_real):
             continue
-        cfont = _load_chain_font(path, size_px)
-        if cfont is not None:
-            fallbacks.append(cfont)
-    chain = FontChain(primary, fallbacks)
+        pending_paths.append(path)
+    chain = FontChain(primary, fallback_paths=pending_paths, size_px=size_px)
     if len(_CHAIN_CACHE) > 32:
         _CHAIN_CACHE.pop(next(iter(_CHAIN_CACHE)))
     _CHAIN_CACHE[key] = chain

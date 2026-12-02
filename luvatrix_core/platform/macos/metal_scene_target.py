@@ -435,15 +435,33 @@ class MacOSMetalSceneBackend:
             if scale is not None:
                 self._last_backing_scale = scale
 
+            shader_library = (
+                _compile_shader_library(device, _SCENE_MSL)
+                if hasattr(device, "newLibraryWithSource_options_error_")
+                else None
+            )
             self._state = _MacOSMetalSceneState(
                 device=device,
                 command_queue=command_queue,
-                rect_pipeline_state=_compile_pipeline(device, layer, "rect_vertex", "rect_fragment"),
-                circle_pipeline_state=_compile_pipeline(device, layer, "circle_vertex", "circle_fragment"),
+                rect_pipeline_state=_compile_pipeline(
+                    device, layer, "rect_vertex", "rect_fragment", library=shader_library
+                ),
+                circle_pipeline_state=_compile_pipeline(
+                    device, layer, "circle_vertex", "circle_fragment", library=shader_library
+                ),
                 rounded_rect_pipeline_state=_compile_pipeline(
-                    device, layer, "rounded_rect_vertex", "rounded_rect_fragment"),
-                textured_pipeline_state=_compile_pipeline(device, layer, "textured_vertex", "textured_fragment"),
-                atlas_pipeline_state=_compile_pipeline(device, layer, "glyph_vertex", "glyph_fragment"),
+                    device,
+                    layer,
+                    "rounded_rect_vertex",
+                    "rounded_rect_fragment",
+                    library=shader_library,
+                ),
+                textured_pipeline_state=_compile_pipeline(
+                    device, layer, "textured_vertex", "textured_fragment", library=shader_library
+                ),
+                atlas_pipeline_state=_compile_pipeline(
+                    device, layer, "glyph_vertex", "glyph_fragment", library=shader_library
+                ),
                 sampler_state=_create_sampler(device),
                 window_handle=window_handle,
                 window_system=self.window_system,
@@ -1106,14 +1124,28 @@ class MacOSMetalSceneTarget(SceneRenderTarget):
         return self.backend.dispatch_debug_menu_action(action_id)
 
 
-def _compile_pipeline(device, layer, vertex_name: str, fragment_name: str) -> object:
-    import Metal
-
-    lib, err = device.newLibraryWithSource_options_error_(_SCENE_MSL, None, None)
+def _compile_shader_library(device, source: str = _SCENE_MSL) -> object:
+    lib, err = device.newLibraryWithSource_options_error_(source, None, None)
     if lib is None:
         raise RuntimeError(f"Metal scene shader compilation failed: {err}")
-    vert_fn = lib.newFunctionWithName_(vertex_name)
-    frag_fn = lib.newFunctionWithName_(fragment_name)
+    return lib
+
+
+def _compile_pipeline(
+    device,
+    layer,
+    vertex_name: str,
+    fragment_name: str,
+    *,
+    library: object | None = None,
+    source: str | None = None,
+) -> object:
+    import Metal
+
+    if library is None:
+        library = _compile_shader_library(device, _SCENE_MSL if source is None else source)
+    vert_fn = library.newFunctionWithName_(vertex_name)
+    frag_fn = library.newFunctionWithName_(fragment_name)
     if vert_fn is None or frag_fn is None:
         raise RuntimeError(f"Metal scene shader functions not found: {vertex_name}/{fragment_name}")
     desc = Metal.MTLRenderPipelineDescriptor.alloc().init()

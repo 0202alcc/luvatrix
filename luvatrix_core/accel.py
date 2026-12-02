@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ctypes as _ctypes
 import struct as _struct
+import sys as _sys
 import traceback as _traceback
 
 try:
@@ -36,8 +37,7 @@ def _active_native_accel():
     """Fastest available native blit extension (Rust preferred, Cython fallback)."""
     return _rs_accel if _rs_accel is not None else _native_accel
 
-# ── probe for available backends ──────────────────────────────────────────────
-_torch = None
+# ── probe for available backends (torch stays lazy until actually loaded) ─────
 _np = None
 BACKEND_IMPORT_ERROR: str | None = None
 
@@ -56,15 +56,35 @@ def _compact_import_error_part(value: str) -> str:
     return value[:700]
 
 
-try:
-    import torch as _torch
-except Exception as exc:
-    BACKEND_IMPORT_ERROR = f"torch:{type(exc).__name__}:{exc}"
+def _loaded_torch():
+    """Return torch if already imported in sys.modules without importing it."""
+    return _sys.modules.get("torch")
+
+
+def _is_torch_tensor(value: object) -> bool:
+    torch_mod = _loaded_torch()
+    if torch_mod is None:
+        return False
+    is_tensor = getattr(torch_mod, "is_tensor", None)
+    return bool(callable(is_tensor) and is_tensor(value))
+
+
+def __getattr__(name: str):
+    if name == "_torch":
+        return _loaded_torch()
+    if name == "BACKEND":
+        if _loaded_torch() is not None:
+            return "torch"
+        if _np is not None:
+            return "numpy"
+        return "pure"
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 try:
     import numpy as _np
 except Exception as exc:
-    if _torch is None:
+    if _loaded_torch() is None:
         cause = getattr(exc, "__cause__", None) or getattr(exc, "__context__", None)
         parts: list[str] = []
         if cause is not None:
@@ -499,7 +519,7 @@ def alpha_blit(destination, source, *, x: int, y: int, mask=None):
                 0,
             ]
 
-    if _torch is not None and _torch.is_tensor(destination_view):
+    if _is_torch_tensor(destination_view):
         destination[destination_y0:destination_y1, destination_x0:destination_x1, :] = (
             _alpha_composite_torch(destination_view, source_view, mask_view)
         )
@@ -515,7 +535,7 @@ def alpha_blit(destination, source, *, x: int, y: int, mask=None):
 def _array_backend_name(value):
     if isinstance(value, _PureArray):
         return "pure"
-    if _torch is not None and _torch.is_tensor(value):
+    if _is_torch_tensor(value):
         return "torch"
     if _np is not None and isinstance(value, _np.ndarray):
         return "numpy"
@@ -677,11 +697,14 @@ def _blend_solid_mask_rgba_python(
 
 
 def _alpha_composite_torch(destination, source, mask):
-    destination = destination.to(_torch.int32)
-    source = source.to(_torch.int32)
+    torch_mod = _loaded_torch()
+    if torch_mod is None:
+        raise RuntimeError("torch is not loaded")
+    destination = destination.to(torch_mod.int32)
+    source = source.to(torch_mod.int32)
     source_alpha = source[..., 3]
     if mask is not None:
-        source_alpha = (source_alpha * mask.to(_torch.int32) + 127) // 255
+        source_alpha = (source_alpha * mask.to(torch_mod.int32) + 127) // 255
     destination_alpha = destination[..., 3]
     output_alpha = source_alpha + (destination_alpha * (255 - source_alpha) + 127) // 255
     numerator = (
@@ -691,12 +714,12 @@ def _alpha_composite_torch(destination, source, mask):
         * (255 - source_alpha[..., None])
     )
     denominator = output_alpha[..., None] * 255
-    output_rgb = _torch.where(
+    output_rgb = torch_mod.where(
         denominator > 0,
-        (numerator + denominator // 2) // _torch.clamp(denominator, min=1),
+        (numerator + denominator // 2) // torch_mod.clamp(denominator, min=1),
         0,
     )
-    return _torch.cat((output_rgb, output_alpha[..., None]), dim=-1).to(_torch.uint8)
+    return torch_mod.cat((output_rgb, output_alpha[..., None]), dim=-1).to(torch_mod.uint8)
 
 
 def _alpha_composite_numpy(destination, source, mask):
@@ -724,226 +747,76 @@ def _alpha_composite_numpy(destination, source, mask):
     return _np.concatenate((output_rgb, output_alpha[..., None]), axis=-1).astype(_np.uint8)
 
 
-# ── Tier 1: torch ─────────────────────────────────────────────────────────────
-
-if _torch is not None:
-    BACKEND: str = "torch"
-
-    def zeros(shape: tuple[int, ...]):
-        return _torch.zeros(shape, dtype=_torch.uint8)
-
-    def from_sequence(values: list[int], shape: tuple[int, ...]):
-        return _torch.tensor(values, dtype=_torch.uint8).reshape(shape)
-
-    def clone(x):
-        if _torch.is_tensor(x):
-            return x.clone()
-        if _np is not None and isinstance(x, _np.ndarray):
-            return x.copy()
-        return x.copy() if isinstance(x, _PureArray) else x
-
-    def numel(x) -> int:
-        if _torch.is_tensor(x):
-            return int(x.numel())
-        return int(x.size) if hasattr(x, "size") else sum(x.shape)
-
-    def reshape(x, shape: tuple[int, ...]):
-        return x.reshape(shape)
-
-    def broadcast_to_clone(x, shape: tuple[int, ...]):
-        return x.expand(shape).clone()
-
-    def roll(x, shifts, dims=None):
-        if _torch.is_tensor(x):
-            return _torch.roll(x, shifts=shifts, dims=dims)
-        if _np is not None and isinstance(x, _np.ndarray):
-            return _np.roll(x, shift=shifts, axis=dims)
-        if isinstance(x, _PureArray):
-            if dims is None:
-                return _roll_pure_flat(x, _single_roll_shift(shifts))
-            out = x
-            specs = _normalize_roll_specs(shifts, dims, x.ndim)
-            if not specs:
-                return x.copy()
-            for shift, axis in specs:
-                out = _roll_pure_axis(out, shift, axis)
-            return out
-        raise TypeError(f"roll expects a tensor, numpy array, or _PureArray, got {type(x)!r}")
-
-    def isfinite(x):
-        return _torch.isfinite(x)
-
-    def all_finite(x) -> bool:
-        return bool(_torch.isfinite(x).all())
-
-    def any_over_last_dim(x):
-        return _torch.any(x, dim=-1)
-
-    def clamp(x, lo: float, hi: float):
-        return _torch.clamp(x, lo, hi)
-
-    def round_arr(x):
-        return _torch.round(x)
-
-    def matmul(a, b):
-        return _torch.matmul(a, b)
-
-    def transpose_2d(x):
-        return x.transpose(0, 1)
-
-    def to_float32(x):
-        return x.to(_torch.float32)
-
-    def to_uint8(x):
-        return x.to(_torch.uint8)
-
-    def is_array(x: object) -> bool:
-        if _np is not None:
-            return _torch.is_tensor(x) or isinstance(x, _np.ndarray)
-        return _torch.is_tensor(x)
-
-    def is_uint8(x: object) -> bool:
-        if _torch.is_tensor(x):
-            return x.dtype == _torch.uint8
-        if _np is not None and isinstance(x, _np.ndarray):
-            return x.dtype == _np.uint8
-        return False
-
-    def to_contiguous_numpy(x):
-        if _torch.is_tensor(x):
-            return x.contiguous().numpy()
-        if _np is not None:
-            return _np.ascontiguousarray(x)
-        raise RuntimeError("numpy not available; cannot convert tensor to numpy")
-
-    def coerce_float32(value, expected_shape: tuple[int, ...], label: str):
-        if _np is not None and isinstance(value, _np.ndarray):
-            if tuple(value.shape) != expected_shape:
-                raise ValueError(f"{label} has invalid shape: {tuple(value.shape)} expected {expected_shape}")
-            return _torch.from_numpy(value.astype(_np.float32))
-        if not _torch.is_tensor(value):
-            raise ValueError(f"{label} must be a torch.Tensor or numpy array, got {type(value)!r}")
-        if tuple(value.shape) != expected_shape:
-            raise ValueError(f"{label} has invalid shape: {tuple(value.shape)} expected {expected_shape}")
-        if value.dtype == _torch.bool:
-            return value.to(_torch.float32)
-        if value.is_floating_point() or value.dtype in (
-            _torch.int8, _torch.int16, _torch.int32, _torch.int64, _torch.uint8,
-        ):
-            return value.to(_torch.float32)
-        raise ValueError(f"{label} must be a numeric tensor, got {value.dtype}")
+# ── Runtime-dispatched array primitives (torch -> numpy -> pure) ──────────────
 
 
-# ── Tier 2: numpy ─────────────────────────────────────────────────────────────
-
-elif _np is not None:
-    BACKEND = "numpy"
-
-    def zeros(shape: tuple[int, ...]):
+def zeros(shape: tuple[int, ...]):
+    torch_mod = _loaded_torch()
+    if torch_mod is not None:
+        return torch_mod.zeros(shape, dtype=torch_mod.uint8)
+    if _np is not None:
         return _np.zeros(shape, dtype=_np.uint8)
+    n = _shape_numel(shape)
+    return _PureArray(bytearray(n), shape, "uint8")
 
-    def from_sequence(values: list[int], shape: tuple[int, ...]):
+
+def from_sequence(values: list[int], shape: tuple[int, ...]):
+    torch_mod = _loaded_torch()
+    if torch_mod is not None:
+        return torch_mod.tensor(values, dtype=torch_mod.uint8).reshape(shape)
+    if _np is not None:
         return _np.array(values, dtype=_np.uint8).reshape(shape)
+    n = _shape_numel(shape)
+    data = bytearray(n)
+    flat = [int(v) & 0xFF for v in values]
+    for i in range(n):
+        data[i] = flat[i % len(flat)]
+    return _PureArray(data, shape, "uint8")
 
-    def clone(x):
+
+def clone(x):
+    if _is_torch_tensor(x):
+        return x.clone()
+    if _np is not None and isinstance(x, _np.ndarray):
         return x.copy()
+    if isinstance(x, _PureArray):
+        return x.copy()
+    return x
 
-    def numel(x) -> int:
+
+def numel(x) -> int:
+    if _is_torch_tensor(x):
+        return int(x.numel())
+    if _np is not None and isinstance(x, _np.ndarray):
         return int(x.size)
+    if isinstance(x, _PureArray):
+        return _shape_numel(x.shape)
+    return int(x.size) if hasattr(x, "size") else _shape_numel(x.shape)
 
-    def reshape(x, shape: tuple[int, ...]):
-        return x.reshape(shape)
 
-    def broadcast_to_clone(x, shape: tuple[int, ...]):
+def reshape(x, shape: tuple[int, ...]):
+    return x.reshape(shape)
+
+
+def broadcast_to_clone(x, shape: tuple[int, ...]):
+    if _is_torch_tensor(x):
+        return x.expand(shape).clone()
+    if _np is not None and isinstance(x, _np.ndarray):
         return _np.broadcast_to(x, shape).copy()
-
-    def roll(x, shifts, dims=None):
-        return _np.roll(x, shift=shifts, axis=dims)
-
-    def isfinite(x):
-        return _np.isfinite(x)
-
-    def all_finite(x) -> bool:
-        return bool(_np.all(_np.isfinite(x)))
-
-    def any_over_last_dim(x):
-        return _np.any(x, axis=-1)
-
-    def clamp(x, lo: float, hi: float):
-        return _np.clip(x, lo, hi)
-
-    def round_arr(x):
-        return _np.round(x)
-
-    def matmul(a, b):
-        return _np.matmul(a, b)
-
-    def transpose_2d(x):
-        return x.T
-
-    def to_float32(x):
-        return x.astype(_np.float32)
-
-    def to_uint8(x):
-        return x.astype(_np.uint8)
-
-    def is_array(x: object) -> bool:
-        return isinstance(x, _np.ndarray)
-
-    def is_uint8(x: object) -> bool:
-        return isinstance(x, _np.ndarray) and x.dtype == _np.uint8
-
-    def to_contiguous_numpy(x):
-        return _np.ascontiguousarray(x)
-
-    def coerce_float32(value, expected_shape: tuple[int, ...], label: str):
-        if not isinstance(value, _np.ndarray):
-            raise ValueError(f"{label} must be a numpy array, got {type(value)!r}")
-        if tuple(value.shape) != expected_shape:
-            raise ValueError(f"{label} has invalid shape: {tuple(value.shape)} expected {expected_shape}")
-        return value.astype(_np.float32)
-
-
-# ── Tier 3: pure Python ───────────────────────────────────────────────────────
-
-else:
-    BACKEND = "pure"
-
-    def zeros(shape: tuple[int, ...]) -> _PureArray:
-        n = 1
-        for s in shape:
-            n *= s
-        return _PureArray(bytearray(n), shape, "uint8")
-
-    def from_sequence(values: list[int], shape: tuple[int, ...]) -> _PureArray:
-        n = 1
-        for s in shape:
-            n *= s
-        data = bytearray(n)
-        flat = [int(v) & 0xFF for v in values]
-        for i in range(n):
-            data[i] = flat[i % len(flat)]
-        return _PureArray(data, shape, "uint8")
-
-    def clone(x: _PureArray) -> _PureArray:
-        return x.copy()
-
-    def numel(x: _PureArray) -> int:
-        n = 1
-        for s in x.shape:
-            n *= s
-        return n
-
-    def reshape(x: _PureArray, shape: tuple[int, ...]) -> _PureArray:
-        return x.reshape(shape)
-
-    def broadcast_to_clone(x: _PureArray, shape: tuple[int, ...]) -> _PureArray:
+    if isinstance(x, _PureArray):
         H, W, C = shape
         pixel_bytes = C * _pure_item_size(x)
         data = x._data[:pixel_bytes] * (H * W)
         return _PureArray(data, shape, x.dtype)
+    raise TypeError(f"broadcast_to_clone expects a tensor, numpy array, or _PureArray, got {type(x)!r}")
 
-    def roll(x: _PureArray, shifts, dims=None) -> _PureArray:
+
+def roll(x, shifts, dims=None):
+    if _is_torch_tensor(x):
+        return _loaded_torch().roll(x, shifts=shifts, dims=dims)
+    if _np is not None and isinstance(x, _np.ndarray):
+        return _np.roll(x, shift=shifts, axis=dims)
+    if isinstance(x, _PureArray):
         if dims is None:
             return _roll_pure_flat(x, _single_roll_shift(shifts))
         out = x
@@ -953,68 +826,183 @@ else:
         for shift, axis in specs:
             out = _roll_pure_axis(out, shift, axis)
         return out
+    raise TypeError(f"roll expects a tensor, numpy array, or _PureArray, got {type(x)!r}")
 
-    def isfinite(x: _PureArray) -> _PureArray:
-        # uint8 values are always finite — return all-True mask
+
+def isfinite(x):
+    if _is_torch_tensor(x):
+        return _loaded_torch().isfinite(x)
+    if _np is not None and isinstance(x, _np.ndarray):
+        return _np.isfinite(x)
+    if isinstance(x, _PureArray):
         data = bytearray(len(x._data))
         for i in range(len(data)):
             data[i] = 1
         return _PureArray(data, x.shape, "uint8")
+    raise TypeError(f"isfinite expects a tensor, numpy array, or _PureArray, got {type(x)!r}")
 
-    def all_finite(x: _PureArray) -> bool:
+
+def all_finite(x) -> bool:
+    if _is_torch_tensor(x):
+        return bool(_loaded_torch().isfinite(x).all())
+    if _np is not None and isinstance(x, _np.ndarray):
+        return bool(_np.all(_np.isfinite(x)))
+    if isinstance(x, _PureArray):
         return True
+    raise TypeError(f"all_finite expects a tensor, numpy array, or _PureArray, got {type(x)!r}")
 
-    def any_over_last_dim(x: _PureArray) -> _PureArray:
+
+def any_over_last_dim(x):
+    if _is_torch_tensor(x):
+        return _loaded_torch().any(x, dim=-1)
+    if _np is not None and isinstance(x, _np.ndarray):
+        return _np.any(x, axis=-1)
+    if isinstance(x, _PureArray):
         H, W, C = x.shape
         out = bytearray(H * W)
         for i in range(H * W):
             base = i * C
             out[i] = 1 if any(x._data[base + c] for c in range(C)) else 0
         return _PureArray(out, (H, W), "uint8")
+    raise TypeError(f"any_over_last_dim expects a tensor, numpy array, or _PureArray, got {type(x)!r}")
 
-    def clamp(x: _PureArray, lo: float, hi: float) -> _PureArray:
-        assert x.dtype == "float32"
+
+def clamp(x, lo: float, hi: float):
+    if _is_torch_tensor(x):
+        return _loaded_torch().clamp(x, lo, hi)
+    if _np is not None and isinstance(x, _np.ndarray):
+        return _np.clip(x, lo, hi)
+    if isinstance(x, _PureArray):
+        if x.dtype != "float32":
+            raise TypeError(f"clamp expects float32 _PureArray, got {x.dtype!r}")
         data = bytearray(len(x._data))
         n = len(x._data) // 4
         for i in range(n):
             v = _struct.unpack_from("f", x._data, i * 4)[0]
             _struct.pack_into("f", data, i * 4, max(lo, min(hi, v)))
         return _PureArray(data, x.shape, "float32")
+    raise TypeError(f"clamp expects a tensor, numpy array, or _PureArray, got {type(x)!r}")
 
-    def round_arr(x: _PureArray) -> _PureArray:
-        assert x.dtype == "float32"
+
+def round_arr(x):
+    if _is_torch_tensor(x):
+        return _loaded_torch().round(x)
+    if _np is not None and isinstance(x, _np.ndarray):
+        return _np.round(x)
+    if isinstance(x, _PureArray):
+        if x.dtype != "float32":
+            raise TypeError(f"round_arr expects float32 _PureArray, got {x.dtype!r}")
         data = bytearray(len(x._data))
         n = len(x._data) // 4
         for i in range(n):
             v = _struct.unpack_from("f", x._data, i * 4)[0]
             _struct.pack_into("f", data, i * 4, float(round(v)))
         return _PureArray(data, x.shape, "float32")
+    raise TypeError(f"round_arr expects a tensor, numpy array, or _PureArray, got {type(x)!r}")
 
-    def matmul(a, b):
-        raise NotImplementedError("matmul not implemented in pure-Python backend (Multiply write-op is unsupported)")
 
-    def transpose_2d(x):
-        raise NotImplementedError("transpose_2d not implemented in pure-Python backend")
+def matmul(a, b):
+    a_torch = _is_torch_tensor(a)
+    b_torch = _is_torch_tensor(b)
+    if a_torch or b_torch:
+        torch_mod = _loaded_torch()
+        if not a_torch and _np is not None and isinstance(a, _np.ndarray):
+            a = torch_mod.from_numpy(a)
+        if not b_torch and _np is not None and isinstance(b, _np.ndarray):
+            b = torch_mod.from_numpy(b)
+        return torch_mod.matmul(a, b)
+    if _np is not None and (isinstance(a, _np.ndarray) or isinstance(b, _np.ndarray)):
+        return _np.matmul(a, b)
+    raise NotImplementedError("matmul not implemented in pure-Python backend (Multiply write-op is unsupported)")
 
-    def to_float32(x: _PureArray) -> _PureArray:
+
+def transpose_2d(x):
+    if _is_torch_tensor(x):
+        return x.transpose(0, 1)
+    if _np is not None and isinstance(x, _np.ndarray):
+        return x.T
+    raise NotImplementedError("transpose_2d not implemented in pure-Python backend")
+
+
+def to_float32(x):
+    if _is_torch_tensor(x):
+        return x.to(_loaded_torch().float32)
+    if _np is not None and isinstance(x, _np.ndarray):
+        return x.astype(_np.float32)
+    if isinstance(x, _PureArray):
         return x.astype("float32")
+    raise TypeError(f"to_float32 expects a tensor, numpy array, or _PureArray, got {type(x)!r}")
 
-    def to_uint8(x: _PureArray) -> _PureArray:
+
+def to_uint8(x):
+    if _is_torch_tensor(x):
+        return x.to(_loaded_torch().uint8)
+    if _np is not None and isinstance(x, _np.ndarray):
+        return x.astype(_np.uint8)
+    if isinstance(x, _PureArray):
         return x.astype("uint8")
+    raise TypeError(f"to_uint8 expects a tensor, numpy array, or _PureArray, got {type(x)!r}")
 
-    def is_array(x: object) -> bool:
+
+def is_array(x: object) -> bool:
+    if _is_torch_tensor(x):
+        return True
+    if _np is not None and isinstance(x, _np.ndarray):
+        return True
+    if _np is None and _loaded_torch() is None:
         return isinstance(x, _PureArray)
+    return False
 
-    def is_uint8(x: object) -> bool:
-        return isinstance(x, _PureArray) and x.dtype == "uint8"
 
-    def to_contiguous_numpy(x: _PureArray) -> _PureArray:
-        # Returns _PureArray; .ctypes.data_as() works via _CTypesView.
-        return x if isinstance(x, _PureArray) else clone(x)
+def is_uint8(x: object) -> bool:
+    torch_mod = _loaded_torch()
+    if torch_mod is not None and _is_torch_tensor(x):
+        return x.dtype == torch_mod.uint8
+    if _np is not None and isinstance(x, _np.ndarray):
+        return x.dtype == _np.uint8
+    if isinstance(x, _PureArray):
+        return x.dtype == "uint8"
+    return False
 
-    def coerce_float32(value, expected_shape: tuple[int, ...], label: str) -> _PureArray:
-        if not isinstance(value, _PureArray):
-            raise ValueError(f"{label} must be a _PureArray in pure-Python backend, got {type(value)!r}")
+
+def to_contiguous_numpy(x):
+    if _is_torch_tensor(x):
+        return x.contiguous().numpy()
+    if isinstance(x, _PureArray):
+        return x
+    if _np is not None:
+        return _np.ascontiguousarray(x)
+    return clone(x)
+
+
+def coerce_float32(value, expected_shape: tuple[int, ...], label: str):
+    torch_mod = _loaded_torch()
+    if _np is not None and isinstance(value, _np.ndarray):
+        if tuple(value.shape) != expected_shape:
+            raise ValueError(f"{label} has invalid shape: {tuple(value.shape)} expected {expected_shape}")
+        if torch_mod is not None:
+            return torch_mod.from_numpy(value.astype(_np.float32))
+        return value.astype(_np.float32)
+    if torch_mod is not None and _is_torch_tensor(value):
+        if tuple(value.shape) != expected_shape:
+            raise ValueError(f"{label} has invalid shape: {tuple(value.shape)} expected {expected_shape}")
+        if value.dtype == torch_mod.bool:
+            return value.to(torch_mod.float32)
+        if value.is_floating_point() or value.dtype in (
+            torch_mod.int8,
+            torch_mod.int16,
+            torch_mod.int32,
+            torch_mod.int64,
+            torch_mod.uint8,
+        ):
+            return value.to(torch_mod.float32)
+        raise ValueError(f"{label} must be a numeric tensor, got {value.dtype}")
+    if isinstance(value, _PureArray):
         if tuple(value.shape) != expected_shape:
             raise ValueError(f"{label} has invalid shape: {tuple(value.shape)} expected {expected_shape}")
         return value.astype("float32")
+    if torch_mod is not None:
+        raise ValueError(f"{label} must be a torch.Tensor or numpy array, got {type(value)!r}")
+    if _np is not None:
+        raise ValueError(f"{label} must be a numpy array, got {type(value)!r}")
+    raise ValueError(f"{label} must be a _PureArray in pure-Python backend, got {type(value)!r}")

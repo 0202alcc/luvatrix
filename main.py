@@ -50,6 +50,34 @@ class _NoopHDISource:
         return []
 
 
+class _LazyWindowMatrix:
+    """Defer importing and allocating WindowMatrix on scene-graph startups."""
+
+    def __init__(self, *, height: int, width: int) -> None:
+        if height <= 0 or width <= 0:
+            raise ValueError("height and width must be > 0")
+        self.height = int(height)
+        self.width = int(width)
+        self._real: Any | None = None
+
+    def _ensure(self) -> Any:
+        if self._real is None:
+            matrix_cls = globals().get("WindowMatrix") or __getattr__("WindowMatrix")
+            self._real = matrix_cls(height=self.height, width=self.width, lazy=True)
+        return self._real
+
+    @property
+    def is_materialized(self) -> bool:
+        return self._real is not None and bool(self._real.is_materialized)
+
+    @property
+    def revision(self) -> int:
+        return 0 if self._real is None else int(self._real.revision)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._ensure(), name)
+
+
 class _HeadlessTarget(RenderTarget):
     def start(self) -> None:
         return
@@ -675,8 +703,17 @@ def main(
         matrix_width = max(1, int(round(float(logical_width) * render_scale)))
         matrix_height = max(1, int(round(float(logical_height) * render_scale)))
 
-        matrix_cls = globals().get("WindowMatrix") or __getattr__("WindowMatrix")
-        matrix = matrix_cls(height=matrix_height, width=matrix_width)
+        manifest_render_preferred = getattr(getattr(validation, "manifest", None), "render_preferred", "auto")
+        defer_window_matrix = (
+            args.render in ("macos", "macos-metal", "macos-scene")
+            and args.render_mode in ("auto", "scene")
+            and manifest_render_preferred != "matrix"
+        )
+        if defer_window_matrix:
+            matrix: Any = _LazyWindowMatrix(height=matrix_height, width=matrix_width)
+        else:
+            matrix_cls = globals().get("WindowMatrix") or __getattr__("WindowMatrix")
+            matrix = matrix_cls(height=matrix_height, width=matrix_width)
         providers = {}
         hdi_source = None
         if args.sensor_backend == "macos":

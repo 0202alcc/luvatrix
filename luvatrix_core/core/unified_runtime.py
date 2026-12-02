@@ -4,7 +4,10 @@ from dataclasses import dataclass
 import logging
 from pathlib import Path
 import time
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
+
+if TYPE_CHECKING:
+    from .window_matrix import WindowMatrix
 
 from luvatrix_core import accel
 from luvatrix_core.targets.base import RenderTarget
@@ -30,7 +33,6 @@ from .scene_display_runtime import SceneDisplayRuntime
 from .scene_graph import SceneGraphBuffer
 from .scene_rasterizer import rasterize_scene_frame
 from .sensor_manager import SensorManagerThread
-from .window_matrix import WindowMatrix
 
 
 def _wire_scene_backing_scale(ctx, scene_target) -> None:

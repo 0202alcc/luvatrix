@@ -5,10 +5,12 @@ import logging
 import os
 import threading
 import time
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
+
+if TYPE_CHECKING:
+    from .window_matrix import CallBlitEvent, WindowMatrix
 
 from .matrix_viewport import MatrixViewport
-from .window_matrix import CallBlitEvent, WindowMatrix
 from luvatrix_core import accel
 from luvatrix_core.perf.copy_telemetry import begin_copy_telemetry_frame, snapshot_copy_telemetry
 from luvatrix_core.targets.base import DisplayFrame, RenderTarget
