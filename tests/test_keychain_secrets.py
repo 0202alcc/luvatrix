@@ -494,6 +494,36 @@ class TestMacOSKeychainBackend:
         assert "leaked stdout" not in str(exc_info.value)
         assert "leaked stderr" not in str(exc_info.value)
 
+        def missing_binary_runner(argv: list[str], *, input: str) -> subprocess.CompletedProcess[str]:
+            raise FileNotFoundError(f"missing binary with {secret_value}")
+
+        backend_missing = MacOSKeychainBackend(
+            mode="cli",
+            runner=missing_binary_runner,
+            platform_name="darwin",
+        )
+        with pytest.raises(KeychainUnavailableError) as exc_missing:
+            backend_missing.set_secret("com.luvatrix.app.x--000000000000", "k", secret_value)
+        assert secret_value not in str(exc_missing.value)
+
+        # Verify AppSecretsService records ERROR audit without leaking secret value
+        audit_events: list[dict[str, object]] = []
+        service = AppSecretsService(
+            backend=backend_err,
+            capability_gate=_allow_secrets,
+            audit_logger=audit_events.append,
+        )
+        res = service.dispatch(
+            "dev.alec.err_audit",
+            "secrets.set",
+            {"key": "k", "value": secret_value},
+        )
+        assert res.status == "ERROR"
+        assert secret_value not in (res.error or "")
+        assert len(audit_events) == 1
+        assert audit_events[0]["status"] == "ERROR"
+        assert secret_value not in json.dumps(audit_events)
+
     def test_security_framework_mode_crud_and_attributes_only_list(self) -> None:
         class FakeSecurityFramework:
             kSecClass = "class"
@@ -703,16 +733,33 @@ class TestSecureTokenStoreIntegration:
             ungranted_store.load()
 
         # Granted store round-trips cleanly on Linux/headless using InMemoryKeychainBackend
+        revoked = False
+
+        def dynamic_gate(_app_id: str, cap: str) -> bool:
+            return cap == SECRETS_CAPABILITY and not revoked
+
         store = SecureTokenStore.from_keychain(
             app_id="dev.alec.calendar",
             key="google-account",
             backend=backend,
+            capability_gate=dynamic_gate,
             granted_capabilities={SECRETS_CAPABILITY},
             audit_logger=audit_events.append,
         )
         token = GoogleOAuthToken("ya29.secret-access", "Bearer", 9999.0, "1//secret-refresh", "openid")
         store.save(token)
         assert store.load() == token
+
+        # Revoking the capability gate immediately denies further reads/writes/clears
+        revoked = True
+        with pytest.raises(SecretsPermissionDeniedError):
+            store.load()
+        with pytest.raises(SecretsPermissionDeniedError):
+            store.save(token)
+        with pytest.raises(SecretsPermissionDeniedError):
+            store.clear()
+
+        revoked = False
         store.clear()
         assert store.load() is None
 

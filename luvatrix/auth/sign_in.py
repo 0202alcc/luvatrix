@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from enum import Enum
 import json
 from threading import RLock
-from typing import Callable, Mapping, Protocol
+from typing import Any, Callable, Mapping, Protocol
 from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 
@@ -88,23 +89,84 @@ class PlatformGoogleAuthSession:
             callback(None)
 
 
+class SecretsStore(Protocol):
+    """Minimal app-scoped secrets interface compatible with ``AppScopedSecrets``."""
+
+    def get(self, key: str) -> str | None: ...
+
+    def set(self, key: str, value: str) -> None: ...
+
+    def delete(self, key: str) -> object: ...
+
+
 class SecureTokenStore:
-    """Token store backed by platform-provided Keychain or Keystore operations."""
+    """Token store backed by platform-provided Keychain, Keystore, or ``AppScopedSecrets``."""
 
     def __init__(
         self,
         *,
-        read_secret: Callable[[str], str | None],
-        write_secret: Callable[[str, str], None],
-        delete_secret: Callable[[str], None],
+        read_secret: Callable[[str], str | None] | None = None,
+        write_secret: Callable[[str, str], None] | None = None,
+        delete_secret: Callable[[str], object] | None = None,
+        secrets: SecretsStore | None = None,
         key: str,
     ) -> None:
         if not key.strip():
             raise ValueError("secure token store key is required")
-        self._read_secret = read_secret
-        self._write_secret = write_secret
-        self._delete_secret = delete_secret
+        callbacks = (read_secret, write_secret, delete_secret)
+        has_any_callback = any(cb is not None for cb in callbacks)
+        if secrets is not None:
+            if has_any_callback:
+                raise ValueError("provide either 'secrets' or explicit secret callbacks, not both")
+            self._read_secret: Callable[[str], str | None] = secrets.get
+            self._write_secret: Callable[[str, str], None] = secrets.set
+            self._delete_secret: Callable[[str], object] = secrets.delete
+        else:
+            if read_secret is None or write_secret is None or delete_secret is None:
+                raise ValueError(
+                    "provide either 'secrets' or all of read_secret, write_secret, and delete_secret"
+                )
+            self._read_secret = read_secret
+            self._write_secret = write_secret
+            self._delete_secret = delete_secret
         self._key = key
+
+    @classmethod
+    def from_secrets(
+        cls,
+        secrets: SecretsStore,
+        *,
+        key: str = "google_oauth_token",
+    ) -> "SecureTokenStore":
+        """Build a ``SecureTokenStore`` backed by an ``AppScopedSecrets`` handle."""
+        return cls(secrets=secrets, key=key)
+
+    @classmethod
+    def from_keychain(
+        cls,
+        *,
+        app_id: str,
+        key: str = "google_oauth_token",
+        backend: Any | None = None,
+        capability_gate: Callable[[str, str], bool] | None = None,
+        granted_capabilities: Collection[str] | None = None,
+        audit_logger: Callable[[dict[str, object]], None] | None = None,
+    ) -> "SecureTokenStore":
+        """Build a fail-closed, app-isolated ``SecureTokenStore`` backed by Keychain.
+
+        Lazily imports ``luvatrix_core.platform.macos.keychain`` so importing
+        ``luvatrix.auth`` never triggers platform-specific imports on Linux or
+        headless runtimes.
+        """
+        from luvatrix_core.platform.macos.keychain import AppSecretsService
+
+        service = AppSecretsService(
+            backend=backend,
+            capability_gate=capability_gate,
+            audit_logger=audit_logger,
+        )
+        scoped = service.for_app(app_id, granted_capabilities=granted_capabilities)
+        return cls(secrets=scoped, key=key)
 
     def load(self) -> GoogleOAuthToken | None:
         encoded = self._read_secret(self._key)
