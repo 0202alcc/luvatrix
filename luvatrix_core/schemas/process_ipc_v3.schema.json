@@ -1,0 +1,927 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/0202alcc/luvatrix/schemas/process_ipc_v3.schema.json",
+  "title": "Luvatrix Language-Agnostic Process IPC v3 Wire Protocol",
+  "description": "Versioned newline-delimited JSON (NDJSON) wire protocol between the trusted Luvatrix native host runtime and out-of-process apps.",
+  "oneOf": [
+    {"$ref": "#/$defs/hostHello"},
+    {"$ref": "#/$defs/hostTick"},
+    {"$ref": "#/$defs/hostStop"},
+    {"$ref": "#/$defs/hostRpcResponse"},
+    {"$ref": "#/$defs/hostMcpCall"},
+    {"$ref": "#/$defs/appReady"},
+    {"$ref": "#/$defs/appInitOk"},
+    {"$ref": "#/$defs/appStopOk"},
+    {"$ref": "#/$defs/appCommands"},
+    {"$ref": "#/$defs/appFrameResponse"},
+    {"$ref": "#/$defs/appTickDone"},
+    {"$ref": "#/$defs/appRpcRequest"},
+    {"$ref": "#/$defs/appInvalidate"},
+    {"$ref": "#/$defs/appSetContinuousRender"},
+    {"$ref": "#/$defs/appMcpResult"},
+    {"$ref": "#/$defs/appMcpStateUpdate"},
+    {"$ref": "#/$defs/sceneSubmitMessage"},
+    {"$ref": "#/$defs/sceneSetContentOffsetMessage"},
+    {"$ref": "#/$defs/matrixSubmitMessage"},
+    {"$ref": "#/$defs/assetUpload"},
+    {"$ref": "#/$defs/controlOpMessage"},
+    {"$ref": "#/$defs/windowConfigureMessage"}
+  ],
+  "$defs": {
+    "wireVersionV3": {
+      "type": "integer",
+      "const": 3
+    },
+    "reqId": {
+      "oneOf": [
+        {"type": "string", "minLength": 1},
+        {"type": "integer", "minimum": 0}
+      ]
+    },
+    "rgba": {
+      "type": "array",
+      "prefixItems": [
+        {"type": "integer", "minimum": 0, "maximum": 255},
+        {"type": "integer", "minimum": 0, "maximum": 255},
+        {"type": "integer", "minimum": 0, "maximum": 255},
+        {"type": "integer", "minimum": 0, "maximum": 255}
+      ],
+      "minItems": 4,
+      "maxItems": 4
+    },
+    "vec2": {
+      "type": "array",
+      "prefixItems": [
+        {"type": "number"},
+        {"type": "number"}
+      ],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "vec3": {
+      "type": "array",
+      "prefixItems": [
+        {"type": "number"},
+        {"type": "number"},
+        {"type": "number"}
+      ],
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "errorObject": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": {"type": "string", "minLength": 1},
+        "message": {"type": "string"},
+        "capability": {"type": "string", "minLength": 1},
+        "sensor_type": {"type": "string", "minLength": 1},
+        "details": {"type": "object"}
+      },
+      "additionalProperties": true
+    },
+    "displayInfo": {
+      "type": "object",
+      "required": ["logical_width", "logical_height", "backing_scale"],
+      "properties": {
+        "logical_width": {"type": "number", "exclusiveMinimum": 0},
+        "logical_height": {"type": "number", "exclusiveMinimum": 0},
+        "matrix_width": {"type": "integer", "minimum": 1},
+        "matrix_height": {"type": "integer", "minimum": 1},
+        "backing_scale": {"type": "number", "exclusiveMinimum": 0},
+        "default_coordinate_frame": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": true
+    },
+    "hdiEvent": {
+      "type": "object",
+      "required": ["event_id", "ts_ns", "window_id", "device", "event_type", "status", "payload"],
+      "properties": {
+        "event_id": {"type": "integer"},
+        "ts_ns": {"type": "integer", "minimum": 0},
+        "window_id": {"type": "string"},
+        "device": {"type": "string", "enum": ["keyboard", "mouse", "trackpad", "touch"]},
+        "event_type": {"type": "string", "minLength": 1},
+        "status": {"type": "string", "enum": ["OK", "NOT_DETECTED", "UNAVAILABLE", "DENIED"]},
+        "payload": {"type": ["object", "null"]}
+      },
+      "additionalProperties": false
+    },
+    "sensorSample": {
+      "type": "object",
+      "required": ["sample_id", "ts_ns", "sensor_type", "status", "value", "unit"],
+      "properties": {
+        "sample_id": {"type": "integer", "minimum": 0},
+        "ts_ns": {"type": "integer", "minimum": 0},
+        "sensor_type": {"type": "string", "minLength": 1},
+        "status": {"type": "string", "enum": ["OK", "DISABLED", "UNAVAILABLE", "DENIED"]},
+        "value": {},
+        "unit": {"type": ["string", "null"]}
+      },
+      "additionalProperties": false
+    },
+    "controlEvent": {
+      "type": "object",
+      "required": ["control_id", "event_type"],
+      "properties": {
+        "control_id": {"type": "string", "minLength": 1},
+        "event_type": {"type": "string", "minLength": 1},
+        "payload": {"type": ["object", "null"]}
+      },
+      "additionalProperties": true
+    },
+    "desktopEvent": {
+      "type": "object",
+      "required": ["event_type"],
+      "properties": {
+        "event_type": {"type": "string", "minLength": 1},
+        "payload": {"type": ["object", "null"]}
+      },
+      "additionalProperties": true
+    },
+    "mcpToolDefinition": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "description": {"type": "string"},
+        "inputSchema": {"type": "object"}
+      },
+      "additionalProperties": true
+    },
+    "sceneNode": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {"const": "ClearNode"},
+            "color_rgba": {"$ref": "#/$defs/rgba"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "x", "y", "width", "height"],
+          "properties": {
+            "type": {"const": "ShaderRectNode"},
+            "x": {"type": "number"},
+            "y": {"type": "number"},
+            "width": {"type": "number", "exclusiveMinimum": 0},
+            "height": {"type": "number", "exclusiveMinimum": 0},
+            "shader": {"type": "string", "enum": ["solid", "full_suite_background"]},
+            "color_rgba": {"$ref": "#/$defs/rgba"},
+            "uniforms": {"type": "array", "items": {"type": "number"}},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "x", "y", "width", "height", "color_rgba"],
+          "properties": {
+            "type": {"const": "RectNode"},
+            "x": {"type": "number"},
+            "y": {"type": "number"},
+            "width": {"type": "number", "exclusiveMinimum": 0},
+            "height": {"type": "number", "exclusiveMinimum": 0},
+            "color_rgba": {"$ref": "#/$defs/rgba"},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "x", "y", "width", "height", "radius", "color_rgba"],
+          "properties": {
+            "type": {"const": "RoundedRectNode"},
+            "x": {"type": "number"},
+            "y": {"type": "number"},
+            "width": {"type": "number", "exclusiveMinimum": 0},
+            "height": {"type": "number", "exclusiveMinimum": 0},
+            "radius": {"type": "number", "minimum": 0},
+            "color_rgba": {"$ref": "#/$defs/rgba"},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "cx", "cy", "radius", "fill_rgba"],
+          "properties": {
+            "type": {"const": "CircleNode"},
+            "cx": {"type": "number"},
+            "cy": {"type": "number"},
+            "radius": {"type": "number", "minimum": 0},
+            "fill_rgba": {"$ref": "#/$defs/rgba"},
+            "stroke_rgba": {"$ref": "#/$defs/rgba"},
+            "stroke_width": {"type": "number", "minimum": 0},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "text", "x", "y"],
+          "properties": {
+            "type": {"const": "TextNode"},
+            "text": {"type": "string"},
+            "x": {"type": "number"},
+            "y": {"type": "number"},
+            "font_family": {"type": "string"},
+            "font_size_px": {"type": "number", "exclusiveMinimum": 0},
+            "color_rgba": {"$ref": "#/$defs/rgba"},
+            "z_index": {"type": "integer"},
+            "max_width_px": {"type": ["number", "null"], "exclusiveMinimum": 0},
+            "rotation_deg": {"type": "number"},
+            "cache_key": {"type": ["string", "null"]}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "image_id", "x", "y", "width", "height"],
+          "properties": {
+            "type": {"const": "ImageNode"},
+            "image_id": {"type": "string", "minLength": 1},
+            "x": {"type": "number"},
+            "y": {"type": "number"},
+            "width": {"type": "number", "exclusiveMinimum": 0},
+            "height": {"type": "number", "exclusiveMinimum": 0},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "svg_markup", "x", "y", "width", "height"],
+          "properties": {
+            "type": {"const": "SvgNode"},
+            "svg_markup": {"type": "string", "minLength": 1},
+            "x": {"type": "number"},
+            "y": {"type": "number"},
+            "width": {"type": "number", "exclusiveMinimum": 0},
+            "height": {"type": "number", "exclusiveMinimum": 0},
+            "opacity": {"type": "number", "minimum": 0, "maximum": 1},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "image_id", "x", "y", "width", "height"],
+          "properties": {
+            "type": {"const": "CpuLayerNode"},
+            "image_id": {"type": "string", "minLength": 1},
+            "x": {"type": "number"},
+            "y": {"type": "number"},
+            "width": {"type": "number", "exclusiveMinimum": 0},
+            "height": {"type": "number", "exclusiveMinimum": 0},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {"const": "Camera3DNode"},
+            "position": {"$ref": "#/$defs/vec3"},
+            "target": {"$ref": "#/$defs/vec3"},
+            "up": {"$ref": "#/$defs/vec3"},
+            "fov_deg": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180},
+            "near": {"type": "number", "exclusiveMinimum": 0},
+            "far": {"type": "number", "exclusiveMinimum": 0},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {"const": "Cube3DNode"},
+            "center": {"$ref": "#/$defs/vec3"},
+            "size": {"type": "number", "exclusiveMinimum": 0},
+            "rotation": {"$ref": "#/$defs/vec3"},
+            "color_rgba": {"$ref": "#/$defs/rgba"},
+            "edge_rgba": {"$ref": "#/$defs/rgba"},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {"const": "Cuboid3DNode"},
+            "center": {"$ref": "#/$defs/vec3"},
+            "size": {"$ref": "#/$defs/vec3"},
+            "rotation": {"$ref": "#/$defs/vec3"},
+            "color_rgba": {"$ref": "#/$defs/rgba"},
+            "edge_rgba": {"$ref": "#/$defs/rgba"},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {"const": "RoundedCuboid3DNode"},
+            "center": {"$ref": "#/$defs/vec3"},
+            "size": {"$ref": "#/$defs/vec3"},
+            "rotation": {"$ref": "#/$defs/vec3"},
+            "radius": {"type": "number", "exclusiveMinimum": 0},
+            "color_rgba": {"$ref": "#/$defs/rgba"},
+            "edge_rgba": {"$ref": "#/$defs/rgba"},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {"const": "Sphere3DNode"},
+            "center": {"$ref": "#/$defs/vec3"},
+            "radius": {"type": "number", "exclusiveMinimum": 0},
+            "color_rgba": {"$ref": "#/$defs/rgba"},
+            "edge_rgba": {"$ref": "#/$defs/rgba"},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "asset"],
+          "properties": {
+            "type": {"const": "Model3DNode"},
+            "asset": {"type": "string", "minLength": 1},
+            "center": {"$ref": "#/$defs/vec3"},
+            "scale": {"$ref": "#/$defs/vec3"},
+            "rotation": {"$ref": "#/$defs/vec3"},
+            "color_rgba": {"$ref": "#/$defs/rgba"},
+            "edge_rgba": {"$ref": "#/$defs/rgba"},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "asset"],
+          "properties": {
+            "type": {"const": "Image3DNode"},
+            "asset": {"type": "string", "minLength": 1},
+            "center": {"$ref": "#/$defs/vec3"},
+            "size": {"$ref": "#/$defs/vec2"},
+            "rotation": {"$ref": "#/$defs/vec3"},
+            "opacity": {"type": "number", "minimum": 0, "maximum": 1},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {"const": "DotGrid3DNode"},
+            "center": {"$ref": "#/$defs/vec3"},
+            "extent": {"type": "number", "exclusiveMinimum": 0},
+            "spacing": {"type": "number", "exclusiveMinimum": 0},
+            "point_size": {"type": "number", "exclusiveMinimum": 0},
+            "color_rgba": {"$ref": "#/$defs/rgba"},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {"const": "DotPlane3DNode"},
+            "center": {"$ref": "#/$defs/vec3"},
+            "width": {"type": "number", "exclusiveMinimum": 0},
+            "depth": {"type": "number", "exclusiveMinimum": 0},
+            "spacing": {"type": "number", "exclusiveMinimum": 0},
+            "point_size": {"type": "number", "exclusiveMinimum": 0},
+            "color_rgba": {"$ref": "#/$defs/rgba"},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {"const": "InfiniteGround3DNode"},
+            "y": {"type": "number"},
+            "z_max": {"type": "number"},
+            "render_distance": {"type": "number", "exclusiveMinimum": 0},
+            "color_rgba": {"$ref": "#/$defs/rgba"},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {"const": "InfiniteDotPlane3DNode"},
+            "y": {"type": "number"},
+            "z_max": {"type": "number"},
+            "spacing": {"type": "number", "exclusiveMinimum": 0},
+            "point_size": {"type": "number", "exclusiveMinimum": 0},
+            "render_distance": {"type": "number", "exclusiveMinimum": 0},
+            "color_rgba": {"$ref": "#/$defs/rgba"},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {"const": "InfiniteGrid3DNode"},
+            "y": {"type": "number"},
+            "minor_spacing": {"type": "number", "exclusiveMinimum": 0},
+            "major_spacing": {"type": "number", "exclusiveMinimum": 0},
+            "render_distance": {"type": "number", "exclusiveMinimum": 0},
+            "minor_rgba": {"$ref": "#/$defs/rgba"},
+            "major_rgba": {"$ref": "#/$defs/rgba"},
+            "minor_width": {"type": "number", "exclusiveMinimum": 0},
+            "major_width": {"type": "number", "exclusiveMinimum": 0},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "start", "end"],
+          "properties": {
+            "type": {"const": "Line3DNode"},
+            "start": {"$ref": "#/$defs/vec3"},
+            "end": {"$ref": "#/$defs/vec3"},
+            "color_rgba": {"$ref": "#/$defs/rgba"},
+            "width": {"type": "number", "exclusiveMinimum": 0},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {"const": "GroundPlane3DNode"},
+            "center": {"$ref": "#/$defs/vec3"},
+            "width": {"type": "number", "exclusiveMinimum": 0},
+            "depth": {"type": "number", "exclusiveMinimum": 0},
+            "color_rgba": {"$ref": "#/$defs/rgba"},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {"const": "Horizon3DNode"},
+            "sky_rgba": {"$ref": "#/$defs/rgba"},
+            "ground_rgba": {"$ref": "#/$defs/rgba"},
+            "horizon_rgba": {"$ref": "#/$defs/rgba"},
+            "sky_horizon_rgba": {"oneOf": [{"$ref": "#/$defs/rgba"}, {"type": "null"}]},
+            "horizon_width": {"type": "number", "exclusiveMinimum": 0},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "text"],
+          "properties": {
+            "type": {"const": "Text3DNode"},
+            "text": {"type": "string", "minLength": 1},
+            "position": {"$ref": "#/$defs/vec3"},
+            "height": {"type": "number", "exclusiveMinimum": 0},
+            "depth": {"type": "number", "minimum": 0},
+            "color_rgba": {"$ref": "#/$defs/rgba"},
+            "side_rgba": {"$ref": "#/$defs/rgba"},
+            "font_family": {"type": "string"},
+            "z_index": {"type": "integer"}
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "sceneSubmitPayload": {
+      "type": "object",
+      "required": ["nodes"],
+      "properties": {
+        "clear_rgba": {"oneOf": [{"$ref": "#/$defs/rgba"}, {"type": "null"}]},
+        "retained": {"type": "boolean"},
+        "content_offset": {"$ref": "#/$defs/vec2"},
+        "presentation_mode": {"type": ["string", "null"], "enum": ["crop_fit", "preserve_aspect", "stretch", null]},
+        "adaptive_quality_tier": {"type": "integer", "minimum": 0},
+        "nodes": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/sceneNode"}
+        }
+      },
+      "additionalProperties": false
+    },
+    "contentOffsetPayload": {
+      "type": "object",
+      "required": ["x", "y"],
+      "properties": {
+        "x": {"type": "number"},
+        "y": {"type": "number"}
+      },
+      "additionalProperties": false
+    },
+    "matrixOp": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["op", "rgba"],
+          "properties": {
+            "op": {"const": "solid_fill"},
+            "rgba": {"$ref": "#/$defs/rgba"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "x", "y", "width", "height"],
+          "properties": {
+            "op": {"const": "replace_rect"},
+            "x": {"type": "integer", "minimum": 0},
+            "y": {"type": "integer", "minimum": 0},
+            "width": {"type": "integer", "minimum": 1},
+            "height": {"type": "integer", "minimum": 1},
+            "rgba_b64": {"type": "string", "minLength": 1},
+            "image_id": {"type": "string", "minLength": 1}
+          },
+          "anyOf": [
+            {"required": ["rgba_b64"]},
+            {"required": ["image_id"]}
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "dx", "dy", "fill_rgba"],
+          "properties": {
+            "op": {"const": "shift_frame"},
+            "dx": {"type": "integer"},
+            "dy": {"type": "integer"},
+            "fill_rgba": {"$ref": "#/$defs/rgba"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["op", "x", "y", "width", "height"],
+          "properties": {
+            "op": {"const": "set_viewport"},
+            "x": {"type": "integer"},
+            "y": {"type": "integer"},
+            "width": {"type": "integer", "minimum": 1},
+            "height": {"type": "integer", "minimum": 1},
+            "wrap_x": {"type": "boolean"},
+            "wrap_y": {"type": "boolean"}
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "matrixSubmitPayload": {
+      "type": "object",
+      "required": ["ops"],
+      "properties": {
+        "ops": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/matrixOp"}
+        }
+      },
+      "additionalProperties": false
+    },
+    "assetUploadPayload": {
+      "type": "object",
+      "required": ["image_id", "width", "height", "data_b64"],
+      "properties": {
+        "image_id": {"type": "string", "minLength": 1},
+        "width": {"type": "integer", "minimum": 1},
+        "height": {"type": "integer", "minimum": 1},
+        "format": {"type": "string", "const": "rgba8"},
+        "chunk_index": {"type": "integer", "minimum": 0},
+        "total_chunks": {"type": "integer", "minimum": 1},
+        "data_b64": {"type": "string"},
+        "sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}
+      },
+      "additionalProperties": false
+    },
+    "hostHello": {
+      "type": "object",
+      "required": ["type", "protocol_version", "capabilities"],
+      "properties": {
+        "v": {"type": "integer", "enum": [2, 3]},
+        "type": {"const": "host.hello"},
+        "app_id": {"type": "string"},
+        "protocol_version": {"type": "string"},
+        "supported_versions": {"type": "array", "items": {"type": "integer"}},
+        "matrix": {
+          "type": "object",
+          "required": ["width", "height"],
+          "properties": {
+            "width": {"type": "integer", "minimum": 1},
+            "height": {"type": "integer", "minimum": 1}
+          }
+        },
+        "display": {"$ref": "#/$defs/displayInfo"},
+        "render": {
+          "type": "object",
+          "properties": {
+            "supports_scene_graph": {"type": "boolean"},
+            "preferred": {"type": "string"}
+          }
+        },
+        "native_controls": {
+          "type": "object",
+          "properties": {
+            "available": {"type": "boolean"},
+            "capabilities": {"type": "array", "items": {"type": "string"}}
+          }
+        },
+        "capabilities": {"type": "array", "items": {"type": "string"}},
+        "mcp": {
+          "type": "object",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "allow": {"type": "array", "items": {"type": "string"}}
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "hostTick": {
+      "type": "object",
+      "required": ["type", "dt"],
+      "properties": {
+        "v": {"type": "integer", "enum": [2, 3]},
+        "type": {"const": "host.tick"},
+        "dt": {"type": "number", "minimum": 0},
+        "ts_ns": {"type": "integer", "minimum": 0},
+        "render_permitted": {"type": "boolean"},
+        "display": {"$ref": "#/$defs/displayInfo"},
+        "hdi_events": {"type": "array", "items": {"$ref": "#/$defs/hdiEvent"}},
+        "control_events": {"type": "array", "items": {"$ref": "#/$defs/controlEvent"}},
+        "desktop_events": {"type": "array", "items": {"$ref": "#/$defs/desktopEvent"}}
+      },
+      "additionalProperties": false
+    },
+    "hostStop": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "v": {"type": "integer", "enum": [2, 3]},
+        "type": {"const": "host.stop"},
+        "reason": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "hostRpcResponse": {
+      "type": "object",
+      "required": ["v", "type", "req_id", "ok", "status"],
+      "properties": {
+        "v": {"$ref": "#/$defs/wireVersionV3"},
+        "type": {"const": "host.rpc_response"},
+        "req_id": {"$ref": "#/$defs/reqId"},
+        "ok": {"type": "boolean"},
+        "status": {"type": "string", "enum": ["OK", "DENIED", "ERROR"]},
+        "result": {},
+        "error": {"oneOf": [{"$ref": "#/$defs/errorObject"}, {"type": "null"}]}
+      },
+      "additionalProperties": false
+    },
+    "hostMcpCall": {
+      "type": "object",
+      "required": ["v", "type", "req_id", "name", "arguments"],
+      "properties": {
+        "v": {"$ref": "#/$defs/wireVersionV3"},
+        "type": {"const": "host.mcp_call"},
+        "req_id": {"$ref": "#/$defs/reqId"},
+        "name": {"type": "string", "minLength": 1},
+        "arguments": {"type": "object"}
+      },
+      "additionalProperties": false
+    },
+    "appReady": {
+      "type": "object",
+      "required": ["v", "type"],
+      "properties": {
+        "v": {"$ref": "#/$defs/wireVersionV3"},
+        "type": {"const": "app.ready"},
+        "continuous_render": {"type": "boolean"},
+        "mcp_tools": {"type": "array", "items": {"$ref": "#/$defs/mcpToolDefinition"}},
+        "protocol_version": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "appInitOk": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "v": {"type": "integer", "const": 2},
+        "type": {"const": "app.init_ok"}
+      },
+      "additionalProperties": false
+    },
+    "appStopOk": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "v": {"type": "integer", "enum": [2, 3]},
+        "type": {"const": "app.stop_ok"}
+      },
+      "additionalProperties": false
+    },
+    "appCommands": {
+      "type": "object",
+      "required": ["type", "ops"],
+      "properties": {
+        "v": {"type": "integer", "const": 2},
+        "type": {"const": "app.commands"},
+        "ops": {"type": "array", "items": {"type": "object"}}
+      },
+      "additionalProperties": false
+    },
+    "appFrameResponse": {
+      "type": "object",
+      "required": ["v", "type"],
+      "properties": {
+        "v": {"$ref": "#/$defs/wireVersionV3"},
+        "type": {"const": "app.frame_response"},
+        "scene": {"$ref": "#/$defs/sceneSubmitPayload"},
+        "content_offset": {
+          "oneOf": [
+            {"$ref": "#/$defs/contentOffsetPayload"},
+            {"$ref": "#/$defs/vec2"}
+          ]
+        },
+        "matrix": {"$ref": "#/$defs/matrixSubmitPayload"},
+        "ops": {"type": "array", "items": {"type": "object"}},
+        "continuous_render": {"type": "boolean"},
+        "invalidate": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "appTickDone": {
+      "type": "object",
+      "required": ["v", "type"],
+      "properties": {
+        "v": {"$ref": "#/$defs/wireVersionV3"},
+        "type": {"const": "app.tick_done"},
+        "continuous_render": {"type": "boolean"},
+        "invalidate": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "appRpcRequest": {
+      "type": "object",
+      "required": ["v", "type", "req_id", "method"],
+      "properties": {
+        "v": {"$ref": "#/$defs/wireVersionV3"},
+        "type": {"const": "app.rpc_request"},
+        "req_id": {"$ref": "#/$defs/reqId"},
+        "method": {"type": "string", "minLength": 1},
+        "params": {"type": "object"}
+      },
+      "additionalProperties": false
+    },
+    "appInvalidate": {
+      "type": "object",
+      "required": ["v", "type"],
+      "properties": {
+        "v": {"$ref": "#/$defs/wireVersionV3"},
+        "type": {"const": "app.invalidate"},
+        "reason": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "appSetContinuousRender": {
+      "type": "object",
+      "required": ["v", "type", "enabled"],
+      "properties": {
+        "v": {"$ref": "#/$defs/wireVersionV3"},
+        "type": {"const": "app.set_continuous_render"},
+        "enabled": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "appMcpResult": {
+      "type": "object",
+      "required": ["v", "type", "req_id"],
+      "properties": {
+        "v": {"$ref": "#/$defs/wireVersionV3"},
+        "type": {"const": "app.mcp_result"},
+        "req_id": {"$ref": "#/$defs/reqId"},
+        "ok": {"type": "boolean"},
+        "result": {},
+        "error": {"oneOf": [{"$ref": "#/$defs/errorObject"}, {"type": "null"}]}
+      },
+      "additionalProperties": false
+    },
+    "appMcpStateUpdate": {
+      "type": "object",
+      "required": ["v", "type", "state"],
+      "properties": {
+        "v": {"$ref": "#/$defs/wireVersionV3"},
+        "type": {"const": "app.mcp_state_update"},
+        "state": {"type": "object"}
+      },
+      "additionalProperties": false
+    },
+    "sceneSubmitMessage": {
+      "allOf": [
+        {
+          "type": "object",
+          "required": ["v", "type"],
+          "properties": {
+            "v": {"$ref": "#/$defs/wireVersionV3"},
+            "type": {"const": "scene.submit"}
+          }
+        },
+        {"$ref": "#/$defs/sceneSubmitPayload"}
+      ]
+    },
+    "sceneSetContentOffsetMessage": {
+      "type": "object",
+      "required": ["v", "type", "x", "y"],
+      "properties": {
+        "v": {"$ref": "#/$defs/wireVersionV3"},
+        "type": {"const": "scene.set_content_offset"},
+        "x": {"type": "number"},
+        "y": {"type": "number"}
+      },
+      "additionalProperties": false
+    },
+    "matrixSubmitMessage": {
+      "type": "object",
+      "required": ["v", "type", "ops"],
+      "properties": {
+        "v": {"$ref": "#/$defs/wireVersionV3"},
+        "type": {"const": "matrix.submit"},
+        "ops": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/matrixOp"}
+        }
+      },
+      "additionalProperties": false
+    },
+    "assetUpload": {
+      "type": "object",
+      "required": ["v", "type", "image_id", "width", "height", "data_b64"],
+      "properties": {
+        "v": {"$ref": "#/$defs/wireVersionV3"},
+        "type": {"const": "asset.upload"},
+        "req_id": {"$ref": "#/$defs/reqId"},
+        "image_id": {"type": "string", "minLength": 1},
+        "width": {"type": "integer", "minimum": 1},
+        "height": {"type": "integer", "minimum": 1},
+        "format": {"type": "string", "const": "rgba8"},
+        "chunk_index": {"type": "integer", "minimum": 0},
+        "total_chunks": {"type": "integer", "minimum": 1},
+        "data_b64": {"type": "string"},
+        "sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}
+      },
+      "additionalProperties": false
+    },
+    "controlOpMessage": {
+      "type": "object",
+      "required": ["v", "type", "control_id"],
+      "properties": {
+        "v": {"$ref": "#/$defs/wireVersionV3"},
+        "type": {"type": "string", "enum": ["control.create", "control.update", "control.focus", "control.destroy"]},
+        "control_id": {"type": "string", "minLength": 1},
+        "kind": {"type": "string", "enum": ["text_field", "button", "glass_surface", "web_view"]},
+        "props": {"type": "object"}
+      },
+      "additionalProperties": true
+    },
+    "windowConfigureMessage": {
+      "type": "object",
+      "required": ["v", "type"],
+      "properties": {
+        "v": {"$ref": "#/$defs/wireVersionV3"},
+        "type": {"const": "window.configure"},
+        "title": {"type": "string"},
+        "min_size": {"$ref": "#/$defs/vec2"},
+        "max_size": {"$ref": "#/$defs/vec2"},
+        "cursor": {"type": "string"},
+        "dock_badge": {"type": ["string", "null"]},
+        "titlebar_style": {"type": "string", "enum": ["default", "hidden_inset", "frameless"]}
+      },
+      "additionalProperties": true
+    }
+  }
+}
