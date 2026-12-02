@@ -6,6 +6,10 @@ __all__ = [
     "CpuSceneTarget",
     "SceneRenderTarget",
     "SceneTargetAdapter",
+    "LinuxWindowTarget",
+    "LinuxRuntimeBundle",
+    "create_linux_window_target",
+    "build_linux_runtime_bundle",
 ]
 
 _MODULE_MAP = {
@@ -16,6 +20,10 @@ _MODULE_MAP = {
     "CpuSceneTarget": ".cpu_scene_target",
     "SceneRenderTarget": ".scene_target",
     "SceneTargetAdapter": ".scene_target",
+    "LinuxWindowTarget": ".linux_target",
+    "LinuxRuntimeBundle": ".linux_target",
+    "create_linux_window_target": ".linux_target",
+    "build_linux_runtime_bundle": ".linux_target",
 }
 
 
