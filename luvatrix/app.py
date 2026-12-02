@@ -16,9 +16,11 @@ from luvatrix_ui.text.wrapping import TextWrapping, layout_text, prepare_text
 if TYPE_CHECKING:
     from luvatrix_core.core.app_runtime import (
         AppContext,
+        AppInstallConfig,
         AppLifecycle,
         AppManifest,
         AppRuntime,
+        AppSandboxConfig,
         AppUIRenderer,
         AppVariant,
         AppWebConfig,
@@ -1876,9 +1878,11 @@ def _normalize_host_os(value: str) -> str:
 
 _LAZY_EXPORTS = {
     "AppContext": ("luvatrix_core.core.app_runtime", "AppContext"),
+    "AppInstallConfig": ("luvatrix_core.core.app_runtime", "AppInstallConfig"),
     "AppLifecycle": ("luvatrix_core.core.app_runtime", "AppLifecycle"),
     "AppManifest": ("luvatrix_core.core.app_runtime", "AppManifest"),
     "AppRuntime": ("luvatrix_core.core.app_runtime", "AppRuntime"),
+    "AppSandboxConfig": ("luvatrix_core.core.app_runtime", "AppSandboxConfig"),
     "AppUIRenderer": ("luvatrix_core.core.app_runtime", "AppUIRenderer"),
     "AppVariant": ("luvatrix_core.core.app_runtime", "AppVariant"),
     "AppWebConfig": ("luvatrix_core.core.app_runtime", "AppWebConfig"),
@@ -1925,10 +1929,12 @@ __all__ = [
     "RENDER_PLATFORM",
     "SUPPORTED_APP_PLATFORMS",
     "AppContext",
+    "AppInstallConfig",
     "AppInstallValidation",
     "AppLifecycle",
     "AppManifest",
     "AppRuntime",
+    "AppSandboxConfig",
     "AppUIRenderer",
     "AppVariant",
     "BUILTIN_COORDINATE_FRAMES",
