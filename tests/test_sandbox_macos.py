@@ -510,6 +510,18 @@ class SeatbeltProfileCompilerTests(unittest.TestCase):
             with self.assertRaises(SandboxPolicyError):
                 compile_seatbelt_profile(policy, executable_paths=(evil_link,))
 
+    def test_dyld_shared_cache_bootstrap_allows_literal_root_read_data_never_subpath_root(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            app_dir = Path(td).resolve() / "app"
+            app_dir.mkdir()
+            policy = SandboxPolicy(app_id="dev.luvatrix.dyld_root_literal", app_dir=app_dir)
+
+            sbpl = compile_seatbelt_profile(policy)
+            self.assertIn('(allow file-read-data (literal "/"))', sbpl)
+            self.assertNotIn('(allow file-read* (subpath "/"))', sbpl)
+            self.assertNotIn('(allow file-read-data (subpath "/"))', sbpl)
+            self.assertNotIn('(subpath "/")', sbpl)
+
 
 class MacOSSeatbeltBackendTests(unittest.TestCase):
     def test_backend_protocol_and_identity(self) -> None:
