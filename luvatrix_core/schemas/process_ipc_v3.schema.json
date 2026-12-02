@@ -898,13 +898,34 @@
     },
     "controlOpMessage": {
       "type": "object",
-      "required": ["v", "type", "control_id"],
+      "required": ["v", "type"],
       "properties": {
         "v": {"$ref": "#/$defs/wireVersionV3"},
-        "type": {"type": "string", "enum": ["control.create", "control.update", "control.focus", "control.destroy"]},
+        "type": {
+          "type": "string",
+          "enum": [
+            "control.upsert",
+            "control.remove",
+            "control.focus",
+            "control.blur",
+            "control.set_value",
+            "control.list",
+            "control.create",
+            "control.update",
+            "control.destroy"
+          ]
+        },
+        "req_id": {"$ref": "#/$defs/reqId"},
         "control_id": {"type": "string", "minLength": 1},
         "kind": {"type": "string", "enum": ["text_field", "button", "glass_surface", "web_view"]},
-        "props": {"type": "object"}
+        "props": {"type": "object"},
+        "value": {}
+      },
+      "if": {
+        "properties": {"type": {"const": "control.list"}}
+      },
+      "else": {
+        "required": ["control_id"]
       },
       "additionalProperties": true
     },

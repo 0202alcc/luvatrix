@@ -5,6 +5,7 @@ import binascii
 from dataclasses import dataclass, field
 import hashlib
 import json
+import logging
 import math
 from pathlib import Path
 import threading
@@ -43,6 +44,10 @@ from .sensor_manager import SensorSample
 
 if TYPE_CHECKING:
     from .app_runtime import AppContext
+    from .native_controls import NativeControlBridge, NullNativeControlBridge
+    from .rpc_registry import RpcHandlerRegistry
+
+LOGGER = logging.getLogger(__name__)
 
 IPC_PROTOCOL_V2 = 2
 IPC_PROTOCOL_V3 = 3
@@ -57,6 +62,22 @@ HOST_TO_APP_TYPES: frozenset[str] = frozenset(
         "host.stop",
         "host.rpc_response",
         "host.mcp_call",
+    }
+)
+
+CONTROL_KINDS: frozenset[str] = frozenset({"text_field", "button", "glass_surface", "web_view"})
+
+CONTROL_OP_TYPES: frozenset[str] = frozenset(
+    {
+        "control.upsert",
+        "control.remove",
+        "control.focus",
+        "control.blur",
+        "control.set_value",
+        "control.list",
+        "control.create",
+        "control.update",
+        "control.destroy",
     }
 )
 
@@ -77,10 +98,7 @@ APP_TO_HOST_TYPES: frozenset[str] = frozenset(
         "scene.set_content_offset",
         "matrix.submit",
         "asset.upload",
-        "control.create",
-        "control.update",
-        "control.focus",
-        "control.destroy",
+        *CONTROL_OP_TYPES,
         "window.configure",
     }
 )
@@ -382,8 +400,15 @@ def validate_envelope(
         _require_int(msg.get("width"), "asset.upload.width", minimum=1)
         _require_int(msg.get("height"), "asset.upload.height", minimum=1)
         _require_str(msg.get("data_b64"), "asset.upload.data_b64")
-    elif msg_type in {"control.create", "control.update", "control.focus", "control.destroy"}:
-        _require_str(msg.get("control_id"), f"{msg_type}.control_id", non_empty=True)
+    elif msg_type in CONTROL_OP_TYPES:
+        if msg_type != "control.list":
+            _require_str(msg.get("control_id"), f"{msg_type}.control_id", non_empty=True)
+        if "kind" in msg and msg["kind"] is not None:
+            kind = _require_str(msg["kind"], f"{msg_type}.kind", non_empty=True)
+            if kind not in CONTROL_KINDS:
+                raise IpcValidationError(f"unsupported control kind: {kind!r}")
+        if "props" in msg and msg["props"] is not None and not isinstance(msg["props"], dict):
+            raise IpcValidationError(f"{msg_type}.props must be an object")
     elif msg_type == "window.configure":
         if "titlebar_style" in msg and msg["titlebar_style"] is not None:
             style = _require_str(msg["titlebar_style"], "window.configure.titlebar_style")
@@ -1540,6 +1565,612 @@ def register_core_rpc_handlers(
             return {"continuous_render": enabled}
 
         dispatcher.register("pacing.set_continuous_render", _handle_set_continuous_render, overwrite=overwrite)
+
+
+def attach_rpc_registry(
+    dispatcher: RpcDispatcher,
+    registry: RpcHandlerRegistry | None = None,
+) -> RpcHandlerRegistry:
+    """Connect P1-PR0's ``RpcHandlerRegistry`` into ``RpcDispatcher.set_fallback``."""
+    from .rpc_registry import (
+        RPC_ERROR_CAPABILITY_DENIED,
+        RPC_ERROR_INTERNAL,
+        RPC_ERROR_INVALID_PARAMS,
+        RpcCapabilityDeniedError,
+        RpcInvalidParamsError,
+        UnknownRpcMethodError,
+        get_default_rpc_registry,
+    )
+
+    target = registry if registry is not None else get_default_rpc_registry()
+
+    def _fallback(rpc_ctx: RpcContext, params: dict[str, Any]) -> Any:
+        checker = getattr(rpc_ctx.ctx, "has_capability", None)
+        granted = None if callable(checker) else getattr(rpc_ctx.ctx, "granted_capabilities", None)
+        try:
+            return target.dispatch(
+                rpc_ctx.method,
+                params,
+                context=rpc_ctx,
+                req_id=rpc_ctx.req_id,
+                app_id=rpc_ctx.app_id,
+                protocol_version=str(IPC_PROTOCOL_V3),
+                granted_capabilities=granted,
+                capability_checker=checker if callable(checker) else None,
+            )
+        except UnknownRpcMethodError:
+            raise
+        except RpcCapabilityDeniedError as exc:
+            raise IpcRpcError(
+                RPC_ERROR_CAPABILITY_DENIED,
+                str(exc),
+                status="DENIED",
+                capability=exc.capability,
+            ) from exc
+        except RpcInvalidParamsError as exc:
+            raise IpcRpcError(
+                RPC_ERROR_INVALID_PARAMS,
+                str(exc),
+                status="ERROR",
+            ) from exc
+        except KeyError as exc:
+            raise IpcRpcError(
+                RPC_ERROR_INTERNAL,
+                str(exc),
+                status="ERROR",
+            ) from exc
+
+    dispatcher.set_fallback(_fallback)
+    return target
+
+
+@dataclass
+class _ControlRecord:
+    control_id: str
+    kind: str
+    handle: Any
+    x: float
+    y: float
+    width: float
+    height: float
+    visible: bool
+    focused: bool = False
+    props: dict[str, Any] = field(default_factory=dict)
+
+    def to_snapshot(self) -> dict[str, Any]:
+        props = dict(self.props)
+        if self.kind == "text_field":
+            val = getattr(self.handle, "value", None)
+            if isinstance(val, str):
+                props["value"] = val
+        elif self.kind == "web_view":
+            can_go_back = getattr(self.handle, "can_go_back", None)
+            if isinstance(can_go_back, bool):
+                props["can_go_back"] = can_go_back
+        return {
+            "control_id": self.control_id,
+            "kind": self.kind,
+            "x": float(self.x),
+            "y": float(self.y),
+            "width": float(self.width),
+            "height": float(self.height),
+            "frame": [float(self.x), float(self.y), float(self.width), float(self.height)],
+            "visible": bool(self.visible),
+            "focused": bool(self.focused),
+            "props": props,
+        }
+
+
+_CONTROL_ENVELOPE_KEYS: frozenset[str] = frozenset({"v", "type", "op", "req_id", "control_id", "kind", "props"})
+
+
+class NativeControlProxy:
+    """Declarative host-side proxy for native controls over Process-Lane IPC v3."""
+
+    def __init__(
+        self,
+        *,
+        bridge: NativeControlBridge | NullNativeControlBridge | None = None,
+        bridge_provider: Callable[[], NativeControlBridge | NullNativeControlBridge | None] | None = None,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
+        self._explicit_bridge = bridge
+        self._bridge_provider = bridge_provider
+        self._null_bridge: NullNativeControlBridge | None = None
+        self._on_event = on_event
+        self._lock = threading.RLock()
+        self._controls: dict[str, _ControlRecord] = {}
+        self._events: list[dict[str, Any]] = []
+        self._suppress_echo_ids: set[str] = set()
+
+    def _resolve_bridge(self) -> Any:
+        if self._explicit_bridge is not None:
+            return self._explicit_bridge
+        if self._bridge_provider is not None:
+            provided = self._bridge_provider()
+            if provided is not None:
+                return provided
+        from .native_controls import NullNativeControlBridge, active_native_control_bridge
+
+        active = active_native_control_bridge()
+        if active is not None:
+            return active
+        if self._null_bridge is None:
+            self._null_bridge = NullNativeControlBridge()
+        return self._null_bridge
+
+    @property
+    def available(self) -> bool:
+        try:
+            return bool(getattr(self._resolve_bridge(), "available", False))
+        except Exception:  # noqa: BLE001
+            return False
+
+    @property
+    def capabilities(self) -> tuple[str, ...]:
+        return tuple(sorted(CONTROL_KINDS))
+
+    def _extract_props(self, op: Mapping[str, Any]) -> dict[str, Any]:
+        merged: dict[str, Any] = {}
+        raw_props = op.get("props")
+        if raw_props is not None:
+            if not isinstance(raw_props, Mapping):
+                raise IpcValidationError("control props must be an object")
+            merged.update(dict(raw_props))
+        for key, value in op.items():
+            if key not in _CONTROL_ENVELOPE_KEYS and key not in merged:
+                merged[key] = value
+        return merged
+
+    def _resolve_geometry(
+        self,
+        props: Mapping[str, Any],
+        *,
+        default: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0),
+    ) -> tuple[float, float, float, float]:
+        x, y, width, height = default
+        if "frame" in props and props["frame"] is not None:
+            raw_frame = props["frame"]
+            if not isinstance(raw_frame, (list, tuple)) or len(raw_frame) != 4:
+                raise IpcValidationError("control.frame must be a 4-number array [x, y, width, height]")
+            x = _require_float(raw_frame[0], "control.frame[0]")
+            y = _require_float(raw_frame[1], "control.frame[1]")
+            width = _require_float(raw_frame[2], "control.frame[2]", minimum=0.0)
+            height = _require_float(raw_frame[3], "control.frame[3]", minimum=0.0)
+        if "x" in props and props["x"] is not None:
+            x = _require_float(props["x"], "control.x")
+        if "y" in props and props["y"] is not None:
+            y = _require_float(props["y"], "control.y")
+        if "width" in props and props["width"] is not None:
+            width = _require_float(props["width"], "control.width", minimum=0.0)
+        if "height" in props and props["height"] is not None:
+            height = _require_float(props["height"], "control.height", minimum=0.0)
+        return (x, y, width, height)
+
+    def _resolve_within_handle(self, within_id: Any) -> Any | None:
+        if within_id is None:
+            return None
+        parent_id = _require_str(within_id, "control.within", non_empty=True)
+        parent = self._controls.get(parent_id)
+        if parent is None:
+            raise IpcValidationError(f"unknown parent glass_surface control_id: {parent_id!r}")
+        if parent.kind != "glass_surface":
+            raise IpcValidationError(f"control.within must reference a glass_surface, got {parent.kind!r}")
+        return parent.handle
+
+    def emit_event(
+        self,
+        control_id: str,
+        event_type: str,
+        payload: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        cid = _require_str(control_id, "control_event.control_id", non_empty=True)
+        etype = _require_str(event_type, "control_event.event_type", non_empty=True)
+        ev_payload = dict(payload) if payload is not None else {}
+        event = {
+            "control_id": cid,
+            "event_type": etype,
+            "payload": ev_payload,
+        }
+        with self._lock:
+            record = self._controls.get(cid)
+            if record is not None and record.kind == "text_field" and etype in {"text_field.change", "text_field.submit"}:
+                if isinstance(ev_payload.get("value"), str):
+                    record.props["value"] = ev_payload["value"]
+            elif record is not None and record.kind == "web_view" and etype == "web_view.nav_state":
+                if isinstance(ev_payload.get("can_go_back"), bool):
+                    record.props["can_go_back"] = ev_payload["can_go_back"]
+            self._events.append(event)
+        if self._on_event is not None:
+            self._on_event(dict(event))
+        return event
+
+    def drain_events(self) -> list[dict[str, Any]]:
+        with self._lock:
+            if not self._events:
+                return []
+            out = list(self._events)
+            self._events.clear()
+            return out
+
+    def upsert(
+        self,
+        control_id: str,
+        kind: str | None = None,
+        *,
+        props: Mapping[str, Any] | None = None,
+        **extra: Any,
+    ) -> dict[str, Any]:
+        cid = _require_str(control_id, "control.upsert.control_id", non_empty=True)
+        merged: dict[str, Any] = dict(props or {})
+        for k, v in extra.items():
+            if k not in merged:
+                merged[k] = v
+
+        with self._lock:
+            existing = self._controls.get(cid)
+            if existing is not None:
+                if kind is not None:
+                    norm_kind = _require_str(kind, "control.upsert.kind", non_empty=True)
+                    if norm_kind != existing.kind:
+                        raise IpcValidationError(
+                            f"control {cid!r} already exists with kind {existing.kind!r}, cannot change to {norm_kind!r}"
+                        )
+                self._update_record_locked(existing, merged)
+                return existing.to_snapshot()
+
+            norm_kind = _require_str(kind, "control.upsert.kind", non_empty=True)
+            if norm_kind not in CONTROL_KINDS:
+                raise IpcValidationError(f"unsupported control kind: {norm_kind!r}")
+            record = self._create_record_locked(cid, norm_kind, merged)
+            self._controls[cid] = record
+            return record.to_snapshot()
+
+    def _create_record_locked(self, cid: str, kind: str, props: dict[str, Any]) -> _ControlRecord:
+        bridge = self._resolve_bridge()
+        x, y, width, height = self._resolve_geometry(props)
+        visible = _require_bool(props.get("visible", True), "control.visible")
+        stored_props: dict[str, Any] = {}
+
+        if kind == "text_field":
+            placeholder = _require_str(props.get("placeholder", ""), "text_field.placeholder")
+            value = _require_str(props.get("value", ""), "text_field.value")
+            secure = _require_bool(props.get("secure", False), "text_field.secure")
+            bordered = _require_bool(props.get("bordered", True), "text_field.bordered")
+            within_id = props.get("within")
+            within_handle = self._resolve_within_handle(within_id)
+
+            def _on_change(new_val: str) -> None:
+                with self._lock:
+                    if cid in self._suppress_echo_ids:
+                        return
+                self.emit_event(cid, "text_field.change", {"value": str(new_val)})
+
+            def _on_submit(submitted_val: str) -> None:
+                self.emit_event(cid, "text_field.submit", {"value": str(submitted_val)})
+
+            handle = bridge.create_text_field(
+                x=x,
+                y=y,
+                width=width,
+                height=height,
+                placeholder=placeholder,
+                value=value,
+                secure=secure,
+                within=within_handle,
+                bordered=bordered,
+                on_change=_on_change,
+                on_submit=_on_submit,
+            )
+            stored_props.update(
+                {
+                    "placeholder": placeholder,
+                    "value": value,
+                    "secure": secure,
+                    "bordered": bordered,
+                }
+            )
+            if within_id is not None:
+                stored_props["within"] = str(within_id)
+
+        elif kind == "button":
+            title = _require_str(props.get("title", ""), "button.title")
+            enabled = _require_bool(props.get("enabled", True), "button.enabled")
+            within_id = props.get("within")
+            within_handle = self._resolve_within_handle(within_id)
+
+            def _on_press() -> None:
+                self.emit_event(cid, "button.press", {})
+
+            handle = bridge.create_button(
+                x=x,
+                y=y,
+                width=width,
+                height=height,
+                title=title,
+                within=within_handle,
+                on_press=_on_press,
+            )
+            if not enabled:
+                handle.set_enabled(False)
+            stored_props.update({"title": title, "enabled": enabled})
+            if within_id is not None:
+                stored_props["within"] = str(within_id)
+
+        elif kind == "glass_surface":
+            corner_radius = _require_float(props.get("corner_radius", 0.0), "glass_surface.corner_radius", minimum=0.0)
+            style = _require_str(props.get("style", "regular"), "glass_surface.style", non_empty=True)
+            handle = bridge.create_glass_surface(
+                x=x,
+                y=y,
+                width=width,
+                height=height,
+                corner_radius=corner_radius,
+                style=style,
+            )
+            stored_props.update({"corner_radius": corner_radius, "style": style})
+
+        elif kind == "web_view":
+            redirect_prefix = _require_str(props.get("redirect_prefix", ""), "web_view.redirect_prefix")
+            url_raw = props.get("url")
+            url = None if url_raw is None else _require_str(url_raw, "web_view.url", non_empty=True)
+
+            def _on_redirect(redirect_url: str) -> None:
+                self.emit_event(cid, "web_view.redirect", {"url": str(redirect_url)})
+
+            def _on_nav_state() -> None:
+                can_back = False
+                with self._lock:
+                    rec = self._controls.get(cid)
+                    if rec is not None:
+                        can_back = bool(getattr(rec.handle, "can_go_back", False))
+                self.emit_event(cid, "web_view.nav_state", {"can_go_back": can_back})
+
+            handle = bridge.create_web_view(
+                x=x,
+                y=y,
+                width=width,
+                height=height,
+                redirect_prefix=redirect_prefix,
+                on_redirect=_on_redirect,
+                on_navigation_state=_on_nav_state,
+            )
+            stored_props.update(
+                {
+                    "redirect_prefix": redirect_prefix,
+                    "url": url,
+                    "can_go_back": bool(getattr(handle, "can_go_back", False)),
+                }
+            )
+            if url is not None:
+                handle.load_url(url)
+        else:
+            raise IpcValidationError(f"unsupported control kind: {kind!r}")
+
+        if not visible:
+            handle.hide()
+
+        return _ControlRecord(
+            control_id=cid,
+            kind=kind,
+            handle=handle,
+            x=x,
+            y=y,
+            width=width,
+            height=height,
+            visible=visible,
+            focused=False,
+            props=stored_props,
+        )
+
+    def _update_record_locked(self, record: _ControlRecord, props: dict[str, Any]) -> None:
+        if any(k in props for k in ("frame", "x", "y", "width", "height")):
+            x, y, width, height = self._resolve_geometry(
+                props,
+                default=(record.x, record.y, record.width, record.height),
+            )
+            record.handle.set_frame(x, y, width, height)
+            record.x, record.y, record.width, record.height = x, y, width, height
+
+        if "visible" in props and props["visible"] is not None:
+            visible = _require_bool(props["visible"], "control.visible")
+            if visible:
+                record.handle.show()
+            else:
+                record.handle.hide()
+            record.visible = visible
+
+        if record.kind == "text_field":
+            if "value" in props and props["value"] is not None:
+                val = _require_str(props["value"], "text_field.value")
+                self._set_text_field_value_locked(record, val)
+            if "placeholder" in props and props["placeholder"] is not None:
+                record.props["placeholder"] = _require_str(props["placeholder"], "text_field.placeholder")
+        elif record.kind == "button":
+            if "enabled" in props and props["enabled"] is not None:
+                enabled = _require_bool(props["enabled"], "button.enabled")
+                record.handle.set_enabled(enabled)
+                record.props["enabled"] = enabled
+            if "title" in props and props["title"] is not None:
+                title = _require_str(props["title"], "button.title")
+                record.props["title"] = title
+                if hasattr(record.handle, "title"):
+                    try:
+                        record.handle.title = title
+                    except AttributeError:
+                        pass
+        elif record.kind == "glass_surface":
+            if "corner_radius" in props and props["corner_radius"] is not None:
+                record.props["corner_radius"] = _require_float(
+                    props["corner_radius"], "glass_surface.corner_radius", minimum=0.0
+                )
+            if "style" in props and props["style"] is not None:
+                record.props["style"] = _require_str(props["style"], "glass_surface.style", non_empty=True)
+        elif record.kind == "web_view":
+            if "url" in props and props["url"] is not None:
+                url = _require_str(props["url"], "web_view.url", non_empty=True)
+                record.props["url"] = url
+                record.handle.load_url(url)
+            if props.get("go_back") is True:
+                record.handle.go_back()
+
+    def _set_text_field_value_locked(self, record: _ControlRecord, value: str) -> None:
+        self._suppress_echo_ids.add(record.control_id)
+        try:
+            record.handle.set_value(value)
+        finally:
+            self._suppress_echo_ids.discard(record.control_id)
+        record.props["value"] = value
+
+    def remove(self, control_id: str) -> dict[str, Any]:
+        cid = _require_str(control_id, "control.remove.control_id", non_empty=True)
+        with self._lock:
+            record = self._controls.pop(cid, None)
+            if record is None:
+                return {"control_id": cid, "removed": False}
+            record.handle.destroy()
+            return {"control_id": cid, "removed": True}
+
+    def focus(self, control_id: str) -> dict[str, Any]:
+        cid = _require_str(control_id, "control.focus.control_id", non_empty=True)
+        with self._lock:
+            record = self._controls.get(cid)
+            if record is None:
+                raise IpcValidationError(f"unknown control_id: {cid!r}")
+            for other in self._controls.values():
+                if other.control_id != cid and other.focused:
+                    resign_fn = getattr(other.handle, "resign", None)
+                    if callable(resign_fn):
+                        resign_fn()
+                    other.focused = False
+            focus_fn = getattr(record.handle, "focus", None)
+            if callable(focus_fn):
+                focus_fn()
+            record.focused = True
+            return record.to_snapshot()
+
+    def blur(self, control_id: str) -> dict[str, Any]:
+        cid = _require_str(control_id, "control.blur.control_id", non_empty=True)
+        with self._lock:
+            record = self._controls.get(cid)
+            if record is None:
+                raise IpcValidationError(f"unknown control_id: {cid!r}")
+            resign_fn = getattr(record.handle, "resign", None)
+            if callable(resign_fn):
+                resign_fn()
+            record.focused = False
+            return record.to_snapshot()
+
+    def set_value(self, control_id: str, value: Any) -> dict[str, Any]:
+        cid = _require_str(control_id, "control.set_value.control_id", non_empty=True)
+        with self._lock:
+            record = self._controls.get(cid)
+            if record is None:
+                raise IpcValidationError(f"unknown control_id: {cid!r}")
+            if record.kind == "text_field":
+                val = _require_str(value, "control.set_value.value")
+                self._set_text_field_value_locked(record, val)
+            elif record.kind == "web_view":
+                url = _require_str(value, "control.set_value.value", non_empty=True)
+                record.props["url"] = url
+                record.handle.load_url(url)
+            elif record.kind == "button":
+                if isinstance(value, bool):
+                    record.handle.set_enabled(value)
+                    record.props["enabled"] = value
+                elif isinstance(value, str):
+                    record.props["title"] = value
+                    if hasattr(record.handle, "title"):
+                        try:
+                            record.handle.title = value
+                        except AttributeError:
+                            pass
+                else:
+                    raise IpcValidationError("button control.set_value requires a string title or bool enabled")
+            else:
+                raise IpcValidationError(f"control.set_value is not supported for kind {record.kind!r}")
+            return record.to_snapshot()
+
+    def list_controls(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [record.to_snapshot() for record in self._controls.values()]
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        return self.list_controls()
+
+    def get(self, control_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            record = self._controls.get(control_id)
+            return record.to_snapshot() if record is not None else None
+
+    def get_handle(self, control_id: str) -> Any | None:
+        with self._lock:
+            record = self._controls.get(control_id)
+            return record.handle if record is not None else None
+
+    def apply_op(self, op: Mapping[str, Any]) -> Any:
+        if not isinstance(op, Mapping):
+            raise IpcValidationError("control op must be an object")
+        op_name = op.get("type") or op.get("op")
+        if not isinstance(op_name, str) or op_name not in CONTROL_OP_TYPES:
+            raise IpcValidationError(f"unsupported control op: {op_name!r}")
+
+        if op_name == "control.list":
+            return {"controls": self.list_controls()}
+
+        cid = _require_str(op.get("control_id"), f"{op_name}.control_id", non_empty=True)
+        if op_name in {"control.upsert", "control.create", "control.update"}:
+            props = self._extract_props(op)
+            if op_name == "control.update":
+                with self._lock:
+                    if cid not in self._controls:
+                        raise IpcValidationError(f"unknown control_id: {cid!r}")
+            return self.upsert(cid, op.get("kind"), props=props)
+        if op_name in {"control.remove", "control.destroy"}:
+            return self.remove(cid)
+        if op_name == "control.focus":
+            return self.focus(cid)
+        if op_name == "control.blur":
+            return self.blur(cid)
+        if op_name == "control.set_value":
+            if "value" not in op:
+                raw_props = op.get("props")
+                if isinstance(raw_props, Mapping) and "value" in raw_props:
+                    return self.set_value(cid, raw_props["value"])
+                raise IpcValidationError("control.set_value requires `value`")
+            return self.set_value(cid, op["value"])
+        raise IpcValidationError(f"unsupported control op: {op_name!r}")
+
+    def close(self) -> None:
+        with self._lock:
+            records = list(self._controls.values())
+            self._controls.clear()
+            self._events.clear()
+        for record in records:
+            try:
+                record.handle.destroy()
+            except Exception as exc:  # noqa: BLE001
+                LOGGER.debug("failed to destroy native control %s during close: %s", record.control_id, exc)
+
+
+def register_control_rpc_handlers(
+    dispatcher: RpcDispatcher,
+    proxy: NativeControlProxy,
+    *,
+    overwrite: bool = True,
+) -> None:
+    """Register declarative native-control IPC RPC handlers on ``dispatcher``."""
+    for method_name in sorted(CONTROL_OP_TYPES):
+        def _make_handler(op_name: str) -> RpcHandler:
+            def _handle(rpc_ctx: RpcContext, params: dict[str, Any]) -> Any:
+                _ = rpc_ctx
+                payload = dict(params)
+                payload["type"] = op_name
+                return proxy.apply_op(payload)
+
+            return _handle
+
+        dispatcher.register(method_name, _make_handler(method_name), overwrite=overwrite)
 
 
 class RpcMultiplexer:
