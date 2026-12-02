@@ -9,6 +9,8 @@ import logging
 import os
 from pathlib import Path
 import struct
+import sys
+import tempfile
 import time
 from typing import Any
 import zlib
@@ -1938,9 +1940,26 @@ class MoltenVKMacOSBackend(VulkanKHRCompatMixin):
             on_debug_action=_on_action,
         )
 
+    def _fallback_debug_menu_dirs(self) -> list[Path]:
+        requested = self._debug_menu_artifact_dir
+        if not requested.is_absolute() and ".." not in requested.parts:
+            rel_suffix = requested
+        else:
+            rel_suffix = Path("artifacts") / "debug_menu" / "runtime"
+        candidates: list[Path] = []
+        if sys.platform == "darwin":
+            try:
+                candidates.append(Path.home() / "Library" / "Caches" / "Luvatrix" / rel_suffix)
+            except (OSError, RuntimeError):
+                pass
+        candidates.append(Path(tempfile.gettempdir()) / "luvatrix" / rel_suffix)
+        return candidates
+
+    def _set_debug_menu_artifact_dir(self, artifact_dir: Path) -> None:
+        self._debug_menu_artifact_dir = artifact_dir
+        self._debug_menu_events_path = artifact_dir / "events.jsonl"
+
     def _write_debug_menu_manifest(self) -> None:
-        self._debug_menu_artifact_dir.mkdir(parents=True, exist_ok=True)
-        manifest_path = self._debug_menu_artifact_dir / "manifest.json"
         payload = {
             "app_id": self._debug_menu_app_id,
             "menu_wiring_enabled": self._debug_menu_enabled,
@@ -1949,13 +1968,40 @@ class MoltenVKMacOSBackend(VulkanKHRCompatMixin):
             "actions": [spec.menu_id for spec in DEFAULT_DEBUG_MENU_ACTIONS],
             "action_states": self._build_runtime_action_states(),
         }
-        manifest_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        serialized = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+        last_exc: OSError | None = None
+        for candidate in (self._debug_menu_artifact_dir, *self._fallback_debug_menu_dirs()):
+            try:
+                candidate.mkdir(parents=True, exist_ok=True)
+                (candidate / "manifest.json").write_text(serialized, encoding="utf-8")
+                if candidate != self._debug_menu_artifact_dir:
+                    self._set_debug_menu_artifact_dir(candidate)
+                return
+            except OSError as exc:
+                last_exc = exc
+        if last_exc is not None:
+            LOGGER.warning("failed to write debug menu manifest: %s", last_exc)
 
     def _append_debug_menu_event(self, payload: dict[str, object]) -> None:
-        self._debug_menu_artifact_dir.mkdir(parents=True, exist_ok=True)
         line = json.dumps(payload, sort_keys=True) + "\n"
-        with self._debug_menu_events_path.open("a", encoding="utf-8") as f:
-            f.write(line)
+        last_exc: OSError | None = None
+        for candidate in (self._debug_menu_events_path.parent, *self._fallback_debug_menu_dirs()):
+            try:
+                candidate.mkdir(parents=True, exist_ok=True)
+                events_path = (
+                    self._debug_menu_events_path
+                    if candidate == self._debug_menu_events_path.parent
+                    else candidate / "events.jsonl"
+                )
+                with events_path.open("a", encoding="utf-8") as f:
+                    f.write(line)
+                if candidate != self._debug_menu_artifact_dir:
+                    self._set_debug_menu_artifact_dir(candidate)
+                return
+            except OSError as exc:
+                last_exc = exc
+        if last_exc is not None:
+            LOGGER.warning("failed to append debug menu event: %s", last_exc)
 
     def _on_debug_menu_warning(self, message: str) -> None:
         self._debug_menu_audit.append(message)

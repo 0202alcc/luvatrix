@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import sys
+import tempfile
 import time
 import zlib
 from dataclasses import dataclass, field
@@ -859,8 +860,44 @@ class MacOSMetalSceneBackend:
 
         return _handler
 
+    def _fallback_debug_menu_dirs(self) -> list[Path]:
+        requested = self._debug_menu_artifact_dir
+        if not requested.is_absolute() and ".." not in requested.parts:
+            rel_suffix = requested
+        else:
+            rel_suffix = Path("artifacts") / "debug_menu" / "runtime"
+        candidates: list[Path] = []
+        if sys.platform == "darwin":
+            try:
+                candidates.append(Path.home() / "Library" / "Caches" / "Luvatrix" / rel_suffix)
+            except (OSError, RuntimeError):
+                pass
+        candidates.append(Path(tempfile.gettempdir()) / "luvatrix" / rel_suffix)
+        return candidates
+
+    def _set_debug_menu_artifact_dir(self, artifact_dir: Path) -> None:
+        self._debug_menu_artifact_dir = artifact_dir
+        self._debug_menu_events_path = artifact_dir / "events.jsonl"
+
+    def _ensure_writable_debug_menu_dir(self) -> Path | None:
+        last_exc: OSError | None = None
+        for candidate in (self._debug_menu_artifact_dir, *self._fallback_debug_menu_dirs()):
+            try:
+                candidate.mkdir(parents=True, exist_ok=True)
+                if candidate != self._debug_menu_artifact_dir:
+                    self._set_debug_menu_artifact_dir(candidate)
+                return candidate
+            except OSError as exc:
+                last_exc = exc
+        if last_exc is not None:
+            print(
+                f"[macos-metal-scene] debug menu artifact dir unavailable: {last_exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+        return None
+
     def _write_debug_menu_manifest(self) -> None:
-        self._debug_menu_artifact_dir.mkdir(parents=True, exist_ok=True)
         profile_supported = bool(self._debug_menu_profile.get("supported", False)) and bool(
             self._debug_menu_profile.get("enable_default_debug_root", False)
         )
@@ -871,10 +908,23 @@ class MacOSMetalSceneBackend:
             "profile": dict(self._debug_menu_profile),
             "actions": [spec.menu_id for spec in DEFAULT_DEBUG_MENU_ACTIONS],
         }
-        (self._debug_menu_artifact_dir / "manifest.json").write_text(
-            json.dumps(manifest, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
+        payload = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+        last_exc: OSError | None = None
+        for candidate in (self._debug_menu_artifact_dir, *self._fallback_debug_menu_dirs()):
+            try:
+                candidate.mkdir(parents=True, exist_ok=True)
+                (candidate / "manifest.json").write_text(payload, encoding="utf-8")
+                if candidate != self._debug_menu_artifact_dir:
+                    self._set_debug_menu_artifact_dir(candidate)
+                return
+            except OSError as exc:
+                last_exc = exc
+        if last_exc is not None:
+            print(
+                f"[macos-metal-scene] failed to write debug menu manifest: {last_exc}",
+                file=sys.stderr,
+                flush=True,
+            )
 
     def _handle_debug_screenshot(self) -> None:
         frame = self._latest_frame
@@ -882,6 +932,9 @@ class MacOSMetalSceneBackend:
             self._append_debug_menu_event(
                 {"action_id": "debug.menu.capture.screenshot", "status": "NO_FRAME"}
             )
+            return
+        artifact_dir = self._ensure_writable_debug_menu_dir()
+        if artifact_dir is None:
             return
         rgba = rasterize_scene_frame(frame)
         capture_id = f"capture-{frame.revision:06d}-{self._debug_screenshot_count:03d}"
@@ -894,14 +947,22 @@ class MacOSMetalSceneBackend:
             revision=str(frame.revision),
             captured_at_utc=captured_at,
             provenance_id=provenance_id,
-            output_dir=str(self._debug_menu_artifact_dir / "captures"),
+            output_dir=str(artifact_dir / "captures"),
         )
         png_path = Path(bundle.png_path)
         sidecar_path = Path(bundle.sidecar_path)
-        png_path.parent.mkdir(parents=True, exist_ok=True)
-        sidecar_path.parent.mkdir(parents=True, exist_ok=True)
-        png_path.write_bytes(_encode_png_rgba_bytes(rgba))
-        sidecar_path.write_text(json.dumps(bundle.sidecar, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        try:
+            png_path.parent.mkdir(parents=True, exist_ok=True)
+            sidecar_path.parent.mkdir(parents=True, exist_ok=True)
+            png_path.write_bytes(_encode_png_rgba_bytes(rgba))
+            sidecar_path.write_text(json.dumps(bundle.sidecar, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        except OSError as exc:
+            print(
+                f"[macos-metal-scene] failed to write debug screenshot artifact: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+            return
         self._append_debug_menu_event(
             {
                 "action_id": "debug.menu.capture.screenshot",
@@ -923,10 +984,30 @@ class MacOSMetalSceneBackend:
         self.dispatch_debug_menu_action("debug.menu.capture.screenshot")
 
     def _append_debug_menu_event(self, payload: dict[str, object]) -> None:
-        self._debug_menu_events_path.parent.mkdir(parents=True, exist_ok=True)
         enriched = {"ts": datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z"), **payload}
-        with self._debug_menu_events_path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(enriched, sort_keys=True, default=str) + "\n")
+        line = json.dumps(enriched, sort_keys=True, default=str) + "\n"
+        last_exc: OSError | None = None
+        for candidate in (self._debug_menu_events_path.parent, *self._fallback_debug_menu_dirs()):
+            try:
+                candidate.mkdir(parents=True, exist_ok=True)
+                events_path = (
+                    self._debug_menu_events_path
+                    if candidate == self._debug_menu_events_path.parent
+                    else candidate / "events.jsonl"
+                )
+                with events_path.open("a", encoding="utf-8") as f:
+                    f.write(line)
+                if candidate != self._debug_menu_artifact_dir:
+                    self._set_debug_menu_artifact_dir(candidate)
+                return
+            except OSError as exc:
+                last_exc = exc
+        if last_exc is not None:
+            print(
+                f"[macos-metal-scene] failed to append debug menu event: {last_exc}",
+                file=sys.stderr,
+                flush=True,
+            )
 
 
 @dataclass

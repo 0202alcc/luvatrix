@@ -721,6 +721,7 @@ class InstallManager:
         require_lvx_signature: bool = True,
         replace_existing: bool = False,
         create_bundle: bool = True,
+        extra_args: Sequence[str] | None = None,
     ) -> InstallAppResult:
         """Install an app from a directory or verified ``.lvx`` archive."""
         stage_parent: Path | None = None
@@ -775,6 +776,7 @@ class InstallManager:
                         applications_dir=target_apps_dir,
                         runtime_executable=runtime_info.executable,
                         runtime_args=runtime_info.args,
+                        extra_args=extra_args,
                         install_root=self._install_root,
                         app_dir=record.effective_app_dir,
                         compile_launcher=self._compile_launcher,
@@ -847,6 +849,7 @@ class InstallManager:
         prune_old_snapshot: bool = True,
         reverify_tier3: bool = True,
         regenerate_bundle: bool = True,
+        extra_args: Sequence[str] | None = None,
     ) -> UpdateAppResult:
         """Plan and apply an update, enforcing re-approval on capability expansion."""
         safe_id = sanitize_app_id(app_id)
@@ -912,6 +915,7 @@ class InstallManager:
                     applications_dir=target_apps_dir,
                     runtime_executable=runtime_info.executable,
                     runtime_args=runtime_info.args,
+                    extra_args=extra_args,
                     install_root=self._install_root,
                     app_dir=updated_record.effective_app_dir,
                     compile_launcher=self._compile_launcher,
