@@ -122,9 +122,9 @@ targets:
           SRC="$PY_PACKAGES_DIR"
           DST="$BUILT_PRODUCTS_DIR/$PRODUCT_NAME.app/PyPackages"
           rsync -a --delete "$SRC/" "$DST/"
-          # Xcode direct-run fallback. The CLI overwrites this in its temp bundle
-          # with the requested app directory before installing.
-          if [ -d "$REPO_ROOT/examples/full_suite_interactive" ]; then
+          # Xcode direct-run fallback. Only populate full_suite_interactive when
+          # no app was synced into PyPackages/luvatrix_app by the CLI.
+          if [ ! -f "$DST/luvatrix_app/app.toml" ] && [ -d "$REPO_ROOT/examples/full_suite_interactive" ]; then
             rsync -a --delete \
               --exclude "__pycache__" --exclude "*.pyc" \
               "$REPO_ROOT/examples/full_suite_interactive/" \
