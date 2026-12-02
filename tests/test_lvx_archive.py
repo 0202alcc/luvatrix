@@ -695,7 +695,8 @@ def test_verify_rejects_duplicate_zip_entries(tmp_path: Path) -> None:
     good_arc = tmp_path / "good.lvx"
     dup_arc = tmp_path / "dup.lvx"
     pack_lvx(src, good_arc, signer=signer)
-    _rewrite_zip(good_arc, dup_arc, additions=[("app/app_main.py", b"shadowed\n")])
+    with pytest.warns(UserWarning, match="Duplicate name"):
+        _rewrite_zip(good_arc, dup_arc, additions=[("app/app_main.py", b"shadowed\n")])
 
     with pytest.raises(LvxSecurityError, match="duplicate"):
         verify_lvx(dup_arc, verifier=verifier)
@@ -760,3 +761,76 @@ def test_unpack_destination_safety_non_empty_overwrite_and_symlink(tmp_path: Pat
     os.symlink(real_target, sym_dest)
     with pytest.raises(LvxSecurityError, match="symlink"):
         unpack_lvx(arc, sym_dest, verifier=verifier)
+
+
+def test_round_trip_process_lane_app_without_entrypoint(tmp_path: Path) -> None:
+    app_dir = tmp_path / "polyglot_app"
+    app_dir.mkdir()
+    (app_dir / "app.toml").write_text(
+        'app_id = "dev.luvatrix.rust_demo"\n'
+        'protocol_version = "3"\n'
+        'version = "0.5.0"\n'
+        'platform_support = ["macos", "linux"]\n'
+        'required_capabilities = ["window.write", "storage.app"]\n'
+        'optional_capabilities = ["ai.sample"]\n'
+        "\n"
+        "[runtime]\n"
+        'kind = "process"\n'
+        'command = ["./bin/rust-demo"]\n',
+        encoding="utf-8",
+    )
+    bin_path = app_dir / "bin" / "rust-demo"
+    bin_path.parent.mkdir(parents=True, exist_ok=True)
+    bin_path.write_bytes(b"#!/bin/sh\necho hi\n")
+    if os.name == "posix":
+        os.chmod(bin_path, 0o755)
+
+    signer = HmacSha256LvxSigner("poly-k1", b"polyglot-secret")
+    verifier = HmacSha256LvxVerifier.from_key("poly-k1", b"polyglot-secret")
+    arc = tmp_path / "rust_demo.lvx"
+    pack_res = pack_lvx(app_dir, arc, signer=signer)
+    assert pack_res.manifest.app_id == "dev.luvatrix.rust_demo"
+    assert pack_res.manifest.version == "0.5.0"
+    assert pack_res.manifest.platform_support == ("macos", "linux")
+    assert pack_res.manifest.optional_capabilities == ("ai.sample",)
+
+    dest = tmp_path / "unpacked_polyglot"
+    unpack_lvx(arc, dest, verifier=verifier)
+    assert compute_app_content_hash(dest) == compute_app_content_hash(app_dir)
+
+
+def test_inspect_and_verify_reject_corrupt_zip_and_unsupported_format_version(tmp_path: Path) -> None:
+    missing_path = tmp_path / "does_not_exist.lvx"
+    with pytest.raises(LvxArchiveError):
+        inspect_lvx(missing_path)
+    with pytest.raises(LvxArchiveError):
+        verify_lvx(missing_path)
+
+    corrupt_path = tmp_path / "not_a_zip.lvx"
+    corrupt_path.write_bytes(b"not a valid zip archive")
+    with pytest.raises(LvxArchiveError):
+        inspect_lvx(corrupt_path)
+    with pytest.raises(LvxArchiveError):
+        verify_lvx(corrupt_path)
+
+    src = _write_sample_app(tmp_path / "fmt_src")
+    unsigned = tmp_path / "unsigned.lvx"
+    pack_lvx(src, unsigned, allow_unsigned=True)
+    with zipfile.ZipFile(unsigned, "r") as zf:
+        manifest_obj = json.loads(zf.read(LVX_MANIFEST_ENTRY))
+
+    bad_fmt = dict(manifest_obj)
+    bad_fmt["format_version"] = 99
+    bad_fmt_arc = tmp_path / "bad_fmt.lvx"
+    _rewrite_zip(
+        unsigned,
+        bad_fmt_arc,
+        replacements={
+            LVX_MANIFEST_ENTRY: json.dumps(bad_fmt, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        },
+    )
+    with pytest.raises(LvxArchiveError, match="format_version"):
+        inspect_lvx(bad_fmt_arc)
+    with pytest.raises(LvxArchiveError, match="format_version"):
+        verify_lvx(bad_fmt_arc, require_signature=False)
+
