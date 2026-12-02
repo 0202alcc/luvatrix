@@ -441,6 +441,57 @@ def test_export_standalone_app_fixture_strips_junk_and_respects_options(tmp_path
         export_standalone_app(fixture, out_dir, format="app", options=options)
 
 
+def test_export_standalone_app_defaults_render_to_macos_metal_and_allows_override(
+    tmp_path: Path,
+) -> None:
+    # Default standalone .app bundle writes --render macos-metal for LaunchServices double-click.
+    default_bundle = tmp_path / "Default Standalone.app"
+    export_standalone_app(HELLO_WORLD_DIR, default_bundle, format="app")
+    default_cfg = json.loads(
+        (default_bundle / "Contents" / "Resources" / "luvatrix-app.json").read_text(encoding="utf-8")
+    )
+    assert default_cfg["extra_args"] == ["--render", "macos-metal"]
+
+    # Extra args without --render keep --render macos-metal prepended.
+    fps_bundle = tmp_path / "Fps Standalone.app"
+    export_standalone_app(
+        HELLO_WORLD_DIR,
+        fps_bundle,
+        format="app",
+        options=StandaloneExportOptions(extra_args=("--fps", "60")),
+    )
+    fps_cfg = json.loads(
+        (fps_bundle / "Contents" / "Resources" / "luvatrix-app.json").read_text(encoding="utf-8")
+    )
+    assert fps_cfg["extra_args"] == ["--render", "macos-metal", "--fps", "60"]
+
+    # Explicit --render override (split or equals form) is preserved as-is.
+    headless_bundle = tmp_path / "Headless Standalone.app"
+    export_standalone_app(
+        HELLO_WORLD_DIR,
+        headless_bundle,
+        format="app",
+        options=StandaloneExportOptions(extra_args=("--render", "headless")),
+    )
+    headless_cfg = json.loads(
+        (headless_bundle / "Contents" / "Resources" / "luvatrix-app.json").read_text(encoding="utf-8")
+    )
+    assert headless_cfg["extra_args"] == ["--render", "headless"]
+
+    eq_bundle = tmp_path / "Eq Standalone.app"
+    export_standalone_app(
+        HELLO_WORLD_DIR,
+        eq_bundle,
+        format="app",
+        options=StandaloneExportOptions(extra_args=("--render=macos-scene",)),
+    )
+    eq_cfg = json.loads(
+        (eq_bundle / "Contents" / "Resources" / "luvatrix-app.json").read_text(encoding="utf-8")
+    )
+    assert eq_cfg["extra_args"] == ["--render=macos-scene"]
+
+
+
 def test_relocated_standalone_bundle_runs_after_deleting_export_parent(tmp_path: Path) -> None:
     export_parent = tmp_path / "ephemeral_export_parent"
     original_bundle = export_parent / "Hello World App.app"

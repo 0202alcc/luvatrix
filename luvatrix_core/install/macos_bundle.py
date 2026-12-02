@@ -31,6 +31,7 @@ MAX_COMPILED_LAUNCHER_BYTES = 100 * 1024  # 100 KB
 DEFAULT_BUNDLE_ID_PREFIX = "com.luvatrix.app"
 DEFAULT_EXECUTABLE_NAME = "luvatrix-launcher"
 DEFAULT_ICON_FILENAME = "app.icns"
+DEFAULT_MACOS_RENDER = "macos-metal"
 LAUNCHER_SOURCE_PATH = Path(__file__).resolve().parent / "launcher" / "launcher.c"
 
 _ICNS_MAGIC = b"icns"
@@ -617,6 +618,22 @@ def _safe_rmtree(path: Path) -> None:
         shutil.rmtree(path, onexc=_remove_readonly_and_retry)
 
 
+def _has_render_arg(args: Sequence[str]) -> bool:
+    return any(arg == "--render" or arg.startswith("--render=") for arg in args)
+
+
+def resolve_macos_bundle_extra_args(
+    extra_args: Sequence[str] | None = None,
+    *,
+    default_render: str | None = DEFAULT_MACOS_RENDER,
+) -> list[str]:
+    """Return bundle ``extra_args``, defaulting to ``--render macos-metal`` unless overridden."""
+    resolved = list(extra_args) if extra_args is not None else []
+    if default_render and not _has_render_arg(resolved):
+        resolved = ["--render", default_render, *resolved]
+    return resolved
+
+
 def generate_macos_app_bundle(
     manifest: Any,
     record: Any = None,
@@ -624,7 +641,7 @@ def generate_macos_app_bundle(
     applications_dir: str | Path | None = None,
     runtime_executable: str | Path | None = None,
     runtime_args: Sequence[str] = (),
-    extra_args: Sequence[str] = (),
+    extra_args: Sequence[str] | None = None,
     install_root: str | Path | None = None,
     app_dir: str | Path | None = None,
     display_name: str | None = None,
@@ -668,10 +685,11 @@ def generate_macos_app_bundle(
         if not isinstance(arg, str) or "\x00" in arg:
             raise MacOSBundleError(f"runtime_args[{idx}] must be a string without null bytes")
 
-    resolved_extra_args = list(extra_args)
-    for idx, arg in enumerate(resolved_extra_args):
+    raw_extra_args = list(extra_args) if extra_args is not None else []
+    for idx, arg in enumerate(raw_extra_args):
         if not isinstance(arg, str) or "\x00" in arg:
             raise MacOSBundleError(f"extra_args[{idx}] must be a string without null bytes")
+    resolved_extra_args = resolve_macos_bundle_extra_args(raw_extra_args)
 
     resolved_install_root: str | None = None
     if install_root is not None:
@@ -864,6 +882,7 @@ __all__ = [
     "DEFAULT_BUNDLE_ID_PREFIX",
     "DEFAULT_EXECUTABLE_NAME",
     "DEFAULT_ICON_FILENAME",
+    "DEFAULT_MACOS_RENDER",
     "LAUNCHER_SOURCE_PATH",
     "LauncherBuildError",
     "MACOS_BUNDLE_LAUNCHER_CONFIG_FILENAME",
@@ -876,6 +895,7 @@ __all__ = [
     "default_macos_applications_dir",
     "generate_macos_app_bundle",
     "remove_macos_app_bundle",
+    "resolve_macos_bundle_extra_args",
     "sanitize_bundle_identifier",
     "serialize_info_plist",
     "write_app_icon_icns",

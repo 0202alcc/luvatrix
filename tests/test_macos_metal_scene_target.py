@@ -550,5 +550,99 @@ class MacOSMetalBackingScaleTests(unittest.TestCase):
         self.assertIn("window gone", out)
         self.assertEqual(out.count("layer resize failed"), 1)
 
+
+class MacOSMetalDebugMenuReadOnlyCwdTests(unittest.TestCase):
+    """Live macOS LaunchServices bug: double-clicked / `open *.app` bundles start
+    with `cwd = /` (read-only APFS root). `_write_debug_menu_manifest()` tried to
+    mkdir relative `artifacts/debug_menu/runtime`, raising OSError(EROFS) and
+    aborting Metal startup."""
+
+    def _profile(self) -> dict[str, object]:
+        return {
+            "supported": True,
+            "enable_default_debug_root": True,
+            "declared_capabilities": ["debug.root.default"],
+            "unsupported_reason": None,
+            "host_os": "macos",
+        }
+
+    def test_configure_debug_menu_falls_back_on_read_only_cwd_erofs(self) -> None:
+        import errno
+        import json
+        from pathlib import Path
+        import tempfile
+
+        backend = mst.MacOSMetalSceneBackend(window_system=types.SimpleNamespace())
+        orig_mkdir = Path.mkdir
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fallback_root = Path(tmp)
+
+            def _erofs_on_relative(path_self: Path, *args, **kwargs):
+                if not path_self.is_absolute():
+                    raise OSError(errno.EROFS, "Read-only file system", str(path_self))
+                return orig_mkdir(path_self, *args, **kwargs)
+
+            with (
+                unittest.mock.patch.object(Path, "mkdir", autospec=True, side_effect=_erofs_on_relative),
+                unittest.mock.patch("tempfile.gettempdir", return_value=str(fallback_root)),
+                unittest.mock.patch.object(mst.sys, "platform", "linux"),
+            ):
+                backend.configure_debug_menu(
+                    app_id="examples.hello_world",
+                    profile=self._profile(),
+                )
+
+                self.assertTrue(backend._debug_menu_artifact_dir.is_absolute())
+                self.assertTrue(backend._debug_menu_artifact_dir.is_relative_to(fallback_root))
+                manifest_path = backend._debug_menu_artifact_dir / "manifest.json"
+                self.assertTrue(manifest_path.is_file())
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                self.assertEqual(manifest["app_id"], "examples.hello_world")
+                self.assertEqual(
+                    backend._debug_menu_events_path,
+                    backend._debug_menu_artifact_dir / "events.jsonl",
+                )
+
+                result = backend.dispatch_debug_menu_action("debug.menu.capture.screenshot")
+                self.assertEqual(result.status, "EXECUTED")
+                self.assertTrue(backend._debug_menu_events_path.is_file())
+
+    def test_configure_debug_menu_degrades_gracefully_when_even_fallback_fails(self) -> None:
+        import errno
+        from pathlib import Path
+
+        backend = mst.MacOSMetalSceneBackend(window_system=types.SimpleNamespace())
+
+        def _always_erofs(path_self: Path, *args, **kwargs):
+            raise OSError(errno.EROFS, "Read-only file system", str(path_self))
+
+        with unittest.mock.patch.object(Path, "mkdir", autospec=True, side_effect=_always_erofs):
+            backend.configure_debug_menu(
+                app_id="examples.hello_world",
+                profile=self._profile(),
+            )
+            result = backend.dispatch_debug_menu_action("debug.menu.capture.screenshot")
+            self.assertEqual(result.status, "EXECUTED")
+
+    def test_configure_debug_menu_preserves_writable_artifact_dir_unchanged(self) -> None:
+        import json
+        from pathlib import Path
+        import tempfile
+
+        backend = mst.MacOSMetalSceneBackend(window_system=types.SimpleNamespace())
+        with tempfile.TemporaryDirectory() as tmp:
+            writable_dir = Path(tmp) / "artifacts" / "debug_menu" / "runtime"
+            backend.configure_debug_menu(
+                app_id="examples.hello_world",
+                profile=self._profile(),
+                artifact_dir=writable_dir,
+            )
+            self.assertEqual(backend._debug_menu_artifact_dir, writable_dir)
+            manifest_path = writable_dir / "manifest.json"
+            self.assertTrue(manifest_path.is_file())
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["app_id"], "examples.hello_world")
+
 if __name__ == "__main__":
     unittest.main()

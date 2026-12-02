@@ -27,6 +27,7 @@ from luvatrix_core.install.macos_bundle import (
     DEFAULT_ICON_FILENAME,
     MACOS_BUNDLE_LAUNCHER_CONFIG_FILENAME,
     build_info_plist,
+    resolve_macos_bundle_extra_args,
     serialize_info_plist,
     write_app_icon_icns,
 )
@@ -413,7 +414,7 @@ def export_standalone_app(
     source_root = source_path.resolve(strict=True)
 
     manifest = _load_manifest_lazy(source_root)
-    extra_args = _validate_extra_args(opts.extra_args)
+    extra_args = resolve_macos_bundle_extra_args(_validate_extra_args(opts.extra_args))
 
     preview_plist = build_info_plist(
         manifest,

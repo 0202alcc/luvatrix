@@ -791,3 +791,94 @@ def test_darwin_auto_mode_falls_back_to_stub_when_clang_missing_and_rejects_over
     assert res.info_plist_path.read_bytes() == v1_plist_before
     assert [p.name for p in apps_dir.iterdir()] == ["Fallback App.app"]
 
+
+def test_generate_macos_app_bundle_defaults_render_to_macos_metal_and_allows_override(
+    tmp_path: Path,
+) -> None:
+    import main as cli_main
+
+    src = _write_app(tmp_path / "app_src", app_id="dev.luvatrix.gui", display_name="GUI App")
+    manifest = load_app_manifest(src)
+    capture_file = tmp_path / "gui_invoked.json"
+    runtime_exe = _write_recording_runtime(tmp_path / "luvatrix-cli", capture_file)
+
+    # 1. Default bundle writes --render macos-metal into extra_args.
+    res_default = generate_macos_app_bundle(
+        manifest,
+        applications_dir=tmp_path / "AppsDefault",
+        runtime_executable=runtime_exe,
+        compile_launcher=False,
+    )
+    cfg_default = json.loads(res_default.launcher_config_path.read_text(encoding="utf-8"))
+    assert cfg_default["extra_args"] == ["--render", "macos-metal"]
+
+    # Launching with no runtime args (LaunchServices double-click / `open *.app`) passes --render macos-metal.
+    proc_gui = subprocess.run(
+        [str(res_default.executable_path), "-psn_0_4242"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_gui.returncode == 0, proc_gui.stderr
+    recorded_gui = json.loads(capture_file.read_text(encoding="utf-8"))
+    assert recorded_gui["argv"] == ["run-app", "--installed", "dev.luvatrix.gui", "--render", "macos-metal"]
+    parsed_gui = cli_main.build_parser().parse_args(recorded_gui["argv"])
+    assert parsed_gui.render == "macos-metal"
+
+    # Runtime --render headless (e.g. `open App.app --args --render headless`) overrides extra_args.
+    proc_override = subprocess.run(
+        [str(res_default.executable_path), "--render", "headless", "--ticks", "1"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_override.returncode == 0, proc_override.stderr
+    recorded_override = json.loads(capture_file.read_text(encoding="utf-8"))
+    assert recorded_override["argv"] == [
+        "run-app",
+        "--installed",
+        "dev.luvatrix.gui",
+        "--render",
+        "macos-metal",
+        "--render",
+        "headless",
+        "--ticks",
+        "1",
+    ]
+    parsed_override = cli_main.build_parser().parse_args(recorded_override["argv"])
+    assert parsed_override.render == "headless"
+    assert parsed_override.ticks == 1
+
+    # 2. Extra args without --render still receive the macos-metal default.
+    res_fps = generate_macos_app_bundle(
+        manifest,
+        applications_dir=tmp_path / "AppsFps",
+        runtime_executable=runtime_exe,
+        extra_args=("--fps", "60"),
+        compile_launcher=False,
+    )
+    cfg_fps = json.loads(res_fps.launcher_config_path.read_text(encoding="utf-8"))
+    assert cfg_fps["extra_args"] == ["--render", "macos-metal", "--fps", "60"]
+
+    # 3. Explicit --render override (split or equals form) is respected without duplication.
+    res_scene = generate_macos_app_bundle(
+        manifest,
+        applications_dir=tmp_path / "AppsScene",
+        runtime_executable=runtime_exe,
+        extra_args=("--render", "macos-scene"),
+        compile_launcher=False,
+    )
+    cfg_scene = json.loads(res_scene.launcher_config_path.read_text(encoding="utf-8"))
+    assert cfg_scene["extra_args"] == ["--render", "macos-scene"]
+
+    res_eq = generate_macos_app_bundle(
+        manifest,
+        applications_dir=tmp_path / "AppsEq",
+        runtime_executable=runtime_exe,
+        extra_args=("--render=headless",),
+        compile_launcher=False,
+    )
+    cfg_eq = json.loads(res_eq.launcher_config_path.read_text(encoding="utf-8"))
+    assert cfg_eq["extra_args"] == ["--render=headless"]
+
+
