@@ -52,7 +52,10 @@ from luvatrix_core.core.host_broker import (
 )
 from luvatrix_core.core.process_ipc import (
     IPC_PROTOCOL_V3,
+    AssetStore,
+    RpcContext as IpcRpcContext,
     RpcDispatcher,
+    RpcRequest as IpcRpcRequest,
     attach_rpc_registry,
     validate_envelope,
 )
@@ -931,6 +934,7 @@ class OutboundAiRpcWireAndDispatcherTests(unittest.TestCase):
     def test_attach_rpc_registry_integration_with_process_ipc_dispatcher(self) -> None:
         dispatcher = RpcDispatcher()
         attach_rpc_registry(dispatcher, self.rpc_registry)
+        asset_store = AssetStore()
 
         class _FakeAppCtx:
             def __init__(self, caps: set[str]) -> None:
@@ -940,51 +944,111 @@ class OutboundAiRpcWireAndDispatcherTests(unittest.TestCase):
                 return cap in self._caps
 
         # Denied through RpcDispatcher when app lacks ai.sample.
-        denied_wire = dispatcher.handle_envelope(
-            {
-                "v": 3,
-                "type": "app.rpc_request",
-                "req_id": "d0",
-                "method": "ai.sample",
-                "params": {"prompt": "hi", "provider": "ollama", "max_tokens": 32},
-            },
-            app_id="dev.alec.ipc",
-            ctx=_FakeAppCtx(set()),
-        )
+        denied_wire = dispatcher.dispatch(
+            IpcRpcRequest(
+                req_id="d0",
+                method="ai.sample",
+                params={"prompt": "hi", "provider": "ollama", "max_tokens": 32},
+            ),
+            IpcRpcContext(
+                ctx=_FakeAppCtx(set()),  # type: ignore[arg-type]
+                req_id="d0",
+                method="ai.sample",
+                asset_store=asset_store,
+                app_id="dev.alec.ipc",
+            ),
+        ).to_wire()
         validate_envelope(denied_wire, expected_version=IPC_PROTOCOL_V3, direction="host_to_app")
         self.assertEqual(denied_wire["status"], "DENIED")
 
         # Allowed through RpcDispatcher when app has ai.sample.
-        ok_wire = dispatcher.handle_envelope(
-            {
-                "v": 3,
-                "type": "app.rpc_request",
-                "req_id": "d1",
-                "method": "ai.sample",
-                "params": {"prompt": "ipc-ok", "provider": "ollama", "max_tokens": 32},
-            },
-            app_id="dev.alec.ipc",
-            ctx=_FakeAppCtx({AI_SAMPLE_CAPABILITY}),
-        )
+        ok_wire = dispatcher.dispatch(
+            IpcRpcRequest(
+                req_id="d1",
+                method="ai.sample",
+                params={"prompt": "ipc-ok", "provider": "ollama", "max_tokens": 32},
+            ),
+            IpcRpcContext(
+                ctx=_FakeAppCtx({AI_SAMPLE_CAPABILITY}),  # type: ignore[arg-type]
+                req_id="d1",
+                method="ai.sample",
+                asset_store=asset_store,
+                app_id="dev.alec.ipc",
+            ),
+        ).to_wire()
         validate_envelope(ok_wire, expected_version=IPC_PROTOCOL_V3, direction="host_to_app")
         self.assertEqual(ok_wire["status"], "OK")
         self.assertEqual(ok_wire["result"]["text"], "ollama:ipc-ok")
 
         # ai.list_providers through RpcDispatcher works cleanly too.
-        list_wire = dispatcher.handle_envelope(
-            {
-                "v": 3,
-                "type": "app.rpc_request",
-                "req_id": "d2",
-                "method": "ai.list_providers",
-                "params": {},
-            },
-            app_id="dev.alec.ipc",
-            ctx=_FakeAppCtx({AI_SAMPLE_CAPABILITY}),
-        )
+        list_wire = dispatcher.dispatch(
+            IpcRpcRequest(req_id="d2", method="ai.list_providers", params={}),
+            IpcRpcContext(
+                ctx=_FakeAppCtx({AI_SAMPLE_CAPABILITY}),  # type: ignore[arg-type]
+                req_id="d2",
+                method="ai.list_providers",
+                asset_store=asset_store,
+                app_id="dev.alec.ipc",
+            ),
+        ).to_wire()
         validate_envelope(list_wire, expected_version=IPC_PROTOCOL_V3, direction="host_to_app")
         self.assertEqual(list_wire["status"], "OK")
         self.assertGreaterEqual(len(list_wire["result"]["providers"]), 1)
+
+    def test_scoped_ai_capability_and_stdlib_loopback_http_transport(self) -> None:
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+
+        # Scoped capability ai.sample:ollama allows ollama and blocks anthropic (and filters list_providers).
+        scoped_visible = self.broker.list_providers(
+            "dev.alec.scoped",
+            granted_capabilities={"ai.sample:ollama"},
+        )
+        self.assertEqual([p.provider_id for p in scoped_visible], ["ollama"])
+        scoped_resp = self.broker.sample(
+            "dev.alec.scoped",
+            AiSampleRequest(prompt="scoped", provider="ollama", max_tokens=32),
+            granted_capabilities={"ai.sample:ollama"},
+        )
+        self.assertEqual(scoped_resp.text, "ollama:scoped")
+
+        # Exercise the real stdlib default_loopback_json_post transport against an ephemeral 127.0.0.1 server.
+        class _Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                reply = json.dumps(
+                    {
+                        "model": body.get("model", "llama3.2"),
+                        "message": {"role": "assistant", "content": f"real-http:{body['messages'][-1]['content']}"},
+                        "done": True,
+                        "prompt_eval_count": 2,
+                        "eval_count": 3,
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                self.wfile.write(reply)
+
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                _ = (format, args)
+
+        server = HTTPServer(("127.0.0.1", 0), _Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            real_ollama = OllamaLocalAdapter(base_url=f"http://127.0.0.1:{port}")
+            real_resp = real_ollama.sample(AiSampleRequest(prompt="loopback-live", max_tokens=32), timeout_s=5.0)
+            self.assertEqual(real_resp.provider, "ollama")
+            self.assertEqual(real_resp.text, "real-http:loopback-live")
+            self.assertEqual(real_resp.usage, {"input_tokens": 2, "output_tokens": 3, "total_tokens": 5})
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2.0)
 
 
 class AiBrokerLazyImportIsolationTests(unittest.TestCase):
