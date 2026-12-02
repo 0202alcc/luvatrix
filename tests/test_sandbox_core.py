@@ -278,6 +278,26 @@ class SanitizedEnvTests(unittest.TestCase):
                 with self.assertRaises(SandboxPolicyError):
                     SandboxPolicy(app_id="dev.luvatrix.test", app_dir=app_dir, allow_env=(name,))
 
+    def test_build_sanitized_env_defaults_and_authoritative_luvatrix_vars(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            app_dir = Path(td) / "app"
+            py_dir = Path(td) / "pylib"
+            app_dir.mkdir()
+            py_dir.mkdir()
+            policy = SandboxPolicy(app_id="dev.luvatrix.defaults", app_dir=app_dir)
+            sanitized = build_sanitized_env(
+                policy,
+                host_env={"PATH": ".:relative/bin", "PYTHONPATH": "/host/evil"},
+                extra_env={"LUVATRIX_APP_ID": "spoofed", "CUSTOM_HOST_FLAG": "yes"},
+                python_paths=[py_dir],
+            )
+            self.assertEqual(sanitized["PATH"], "/usr/bin:/bin:/usr/sbin:/sbin")
+            self.assertEqual(sanitized["LANG"], "C.UTF-8")
+            self.assertEqual(sanitized["PYTHONPATH"], str(py_dir.resolve()))
+            self.assertEqual(sanitized["LUVATRIX_APP_ID"], "dev.luvatrix.defaults")
+            self.assertEqual(sanitized["CUSTOM_HOST_FLAG"], "yes")
+            self.assertNotIn("TMPDIR", sanitized)
+
     def test_spawned_child_process_never_receives_host_secrets(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             app_dir = Path(td) / "app"
@@ -401,6 +421,10 @@ class FailClosedAndRegistryTests(unittest.TestCase):
                 assert proc.proc.stdout is not None
                 self.assertEqual(proc.proc.stdout.read().strip(), "ok")
                 proc.wait(timeout=5.0)
+                first_stop = proc.stop()
+                second_stop = proc.stop()
+                self.assertEqual(first_stop, second_stop)
+                self.assertTrue(first_stop.already_exited)
             self.assertEqual(high.events, ["prepare", "post_spawn", "on_terminate", "cleanup"])
             self.assertEqual(len(high.spawned_pids), 1)
 
@@ -424,20 +448,55 @@ class FailClosedAndRegistryTests(unittest.TestCase):
             self.assertEqual(len(failing.spawned_pids), 1)
             self.assertTrue(_wait_pid_dead(failing.spawned_pids[0], timeout_s=2.0))
 
+    def test_spawn_failure_and_reserved_popen_kwargs_run_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            app_dir = Path(td)
+            registry = SandboxBackendRegistry()
+            stub = _StubSandboxBackend("cleanup-check")
+            registry.register(stub)
+            launcher = ProcessSandboxLauncher(registry=registry)
+            policy = SandboxPolicy(app_id="dev.luvatrix.spawn_err", app_dir=app_dir, fail_closed=True)
+
+            with self.assertRaises(FileNotFoundError):
+                launcher.launch(["/nonexistent/luvatrix-binary-xyz"], policy=policy)
+            self.assertIn("cleanup", stub.events)
+
+            cleanup_called = False
+
+            def _mark_cleanup() -> None:
+                nonlocal cleanup_called
+                cleanup_called = True
+
+            prepared = PreparedSandboxLaunch(
+                backend_name="bad-kwargs",
+                command=(sys.executable, "-c", "pass"),
+                env={},
+                cwd=app_dir,
+                sandboxed=True,
+                popen_kwargs={"shell": True},
+                cleanup=_mark_cleanup,
+            )
+            supervisor = ProcessGroupSupervisor()
+            with self.assertRaises(SandboxPolicyError):
+                supervisor.spawn(prepared, policy=policy)
+            self.assertTrue(cleanup_called)
+
 
 @unittest.skipUnless(os.name == "posix", "POSIX process-group isolation tests")
 class ProcessGroupSupervisionTests(unittest.TestCase):
     def _spawn_grandchild_script(self, *, ignore_sigterm: bool, child_crashes: bool) -> str:
         grandchild_lines = [
-            "import signal, time",
+            "import signal, sys, time",
             "signal.signal(signal.SIGTERM, signal.SIG_IGN)" if ignore_sigterm else "pass",
+            "print('READY', flush=True)",
             "time.sleep(60)",
         ]
         grandchild_code = "; ".join(grandchild_lines)
         parent_lines = [
             "import json, os, signal, subprocess, sys, time",
             "signal.signal(signal.SIGTERM, signal.SIG_IGN)" if ignore_sigterm else "pass",
-            f"gc = subprocess.Popen([sys.executable, '-c', {grandchild_code!r}])",
+            f"gc = subprocess.Popen([sys.executable, '-c', {grandchild_code!r}], stdout=subprocess.PIPE, text=True)",
+            "assert gc.stdout is not None and gc.stdout.readline().strip() == 'READY'",
             "print(json.dumps({'child_pid': os.getpid(), 'child_pgid': os.getpgrp(), 'grandchild_pid': gc.pid}), flush=True)",
         ]
         if child_crashes:
