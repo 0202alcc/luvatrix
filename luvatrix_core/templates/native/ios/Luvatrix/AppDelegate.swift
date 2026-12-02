@@ -431,6 +431,13 @@ final class LuvatrixTouchCaptureView: UIView {
         }
     }
 
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if LuvatrixWebViewBridge.shared.containsPoint(point, in: self) {
+            return nil
+        }
+        return super.hitTest(point, with: event)
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         emit(touches, phase: "down")
     }
@@ -490,6 +497,7 @@ final class LuvatrixTouchCaptureView: UIView {
         displayLinkTelemetry?.start()
 
         if let keyWindow = currentKeyWindow() {
+            self.window = keyWindow
             let capture = LuvatrixTouchCaptureView(frame: keyWindow.bounds)
             keyWindow.addSubview(capture)
             print("[ios-hdi] native touch capture installed frame=\(keyWindow.bounds)")

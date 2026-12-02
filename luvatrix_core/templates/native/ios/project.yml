@@ -20,6 +20,7 @@ targets:
     info:
       path: Luvatrix/Info.plist
       properties:
+        CFBundleDisplayName: "$(LUVATRIX_DISPLAY_NAME)"
         UILaunchScreen: {}
         LSApplicationCategoryType: public.app-category.games
         LSSupportsGameMode: true
@@ -31,6 +32,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.luvatrix.app
+        LUVATRIX_DISPLAY_NAME: Luvatrix
         DEVELOPMENT_TEAM: BZPRW82LJM
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: Luvatrix/Luvatrix.entitlements
@@ -57,6 +59,7 @@ targets:
       - framework: Python/PythonSupport.xcframework
         embed: true
         codeSign: true
+      - sdk: WebKit.framework
 
     preBuildScripts:
       - name: Verify PyPackages

@@ -1,0 +1,907 @@
+import Foundation
+import UIKit
+import WebKit
+
+private struct _WebViewConfig: Sendable {
+    let x: Double
+    let y: Double
+    let width: Double
+    let height: Double
+    let url: String
+    let redirectPrefix: String
+    let persistent: Bool
+    let inAppHosts: [String]?
+    let openExternalLinks: Bool
+    let allowBackForwardGestures: Bool
+    let customUserAgent: String
+    let inspectable: Bool
+    let fillWindow: Bool
+    let backgroundColorHex: String
+
+    static func parse(json: String) -> _WebViewConfig? {
+        guard let data = json.data(using: .utf8),
+              let raw = try? JSONSerialization.jsonObject(with: data, options: []),
+              let dict = raw as? [String: Any] else {
+            return nil
+        }
+        let hosts: [String]?
+        if let rawHosts = dict["in_app_hosts"] as? [Any] {
+            hosts = rawHosts.compactMap { $0 as? String }
+        } else {
+            hosts = nil
+        }
+        return _WebViewConfig(
+            x: (dict["x"] as? NSNumber)?.doubleValue ?? 0.0,
+            y: (dict["y"] as? NSNumber)?.doubleValue ?? 0.0,
+            width: (dict["width"] as? NSNumber)?.doubleValue ?? 0.0,
+            height: (dict["height"] as? NSNumber)?.doubleValue ?? 0.0,
+            url: (dict["url"] as? String) ?? "",
+            redirectPrefix: (dict["redirect_prefix"] as? String) ?? "",
+            persistent: (dict["persistent"] as? Bool) ?? true,
+            inAppHosts: hosts,
+            openExternalLinks: (dict["open_external_links"] as? Bool) ?? true,
+            allowBackForwardGestures: (dict["allow_back_forward_gestures"] as? Bool) ?? true,
+            customUserAgent: (dict["custom_user_agent"] as? String) ?? "",
+            inspectable: (dict["inspectable"] as? Bool) ?? true,
+            fillWindow: (dict["fill_window"] as? Bool) ?? false,
+            backgroundColorHex: (dict["background_color"] as? String) ?? "#FAFAFA"
+        )
+    }
+}
+
+private struct _WebViewSnapshot: Sendable {
+    var url: String
+    var title: String
+    var canGoBack: Bool
+    var canGoForward: Bool
+    var visible: Bool
+}
+
+private enum _NavDecision: String {
+    case allow
+    case openExternal = "open_external"
+    case block
+    case redirect
+}
+
+private enum _WebViewPolicy {
+    private static let inlineSchemes: Set<String> = ["about", "blob", "data", "javascript"]
+    private static let httpSchemes: Set<String> = ["http", "https"]
+    private static let defaultExternalSchemes: Set<String> = ["mailto"]
+
+    static func isDebugLoggingEnabled() -> Bool {
+        guard let raw = getenv("LUVATRIX_WEBVIEW_DEBUG"),
+              let val = String(validatingUTF8: raw)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+            return false
+        }
+        return val == "1" || val == "true" || val == "yes"
+    }
+
+    static func sanitizedURLForLog(_ urlString: String?) -> String {
+        guard let raw = urlString?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return "<empty>"
+        }
+        guard let comps = URLComponents(string: raw), let scheme = comps.scheme?.lowercased(), !scheme.isEmpty else {
+            return "<unknown>"
+        }
+        if httpSchemes.contains(scheme) {
+            let host = (comps.host ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let port = comps.port.map { ":\($0)" } ?? ""
+            let path = comps.path.isEmpty ? "/" : comps.path
+            return "\(scheme)://\(host)\(port)\(path)"
+        }
+        return "\(scheme):"
+    }
+
+    static func hostMatchesPattern(host: String, pattern: String) -> Bool {
+        let normHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        let normPattern = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        if normHost.isEmpty || normPattern.isEmpty {
+            return false
+        }
+        if normPattern.hasPrefix("*.") {
+            let suffix = String(normPattern.dropFirst(2))
+            if suffix.isEmpty || suffix.contains("*") || suffix.contains(where: { $0.isWhitespace }) {
+                return false
+            }
+            return normHost.hasSuffix("." + suffix) && normHost.count > suffix.count + 1
+        }
+        if normPattern.contains("*") {
+            return false
+        }
+        return normHost == normPattern
+    }
+
+    static func classifyNavigation(
+        url: String?,
+        inAppHosts: [String]?,
+        openExternalLinks: Bool,
+        redirectPrefix: String?,
+        isNewWindow: Bool,
+        isUserLink: Bool,
+        httpMethod: String
+    ) -> _NavDecision {
+        guard let raw = url?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              !raw.contains(where: { $0.isWhitespace }) else {
+            return .block
+        }
+        if let prefix = redirectPrefix, !prefix.isEmpty, raw.hasPrefix(prefix) {
+            return .redirect
+        }
+        guard let comps = URLComponents(string: raw),
+              let scheme = comps.scheme?.lowercased(),
+              !scheme.isEmpty else {
+            return .block
+        }
+        if inlineSchemes.contains(scheme) {
+            return .allow
+        }
+        if httpSchemes.contains(scheme) {
+            let host = (comps.host ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+                .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            if host.isEmpty {
+                return .block
+            }
+            let normalizedMethod = httpMethod.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let effectiveMethod = normalizedMethod.isEmpty ? "GET" : normalizedMethod
+            // Keep non-link navigations (OAuth redirects, back/forward, reloads) and
+            // non-GET requests (POST form submissions) inside the WebView.
+            if !isUserLink || effectiveMethod != "GET" {
+                return .allow
+            }
+            guard let hosts = inAppHosts else {
+                if isNewWindow {
+                    return openExternalLinks ? .openExternal : .block
+                }
+                return .allow
+            }
+            if hosts.contains(where: { hostMatchesPattern(host: host, pattern: $0) }) {
+                return .allow
+            }
+            return openExternalLinks ? .openExternal : .block
+        }
+        if defaultExternalSchemes.contains(scheme) {
+            return openExternalLinks ? .openExternal : .block
+        }
+        return .block
+    }
+
+    static func parseColor(_ hex: String) -> UIColor {
+        var cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("#") {
+            cleaned.removeFirst()
+        }
+        if cleaned.count == 6, let rgb = UInt64(cleaned, radix: 16) {
+            let r = CGFloat((rgb >> 16) & 0xFF) / 255.0
+            let g = CGFloat((rgb >> 8) & 0xFF) / 255.0
+            let b = CGFloat(rgb & 0xFF) / 255.0
+            return UIColor(red: r, green: g, blue: b, alpha: 1.0)
+        }
+        if cleaned.count == 8, let rgba = UInt64(cleaned, radix: 16) {
+            let r = CGFloat((rgba >> 24) & 0xFF) / 255.0
+            let g = CGFloat((rgba >> 16) & 0xFF) / 255.0
+            let b = CGFloat((rgba >> 8) & 0xFF) / 255.0
+            let a = CGFloat(rgba & 0xFF) / 255.0
+            return UIColor(red: r, green: g, blue: b, alpha: a)
+        }
+        return UIColor(red: 250.0 / 255.0, green: 250.0 / 255.0, blue: 250.0 / 255.0, alpha: 1.0)
+    }
+}
+
+@MainActor
+private final class _ManagedWebView: NSObject, WKNavigationDelegate, WKUIDelegate {
+    let viewId: String
+    let webView: WKWebView
+    let config: _WebViewConfig
+    private weak var bridge: LuvatrixWebViewBridge?
+    private var observations: [NSKeyValueObservation] = []
+    private var lastReportedURL: String = ""
+    private var lastReportedTitle: String = ""
+
+    init(viewId: String, config: _WebViewConfig, bridge: LuvatrixWebViewBridge) {
+        self.viewId = viewId
+        self.config = config
+        self.bridge = bridge
+
+        let wkConfig = WKWebViewConfiguration()
+        wkConfig.websiteDataStore = config.persistent
+            ? WKWebsiteDataStore.default()
+            : WKWebsiteDataStore.nonPersistent()
+        wkConfig.allowsInlineMediaPlayback = true
+
+        let initialFrame = CGRect(
+            x: config.x,
+            y: config.y,
+            width: max(1.0, config.width),
+            height: max(1.0, config.height)
+        )
+        let wk = WKWebView(frame: initialFrame, configuration: wkConfig)
+        wk.allowsBackForwardNavigationGestures = config.allowBackForwardGestures
+        if #available(iOS 16.4, *) {
+            wk.isInspectable = config.inspectable
+        }
+        if !config.customUserAgent.isEmpty {
+            wk.customUserAgent = config.customUserAgent
+        }
+        self.webView = wk
+        super.init()
+
+        wk.navigationDelegate = self
+        wk.uiDelegate = self
+        attachToRootViewController()
+        installObservers()
+
+        if !config.url.isEmpty {
+            navigate(urlString: config.url)
+        }
+    }
+
+    private func attachToRootViewController() {
+        guard let rootVC = Self.rootViewController(), let hostView = rootVC.view else {
+            print("[ios-webview] warning: rootViewController unavailable when attaching WKWebView")
+            return
+        }
+        let bgColor = _WebViewPolicy.parseColor(config.backgroundColorHex)
+        hostView.backgroundColor = bgColor
+        webView.isOpaque = true
+        webView.backgroundColor = bgColor
+        webView.scrollView.backgroundColor = bgColor
+
+        hostView.addSubview(webView)
+        hostView.bringSubviewToFront(webView)
+
+        if config.fillWindow {
+            webView.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                webView.topAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.topAnchor),
+                webView.bottomAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.bottomAnchor),
+                webView.leadingAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.leadingAnchor),
+                webView.trailingAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.trailingAnchor),
+            ])
+        } else {
+            webView.translatesAutoresizingMaskIntoConstraints = true
+            webView.frame = CGRect(
+                x: config.x,
+                y: config.y,
+                width: config.width,
+                height: config.height
+            )
+        }
+    }
+
+    private func installObservers() {
+        observations.append(webView.observe(\.canGoBack, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.syncSnapshot(emitNavState: true)
+            }
+        })
+        observations.append(webView.observe(\.canGoForward, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.syncSnapshot(emitNavState: true)
+            }
+        })
+        observations.append(webView.observe(\.url, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.syncSnapshot(emitNavState: false)
+            }
+        })
+        observations.append(webView.observe(\.title, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.syncSnapshot(emitNavState: false)
+            }
+        })
+    }
+
+    func navigate(urlString: String) {
+        guard let target = URL(string: urlString) else {
+            return
+        }
+        webView.load(URLRequest(url: target))
+    }
+
+    func reload() {
+        webView.reload()
+    }
+
+    func goBack() {
+        if webView.canGoBack {
+            webView.goBack()
+        }
+    }
+
+    func goForward() {
+        if webView.canGoForward {
+            webView.goForward()
+        }
+    }
+
+    func setFrame(x: Double, y: Double, width: Double, height: Double) {
+        if config.fillWindow {
+            return
+        }
+        webView.frame = CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    func setVisible(_ visible: Bool) {
+        webView.isHidden = !visible
+        syncSnapshot(emitNavState: false)
+    }
+
+    func destroy() {
+        observations.removeAll()
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.stopLoading()
+        webView.removeFromSuperview()
+    }
+
+    private func syncSnapshot(emitNavState: Bool) {
+        let currentURL = webView.url?.absoluteString ?? ""
+        let currentTitle = webView.title ?? ""
+        let canBack = webView.canGoBack
+        let canForward = webView.canGoForward
+        let visible = !webView.isHidden
+
+        bridge?.updateSnapshot(
+            viewId: viewId,
+            snapshot: _WebViewSnapshot(
+                url: currentURL,
+                title: currentTitle,
+                canGoBack: canBack,
+                canGoForward: canForward,
+                visible: visible
+            )
+        )
+        if !currentURL.isEmpty && currentURL != lastReportedURL {
+            lastReportedURL = currentURL
+            bridge?.enqueueEvent(["type": "url_change", "view_id": viewId, "url": currentURL])
+        }
+        if !currentTitle.isEmpty && currentTitle != lastReportedTitle {
+            lastReportedTitle = currentTitle
+            bridge?.enqueueEvent(["type": "title_change", "view_id": viewId, "title": currentTitle])
+        }
+        if emitNavState {
+            bridge?.enqueueEvent(["type": "navigation_state", "view_id": viewId])
+        }
+    }
+
+    private func openExternalURL(_ urlString: String) {
+        guard let url = URL(string: urlString) else {
+            return
+        }
+        UIApplication.shared.open(url, options: [:], completionHandler: nil)
+    }
+
+    private func debugLogNav(
+        stage: String,
+        navigationAction: WKNavigationAction,
+        mainFrame: Bool,
+        newWindow: Bool,
+        url: String,
+        decision: _NavDecision
+    ) {
+        guard _WebViewPolicy.isDebugLoggingEnabled() else { return }
+        let method = (navigationAction.request.httpMethod ?? "GET").uppercased()
+        let sanitized = _WebViewPolicy.sanitizedURLForLog(url)
+        print(
+            "[luvatrix] webview nav: stage=\(stage) nav_type=\(navigationAction.navigationType.rawValue) " +
+            "method=\(method) main_frame=\(mainFrame) new_window=\(newWindow) " +
+            "url=\(sanitized) decision=\(decision.rawValue)"
+        )
+    }
+
+    private func logNavigationFailure(stage: String, webView: WKWebView, error: Error) {
+        let nsError = error as NSError
+        if nsError.code == NSURLErrorCancelled {
+            return
+        }
+        let sanitized = _WebViewPolicy.sanitizedURLForLog(webView.url?.absoluteString)
+        print(
+            "[luvatrix] webview navigation failed (\(stage)): domain=\(nsError.domain) " +
+            "code=\(nsError.code) url=\(sanitized) desc=\(nsError.localizedDescription)"
+        )
+    }
+
+    // MARK: - WKNavigationDelegate
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction
+    ) async -> WKNavigationActionPolicy {
+        let urlString = navigationAction.request.url?.absoluteString ?? ""
+        let httpMethod = (navigationAction.request.httpMethod ?? "GET")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        let isUserLink = (navigationAction.navigationType == .linkActivated)
+
+        if !config.redirectPrefix.isEmpty && urlString.hasPrefix(config.redirectPrefix) {
+            debugLogNav(
+                stage: "decidePolicy",
+                navigationAction: navigationAction,
+                mainFrame: true,
+                newWindow: false,
+                url: urlString,
+                decision: .redirect
+            )
+            bridge?.enqueueEvent(["type": "redirect", "view_id": viewId, "url": urlString])
+            return .cancel
+        }
+
+        let targetFrame = navigationAction.targetFrame
+        let isNewWindow = (targetFrame == nil)
+        let isSubframe = (targetFrame != nil && !(targetFrame?.isMainFrame ?? true))
+
+        if isSubframe {
+            let decision = _WebViewPolicy.classifyNavigation(
+                url: urlString,
+                inAppHosts: nil,
+                openExternalLinks: false,
+                redirectPrefix: nil,
+                isNewWindow: false,
+                isUserLink: false,
+                httpMethod: httpMethod
+            )
+            debugLogNav(
+                stage: "decidePolicy",
+                navigationAction: navigationAction,
+                mainFrame: false,
+                newWindow: false,
+                url: urlString,
+                decision: decision
+            )
+            return decision == .allow ? .allow : .cancel
+        }
+
+        if navigationAction.navigationType != .linkActivated || httpMethod != "GET" {
+            let decision = _WebViewPolicy.classifyNavigation(
+                url: urlString,
+                inAppHosts: config.inAppHosts,
+                openExternalLinks: config.openExternalLinks,
+                redirectPrefix: config.redirectPrefix.isEmpty ? nil : config.redirectPrefix,
+                isNewWindow: isNewWindow,
+                isUserLink: false,
+                httpMethod: httpMethod
+            )
+            debugLogNav(
+                stage: "decidePolicy",
+                navigationAction: navigationAction,
+                mainFrame: !isNewWindow,
+                newWindow: isNewWindow,
+                url: urlString,
+                decision: decision
+            )
+            if decision == .redirect {
+                bridge?.enqueueEvent(["type": "redirect", "view_id": viewId, "url": urlString])
+                return .cancel
+            }
+            return decision == .allow ? .allow : .cancel
+        }
+
+        if config.inAppHosts != nil || isNewWindow {
+            let decision = _WebViewPolicy.classifyNavigation(
+                url: urlString,
+                inAppHosts: config.inAppHosts,
+                openExternalLinks: config.openExternalLinks,
+                redirectPrefix: config.redirectPrefix.isEmpty ? nil : config.redirectPrefix,
+                isNewWindow: isNewWindow,
+                isUserLink: isUserLink,
+                httpMethod: httpMethod
+            )
+            debugLogNav(
+                stage: "decidePolicy",
+                navigationAction: navigationAction,
+                mainFrame: !isNewWindow,
+                newWindow: isNewWindow,
+                url: urlString,
+                decision: decision
+            )
+            switch decision {
+            case .redirect:
+                bridge?.enqueueEvent(["type": "redirect", "view_id": viewId, "url": urlString])
+                return .cancel
+            case .allow:
+                return .allow
+            case .openExternal:
+                openExternalURL(urlString)
+                return .cancel
+            case .block:
+                return .cancel
+            }
+        }
+
+        debugLogNav(
+            stage: "decidePolicy",
+            navigationAction: navigationAction,
+            mainFrame: true,
+            newWindow: false,
+            url: urlString,
+            decision: .allow
+        )
+        return .allow
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        syncSnapshot(emitNavState: true)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        syncSnapshot(emitNavState: true)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        logNavigationFailure(stage: "provisional", webView: webView, error: error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        logNavigationFailure(stage: "committed", webView: webView, error: error)
+    }
+
+    // MARK: - WKUIDelegate
+
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        let urlString = navigationAction.request.url?.absoluteString ?? ""
+        let httpMethod = (navigationAction.request.httpMethod ?? "GET")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        let isUserLink = (navigationAction.navigationType == .linkActivated)
+        let decision = _WebViewPolicy.classifyNavigation(
+            url: urlString,
+            inAppHosts: config.inAppHosts,
+            openExternalLinks: config.openExternalLinks,
+            redirectPrefix: config.redirectPrefix.isEmpty ? nil : config.redirectPrefix,
+            isNewWindow: true,
+            isUserLink: isUserLink,
+            httpMethod: httpMethod
+        )
+        debugLogNav(
+            stage: "createWebView",
+            navigationAction: navigationAction,
+            mainFrame: false,
+            newWindow: true,
+            url: urlString,
+            decision: decision
+        )
+        switch decision {
+        case .redirect:
+            bridge?.enqueueEvent(["type": "redirect", "view_id": viewId, "url": urlString])
+        case .allow:
+            webView.load(navigationAction.request)
+        case .openExternal:
+            openExternalURL(urlString)
+        case .block:
+            break
+        }
+        return nil
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo
+    ) async {
+        guard let presenter = Self.topViewController() else {
+            return
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in
+                continuation.resume()
+            })
+            presenter.present(alert, animated: true)
+        }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo
+    ) async -> Bool {
+        guard let presenter = Self.topViewController() else {
+            return false
+        }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in
+                continuation.resume(returning: false)
+            })
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in
+                continuation.resume(returning: true)
+            })
+            presenter.present(alert, animated: true)
+        }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo
+    ) async -> String? {
+        guard let presenter = Self.topViewController() else {
+            return nil
+        }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+            let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+            alert.addTextField { textField in
+                textField.text = defaultText
+            }
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in
+                continuation.resume(returning: nil)
+            })
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak alert] _ in
+                continuation.resume(returning: alert?.textFields?.first?.text)
+            })
+            presenter.present(alert, animated: true)
+        }
+    }
+
+    // MARK: - Window / ViewController lookup
+
+    static func rootViewController() -> UIViewController? {
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+        let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first
+        return window?.rootViewController
+    }
+
+    static func topViewController() -> UIViewController? {
+        var current = rootViewController()
+        while let presented = current?.presentedViewController {
+            current = presented
+        }
+        return current
+    }
+}
+
+@MainActor
+private final class _MainActorWebViewStore {
+    static let shared = _MainActorWebViewStore()
+    var views: [String: _ManagedWebView] = [:]
+
+    func containsPoint(_ point: CGPoint, in view: UIView) -> Bool {
+        if let rootVC = _ManagedWebView.rootViewController(), rootVC.presentedViewController != nil {
+            return true
+        }
+        for managed in views.values {
+            if managed.webView.isHidden || managed.webView.superview == nil {
+                continue
+            }
+            if managed.config.fillWindow {
+                return true
+            }
+            let local = managed.webView.convert(point, from: view)
+            if managed.webView.bounds.contains(local) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+/// Native iOS WKWebView host bridge callable from Python (via rubicon-objc)
+/// on the background `run_loop` thread while keeping all UIKit/WebKit access
+/// on `DispatchQueue.main` without blocking the Python GIL.
+@objc(LuvatrixWebViewBridge)
+public final class LuvatrixWebViewBridge: NSObject, @unchecked Sendable {
+    @objc public static let shared = LuvatrixWebViewBridge()
+
+    private let stateLock = NSLock()
+    private var nextId: Int = 1
+    private var snapshots: [String: _WebViewSnapshot] = [:]
+    private var pendingEvents: [[String: String]] = []
+
+    private override init() {
+        super.init()
+    }
+
+    private func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                work()
+            }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    work()
+                }
+            }
+        }
+    }
+
+    fileprivate func updateSnapshot(viewId: String, snapshot: _WebViewSnapshot) {
+        stateLock.lock()
+        snapshots[viewId] = snapshot
+        stateLock.unlock()
+    }
+
+    fileprivate func enqueueEvent(_ event: [String: String]) {
+        stateLock.lock()
+        pendingEvents.append(event)
+        stateLock.unlock()
+    }
+
+    @MainActor
+    public func containsPoint(_ point: CGPoint, in view: UIView) -> Bool {
+        return _MainActorWebViewStore.shared.containsPoint(point, in: view)
+    }
+
+    @objc(hasActiveWebViews)
+    public func hasActiveWebViews() -> Bool {
+        stateLock.lock()
+        let active = snapshots.values.contains { $0.visible }
+        stateLock.unlock()
+        return active
+    }
+
+    @objc(createWebView:)
+    public func createWebView(_ configJson: String) -> String {
+        guard let config = _WebViewConfig.parse(json: configJson) else {
+            return ""
+        }
+        stateLock.lock()
+        let viewId = "wv-\(nextId)"
+        nextId += 1
+        snapshots[viewId] = _WebViewSnapshot(
+            url: config.url,
+            title: "",
+            canGoBack: false,
+            canGoForward: false,
+            visible: true
+        )
+        stateLock.unlock()
+
+        onMain { [weak self] in
+            guard let self else { return }
+            let managed = _ManagedWebView(viewId: viewId, config: config, bridge: self)
+            _MainActorWebViewStore.shared.views[viewId] = managed
+        }
+        return viewId
+    }
+
+    @objc(navigate:url:)
+    public func navigate(_ viewId: String, url: String) {
+        stateLock.lock()
+        if var snap = snapshots[viewId] {
+            snap.url = url
+            snapshots[viewId] = snap
+        }
+        stateLock.unlock()
+
+        onMain {
+            _MainActorWebViewStore.shared.views[viewId]?.navigate(urlString: url)
+        }
+    }
+
+    @objc(reload:)
+    public func reload(_ viewId: String) {
+        onMain {
+            _MainActorWebViewStore.shared.views[viewId]?.reload()
+        }
+    }
+
+    @objc(goBack:)
+    public func goBack(_ viewId: String) {
+        onMain {
+            _MainActorWebViewStore.shared.views[viewId]?.goBack()
+        }
+    }
+
+    @objc(goForward:)
+    public func goForward(_ viewId: String) {
+        onMain {
+            _MainActorWebViewStore.shared.views[viewId]?.goForward()
+        }
+    }
+
+    @objc(canGoBack:)
+    public func canGoBack(_ viewId: String) -> Bool {
+        stateLock.lock()
+        let result = snapshots[viewId]?.canGoBack ?? false
+        stateLock.unlock()
+        return result
+    }
+
+    @objc(canGoForward:)
+    public func canGoForward(_ viewId: String) -> Bool {
+        stateLock.lock()
+        let result = snapshots[viewId]?.canGoForward ?? false
+        stateLock.unlock()
+        return result
+    }
+
+    @objc(currentURL:)
+    public func currentURL(_ viewId: String) -> String {
+        stateLock.lock()
+        let result = snapshots[viewId]?.url ?? ""
+        stateLock.unlock()
+        return result
+    }
+
+    @objc(currentTitle:)
+    public func currentTitle(_ viewId: String) -> String {
+        stateLock.lock()
+        let result = snapshots[viewId]?.title ?? ""
+        stateLock.unlock()
+        return result
+    }
+
+    @objc(setFrame:x:y:width:height:)
+    public func setFrame(_ viewId: String, x: Double, y: Double, width: Double, height: Double) {
+        onMain {
+            _MainActorWebViewStore.shared.views[viewId]?.setFrame(x: x, y: y, width: width, height: height)
+        }
+    }
+
+    @objc(setVisible:visible:)
+    public func setVisible(_ viewId: String, visible: Bool) {
+        stateLock.lock()
+        if var snap = snapshots[viewId] {
+            snap.visible = visible
+            snapshots[viewId] = snap
+        }
+        stateLock.unlock()
+
+        onMain {
+            _MainActorWebViewStore.shared.views[viewId]?.setVisible(visible)
+        }
+    }
+
+    @objc(destroy:)
+    public func destroy(_ viewId: String) {
+        stateLock.lock()
+        snapshots.removeValue(forKey: viewId)
+        stateLock.unlock()
+
+        onMain {
+            if let managed = _MainActorWebViewStore.shared.views.removeValue(forKey: viewId) {
+                managed.destroy()
+            }
+        }
+    }
+
+    @objc(destroyAll)
+    public func destroyAll() {
+        stateLock.lock()
+        snapshots.removeAll()
+        pendingEvents.removeAll()
+        stateLock.unlock()
+
+        onMain {
+            let all = Array(_MainActorWebViewStore.shared.views.values)
+            _MainActorWebViewStore.shared.views.removeAll()
+            for managed in all {
+                managed.destroy()
+            }
+        }
+    }
+
+    @objc(drainEventsJson)
+    public func drainEventsJson() -> String {
+        stateLock.lock()
+        let events = pendingEvents
+        pendingEvents.removeAll()
+        stateLock.unlock()
+
+        if events.isEmpty {
+            return "[]"
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: events, options: []),
+              let text = String(data: data, encoding: .utf8) else {
+            return "[]"
+        }
+        return text
+    }
+}

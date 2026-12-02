@@ -30,6 +30,12 @@ SAFARI_MACOS_USER_AGENT: str = (
     "Version/18.0 Safari/605.1.15"
 )
 
+SAFARI_IOS_USER_AGENT: str = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+    "Version/18.0 Mobile/15E148 Safari/604.1"
+)
+
 _INLINE_WEBVIEW_SCHEMES: frozenset[str] = frozenset({"about", "blob", "data", "javascript"})
 _HTTP_WEBVIEW_SCHEMES: frozenset[str] = frozenset({"http", "https"})
 _DEFAULT_EXTERNAL_SCHEMES: tuple[str, ...] = ("mailto",)
@@ -57,7 +63,11 @@ def sanitize_webview_url_for_log(url: str | None) -> str:
     return f"{scheme}:"
 
 
-def resolve_webview_user_agent(custom_user_agent: str | None) -> str | None:
+def resolve_webview_user_agent(
+    custom_user_agent: str | None,
+    *,
+    platform: str = "macos",
+) -> str | None:
     """Resolve ``custom_user_agent`` into a concrete User-Agent header or ``None``."""
     if custom_user_agent is None or not isinstance(custom_user_agent, str):
         return None
@@ -65,6 +75,8 @@ def resolve_webview_user_agent(custom_user_agent: str | None) -> str | None:
     if not stripped:
         return None
     if stripped.lower() == "safari":
+        if str(platform or "macos").strip().lower() == "ios":
+            return SAFARI_IOS_USER_AGENT
         return SAFARI_MACOS_USER_AGENT
     return stripped
 
