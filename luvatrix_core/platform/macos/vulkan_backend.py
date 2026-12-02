@@ -90,6 +90,7 @@ from .window_system import (
     MacOSMenuConfig,
     MacOSWindowHandle,
     MacOSWindowSystem,
+    _autorelease_pool,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -237,6 +238,10 @@ class MoltenVKMacOSBackend(VulkanKHRCompatMixin):
         return VulkanContext(width=width, height=height, title=title)
 
     def present(self, context: VulkanContext, rgba: torch.Tensor, revision: int) -> None:
+        with _autorelease_pool():
+            self._present_impl(context, rgba, revision)
+
+    def _present_impl(self, context: VulkanContext, rgba: torch.Tensor, revision: int) -> None:
         started_at = time.perf_counter()
         self._require_initialized()
         self._validate_frame(rgba, context.width, context.height)

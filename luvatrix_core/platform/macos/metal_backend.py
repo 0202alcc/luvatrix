@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 
 from luvatrix_core import accel
 from luvatrix_core.perf.copy_telemetry import add_copy_telemetry
+from luvatrix_core.platform.macos.window_system import _autorelease_pool
 from luvatrix_core.targets.metal_target import MetalContext
 
 LOGGER = logging.getLogger(__name__)
@@ -156,159 +157,166 @@ class MacOSMetalBackend:
             self.window_system = AppKitWindowSystem()
 
     def initialize(self, width: int, height: int, title: str) -> MetalContext:
-        import Metal
+        with _autorelease_pool():
+            import Metal
 
-        window_handle = self.window_system.create_window(
-            width,
-            height,
-            title,
-            use_metal_layer=True,
-            lock_window_size=not self.resizable,
-            bar_color_rgba=self.bar_color_rgba,
-            icon_path=self.icon_path,
-        )
-        layer = window_handle.layer
+            window_handle = self.window_system.create_window(
+                width,
+                height,
+                title,
+                use_metal_layer=True,
+                lock_window_size=not self.resizable,
+                bar_color_rgba=self.bar_color_rgba,
+                icon_path=self.icon_path,
+            )
+            layer = window_handle.layer
 
-        device = Metal.MTLCreateSystemDefaultDevice()
-        if device is None:
-            raise RuntimeError("MTLCreateSystemDefaultDevice returned nil — no Metal GPU available")
+            device = Metal.MTLCreateSystemDefaultDevice()
+            if device is None:
+                raise RuntimeError("MTLCreateSystemDefaultDevice returned nil — no Metal GPU available")
 
-        command_queue = device.newCommandQueue()
-        if command_queue is None:
-            raise RuntimeError("failed to create MTLCommandQueue")
+            command_queue = device.newCommandQueue()
+            if command_queue is None:
+                raise RuntimeError("failed to create MTLCommandQueue")
 
-        layer.setDevice_(device)
-        layer.setPixelFormat_(_MTL_PIXEL_FORMAT_BGRA8_UNORM)
-        layer.setFramebufferOnly_(False)
-        try:
-            layer.setAllowsNextDrawableTimeout_(False)
-        except Exception:
-            pass
-        try:
-            import Quartz  # type: ignore
-            scale = float(window_handle.window.backingScaleFactor())
-            layer.setContentsScale_(scale)
-            if hasattr(layer, "setDrawableSize_"):
-                layer.setDrawableSize_(Quartz.CGSizeMake(float(width) * scale, float(height) * scale))
-        except Exception:
-            pass
+            layer.setDevice_(device)
+            layer.setPixelFormat_(_MTL_PIXEL_FORMAT_BGRA8_UNORM)
+            layer.setFramebufferOnly_(False)
+            try:
+                layer.setAllowsNextDrawableTimeout_(False)
+            except Exception:
+                pass
+            try:
+                import Quartz  # type: ignore
+                scale = float(window_handle.window.backingScaleFactor())
+                layer.setContentsScale_(scale)
+                if hasattr(layer, "setDrawableSize_"):
+                    layer.setDrawableSize_(Quartz.CGSizeMake(float(width) * scale, float(height) * scale))
+            except Exception:
+                pass
 
-        pipeline_state = _compile_pipeline(device, layer)
-        sampler_state = _create_sampler(device)
+            pipeline_state = _compile_pipeline(device, layer)
+            sampler_state = _create_sampler(device)
 
-        self._state = _MetalState(
-            device=device,
-            command_queue=command_queue,
-            pipeline_state=pipeline_state,
-            sampler_state=sampler_state,
-            window_handle=window_handle,
-            window_system=self.window_system,
-        )
-        return MetalContext(width=width, height=height, title=title)
+            self._state = _MetalState(
+                device=device,
+                command_queue=command_queue,
+                pipeline_state=pipeline_state,
+                sampler_state=sampler_state,
+                window_handle=window_handle,
+                window_system=self.window_system,
+            )
+            return MetalContext(width=width, height=height, title=title)
 
     def present(self, context: MetalContext, rgba, revision: int) -> None:
-        import Metal
+        with _autorelease_pool():
+            import Metal
 
-        s = self._state
-        if s is None:
-            raise RuntimeError("MacOSMetalBackend is not initialized")
+            s = self._state
+            if s is None:
+                raise RuntimeError("MacOSMetalBackend is not initialized")
 
-        present_started = time.perf_counter_ns()
+            present_started = time.perf_counter_ns()
 
-        # Keep the source texture in RGBA order so presentation does not pay a
-        # full-frame CPU channel-shuffle before every upload. The drawable is
-        # still BGRA; Metal handles the render-target format conversion.
-        h, w, _ = rgba.shape
+            # Keep the source texture in RGBA order so presentation does not pay a
+            # full-frame CPU channel-shuffle before every upload. The drawable is
+            # still BGRA; Metal handles the render-target format conversion.
+            h, w, _ = rgba.shape
 
-        # Ensure src_texture matches current frame dimensions
-        if s.src_texture is None or s.src_texture_width != w or s.src_texture_height != h:
-            s.src_texture = _create_texture(s.device, w, h)
-            s.src_texture_width = w
-            s.src_texture_height = h
-            add_copy_telemetry(upload_image_realloc_count=1)
+            # Ensure src_texture matches current frame dimensions
+            if s.src_texture is None or s.src_texture_width != w or s.src_texture_height != h:
+                s.src_texture = _create_texture(s.device, w, h)
+                s.src_texture_width = w
+                s.src_texture_height = h
+                add_copy_telemetry(upload_image_realloc_count=1)
 
-        arr, upload_bytes = _upload_buffer(rgba)
-        replace_region = s.src_texture.replaceRegion_mipmapLevel_withBytes_bytesPerRow_
-        region = ((0, 0, 0), (w, h, 1))
+            arr, upload_bytes = _upload_buffer(rgba)
+            replace_region = s.src_texture.replaceRegion_mipmapLevel_withBytes_bytesPerRow_
+            region = ((0, 0, 0), (w, h, 1))
 
-        try:
-            scale = float(s.window_handle.window.backingScaleFactor())
-            if hasattr(s.window_handle.layer, "setContentsScale_"):
-                s.window_handle.layer.setContentsScale_(scale)
-            if hasattr(s.window_handle.layer, "setDrawableSize_"):
-                s.window_handle.layer.setDrawableSize_(_CGSize(float(context.width) * scale, float(context.height) * scale))
-        except Exception:
-            pass
-        
-        upload_started = time.perf_counter_ns()
-        replace_region(region, 0, upload_bytes, w * 4)
-        add_copy_telemetry(
-            upload_bytes=w * h * 4,
-            upload_memcpy_ns=time.perf_counter_ns() - upload_started,
-        )
+            try:
+                scale = float(s.window_handle.window.backingScaleFactor())
+                if hasattr(s.window_handle.layer, "setContentsScale_"):
+                    s.window_handle.layer.setContentsScale_(scale)
+                if hasattr(s.window_handle.layer, "setDrawableSize_"):
+                    s.window_handle.layer.setDrawableSize_(
+                        _CGSize(float(context.width) * scale, float(context.height) * scale)
+                    )
+            except Exception:
+                pass
 
-        drawable = s.window_handle.layer.nextDrawable()
-        if drawable is None:
-            LOGGER.warning("Metal: nextDrawable returned nil, skipping frame revision=%d", revision)
-            return
+            upload_started = time.perf_counter_ns()
+            replace_region(region, 0, upload_bytes, w * 4)
+            add_copy_telemetry(
+                upload_bytes=w * h * 4,
+                upload_memcpy_ns=time.perf_counter_ns() - upload_started,
+            )
 
-        cmd = s.command_queue.commandBuffer()
-        if cmd is None:
-            LOGGER.warning("Metal: commandBuffer returned nil, skipping frame revision=%d", revision)
-            return
+            drawable = s.window_handle.layer.nextDrawable()
+            if drawable is None:
+                LOGGER.warning("Metal: nextDrawable returned nil, skipping frame revision=%d", revision)
+                return
 
-        # Letterbox/pillarbox: map native canvas into drawable preserving aspect ratio.
-        native_h, native_w = h, w
-        texture = drawable.texture()
-        try:
-            drawable_w = float(texture.width())
-            drawable_h = float(texture.height())
-        except Exception:
-            drawable_w = float(context.width)
-            drawable_h = float(context.height)
-        scale = min(drawable_w / native_w, drawable_h / native_h)
-        vp_w = native_w * scale
-        vp_h = native_h * scale
-        vp_x = (drawable_w - vp_w) / 2.0
-        vp_y = (drawable_h - vp_h) / 2.0
+            cmd = s.command_queue.commandBuffer()
+            if cmd is None:
+                LOGGER.warning("Metal: commandBuffer returned nil, skipping frame revision=%d", revision)
+                return
 
-        bar = self.bar_color_rgba
-        pass_desc = Metal.MTLRenderPassDescriptor.renderPassDescriptor()
-        color_attach = pass_desc.colorAttachments().objectAtIndexedSubscript_(0)
-        color_attach.setTexture_(drawable.texture())
-        color_attach.setLoadAction_(_MTL_LOAD_ACTION_CLEAR)
-        color_attach.setStoreAction_(_MTL_STORE_ACTION_STORE)
-        color_attach.setClearColor_(Metal.MTLClearColorMake(
-            bar[0] / 255.0, bar[1] / 255.0, bar[2] / 255.0, bar[3] / 255.0,
-        ))
+            # Letterbox/pillarbox: map native canvas into drawable preserving aspect ratio.
+            native_h, native_w = h, w
+            texture = drawable.texture()
+            try:
+                drawable_w = float(texture.width())
+                drawable_h = float(texture.height())
+            except Exception:
+                drawable_w = float(context.width)
+                drawable_h = float(context.height)
+            scale = min(drawable_w / native_w, drawable_h / native_h)
+            vp_w = native_w * scale
+            vp_h = native_h * scale
+            vp_x = (drawable_w - vp_w) / 2.0
+            vp_y = (drawable_h - vp_h) / 2.0
 
-        enc = cmd.renderCommandEncoderWithDescriptor_(pass_desc)
-        enc.setRenderPipelineState_(s.pipeline_state)
-        enc.setViewport_((vp_x, vp_y, vp_w, vp_h, 0.0, 1.0))
-        enc.setFragmentTexture_atIndex_(s.src_texture, 0)
-        enc.setFragmentSamplerState_atIndex_(s.sampler_state, 0)
-        enc.drawPrimitives_vertexStart_vertexCount_(
-            _MTL_PRIMITIVE_TYPE_TRIANGLE_STRIP, 0, 4
-        )
-        enc.endEncoding()
+            bar = self.bar_color_rgba
+            pass_desc = Metal.MTLRenderPassDescriptor.renderPassDescriptor()
+            color_attach = pass_desc.colorAttachments().objectAtIndexedSubscript_(0)
+            color_attach.setTexture_(drawable.texture())
+            color_attach.setLoadAction_(_MTL_LOAD_ACTION_CLEAR)
+            color_attach.setStoreAction_(_MTL_STORE_ACTION_STORE)
+            color_attach.setClearColor_(Metal.MTLClearColorMake(
+                bar[0] / 255.0, bar[1] / 255.0, bar[2] / 255.0, bar[3] / 255.0,
+            ))
 
-        cmd.presentDrawable_(drawable)
-        
-        submit_started = time.perf_counter_ns()
-        cmd.commit()
-        add_copy_telemetry(
-            queue_submit_ns=time.perf_counter_ns() - submit_started,
-            queue_present_ns=time.perf_counter_ns() - present_started,
-        )
+            enc = cmd.renderCommandEncoderWithDescriptor_(pass_desc)
+            try:
+                enc.setRenderPipelineState_(s.pipeline_state)
+                enc.setViewport_((vp_x, vp_y, vp_w, vp_h, 0.0, 1.0))
+                enc.setFragmentTexture_atIndex_(s.src_texture, 0)
+                enc.setFragmentSamplerState_atIndex_(s.sampler_state, 0)
+                enc.drawPrimitives_vertexStart_vertexCount_(
+                    _MTL_PRIMITIVE_TYPE_TRIANGLE_STRIP, 0, 4
+                )
+            finally:
+                enc.endEncoding()
+
+            cmd.presentDrawable_(drawable)
+
+            submit_started = time.perf_counter_ns()
+            cmd.commit()
+            add_copy_telemetry(
+                queue_submit_ns=time.perf_counter_ns() - submit_started,
+                queue_present_ns=time.perf_counter_ns() - present_started,
+            )
 
     def shutdown(self, context: MetalContext) -> None:
         s = self._state
         if s is None:
             return
-        try:
-            s.window_system.destroy_window(s.window_handle)
-        except Exception:  # noqa: BLE001
-            pass
+        with _autorelease_pool():
+            try:
+                s.window_system.destroy_window(s.window_handle)
+            except Exception:  # noqa: BLE001
+                pass
         self._state = None
 
     @property

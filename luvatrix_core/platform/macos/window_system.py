@@ -1,11 +1,28 @@
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass
 import math
 from pathlib import Path
 from typing import Callable, Literal, Protocol
 
 from ..frame_pipeline import PresentationMode, normalize_presentation_mode
+
+
+def _autorelease_pool():
+    """Return a PyObjC autorelease pool context manager when objc is available.
+
+    Lazily imports ``objc`` so non-macOS hosts and headless/torch-free import
+    paths never pull in PyObjC at module import time.
+    """
+    try:
+        import objc  # type: ignore
+    except Exception:  # noqa: BLE001
+        return contextlib.nullcontext()
+    pool_factory = getattr(objc, "autorelease_pool", None)
+    if callable(pool_factory):
+        return pool_factory()
+    return contextlib.nullcontext()
 
 
 TitlebarStyle = Literal["default", "hidden_inset", "hidden"]
@@ -466,24 +483,25 @@ class AppKitWindowSystem:
             return
 
     def pump_events(self) -> None:
-        ns = self._imports()
-        app = ns["NSApp"]()
-        if app is None:
-            return
-        from AppKit import NSDefaultRunLoopMode, NSEventMaskAny  # type: ignore
-        from Foundation import NSDate  # type: ignore
+        with _autorelease_pool():
+            ns = self._imports()
+            app = ns["NSApp"]()
+            if app is None:
+                return
+            from AppKit import NSDefaultRunLoopMode, NSEventMaskAny  # type: ignore
+            from Foundation import NSDate  # type: ignore
 
-        while True:
-            event = app.nextEventMatchingMask_untilDate_inMode_dequeue_(
-                NSEventMaskAny,
-                NSDate.dateWithTimeIntervalSinceNow_(0.0),
-                NSDefaultRunLoopMode,
-                True,
-            )
-            if event is None:
-                break
-            app.sendEvent_(event)
-        app.updateWindows()
+            while True:
+                event = app.nextEventMatchingMask_untilDate_inMode_dequeue_(
+                    NSEventMaskAny,
+                    NSDate.dateWithTimeIntervalSinceNow_(0.0),
+                    NSDefaultRunLoopMode,
+                    True,
+                )
+                if event is None:
+                    break
+                app.sendEvent_(event)
+            app.updateWindows()
 
     def is_window_open(self, handle: MacOSWindowHandle) -> bool:
         window = handle.window
