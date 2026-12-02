@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Callable, Literal, Protocol
 
 if TYPE_CHECKING:
     import torch
+    from .window_matrix import CallBlitEvent, FullRewrite, ReplaceRect, ShiftFrame, WindowMatrix, WriteBatch
     from luvatrix_ui.component_schema import ComponentBase, DisplayableArea
     from luvatrix_ui.controls.svg_component import SVGComponent
     from luvatrix_ui.controls.stained_glass_button import StainedGlassButtonComponent, StainedGlassButtonRenderBatch
@@ -56,9 +57,7 @@ from .scene_graph import (
     TextNode,
 )
 from .sensor_manager import SensorManagerThread, SensorSample
-from .window_matrix import CallBlitEvent, FullRewrite, ReplaceRect, ShiftFrame, WindowMatrix, WriteBatch
 from .matrix_viewport import MatrixViewport
-from luvatrix_core import accel
 from luvatrix_core.perf.copy_telemetry import (
     add_copy_telemetry,
     begin_copy_telemetry_frame,
@@ -457,6 +456,8 @@ class AppContext:
         self._ui_components.append(component)
 
     def finalize_ui_frame(self) -> CallBlitEvent:
+        from luvatrix_core import accel
+        from .window_matrix import FullRewrite, ReplaceRect, ShiftFrame, WriteBatch
         from luvatrix_ui.text.component import TextComponent  # lazy: avoids import cycle
         from luvatrix_ui.text.renderer import TextRenderBatch
         from luvatrix_ui.controls.svg_component import SVGComponent

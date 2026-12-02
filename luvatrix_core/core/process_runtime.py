@@ -4,12 +4,10 @@ import json
 import os
 from pathlib import Path
 import subprocess
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import torch
-
-from .app_runtime import AppContext
-from .window_matrix import FullRewrite, WriteBatch
+if TYPE_CHECKING:
+    from .app_runtime import AppContext
 
 
 class ProcessLifecycleClient:
@@ -89,11 +87,14 @@ class ProcessLifecycleClient:
                 or any((not isinstance(v, int) or v < 0 or v > 255) for v in rgba)
             ):
                 raise RuntimeError("solid_fill.rgba must be 4 uint8 ints")
-            frame = torch.zeros((ctx.matrix.height, ctx.matrix.width, 4), dtype=torch.uint8)
-            frame[:, :, 0] = rgba[0]
-            frame[:, :, 1] = rgba[1]
-            frame[:, :, 2] = rgba[2]
-            frame[:, :, 3] = rgba[3]
+            from luvatrix_core import accel
+            from .window_matrix import FullRewrite, WriteBatch
+
+            frame = accel.filled_rgba(
+                ctx.matrix.height,
+                ctx.matrix.width,
+                (rgba[0], rgba[1], rgba[2], rgba[3]),
+            )
             ctx.submit_write_batch(WriteBatch([FullRewrite(frame)]))
 
     def _send(self, payload: dict[str, Any]) -> None:

@@ -259,6 +259,13 @@ macos = [
     { name = "pyobjc-framework-webkit" },
     { name = "torch" },
 ]
+macos-scene = [
+    { name = "pyobjc-core" },
+    { name = "pyobjc-framework-cocoa" },
+    { name = "pyobjc-framework-metal" },
+    { name = "pyobjc-framework-quartz" },
+    { name = "pyobjc-framework-webkit" },
+]
 vulkan = [
     { name = "vulkan" },
 ]
@@ -269,15 +276,20 @@ requires-dist = [
     { name = "numpy", specifier = ">=2.4.2" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "pyobjc-core", marker = "extra == 'macos'", specifier = ">=12.1" },
+    { name = "pyobjc-core", marker = "extra == 'macos-scene'", specifier = ">=12.1" },
     { name = "pyobjc-framework-cocoa", marker = "extra == 'macos'", specifier = ">=12.1" },
+    { name = "pyobjc-framework-cocoa", marker = "extra == 'macos-scene'", specifier = ">=12.1" },
     { name = "pyobjc-framework-metal", marker = "extra == 'macos'", specifier = ">=12.1" },
+    { name = "pyobjc-framework-metal", marker = "extra == 'macos-scene'", specifier = ">=12.1" },
     { name = "pyobjc-framework-quartz", marker = "extra == 'macos'", specifier = ">=12.1" },
+    { name = "pyobjc-framework-quartz", marker = "extra == 'macos-scene'", specifier = ">=12.1" },
     { name = "pyobjc-framework-webkit", marker = "extra == 'macos'", specifier = ">=12.1" },
+    { name = "pyobjc-framework-webkit", marker = "extra == 'macos-scene'", specifier = ">=12.1" },
     { name = "torch", marker = "extra == 'desktop'", specifier = ">=2.4.0" },
     { name = "torch", marker = "extra == 'macos'", specifier = ">=2.4.0" },
     { name = "vulkan", marker = "extra == 'vulkan'", specifier = ">=1.3.275.1" },
 ]
-provides-extras = ["desktop", "macos", "ios", "vulkan", "web", "android", "dev"]
+provides-extras = ["desktop", "macos", "macos-scene", "ios", "vulkan", "web", "android", "dev"]
 
 [[package]]
 name = "markupsafe"
