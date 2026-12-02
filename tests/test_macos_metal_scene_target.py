@@ -1384,6 +1384,299 @@ class MacOSMetalSceneShaderCompileTests(unittest.TestCase):
         self.assertEqual(pso, ("fn:custom_v", "fn:custom_f"))
 
 
+class MacOSDisplayLinkVsyncTests(unittest.TestCase):
+    """macOS 14+ CADisplayLink VSync wiring must run on NSRunLoop.mainRunLoop(),
+    stream 8-byte targetTimestamp packets over a non-blocking pipe, enable
+    CAMetalLayer.displaySyncEnabled, fall back cleanly when unavailable, and
+    invalidate + close all FDs on shutdown."""
+
+    def test_initialize_enables_display_sync_on_metal_layer(self) -> None:
+        display_sync_values: list[bool] = []
+
+        class _SyncLayer:
+            def setDevice_(self, _d) -> None:
+                pass
+
+            def setPixelFormat_(self, _fmt) -> None:
+                pass
+
+            def setFramebufferOnly_(self, _flag) -> None:
+                pass
+
+            def setAllowsNextDrawableTimeout_(self, _flag) -> None:
+                pass
+
+            def setDisplaySyncEnabled_(self, flag: bool) -> None:
+                display_sync_values.append(bool(flag))
+
+            def setContentsScale_(self, _s) -> None:
+                pass
+
+            def setDrawableSize_(self, _sz) -> None:
+                pass
+
+            def pixelFormat(self) -> int:
+                return 80
+
+        class _SyncWindowSystem:
+            def create_window(self, *_args, **_kwargs):
+                return types.SimpleNamespace(window=_FakeScaleWindow(2.0), layer=_SyncLayer())
+
+        class _SyncDevice:
+            def newCommandQueue(self):
+                return object()
+
+        fake_metal = types.SimpleNamespace(MTLCreateSystemDefaultDevice=lambda: _SyncDevice())
+        fake_objc = types.SimpleNamespace(
+            registerMetaDataForSelector=lambda *_a, **_kw: None,
+            autorelease_pool=lambda: contextlib.nullcontext(),
+        )
+        backend = mst.MacOSMetalSceneBackend(window_system=_SyncWindowSystem())
+        with (
+            unittest.mock.patch.dict("sys.modules", {"Metal": fake_metal, "objc": fake_objc}),
+            unittest.mock.patch.object(mst, "_compile_pipeline", return_value="pso"),
+            unittest.mock.patch.object(mst, "_create_sampler", return_value="smp"),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            backend.initialize(320, 200, "test")
+
+        self.assertEqual(display_sync_values, [True])
+
+    def test_macos_display_link_vsync_signals_pipe_and_cleans_up_fds(self) -> None:
+        import os
+        import struct
+        from luvatrix_core.platform.macos.vsync import MacOSDisplayLinkVsync
+
+        scheduled: list[tuple[object, object]] = []
+        invalidated = [0]
+        frame_rate_ranges: list[tuple[float, float, float]] = []
+        created_targets: list[tuple[object, str]] = []
+
+        class _FakeDisplayLink:
+            def __init__(self, target, selector: str) -> None:
+                self.target = target
+                self.selector = selector
+                self._target_ts = 987.625
+
+            def targetTimestamp(self) -> float:
+                return self._target_ts
+
+            def setPreferredFrameRateRange_(self, rng) -> None:
+                frame_rate_ranges.append(tuple(float(v) for v in rng))
+
+            def addToRunLoop_forMode_(self, run_loop, mode) -> None:
+                scheduled.append((run_loop, mode))
+
+            def invalidate(self) -> None:
+                invalidated[0] += 1
+
+        class _FakeDisplayLinkWindow:
+            def displayLinkWithTarget_selector_(self, target, selector: str):
+                created_targets.append((target, selector))
+                self.link = _FakeDisplayLink(target, selector)
+                return self.link
+
+        class _FakeNSObject:
+            @classmethod
+            def alloc(cls):
+                return cls()
+
+            def init(self):
+                return self
+
+        main_rl = object()
+        fake_foundation = types.SimpleNamespace(
+            NSObject=_FakeNSObject,
+            NSRunLoop=types.SimpleNamespace(mainRunLoop=lambda: main_rl),
+            NSRunLoopCommonModes="NSRunLoopCommonModes",
+        )
+        fake_objc = types.SimpleNamespace(lookUpClass=lambda _name: None)
+
+        window = _FakeDisplayLinkWindow()
+        vsync = MacOSDisplayLinkVsync()
+        with unittest.mock.patch.dict("sys.modules", {"Foundation": fake_foundation, "objc": fake_objc}):
+            started = vsync.start(window, preferred_fps=120)
+
+        self.assertTrue(started)
+        self.assertTrue(vsync.active)
+        self.assertIsNotNone(vsync.read_fd)
+        read_fd = vsync.read_fd
+        assert read_fd is not None
+        self.assertEqual(len(created_targets), 1)
+        target_obj, selector = created_targets[0]
+        self.assertEqual(selector, "onDisplayLink:")
+        self.assertEqual(frame_rate_ranges, [(60.0, 120.0, 120.0)])
+        self.assertEqual(scheduled, [(main_rl, "NSRunLoopCommonModes")])
+
+        # Invoke the ObjC callback on the main thread and read the 8-byte timestamp packet.
+        target_obj.onDisplayLink_(window.link)
+        packet = os.read(read_fd, 8)
+        self.assertEqual(len(packet), 8)
+        (ts_val,) = struct.unpack("<d", packet)
+        self.assertAlmostEqual(ts_val, 987.625, places=6)
+
+        # Updating preferred FPS updates the live display link range.
+        vsync.set_preferred_fps(60)
+        self.assertEqual(frame_rate_ranges[-1], (60.0, 60.0, 60.0))
+
+        # Teardown invalidates link, closes FDs, and is idempotent.
+        vsync.stop()
+        vsync.stop()
+        self.assertFalse(vsync.active)
+        self.assertIsNone(vsync.read_fd)
+        self.assertEqual(invalidated[0], 1)
+        with self.assertRaises(OSError):
+            os.fstat(read_fd)
+
+    def test_macos_display_link_vsync_falls_back_when_window_lacks_api(self) -> None:
+        from luvatrix_core.platform.macos.vsync import MacOSDisplayLinkVsync
+
+        vsync = MacOSDisplayLinkVsync()
+        self.assertFalse(vsync.start(object(), preferred_fps=120))
+        self.assertFalse(vsync.active)
+        self.assertIsNone(vsync.read_fd)
+
+    def test_macos_display_link_vsync_cleans_up_on_schedule_failure(self) -> None:
+        import os
+        from luvatrix_core.platform.macos.vsync import MacOSDisplayLinkVsync
+
+        invalidated = [0]
+        created_fds: list[tuple[int, int]] = []
+
+        from luvatrix_core.core.scene_display_runtime import create_vsync_pipe as real_create
+
+        def spy_create():
+            pair = real_create()
+            if pair is not None:
+                created_fds.append(pair)
+            return pair
+
+        class _FailingLink:
+            def setPreferredFrameRateRange_(self, _rng) -> None:
+                pass
+
+            def addToRunLoop_forMode_(self, _rl, _mode) -> None:
+                raise RuntimeError("runloop unavailable")
+
+            def invalidate(self) -> None:
+                invalidated[0] += 1
+
+        class _Window:
+            def displayLinkWithTarget_selector_(self, _target, _sel):
+                return _FailingLink()
+
+        class _FakeNSObject:
+            @classmethod
+            def alloc(cls):
+                return cls()
+
+            def init(self):
+                return self
+
+        fake_foundation = types.SimpleNamespace(
+            NSObject=_FakeNSObject,
+            NSRunLoop=types.SimpleNamespace(mainRunLoop=lambda: object()),
+            NSRunLoopCommonModes="NSRunLoopCommonModes",
+        )
+        fake_objc = types.SimpleNamespace(lookUpClass=lambda _name: None)
+
+        vsync = MacOSDisplayLinkVsync()
+        with (
+            unittest.mock.patch.dict("sys.modules", {"Foundation": fake_foundation, "objc": fake_objc}),
+            unittest.mock.patch("luvatrix_core.platform.macos.vsync.create_vsync_pipe", side_effect=spy_create),
+        ):
+            started = vsync.start(_Window(), preferred_fps=120)
+
+        self.assertFalse(started)
+        self.assertEqual(invalidated[0], 1)
+        self.assertEqual(len(created_fds), 1)
+        for fd in created_fds[0]:
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+
+    def test_metal_scene_target_exposes_vsync_fd_and_stops_vsync_on_shutdown(self) -> None:
+        events: list[str] = []
+
+        class _FakeVsync:
+            def __init__(self) -> None:
+                self._fd: int | None = None
+
+            def start(self, _window, *, preferred_fps: int = 120) -> bool:
+                events.append(f"vsync.start:{preferred_fps}")
+                self._fd = 77
+                return True
+
+            @property
+            def read_fd(self) -> int | None:
+                return self._fd
+
+            def set_preferred_fps(self, fps: int) -> None:
+                events.append(f"vsync.fps:{fps}")
+
+            def stop(self) -> None:
+                events.append("vsync.stop")
+                self._fd = None
+
+        class _InitLayer:
+            def setDevice_(self, _d) -> None:
+                pass
+
+            def setPixelFormat_(self, _fmt) -> None:
+                pass
+
+            def setFramebufferOnly_(self, _flag) -> None:
+                pass
+
+            def setAllowsNextDrawableTimeout_(self, _flag) -> None:
+                pass
+
+            def setDisplaySyncEnabled_(self, _flag) -> None:
+                pass
+
+            def setContentsScale_(self, _s) -> None:
+                pass
+
+            def setDrawableSize_(self, _sz) -> None:
+                pass
+
+            def pixelFormat(self) -> int:
+                return 80
+
+        class _InitWindowSystem:
+            def create_window(self, *_args, **_kwargs):
+                return types.SimpleNamespace(window=_FakeScaleWindow(2.0), layer=_InitLayer())
+
+            def destroy_window(self, _handle) -> None:
+                events.append("window.destroy")
+
+        class _InitDevice:
+            def newCommandQueue(self):
+                return object()
+
+        fake_metal = types.SimpleNamespace(MTLCreateSystemDefaultDevice=lambda: _InitDevice())
+        fake_objc = types.SimpleNamespace(
+            registerMetaDataForSelector=lambda *_a, **_kw: None,
+            autorelease_pool=lambda: contextlib.nullcontext(),
+        )
+        backend = mst.MacOSMetalSceneBackend(window_system=_InitWindowSystem())
+        target = mst.MacOSMetalSceneTarget(width=320, height=200, backend=backend)
+
+        with (
+            unittest.mock.patch.dict("sys.modules", {"Metal": fake_metal, "objc": fake_objc}),
+            unittest.mock.patch.object(mst, "_compile_pipeline", return_value="pso"),
+            unittest.mock.patch.object(mst, "_create_sampler", return_value="smp"),
+            unittest.mock.patch("luvatrix_core.platform.macos.vsync.MacOSDisplayLinkVsync", _FakeVsync),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            target.start()
+            self.assertEqual(target.vsync_read_fd(), 77)
+            target.set_vsync_preferred_fps(60)
+            target.stop()
+            self.assertIsNone(target.vsync_read_fd())
+
+        self.assertEqual(events, ["vsync.start:120", "vsync.fps:60", "vsync.stop", "window.destroy"])
+
+
 
 if __name__ == "__main__":
     unittest.main()

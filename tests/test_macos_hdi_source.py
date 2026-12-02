@@ -388,6 +388,75 @@ class MacOSHDISourceTests(unittest.TestCase):
         self.assertEqual(keyboard_events, [])
         self.assertEqual(len(drained), 1)  # drain WAS called (to discard)
 
+    def test_wakeup_callback_fires_on_queued_event_and_forwards_to_iohid(self) -> None:
+        from luvatrix_core.core.hdi_thread import HDIEvent
+
+        wakes = [0]
+        forwarded: list[object] = []
+
+        class _FakeIOHID:
+            def set_wakeup_callback(self, cb) -> None:
+                forwarded.append(cb)
+
+            def stop(self) -> None:
+                pass
+
+        source = object.__new__(MacOSWindowHDISource)
+        source._queued_events = deque()
+        source._next_id = 1
+        source._monitor = None
+        source._iohid = _FakeIOHID()
+        source._wakeup_callback = None
+
+        cb = lambda: wakes.__setitem__(0, wakes[0] + 1)
+        source.set_wakeup_callback(cb)
+        self.assertEqual(forwarded, [cb])
+
+        source._queue_event(
+            HDIEvent(1, 1, "w", "trackpad", "scroll", "OK", {"x": 1.0, "y": 2.0, "delta_x": 0.0, "delta_y": 1.0})
+        )
+        self.assertEqual(wakes[0], 1)
+
+        source.close()
+        self.assertIsNone(forwarded[-1])
+
+    def test_gated_and_presenter_hdi_sources_forward_wakeup_callback(self) -> None:
+        import main
+        from luvatrix_core.core.native_controls import GatedHDIEventSource
+
+        wakes = [0]
+        received_callbacks: list[object] = []
+
+        class _LeafSource:
+            def set_wakeup_callback(self, cb) -> None:
+                received_callbacks.append(cb)
+
+            def poll(self, window_active: bool, ts_ns: int):
+                return []
+
+        class _AllowAllGate:
+            def suppress_keyboard(self) -> bool:
+                return False
+
+            def consume_point(self, x: float, y: float) -> bool:
+                return False
+
+        proxy = main._MacOSPresenterHDISource()
+        cb = lambda: wakes.__setitem__(0, wakes[0] + 1)
+        proxy.set_wakeup_callback(cb)
+        gated = GatedHDIEventSource(_LeafSource(), _AllowAllGate())
+        proxy.inject(gated)
+
+        self.assertEqual(received_callbacks, [cb])
+        # Injecting a real source must wake HDIThread once immediately.
+        self.assertEqual(wakes[0], 1)
+
+    def test_main_macos_hdi_avoids_1000hz_busy_polling(self) -> None:
+        from pathlib import Path
+
+        main_src = Path(__file__).resolve().parents[1].joinpath("main.py").read_text(encoding="utf-8")
+        self.assertNotIn("1.0 / 1000.0", main_src)
+
 
 if __name__ == "__main__":
     unittest.main()

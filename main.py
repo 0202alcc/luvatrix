@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 import sysconfig
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -89,15 +89,34 @@ class _HeadlessTarget(RenderTarget):
         return
 
 
+_MACOS_HDI_FALLBACK_POLL_INTERVAL_S = 1.0 / 120.0
+
+
 class _MacOSPresenterHDISource:
     """Stub HDI source that receives the real MacOSWindowHDISource via inject()
     once the window exists on the main thread."""
 
     def __init__(self) -> None:
         self._inner = None
+        self._wakeup_callback: Callable[[], None] | None = None
+
+    def set_wakeup_callback(self, callback: Callable[[], None] | None) -> None:
+        self._wakeup_callback = callback
+        if self._inner is not None:
+            setter = getattr(self._inner, "set_wakeup_callback", None)
+            if callable(setter):
+                setter(callback)
 
     def inject(self, source) -> None:
         self._inner = source
+        if self._inner is not None and self._wakeup_callback is not None:
+            setter = getattr(self._inner, "set_wakeup_callback", None)
+            if callable(setter):
+                setter(self._wakeup_callback)
+            try:
+                self._wakeup_callback()
+            except Exception:
+                pass
 
     def poll(self, window_active: bool, ts_ns: int) -> list[HDIEvent]:
         if self._inner is None:
@@ -759,7 +778,7 @@ def main(
                 hdi_source = _MacOSPresenterHDISource()
                 hdi = HDIThread(
                     source=hdi_source,
-                    poll_interval_s=1.0 / 1000.0,
+                    poll_interval_s=_MACOS_HDI_FALLBACK_POLL_INTERVAL_S,
                     window_geometry_provider=_make_macos_window_geometry_provider(scene_backend),
                     target_extent_provider=lambda: (float(width), float(height)),
                 )
@@ -790,7 +809,7 @@ def main(
                 hdi_source = _MacOSPresenterHDISource()
                 hdi = HDIThread(
                     source=hdi_source,
-                    poll_interval_s=1.0 / 1000.0,
+                    poll_interval_s=_MACOS_HDI_FALLBACK_POLL_INTERVAL_S,
                     window_geometry_provider=_make_macos_window_geometry_provider(_macos_backend),
                     target_extent_provider=lambda: (float(width), float(height)),
                 )
@@ -828,7 +847,7 @@ def main(
                 hdi_source = _MacOSPresenterHDISource()
                 hdi = HDIThread(
                     source=hdi_source,
-                    poll_interval_s=1.0 / 1000.0,
+                    poll_interval_s=_MACOS_HDI_FALLBACK_POLL_INTERVAL_S,
                     window_geometry_provider=_make_macos_window_geometry_provider(_macos_backend),
                     target_extent_provider=lambda: (float(width), float(height)),
                 )

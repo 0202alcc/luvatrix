@@ -4,6 +4,7 @@ import ctypes
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 
 from luvatrix_core.core.hdi_thread import HDIEvent
 
@@ -225,9 +226,21 @@ class IOKitHIDSource:
         self._run_loop: int | None = None
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
+        self._wakeup_callback: Callable[[], None] | None = None
         # Keep callback alive for the lifetime of this object (ctypes CFUNCTYPE GC guard).
         self._callback_ref: _IOHIDValueCallback | None = None
         self._manager: int = self._create_manager()
+
+    def set_wakeup_callback(self, callback: Callable[[], None] | None) -> None:
+        self._wakeup_callback = callback
+
+    def _notify_wakeup(self) -> None:
+        cb = self._wakeup_callback
+        if cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
 
     def _create_manager(self) -> int:
         mgr = int(_IOKit.IOHIDManagerCreate(None, 0))
@@ -271,21 +284,27 @@ class IOKitHIDSource:
                 )
                 with self._lock:
                     self._queue.append(ev)
+                self._notify_wakeup()
 
             elif page == _HID_PAGE_GENERIC_DESKTOP:
                 if usage == _HID_USAGE_X:
-                    with self._lock:
-                        self._screen_x += float(int_val)
+                    if int_val != 0:
+                        with self._lock:
+                            self._screen_x += float(int_val)
+                        self._notify_wakeup()
                 elif usage == _HID_USAGE_Y:
                     # IOKit Y: positive = physically down → NSEvent Y (bottom-left) decreases.
-                    with self._lock:
-                        self._screen_y -= float(int_val)
+                    if int_val != 0:
+                        with self._lock:
+                            self._screen_y -= float(int_val)
+                        self._notify_wakeup()
 
             elif page == _HID_PAGE_BUTTON:
                 button_idx = usage - 1
                 if button_idx > 7:
                     return
                 bit = 1 << button_idx
+                changed = False
                 with self._lock:
                     old_mask = self._buttons_mask
                     if int_val:
@@ -312,6 +331,8 @@ class IOKitHIDSource:
                             },
                         )
                         self._queue.append(ev)
+                if changed:
+                    self._notify_wakeup()
         except Exception:
             pass
 

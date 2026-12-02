@@ -29,14 +29,17 @@ class MacOSMetalFastStartupTests(unittest.TestCase):
 
             import main
             from luvatrix_core import accel
-            from luvatrix_core.core import unified_runtime
-            from luvatrix_core.platform.macos import metal_scene_target
+            from luvatrix_core.core import frame_rate_controller, scene_display_runtime, unified_runtime
+            from luvatrix_core.platform.macos import metal_scene_target, vsync
 
             arr = np.zeros((2, 2, 4), dtype=np.uint8)
             out = accel.to_contiguous_numpy(arr)
             assert isinstance(out, np.ndarray)
             assert tuple(out.shape) == (2, 2, 4)
-            assert "torch" not in sys.modules, f"torch eagerly imported: {sys.modules.get('torch')!r}"
+            for forbidden in ("torch", "AppKit", "Foundation", "Quartz", "Metal", "CoreVideo"):
+                assert forbidden not in sys.modules, (
+                    f"{forbidden} eagerly imported: {sys.modules.get(forbidden)!r}"
+                )
 
             # Text rasterization / font fallback lookup must also stay torch-free.
             from luvatrix_core.core import font_fallback

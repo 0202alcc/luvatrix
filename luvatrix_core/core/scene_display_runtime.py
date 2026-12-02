@@ -5,6 +5,7 @@ import fcntl
 import logging
 import os
 import select as _select
+import struct
 import threading
 import time
 from typing import Callable
@@ -16,18 +17,20 @@ from luvatrix_core.targets.scene_target import SceneRenderTarget
 # ---------------------------------------------------------------------------
 # Pipe-based VSYNC pacing helpers.
 # Python creates an os.pipe(); the write end fd is handed to Swift via an env
-# var.  CADisplayLink's tick() writes one byte per display refresh; the Python
-# present thread blocks on select() on the read end instead of time.sleep().
-# select() releases the GIL, so the app loop thread runs freely while waiting.
+# var (iOS) or driven by a main-runloop CADisplayLink (macOS 14+).
+# CADisplayLink's tick() writes an 8-byte targetTimestamp per display refresh;
+# the Python present thread blocks on select() on the read end instead of
+# sleeping on a software timer.
 # ---------------------------------------------------------------------------
 
 def create_vsync_pipe() -> tuple[int, int] | None:
-    """Create a pipe for VSYNC signalling.  Returns (read_fd, write_fd)."""
+    """Create a non-blocking pipe for VSYNC signalling. Returns (read_fd, write_fd)."""
     try:
         r_fd, w_fd = os.pipe()
-        # Non-blocking write so Swift never stalls if the pipe fills up.
-        flags = fcntl.fcntl(w_fd, fcntl.F_GETFL)
-        fcntl.fcntl(w_fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+        # Non-blocking on both ends so producers never stall and drains never block.
+        for fd in (r_fd, w_fd):
+            flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+            fcntl.fcntl(fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
         return (r_fd, w_fd)
     except Exception:
         return None
@@ -142,6 +145,13 @@ class SceneDisplayRuntime:
     @property
     def last_presented_revision(self) -> int:
         return int(self._last_presented_revision)
+
+    @property
+    def vsync_read_fd(self) -> int | None:
+        return self._vsync_read_fd
+
+    def set_vsync_read_fd(self, vsync_read_fd: int | None) -> None:
+        self._vsync_read_fd = vsync_read_fd
 
     def is_active(self) -> bool:
         if self._active_provider is None:
@@ -258,7 +268,7 @@ class SceneDisplayRuntime:
 
     def _present_loop(self, *, present_fps: int, repeat_latest: bool) -> None:
         interval = 1.0 / float(present_fps)
-        vsync_fd = self._vsync_read_fd
+        cushion = min(0.001, interval * 0.25) if present_fps >= 90 else 0.0
         next_at = time.perf_counter()
         was_active = self.is_active()
         while not self._present_stop.is_set():
@@ -273,37 +283,76 @@ class SceneDisplayRuntime:
             if not was_active:
                 next_at = now
                 was_active = True
+            vsync_fd = self._vsync_read_fd
+            target_present_time: float | None = None
             if vsync_fd is not None:
                 # VSYNC mode: block on CADisplayLink pipe signal or timeout.
-                # select() releases the GIL so the app loop runs freely.
-                ready, _, _ = _select.select([vsync_fd], [], [], min(interval, 0.05))
+                try:
+                    ready, _, _ = _select.select([vsync_fd], [], [], min(interval, 0.05))
+                except (OSError, ValueError):
+                    if self._present_stop.is_set():
+                        break
+                    self._vsync_read_fd = None
+                    next_at = time.perf_counter()
+                    continue
                 if self._present_stop.is_set():
                     break
-                target_present_time: float | None = None
                 if ready:
-                    # Drain accumulated bytes (one per CADisplayLink tick).
-                    # Extra bytes mean we were late; count them as coalesced.
+                    # Drain accumulated packets (8-byte double per CADisplayLink tick).
+                    # Extra packets mean we were late; count them as coalesced.
                     try:
-                        import struct as _struct
-
                         data = os.read(vsync_fd, 4096)
+                    except BlockingIOError:
+                        data = None
+                    except OSError:
+                        if self._present_stop.is_set():
+                            break
+                        self._vsync_read_fd = None
+                        next_at = time.perf_counter()
+                        continue
+                    if data == b"":
+                        # Pipe write end closed (EOF): fall back cleanly to software timer.
+                        if self._present_stop.is_set():
+                            break
+                        self._vsync_read_fd = None
+                        next_at = time.perf_counter()
+                        continue
+                    if data:
                         n_packets = len(data) // 8
                         extra = n_packets - 1
                         if extra > 0:
                             self._coalesced_frames += extra
                         if n_packets > 0:
                             last_bytes = data[(n_packets - 1) * 8 : n_packets * 8]
-                            (target_present_time,) = _struct.unpack_from("<d", last_bytes)
-                    except (BlockingIOError, OSError):
-                        pass
+                            (target_present_time,) = struct.unpack_from("<d", last_bytes)
             else:
-                target_present_time = None
-                if now < next_at:
-                    self._present_stop.wait(next_at - now)
-                    continue
+                remaining = next_at - now
+                if remaining > 0.0:
+                    if cushion > 0.0 and remaining > cushion:
+                        if self._present_stop.wait(remaining - cushion):
+                            break
+                    elif cushion <= 0.0:
+                        if self._present_stop.wait(remaining):
+                            break
+                    if self._present_stop.is_set():
+                        break
+                    if cushion > 0.0:
+                        # Only precision-yield when a frame actually needs presenting;
+                        # when idle, avoid spinning CPU on empty queues.
+                        if repeat_latest or self._scene_buffer.has_pending_blit():
+                            spin_now = time.perf_counter()
+                            spin_limit = spin_now + cushion
+                            while spin_now < next_at and spin_now < spin_limit and not self._present_stop.is_set():
+                                time.sleep(0.0)
+                                spin_now = time.perf_counter()
+                        else:
+                            rem_idle = next_at - time.perf_counter()
+                            if rem_idle > 0.0 and self._present_stop.wait(rem_idle):
+                                break
+                after_wait = time.perf_counter()
                 next_at += interval
-                if next_at < now - interval:
-                    next_at = now + interval
+                if next_at < after_wait - interval:
+                    next_at = after_wait + interval
             try:
                 if self._frames_presented % 120 == 0:
                     vsync_status = f"vsync_fd={vsync_fd}" if vsync_fd is not None else "software_timer"

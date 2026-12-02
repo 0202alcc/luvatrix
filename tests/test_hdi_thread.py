@@ -583,6 +583,120 @@ class HDIThreadTests(unittest.TestCase):
             int(telemetry.get("queue_latency_ns_p95", -1)),
         )
 
+    def test_event_driven_wakeup_delivers_input_faster_than_fallback_poll_interval(self) -> None:
+        import threading
+
+        class _WakeableHDISource(HDIEventSource):
+            def __init__(self) -> None:
+                self._lock = threading.Lock()
+                self._pending: list[HDIEvent] = []
+                self._cb = None
+                self.poll_calls = 0
+
+            def set_wakeup_callback(self, callback) -> None:
+                self._cb = callback
+
+            def push(self, event: HDIEvent) -> None:
+                with self._lock:
+                    self._pending.append(event)
+                if self._cb is not None:
+                    self._cb()
+
+            def poll(self, window_active: bool, ts_ns: int) -> list[HDIEvent]:
+                self.poll_calls += 1
+                with self._lock:
+                    out = list(self._pending)
+                    self._pending.clear()
+                    return out
+
+        source = _WakeableHDISource()
+        # Very long fallback timeout proves wakeup is genuinely event-driven.
+        thread = HDIThread(source=source, poll_interval_s=0.5)
+        thread.start()
+        try:
+            time.sleep(0.015)
+            started = time.perf_counter()
+            source.push(HDIEvent(1, time.time_ns(), "w", "keyboard", "key_down", "OK", {"key": "z"}))
+            deadline = started + 0.1
+            events: list[HDIEvent] = []
+            while time.perf_counter() < deadline:
+                events = thread.poll_events(max_events=10)
+                if events:
+                    break
+                time.sleep(0.001)
+            latency = time.perf_counter() - started
+            self.assertEqual(len(events), 1)
+            self.assertLess(latency, 0.08, f"event-driven wakeup took {latency:.3f}s (fallback was 0.5s)")
+        finally:
+            stop_started = time.perf_counter()
+            thread.stop()
+            stop_elapsed = time.perf_counter() - stop_started
+        self.assertLess(stop_elapsed, 0.1, "stop() must wake sleeping HDIThread immediately")
+
+    def test_idle_hdi_thread_does_not_busy_poll(self) -> None:
+        class _CountingHDISource(HDIEventSource):
+            def __init__(self) -> None:
+                self.poll_calls = 0
+
+            def poll(self, window_active: bool, ts_ns: int) -> list[HDIEvent]:
+                self.poll_calls += 1
+                return []
+
+        source = _CountingHDISource()
+        thread = HDIThread(source=source, poll_interval_s=0.05)
+        thread.start()
+        time.sleep(0.08)
+        thread.stop()
+        # Over 80ms at 50ms fallback, should poll ~2 times, never 80+ times.
+        self.assertLessEqual(source.poll_calls, 5)
+
+    def test_keyboard_hold_fires_promptly_even_with_long_fallback_poll_interval(self) -> None:
+        import threading
+
+        class _WakeableKeySource(HDIEventSource):
+            def __init__(self) -> None:
+                self._lock = threading.Lock()
+                self._pending: list[HDIEvent] = []
+                self._cb = None
+
+            def set_wakeup_callback(self, callback) -> None:
+                self._cb = callback
+
+            def push(self, event: HDIEvent) -> None:
+                with self._lock:
+                    self._pending.append(event)
+                if self._cb is not None:
+                    self._cb()
+
+            def poll(self, window_active: bool, ts_ns: int) -> list[HDIEvent]:
+                with self._lock:
+                    out = list(self._pending)
+                    self._pending.clear()
+                    return out
+
+        source = _WakeableKeySource()
+        thread = HDIThread(
+            source=source,
+            poll_interval_s=0.5,
+            hold_threshold_s=0.01,
+            hold_tick_interval_s=0.01,
+        )
+        thread.start()
+        try:
+            time.sleep(0.01)
+            source.push(HDIEvent(1, time.time_ns(), "w", "keyboard", "key_down", "OK", {"key": "a"}))
+            time.sleep(0.05)
+        finally:
+            thread.stop()
+        events = thread.poll_events(max_events=50)
+        phases = [
+            e.payload.get("phase")
+            for e in events
+            if e.device == "keyboard" and e.event_type == "press" and isinstance(e.payload, dict)
+        ]
+        self.assertIn("hold_start", phases)
+        self.assertIn("hold_tick", phases)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -74,6 +74,11 @@ class GatedHDIEventSource(HDIEventSource):
             out.append(event)
         return out
 
+    def set_wakeup_callback(self, callback: Callable[[], None] | None) -> None:
+        setter = getattr(self._source, "set_wakeup_callback", None)
+        if callable(setter):
+            setter(callback)
+
     def close(self) -> None:
         close_source = getattr(self._source, "close", None)
         if callable(close_source):

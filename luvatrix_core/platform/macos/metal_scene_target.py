@@ -358,6 +358,7 @@ class _MacOSMetalSceneState:
     dynamic_layer_textures: OrderedDict[tuple[int, int, str], object] = field(
         default_factory=OrderedDict
     )
+    vsync: object | None = None
 
 
 @dataclass
@@ -366,6 +367,7 @@ class MacOSMetalSceneBackend:
     bar_color_rgba: tuple[int, int, int, int] = (0, 0, 0, 255)
     resizable: bool = True
     icon_path: str | None = None
+    preferred_fps: int = 120
     _state: _MacOSMetalSceneState | None = field(default=None, init=False, repr=False)
     _present_commits: int = field(default=0, init=False, repr=False)
     _slow_frame_count: int = field(default=0, init=False, repr=False)
@@ -429,11 +431,22 @@ class MacOSMetalSceneBackend:
                 layer.setAllowsNextDrawableTimeout_(False)
             except Exception:
                 pass
+            if hasattr(layer, "setDisplaySyncEnabled_"):
+                try:
+                    layer.setDisplaySyncEnabled_(True)
+                except Exception:
+                    pass
             layer_log_state: dict = {}
             scale = _resize_layer_for_window(
                 layer, window_handle, width, height, _log_state=layer_log_state)
             if scale is not None:
                 self._last_backing_scale = scale
+
+            from luvatrix_core.platform.macos.vsync import MacOSDisplayLinkVsync
+
+            vsync = MacOSDisplayLinkVsync()
+            if not vsync.start(window_handle.window, preferred_fps=self.preferred_fps):
+                vsync = None
 
             shader_library = (
                 _compile_shader_library(device, _SCENE_MSL)
@@ -466,6 +479,7 @@ class MacOSMetalSceneBackend:
                 window_handle=window_handle,
                 window_system=self.window_system,
                 layer_log_state=layer_log_state,
+                vsync=vsync,
             )
             print(f"[macos-metal-scene] initialized native scene target {width}x{height}", file=sys.stderr, flush=True)
             return MetalContext(width=width, height=height, title=title)
@@ -819,10 +833,30 @@ class MacOSMetalSceneBackend:
         self._last_text_count = text_count
         return time.perf_counter()
 
+    def vsync_read_fd(self) -> int | None:
+        state = self._state
+        if state is None or state.vsync is None:
+            return None
+        return getattr(state.vsync, "read_fd", None)
+
+    def set_vsync_preferred_fps(self, preferred_fps: int) -> None:
+        self.preferred_fps = max(1, int(preferred_fps))
+        state = self._state
+        if state is not None and state.vsync is not None:
+            setter = getattr(state.vsync, "set_preferred_fps", None)
+            if callable(setter):
+                setter(self.preferred_fps)
+
     def shutdown(self, context: MetalContext) -> None:
         state = self._state
         if state is None:
             return
+        if state.vsync is not None:
+            try:
+                state.vsync.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            state.vsync = None
         with _autorelease_pool():
             state.window_system.destroy_window(state.window_handle)
         self._state = None
@@ -1087,6 +1121,17 @@ class MacOSMetalSceneTarget(SceneRenderTarget):
     def backing_scale(self) -> float:
         """Display backing scale for the app loop's raster payload sizing."""
         return float(getattr(self.backend, "last_backing_scale", 1.0))
+
+    def vsync_read_fd(self) -> int | None:
+        if not self._started:
+            return None
+        getter = getattr(self.backend, "vsync_read_fd", None)
+        return getter() if callable(getter) else None
+
+    def set_vsync_preferred_fps(self, preferred_fps: int) -> None:
+        setter = getattr(self.backend, "set_vsync_preferred_fps", None)
+        if callable(setter):
+            setter(preferred_fps)
 
     def stop(self) -> None:
         if not self._started or self._context is None:
