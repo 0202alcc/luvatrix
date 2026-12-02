@@ -496,6 +496,41 @@ def test_relocated_standalone_bundle_runs_after_deleting_export_parent(tmp_path:
     assert proc.returncode == 0, f"relocated launcher failed:\nstdout={proc.stdout}\nstderr={proc.stderr}"
     assert "run complete: ticks=1" in proc.stdout
 
+    # Also verify a relocated fixture app imports luvatrix_core directly from Contents/Resources/runtime
+    probe_src = _write_fixture_app(tmp_path / "probe_app", with_junk=False)
+    (probe_src / "app_main.py").write_text(
+        "import luvatrix_core\n"
+        "class _ProbeApp:\n"
+        "    def init(self, ctx):\n"
+        "        print('BUNDLED_CORE=' + str(luvatrix_core.__file__), flush=True)\n"
+        "    def loop(self, ctx, dt):\n"
+        "        pass\n"
+        "    def stop(self, ctx):\n"
+        "        pass\n"
+        "def create():\n"
+        "    return _ProbeApp()\n",
+        encoding="utf-8",
+    )
+    probe_export_parent = tmp_path / "probe_export_parent"
+    probe_orig = probe_export_parent / "Probe.app"
+    export_standalone_app(probe_src, probe_orig, format="app")
+    probe_moved = relocated_parent / "Probe Moved.app"
+    shutil.move(str(probe_orig), str(probe_moved))
+    shutil.rmtree(probe_export_parent)
+
+    probe_launcher = probe_moved / "Contents" / "MacOS" / "luvatrix-launcher"
+    probe_proc = subprocess.run(
+        [str(probe_launcher), "--render", "headless", "--ticks", "1", "--energy-safety", "off"],
+        cwd=str(unrelated_cwd),
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert probe_proc.returncode == 0, probe_proc.stderr
+    expected_rt_prefix = str((probe_moved / "Contents" / "Resources" / "runtime" / "luvatrix_core").resolve())
+    assert f"BUNDLED_CORE={expected_rt_prefix}" in probe_proc.stdout
+
 
 def test_export_standalone_app_codesign_and_post_export_hooks(tmp_path: Path) -> None:
     fixture = _write_fixture_app(tmp_path / "hook_app", with_junk=False)
