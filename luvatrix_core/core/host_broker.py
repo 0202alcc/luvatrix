@@ -31,6 +31,7 @@ Stdlib-only; zero eager platform or torch imports.
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -47,6 +48,23 @@ import time
 from typing import Any, Literal, Protocol, runtime_checkable
 import urllib.parse
 
+from .ai_providers import (
+    AI_SAMPLE_CAPABILITY,
+    DEFAULT_AI_MAX_TOKENS,
+    DEFAULT_AI_TIMEOUT_S,
+    MAX_AI_TIMEOUT_S,
+    AiProviderAdapter,
+    AiProviderConfigError,
+    AiProviderError,
+    AiProviderInfo,
+    AiProviderRegistry,
+    AiProviderUnavailableError,
+    AiProviderValidationError,
+    AiSampleRequest,
+    AiSampleResponse,
+    HostByokKeyStore,
+    validate_provider_id,
+)
 from .capability_policy import InvalidCapabilityError, ParsedCapability, parse_capability
 from .mcp_protocol import MCP_PROTOCOL_VERSION
 from .rpc_registry import (
@@ -2284,12 +2302,754 @@ def register_outbound_mcp_rpcs(
     return broker
 
 
+# ============================================================================
+# Outbound AI Sampling Broker (ai.list_providers / ai.sample)
+# ============================================================================
+
+OUTBOUND_AI_RPC_METHODS: tuple[str, ...] = (
+    "ai.list_providers",
+    "ai.sample",
+)
+
+DEFAULT_AI_MAX_TOKENS_CAP = 4096
+DEFAULT_AI_RATE_LIMIT_REQUESTS = 30
+DEFAULT_AI_RATE_LIMIT_WINDOW_S = 60.0
+
+_API_KEY_HEADER_VALUE_RE = re.compile(r"(?i)\b(x-api-key|api[-_]?key)\s*([:=])\s*([^\s,;\"'<>]+)")
+
+
+class AiBrokerError(HostBrokerError):
+    """Base error for host-mediated outbound AI sampling broker operations."""
+
+
+class AiValidationError(RpcInvalidParamsError, AiBrokerError):
+    """Raised when an ``ai.sample`` request or policy parameter is invalid."""
+
+
+class AiCapabilityDeniedError(RpcCapabilityDeniedError, AiBrokerError):
+    """Raised when an app lacks the required ``ai.sample`` capability."""
+
+
+class AiProviderNotAllowedError(RpcCapabilityDeniedError, AiBrokerError):
+    """Raised when host app policy disallows the requested AI provider."""
+
+
+class AiRateLimitExceededError(AiBrokerError):
+    """Raised when an app exceeds its sliding-window ``ai.sample`` rate limit."""
+
+
+class AiProviderUnavailableBrokerError(AiBrokerError):
+    """Raised when a requested AI provider is unavailable or unconfigured."""
+
+    def __init__(self, message: str, *, code: str = "UNAVAILABLE") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class AiProviderExecutionError(AiBrokerError):
+    """Raised when an upstream AI provider fails during sampling (always scrubbed)."""
+
+
+def _scrub_ai_text(text: str, secret_values: Iterable[str] = ()) -> str:
+    cleaned = redact_sensitive_text(text, secret_values)
+    return _API_KEY_HEADER_VALUE_RE.sub(r"\1\2[REDACTED]", cleaned)
+
+
+def match_ai_capability(granted_capability: str, required_capability: str) -> bool:
+    """Return ``True`` if ``granted_capability`` satisfies ``required_capability``.
+
+    Unscoped ``ai.sample`` satisfies both ``ai.sample`` and any provider-scoped
+    ``ai.sample:<provider>``. A provider-scoped ``ai.sample:<provider>`` grant
+    satisfies only that exact provider.
+    """
+    if granted_capability == required_capability:
+        return True
+    try:
+        req_parsed = parse_capability(required_capability)
+        grant_parsed = parse_capability(granted_capability)
+    except InvalidCapabilityError:
+        return False
+    if req_parsed.name != AI_SAMPLE_CAPABILITY or grant_parsed.name != AI_SAMPLE_CAPABILITY:
+        return False
+    if grant_parsed.scope is None:
+        return True
+    return req_parsed.scope is not None and grant_parsed.scope == req_parsed.scope
+
+
+def make_ai_capability_checker(granted_capabilities: Collection[str]) -> CapabilityChecker:
+    """Build a fail-closed capability checker for ``ai.sample`` capabilities."""
+    grants = tuple(str(g) for g in granted_capabilities)
+
+    def _check(required_capability: str) -> bool:
+        return any(match_ai_capability(g, required_capability) for g in grants)
+
+    return _check
+
+
+@dataclass(frozen=True)
+class AiAppPolicy:
+    """Per-app policy controlling provider allowlist, ``max_tokens``, and rate limits."""
+
+    allowed_providers: frozenset[str] | None = None
+    max_tokens_cap: int | None = None
+    rate_limit_requests: int | None = None
+    rate_limit_window_s: float | None = None
+    clamp_max_tokens: bool = False
+
+    def __post_init__(self) -> None:
+        if self.allowed_providers is not None:
+            normalized = frozenset(validate_provider_id(p) for p in self.allowed_providers)
+            object.__setattr__(self, "allowed_providers", normalized)
+        if self.max_tokens_cap is not None:
+            if isinstance(self.max_tokens_cap, bool) or not isinstance(self.max_tokens_cap, int) or self.max_tokens_cap <= 0:
+                raise AiValidationError("max_tokens_cap must be a positive integer")
+        if self.rate_limit_requests is not None:
+            if (
+                isinstance(self.rate_limit_requests, bool)
+                or not isinstance(self.rate_limit_requests, int)
+                or self.rate_limit_requests <= 0
+            ):
+                raise AiValidationError("rate_limit_requests must be a positive integer")
+        if self.rate_limit_window_s is not None:
+            if (
+                isinstance(self.rate_limit_window_s, bool)
+                or not isinstance(self.rate_limit_window_s, (int, float))
+                or not math.isfinite(float(self.rate_limit_window_s))
+                or float(self.rate_limit_window_s) <= 0.0
+            ):
+                raise AiValidationError("rate_limit_window_s must be a positive number")
+            object.__setattr__(self, "rate_limit_window_s", float(self.rate_limit_window_s))
+
+
+class _SlidingWindowRateLimiter:
+    """Thread-safe per-app sliding-window rate limiter with injectable monotonic clock."""
+
+    def __init__(self, *, clock: Callable[[], float] | None = None) -> None:
+        self._clock: Callable[[], float] = clock if clock is not None else time.monotonic
+        self._lock = threading.Lock()
+        self._buckets: dict[str, deque[float]] = {}
+
+    def check_and_record(self, app_id: str, *, limit: int, window_s: float) -> None:
+        now = float(self._clock())
+        cutoff = now - window_s
+        with self._lock:
+            bucket = self._buckets.setdefault(app_id, deque())
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if len(bucket) >= limit:
+                raise AiRateLimitExceededError(
+                    f"ai.sample rate limit exceeded for app {app_id!r}: max {limit} requests per {window_s:g}s"
+                )
+            bucket.append(now)
+
+
+def _extract_ai_context_auth(
+    context: Any,
+) -> tuple[str | None, Collection[str] | None, CapabilityChecker | None]:
+    ctx_app_id, ctx_grants, ctx_checker = _extract_broker_context_auth(context)
+    if ctx_grants is None and ctx_checker is None and context is not None:
+        inner = getattr(context, "ctx", None)
+        if inner is not None and inner is not context:
+            inner_app_id, inner_grants, inner_checker = _extract_broker_context_auth(inner)
+            if ctx_app_id is None:
+                ctx_app_id = inner_app_id
+            ctx_grants = inner_grants
+            ctx_checker = inner_checker
+    return ctx_app_id, ctx_grants, ctx_checker
+
+
+class OutboundAiBroker:
+    """Host-mediated pluggable ``ai.sample`` broker with strict capability, policy, rate-limit, and secret isolation."""
+
+    def __init__(
+        self,
+        *,
+        registry: AiProviderRegistry,
+        key_store: HostByokKeyStore | None = None,
+        granted_capabilities: Collection[str] | None = None,
+        capability_checker: CapabilityChecker | None = None,
+        capability_gate: CapabilityGate | None = None,
+        allowed_providers: Collection[str] | None = None,
+        app_policies: Mapping[str, AiAppPolicy] | None = None,
+        max_tokens_cap: int = DEFAULT_AI_MAX_TOKENS_CAP,
+        clamp_max_tokens: bool = False,
+        rate_limit_requests: int = DEFAULT_AI_RATE_LIMIT_REQUESTS,
+        rate_limit_window_s: float = DEFAULT_AI_RATE_LIMIT_WINDOW_S,
+        default_timeout_s: float = DEFAULT_AI_TIMEOUT_S,
+        max_timeout_s: float = MAX_AI_TIMEOUT_S,
+        audit_logger: AuditLogger | None = None,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        if isinstance(max_tokens_cap, bool) or not isinstance(max_tokens_cap, int) or max_tokens_cap <= 0:
+            raise ValueError("max_tokens_cap must be a positive integer")
+        if (
+            isinstance(rate_limit_requests, bool)
+            or not isinstance(rate_limit_requests, int)
+            or rate_limit_requests <= 0
+        ):
+            raise ValueError("rate_limit_requests must be a positive integer")
+        if (
+            isinstance(rate_limit_window_s, bool)
+            or not isinstance(rate_limit_window_s, (int, float))
+            or not math.isfinite(float(rate_limit_window_s))
+            or float(rate_limit_window_s) <= 0.0
+        ):
+            raise ValueError("rate_limit_window_s must be > 0")
+        if (
+            isinstance(default_timeout_s, bool)
+            or not isinstance(default_timeout_s, (int, float))
+            or not math.isfinite(float(default_timeout_s))
+            or float(default_timeout_s) <= 0.0
+        ):
+            raise ValueError("default_timeout_s must be > 0")
+        if (
+            isinstance(max_timeout_s, bool)
+            or not isinstance(max_timeout_s, (int, float))
+            or not math.isfinite(float(max_timeout_s))
+            or float(max_timeout_s) < float(default_timeout_s)
+        ):
+            raise ValueError("max_timeout_s must be >= default_timeout_s")
+
+        self._registry = registry
+        self._key_store = key_store
+        self._granted_capabilities = (
+            frozenset(granted_capabilities) if granted_capabilities is not None else None
+        )
+        self._capability_checker = capability_checker
+        self._capability_gate = capability_gate
+        self._allowed_providers = (
+            frozenset(validate_provider_id(p) for p in allowed_providers)
+            if allowed_providers is not None
+            else None
+        )
+        self._lock = threading.RLock()
+        self._app_policies: dict[str, AiAppPolicy] = dict(app_policies) if app_policies is not None else {}
+        self._max_tokens_cap = int(max_tokens_cap)
+        self._clamp_max_tokens = bool(clamp_max_tokens)
+        self._rate_limit_requests = int(rate_limit_requests)
+        self._rate_limit_window_s = float(rate_limit_window_s)
+        self._default_timeout_s = float(default_timeout_s)
+        self._max_timeout_s = float(max_timeout_s)
+        self._audit_logger = audit_logger
+        self._rate_limiter = _SlidingWindowRateLimiter(clock=clock)
+
+    @property
+    def registry(self) -> AiProviderRegistry:
+        return self._registry
+
+    @property
+    def has_configured_auth(self) -> bool:
+        return (
+            self._granted_capabilities is not None
+            or self._capability_checker is not None
+            or self._capability_gate is not None
+        )
+
+    def set_app_policy(self, app_id: str, policy: AiAppPolicy) -> None:
+        valid_app = self._validate_app_id(app_id)
+        with self._lock:
+            self._app_policies[valid_app] = policy
+
+    def get_app_policy(self, app_id: str) -> AiAppPolicy | None:
+        with self._lock:
+            return self._app_policies.get(app_id)
+
+    def remove_app_policy(self, app_id: str) -> bool:
+        with self._lock:
+            return self._app_policies.pop(app_id, None) is not None
+
+    def _validate_app_id(self, app_id: Any) -> str:
+        try:
+            return _validate_non_empty_id(app_id, "app_id")
+        except McpValidationError as exc:
+            raise AiValidationError(str(exc)) from None
+
+    def _validate_timeout(self, timeout_s: Any) -> float:
+        if timeout_s is None:
+            return self._default_timeout_s
+        if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)):
+            raise AiValidationError("timeout_s must be a positive number")
+        val = float(timeout_s)
+        if not math.isfinite(val) or val <= 0.0:
+            raise AiValidationError("timeout_s must be > 0")
+        if val > self._max_timeout_s:
+            raise AiValidationError(f"timeout_s exceeds limit ({self._max_timeout_s}s)")
+        return val
+
+    def _check_single_capability(
+        self,
+        required_capability: str,
+        *,
+        app_id: str,
+        granted_capabilities: Collection[str] | None,
+        capability_checker: CapabilityChecker | None,
+    ) -> bool:
+        eff_grants = (
+            granted_capabilities if granted_capabilities is not None else self._granted_capabilities
+        )
+        eff_checker = (
+            capability_checker if capability_checker is not None else self._capability_checker
+        )
+        if eff_grants is None and eff_checker is None and self._capability_gate is None:
+            return False
+
+        if eff_grants is not None:
+            if not make_ai_capability_checker(eff_grants)(required_capability):
+                return False
+        if (
+            granted_capabilities is not None
+            and self._granted_capabilities is not None
+            and eff_grants is granted_capabilities
+        ):
+            if not make_ai_capability_checker(self._granted_capabilities)(required_capability):
+                return False
+
+        if eff_checker is not None and not eff_checker(required_capability):
+            return False
+        if (
+            capability_checker is not None
+            and self._capability_checker is not None
+            and eff_checker is capability_checker
+        ):
+            if not self._capability_checker(required_capability):
+                return False
+
+        if self._capability_gate is not None and not self._capability_gate(app_id, required_capability):
+            return False
+        return True
+
+    def _authorize_capability(
+        self,
+        *,
+        method: str,
+        app_id: str,
+        provider_id: str | None,
+        granted_capabilities: Collection[str] | None,
+        capability_checker: CapabilityChecker | None,
+    ) -> None:
+        authorized = self._check_single_capability(
+            AI_SAMPLE_CAPABILITY,
+            app_id=app_id,
+            granted_capabilities=granted_capabilities,
+            capability_checker=capability_checker,
+        )
+        if not authorized and provider_id is not None:
+            scoped_cap = parse_capability(f"{AI_SAMPLE_CAPABILITY}:{provider_id}").canonical
+            authorized = self._check_single_capability(
+                scoped_cap,
+                app_id=app_id,
+                granted_capabilities=granted_capabilities,
+                capability_checker=capability_checker,
+            )
+        if not authorized:
+            raise AiCapabilityDeniedError(method, AI_SAMPLE_CAPABILITY)
+
+    def _effective_allowed_providers(self, app_id: str) -> frozenset[str] | None:
+        policy = self.get_app_policy(app_id)
+        if policy is not None and policy.allowed_providers is not None:
+            if self._allowed_providers is not None:
+                return policy.allowed_providers & self._allowed_providers
+            return policy.allowed_providers
+        return self._allowed_providers
+
+    def _collect_provider_secrets(self, provider_id: str) -> tuple[str, ...]:
+        if self._key_store is None:
+            return ()
+        try:
+            key = self._key_store.get_key(provider_id)
+        except Exception:
+            return ()
+        if isinstance(key, str) and len(key) >= 4:
+            return (key,)
+        return ()
+
+    def _emit_audit(
+        self,
+        *,
+        action: str,
+        app_id: str,
+        provider: str,
+        decision: str,
+        duration_ms: float,
+        ok: bool,
+        model: str | None = None,
+        usage: Mapping[str, int] | None = None,
+        reason: str | None = None,
+        secret_values: Iterable[str] = (),
+        extra: Mapping[str, Any] | None = None,
+    ) -> None:
+        if self._audit_logger is None:
+            return
+        entry: dict[str, Any] = {
+            "ts_ns": time.time_ns(),
+            "action": action,
+            "actor": app_id,
+            "app_id": app_id,
+            "provider": provider,
+            "decision": decision,
+            "duration_ms": round(max(0.0, float(duration_ms)), 3),
+            "ok": bool(ok),
+            "sensor_type": "",
+        }
+        if model is not None:
+            entry["model"] = _scrub_ai_text(model, secret_values)
+        if usage:
+            entry["usage"] = dict(usage)
+        if reason is not None:
+            entry["reason"] = _scrub_ai_text(reason, secret_values)
+        if extra:
+            entry.update(redact_value(dict(extra), secret_values))
+        self._audit_logger(entry)
+
+    def list_providers(
+        self,
+        app_id: str,
+        *,
+        granted_capabilities: Collection[str] | None = None,
+        capability_checker: CapabilityChecker | None = None,
+    ) -> list[AiProviderInfo]:
+        """Return app-safe provider availability metadata (NEVER returns raw API keys)."""
+        valid_app = self._validate_app_id(app_id)
+        start = time.perf_counter()
+        allowed_set = self._effective_allowed_providers(valid_app)
+        has_auth = (
+            granted_capabilities is not None
+            or capability_checker is not None
+            or self.has_configured_auth
+        )
+
+        visible: list[AiProviderInfo] = []
+        for provider_info in self._registry.list_providers():
+            pid = provider_info.provider_id
+            if allowed_set is not None and pid not in allowed_set:
+                continue
+            if has_auth:
+                scoped_cap = parse_capability(f"{AI_SAMPLE_CAPABILITY}:{pid}").canonical
+                allowed_by_cap = self._check_single_capability(
+                    AI_SAMPLE_CAPABILITY,
+                    app_id=valid_app,
+                    granted_capabilities=granted_capabilities,
+                    capability_checker=capability_checker,
+                ) or self._check_single_capability(
+                    scoped_cap,
+                    app_id=valid_app,
+                    granted_capabilities=granted_capabilities,
+                    capability_checker=capability_checker,
+                )
+                if not allowed_by_cap:
+                    continue
+            visible.append(provider_info)
+
+        self._emit_audit(
+            action="ai.list_providers",
+            app_id=valid_app,
+            provider="*",
+            decision="allowed",
+            duration_ms=(time.perf_counter() - start) * 1000.0,
+            ok=True,
+            extra={"provider_count": len(visible)},
+        )
+        return visible
+
+    def sample(
+        self,
+        app_id: str,
+        request: AiSampleRequest | Mapping[str, Any],
+        *,
+        timeout_s: float | None = None,
+        granted_capabilities: Collection[str] | None = None,
+        capability_checker: CapabilityChecker | None = None,
+    ) -> AiSampleResponse:
+        """Execute a capability-gated, policy-bounded, secret-scrubbed ``ai.sample`` call."""
+        valid_app = self._validate_app_id(app_id)
+        start = time.perf_counter()
+
+        if isinstance(request, AiSampleRequest):
+            req = request
+        elif isinstance(request, Mapping):
+            try:
+                req = AiSampleRequest.from_params(request)
+            except AiProviderValidationError as exc:
+                raise AiValidationError(str(exc)) from None
+        else:
+            raise AiValidationError("request must be an AiSampleRequest or JSON object")
+
+        eff_timeout = self._validate_timeout(timeout_s if timeout_s is not None else req.timeout_s)
+        requested_provider = req.provider or self._registry.default_provider_id
+
+        # 1. Fail-closed capability check BEFORE any HostByokKeyStore or provider access.
+        try:
+            self._authorize_capability(
+                method="ai.sample",
+                app_id=valid_app,
+                provider_id=requested_provider,
+                granted_capabilities=granted_capabilities,
+                capability_checker=capability_checker,
+            )
+        except AiCapabilityDeniedError as exc:
+            self._emit_audit(
+                action="ai.sample",
+                app_id=valid_app,
+                provider=requested_provider or "*",
+                decision="denied_capability",
+                duration_ms=(time.perf_counter() - start) * 1000.0,
+                ok=False,
+                reason=str(exc),
+            )
+            raise
+
+        # 2. Per-app provider allowlist check BEFORE resolving/invoking provider.
+        allowed_providers = self._effective_allowed_providers(valid_app)
+        if req.provider is not None and allowed_providers is not None and req.provider not in allowed_providers:
+            err = AiProviderNotAllowedError(
+                "ai.sample",
+                f"{AI_SAMPLE_CAPABILITY}:{req.provider}",
+                message=f"AI provider {req.provider!r} is not allowed by host policy for app {valid_app!r}",
+            )
+            self._emit_audit(
+                action="ai.sample",
+                app_id=valid_app,
+                provider=req.provider,
+                decision="denied_provider_policy",
+                duration_ms=(time.perf_counter() - start) * 1000.0,
+                ok=False,
+                reason=str(err),
+            )
+            raise err
+
+        try:
+            adapter: AiProviderAdapter = self._registry.resolve(req.provider)
+        except (AiProviderUnavailableError, AiProviderConfigError) as exc:
+            err = AiProviderUnavailableBrokerError(str(exc), code=getattr(exc, "code", "UNAVAILABLE"))
+            self._emit_audit(
+                action="ai.sample",
+                app_id=valid_app,
+                provider=requested_provider or "*",
+                decision="error_unavailable",
+                duration_ms=(time.perf_counter() - start) * 1000.0,
+                ok=False,
+                reason=str(err),
+            )
+            raise err from None
+
+        resolved_pid = adapter.provider_id
+        if allowed_providers is not None and resolved_pid not in allowed_providers:
+            err = AiProviderNotAllowedError(
+                "ai.sample",
+                f"{AI_SAMPLE_CAPABILITY}:{resolved_pid}",
+                message=f"AI provider {resolved_pid!r} is not allowed by host policy for app {valid_app!r}",
+            )
+            self._emit_audit(
+                action="ai.sample",
+                app_id=valid_app,
+                provider=resolved_pid,
+                decision="denied_provider_policy",
+                duration_ms=(time.perf_counter() - start) * 1000.0,
+                ok=False,
+                reason=str(err),
+            )
+            raise err
+
+        # 3. Enforce max_tokens cap (per-app policy or broker default).
+        policy = self.get_app_policy(valid_app)
+        effective_cap = (
+            policy.max_tokens_cap
+            if (policy is not None and policy.max_tokens_cap is not None)
+            else self._max_tokens_cap
+        )
+        clamp = policy.clamp_max_tokens if policy is not None else self._clamp_max_tokens
+        if req.max_tokens is None:
+            effective_req = req.with_max_tokens(min(DEFAULT_AI_MAX_TOKENS, effective_cap))
+        elif req.max_tokens > effective_cap:
+            if clamp:
+                effective_req = req.with_max_tokens(effective_cap)
+            else:
+                err = AiValidationError(
+                    f"max_tokens ({req.max_tokens}) exceeds host cap ({effective_cap})"
+                )
+                self._emit_audit(
+                    action="ai.sample",
+                    app_id=valid_app,
+                    provider=resolved_pid,
+                    decision="denied_max_tokens",
+                    duration_ms=(time.perf_counter() - start) * 1000.0,
+                    ok=False,
+                    reason=str(err),
+                )
+                raise err
+        else:
+            effective_req = req
+
+        # 4. Enforce per-app sliding-window rate limit.
+        eff_limit = (
+            policy.rate_limit_requests
+            if (policy is not None and policy.rate_limit_requests is not None)
+            else self._rate_limit_requests
+        )
+        eff_window = (
+            policy.rate_limit_window_s
+            if (policy is not None and policy.rate_limit_window_s is not None)
+            else self._rate_limit_window_s
+        )
+        try:
+            self._rate_limiter.check_and_record(valid_app, limit=eff_limit, window_s=eff_window)
+        except AiRateLimitExceededError as exc:
+            self._emit_audit(
+                action="ai.sample",
+                app_id=valid_app,
+                provider=resolved_pid,
+                decision="denied_rate_limit",
+                duration_ms=(time.perf_counter() - start) * 1000.0,
+                ok=False,
+                reason=str(exc),
+            )
+            raise
+
+        # 5. Invoke provider adapter and scrub all returned data/errors/audit logs.
+        secrets = self._collect_provider_secrets(resolved_pid)
+        try:
+            raw_resp = adapter.sample(effective_req, timeout_s=eff_timeout)
+        except AiProviderUnavailableError as exc:
+            scrubbed = _scrub_ai_text(str(exc), secrets)
+            self._emit_audit(
+                action="ai.sample",
+                app_id=valid_app,
+                provider=resolved_pid,
+                decision="error_unavailable",
+                duration_ms=(time.perf_counter() - start) * 1000.0,
+                ok=False,
+                reason=scrubbed,
+                secret_values=secrets,
+            )
+            raise AiProviderUnavailableBrokerError(scrubbed, code=exc.code) from None
+        except AiProviderValidationError as exc:
+            scrubbed = _scrub_ai_text(str(exc), secrets)
+            self._emit_audit(
+                action="ai.sample",
+                app_id=valid_app,
+                provider=resolved_pid,
+                decision="error_validation",
+                duration_ms=(time.perf_counter() - start) * 1000.0,
+                ok=False,
+                reason=scrubbed,
+                secret_values=secrets,
+            )
+            raise AiValidationError(scrubbed) from None
+        except Exception as exc:
+            scrubbed = _scrub_ai_text(f"AI provider {resolved_pid!r} sampling failed: {exc}", secrets)
+            self._emit_audit(
+                action="ai.sample",
+                app_id=valid_app,
+                provider=resolved_pid,
+                decision="error_provider",
+                duration_ms=(time.perf_counter() - start) * 1000.0,
+                ok=False,
+                reason=scrubbed,
+                secret_values=secrets,
+            )
+            raise AiProviderExecutionError(scrubbed) from None
+
+        sanitized = AiSampleResponse(
+            provider=resolved_pid,
+            model=_scrub_ai_text(raw_resp.model, secrets),
+            text=_scrub_ai_text(raw_resp.text, secrets),
+            usage=dict(raw_resp.usage),
+            finish_reason=_scrub_ai_text(raw_resp.finish_reason, secrets)
+            if raw_resp.finish_reason is not None
+            else None,
+        )
+        self._emit_audit(
+            action="ai.sample",
+            app_id=valid_app,
+            provider=resolved_pid,
+            model=sanitized.model,
+            usage=sanitized.usage,
+            decision="allowed",
+            duration_ms=(time.perf_counter() - start) * 1000.0,
+            ok=True,
+            secret_values=secrets,
+        )
+        return sanitized
+
+
+def register_ai_sample_rpcs(
+    registry: RpcHandlerRegistry,
+    broker: OutboundAiBroker,
+) -> OutboundAiBroker:
+    """Register ``ai.list_providers`` and ``ai.sample`` on ``RpcHandlerRegistry``."""
+
+    def _effective_auth(
+        request: RpcRequest,
+        context: Any,
+        verified_caps: Sequence[str],
+    ) -> tuple[str, Collection[str] | None, CapabilityChecker | None]:
+        ctx_app_id, ctx_grants, ctx_checker = _extract_ai_context_auth(context)
+        try:
+            eff_app_id = _validate_non_empty_id(request.app_id or ctx_app_id, "app_id")
+        except McpValidationError as exc:
+            raise AiValidationError(str(exc)) from None
+        if ctx_grants is None and ctx_checker is None and not broker.has_configured_auth:
+            return eff_app_id, frozenset(verified_caps), None
+        return eff_app_id, ctx_grants, ctx_checker
+
+    def _handle_list_providers(request: RpcRequest, context: Any) -> dict[str, Any]:
+        ctx_app_id, ctx_grants, ctx_checker = _extract_ai_context_auth(context)
+        try:
+            eff_app_id = _validate_non_empty_id(request.app_id or ctx_app_id, "app_id")
+        except McpValidationError as exc:
+            raise AiValidationError(str(exc)) from None
+        providers = broker.list_providers(
+            eff_app_id,
+            granted_capabilities=ctx_grants,
+            capability_checker=ctx_checker,
+        )
+        return {
+            "default_provider": broker.registry.default_provider_id,
+            "providers": [p.to_dict() for p in providers],
+        }
+
+    def _handle_sample(request: RpcRequest, context: Any) -> dict[str, Any]:
+        eff_app_id, eff_grants, eff_checker = _effective_auth(request, context, (AI_SAMPLE_CAPABILITY,))
+        resp = broker.sample(
+            eff_app_id,
+            request.params,
+            granted_capabilities=eff_grants,
+            capability_checker=eff_checker,
+        )
+        return resp.to_dict()
+
+    registry.register_method(
+        "ai.list_providers",
+        _handle_list_providers,
+        description="List host AI sampling providers and availability (zero credentials)",
+    )
+    registry.register_method(
+        "ai.sample",
+        _handle_sample,
+        capability=AI_SAMPLE_CAPABILITY,
+        description="Sample a host-brokered BYOK, local, or native AI provider",
+    )
+    return broker
+
+
 __all__ = [
+    "AI_SAMPLE_CAPABILITY",
+    "AiAppPolicy",
+    "AiBrokerError",
+    "AiCapabilityDeniedError",
+    "AiProviderExecutionError",
+    "AiProviderNotAllowedError",
+    "AiProviderUnavailableBrokerError",
+    "AiRateLimitExceededError",
+    "AiValidationError",
     "AuditLogger",
     "CapabilityChecker",
     "CapabilityGate",
     "ConsentPromptCallback",
     "CursorMcpConfigLoader",
+    "DEFAULT_AI_MAX_TOKENS_CAP",
+    "DEFAULT_AI_RATE_LIMIT_REQUESTS",
+    "DEFAULT_AI_RATE_LIMIT_WINDOW_S",
     "DEFAULT_MCP_MAX_RESPONSE_BYTES",
     "DEFAULT_MCP_TIMEOUT_S",
     "HostBrokerContext",
@@ -2318,17 +3078,22 @@ __all__ = [
     "McpTransportError",
     "McpValidationError",
     "MockToolHandler",
+    "OUTBOUND_AI_RPC_METHODS",
     "OUTBOUND_MCP_RPC_METHODS",
     "OptedInServerRecord",
+    "OutboundAiBroker",
     "OutboundMcpBroker",
     "StdioMcpTransport",
     "default_cursor_mcp_config_path",
     "default_mcp_allowlist_path",
     "default_mcp_consent_store_path",
+    "make_ai_capability_checker",
     "make_mcp_capability_checker",
+    "match_ai_capability",
     "match_mcp_capability",
     "redact_argument_keys",
     "redact_sensitive_text",
     "redact_value",
+    "register_ai_sample_rpcs",
     "register_outbound_mcp_rpcs",
 ]
