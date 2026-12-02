@@ -615,3 +615,118 @@ class TestIOSNativeTemplateContractsAndParity:
             # install_pure_package itself must also include --python-version "$PYTHON_VER".
             pure_section = text.split("install_pure_package()", 1)[1].split("}", 1)[0]
             assert '--python-version "$PYTHON_VER"' in pure_section
+
+    def test_project_yml_process_pypackages_falls_back_to_ios_template_plist(
+        self, tmp_path: Path
+    ) -> None:
+        """Process PyPackages script handles BeeWare b8 (only iOS-dylib-Info-template.plist)."""
+        for label, yml_path in (
+            ("ios", IOS_DIR / "project.yml"),
+            ("template", TEMPLATE_IOS_DIR / "project.yml"),
+        ):
+            lines = yml_path.read_text(encoding="utf-8").splitlines()
+            start_idx = next(
+                i
+                for i, line in enumerate(lines)
+                if "name: Process PyPackages native extensions" in line
+            )
+            script_idx = next(
+                i for i in range(start_idx + 1, len(lines)) if lines[i].strip() == "script: |"
+            )
+            body_lines: list[str] = []
+            base_indent: int | None = None
+            for line in lines[script_idx + 1 :]:
+                if not line.strip():
+                    body_lines.append("")
+                    continue
+                indent = len(line) - len(line.lstrip(" "))
+                if base_indent is None:
+                    base_indent = indent
+                if indent < base_indent:
+                    break
+                body_lines.append(line[base_indent:])
+            script = "\n".join(body_lines) + "\n"
+
+            for case, platform_name, has_sim_template, expected_family in (
+                ("b8_sim_only_ios_plist", "iphonesimulator", False, "iOS"),
+                ("sim_with_sim_plist", "iphonesimulator", True, "iOS-simulator"),
+                ("device_ios", "iphoneos", False, "iOS"),
+            ):
+                proj_dir = tmp_path / f"{label}_{case}"
+                build_dir = proj_dir / "Python" / "PythonSupport.xcframework" / "build"
+                build_dir.mkdir(parents=True)
+                (build_dir / "iOS-dylib-Info-template.plist").write_text("<plist/>", encoding="utf-8")
+                if has_sim_template:
+                    (build_dir / "iOS-simulator-dylib-Info-template.plist").write_text(
+                        "<plist/>", encoding="utf-8"
+                    )
+                (build_dir / "utils.sh").write_text(
+                    'process_dylibs() {\n'
+                    '  local xcframework="$1"\n'
+                    '  local tpl="$PROJECT_DIR/$xcframework/build/${PLATFORM_FAMILY_NAME}-dylib-Info-template.plist"\n'
+                    '  if [ ! -f "$tpl" ]; then\n'
+                    '    echo "MISSING_TEMPLATE:$tpl" >&2\n'
+                    '    return 1\n'
+                    '  fi\n'
+                    '  echo "PLATFORM_FAMILY_NAME=$PLATFORM_FAMILY_NAME"\n'
+                    '}\n',
+                    encoding="utf-8",
+                )
+                built_products = proj_dir / "built"
+                (built_products / "Luvatrix.app").mkdir(parents=True)
+
+                env = {
+                    "PATH": "/usr/bin:/bin",
+                    "PROJECT_DIR": str(proj_dir),
+                    "BUILT_PRODUCTS_DIR": str(built_products),
+                    "PRODUCT_NAME": "Luvatrix",
+                    "PLATFORM_NAME": platform_name,
+                    "CODE_SIGNING_ALLOWED": "NO",
+                }
+                proc = subprocess.run(
+                    ["bash", "-c", script],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                assert proc.returncode == 0, (
+                    f"{label}/{case} failed (rc={proc.returncode}): {proc.stderr}"
+                )
+                assert f"PLATFORM_FAMILY_NAME={expected_family}" in proc.stdout, (
+                    f"{label}/{case} expected PLATFORM_FAMILY_NAME={expected_family}, got: {proc.stdout!r}"
+                )
+
+    def test_resolve_ios_project_precedence_and_repo_fallback(self, tmp_path: Path) -> None:
+        """_resolve_ios_project honors explicit > <app>/ios > <app>/.luvatrix/ios > repo ios/."""
+        from luvatrix_core.platform.ios import runner
+
+        external_app = tmp_path / "external_app"
+        external_app.mkdir()
+
+        # 1. No app-local scaffold -> falls back to repo checkout's ios/ directory.
+        expected_repo_ios = Path(runner.__file__).resolve().parents[3] / "ios"
+        assert runner._resolve_ios_project(external_app) == expected_repo_ios
+
+        # 2. <app_dir>/.luvatrix/ios wins over repo checkout fallback.
+        dot_luvatrix_ios = external_app / ".luvatrix" / "ios"
+        dot_luvatrix_ios.mkdir(parents=True)
+        assert runner._resolve_ios_project(external_app) == dot_luvatrix_ios
+
+        # 3. <app_dir>/ios (with project.yml) wins over <app_dir>/.luvatrix/ios.
+        app_local_ios = external_app / "ios"
+        app_local_ios.mkdir(parents=True)
+        (app_local_ios / "project.yml").write_text("name: Luvatrix\n", encoding="utf-8")
+        assert runner._resolve_ios_project(external_app) == app_local_ios
+
+        # 4. Explicit --native-project wins over everything.
+        explicit_ios = tmp_path / "explicit_ios"
+        explicit_ios.mkdir()
+        assert runner._resolve_ios_project(external_app, explicit_ios) == explicit_ios
+
+        # 5. When no candidate exists (e.g. wheel install without repo ios/), raises RuntimeError.
+        bare_app = tmp_path / "bare_app"
+        bare_app.mkdir()
+        with patch.object(runner, "_default_repo_ios_project", return_value=None):
+            with pytest.raises(RuntimeError, match="init-native"):
+                runner._resolve_ios_project(bare_app)
