@@ -374,6 +374,48 @@ class TestStorageAndSecretsParity:
             assert bad_json["status"] == "ERROR"
             assert bad_json["error_code"] == "INVALID_PARAM"
 
+    def test_invalid_params_and_closed_bridge_map_to_canonical_error_codes(
+        self,
+        platform_name: str,
+        tmp_path: Path,
+    ) -> None:
+        caps = frozenset({STORAGE_CAPABILITY, SECRETS_CAPABILITY})
+        bridge = _make_bridge(platform_name, tmp_path)
+        try:
+            unknown = bridge.dispatch("dev.alec.err", "storage.unknown", {}, granted_capabilities=caps)
+            assert unknown.status == "ERROR"
+            assert unknown.error_code == "INVALID_PARAM"
+
+            bad_nan = bridge.dispatch(
+                "dev.alec.err", "storage.kv.set", {"key": "k", "value": float("nan")}, granted_capabilities=caps
+            )
+            assert bad_nan.status == "ERROR"
+            assert bad_nan.error_code == "INVALID_PARAM"
+
+            bad_b64 = bridge.dispatch(
+                "dev.alec.err",
+                "storage.file.write",
+                {"path": "a.bin", "data": "!!!not-base64!!!", "encoding": "base64"},
+                granted_capabilities=caps,
+            )
+            assert bad_b64.status == "ERROR"
+            assert bad_b64.error_code == "INVALID_PARAM"
+
+            bad_secret = bridge.dispatch(
+                "dev.alec.err", "secrets.set", {"key": "k", "value": 12345}, granted_capabilities=caps
+            )
+            assert bad_secret.status == "ERROR"
+            assert bad_secret.error_code == "INVALID_PARAM"
+            assert bad_secret.capability == SECRETS_CAPABILITY
+        finally:
+            bridge.close()
+
+        closed_res = bridge.dispatch(
+            "dev.alec.err", "storage.kv.set", {"key": "after_close", "value": 1}, granted_capabilities=caps
+        )
+        assert closed_res.status == "ERROR"
+        assert closed_res.error_code == "UNAVAILABLE"
+
 
 @pytest.mark.parametrize("platform_name", ["ios", "android"])
 class TestFailClosedCapabilityGating:
