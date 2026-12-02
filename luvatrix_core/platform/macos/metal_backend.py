@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 from luvatrix_core import accel
 from luvatrix_core.perf.copy_telemetry import add_copy_telemetry
-from luvatrix_core.platform.macos.window_system import _autorelease_pool
+from luvatrix_core.platform.macos.window_system import _autorelease_pool, ensure_metal_ownership_metadata
 from luvatrix_core.targets.metal_target import MetalContext
 
 LOGGER = logging.getLogger(__name__)
@@ -159,6 +159,8 @@ class MacOSMetalBackend:
     def initialize(self, width: int, height: int, title: str) -> MetalContext:
         with _autorelease_pool():
             import Metal
+
+            ensure_metal_ownership_metadata()
 
             window_handle = self.window_system.create_window(
                 width,

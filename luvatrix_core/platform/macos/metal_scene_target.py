@@ -41,6 +41,7 @@ from luvatrix_core.platform.macos.metal_backend import (
     _autorelease_pool,
     _create_sampler,
     _create_texture,
+    ensure_metal_ownership_metadata,
 )
 from luvatrix_core.targets.metal_target import MetalContext
 from luvatrix_core.targets.scene_target import SceneRenderTarget
@@ -401,6 +402,8 @@ class MacOSMetalSceneBackend:
     def initialize(self, width: int, height: int, title: str) -> MetalContext:
         with _autorelease_pool():
             import Metal
+
+            ensure_metal_ownership_metadata()
 
             window_handle = self.window_system.create_window(
                 width,
