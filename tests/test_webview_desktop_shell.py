@@ -131,6 +131,7 @@ class TestHostRoutingHelper:
             "about:blank",
             "blob:https://alec.drive-research.nomic.ai/1234",
             "data:text/plain;base64,SGVsbG8=",
+            "javascript:void(0)",
         ):
             assert classify_webview_navigation(inline, in_app_hosts=hosts) == "allow"
 
@@ -155,7 +156,6 @@ class TestHostRoutingHelper:
         # Non-http/https schemes are blocked by default.
         for dangerous in (
             "file:///etc/passwd",
-            "javascript:alert(1)",
             "ftp://example.com/file",
             "ssh://host",
             "customscheme://open",
@@ -172,6 +172,88 @@ class TestHostRoutingHelper:
         # Malformed / empty URLs never crash.
         for malformed in (None, "", "   ", "http://[invalid", "not a url"):
             assert classify_webview_navigation(malformed, in_app_hosts=hosts) == "block"
+
+    def test_classify_navigation_oauth_redirects_posts_and_redirect_prefix(self):
+        from luvatrix_core.core.native_controls import classify_webview_navigation
+
+        hosts = (
+            "alec.drive-research.nomic.ai",
+            "*.workos.com",
+            "*.authkit.app",
+            "*.google.com",
+        )
+
+        # Post-2FA redirect (non-link, e.g. WKNavigationTypeOther) to accounts.youtube.com/accounts/SetSID
+        # must stay in-app even though accounts.youtube.com is NOT in in_app_hosts.
+        assert (
+            classify_webview_navigation(
+                "https://accounts.youtube.com/accounts/SetSID?ssdc=1&sidt=secret",
+                in_app_hosts=hosts,
+                open_external_links=True,
+                is_user_link=False,
+                http_method="GET",
+            )
+            == "allow"
+        )
+
+        # Form submission POST to a non-allowlisted host must stay in-app (never stripped to GET in browser).
+        assert (
+            classify_webview_navigation(
+                "https://oauth2.googleapis.com/token-exchange",
+                in_app_hosts=hosts,
+                open_external_links=True,
+                is_user_link=True,
+                http_method="POST",
+            )
+            == "allow"
+        )
+        assert (
+            classify_webview_navigation(
+                "https://gds.google.com/web/chip",
+                in_app_hosts=hosts,
+                open_external_links=True,
+                is_user_link=False,
+                http_method="POST",
+            )
+            == "allow"
+        )
+
+        # User-clicked GET link to an external host still opens in default browser.
+        assert (
+            classify_webview_navigation(
+                "https://docs.python.org/3/",
+                in_app_hosts=hosts,
+                open_external_links=True,
+                is_user_link=True,
+                http_method="GET",
+            )
+            == "open_external"
+        )
+
+        # redirect_prefix capture always wins FIRST, even on non-link redirects (is_user_link=False)
+        # or custom callback schemes.
+        assert (
+            classify_webview_navigation(
+                "https://alec.drive-research.nomic.ai/callback?code=abc123",
+                in_app_hosts=hosts,
+                open_external_links=True,
+                redirect_prefix="https://alec.drive-research.nomic.ai/callback",
+                is_user_link=False,
+                http_method="GET",
+            )
+            == "redirect"
+        )
+        assert (
+            classify_webview_navigation(
+                "luvatrix://oauth/callback?code=xyz",
+                in_app_hosts=hosts,
+                open_external_links=True,
+                redirect_prefix="luvatrix://oauth/callback",
+                is_user_link=False,
+                http_method="GET",
+            )
+            == "redirect"
+        )
 
 
 class TestDownloadPathHelper:
@@ -254,8 +336,10 @@ class _FakeNSURL:
 
 
 class _FakeNSURLRequest:
-    def __init__(self, url: _FakeNSURL) -> None:
+    def __init__(self, url: _FakeNSURL, *, method: str = "GET", body: bytes | None = None) -> None:
         self._url = url
+        self._method = method
+        self._body = body
 
     @classmethod
     def requestWithURL_(cls, url: _FakeNSURL):
@@ -263,6 +347,9 @@ class _FakeNSURLRequest:
 
     def URL(self):
         return self._url
+
+    def HTTPMethod(self) -> str:
+        return self._method
 
 
 class _FakeTargetFrame:
@@ -281,11 +368,15 @@ class _FakeNavigationAction:
         target_frame: _FakeTargetFrame | None = None,
         has_target_frame: bool = True,
         should_download: bool = False,
+        navigation_type: int = 0,
+        http_method: str = "GET",
+        body: bytes | None = None,
     ) -> None:
-        self._request = _FakeNSURLRequest(_FakeNSURL(url))
+        self._request = _FakeNSURLRequest(_FakeNSURL(url), method=http_method, body=body)
         self._target_frame = target_frame
         self._has_target_frame = has_target_frame
         self._should_download = should_download
+        self._navigation_type = navigation_type
 
     def request(self):
         return self._request
@@ -297,6 +388,25 @@ class _FakeNavigationAction:
 
     def shouldPerformDownload(self) -> bool:
         return self._should_download
+
+    def navigationType(self) -> int:
+        return self._navigation_type
+
+
+class _FakeNSError:
+    def __init__(self, code: int, domain: str = "NSURLErrorDomain", desc: str = "failed") -> None:
+        self._code = code
+        self._domain = domain
+        self._desc = desc
+
+    def code(self) -> int:
+        return self._code
+
+    def domain(self) -> str:
+        return self._domain
+
+    def localizedDescription(self) -> str:
+        return self._desc
 
 
 class _FakeNavigationResponse:
@@ -818,6 +928,151 @@ class TestProductionNativeWebView:
         )
         assert res2 is None
         assert opened_urls == ["https://nomic.ai/blog"]
+
+    def test_oauth_redirect_and_post_stay_in_app_and_preserve_request(self, capsys, monkeypatch):
+        bridge, _, opened_urls, *_ = self._make_bridge()
+        redirects: list[str] = []
+        view = bridge.create_web_view(
+            0,
+            0,
+            1280,
+            800,
+            "https://alec.drive-research.nomic.ai/assistant",
+            redirect_prefix="https://alec.drive-research.nomic.ai/oauth/done",
+            on_redirect=redirects.append,
+            in_app_hosts=("alec.drive-research.nomic.ai", "*.workos.com", "*.google.com"),
+            open_external_links=True,
+        )
+        delegate = view.ns_web_view.navigation_delegate
+
+        # 1. WKNavigationTypeOther (-1) post-2FA redirect to accounts.youtube.com/accounts/SetSID
+        # MUST stay in-app (policy=1) and NOT pop NSWorkspace!
+        policies: list[int] = []
+        delegate.webView_decidePolicyForNavigationAction_decisionHandler_(
+            view.ns_web_view,
+            _FakeNavigationAction(
+                "https://accounts.youtube.com/accounts/SetSID?ssdc=1&sidt=supersecret",
+                target_frame=_FakeTargetFrame(True),
+                navigation_type=-1,
+                http_method="GET",
+            ),
+            policies.append,
+        )
+        assert policies == [1]
+        assert opened_urls == []
+
+        # 2. WKNavigationTypeFormSubmitted (1) POST to a non-allowlisted host MUST stay in-app.
+        policies.clear()
+        delegate.webView_decidePolicyForNavigationAction_decisionHandler_(
+            view.ns_web_view,
+            _FakeNavigationAction(
+                "https://oauth2.googleapis.com/callback",
+                target_frame=_FakeTargetFrame(True),
+                navigation_type=1,
+                http_method="POST",
+                body=b"state=abc&code=def",
+            ),
+            policies.append,
+        )
+        assert policies == [1]
+        assert opened_urls == []
+
+        # 3. User-clicked GET link (WKNavigationTypeLinkActivated=0) to external host still opens externally.
+        policies.clear()
+        delegate.webView_decidePolicyForNavigationAction_decisionHandler_(
+            view.ns_web_view,
+            _FakeNavigationAction(
+                "https://example.org/external-article",
+                target_frame=_FakeTargetFrame(True),
+                navigation_type=0,
+                http_method="GET",
+            ),
+            policies.append,
+        )
+        assert policies == [0]
+        assert opened_urls == ["https://example.org/external-article"]
+
+        # 4. redirect_prefix capture STILL wins even on WKNavigationTypeOther (-1).
+        policies.clear()
+        delegate.webView_decidePolicyForNavigationAction_decisionHandler_(
+            view.ns_web_view,
+            _FakeNavigationAction(
+                "https://alec.drive-research.nomic.ai/oauth/done?code=ok",
+                target_frame=_FakeTargetFrame(True),
+                navigation_type=-1,
+                http_method="GET",
+            ),
+            policies.append,
+        )
+        assert policies == [0]
+        assert redirects == ["https://alec.drive-research.nomic.ai/oauth/done?code=ok"]
+
+        # 5. createWebViewWithConfiguration preserves exact action.request() on POST / in-app hops.
+        opened_urls.clear()
+        post_action = _FakeNavigationAction(
+            "https://sso.external-idp.example/acs",
+            target_frame=None,
+            navigation_type=1,
+            http_method="POST",
+            body=b"SAMLResponse=xyz",
+        )
+        res = delegate.webView_createWebViewWithConfiguration_forNavigationAction_windowFeatures_(
+            view.ns_web_view,
+            None,
+            post_action,
+            None,
+        )
+        assert res is None
+        assert opened_urls == []
+        assert view.ns_web_view.loaded_requests[-1] is post_action.request()
+        assert view.ns_web_view.loaded_requests[-1].HTTPMethod() == "POST"
+
+        # 6. Debug logging under LUVATRIX_WEBVIEW_DEBUG=1 logs scheme/host/path/decision WITHOUT query strings.
+        monkeypatch.setenv("LUVATRIX_WEBVIEW_DEBUG", "1")
+        policies.clear()
+        delegate.webView_decidePolicyForNavigationAction_decisionHandler_(
+            view.ns_web_view,
+            _FakeNavigationAction(
+                "https://accounts.youtube.com/accounts/SetSID?sidt=TOP_SECRET_TOKEN_999#frag",
+                target_frame=_FakeTargetFrame(True),
+                navigation_type=-1,
+                http_method="GET",
+            ),
+            policies.append,
+        )
+        err_out = capsys.readouterr().err
+        assert "accounts.youtube.com/accounts/SetSID" in err_out
+        assert "TOP_SECRET_TOKEN_999" not in err_out
+        assert "frag" not in err_out
+
+    def test_navigation_failure_delegates_ignore_cancelled_and_log_real_errors(self, capsys):
+        bridge, *_ = self._make_bridge()
+        view = bridge.create_web_view(
+            0, 0, 800, 600, "https://accounts.google.com/signin?secret_token=DO_NOT_LOG"
+        )
+        delegate = view.ns_web_view.navigation_delegate
+
+        # NSURLErrorCancelled (-999) is normal during redirects/external handoffs -> silent.
+        delegate.webView_didFailProvisionalNavigation_withError_(
+            view.ns_web_view, None, _FakeNSError(-999, "NSURLErrorDomain", "cancelled")
+        )
+        delegate.webView_didFailNavigation_withError_(
+            view.ns_web_view, None, _FakeNSError(-999, "NSURLErrorDomain", "cancelled")
+        )
+        assert capsys.readouterr().err == ""
+
+        # Non-cancelled errors log concisely WITHOUT query strings.
+        delegate.webView_didFailProvisionalNavigation_withError_(
+            view.ns_web_view, None, _FakeNSError(-1003, "NSURLErrorDomain", "Cannot find host")
+        )
+        delegate.webView_didFailNavigation_withError_(
+            view.ns_web_view, None, _FakeNSError(-1001, "NSURLErrorDomain", "Timed out")
+        )
+        err_out = capsys.readouterr().err
+        assert "-1003" in err_out
+        assert "-1001" in err_out
+        assert "accounts.google.com/signin" in err_out
+        assert "DO_NOT_LOG" not in err_out
 
     def test_ui_delegate_open_panel_and_js_dialogs(self):
         bridge, _, _, open_panel_state, alert_state = self._make_bridge()
