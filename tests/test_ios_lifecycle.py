@@ -3,8 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from luvatrix_core.platform.ios import lifecycle
+from luvatrix_core.platform.ios import runner as ios_runner
 from luvatrix_core.platform.ios.runner import _resolve_ios_project, _sync_luvatrix_packages
 
 
@@ -40,8 +42,9 @@ class IOSLifecycleTests(unittest.TestCase):
 
     def test_resolve_ios_project_requires_scaffold(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            with self.assertRaisesRegex(RuntimeError, "init-native"):
-                _resolve_ios_project(Path(td) / "app")
+            with patch.object(ios_runner, "_default_repo_ios_project", return_value=None):
+                with self.assertRaisesRegex(RuntimeError, "init-native"):
+                    _resolve_ios_project(Path(td) / "app")
 
     def test_sync_luvatrix_packages_prunes_non_ios_platform_runtimes(self) -> None:
         with tempfile.TemporaryDirectory() as td:

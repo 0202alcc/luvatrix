@@ -262,16 +262,26 @@ except BaseException as e:
     }
 }
 
+@MainActor
 private func currentKeyWindow() -> UIWindow? {
-    return UIApplication.shared.connectedScenes
+    let scenes = UIApplication.shared.connectedScenes
         .compactMap { $0 as? UIWindowScene }
-        .flatMap { $0.windows }
-        .first { $0.isKeyWindow }
+    let windows = scenes.flatMap { $0.windows }
+    return windows.first { $0.isKeyWindow } ?? windows.first
+}
+
+@MainActor
+private func activeWindowScreen() -> UIScreen? {
+    let scenes = UIApplication.shared.connectedScenes
+        .compactMap { $0 as? UIWindowScene }
+    return scenes.first(where: { $0.activationState == .foregroundActive })?.screen
+        ?? scenes.first?.screen
 }
 
 private let _appRenderLog = OSLog(subsystem: "com.luvatrix.app", category: "Render")
 private let _appSignposter = OSSignposter(logHandle: _appRenderLog)
 
+@MainActor
 final class LuvatrixDisplayLinkTelemetry: NSObject {
     private var displayLink: CADisplayLink?
     private var callbackCount: Int = 0
@@ -280,10 +290,15 @@ final class LuvatrixDisplayLinkTelemetry: NSObject {
     private var measuredFPS: Double = 0.0
     private let telemetryPath: String
     private let requestedFPS: Int
+    private weak var screen: UIScreen?
     private let signposter = OSSignposter(logHandle: _appRenderLog)
     private var vsyncWriteFD: Int32 = -1
     private var vsyncFDResolved: Bool = false
     private var vsyncResolveAttempts: Int = 0
+
+    private var screenMaxFPS: Int {
+        screen?.maximumFramesPerSecond ?? activeWindowScreen()?.maximumFramesPerSecond ?? 60
+    }
 
     private func resolveVsyncFD() {
         guard !vsyncFDResolved else { return }
@@ -301,14 +316,15 @@ final class LuvatrixDisplayLinkTelemetry: NSObject {
         print("[ios-vsync] resolved fd=\(fd) after \(vsyncResolveAttempts) ticks")
     }
 
-    init(requestedFPS: Int) {
+    init(requestedFPS: Int, screen: UIScreen?) {
         self.requestedFPS = requestedFPS
+        self.screen = screen
         let documents = NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true).first
             ?? NSTemporaryDirectory()
         telemetryPath = (documents as NSString).appendingPathComponent("luvatrix_display_link.json")
         super.init()
         setenv("LUVATRIX_IOS_DISPLAY_LINK_TELEMETRY_PATH", telemetryPath, 1)
-        setenv("LUVATRIX_IOS_SCREEN_MAX_FPS", "\(UIScreen.main.maximumFramesPerSecond)", 1)
+        setenv("LUVATRIX_IOS_SCREEN_MAX_FPS", "\(screenMaxFPS)", 1)
         setenv("LUVATRIX_IOS_LOW_POWER_MODE", ProcessInfo.processInfo.isLowPowerModeEnabled ? "1" : "0", 1)
     }
 
@@ -328,7 +344,7 @@ final class LuvatrixDisplayLinkTelemetry: NSObject {
         }
         link.add(to: .main, forMode: .common)
         displayLink = link
-        print("[ios-displaylink] requested=\(requestedFPS) screen_max=\(UIScreen.main.maximumFramesPerSecond) low_power=\(ProcessInfo.processInfo.isLowPowerModeEnabled ? 1 : 0) path=\(telemetryPath)")
+        print("[ios-displaylink] requested=\(requestedFPS) screen_max=\(screenMaxFPS) low_power=\(ProcessInfo.processInfo.isLowPowerModeEnabled ? 1 : 0) path=\(telemetryPath)")
         writeTelemetry(timestamp: CACurrentMediaTime())
     }
 
@@ -370,7 +386,7 @@ final class LuvatrixDisplayLinkTelemetry: NSObject {
             "callback_count": callbackCount,
             "measured_fps": measuredFPS,
             "requested_fps": requestedFPS,
-            "screen_max_fps": UIScreen.main.maximumFramesPerSecond,
+            "screen_max_fps": screenMaxFPS,
             "low_power_mode": ProcessInfo.processInfo.isLowPowerModeEnabled,
             "timestamp": timestamp,
         ]
@@ -431,6 +447,13 @@ final class LuvatrixTouchCaptureView: UIView {
         }
     }
 
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if LuvatrixWebViewBridge.shared.containsPoint(point, in: self) {
+            return nil
+        }
+        return super.hitTest(point, with: event)
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         emit(touches, phase: "down")
     }
@@ -448,21 +471,74 @@ final class LuvatrixTouchCaptureView: UIView {
     }
 }
 
-// MARK: - AppDelegate
+// MARK: - AppDelegate & SceneDelegate
 
+@MainActor
 @objc class AppDelegate: UIResponder, UIApplicationDelegate {
-    // Owned strongly so UIWindow is not deallocated after applicationDidFinishLaunching.
-    // (Python also holds a reference via rubicon-objc, but keeping one here is defensive.)
+    // Owned strongly so UIWindow is not deallocated while running.
     @objc var window: UIWindow?
     private var displayLinkTelemetry: LuvatrixDisplayLinkTelemetry?
+    private var hasStartedRuntime: Bool = false
+    private var needsForegroundRestore: Bool = false
 
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
-        let screen = UIScreen.main
-        let w = Int(screen.bounds.width)
-        let h = Int(screen.bounds.height)
+        // Window attachment and Python runtime bootstrap run once when the
+        // initial UIWindowScene connects in SceneDelegate.
+        return true
+    }
+
+    func application(
+        _ application: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        let config = UISceneConfiguration(
+            name: "Default Configuration",
+            sessionRole: connectingSceneSession.role
+        )
+        config.delegateClass = SceneDelegate.self
+        return config
+    }
+
+    func attachWindowAndStartRuntimeIfNeeded(for windowScene: UIWindowScene) -> UIWindow {
+        let window = UIWindow(windowScene: windowScene)
+        let rootVC = UIViewController()
+        rootVC.view.backgroundColor = UIColor(
+            red: 250.0 / 255.0,
+            green: 250.0 / 255.0,
+            blue: 250.0 / 255.0,
+            alpha: 1.0
+        )
+        window.rootViewController = rootVC
+        window.makeKeyAndVisible()
+        self.window = window
+
+        startRuntimeIfNeeded(in: window, screen: windowScene.screen)
+        return window
+    }
+
+    private func installTouchCaptureIfNeeded(in window: UIWindow) {
+        if window.subviews.contains(where: { $0 is LuvatrixTouchCaptureView }) {
+            return
+        }
+        let capture = LuvatrixTouchCaptureView(frame: window.bounds)
+        window.addSubview(capture)
+        print("[ios-hdi] native touch capture installed frame=\(window.bounds)")
+    }
+
+    private func startRuntimeIfNeeded(in window: UIWindow, screen: UIScreen) {
+        if hasStartedRuntime {
+            installTouchCaptureIfNeeded(in: window)
+            return
+        }
+        hasStartedRuntime = true
+
+        let bounds = window.bounds.isEmpty ? screen.bounds : window.bounds
+        let w = max(1, Int(bounds.width))
+        let h = max(1, Int(bounds.height))
 
         if ProcessInfo.processInfo.arguments.contains("--luvatrix-import-probe")
             || Bundle.main.path(forResource: "LuvatrixImportProbe", ofType: nil) != nil {
@@ -476,7 +552,10 @@ final class LuvatrixTouchCaptureView: UIView {
         let renderMode = envOrConfig("LUVATRIX_RENDER_MODE", launchConfig, default: "auto")
         let requestedFPS = Int(envOrConfig("LUVATRIX_IOS_PRESENT_FPS", launchConfig, default: "120")) ?? 120
         if renderMode == "scene" || renderMode == "auto" {
-            displayLinkTelemetry = LuvatrixDisplayLinkTelemetry(requestedFPS: requestedFPS)
+            displayLinkTelemetry = LuvatrixDisplayLinkTelemetry(
+                requestedFPS: requestedFPS,
+                screen: screen
+            )
             // Do NOT start() yet — setup_ui sets LUVATRIX_IOS_VSYNC_WRITE_FD and we
             // need that env var to be visible before the first CADisplayLink tick fires.
         }
@@ -489,13 +568,9 @@ final class LuvatrixTouchCaptureView: UIView {
         // Start after setup_ui so resolveVsyncFD() finds the pipe fd on the first tick.
         displayLinkTelemetry?.start()
 
-        if let keyWindow = currentKeyWindow() {
-            let capture = LuvatrixTouchCaptureView(frame: keyWindow.bounds)
-            keyWindow.addSubview(capture)
-            print("[ios-hdi] native touch capture installed frame=\(keyWindow.bounds)")
-        } else {
-            print("[ios-hdi] native touch capture could not find keyWindow")
-        }
+        let targetWindow = currentKeyWindow() ?? window
+        self.window = targetWindow
+        installTouchCaptureIfNeeded(in: targetWindow)
 
         // Release the GIL on the main thread. After LuvatrixPyInitialize() the calling
         // thread owns the GIL. UIKit doesn't need it, and if we don't release it
@@ -514,24 +589,84 @@ final class LuvatrixTouchCaptureView: UIView {
         DispatchQueue.global(qos: .userInteractive).async {
             callPythonRunLoop(appDir: appDir)
         }
-
-        return true
     }
 
-    func applicationWillResignActive(_ application: UIApplication) {
+    func handleWillResignActive() {
+        guard hasStartedRuntime else { return }
+        needsForegroundRestore = true
         setenv("LUVATRIX_IOS_APP_ACTIVE", "0", 1)
         callPythonSetAppActive(false)
         displayLinkTelemetry?.stop()
     }
 
-    func applicationDidBecomeActive(_ application: UIApplication) {
+    func handleDidEnterBackground() {
+        guard hasStartedRuntime else { return }
+        if !needsForegroundRestore {
+            handleWillResignActive()
+        }
+    }
+
+    func handleWillEnterForeground() {
+        guard hasStartedRuntime else { return }
         setenv("LUVATRIX_IOS_APP_ACTIVE", "1", 1)
-        let restoreState = _appSignposter.beginInterval("foreground_restore")
-        callPythonRestoreMetalLayerAfterForeground()
-        _appSignposter.endInterval("foreground_restore", restoreState)
-        callPythonSetAppActive(true)
-        // Reset the display link so measured_fps reflects post-foreground rate
-        displayLinkTelemetry?.stop()
-        displayLinkTelemetry?.start()
+    }
+
+    func handleDidBecomeActive() {
+        guard hasStartedRuntime else { return }
+        setenv("LUVATRIX_IOS_APP_ACTIVE", "1", 1)
+        if needsForegroundRestore {
+            needsForegroundRestore = false
+            let restoreState = _appSignposter.beginInterval("foreground_restore")
+            callPythonRestoreMetalLayerAfterForeground()
+            _appSignposter.endInterval("foreground_restore", restoreState)
+            callPythonSetAppActive(true)
+            // Reset the display link so measured_fps reflects post-foreground rate
+            displayLinkTelemetry?.stop()
+            displayLinkTelemetry?.start()
+        } else {
+            callPythonSetAppActive(true)
+        }
+    }
+
+    func applicationWillResignActive(_ application: UIApplication) {
+        handleWillResignActive()
+    }
+
+    func applicationDidBecomeActive(_ application: UIApplication) {
+        handleDidBecomeActive()
+    }
+}
+
+@MainActor
+@objc class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+    @objc var window: UIWindow?
+
+    func scene(
+        _ scene: UIScene,
+        willConnectTo session: UISceneSession,
+        options connectionOptions: UIScene.ConnectionOptions
+    ) {
+        guard let windowScene = scene as? UIWindowScene else {
+            return
+        }
+        if let appDelegate = UIApplication.shared.delegate as? AppDelegate {
+            self.window = appDelegate.attachWindowAndStartRuntimeIfNeeded(for: windowScene)
+        }
+    }
+
+    func sceneWillResignActive(_ scene: UIScene) {
+        (UIApplication.shared.delegate as? AppDelegate)?.handleWillResignActive()
+    }
+
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        (UIApplication.shared.delegate as? AppDelegate)?.handleDidEnterBackground()
+    }
+
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        (UIApplication.shared.delegate as? AppDelegate)?.handleWillEnterForeground()
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        (UIApplication.shared.delegate as? AppDelegate)?.handleDidBecomeActive()
     }
 }

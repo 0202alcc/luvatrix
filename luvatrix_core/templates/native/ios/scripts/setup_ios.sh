@@ -9,12 +9,26 @@
 
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-IOS_DIR="$REPO_ROOT/ios"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+IOS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$IOS_DIR/.." && pwd)"
 PYTHON_DIR="$IOS_DIR/Python"
 LEGACY_PACKAGES_DIR="$IOS_DIR/PyPackages"
 SIM_PACKAGES_DIR="$IOS_DIR/PyPackages-simulator"
 DEVICE_PACKAGES_DIR="$IOS_DIR/PyPackages-device"
+
+# Prefer an explicit PIP_CMD override, otherwise uv (avoiding macOS /usr/bin/pip3
+# Python 3.9), falling back to pip3.
+run_pip() {
+    if [ -n "${PIP_CMD:-}" ]; then
+        # shellcheck disable=SC2086
+        $PIP_CMD "$@"
+    elif command -v uv >/dev/null 2>&1; then
+        uv run --no-project --with pip python -m pip "$@"
+    else
+        pip3 "$@"
+    fi
+}
 
 # ── 1. python-apple-support ────────────────────────────────────────────────────
 # Keep this aligned with the iOS NumPy wheel ABI below.
@@ -57,9 +71,11 @@ mkdir -p "$SIM_PACKAGES_DIR" "$DEVICE_PACKAGES_DIR"
 install_pure_package() {
     local target_dir="$1"
     local package_spec="$2"
-    pip3 install \
+    run_pip install \
         --target "$target_dir" \
         --upgrade \
+        --python-version "$PYTHON_VER" \
+        --only-binary :all: \
         --no-deps \
         "$package_spec"
 }
@@ -82,7 +98,7 @@ install_binary_package_for_platform() {
     local package_spec="$2"
     local platform_tag="$3"
     echo "  trying ${package_spec} --platform ${platform_tag}..."
-    pip3 install \
+    run_pip install \
         --target "$target_dir" \
         --upgrade \
         --platform "$platform_tag" \
@@ -146,7 +162,11 @@ fi
 copy_luvatrix_packages() {
     local target_dir="$1"
     echo "→ Copying installed luvatrix packages → ${target_dir#$REPO_ROOT/}"
-    python3 - "$target_dir" <<'PY'
+    local py_cmd=(python3)
+    if ! python3 -c "import luvatrix_core" >/dev/null 2>&1 && command -v uv >/dev/null 2>&1; then
+        py_cmd=(uv run python)
+    fi
+    "${py_cmd[@]}" - "$target_dir" <<'PY'
 from pathlib import Path
 import importlib
 import shutil

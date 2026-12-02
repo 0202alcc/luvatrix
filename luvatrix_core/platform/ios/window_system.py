@@ -16,8 +16,9 @@ class UIKitWindowSystem:
     runloop. is_window_open() always returns True; iOS handles app termination.
     """
 
-    def __init__(self, layer: object) -> None:
+    def __init__(self, layer: object, on_pump_events=None) -> None:
         self._layer = layer
+        self._on_pump_events = on_pump_events
 
     def create_window(
         self,
@@ -34,7 +35,11 @@ class UIKitWindowSystem:
         pass
 
     def pump_events(self) -> None:
-        pass
+        if callable(self._on_pump_events):
+            try:
+                self._on_pump_events()
+            except Exception:  # noqa: BLE001
+                pass
 
     def is_window_open(self, handle: UIKitWindowHandle) -> bool:
         return True

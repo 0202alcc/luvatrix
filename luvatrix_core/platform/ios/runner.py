@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 import importlib
 import json
 import os
@@ -13,6 +14,7 @@ import sys as _sys
 import tempfile
 import threading
 import time
+import tomllib
 from pathlib import Path
 
 from luvatrix_core.platform.package_sync import copy_package_tree_for_target
@@ -35,6 +37,138 @@ _touch_view_class: object = None
 
 _IOS_LOG_FILENAME = "luvatrix_run.log"
 _IOS_LOG_DEVICE_PATH = f"/Documents/{_IOS_LOG_FILENAME}"
+_DEFAULT_IOS_BUNDLE_ID = "com.luvatrix.app"
+_DEFAULT_IOS_DISPLAY_NAME = "Luvatrix"
+_IOS_BUNDLE_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+$")
+_IOS_SIMULATOR_GUI_CANDIDATES: tuple[str, ...] = (
+    "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app",
+    "/Applications/Xcode.app/Contents/Applications/DeviceHub.app",
+)
+
+
+@dataclass(frozen=True)
+class _IOSAppBranding:
+    display_name: str = _DEFAULT_IOS_DISPLAY_NAME
+    bundle_id: str = _DEFAULT_IOS_BUNDLE_ID
+    icon_path: Path | None = None
+
+
+def _ensure_app_dir_on_sys_path(app_dir: str | Path) -> str:
+    """Ensure ``app_dir`` is on ``sys.path`` so sibling modules import cleanly on iOS."""
+    resolved = str(Path(app_dir).resolve())
+    if resolved not in _sys.path:
+        _sys.path.insert(0, resolved)
+    return resolved
+
+
+def _resolve_safe_app_icon_path(app_dir: Path, rel: str | None) -> Path | None:
+    if not isinstance(rel, str):
+        return None
+    cleaned = rel.strip()
+    if not cleaned or cleaned.startswith("/") or "\\" in cleaned:
+        return None
+    candidate = Path(cleaned)
+    if candidate.is_absolute() or ".." in candidate.parts:
+        return None
+    app_root = app_dir.resolve()
+    full = (app_root / candidate).resolve()
+    try:
+        full.relative_to(app_root)
+    except ValueError:
+        return None
+    if full.is_file() and full.suffix.lower() == ".png":
+        return full
+    return None
+
+
+def _read_ios_app_branding(app_dir: Path) -> _IOSAppBranding:
+    """Read display name, bundle ID, and PNG icon path from ``app.toml`` safely."""
+    app_root = Path(app_dir).resolve()
+    manifest_path = app_root / "app.toml"
+    raw: dict[str, object] = {}
+    if manifest_path.is_file():
+        try:
+            loaded = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                raw = loaded
+        except Exception:  # noqa: BLE001
+            raw = {}
+
+    install_section = raw.get("install") if isinstance(raw.get("install"), dict) else {}
+    display_section = raw.get("display") if isinstance(raw.get("display"), dict) else {}
+
+    display_name = _DEFAULT_IOS_DISPLAY_NAME
+    for candidate in (
+        install_section.get("display_name"),
+        display_section.get("title"),
+        raw.get("app_id"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            display_name = candidate.strip()
+            break
+
+    bundle_id = _DEFAULT_IOS_BUNDLE_ID
+    raw_bundle_id = install_section.get("bundle_id")
+    if isinstance(raw_bundle_id, str):
+        stripped_bundle_id = raw_bundle_id.strip()
+        if _IOS_BUNDLE_ID_RE.fullmatch(stripped_bundle_id):
+            bundle_id = stripped_bundle_id
+
+    icon_path: Path | None = None
+    for icon_candidate in (
+        install_section.get("icon"),
+        display_section.get("icon"),
+        "assets/icon.png",
+    ):
+        resolved_icon = _resolve_safe_app_icon_path(
+            app_root,
+            icon_candidate if isinstance(icon_candidate, str) else None,
+        )
+        if resolved_icon is not None:
+            icon_path = resolved_icon
+            break
+
+    return _IOSAppBranding(
+        display_name=display_name,
+        bundle_id=bundle_id,
+        icon_path=icon_path,
+    )
+
+
+def _open_simulator_gui(
+    *,
+    run_fn=subprocess.run,
+    path_exists=None,
+) -> str | None:
+    """Open Simulator.app or Xcode 27.1+ DeviceHub.app without failing the run."""
+    exists_fn = path_exists if path_exists is not None else (lambda p: Path(p).exists())
+
+    for app_path in _IOS_SIMULATOR_GUI_CANDIDATES:
+        if not exists_fn(app_path):
+            continue
+        try:
+            res = run_fn(["open", "-a", app_path], capture_output=True, text=True)
+            if getattr(res, "returncode", 1) == 0:
+                return app_path
+        except Exception:  # noqa: BLE001
+            continue
+
+    for fallback_cmd, label in (
+        (["open", "-a", "Simulator"], "Simulator"),
+        (["open", "-b", "com.apple.dt.Devices"], "com.apple.dt.Devices"),
+    ):
+        try:
+            res = run_fn(fallback_cmd, capture_output=True, text=True)
+            if getattr(res, "returncode", 1) == 0:
+                return label
+        except Exception:  # noqa: BLE001
+            continue
+
+    print(
+        "[ios] warning: could not open Simulator/DeviceHub GUI; continuing with simctl boot/launch",
+        flush=True,
+    )
+    return None
 
 
 def _setup_syslog_redirect() -> None:
@@ -103,10 +237,74 @@ def _setup_syslog_redirect() -> None:
         pass
 
 
+def _resolve_scene_window(objc_class_fn) -> tuple[object | None, object | None]:
+    """Return ``(window, screen)`` from an active ``UIWindowScene`` if available.
+
+    Under iOS UIScene lifecycle (required on iOS 27+ SDK), SceneDelegate already
+    creates a ``UIWindow(windowScene:)``. Reusing it avoids allocating a detached
+    invisible ``UIWindow(frame:)``.
+    """
+    window = None
+    screen = None
+    first_scene = None
+    try:
+        app = objc_class_fn("UIApplication").sharedApplication
+    except Exception:  # noqa: BLE001
+        return None, None
+
+    try:
+        connected = getattr(app, "connectedScenes", None)
+        scenes = connected.allObjects() if connected is not None and hasattr(connected, "allObjects") else (connected or [])
+        for scene in scenes:
+            if not hasattr(scene, "windows"):
+                continue
+            if first_scene is None:
+                first_scene = scene
+            scene_windows = getattr(scene, "windows", None) or []
+            for candidate in scene_windows:
+                if window is None:
+                    window = candidate
+                if getattr(candidate, "isKeyWindow", False):
+                    window = candidate
+                    break
+            if window is not None and getattr(window, "isKeyWindow", False):
+                break
+    except Exception:  # noqa: BLE001
+        pass
+
+    if window is None:
+        try:
+            delegate = getattr(app, "delegate", None)
+            window = getattr(delegate, "window", None)
+        except Exception:  # noqa: BLE001
+            window = None
+
+    if window is None and first_scene is not None:
+        try:
+            UIWindow = objc_class_fn("UIWindow")
+            window = UIWindow.alloc().initWithWindowScene_(first_scene)
+        except Exception:  # noqa: BLE001
+            window = None
+
+    if window is not None:
+        try:
+            ws = getattr(window, "windowScene", None)
+            screen = getattr(ws, "screen", None)
+        except Exception:  # noqa: BLE001
+            screen = None
+    if screen is None and first_scene is not None:
+        try:
+            screen = getattr(first_scene, "screen", None)
+        except Exception:  # noqa: BLE001
+            screen = None
+    return window, screen
+
+
 def setup_ui(width: int, height: int) -> None:
     """
     Called from Swift on the main thread before run_loop().
-    Creates UIWindow → UIViewController → UIView → CAMetalLayer via rubicon-objc.
+    Reuses the UIScene UIWindow (or creates one as legacy fallback) → UIViewController
+    → UIView → CAMetalLayer via rubicon-objc.
     Stores the layer in module globals for run_loop() to pick up.
     """
     global _metal_layer, _window, _vc, _layer_width, _layer_height, _logical_width, _logical_height, _layer_scale
@@ -125,21 +323,32 @@ def setup_ui(width: int, height: int) -> None:
     UIViewController = ObjCClass("UIViewController")
     CAMetalLayer = ObjCClass("CAMetalLayer")
 
-    screen = UIScreen.mainScreen
-    bounds = screen.bounds
+    window, screen = _resolve_scene_window(ObjCClass)
+    if screen is None:
+        screen = UIScreen.mainScreen
+    bounds = getattr(window, "bounds", None) if window is not None else screen.bounds
+    if bounds is None:
+        bounds = screen.bounds
     scale = float(screen.scale)
     backing_width = max(1, int(round(float(width) * scale)))
     backing_height = max(1, int(round(float(height) * scale)))
 
-    window = UIWindow.alloc().initWithFrame_(bounds)
-    vc = UIViewController.alloc().init()
-    window.rootViewController = vc
-    window.makeKeyAndVisible()
+    if window is None:
+        window = UIWindow.alloc().initWithFrame_(bounds)
+    vc = getattr(window, "rootViewController", None)
+    if vc is None:
+        vc = UIViewController.alloc().init()
+        window.rootViewController = vc
+        window.makeKeyAndVisible()
 
     layer = CAMetalLayer.alloc().init()
     layer.frame = bounds
     layer.contentsScale = screen.scale
-    vc.view.layer.addSublayer_(layer)
+    view_layer = vc.view.layer
+    if hasattr(view_layer, "insertSublayer_atIndex_"):
+        view_layer.insertSublayer_atIndex_(layer, 0)
+    else:
+        view_layer.addSublayer_(layer)
 
     # Commit Metal layer reference now so run_loop() can proceed even if HDI setup fails.
     _metal_layer = layer
@@ -543,7 +752,17 @@ def run_loop(app_dir: str) -> None:
     matrix_w = max(1, int(round(float(logical_w) * render_scale)))
     matrix_h = max(1, int(round(float(logical_h) * render_scale)))
 
-    ws = UIKitWindowSystem(layer=_metal_layer)
+    _ensure_app_dir_on_sys_path(app_dir)
+    from luvatrix_core.platform.ios.native_controls import wire_ios_native_controls
+
+    hdi_source, native_bridge = wire_ios_native_controls(
+        IOSUIKitHDISource(),
+        logical_extent=(float(logical_w), float(logical_h)),
+    )
+    ws = UIKitWindowSystem(
+        layer=_metal_layer,
+        on_pump_events=(native_bridge.drain_events if native_bridge is not None else None),
+    )
     backend = IOSMetalBackend(window_system=ws)
     presenter = _IOSMetalPresenter(
         width=_layer_width,
@@ -554,7 +773,7 @@ def run_loop(app_dir: str) -> None:
     target = MetalTarget(presenter=presenter)
     matrix = WindowMatrix(height=matrix_h, width=matrix_w)
     hdi = HDIThread(
-        source=IOSUIKitHDISource(),
+        source=hdi_source,
         window_active_provider=is_app_active,
         window_geometry_provider=lambda: (0.0, 0.0, float(logical_w), float(logical_h)),
     )
@@ -651,20 +870,27 @@ def run_loop(app_dir: str) -> None:
         )
 
     LOGGER.info("Starting luvatrix app loop: %s", app_dir)
-    result = runtime.run_app(
-        Path(app_dir),
-        max_ticks=None,
-        target_fps=target_fps,
-        present_fps=present_fps,
-    )
-    LOGGER.info(
-        "App loop exited: ticks=%d frames=%d",
-        result.ticks_run,
-        result.frames_presented,
-    )
-    if vsync_read_fd is not None and _vsync_write_fd is not None:
-        _destroy_vsync_pipe(vsync_read_fd, _vsync_write_fd)
-        _os.environ.pop("LUVATRIX_IOS_VSYNC_WRITE_FD", None)
+    try:
+        result = runtime.run_app(
+            Path(app_dir),
+            max_ticks=None,
+            target_fps=target_fps,
+            present_fps=present_fps,
+        )
+        LOGGER.info(
+            "App loop exited: ticks=%d frames=%d",
+            result.ticks_run,
+            result.frames_presented,
+        )
+    finally:
+        if native_bridge is not None:
+            try:
+                native_bridge.close()
+            except Exception:  # noqa: BLE001
+                pass
+        if vsync_read_fd is not None and _vsync_write_fd is not None:
+            _destroy_vsync_pipe(vsync_read_fd, _vsync_write_fd)
+            _os.environ.pop("LUVATRIX_IOS_VSYNC_WRITE_FD", None)
 def _run_ios_simulator(
     app_dir: Path,
     simulator_name: str,
@@ -699,14 +925,16 @@ def _run_ios_simulator(
     shutil.copytree(app_dir, app_dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     print(f"[ios] synced {app_dir} → {app_dest}")
 
-    # Copy app icon into the asset catalog if one exists at assets/icon.png.
-    icon_src = app_dir / "assets" / "icon.png"
+    branding = _read_ios_app_branding(app_dir)
+
+    # Copy app icon into the asset catalog from manifest install/display icon or assets/icon.png.
     icon_dst = ios_dir / "Luvatrix" / "Assets.xcassets" / "AppIcon.appiconset" / "icon.png"
-    if icon_src.exists():
-        shutil.copy2(icon_src, icon_dst)
-        print(f"[ios] copied icon {icon_src} → {icon_dst}")
+    if branding.icon_path is not None:
+        icon_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(branding.icon_path, icon_dst)
+        print(f"[ios] copied icon {branding.icon_path} → {icon_dst}")
     elif not icon_dst.exists():
-        print("[ios] warning: assets/icon.png not found; app will have no icon")
+        print("[ios] warning: PNG app icon not found; app will have no icon")
 
     # Regenerate the Xcode project so any new source files (e.g. Assets.xcassets) are included.
     subprocess.run(
@@ -716,7 +944,7 @@ def _run_ios_simulator(
     )
 
     # Build. The post-build script syncs luvatrix_core and copies PyPackages into the bundle.
-    print(f"[ios] building for simulator: {simulator_name}")
+    print(f"[ios] building '{branding.display_name}' ({branding.bundle_id}) for simulator: {simulator_name}")
     subprocess.run(
         [
             "xcodebuild", "build",
@@ -729,6 +957,8 @@ def _run_ios_simulator(
             "CODE_SIGN_IDENTITY=",
             "CODE_SIGNING_REQUIRED=NO",
             "CODE_SIGNING_ALLOWED=NO",
+            f"PRODUCT_BUNDLE_IDENTIFIER={branding.bundle_id}",
+            f"LUVATRIX_DISPLAY_NAME={branding.display_name}",
         ],
         check=True,
         cwd=ios_dir,
@@ -752,12 +982,12 @@ def _run_ios_simulator(
 
     # Boot the simulator (no-op if already running).
     subprocess.run(["xcrun", "simctl", "boot", udid], capture_output=True)
-    subprocess.run(["open", "-a", "Simulator"], check=True)
+    _open_simulator_gui()
     subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True)
 
     # Install and launch, streaming output to the terminal.
     subprocess.run(["xcrun", "simctl", "install", udid, str(app_path)], check=True)
-    print(f"[ios] launching com.luvatrix.app on {simulator_name} ({udid})")
+    print(f"[ios] launching {branding.bundle_id} on {simulator_name} ({udid})")
     try:
         launch_env = os.environ.copy()
         launch_env["SIMCTL_CHILD_LUVATRIX_IOS_RENDER_SCALE"] = f"{render_scale:.6g}"
@@ -768,12 +998,12 @@ def _run_ios_simulator(
         if os.environ.get("LUVATRIX_IOS_ENABLE_HDI") == "1":
             launch_env["SIMCTL_CHILD_LUVATRIX_IOS_ENABLE_HDI"] = "1"
         subprocess.run(
-            ["xcrun", "simctl", "launch", "--console", udid, "com.luvatrix.app"],
+            ["xcrun", "simctl", "launch", "--console", udid, branding.bundle_id],
             check=True,
             env=launch_env,
         )
     except KeyboardInterrupt:
-        subprocess.run(["xcrun", "simctl", "terminate", udid, "com.luvatrix.app"], capture_output=True)
+        subprocess.run(["xcrun", "simctl", "terminate", udid, branding.bundle_id], capture_output=True)
 
 
 def _build_ios_device_app(
@@ -829,10 +1059,29 @@ def _sync_luvatrix_packages(packages_dir: Path) -> None:
         print(f"[ios] synced {src} → {dst}")
 
 
+def _default_repo_ios_project() -> Path | None:
+    """Return the Luvatrix repo checkout's ios/ project directory when present."""
+    parents = Path(__file__).resolve().parents
+    if len(parents) < 4:
+        return None
+    candidate = parents[3] / "ios"
+    if (candidate / "project.yml").is_file():
+        return candidate
+    return None
+
+
 def _resolve_ios_project(app_dir: Path, explicit: Path | None = None) -> Path:
-    project = resolve_native_project_dir(app_dir, "ios", explicit)
+    if explicit is not None:
+        return Path(explicit)
+    app_local_ios = Path(app_dir) / "ios"
+    if (app_local_ios / "project.yml").is_file() or (app_local_ios / "Luvatrix.xcodeproj").is_dir():
+        return app_local_ios
+    project = resolve_native_project_dir(app_dir, "ios", None)
     if project is not None:
         return project
+    repo_project = _default_repo_ios_project()
+    if repo_project is not None:
+        return repo_project
     raise RuntimeError(
         "iOS native project not found. Run "
         "`luvatrix init-native APP_DIR --target ios --out APP_DIR/ios` "
