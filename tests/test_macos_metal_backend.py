@@ -251,6 +251,77 @@ class MacOSMetalBackendAutoreleasePoolTests(unittest.TestCase):
         self.assertEqual(len(queue.cmds), 1)
         self.assertTrue(queue.cmds[0].committed)
 
+    def test_initialize_registers_metal_ownership_metadata_before_device_creation(self) -> None:
+        import contextlib
+        from luvatrix_core.platform.macos import metal_backend as mb
+
+        events: list[str] = []
+
+        class _InitLayer:
+            def setDevice_(self, _d) -> None:
+                pass
+
+            def setPixelFormat_(self, _fmt) -> None:
+                pass
+
+            def setFramebufferOnly_(self, _flag) -> None:
+                pass
+
+            def setAllowsNextDrawableTimeout_(self, _flag) -> None:
+                pass
+
+            def setContentsScale_(self, _s) -> None:
+                pass
+
+            def setDrawableSize_(self, _sz) -> None:
+                pass
+
+            def pixelFormat(self) -> int:
+                return 80
+
+        class _InitWindow:
+            def backingScaleFactor(self) -> float:
+                return 2.0
+
+        class _InitWindowSystem:
+            def create_window(self, *_args, **_kwargs):
+                return types.SimpleNamespace(window=_InitWindow(), layer=_InitLayer())
+
+        class _InitDevice:
+            def newCommandQueue(self):
+                events.append("newCommandQueue")
+                return object()
+
+        def fake_create_device():
+            events.append("MTLCreateSystemDefaultDevice")
+            return _InitDevice()
+
+        def fake_register(_cls: bytes, selector: bytes, _meta: dict) -> None:
+            if selector == b"newTextureWithDescriptor:":
+                events.append("registerMetaDataForSelector:newTextureWithDescriptor:")
+
+        fake_metal = types.SimpleNamespace(MTLCreateSystemDefaultDevice=fake_create_device)
+        fake_objc = types.SimpleNamespace(
+            registerMetaDataForSelector=fake_register,
+            autorelease_pool=lambda: contextlib.nullcontext(),
+        )
+        backend = MacOSMetalBackend(window_system=_InitWindowSystem())
+
+        with (
+            unittest.mock.patch.dict("sys.modules", {"Metal": fake_metal, "objc": fake_objc, "Quartz": None}),
+            unittest.mock.patch.object(mb, "_compile_pipeline", return_value="pso"),
+            unittest.mock.patch.object(mb, "_create_sampler", return_value="smp"),
+        ):
+            backend.initialize(320, 200, "test")
+
+        self.assertIn("registerMetaDataForSelector:newTextureWithDescriptor:", events)
+        self.assertIn("MTLCreateSystemDefaultDevice", events)
+        self.assertLess(
+            events.index("registerMetaDataForSelector:newTextureWithDescriptor:"),
+            events.index("MTLCreateSystemDefaultDevice"),
+            "ownership metadata must be registered before creating Metal device/resources",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
