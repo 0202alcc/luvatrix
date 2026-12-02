@@ -955,6 +955,201 @@ class AppRuntimeTests(unittest.TestCase):
             runtime.run(root, max_ticks=3, target_fps=1000, on_tick=on_tick)
             self.assertGreaterEqual(ticks["n"], 3)
 
+    def test_load_lifecycle_imports_sibling_modules_top_level_and_lazy(self) -> None:
+        import sys
+
+        saved_sys_path = list(sys.path)
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                app_dir = Path(td)
+                (app_dir / "app.toml").write_text(
+                    'app_id = "ai.nomic.drive_assistant"\n'
+                    'protocol_version = "3"\n'
+                    'entrypoint = "app_main:create"\n',
+                    encoding="utf-8",
+                )
+                (app_dir / "config.py").write_text(
+                    'APP_LABEL = "drive-desktop"\n',
+                    encoding="utf-8",
+                )
+                (app_dir / "lazy_helper.py").write_text(
+                    'def compute_badge(tag: str) -> str:\n    return f"badge:{tag}"\n',
+                    encoding="utf-8",
+                )
+                (app_dir / "app_main.py").write_text(
+                    "from config import APP_LABEL\n"
+                    "\n"
+                    "class DriveApp:\n"
+                    "    def __init__(self, badge: str) -> None:\n"
+                    "        self.label = APP_LABEL\n"
+                    "        self.create_badge = badge\n"
+                    "        self.init_badge = None\n"
+                    "        self.loop_badge = None\n"
+                    "    def init(self, ctx) -> None:\n"
+                    "        from lazy_helper import compute_badge\n"
+                    "        self.init_badge = compute_badge('init')\n"
+                    "    def loop(self, ctx, dt) -> None:\n"
+                    "        from lazy_helper import compute_badge\n"
+                    "        self.loop_badge = compute_badge('loop')\n"
+                    "    def stop(self, ctx) -> None:\n"
+                    "        pass\n"
+                    "\n"
+                    "def create():\n"
+                    "    from lazy_helper import compute_badge\n"
+                    "    return DriveApp(compute_badge('create'))\n",
+                    encoding="utf-8",
+                )
+                runtime = AppRuntime(
+                    matrix=WindowMatrix(1, 1),
+                    hdi=HDIThread(source=_NoopHDISource()),
+                    sensor_manager=SensorManagerThread(providers={}),
+                )
+
+                lifecycle = runtime.load_lifecycle(app_dir, "app_main:create")
+                lifecycle.init(None)  # type: ignore[arg-type]
+                lifecycle.loop(None, 0.016)  # type: ignore[arg-type]
+
+                self.assertEqual(lifecycle.label, "drive-desktop")  # type: ignore[attr-defined]
+                self.assertEqual(lifecycle.create_badge, "badge:create")  # type: ignore[attr-defined]
+                self.assertEqual(lifecycle.init_badge, "badge:init")  # type: ignore[attr-defined]
+                self.assertEqual(lifecycle.loop_badge, "badge:loop")  # type: ignore[attr-defined]
+
+                # Reloading the same app directory must not duplicate sys.path entries.
+                runtime.load_lifecycle(app_dir, "app_main:create")
+                resolved_str = str(app_dir.resolve())
+                self.assertEqual(sys.path.count(resolved_str), 1)
+        finally:
+            sys.path[:] = saved_sys_path
+            for mod_name in ("config", "lazy_helper"):
+                sys.modules.pop(mod_name, None)
+
+    def test_load_lifecycle_supports_nested_module_root_and_dotted_entrypoint(self) -> None:
+        import sys
+
+        saved_sys_path = list(sys.path)
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                variant_dir = root / "variants" / "macos_arm64"
+                variant_dir.mkdir(parents=True)
+                (root / "app.toml").write_text(
+                    "\n".join(
+                        [
+                            'app_id = "test.nested.variant"',
+                            f'protocol_version = "{APP_PROTOCOL_VERSION}"',
+                            'entrypoint = "app_main:create"',
+                            'platform_support = ["macos"]',
+                            "",
+                            "[[variants]]",
+                            'id = "mac-arm64"',
+                            'os = ["macos"]',
+                            'arch = ["arm64"]',
+                            'module_root = "variants/macos_arm64"',
+                            'entrypoint = "pkg.variant_main:create"',
+                        ]
+                    ),
+                    encoding="utf-8",
+                )
+                (root / "shared_root_cfg.py").write_text(
+                    'ROOT_TOKEN = "root-ok"\n',
+                    encoding="utf-8",
+                )
+                (variant_dir / "variant_cfg.py").write_text(
+                    'VARIANT_TOKEN = "variant-ok"\n',
+                    encoding="utf-8",
+                )
+                pkg_dir = variant_dir / "pkg"
+                pkg_dir.mkdir()
+                (pkg_dir / "sibling_cfg.py").write_text(
+                    'SIBLING_TOKEN = "sibling-ok"\n',
+                    encoding="utf-8",
+                )
+                (pkg_dir / "variant_main.py").write_text(
+                    "from sibling_cfg import SIBLING_TOKEN\n"
+                    "from variant_cfg import VARIANT_TOKEN\n"
+                    "from shared_root_cfg import ROOT_TOKEN\n"
+                    "\n"
+                    "class VariantApp:\n"
+                    "    def __init__(self) -> None:\n"
+                    "        self.tokens = (SIBLING_TOKEN, VARIANT_TOKEN, ROOT_TOKEN)\n"
+                    "    def init(self, ctx) -> None: pass\n"
+                    "    def loop(self, ctx, dt) -> None: pass\n"
+                    "    def stop(self, ctx) -> None: pass\n"
+                    "\n"
+                    "def create():\n"
+                    "    return VariantApp()\n",
+                    encoding="utf-8",
+                )
+
+                runtime = AppRuntime(
+                    matrix=WindowMatrix(1, 1),
+                    hdi=HDIThread(source=_NoopHDISource()),
+                    sensor_manager=SensorManagerThread(providers={}),
+                    host_os="macos",
+                    host_arch="arm64",
+                )
+                manifest = runtime.load_manifest(root)
+                resolved = runtime.resolve_variant(root, manifest)
+                lifecycle = runtime.load_lifecycle(
+                    resolved.module_dir,
+                    resolved.entrypoint,
+                    app_root=root,
+                )
+                self.assertEqual(
+                    lifecycle.tokens,  # type: ignore[attr-defined]
+                    ("sibling-ok", "variant-ok", "root-ok"),
+                )
+        finally:
+            sys.path[:] = saved_sys_path
+            for mod_name in ("sibling_cfg", "variant_cfg", "shared_root_cfg"):
+                sys.modules.pop(mod_name, None)
+
+    def test_load_lifecycle_sequential_apps_do_not_collide_on_sibling_module_name(self) -> None:
+        import sys
+
+        saved_sys_path = list(sys.path)
+        try:
+            with tempfile.TemporaryDirectory() as td_a, tempfile.TemporaryDirectory() as td_b:
+                app_a = Path(td_a)
+                app_b = Path(td_b)
+                (app_a / "config.py").write_text('APP_TAG = "alpha"\n', encoding="utf-8")
+                (app_a / "app_main.py").write_text(
+                    "from config import APP_TAG\n"
+                    "class A:\n"
+                    "    tag = APP_TAG\n"
+                    "    def init(self, ctx): pass\n"
+                    "    def loop(self, ctx, dt): pass\n"
+                    "    def stop(self, ctx): pass\n"
+                    "def create(): return A()\n",
+                    encoding="utf-8",
+                )
+                (app_b / "config.py").write_text('APP_TAG = "beta"\n', encoding="utf-8")
+                (app_b / "app_main.py").write_text(
+                    "class B:\n"
+                    "    def __init__(self, tag): self.tag = tag\n"
+                    "    def init(self, ctx): pass\n"
+                    "    def loop(self, ctx, dt): pass\n"
+                    "    def stop(self, ctx): pass\n"
+                    "def create():\n"
+                    "    from config import APP_TAG\n"
+                    "    return B(APP_TAG)\n",
+                    encoding="utf-8",
+                )
+
+                runtime = AppRuntime(
+                    matrix=WindowMatrix(1, 1),
+                    hdi=HDIThread(source=_NoopHDISource()),
+                    sensor_manager=SensorManagerThread(providers={}),
+                )
+                lifecycle_a = runtime.load_lifecycle(app_a, "app_main:create")
+                lifecycle_b = runtime.load_lifecycle(app_b, "app_main:create")
+
+                self.assertEqual(lifecycle_a.tag, "alpha")  # type: ignore[attr-defined]
+                self.assertEqual(lifecycle_b.tag, "beta")  # type: ignore[attr-defined]
+        finally:
+            sys.path[:] = saved_sys_path
+            sys.modules.pop("config", None)
+
 
 class _NoopHDISource:
     def poll(self, window_active: bool, ts_ns: int) -> list[HDIEvent]:
