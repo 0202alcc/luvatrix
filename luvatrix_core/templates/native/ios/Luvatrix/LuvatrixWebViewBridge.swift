@@ -650,10 +650,22 @@ private final class _ManagedWebView: NSObject, WKNavigationDelegate, WKUIDelegat
     // MARK: - Window / ViewController lookup
 
     static func rootViewController() -> UIViewController? {
-        let windows = UIApplication.shared.connectedScenes
+        let scenes = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
-            .flatMap { $0.windows }
-        let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first
+        let orderedScenes = scenes.sorted { lhs, rhs in
+            let rank: (UIScene.ActivationState) -> Int = {
+                switch $0 {
+                case .foregroundActive: return 0
+                case .foregroundInactive: return 1
+                default: return 2
+                }
+            }
+            return rank(lhs.activationState) < rank(rhs.activationState)
+        }
+        let windows = orderedScenes.flatMap { $0.windows }
+        let window = windows.first(where: { $0.isKeyWindow })
+            ?? windows.first
+            ?? (UIApplication.shared.delegate as? AppDelegate)?.window
         return window?.rootViewController
     }
 

@@ -237,10 +237,74 @@ def _setup_syslog_redirect() -> None:
         pass
 
 
+def _resolve_scene_window(objc_class_fn) -> tuple[object | None, object | None]:
+    """Return ``(window, screen)`` from an active ``UIWindowScene`` if available.
+
+    Under iOS UIScene lifecycle (required on iOS 27+ SDK), SceneDelegate already
+    creates a ``UIWindow(windowScene:)``. Reusing it avoids allocating a detached
+    invisible ``UIWindow(frame:)``.
+    """
+    window = None
+    screen = None
+    first_scene = None
+    try:
+        app = objc_class_fn("UIApplication").sharedApplication
+    except Exception:  # noqa: BLE001
+        return None, None
+
+    try:
+        connected = getattr(app, "connectedScenes", None)
+        scenes = connected.allObjects() if connected is not None and hasattr(connected, "allObjects") else (connected or [])
+        for scene in scenes:
+            if not hasattr(scene, "windows"):
+                continue
+            if first_scene is None:
+                first_scene = scene
+            scene_windows = getattr(scene, "windows", None) or []
+            for candidate in scene_windows:
+                if window is None:
+                    window = candidate
+                if getattr(candidate, "isKeyWindow", False):
+                    window = candidate
+                    break
+            if window is not None and getattr(window, "isKeyWindow", False):
+                break
+    except Exception:  # noqa: BLE001
+        pass
+
+    if window is None:
+        try:
+            delegate = getattr(app, "delegate", None)
+            window = getattr(delegate, "window", None)
+        except Exception:  # noqa: BLE001
+            window = None
+
+    if window is None and first_scene is not None:
+        try:
+            UIWindow = objc_class_fn("UIWindow")
+            window = UIWindow.alloc().initWithWindowScene_(first_scene)
+        except Exception:  # noqa: BLE001
+            window = None
+
+    if window is not None:
+        try:
+            ws = getattr(window, "windowScene", None)
+            screen = getattr(ws, "screen", None)
+        except Exception:  # noqa: BLE001
+            screen = None
+    if screen is None and first_scene is not None:
+        try:
+            screen = getattr(first_scene, "screen", None)
+        except Exception:  # noqa: BLE001
+            screen = None
+    return window, screen
+
+
 def setup_ui(width: int, height: int) -> None:
     """
     Called from Swift on the main thread before run_loop().
-    Creates UIWindow → UIViewController → UIView → CAMetalLayer via rubicon-objc.
+    Reuses the UIScene UIWindow (or creates one as legacy fallback) → UIViewController
+    → UIView → CAMetalLayer via rubicon-objc.
     Stores the layer in module globals for run_loop() to pick up.
     """
     global _metal_layer, _window, _vc, _layer_width, _layer_height, _logical_width, _logical_height, _layer_scale
@@ -259,21 +323,32 @@ def setup_ui(width: int, height: int) -> None:
     UIViewController = ObjCClass("UIViewController")
     CAMetalLayer = ObjCClass("CAMetalLayer")
 
-    screen = UIScreen.mainScreen
-    bounds = screen.bounds
+    window, screen = _resolve_scene_window(ObjCClass)
+    if screen is None:
+        screen = UIScreen.mainScreen
+    bounds = getattr(window, "bounds", None) if window is not None else screen.bounds
+    if bounds is None:
+        bounds = screen.bounds
     scale = float(screen.scale)
     backing_width = max(1, int(round(float(width) * scale)))
     backing_height = max(1, int(round(float(height) * scale)))
 
-    window = UIWindow.alloc().initWithFrame_(bounds)
-    vc = UIViewController.alloc().init()
-    window.rootViewController = vc
-    window.makeKeyAndVisible()
+    if window is None:
+        window = UIWindow.alloc().initWithFrame_(bounds)
+    vc = getattr(window, "rootViewController", None)
+    if vc is None:
+        vc = UIViewController.alloc().init()
+        window.rootViewController = vc
+        window.makeKeyAndVisible()
 
     layer = CAMetalLayer.alloc().init()
     layer.frame = bounds
     layer.contentsScale = screen.scale
-    vc.view.layer.addSublayer_(layer)
+    view_layer = vc.view.layer
+    if hasattr(view_layer, "insertSublayer_atIndex_"):
+        view_layer.insertSublayer_atIndex_(layer, 0)
+    else:
+        view_layer.addSublayer_(layer)
 
     # Commit Metal layer reference now so run_loop() can proceed even if HDI setup fails.
     _metal_layer = layer
