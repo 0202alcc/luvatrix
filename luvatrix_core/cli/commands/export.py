@@ -46,6 +46,21 @@ def _configure_export_app_parser(parser: argparse.ArgumentParser) -> None:
         help="Allow exporting an unsigned .lvx archive when --format lvx is selected (unsafe).",
     )
     parser.add_argument(
+        "--codesign-identity",
+        default=None,
+        help="Optional macOS codesign signing identity (e.g. 'Developer ID Application: ...' or '-' for ad-hoc).",
+    )
+    parser.add_argument(
+        "--no-hardened-runtime",
+        action="store_true",
+        help="Disable macOS Hardened Runtime (--options runtime) and hardened entitlements when --codesign-identity is used.",
+    )
+    parser.add_argument(
+        "--verify-clean-env",
+        action="store_true",
+        help="Launch the exported standalone .app in a strictly scrubbed environment to verify relocatable execution.",
+    )
+    parser.add_argument(
         "--json",
         dest="json_output",
         action="store_true",
@@ -71,11 +86,18 @@ def handle_export_app_command(args: argparse.Namespace) -> int:
     """Execute ``luvatrix export-app <app_dir>``."""
     from luvatrix_core.install.exporter import (
         StandaloneExportError,
+        StandaloneExportOptions,
         export_standalone_app,
     )
     from luvatrix_core.install.lvx_archive import LvxArchiveError
     from luvatrix_core.install.macos_bundle import MacOSBundleError
     from luvatrix_core.install.package_sync import PackageSyncError
+    from luvatrix_core.install.signing import (
+        CleanEnvVerificationError,
+        CodesignError,
+        CodesignOptions,
+        build_entitlements_plist,
+    )
     from luvatrix_core.install.snapshot import SnapshotError
 
     export_format = str(args.export_format)
@@ -85,12 +107,46 @@ def handle_export_app_command(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    if args.codesign_identity is not None and export_format != "app":
+        print(
+            "error: --codesign-identity can only be used with --format app",
+            file=sys.stderr,
+        )
+        return 2
+    if args.no_hardened_runtime and args.codesign_identity is None:
+        print(
+            "error: --no-hardened-runtime requires --codesign-identity",
+            file=sys.stderr,
+        )
+        return 2
+    if args.verify_clean_env and export_format != "app":
+        print(
+            "error: --verify-clean-env can only be used with --format app",
+            file=sys.stderr,
+        )
+        return 2
+
+    codesign_options: CodesignOptions | None = None
+    if args.codesign_identity is not None:
+        hardened_runtime = not bool(args.no_hardened_runtime)
+        entitlements_xml = build_entitlements_plist() if hardened_runtime else None
+        codesign_options = CodesignOptions(
+            identity=str(args.codesign_identity),
+            hardened_runtime=hardened_runtime,
+            entitlements_xml=entitlements_xml,
+        )
+
+    export_options = StandaloneExportOptions(
+        codesign_options=codesign_options,
+        verify_clean_env=bool(args.verify_clean_env),
+    )
 
     try:
         result = export_standalone_app(
             args.app_dir,
             args.out,
             format=export_format,  # type: ignore[arg-type]
+            options=export_options,
             allow_unsigned_lvx=bool(args.allow_unsigned_lvx),
         )
     except (
@@ -101,6 +157,8 @@ def handle_export_app_command(args: argparse.Namespace) -> int:
         SnapshotError,
         MacOSBundleError,
         LvxArchiveError,
+        CodesignError,
+        CleanEnvVerificationError,
         ValueError,
         PermissionError,
     ) as exc:
@@ -112,10 +170,16 @@ def handle_export_app_command(args: argparse.Namespace) -> int:
     else:
         if result.format == "app":
             rt_files = result.runtime_manifest.file_count if result.runtime_manifest is not None else 0
+            extras: list[str] = []
+            if result.codesign_metadata is not None:
+                extras.append("signed=True")
+            if result.clean_env_verification is not None:
+                extras.append("clean_env_verified=True")
+            extra_suffix = (", " + ", ".join(extras)) if extras else ""
             print(
                 f"[luvatrix] Exported standalone {result.app_id} "
                 f"(version={result.version}, hash={result.snapshot_sha256[:12]}, "
-                f"runtime_files={rt_files}) -> {result.output_path}"
+                f"runtime_files={rt_files}{extra_suffix}) -> {result.output_path}"
             )
         else:
             print(
