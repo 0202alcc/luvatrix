@@ -23,7 +23,8 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any, Callable, Collection, Iterable
+import tomllib
+from typing import Any, Callable, Collection, Iterable, Mapping
 
 PERMISSIONS_SCHEMA_VERSION = 1
 
@@ -93,6 +94,10 @@ class InvalidCapabilityError(ValueError):
 
 class PermissionStoreError(ValueError):
     """Raised when the persisted permissions store is corrupted or unsupported."""
+
+
+class PolicyFileError(ValueError):
+    """Raised when a capability policy file is missing, unreadable, or malformed."""
 
 
 class CapabilityTier(IntEnum):
@@ -478,6 +483,9 @@ def _normalize_ai_scope(raw_scope: str) -> str:
 
 def default_permissions_store_path() -> Path:
     """Return the platform-appropriate default path for ``permissions.json``."""
+    env_override = os.environ.get("LUVATRIX_PERMISSIONS_PATH")
+    if env_override is not None and env_override.strip():
+        return Path(env_override.strip()).expanduser()
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "Luvatrix" / "permissions.json"
     if sys.platform == "win32":
@@ -900,6 +908,174 @@ class PermissionStore:
                 os.unlink(tmp_name)
 
 
+_POLICY_RULE_KEYS: frozenset[str] = frozenset({"grant", "deny", "auto_grant_tier0", "deny_all"})
+_POLICY_TOP_KEYS: frozenset[str] = _POLICY_RULE_KEYS | frozenset({"schema_version", "description", "apps"})
+_PERMISSIONS_TOGGLE_PREFIX = "permissions.toggle."
+PERMISSIONS_RESET_ACTION_ID = "permissions.reset"
+
+
+@dataclass(frozen=True)
+class CapabilityPolicyRule:
+    """Declarative grant/deny rule block inside a capability policy file."""
+
+    grant: frozenset[str] = frozenset()
+    deny: frozenset[str] = frozenset()
+    auto_grant_tier0: bool | None = None
+    deny_all: bool | None = None
+
+
+@dataclass(frozen=True)
+class ResolvedAppPolicy:
+    """Effective capability policy resolved for a single ``app_id``."""
+
+    app_id: str
+    grant: frozenset[str]
+    deny: frozenset[str]
+    auto_grant_tier0: bool
+    deny_all: bool
+
+
+@dataclass(frozen=True)
+class CapabilityPolicyConfig:
+    """Parsed JSON or TOML capability policy file."""
+
+    default_rule: CapabilityPolicyRule
+    app_rules: Mapping[str, CapabilityPolicyRule]
+    source_path: Path | None = None
+
+    def resolve_for_app(self, app_id: str) -> ResolvedAppPolicy:
+        _validate_non_empty(app_id, "app_id")
+        app_rule = self.app_rules.get(app_id)
+
+        effective_deny_all = (
+            app_rule.deny_all
+            if (app_rule is not None and app_rule.deny_all is not None)
+            else (self.default_rule.deny_all if self.default_rule.deny_all is not None else False)
+        )
+        effective_auto_tier0 = (
+            app_rule.auto_grant_tier0
+            if (app_rule is not None and app_rule.auto_grant_tier0 is not None)
+            else (
+                self.default_rule.auto_grant_tier0
+                if self.default_rule.auto_grant_tier0 is not None
+                else True
+            )
+        )
+
+        # Fail closed on same-level conflict: default deny beats default grant.
+        grants = set(self.default_rule.grant) - set(self.default_rule.deny)
+        denies = set(self.default_rule.deny)
+
+        if app_rule is not None:
+            # App-specific grant overrides inherited default deny, then app-specific deny wins.
+            grants |= set(app_rule.grant)
+            denies -= set(app_rule.grant)
+            denies |= set(app_rule.deny)
+            grants -= set(app_rule.deny)
+
+        return ResolvedAppPolicy(
+            app_id=app_id,
+            grant=frozenset(grants),
+            deny=frozenset(denies),
+            auto_grant_tier0=bool(effective_auto_tier0),
+            deny_all=bool(effective_deny_all),
+        )
+
+
+def _parse_policy_cap_list(raw: Any, field_name: str) -> frozenset[str]:
+    if raw is None:
+        return frozenset()
+    if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+        raise PolicyFileError(f"policy field {field_name!r} must be a list of capability strings")
+    canonical: set[str] = set()
+    for cap in raw:
+        try:
+            canonical.add(canonicalize_capability(cap))
+        except InvalidCapabilityError as exc:
+            raise PolicyFileError(f"invalid capability in {field_name!r}: {cap!r}: {exc}") from exc
+    return frozenset(canonical)
+
+
+def _parse_policy_rule_block(raw: Any, *, context: str, allowed_keys: frozenset[str]) -> CapabilityPolicyRule:
+    if not isinstance(raw, dict):
+        raise PolicyFileError(f"{context} must be a mapping/object")
+    unknown = sorted(set(raw.keys()) - allowed_keys)
+    if unknown:
+        raise PolicyFileError(f"unknown key(s) in {context}: {', '.join(unknown)}")
+
+    auto_tier0 = raw.get("auto_grant_tier0")
+    if auto_tier0 is not None and not isinstance(auto_tier0, bool):
+        raise PolicyFileError(f"{context}.auto_grant_tier0 must be a boolean")
+
+    deny_all = raw.get("deny_all")
+    if deny_all is not None and not isinstance(deny_all, bool):
+        raise PolicyFileError(f"{context}.deny_all must be a boolean")
+
+    grant_caps = _parse_policy_cap_list(raw.get("grant"), f"{context}.grant")
+    deny_caps = _parse_policy_cap_list(raw.get("deny"), f"{context}.deny")
+    return CapabilityPolicyRule(
+        grant=grant_caps,
+        deny=deny_caps,
+        auto_grant_tier0=auto_tier0,
+        deny_all=deny_all,
+    )
+
+
+def load_capability_policy_file(path: str | Path) -> CapabilityPolicyConfig:
+    """Load and validate a JSON or TOML capability policy file (fail-closed)."""
+    policy_path = Path(path)
+    if not policy_path.exists():
+        raise PolicyFileError(f"policy file not found: {policy_path}")
+    if not policy_path.is_file():
+        raise PolicyFileError(f"policy path is not a file: {policy_path}")
+
+    try:
+        text = policy_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise PolicyFileError(f"failed to read policy file {policy_path}: {exc}") from exc
+
+    try:
+        if policy_path.suffix.lower() == ".toml":
+            raw = tomllib.loads(text)
+        else:
+            raw = json.loads(text)
+    except (json.JSONDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise PolicyFileError(f"failed to parse policy file {policy_path}: {exc}") from exc
+
+    if not isinstance(raw, dict):
+        raise PolicyFileError("policy file root must be an object/table")
+
+    schema_version = raw.get("schema_version")
+    if schema_version is not None and (isinstance(schema_version, bool) or schema_version != 1):
+        raise PolicyFileError(f"unsupported policy file schema_version: {schema_version!r}")
+
+    description = raw.get("description")
+    if description is not None and not isinstance(description, str):
+        raise PolicyFileError("policy file 'description' must be a string")
+
+    default_rule = _parse_policy_rule_block(raw, context="policy", allowed_keys=_POLICY_TOP_KEYS)
+
+    app_rules: dict[str, CapabilityPolicyRule] = {}
+    apps_raw = raw.get("apps")
+    if apps_raw is not None:
+        if not isinstance(apps_raw, dict):
+            raise PolicyFileError("policy file 'apps' must be an object/table mapping app_id to rules")
+        for app_id, rule_raw in apps_raw.items():
+            if not isinstance(app_id, str) or not app_id.strip():
+                raise PolicyFileError(f"invalid app_id key in policy.apps: {app_id!r}")
+            app_rules[app_id] = _parse_policy_rule_block(
+                rule_raw,
+                context=f"policy.apps.{app_id}",
+                allowed_keys=_POLICY_RULE_KEYS,
+            )
+
+    return CapabilityPolicyConfig(
+        default_rule=default_rule,
+        app_rules=app_rules,
+        source_path=policy_path,
+    )
+
+
 class PolicyCapabilityDecider:
     """Capability decider backed by ``PermissionStore`` and 4-tier classification.
 
@@ -918,6 +1094,9 @@ class PolicyCapabilityDecider:
         prompt_callback: Callable[[ParsedCapability], bool] | None = None,
         persist_decisions: bool = True,
         audit_logger: Callable[[dict[str, object]], None] | None = None,
+        policy_grants: Collection[str] | None = None,
+        policy_denies: Collection[str] | None = None,
+        cli_grants: Collection[str] | None = None,
     ) -> None:
         _validate_non_empty(app_id, "app_id")
         _validate_non_empty(content_hash, "content_hash")
@@ -929,6 +1108,31 @@ class PolicyCapabilityDecider:
         self._prompt_callback = prompt_callback
         self._persist_decisions = bool(persist_decisions)
         self._audit_logger = audit_logger
+        self._policy_grants: frozenset[str] = frozenset(
+            canonicalize_capability(cap) for cap in (policy_grants or ())
+        )
+        self._policy_denies: frozenset[str] = frozenset(
+            canonicalize_capability(cap) for cap in (policy_denies or ())
+        )
+        self._cli_grants: frozenset[str] = frozenset(
+            canonicalize_capability(cap) for cap in (cli_grants or ())
+        )
+
+    @property
+    def app_id(self) -> str:
+        return self._app_id
+
+    @property
+    def content_hash(self) -> str:
+        return self._content_hash
+
+    @property
+    def store(self) -> PermissionStore:
+        return self._store
+
+    @property
+    def deny_all(self) -> bool:
+        return self._deny_all
 
     def decide(self, capability: str) -> bool:
         parsed = parse_capability(capability)
@@ -936,6 +1140,18 @@ class PolicyCapabilityDecider:
         if self._deny_all:
             self._audit("policy_denied", parsed, source="deny_all")
             return False
+
+        if parsed.canonical in self._policy_denies:
+            self._audit("policy_denied", parsed, source="policy_file")
+            return False
+
+        if parsed.canonical in self._policy_grants:
+            self._audit("policy_granted", parsed, source="policy_file")
+            return True
+
+        if parsed.canonical in self._cli_grants:
+            self._audit("policy_granted", parsed, source="cli_grant")
+            return True
 
         decision = self._store.get_decision(self._app_id, self._content_hash, parsed.canonical)
         if decision == PermissionDecision.GRANTED:
@@ -998,6 +1214,293 @@ class PolicyCapabilityDecider:
                 "sensor_type": parsed.canonical if parsed.name.startswith("sensor.") else "",
             }
         )
+
+
+def build_runtime_capability_decider(
+    *,
+    app_id: str,
+    app_dir: str | Path,
+    declared_capabilities: Iterable[str] = (),
+    store_path: str | Path | None = None,
+    policy_file: str | Path | None = None,
+    deny_all: bool = False,
+    cli_grants: Collection[str] | None = None,
+    prompt_callback: Callable[[ParsedCapability], bool] | None = None,
+    audit_logger: Callable[[dict[str, object]], None] | None = None,
+) -> PolicyCapabilityDecider:
+    """Build a ``PolicyCapabilityDecider`` for a CLI/runtime app launch.
+
+    - Computes the deterministic SHA-256 content hash for ``app_dir``.
+    - Loads ``policy_file`` when supplied (ephemeral; does not mutate ``permissions.json``).
+    - Carries over unchanged-scope grants across content-hash updates on store-backed runs,
+      while leaving newly added, expanded-scope, or Tier 3 capabilities undecided (fail-closed).
+    """
+    _validate_non_empty(app_id, "app_id")
+    content_hash = compute_app_content_hash(app_dir)
+    resolved_store_path = Path(store_path) if store_path is not None else default_permissions_store_path()
+    store = PermissionStore(resolved_store_path)
+
+    resolved_policy: ResolvedAppPolicy | None = None
+    if policy_file is not None:
+        policy_cfg = load_capability_policy_file(policy_file)
+        resolved_policy = policy_cfg.resolve_for_app(app_id)
+
+    effective_deny_all = bool(deny_all) or (resolved_policy.deny_all if resolved_policy is not None else False)
+    effective_auto_tier0 = resolved_policy.auto_grant_tier0 if resolved_policy is not None else True
+    policy_grants = resolved_policy.grant if resolved_policy is not None else ()
+    policy_denies = resolved_policy.deny if resolved_policy is not None else ()
+    persist_decisions = (policy_file is None) and (not effective_deny_all)
+
+    if persist_decisions:
+        prev_hash = store.latest_content_hash(app_id)
+        if prev_hash is not None and prev_hash != content_hash:
+            prev_grants = store.list_grants(app_id, content_hash=prev_hash)
+            if prev_grants:
+                store.apply_update(app_id, content_hash, declared_capabilities)
+
+    return PolicyCapabilityDecider(
+        app_id=app_id,
+        content_hash=content_hash,
+        store=store,
+        auto_grant_tier0=effective_auto_tier0,
+        deny_all=effective_deny_all,
+        prompt_callback=prompt_callback,
+        persist_decisions=persist_decisions,
+        audit_logger=audit_logger,
+        policy_grants=policy_grants,
+        policy_denies=policy_denies,
+        cli_grants=cli_grants,
+    )
+
+
+@dataclass(frozen=True)
+class PermissionsMenuAction:
+    """Platform-agnostic menu item descriptor for ``<App> > Permissions`` UI integration."""
+
+    action_id: str
+    kind: str
+    label: str
+    capability: str | None = None
+    tier: CapabilityTier | None = None
+    decision: PermissionDecision | None = None
+    checked: bool = False
+    enabled: bool = True
+    required: bool = False
+    source: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "action_id": self.action_id,
+            "kind": self.kind,
+            "label": self.label,
+            "capability": self.capability,
+            "tier": int(self.tier) if self.tier is not None else None,
+            "decision": str(self.decision) if self.decision is not None else None,
+            "checked": self.checked,
+            "enabled": self.enabled,
+            "required": self.required,
+            "source": self.source,
+        }
+
+
+@dataclass(frozen=True)
+class PermissionsMenuToggleResult:
+    """Result emitted after toggling or resetting a permission via the menu hook."""
+
+    app_id: str
+    content_hash: str
+    action_id: str
+    capability: str | None = None
+    previous_decision: PermissionDecision | None = None
+    new_decision: PermissionDecision | None = None
+    removed_count: int = 0
+
+
+@dataclass(frozen=True)
+class PermissionsMenuModel:
+    """Immutable view model for rendering an app's ``Permissions`` menu."""
+
+    title: str
+    app_id: str
+    content_hash: str
+    actions: tuple[PermissionsMenuAction, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "title": self.title,
+            "app_id": self.app_id,
+            "content_hash": self.content_hash,
+            "actions": [action.to_dict() for action in self.actions],
+        }
+
+
+def build_permissions_menu_model(
+    store: PermissionStore,
+    app_id: str,
+    content_hash: str | None = None,
+    *,
+    declared_capabilities: Iterable[str] = (),
+    required_capabilities: Collection[str] = (),
+    include_reset_action: bool = True,
+    title: str = "Permissions",
+) -> PermissionsMenuModel:
+    """Build a platform-agnostic ``PermissionsMenuModel`` for ``<App> > Permissions``."""
+    _validate_non_empty(app_id, "app_id")
+    target_hash = content_hash if content_hash is not None else (store.latest_content_hash(app_id) or "")
+    stored_grants = store.list_grants(app_id, content_hash=target_hash) if target_hash else {}
+
+    required_canonical: set[str] = {canonicalize_capability(cap) for cap in required_capabilities}
+    parsed_by_cap: dict[str, ParsedCapability] = {}
+    for cap in (*stored_grants.keys(), *declared_capabilities, *required_canonical):
+        parsed = parse_capability(cap)
+        parsed_by_cap[parsed.canonical] = parsed
+
+    ordered_caps = sorted(parsed_by_cap.values(), key=lambda p: (int(p.tier), p.canonical))
+    actions: list[PermissionsMenuAction] = []
+    for parsed in ordered_caps:
+        grant = stored_grants.get(parsed.canonical)
+        decision = grant.decision if grant is not None else PermissionDecision.UNDECIDED
+        is_required = parsed.canonical in required_canonical
+        suffix = " [required]" if is_required else ""
+        actions.append(
+            PermissionsMenuAction(
+                action_id=f"{_PERMISSIONS_TOGGLE_PREFIX}{parsed.canonical}",
+                kind="toggle",
+                label=f"{parsed.canonical} (Tier {int(parsed.tier)}){suffix}",
+                capability=parsed.canonical,
+                tier=parsed.tier,
+                decision=decision,
+                checked=decision == PermissionDecision.GRANTED,
+                enabled=True,
+                required=is_required,
+                source=grant.source if grant is not None else None,
+            )
+        )
+
+    if include_reset_action:
+        actions.append(
+            PermissionsMenuAction(
+                action_id=PERMISSIONS_RESET_ACTION_ID,
+                kind="reset",
+                label="Reset Permissions",
+                enabled=bool(stored_grants),
+            )
+        )
+
+    return PermissionsMenuModel(
+        title=title,
+        app_id=app_id,
+        content_hash=target_hash,
+        actions=tuple(actions),
+    )
+
+
+class PermissionsMenuHook:
+    """Decoupled controller bridging native OS menus to ``PermissionStore`` + audit sinks."""
+
+    def __init__(
+        self,
+        *,
+        store: PermissionStore,
+        app_id: str,
+        content_hash: str,
+        declared_capabilities: Iterable[str] = (),
+        required_capabilities: Collection[str] = (),
+        on_change: Callable[[PermissionsMenuToggleResult], None] | None = None,
+        audit_logger: Callable[[dict[str, object]], None] | None = None,
+    ) -> None:
+        _validate_non_empty(app_id, "app_id")
+        _validate_non_empty(content_hash, "content_hash")
+        self._store = store
+        self._app_id = app_id
+        self._content_hash = content_hash
+        self._declared = tuple(declared_capabilities)
+        self._required = frozenset(required_capabilities)
+        self._on_change = on_change
+        self._audit_logger = audit_logger
+
+    def build_model(self, *, include_reset_action: bool = True) -> PermissionsMenuModel:
+        return build_permissions_menu_model(
+            self._store,
+            self._app_id,
+            self._content_hash,
+            declared_capabilities=self._declared,
+            required_capabilities=self._required,
+            include_reset_action=include_reset_action,
+        )
+
+    def toggle(self, capability: str, *, grant: bool | None = None) -> PermissionsMenuToggleResult:
+        parsed = parse_capability(capability)
+        previous = self._store.get_decision(self._app_id, self._content_hash, parsed.canonical)
+        should_grant = (previous != PermissionDecision.GRANTED) if grant is None else bool(grant)
+        if should_grant:
+            self._store.grant(self._app_id, self._content_hash, parsed.canonical, source="menu")
+            new_decision = PermissionDecision.GRANTED
+            audit_action = "permissions_menu_granted"
+        else:
+            self._store.deny(self._app_id, self._content_hash, parsed.canonical, source="menu")
+            new_decision = PermissionDecision.DENIED
+            audit_action = "permissions_menu_denied"
+
+        result = PermissionsMenuToggleResult(
+            app_id=self._app_id,
+            content_hash=self._content_hash,
+            action_id=f"{_PERMISSIONS_TOGGLE_PREFIX}{parsed.canonical}",
+            capability=parsed.canonical,
+            previous_decision=previous,
+            new_decision=new_decision,
+        )
+        if self._audit_logger is not None:
+            self._audit_logger(
+                {
+                    "ts_ns": time.time_ns(),
+                    "action": audit_action,
+                    "actor": "permissions_menu",
+                    "app_id": self._app_id,
+                    "content_hash": self._content_hash,
+                    "capability": parsed.canonical,
+                    "tier": int(parsed.tier),
+                    "previous_decision": str(previous),
+                    "new_decision": str(new_decision),
+                    "source": "menu",
+                }
+            )
+        if self._on_change is not None:
+            self._on_change(result)
+        return result
+
+    def reset(self) -> PermissionsMenuToggleResult:
+        removed = self._store.revoke(self._app_id, content_hash=self._content_hash)
+        result = PermissionsMenuToggleResult(
+            app_id=self._app_id,
+            content_hash=self._content_hash,
+            action_id=PERMISSIONS_RESET_ACTION_ID,
+            removed_count=removed,
+        )
+        if self._audit_logger is not None:
+            self._audit_logger(
+                {
+                    "ts_ns": time.time_ns(),
+                    "action": "permissions_menu_reset",
+                    "actor": "permissions_menu",
+                    "app_id": self._app_id,
+                    "content_hash": self._content_hash,
+                    "removed": removed,
+                    "source": "menu",
+                }
+            )
+        if self._on_change is not None:
+            self._on_change(result)
+        return result
+
+    def dispatch(self, action_id: str) -> PermissionsMenuToggleResult:
+        if action_id == PERMISSIONS_RESET_ACTION_ID:
+            return self.reset()
+        if action_id.startswith(_PERMISSIONS_TOGGLE_PREFIX):
+            capability = action_id[len(_PERMISSIONS_TOGGLE_PREFIX) :]
+            if capability:
+                return self.toggle(capability)
+        raise KeyError(f"unknown permissions menu action_id: {action_id!r}")
 
 
 def _validate_non_empty(value: str, field_name: str) -> None:
@@ -1115,19 +1618,31 @@ def _parse_store_payload(raw: Any) -> dict[str, dict[str, Any]]:
 __all__ = [
     "PERMISSIONS_SCHEMA_VERSION",
     "DEFAULT_HASH_IGNORE_NAMES",
+    "PERMISSIONS_RESET_ACTION_ID",
     "SymlinkEscapeError",
     "InvalidCapabilityError",
     "PermissionStoreError",
+    "PolicyFileError",
     "CapabilityTier",
     "PermissionDecision",
     "ParsedCapability",
     "CapabilityGrant",
     "CapabilityUpdateDiff",
+    "CapabilityPolicyRule",
+    "ResolvedAppPolicy",
+    "CapabilityPolicyConfig",
+    "PermissionsMenuAction",
+    "PermissionsMenuToggleResult",
+    "PermissionsMenuModel",
+    "PermissionsMenuHook",
     "compute_app_content_hash",
     "parse_capability",
     "classify_capability",
     "canonicalize_capability",
     "default_permissions_store_path",
+    "load_capability_policy_file",
+    "build_runtime_capability_decider",
+    "build_permissions_menu_model",
     "PermissionStore",
     "PolicyCapabilityDecider",
 ]

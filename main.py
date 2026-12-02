@@ -299,6 +299,30 @@ def build_parser(cli_registry: CliCommandRegistry | None = None) -> argparse.Arg
         default=None,
         help="Path to write structured JSONL audit events.",
     )
+    run.add_argument(
+        "--policy-file",
+        type=Path,
+        default=None,
+        help="Path to a JSON or TOML capability policy file for non-interactive/CI runs.",
+    )
+    run.add_argument(
+        "--deny-all",
+        action="store_true",
+        help="Deny all capability requests for this run, overriding Tier 0 defaults and stored grants.",
+    )
+    run.add_argument(
+        "--grant",
+        action="append",
+        default=None,
+        metavar="CAPABILITY",
+        help="Explicitly grant a capability for this run (repeatable; overridden by --deny-all).",
+    )
+    run.add_argument(
+        "--permissions-store",
+        type=Path,
+        default=None,
+        help="Override path to the persistent permissions.json grant store.",
+    )
 
     build_web = subparsers.add_parser("build-web", help="Build a static browser-side web app")
     build_web.add_argument("app_dir", type=Path, help="Path to the app directory (containing app.toml)")
@@ -752,6 +776,11 @@ def main(
                 scene_target = CpuSceneTarget(target)
 
             energy_safety = _build_energy_safety(args, sensors, audit_logger)
+            capability_decider = _build_capability_decider(
+                args=args,
+                validation=validation,
+                audit_logger=audit_logger,
+            )
 
             runtime_cls = globals().get("UnifiedRuntime") or __getattr__("UnifiedRuntime")
             runtime = runtime_cls(
@@ -759,7 +788,7 @@ def main(
                 target=target,
                 hdi=hdi,
                 sensor_manager=sensors,
-                capability_decider=lambda capability: True,
+                capability_decider=capability_decider,
                 capability_audit_logger=audit_logger,
                 energy_safety=energy_safety,
                 logical_width_px=float(logical_width),
@@ -773,13 +802,16 @@ def main(
             if max_ticks is None and args.render == "headless" and not args.mcp:
                 max_ticks = 600
             target_fps = _resolve_target_fps(args.fps)
-            result = runtime.run_app(
-                args.app_dir,
-                max_ticks=max_ticks,
-                target_fps=target_fps,
-                present_fps=args.present_fps,
-                on_targets_started=on_targets_started,
-            )
+            try:
+                result = runtime.run_app(
+                    args.app_dir,
+                    max_ticks=max_ticks,
+                    target_fps=target_fps,
+                    present_fps=args.present_fps,
+                    on_targets_started=on_targets_started,
+                )
+            except PermissionError as exc:
+                raise SystemExit(f"[luvatrix] {exc}") from exc
             print(
                 f"run complete: ticks={result.ticks_run} frames={result.frames_presented} "
                 f"stopped_by_target_close={result.stopped_by_target_close} "
@@ -810,6 +842,64 @@ def _resolve_presentation_mode(render: str, mode: str | None) -> PresentationMod
     if render == "macos":
         return PresentationMode.PIXEL_PRESERVE
     return PresentationMode.STRETCH
+
+
+def _resolve_app_policy_metadata(app_dir: Path, validation: Any) -> tuple[str, tuple[str, ...]]:
+    manifest = getattr(validation, "manifest", None)
+    app_id = getattr(manifest, "app_id", None)
+    if isinstance(app_id, str) and app_id.strip():
+        req = getattr(manifest, "required_capabilities", ())
+        opt = getattr(manifest, "optional_capabilities", ())
+        declared: list[str] = []
+        if isinstance(req, (list, tuple)):
+            declared.extend(str(c) for c in req)
+        if isinstance(opt, (list, tuple)):
+            declared.extend(str(c) for c in opt)
+        return app_id.strip(), tuple(declared)
+
+    manifest_path = Path(app_dir) / "app.toml"
+    if manifest_path.is_file():
+        import tomllib
+
+        try:
+            raw = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        except Exception:
+            raw = {}
+        raw_id = raw.get("app_id")
+        resolved_id = raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else Path(app_dir).resolve().name
+        declared = []
+        for key in ("required_capabilities", "optional_capabilities"):
+            caps = raw.get(key)
+            if isinstance(caps, list):
+                declared.extend(str(c) for c in caps if isinstance(c, str))
+        return resolved_id, tuple(declared)
+
+    return Path(app_dir).resolve().name, ()
+
+
+def _build_capability_decider(*, args: argparse.Namespace, validation: Any, audit_logger: Any):
+    from luvatrix_core.core.capability_policy import (
+        InvalidCapabilityError,
+        PermissionStoreError,
+        PolicyFileError,
+        SymlinkEscapeError,
+        build_runtime_capability_decider,
+    )
+
+    app_id, declared_capabilities = _resolve_app_policy_metadata(args.app_dir, validation)
+    try:
+        return build_runtime_capability_decider(
+            app_id=app_id,
+            app_dir=args.app_dir,
+            declared_capabilities=declared_capabilities,
+            store_path=getattr(args, "permissions_store", None),
+            policy_file=getattr(args, "policy_file", None),
+            deny_all=bool(getattr(args, "deny_all", False)),
+            cli_grants=getattr(args, "grant", None),
+            audit_logger=audit_logger,
+        )
+    except (PolicyFileError, PermissionStoreError, InvalidCapabilityError, SymlinkEscapeError) as exc:
+        raise SystemExit(f"[luvatrix] {exc}") from exc
 
 
 def _build_audit_sink(audit_sqlite: Path | None, audit_jsonl: Path | None = None):
