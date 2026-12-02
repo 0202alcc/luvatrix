@@ -1,10 +1,58 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Callable, Literal, Protocol
 
 from ..frame_pipeline import PresentationMode, normalize_presentation_mode
+
+
+TitlebarStyle = Literal["default", "hidden_inset", "hidden"]
+VALID_TITLEBAR_STYLES: tuple[str, ...] = ("default", "hidden_inset", "hidden")
+DEFAULT_TRAFFIC_LIGHT_INSET: tuple[float, float] = (14.0, 14.0)
+
+_DEFAULT_FULL_SIZE_CONTENT_VIEW_MASK = 1 << 15
+_DEFAULT_TITLE_VISIBLE = 0
+_DEFAULT_TITLE_HIDDEN = 1
+_DEFAULT_CLOSE_BUTTON = 0
+_DEFAULT_MINIATURIZE_BUTTON = 1
+_DEFAULT_ZOOM_BUTTON = 2
+_DEFAULT_TRAFFIC_LIGHT_SPACING = 20.0
+
+
+def normalize_titlebar_style(style: str | None) -> TitlebarStyle:
+    """Validate and normalize a macOS ``titlebar_style`` setting."""
+    if style is None:
+        return "default"
+    if not isinstance(style, str):
+        raise ValueError(
+            f"invalid titlebar_style {style!r}; expected one of {VALID_TITLEBAR_STYLES}"
+        )
+    normalized = style.strip().lower()
+    if normalized not in VALID_TITLEBAR_STYLES:
+        raise ValueError(
+            f"invalid titlebar_style {style!r}; expected one of {VALID_TITLEBAR_STYLES}"
+        )
+    return normalized  # type: ignore[return-value]
+
+
+def _normalize_traffic_light_inset(
+    inset: tuple[float, float] | None,
+) -> tuple[float, float] | None:
+    if inset is None:
+        return None
+    if not isinstance(inset, (tuple, list)) or len(inset) != 2:
+        raise ValueError("traffic_light_inset must be a (x, y) 2-tuple of non-negative numbers")
+    out: list[float] = []
+    for coord in inset:
+        if isinstance(coord, bool) or not isinstance(coord, (int, float)):
+            raise ValueError("traffic_light_inset coordinates must be finite non-negative numbers")
+        val = float(coord)
+        if not math.isfinite(val) or val < 0.0:
+            raise ValueError("traffic_light_inset coordinates must be finite non-negative numbers")
+        out.append(val)
+    return (out[0], out[1])
 
 
 @dataclass
@@ -52,6 +100,8 @@ class MacOSWindowSystem(Protocol):
         menu_config: MacOSMenuConfig | None = None,
         bar_color_rgba: tuple[int, int, int, int] | None = None,
         icon_path: str | Path | None = None,
+        titlebar_style: TitlebarStyle | str = "default",
+        traffic_light_inset: tuple[float, float] | None = None,
     ) -> MacOSWindowHandle:
         ...
 
@@ -73,21 +123,21 @@ class AppKitWindowSystem:
 
     def _imports(self):
         try:
-            from AppKit import (  # type: ignore
-                NSApp,
-                NSApplication,
-                NSApplicationActivationPolicyRegular,
-                NSBackingStoreBuffered,
-                NSBezierPath,
-                NSColor,
-                NSImage,
-                NSMakeRect,
-                NSWindow,
-                NSWindowStyleMaskClosable,
-                NSWindowStyleMaskMiniaturizable,
-                NSWindowStyleMaskResizable,
-                NSWindowStyleMaskTitled,
-            )
+            import AppKit  # type: ignore
+
+            NSApp = AppKit.NSApp
+            NSApplication = AppKit.NSApplication
+            NSApplicationActivationPolicyRegular = AppKit.NSApplicationActivationPolicyRegular
+            NSBackingStoreBuffered = AppKit.NSBackingStoreBuffered
+            NSBezierPath = AppKit.NSBezierPath
+            NSColor = AppKit.NSColor
+            NSImage = AppKit.NSImage
+            NSMakeRect = AppKit.NSMakeRect
+            NSWindow = AppKit.NSWindow
+            NSWindowStyleMaskClosable = AppKit.NSWindowStyleMaskClosable
+            NSWindowStyleMaskMiniaturizable = AppKit.NSWindowStyleMaskMiniaturizable
+            NSWindowStyleMaskResizable = AppKit.NSWindowStyleMaskResizable
+            NSWindowStyleMaskTitled = AppKit.NSWindowStyleMaskTitled
             try:
                 # Preferred PyObjC import path.
                 from Quartz import CALayer, CAMetalLayer  # type: ignore
@@ -114,8 +164,60 @@ class AppKitWindowSystem:
             "NSWindowStyleMaskMiniaturizable": NSWindowStyleMaskMiniaturizable,
             "NSWindowStyleMaskResizable": NSWindowStyleMaskResizable,
             "NSWindowStyleMaskTitled": NSWindowStyleMaskTitled,
+            "NSWindowStyleMaskFullSizeContentView": int(
+                getattr(
+                    AppKit,
+                    "NSWindowStyleMaskFullSizeContentView",
+                    _DEFAULT_FULL_SIZE_CONTENT_VIEW_MASK,
+                )
+            ),
+            "NSWindowTitleVisible": int(
+                getattr(AppKit, "NSWindowTitleVisible", _DEFAULT_TITLE_VISIBLE)
+            ),
+            "NSWindowTitleHidden": int(
+                getattr(AppKit, "NSWindowTitleHidden", _DEFAULT_TITLE_HIDDEN)
+            ),
+            "NSWindowCloseButton": int(
+                getattr(AppKit, "NSWindowCloseButton", _DEFAULT_CLOSE_BUTTON)
+            ),
+            "NSWindowMiniaturizeButton": int(
+                getattr(AppKit, "NSWindowMiniaturizeButton", _DEFAULT_MINIATURIZE_BUTTON)
+            ),
+            "NSWindowZoomButton": int(
+                getattr(AppKit, "NSWindowZoomButton", _DEFAULT_ZOOM_BUTTON)
+            ),
             "CAMetalLayer": CAMetalLayer,
             "CALayer": CALayer,
+        }
+
+    def _load_titlebar_constants(self) -> dict[str, int]:
+        try:
+            import AppKit  # type: ignore
+        except Exception:  # noqa: BLE001
+            AppKit = None
+        return {
+            "NSWindowStyleMaskFullSizeContentView": int(
+                getattr(
+                    AppKit,
+                    "NSWindowStyleMaskFullSizeContentView",
+                    _DEFAULT_FULL_SIZE_CONTENT_VIEW_MASK,
+                )
+            ),
+            "NSWindowTitleVisible": int(
+                getattr(AppKit, "NSWindowTitleVisible", _DEFAULT_TITLE_VISIBLE)
+            ),
+            "NSWindowTitleHidden": int(
+                getattr(AppKit, "NSWindowTitleHidden", _DEFAULT_TITLE_HIDDEN)
+            ),
+            "NSWindowCloseButton": int(
+                getattr(AppKit, "NSWindowCloseButton", _DEFAULT_CLOSE_BUTTON)
+            ),
+            "NSWindowMiniaturizeButton": int(
+                getattr(AppKit, "NSWindowMiniaturizeButton", _DEFAULT_MINIATURIZE_BUTTON)
+            ),
+            "NSWindowZoomButton": int(
+                getattr(AppKit, "NSWindowZoomButton", _DEFAULT_ZOOM_BUTTON)
+            ),
         }
 
     def create_window(
@@ -129,12 +231,16 @@ class AppKitWindowSystem:
         menu_config: MacOSMenuConfig | None = None,
         bar_color_rgba: tuple[int, int, int, int] | None = None,
         icon_path: str | Path | None = None,
+        titlebar_style: TitlebarStyle | str = "default",
+        traffic_light_inset: tuple[float, float] | None = None,
     ) -> MacOSWindowHandle:
+        normalized_titlebar = normalize_titlebar_style(titlebar_style)
+        normalized_inset = _normalize_traffic_light_inset(traffic_light_inset)
+        mode = normalize_presentation_mode(presentation_mode)
         ns = self._imports()
         app = ns["NSApp"]() or ns["NSApplication"].sharedApplication()
         app.setActivationPolicy_(ns["NSApplicationActivationPolicyRegular"])
         self._set_application_icon(app, ns, bar_color_rgba, icon_path=icon_path)
-        mode = normalize_presentation_mode(presentation_mode)
         style = (
             ns["NSWindowStyleMaskTitled"]
             | ns["NSWindowStyleMaskClosable"]
@@ -142,11 +248,19 @@ class AppKitWindowSystem:
         )
         if not lock_window_size:
             style |= ns["NSWindowStyleMaskResizable"]
+        if normalized_titlebar in ("hidden_inset", "hidden"):
+            style |= int(ns["NSWindowStyleMaskFullSizeContentView"])
         frame = ns["NSMakeRect"](0.0, 0.0, float(width), float(height))
         window = ns["NSWindow"].alloc().initWithContentRect_styleMask_backing_defer_(
             frame, style, ns["NSBackingStoreBuffered"], False
         )
         window.setTitle_(title)
+        self.apply_titlebar_style(
+            window,
+            normalized_titlebar,
+            traffic_light_inset=normalized_inset,
+            ns=ns,
+        )
         layer_cls = ns["CAMetalLayer"] if use_metal_layer else ns["CALayer"]
         layer = layer_cls.layer()
         if mode != PresentationMode.STRETCH:
@@ -172,6 +286,127 @@ class AppKitWindowSystem:
         self._install_main_menu(app=app, menu_config=menu_config)
         app.activateIgnoringOtherApps_(True)
         return MacOSWindowHandle(window=window, layer=layer)
+
+    def apply_titlebar_style(
+        self,
+        window: object,
+        titlebar_style: TitlebarStyle | str = "default",
+        *,
+        traffic_light_inset: tuple[float, float] | None = None,
+        ns: dict[str, object] | None = None,
+    ) -> TitlebarStyle:
+        """Configure macOS titlebar chrome safely on an ``NSWindow`` instance."""
+        normalized_style = normalize_titlebar_style(titlebar_style)
+        normalized_inset = _normalize_traffic_light_inset(traffic_light_inset)
+        constants = ns if ns is not None else self._load_titlebar_constants()
+        full_size_mask = int(
+            constants.get("NSWindowStyleMaskFullSizeContentView", _DEFAULT_FULL_SIZE_CONTENT_VIEW_MASK)
+        )
+        title_visible = int(constants.get("NSWindowTitleVisible", _DEFAULT_TITLE_VISIBLE))
+        title_hidden = int(constants.get("NSWindowTitleHidden", _DEFAULT_TITLE_HIDDEN))
+
+        if hasattr(window, "styleMask") and hasattr(window, "setStyleMask_"):
+            try:
+                current_mask = int(window.styleMask())  # type: ignore[attr-defined]
+                if normalized_style in ("hidden_inset", "hidden"):
+                    target_mask = current_mask | full_size_mask
+                else:
+                    target_mask = current_mask & ~full_size_mask
+                if target_mask != current_mask:
+                    window.setStyleMask_(target_mask)  # type: ignore[attr-defined]
+            except Exception:  # noqa: BLE001
+                pass
+
+        is_transparent = normalized_style in ("hidden_inset", "hidden")
+        if hasattr(window, "setTitlebarAppearsTransparent_"):
+            try:
+                window.setTitlebarAppearsTransparent_(is_transparent)  # type: ignore[attr-defined]
+            except Exception:  # noqa: BLE001
+                pass
+        if hasattr(window, "setTitleVisibility_"):
+            try:
+                window.setTitleVisibility_(  # type: ignore[attr-defined]
+                    title_hidden if is_transparent else title_visible
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        if hasattr(window, "setMovableByWindowBackground_"):
+            try:
+                window.setMovableByWindowBackground_(is_transparent)  # type: ignore[attr-defined]
+            except Exception:  # noqa: BLE001
+                pass
+
+        self._apply_traffic_light_buttons(
+            window,
+            normalized_style,
+            constants=constants,
+            inset=normalized_inset,
+        )
+        return normalized_style
+
+    def _apply_traffic_light_buttons(
+        self,
+        window: object,
+        style: TitlebarStyle,
+        *,
+        constants: dict[str, object],
+        inset: tuple[float, float] | None,
+    ) -> None:
+        if not hasattr(window, "standardWindowButton_"):
+            return
+        button_ids = (
+            int(constants.get("NSWindowCloseButton", _DEFAULT_CLOSE_BUTTON)),
+            int(constants.get("NSWindowMiniaturizeButton", _DEFAULT_MINIATURIZE_BUTTON)),
+            int(constants.get("NSWindowZoomButton", _DEFAULT_ZOOM_BUTTON)),
+        )
+        buttons: list[object] = []
+        for btn_id in button_ids:
+            try:
+                btn = window.standardWindowButton_(btn_id)  # type: ignore[attr-defined]
+            except Exception:  # noqa: BLE001
+                btn = None
+            if btn is not None:
+                buttons.append(btn)
+
+        hide_buttons = style == "hidden"
+        for btn in buttons:
+            if hasattr(btn, "setHidden_"):
+                try:
+                    btn.setHidden_(hide_buttons)  # type: ignore[attr-defined]
+                except Exception:  # noqa: BLE001
+                    pass
+
+        if style != "hidden_inset" or not buttons:
+            return
+
+        inset_x, inset_y = inset if inset is not None else DEFAULT_TRAFFIC_LIGHT_INSET
+        spacing = _DEFAULT_TRAFFIC_LIGHT_SPACING
+        if len(buttons) >= 2:
+            try:
+                f0 = buttons[0].frame()  # type: ignore[attr-defined]
+                f1 = buttons[1].frame()  # type: ignore[attr-defined]
+                delta = float(f1.origin.x) - float(f0.origin.x)
+                if delta > 0.0:
+                    spacing = delta
+            except Exception:  # noqa: BLE001
+                pass
+
+        for idx, btn in enumerate(buttons):
+            if not hasattr(btn, "setFrameOrigin_"):
+                continue
+            try:
+                y_pos = inset_y
+                if hasattr(btn, "superview") and hasattr(btn, "frame"):
+                    sv = btn.superview()  # type: ignore[attr-defined]
+                    bf = btn.frame()  # type: ignore[attr-defined]
+                    if sv is not None and hasattr(sv, "frame"):
+                        sv_h = float(sv.frame().size.height)
+                        btn_h = float(bf.size.height)
+                        if sv_h > 0.0:
+                            y_pos = max(0.0, sv_h - inset_y - btn_h)
+                btn.setFrameOrigin_((float(inset_x) + idx * spacing, float(y_pos)))  # type: ignore[attr-defined]
+            except Exception:  # noqa: BLE001
+                continue
 
     def _set_application_icon(
         self,
