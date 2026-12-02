@@ -626,6 +626,9 @@ class ProcessLifecycleClient:
             frame = accel.filled_rgba(ctx.matrix.height, ctx.matrix.width, rgba)
             ctx.submit_write_batch(WriteBatch([FullRewrite(frame, take_ownership=True)]))
 
+    def _apply_commands(self, ctx: AppContext, msg: dict[str, Any]) -> None:
+        self._apply_v2_commands(ctx, msg)
+
     def _send(self, payload: dict[str, Any]) -> None:
         proc = self._require_proc()
         if proc.stdin is None:
