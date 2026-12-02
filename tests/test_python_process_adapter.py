@@ -624,6 +624,40 @@ class RemoteAppContextUnitTests(unittest.TestCase):
         self.assertEqual(mcp_res["error"]["code"], "ValueError")
         self.assertIn("intentional app error", mcp_res["error"]["message"])
 
+    def test_boundary_errors_and_capability_checks(self) -> None:
+        from luvatrix_core.core.process_ipc import IpcProtocolError
+        from luvatrix_core.core.python_process_adapter import RemoteAppContext, _StdioTransport, run_python_worker
+
+        transport = _StdioTransport(io.StringIO(""), io.StringIO())
+        ctx_no_write = RemoteAppContext.from_host_hello(
+            _make_host_hello(capabilities=[], supports_scene_graph=True),
+            transport=transport,
+        )
+        with self.assertRaises(PermissionError):
+            ctx_no_write.solid_fill((1, 2, 3, 255))
+        with self.assertRaises(PermissionError):
+            ctx_no_write.begin_scene_frame()
+        with self.assertRaises(PermissionError):
+            ctx_no_write.set_scene_content_offset(1.0, 2.0)
+        with self.assertRaises(ValueError):
+            ctx_no_write.poll_hdi_events(0)
+
+        ctx_no_scene = RemoteAppContext.from_host_hello(
+            _make_host_hello(capabilities=["window.write"], supports_scene_graph=False),
+            transport=transport,
+        )
+        with self.assertRaises(RuntimeError):
+            ctx_no_scene.begin_scene_frame()
+        with self.assertRaises(RuntimeError):
+            ctx_no_scene.set_scene_content_offset(0.0, 0.0)
+
+        with self.assertRaises(IpcProtocolError):
+            run_python_worker(
+                HELLO_WORLD_DIR,
+                stdin=_encode_lines([{"v": IPC_PROTOCOL_V3, "type": "host.stop"}]),
+                stdout=io.StringIO(),
+            )
+
 
 class WorkerCliPluginTests(unittest.TestCase):
     def tearDown(self) -> None:
@@ -666,6 +700,16 @@ class WorkerCliPluginTests(unittest.TestCase):
                 cli_registry=get_default_cli_registry(),
             )
         self.assertEqual(called, [(HELLO_WORLD_DIR, "app_main:create")])
+
+        missing = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "main.py"), "run-worker", str(REPO_ROOT / "does_not_exist_dir")],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(missing.returncode, 2)
+        self.assertIn("error:", missing.stderr)
 
 
 class HelloWorldProcessLaneEndToEndTests(unittest.TestCase):
@@ -871,12 +915,12 @@ class HelloWorldProcessLaneEndToEndTests(unittest.TestCase):
                 self.assertFalse(discovery.exists())
 
     def test_custom_python_app_with_mcp_tools_and_host_rpc_over_process_lane(self) -> None:
+        reset_default_rpc_registry()
         registry = get_default_rpc_registry()
         registry.register_method(
             "storage.get",
             lambda req, _ctx: {"key": req.params["key"], "value": "persisted-v3"},
             capability="storage.app",
-            overwrite=True,
         )
 
         with tempfile.TemporaryDirectory() as td:
