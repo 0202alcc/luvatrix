@@ -270,6 +270,102 @@ def test_node_polyglot_template_init_validate_and_ephemeral_preview(tmp_path: Pa
     assert install_manager.list_apps() == []
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="node runtime not installed")
+def test_node_template_supports_scene_graph_and_matrix_fallback(tmp_path: Path) -> None:
+    server, _, _, _, workspace = _make_server(tmp_path)
+
+    init_out, is_err = _tool_call(
+        server,
+        "init_app",
+        {
+            "app_dir": "node_fallback",
+            "template": "node",
+            "app_id": "dev.luvatrix.node_fallback",
+            "title": "Node Fallback",
+        },
+    )
+    assert not is_err
+    assert init_out["status"] == "ok"
+    app_dir = workspace / "node_fallback"
+    app_mjs = app_dir / "app.mjs"
+    assert app_mjs.is_file()
+
+    def _drive_node_ipc(supports_scene_graph: bool) -> list[dict[str, Any]]:
+        messages = [
+            {
+                "v": 3,
+                "type": "host.hello",
+                "app_id": "dev.luvatrix.node_fallback",
+                "protocol_version": "3",
+                "render": {
+                    "supports_scene_graph": supports_scene_graph,
+                    "preferred": "scene" if supports_scene_graph else "matrix",
+                },
+                "capabilities": ["window.write"],
+            },
+            {"v": 3, "type": "host.tick", "dt": 0.016, "render_permitted": True},
+            {"v": 3, "type": "host.stop"},
+        ]
+        proc = subprocess.run(
+            ["node", str(app_mjs)],
+            cwd=str(app_dir),
+            input="\n".join(json.dumps(m) for m in messages) + "\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"stderr={proc.stderr!r}"
+        return [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+
+    # Matrix-only host (supports_scene_graph=False) -> must fall back to matrix.submit
+    matrix_msgs = _drive_node_ipc(supports_scene_graph=False)
+    matrix_types = [m["type"] for m in matrix_msgs]
+    assert "app.ready" in matrix_types
+    assert "matrix.submit" in matrix_types
+    assert "scene.submit" not in matrix_types
+    assert "app.tick_done" in matrix_types
+    assert "app.stop_ok" in matrix_types
+    matrix_submit = next(m for m in matrix_msgs if m["type"] == "matrix.submit")
+    assert matrix_submit["v"] == 3
+    assert isinstance(matrix_submit["ops"], list) and len(matrix_submit["ops"]) >= 1
+    assert any(op.get("op") == "solid_fill" for op in matrix_submit["ops"])
+
+    # Scene-graph host (supports_scene_graph=True) -> must still emit scene.submit
+    scene_msgs = _drive_node_ipc(supports_scene_graph=True)
+    scene_types = [m["type"] for m in scene_msgs]
+    assert "app.ready" in scene_types
+    assert "scene.submit" in scene_types
+    assert "matrix.submit" not in scene_types
+    assert "app.tick_done" in scene_types
+    assert "app.stop_ok" in scene_types
+    scene_submit = next(m for m in scene_msgs if m["type"] == "scene.submit")
+    node_types = [n["type"] for n in scene_submit["nodes"]]
+    assert "RectNode" in node_types
+    assert "TextNode" in node_types
+
+    # Unmodified scaffold must run cleanly end-to-end under matrix-only headless CLI
+    cli_proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "main.py"),
+            "run-app",
+            str(app_dir),
+            "--render",
+            "headless",
+            "--ticks",
+            "1",
+            "--energy-safety",
+            "off",
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_proc.returncode == 0, f"stderr={cli_proc.stderr!r}\nstdout={cli_proc.stdout!r}"
+    assert "run complete: ticks=1" in cli_proc.stdout
+
+
 def test_init_app_rejects_traversal_and_non_empty_dir_and_allows_empty_dir(tmp_path: Path) -> None:
     server, _, _, _, workspace = _make_server(tmp_path)
 
