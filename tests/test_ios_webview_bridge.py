@@ -1157,3 +1157,106 @@ class TestIOSNativeTemplateContractsAndParity:
             assert "CLEAN_OK" in proc.stdout
             assert not stale_fw.exists()
             assert (valid_fw / "Info.plist").is_file()
+
+    def test_copy_pypackages_preserves_synced_app_and_falls_back_when_absent(
+        self, tmp_path: Path
+    ) -> None:
+        """Copy PyPackages in ios/project.yml preserves synced luvatrix_app/app.toml."""
+        lines = (IOS_DIR / "project.yml").read_text(encoding="utf-8").splitlines()
+        start_idx = next(
+            i for i, line in enumerate(lines) if "name: Copy PyPackages into bundle" in line
+        )
+        script_idx = next(
+            i for i in range(start_idx + 1, len(lines)) if lines[i].strip() == "script: |"
+        )
+        body_lines: list[str] = []
+        base_indent: int | None = None
+        for line in lines[script_idx + 1 :]:
+            if not line.strip():
+                body_lines.append("")
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            if base_indent is None:
+                base_indent = indent
+            if indent < base_indent:
+                break
+            body_lines.append(line[base_indent:])
+        script = "\n".join(body_lines) + "\n"
+
+        # Verify template project.yml never overwrites luvatrix_app with full_suite_interactive.
+        tmpl_yml = (TEMPLATE_IOS_DIR / "project.yml").read_text(encoding="utf-8")
+        assert "examples/full_suite_interactive" not in tmpl_yml
+
+        for case, has_synced_app, expected_app_id in (
+            ("preserves_synced_app", True, "ai.nomic.drive_assistant"),
+            ("fallback_when_absent", False, "examples.full_suite_interactive"),
+        ):
+            fake_repo = tmp_path / case
+            for pkg in ("luvatrix", "luvatrix_core", "luvatrix_ui"):
+                (fake_repo / pkg).mkdir(parents=True)
+                (fake_repo / pkg / "__init__.py").write_text("", encoding="utf-8")
+
+            fsi_dir = fake_repo / "examples" / "full_suite_interactive"
+            fsi_dir.mkdir(parents=True)
+            (fsi_dir / "app.toml").write_text(
+                'app_id = "examples.full_suite_interactive"\n', encoding="utf-8"
+            )
+
+            proj_dir = fake_repo / "ios"
+            py_pkgs = proj_dir / "PyPackages-simulator"
+            py_pkgs.mkdir(parents=True)
+            if has_synced_app:
+                synced_app = py_pkgs / "luvatrix_app"
+                synced_app.mkdir(parents=True)
+                (synced_app / "app.toml").write_text(
+                    'app_id = "ai.nomic.drive_assistant"\n', encoding="utf-8"
+                )
+
+            built_products = proj_dir / "built"
+            (built_products / "Luvatrix.app").mkdir(parents=True)
+
+            stub_dir = fake_repo / "bin"
+            stub_dir.mkdir()
+            rsync_shim = stub_dir / "rsync"
+            rsync_shim.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -e\n"
+                "delete=0\n"
+                "args=()\n"
+                'while [ "$#" -gt 0 ]; do\n'
+                '  case "$1" in\n'
+                "    -a) shift ;;\n"
+                "    --delete) delete=1; shift ;;\n"
+                "    --exclude) shift 2 ;;\n"
+                '    *) args+=("$1"); shift ;;\n'
+                "  esac\n"
+                "done\n"
+                'src="${args[0]}"\n'
+                'dst="${args[1]}"\n'
+                'if [ "$delete" -eq 1 ]; then rm -rf "$dst"; fi\n'
+                'mkdir -p "$dst"\n'
+                'cp -a "${src%/}/." "$dst/"\n',
+                encoding="utf-8",
+            )
+            rsync_shim.chmod(0o755)
+
+            env = {
+                "PATH": f"{stub_dir}:/usr/local/bin:/usr/bin:/bin",
+                "PROJECT_DIR": str(proj_dir),
+                "BUILT_PRODUCTS_DIR": str(built_products),
+                "PRODUCT_NAME": "Luvatrix",
+                "PLATFORM_NAME": "iphonesimulator",
+            }
+            proc = subprocess.run(
+                ["bash", "-c", script],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert proc.returncode == 0, f"{case} failed (rc={proc.returncode}): {proc.stderr}"
+            bundled_toml = (
+                built_products / "Luvatrix.app" / "PyPackages" / "luvatrix_app" / "app.toml"
+            )
+            assert bundled_toml.is_file()
+            assert expected_app_id in bundled_toml.read_text(encoding="utf-8")
