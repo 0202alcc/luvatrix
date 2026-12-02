@@ -67,6 +67,23 @@ class _McpSession:
         remove_discovery_file(app_path)
 
 
+class _ProcessMcpHookAdapter:
+    """Bridges ``ProcessLifecycleClient`` properties/IPC calls to ``McpRuntimeBridge`` hooks."""
+
+    def __init__(self, client: Any, ctx: Any) -> None:
+        self._client = client
+        self._ctx = ctx
+
+    def mcp_tools(self) -> list[dict[str, Any]]:
+        return [dict(tool) for tool in self._client.mcp_tools]
+
+    def mcp_call(self, name: str, arguments: dict[str, Any]) -> Any:
+        return self._client.call_mcp_tool(name, arguments, ctx=self._ctx)
+
+    def mcp_state(self) -> dict[str, Any]:
+        return self._client.mcp_state
+
+
 class _RollingRate:
     def __init__(self) -> None:
         self._window_start = time.perf_counter()
@@ -150,6 +167,7 @@ class UnifiedRuntime:
         )
         self._energy_safety = energy_safety
         self._last_error: Exception | None = None
+        self._active_lifecycle: object | None = None
 
     @property
     def last_error(self) -> Exception | None:
@@ -199,6 +217,8 @@ class UnifiedRuntime:
                     "stream_buffer_writes": scene.stream_buffer_writes,
                 }
             )
+        if self._active_lifecycle is not None and hasattr(self._active_lifecycle, "control_snapshots"):
+            payload["native_controls"] = list(getattr(self._active_lifecycle, "control_snapshots"))
         return payload
 
     def run_app(
@@ -241,11 +261,13 @@ class UnifiedRuntime:
             )
         else:
             lifecycle = self._app_runtime.load_lifecycle(resolved.module_dir, resolved.entrypoint)
-        # MCP serving starts only after the lifecycle object exists so
-        # app-defined hooks (mcp_tools/mcp_call/mcp_state) are registered
-        # before clients can discover the session.
+        self._active_lifecycle = lifecycle
+        # For in-process apps, start MCP serving right after the lifecycle
+        # object exists. For process-lane apps, start right after
+        # lifecycle.init(ctx) so app-defined tools announced in `app.ready`
+        # are registered before clients can discover the session.
         mcp_session: _McpSession | None = None
-        if mcp_bridge is not None:
+        if mcp_bridge is not None and manifest.runtime_kind != "process":
             bridge, log_handler = mcp_bridge
             bridge.register_app_hooks(lifecycle)
             mcp_session = self._serve_mcp_session(bridge, log_handler, manifest, app_path)
@@ -302,6 +324,10 @@ class UnifiedRuntime:
             if before_lifecycle_init is not None:
                 before_lifecycle_init()
             lifecycle.init(ctx)
+            if mcp_bridge is not None and mcp_session is None:
+                bridge, log_handler = mcp_bridge
+                bridge.register_app_hooks(_ProcessMcpHookAdapter(lifecycle, ctx))
+                mcp_session = self._serve_mcp_session(bridge, log_handler, manifest, app_path)
             tick_idx = 0
             while max_ticks is None or tick_idx < max_ticks:
                 for active_target in active_targets:
@@ -409,6 +435,7 @@ class UnifiedRuntime:
                         active_target.stop()
                 if mcp_session is not None:
                     mcp_session.shutdown(app_path)
+                self._active_lifecycle = None
         if scene_present_loop_started and self._scene_display_runtime is not None:
             frames_presented = self._scene_display_runtime.frames_presented
             self._frames_presented = frames_presented
@@ -421,10 +448,6 @@ class UnifiedRuntime:
 
     def _build_mcp_bridge(self, manifest: AppManifest) -> tuple[McpRuntimeBridge, RingBufferLogHandler]:
         """Validate MCP eligibility and build the tool bridge for this run."""
-        if manifest.runtime_kind == "process":
-            raise ValueError(
-                "MCP mode supports in-process apps only in v1 (runtime.kind = process)"
-            )
         if not manifest.mcp.enabled:
             raise ValueError(
                 "MCP mode requested but the app has not opted in: "
@@ -506,7 +529,7 @@ class UnifiedRuntime:
         frame = self._scene_buffer.latest_frame()
         if frame is None:
             return {"available": False, "reason": "no scene frame submitted yet", "nodes": []}
-        return {
+        tree: dict[str, Any] = {
             "available": True,
             "revision": int(frame.revision),
             "logical_width": int(frame.logical_width),
@@ -515,6 +538,11 @@ class UnifiedRuntime:
             "content_offset": [float(frame.content_offset_x), float(frame.content_offset_y)],
             "nodes": [scene_node_to_dict(node) for node in frame.nodes],
         }
+        if self._active_lifecycle is not None and hasattr(self._active_lifecycle, "control_snapshots"):
+            controls = list(getattr(self._active_lifecycle, "control_snapshots"))
+            if controls:
+                tree["controls"] = controls
+        return tree
 
     def _enable_granted_sensors(self, sensor_manager: SensorManagerThread, granted_capabilities: set[str]) -> None:
         mapping = {

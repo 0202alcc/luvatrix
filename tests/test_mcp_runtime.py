@@ -448,7 +448,7 @@ class UnifiedRuntimeMcpTests(unittest.TestCase):
                 runtime.run_app(app_dir, max_ticks=1, target_fps=60)
             self.assertIn("[mcp]", str(ctx.exception))
 
-    def test_mcp_rejects_process_runtime_kind(self) -> None:
+    def test_mcp_allows_process_runtime_kind_when_opted_in(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             app_dir = Path(td)
             _write_app(
@@ -459,9 +459,9 @@ class UnifiedRuntimeMcpTests(unittest.TestCase):
                 ),
             )
             runtime = self._build_runtime(mcp_enabled=True)
-            with self.assertRaises(ValueError) as ctx:
-                runtime.run_app(app_dir, max_ticks=1, target_fps=60)
-            self.assertIn("process", str(ctx.exception).lower())
+            manifest = runtime._app_runtime.load_manifest(app_dir)
+            bridge, _handler = runtime._build_mcp_bridge(manifest)
+            self.assertEqual(bridge.app_id, "test.mcp")
 
     def test_mcp_disabled_by_default_runs_without_server(self) -> None:
         with tempfile.TemporaryDirectory() as td:

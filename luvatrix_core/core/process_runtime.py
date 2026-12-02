@@ -11,17 +11,20 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 from .process_ipc import (
     AssetStore,
+    CONTROL_OP_TYPES,
     IPC_PROTOCOL_V2,
     IPC_PROTOCOL_V3,
     IpcProtocolError,
     IpcRpcError,
     IpcValidationError,
     IpcVersionError,
+    NativeControlProxy,
     RpcContext,
     RpcDispatcher,
     RpcDispatcherProtocol,
     RpcMultiplexer,
     _bytes_to_rgba_array,
+    attach_rpc_registry,
     build_host_hello,
     build_host_mcp_call,
     build_host_stop,
@@ -32,6 +35,7 @@ from .process_ipc import (
     encode_message,
     negotiate_ipc_version,
     parse_scene_submit_payload,
+    register_control_rpc_handlers,
     register_core_rpc_handlers,
     serialize_hdi_event,
     validate_envelope,
@@ -67,16 +71,21 @@ class ProcessLifecycleClient:
         desktop_event_provider: Callable[[], list[dict[str, Any]]] | None = None,
         control_op_handler: Callable[[dict[str, Any]], None] | None = None,
         window_op_handler: Callable[[dict[str, Any]], None] | None = None,
-        native_controls_available: bool = False,
+        native_controls_available: bool | None = None,
         native_control_capabilities: tuple[str, ...] = (),
+        native_control_proxy: NativeControlProxy | None = None,
+        native_control_bridge: Any | None = None,
         process_launcher: Callable[..., subprocess.Popen[Any]] | None = None,
         env_builder: Callable[[], dict[str, str]] | None = None,
         stop_timeout_s: float = 2.0,
+        mcp_call_timeout_s: float = 5.0,
     ) -> None:
         if not command:
             raise ValueError("process command must not be empty")
         if hdi_max_events_per_tick <= 0:
             raise ValueError("hdi_max_events_per_tick must be > 0")
+        if mcp_call_timeout_s <= 0:
+            raise ValueError("mcp_call_timeout_s must be > 0")
         self._command = list(command)
         self._cwd = cwd
         self._protocol_version = str(protocol_version)
@@ -87,6 +96,14 @@ class ProcessLifecycleClient:
         self._last_ctx: AppContext | None = None
 
         self._asset_store = asset_store if asset_store is not None else AssetStore()
+        self._native_control_proxy = (
+            native_control_proxy
+            if native_control_proxy is not None
+            else NativeControlProxy(
+                bridge=native_control_bridge,
+                on_event=lambda _ev: self.invalidate(),
+            )
+        )
         if rpc_dispatcher is None:
             default_dispatcher = RpcDispatcher()
             register_core_rpc_handlers(
@@ -94,6 +111,8 @@ class ProcessLifecycleClient:
                 on_invalidate=lambda _reason: self.invalidate(),
                 on_set_continuous_render=self._set_continuous_render,
             )
+            register_control_rpc_handlers(default_dispatcher, self._native_control_proxy)
+            attach_rpc_registry(default_dispatcher)
             self._rpc_dispatcher: RpcDispatcherProtocol = default_dispatcher
         else:
             self._rpc_dispatcher = rpc_dispatcher
@@ -104,11 +123,20 @@ class ProcessLifecycleClient:
         self._desktop_event_provider = desktop_event_provider
         self._control_op_handler = control_op_handler
         self._window_op_handler = window_op_handler
-        self._native_controls_available = bool(native_controls_available)
-        self._native_control_capabilities = tuple(native_control_capabilities)
+        self._native_controls_available = (
+            self._native_control_proxy.available
+            if native_controls_available is None
+            else bool(native_controls_available)
+        )
+        self._native_control_capabilities = (
+            tuple(native_control_capabilities)
+            if native_control_capabilities
+            else (self._native_control_proxy.capabilities if self._native_controls_available else ())
+        )
         self._process_launcher = process_launcher
         self._env_builder = env_builder
         self._stop_timeout_s = float(stop_timeout_s)
+        self._mcp_call_timeout_s = float(mcp_call_timeout_s)
 
         self._continuous_render = True
         self._invalidated = True
@@ -132,6 +160,14 @@ class ProcessLifecycleClient:
     @property
     def asset_store(self) -> AssetStore:
         return self._asset_store
+
+    @property
+    def native_control_proxy(self) -> NativeControlProxy:
+        return self._native_control_proxy
+
+    @property
+    def control_snapshots(self) -> list[dict[str, Any]]:
+        return self._native_control_proxy.list_controls()
 
     @property
     def continuous_render(self) -> bool:
@@ -256,7 +292,9 @@ class ProcessLifecycleClient:
             serialize_hdi_event(event)
             for event in ctx.poll_hdi_events(max_events=self._hdi_max_events_per_tick)
         ]
-        control_events = list(self._control_event_provider()) if self._control_event_provider is not None else []
+        control_events = self._native_control_proxy.drain_events()
+        if self._control_event_provider is not None:
+            control_events.extend(self._control_event_provider())
         desktop_events = list(self._desktop_event_provider()) if self._desktop_event_provider is not None else []
 
         if hdi_events or control_events or desktop_events:
@@ -296,6 +334,7 @@ class ProcessLifecycleClient:
         arguments: Mapping[str, Any] | None = None,
         *,
         ctx: AppContext | None = None,
+        timeout_s: float | None = None,
     ) -> Any:
         """Invoke an app-defined MCP tool over IPC v3, multiplexing interleaved app RPCs."""
         if self._negotiated_version != IPC_PROTOCOL_V3:
@@ -304,6 +343,8 @@ class ProcessLifecycleClient:
         if active_ctx is None:
             raise IpcProtocolError("call_mcp_tool requires an initialized AppContext")
 
+        effective_timeout = self._mcp_call_timeout_s if timeout_s is None else float(timeout_s)
+        deadline = time.monotonic() + max(0.0, effective_timeout)
         req_id = self._multiplexer.allocate_req_id("mcp")
         self._multiplexer.register_pending(req_id, f"mcp:{name}")
         try:
@@ -312,7 +353,20 @@ class ProcessLifecycleClient:
                 resolved = self._multiplexer.pop_response(req_id)
                 if resolved is not None:
                     return self._unwrap_mcp_result(resolved)
-                incoming = validate_envelope(self._recv(), expected_version=IPC_PROTOCOL_V3, direction="app_to_host")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    raise IpcRpcError(
+                        "MCP_TOOL_TIMEOUT",
+                        f"app MCP tool {name!r} timed out after {effective_timeout:.2f}s",
+                    )
+                try:
+                    raw_msg = self._recv(timeout_s=remaining)
+                except TimeoutError as exc:
+                    raise IpcRpcError(
+                        "MCP_TOOL_TIMEOUT",
+                        f"app MCP tool {name!r} timed out after {effective_timeout:.2f}s",
+                    ) from exc
+                incoming = validate_envelope(raw_msg, expected_version=IPC_PROTOCOL_V3, direction="app_to_host")
                 if incoming["type"] == "app.mcp_result":
                     resp_req_id = incoming["req_id"]
                     if resp_req_id == req_id:
@@ -327,15 +381,17 @@ class ProcessLifecycleClient:
     def stop(self, ctx: AppContext) -> None:
         _ = ctx
         if self._proc is None:
+            self._native_control_proxy.close()
             return
         wire_version = self._negotiated_version or self._target_wire_version
         try:
             try:
                 self._send(build_host_stop(wire_version=wire_version))
-                _ = self._recv()
-            except (BrokenPipeError, OSError, RuntimeError):
+                _ = self._recv(timeout_s=min(self._stop_timeout_s, 1.0))
+            except (BrokenPipeError, OSError, RuntimeError, TimeoutError):
                 pass
         finally:
+            self._native_control_proxy.close()
             proc = self._proc
             self._proc = None
             self._read_buf.clear()
@@ -420,8 +476,17 @@ class ProcessLifecycleClient:
             self._apply_matrix_submit(ctx, msg)
             return False
 
-        if msg_type in {"control.create", "control.update", "control.focus", "control.destroy"}:
-            self._apply_control_op(msg)
+        if msg_type in CONTROL_OP_TYPES:
+            req_id = msg.get("req_id")
+            try:
+                result = self._apply_control_op(msg)
+            except IpcValidationError as exc:
+                if req_id is not None:
+                    self._send(build_rpc_error(req_id, code="INVALID_PARAMS", message=str(exc)))
+                    return False
+                raise
+            if req_id is not None:
+                self._send(build_rpc_ok(req_id, result))
             return False
 
         if msg_type == "window.configure":
@@ -486,7 +551,7 @@ class ProcessLifecycleClient:
                     self._apply_matrix_submit(ctx, op)
                 elif op_name == "asset.upload":
                     self._asset_store.ingest_payload(op)
-                elif op_name in {"control.create", "control.update", "control.focus", "control.destroy"}:
+                elif op_name in CONTROL_OP_TYPES:
                     self._apply_control_op(op)
                 elif op_name == "window.configure":
                     self._apply_window_configure(ctx, op)
@@ -600,9 +665,11 @@ class ProcessLifecycleClient:
 
         _flush_pending()
 
-    def _apply_control_op(self, op: dict[str, Any]) -> None:
+    def _apply_control_op(self, op: dict[str, Any]) -> Any:
+        result = self._native_control_proxy.apply_op(op)
         if self._control_op_handler is not None:
             self._control_op_handler(dict(op))
+        return result
 
     def _apply_window_configure(self, ctx: AppContext, op: dict[str, Any]) -> None:
         if not ctx.has_capability("window.chrome"):
@@ -640,7 +707,7 @@ class ProcessLifecycleClient:
             proc.stdin.write(encoded.encode("utf-8"))
         proc.stdin.flush()
 
-    def _recv(self) -> dict[str, Any]:
+    def _recv(self, *, timeout_s: float | None = None) -> dict[str, Any]:
         proc = self._require_proc()
         if proc.stdout is None:
             raise IpcProtocolError("process stdout unavailable")
@@ -652,12 +719,20 @@ class ProcessLifecycleClient:
             return decode_message(line)
 
         fd = proc.stdout.fileno()
+        deadline = None if timeout_s is None else (time.monotonic() + max(0.0, float(timeout_s)))
         while True:
             newline_idx = self._read_buf.find(b"\n")
             if newline_idx != -1:
                 raw_line = bytes(self._read_buf[: newline_idx + 1])
                 del self._read_buf[: newline_idx + 1]
                 return decode_message(raw_line)
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    raise TimeoutError(f"timed out waiting for IPC message after {timeout_s}s")
+                ready, _, _ = select.select([fd], [], [], remaining)
+                if not ready:
+                    raise TimeoutError(f"timed out waiting for IPC message after {timeout_s}s")
             chunk = os.read(fd, 65536)
             if not chunk:
                 if self._read_buf:
