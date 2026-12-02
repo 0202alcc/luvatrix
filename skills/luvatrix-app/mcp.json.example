@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "luvatrix": {
+      "command": "uv",
+      "args": [
+        "run",
+        "luvatrix",
+        "mcp-manager"
+      ]
+    }
+  }
+}
