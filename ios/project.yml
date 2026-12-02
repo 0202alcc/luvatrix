@@ -177,8 +177,18 @@ targets:
           else
             PLATFORM_FAMILY_NAME="iOS"
           fi
+          if [ -z "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
+            EXPANDED_CODE_SIGN_IDENTITY="${CODE_SIGN_IDENTITY:-}"
+            if [ -z "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
+              EXPANDED_CODE_SIGN_IDENTITY="-"
+            fi
+            EXPANDED_CODE_SIGN_IDENTITY_NAME="${EXPANDED_CODE_SIGN_IDENTITY_NAME:-ad-hoc}"
+          fi
+          export EXPANDED_CODE_SIGN_IDENTITY EXPANDED_CODE_SIGN_IDENTITY_NAME
           CODESIGNING_FOLDER_PATH="$BUILT_PRODUCTS_DIR/$PRODUCT_NAME.app"
           PRODUCT_BUNDLE_IDENTIFIER="${PRODUCT_BUNDLE_IDENTIFIER:-com.luvatrix.app}"
+          PLISTBUDDY="${PLISTBUDDY:-/usr/libexec/PlistBuddy}"
+          CODESIGN="${CODESIGN:-/usr/bin/codesign}"
           . "$PROJECT_DIR/$PYTHON_XCFRAMEWORK_PATH/build/utils.sh"
           process_dylibs "$PYTHON_XCFRAMEWORK_PATH" "PyPackages"
           FRAMEWORK_ROOT="$BUILT_PRODUCTS_DIR/$PRODUCT_NAME.app/Frameworks"
@@ -186,7 +196,7 @@ targets:
             find "$FRAMEWORK_ROOT" -maxdepth 1 -name "*.framework" -type d -print | while IFS= read -r framework; do
               info_plist="$framework/Info.plist"
               [ -f "$info_plist" ] || continue
-              executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$info_plist" 2>/dev/null || basename "$framework" .framework)"
+              executable="$("$PLISTBUDDY" -c 'Print :CFBundleExecutable' "$info_plist" 2>/dev/null || basename "$framework" .framework)"
               case "$executable" in
                 Python)
                   continue
@@ -194,17 +204,11 @@ targets:
               esac
               safe_suffix="$(printf '%s' "$executable" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9][^a-z0-9]*/-/g; s/^-//; s/-$//')"
               if [ -n "$safe_suffix" ]; then
-                /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier ${PRODUCT_BUNDLE_IDENTIFIER}.pyext.${safe_suffix}" "$info_plist"
+                "$PLISTBUDDY" -c "Set :CFBundleIdentifier ${PRODUCT_BUNDLE_IDENTIFIER}.pyext.${safe_suffix}" "$info_plist"
               fi
-              if [ "${CODE_SIGNING_ALLOWED:-YES}" != "NO" ]; then
-                SIGN_IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:-}"
-                if [ -z "$SIGN_IDENTITY" ]; then
-                  SIGN_IDENTITY="${CODE_SIGN_IDENTITY:-}"
-                fi
-                if [ -z "$SIGN_IDENTITY" ]; then
-                  SIGN_IDENTITY="-"
-                fi
-                /usr/bin/codesign --force --sign "$SIGN_IDENTITY" "$framework"
+              if [ "$PLATFORM_NAME" = "iphonesimulator" ] || [ "${CODE_SIGNING_ALLOWED:-YES}" != "NO" ]; then
+                SIGN_IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY}"
+                "$CODESIGN" --force --sign "$SIGN_IDENTITY" --preserve-metadata=identifier,entitlements,flags --timestamp=none "$framework"
               fi
             done
           fi
