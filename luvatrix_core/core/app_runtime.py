@@ -5,6 +5,7 @@ import importlib.util
 from pathlib import Path
 import logging
 import platform
+import re
 import sys
 import time
 import tomllib
@@ -117,7 +118,10 @@ class AppWebConfig:
     assets: list[str] = field(default_factory=list)
     api_base_url: str = "/api"
     title: str | None = None
+    short_name: str | None = None
     icon: str | None = None
+    theme_color: str | None = None
+    background_color: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1555,6 +1559,18 @@ def _coerce_render_config(value: object) -> tuple[str, list[str]]:
     return (preferred, fallbacks)
 
 
+_WEB_HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+
+
+def _validate_web_hex_color(value: str | None, field_name: str) -> str | None:
+    if value is None:
+        return None
+    stripped = value.strip()
+    if not _WEB_HEX_COLOR_RE.fullmatch(stripped):
+        raise ValueError(f"{field_name} must be a hex color (#RGB, #RRGGBB, or #RRGGBBAA)")
+    return stripped.lower()
+
+
 def _coerce_web_config(value: object, *, display_title: str | None, display_icon: str | None) -> AppWebConfig:
     if value is None:
         return AppWebConfig(title=display_title, icon=display_icon)
@@ -1564,13 +1580,25 @@ def _coerce_web_config(value: object, *, display_title: str | None, display_icon
     assets = _coerce_string_list(value.get("assets", []), "web.assets")
     api_base_url = _coerce_optional_str(value.get("api_base_url"), "web.api_base_url") or "/api"
     title = _coerce_optional_str(value.get("title"), "web.title") or display_title
+    short_name = _coerce_optional_str(value.get("short_name"), "web.short_name")
     icon = _coerce_optional_str(value.get("icon"), "web.icon") or display_icon
+    theme_color = _validate_web_hex_color(
+        _coerce_optional_str(value.get("theme_color"), "web.theme_color"),
+        "web.theme_color",
+    )
+    background_color = _validate_web_hex_color(
+        _coerce_optional_str(value.get("background_color"), "web.background_color"),
+        "web.background_color",
+    )
     return AppWebConfig(
         pyodide_packages=packages,
         assets=assets,
         api_base_url=api_base_url,
         title=title,
+        short_name=short_name,
         icon=icon,
+        theme_color=theme_color,
+        background_color=background_color,
     )
 
 
