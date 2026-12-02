@@ -276,7 +276,11 @@ class UnifiedRuntime:
                 protocol_version=manifest.protocol_version,
             )
         else:
-            lifecycle = self._app_runtime.load_lifecycle(resolved.module_dir, resolved.entrypoint)
+            lifecycle = self._app_runtime.load_lifecycle(
+                resolved.module_dir,
+                resolved.entrypoint,
+                app_root=app_path,
+            )
         self._active_lifecycle = lifecycle
         # For in-process apps, start MCP serving right after the lifecycle
         # object exists. For process-lane apps, start right after
