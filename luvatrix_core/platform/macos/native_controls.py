@@ -16,6 +16,7 @@ silently and returns the original HDI source.
 """
 from __future__ import annotations
 
+import os
 import sys
 import threading
 
@@ -30,9 +31,93 @@ from luvatrix_core.core.native_controls import (
     host_matches_pattern,
     register_native_control_bridge,
     resolve_webview_user_agent,
+    sanitize_webview_url_for_log,
     unique_download_path,
     unregister_native_control_bridge,
 )
+
+_WK_NAVIGATION_TYPE_LINK_ACTIVATED = 0
+_NS_URL_ERROR_CANCELLED = -999
+
+
+def _webview_debug_enabled() -> bool:
+    return os.environ.get("LUVATRIX_WEBVIEW_DEBUG", "").strip().lower() in ("1", "true", "yes")
+
+
+def _extract_action_nav_meta(action) -> tuple[int, bool, str]:
+    nav_type = _WK_NAVIGATION_TYPE_LINK_ACTIVATED
+    nav_type_fn = getattr(action, "navigationType", None)
+    if callable(nav_type_fn):
+        try:
+            nav_type = int(nav_type_fn())
+        except Exception:  # noqa: BLE001
+            nav_type = _WK_NAVIGATION_TYPE_LINK_ACTIVATED
+    http_method = "GET"
+    try:
+        req = action.request() if hasattr(action, "request") else None
+        method_fn = getattr(req, "HTTPMethod", None) if req is not None else None
+        if callable(method_fn):
+            raw_method = method_fn()
+            if raw_method:
+                http_method = str(raw_method).strip().upper() or "GET"
+    except Exception:  # noqa: BLE001
+        http_method = "GET"
+    return nav_type, (nav_type == _WK_NAVIGATION_TYPE_LINK_ACTIVATED), http_method
+
+
+def _debug_log_nav(
+    stage: str,
+    *,
+    nav_type: int,
+    http_method: str,
+    main_frame: bool,
+    new_window: bool,
+    url: str,
+    decision: str,
+) -> None:
+    if not _webview_debug_enabled():
+        return
+    print(
+        f"[luvatrix] webview nav: stage={stage} nav_type={nav_type} "
+        f"method={http_method} main_frame={main_frame} new_window={new_window} "
+        f"url={sanitize_webview_url_for_log(url)} decision={decision}",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def _log_navigation_error(stage: str, webview, error) -> None:
+    try:
+        code = int(error.code()) if hasattr(error, "code") and callable(error.code) else 0
+    except Exception:  # noqa: BLE001
+        code = 0
+    if code == _NS_URL_ERROR_CANCELLED:
+        return
+    try:
+        domain = str(error.domain()) if hasattr(error, "domain") and callable(error.domain) else "unknown"
+    except Exception:  # noqa: BLE001
+        domain = "unknown"
+    try:
+        desc = (
+            str(error.localizedDescription())
+            if hasattr(error, "localizedDescription") and callable(error.localizedDescription)
+            else ""
+        )
+    except Exception:  # noqa: BLE001
+        desc = ""
+    raw_url = ""
+    try:
+        url_obj = webview.URL() if hasattr(webview, "URL") and callable(webview.URL) else None
+        if url_obj is not None:
+            raw_url = str(url_obj.absoluteString() or "")
+    except Exception:  # noqa: BLE001
+        raw_url = ""
+    print(
+        f"[luvatrix] webview navigation failed ({stage}): domain={domain} code={code} "
+        f"url={sanitize_webview_url_for_log(raw_url)} desc={desc}",
+        file=sys.stderr,
+        flush=True,
+    )
 
 _ROUNDED_BEZEL = 1  # NSTextFieldRoundedBezel
 
@@ -932,11 +1017,22 @@ class _AppKitWebView:
                 url = str(action.request().URL().absoluteString() or "")
             except Exception:  # noqa: BLE001
                 pass
+            nav_type, is_user_link, http_method = _extract_action_nav_meta(action)
+
             if (
                 owner is not None
                 and owner._redirect_prefix
                 and url.startswith(owner._redirect_prefix)
             ):
+                _debug_log_nav(
+                    "decidePolicy",
+                    nav_type=nav_type,
+                    http_method=http_method,
+                    main_frame=True,
+                    new_window=False,
+                    url=url,
+                    decision="redirect",
+                )
                 handler(0)  # WKNavigationActionPolicyCancel
                 if owner._on_redirect is not None:
                     owner._on_redirect(url)
@@ -947,6 +1043,15 @@ class _AppKitWebView:
                 if callable(should_download_fn):
                     try:
                         if bool(should_download_fn()):
+                            _debug_log_nav(
+                                "decidePolicy",
+                                nav_type=nav_type,
+                                http_method=http_method,
+                                main_frame=True,
+                                new_window=False,
+                                url=url,
+                                decision="download",
+                            )
                             handler(2)  # WKNavigationActionPolicyDownload
                             return
                     except Exception:  # noqa: BLE001
@@ -974,6 +1079,17 @@ class _AppKitWebView:
                         in_app_hosts=None,
                         open_external_links=False,
                         is_new_window=False,
+                        is_user_link=False,
+                        http_method=http_method,
+                    )
+                    _debug_log_nav(
+                        "decidePolicy",
+                        nav_type=nav_type,
+                        http_method=http_method,
+                        main_frame=False,
+                        new_window=False,
+                        url=url,
+                        decision=decision,
                     )
                     handler(1 if decision == "allow" else 0)
                     return
@@ -983,8 +1099,25 @@ class _AppKitWebView:
                         url,
                         in_app_hosts=owner._in_app_hosts,
                         open_external_links=owner._open_external_links,
+                        redirect_prefix=owner._redirect_prefix or None,
                         is_new_window=is_new_window,
+                        is_user_link=is_user_link,
+                        http_method=http_method,
                     )
+                    _debug_log_nav(
+                        "decidePolicy",
+                        nav_type=nav_type,
+                        http_method=http_method,
+                        main_frame=not is_new_window,
+                        new_window=is_new_window,
+                        url=url,
+                        decision=decision,
+                    )
+                    if decision == "redirect":
+                        handler(0)
+                        if owner._on_redirect is not None:
+                            owner._on_redirect(url)
+                        return
                     if decision == "allow":
                         handler(1)
                         return
@@ -995,6 +1128,15 @@ class _AppKitWebView:
                     handler(0)
                     return
 
+            _debug_log_nav(
+                "decidePolicy",
+                nav_type=nav_type,
+                http_method=http_method,
+                main_frame=True,
+                new_window=False,
+                url=url,
+                decision="allow",
+            )
             handler(1)  # WKNavigationActionPolicyAllow
 
         def webView_decidePolicyForNavigationResponse_decisionHandler_(  # noqa: N802
@@ -1065,6 +1207,18 @@ class _AppKitWebView:
                 owner._notify_title_change()
                 owner._notify_nav_state()
 
+        def webView_didFailProvisionalNavigation_withError_(  # noqa: N802
+            self, webview, navigation, error
+        ):
+            _ = navigation
+            _log_navigation_error("provisional", webview, error)
+
+        def webView_didFailNavigation_withError_(  # noqa: N802
+            self, webview, navigation, error
+        ):
+            _ = navigation
+            _log_navigation_error("committed", webview, error)
+
         def webView_createWebViewWithConfiguration_forNavigationAction_windowFeatures_(  # noqa: N802
             self, webview, configuration, action, window_features
         ):
@@ -1073,21 +1227,42 @@ class _AppKitWebView:
             if owner is None:
                 return None
             url = ""
+            req = None
             try:
-                url = str(action.request().URL().absoluteString() or "")
+                req = action.request()
+                url = str(req.URL().absoluteString() or "")
             except Exception:  # noqa: BLE001
                 pass
-            if owner._redirect_prefix and url.startswith(owner._redirect_prefix):
-                if owner._on_redirect is not None:
-                    owner._on_redirect(url)
-                return None
+            nav_type, is_user_link, http_method = _extract_action_nav_meta(action)
             decision = classify_webview_navigation(
                 url,
                 in_app_hosts=owner._in_app_hosts,
                 open_external_links=owner._open_external_links,
+                redirect_prefix=owner._redirect_prefix or None,
                 is_new_window=True,
+                is_user_link=is_user_link,
+                http_method=http_method,
             )
+            _debug_log_nav(
+                "createWebView",
+                nav_type=nav_type,
+                http_method=http_method,
+                main_frame=False,
+                new_window=True,
+                url=url,
+                decision=decision,
+            )
+            if decision == "redirect":
+                if owner._on_redirect is not None:
+                    owner._on_redirect(url)
+                return None
             if decision == "allow":
+                if req is not None and hasattr(webview, "loadRequest_"):
+                    try:
+                        webview.loadRequest_(req)
+                        return None
+                    except Exception:  # noqa: BLE001
+                        pass
                 owner.navigate(url)
             elif decision == "open_external":
                 owner._open_external_url(url)
@@ -1221,6 +1396,10 @@ class _AppKitWebView:
                 "download_didFailWithError_resumeData_": download_didFailWithError_resumeData_,
                 "webView_didCommitNavigation_": webView_didCommitNavigation_,
                 "webView_didFinishNavigation_": webView_didFinishNavigation_,
+                "webView_didFailProvisionalNavigation_withError_":
+                    webView_didFailProvisionalNavigation_withError_,
+                "webView_didFailNavigation_withError_":
+                    webView_didFailNavigation_withError_,
                 "webView_createWebViewWithConfiguration_forNavigationAction_windowFeatures_":
                     webView_createWebViewWithConfiguration_forNavigationAction_windowFeatures_,
                 "webView_runOpenPanelWithParameters_initiatedByFrame_completionHandler_":
