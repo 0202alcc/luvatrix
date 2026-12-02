@@ -1,0 +1,29 @@
+app_id = "examples.polyglot_demo"
+protocol_version = "3"
+platform_support = ["macos", "linux", "windows"]
+required_capabilities = ["window.write", "hdi.mouse", "hdi.keyboard", "storage.app"]
+optional_capabilities = ["secrets.app"]
+
+[display]
+title = "Polyglot IPC v3 Demo (Node.js)"
+native_width = 80
+native_height = 60
+bar_color_rgba = [18, 22, 32, 255]
+default_coordinate_frame = "screen_tl"
+
+[render]
+preferred = "scene"
+fallbacks = ["scene", "matrix"]
+
+[runtime]
+kind = "process"
+transport = "stdio_jsonl"
+command = ["node", "app.mjs"]
+
+[runtime.sandbox]
+profile = "strict"
+allow_env = []
+
+[mcp]
+enabled = true
+allow = ["inspect", "input", "control", "app"]
