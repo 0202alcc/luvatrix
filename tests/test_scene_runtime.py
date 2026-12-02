@@ -340,6 +340,75 @@ class SceneRuntimeTests(unittest.TestCase):
         )
         self.assertEqual(_text_node_texture_key(dynamic, 1.0), _text_node_texture_key(moved, 1.0))
 
+    def test_scene_display_runtime_set_vsync_read_fd_delivers_target_present_time(self) -> None:
+        import os
+        import struct
+        import time
+        from luvatrix_core.core.scene_display_runtime import create_vsync_pipe, destroy_vsync_pipe
+
+        pipe_fds = create_vsync_pipe()
+        assert pipe_fds is not None
+        read_fd, write_fd = pipe_fds
+        buffer = SceneGraphBuffer()
+        target = _RecordingSceneTarget()
+        runtime = SceneDisplayRuntime(buffer, target)
+        runtime.set_vsync_read_fd(read_fd)
+        self.assertEqual(runtime.vsync_read_fd, read_fd)
+
+        frame = SceneFrame(0, 2, 2, 2, 2, 1, (ClearNode((0, 0, 0, 255)),))
+        buffer.submit(frame)
+        try:
+            runtime.start_present_loop(present_fps=120, repeat_latest=False)
+            os.write(write_fd, struct.pack("<d", 123.5))
+            deadline = time.perf_counter() + 0.5
+            while not target.presented and time.perf_counter() < deadline:
+                time.sleep(0.002)
+            self.assertEqual(len(target.presented), 1)
+            self.assertIn(123.5, target.target_present_times)
+        finally:
+            runtime.stop_present_loop()
+            destroy_vsync_pipe(read_fd, write_fd)
+
+    def test_scene_display_runtime_vsync_pipe_eof_falls_back_without_spinning(self) -> None:
+        import os
+        import time
+        from luvatrix_core.core.scene_display_runtime import create_vsync_pipe
+
+        pipe_fds = create_vsync_pipe()
+        assert pipe_fds is not None
+        read_fd, write_fd = pipe_fds
+        buffer = SceneGraphBuffer()
+        target = _RecordingSceneTarget()
+        runtime = SceneDisplayRuntime(buffer, target, vsync_read_fd=read_fd)
+
+        try:
+            runtime.start_present_loop(present_fps=120, repeat_latest=False)
+            # Closing the write end produces immediate EOF on select() + os.read() -> b"".
+            os.close(write_fd)
+            time.sleep(0.02)
+            frame = SceneFrame(0, 2, 2, 2, 2, 1, (ClearNode((0, 0, 0, 255)),))
+            buffer.submit(frame)
+            deadline = time.perf_counter() + 0.5
+            while not target.presented and time.perf_counter() < deadline:
+                time.sleep(0.002)
+            self.assertEqual(len(target.presented), 1)
+            self.assertIsNone(runtime.last_error)
+            # After EOF, runtime should have disengaged the dead vsync_fd to avoid EOF busy-spin.
+            self.assertIsNone(runtime.vsync_read_fd)
+        finally:
+            runtime.stop_present_loop()
+            os.close(read_fd)
+
+    def test_scene_graph_buffer_has_pending_blit_tracks_queue_state(self) -> None:
+        buffer = SceneGraphBuffer()
+        self.assertFalse(buffer.has_pending_blit())
+        frame = SceneFrame(0, 2, 2, 2, 2, 1, (ClearNode((0, 0, 0, 255)),))
+        buffer.submit(frame)
+        self.assertTrue(buffer.has_pending_blit())
+        event = buffer.pop_scene_blit(timeout=0.0)
+        self.assertIsNotNone(event)
+        self.assertFalse(buffer.has_pending_blit())
+
 
 if __name__ == "__main__":
     unittest.main()

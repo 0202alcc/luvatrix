@@ -839,6 +839,177 @@ class UnifiedRuntimeTests(unittest.TestCase):
             self.assertEqual(sensors.started, 1)
             self.assertEqual(sensors.stopped, 1)
 
+    def test_unified_runtime_counts_pump_events_in_paced_tick_budget(self) -> None:
+        import unittest.mock
+        from luvatrix_core.core.frame_rate_controller import FrameRateController
+
+        clock = [100.0]
+        recorded_calls: list[tuple[float, float]] = []
+        observed_dts: list[float] = []
+
+        class _SlowPumpTarget(_RecordingTarget):
+            def pump_events(self) -> None:
+                super().pump_events()
+                # Simulate 3ms spent inside AppKit pump_events().
+                clock[0] += 0.003
+
+        def fake_perf_counter() -> float:
+            return clock[0]
+
+        orig_wait = getattr(FrameRateController, "wait_for_next_tick", None)
+        if orig_wait is None:
+            self.fail("FrameRateController.wait_for_next_tick is not implemented")
+
+        def spy_wait(self_ctrl, loop_started_at: float, loop_finished_at: float | None = None, throttle_multiplier: float = 1.0, **_kw) -> float:
+            finished = clock[0] if loop_finished_at is None else loop_finished_at
+            recorded_calls.append((loop_started_at, finished))
+            sleep_for = self_ctrl.compute_sleep(
+                loop_started_at=loop_started_at,
+                loop_finished_at=finished,
+                throttle_multiplier=throttle_multiplier,
+            )
+            clock[0] += sleep_for
+            return sleep_for
+
+        with tempfile.TemporaryDirectory() as td:
+            app_dir = Path(td)
+            (app_dir / "app.toml").write_text(
+                'app_id = "test.pump.budget"\nprotocol_version = "1"\nentrypoint = "app_main:create"\n'
+                'required_capabilities = ["window.write"]\noptional_capabilities = []\n',
+                encoding="utf-8",
+            )
+            (app_dir / "app_main.py").write_text(
+                "class _App:\n"
+                "    def init(self, ctx): pass\n"
+                "    def loop(self, ctx, dt): ctx._on_loop(dt)\n"
+                "    def stop(self, ctx): pass\n"
+                "def create(): return _App()\n",
+                encoding="utf-8",
+            )
+
+            runtime = UnifiedRuntime(
+                matrix=WindowMatrix(height=1, width=1),
+                target=_SlowPumpTarget(),
+                hdi=HDIThread(source=_NoopHDISource(), background_poll=False),
+                sensor_manager=_FakeSensorManager(),
+                capability_decider=lambda _cap: True,
+            )
+            orig_build = runtime._app_runtime.build_context
+
+            def _build_with_hook(*args, **kwargs):
+                ctx = orig_build(*args, **kwargs)
+
+                def _on_loop(dt: float) -> None:
+                    observed_dts.append(dt)
+                    clock[0] += 0.001
+
+                ctx._on_loop = _on_loop
+                return ctx
+
+            with (
+                unittest.mock.patch.object(runtime._app_runtime, "build_context", side_effect=_build_with_hook),
+                unittest.mock.patch("luvatrix_core.core.unified_runtime.time.perf_counter", side_effect=fake_perf_counter),
+                unittest.mock.patch.object(FrameRateController, "wait_for_next_tick", spy_wait),
+            ):
+                result = runtime.run_app(app_dir, max_ticks=3, target_fps=120)
+
+        self.assertEqual(result.ticks_run, 3)
+        self.assertEqual(len(recorded_calls), 3)
+        # Elapsed per tick passed to rate controller MUST include 3ms pump_events + 1ms loop = 4ms.
+        for started, finished in recorded_calls:
+            self.assertAlmostEqual(finished - started, 0.004, places=6)
+        # Second and third ticks should observe accurate ~8.333ms dt.
+        self.assertAlmostEqual(observed_dts[1], 1.0 / 120.0, places=5)
+        self.assertAlmostEqual(observed_dts[2], 1.0 / 120.0, places=5)
+
+    def test_unified_runtime_wires_scene_target_vsync_read_fd_and_tears_down_cleanly(self) -> None:
+        import os
+        import struct
+        from luvatrix_core.core.scene_display_runtime import create_vsync_pipe, destroy_vsync_pipe
+
+        pipe_fds = create_vsync_pipe()
+        assert pipe_fds is not None
+        read_fd, write_fd = pipe_fds
+        lifecycle_order: list[str] = []
+        presented_times: list[float | None] = []
+        configured_fps: list[int] = []
+
+        class _VsyncSceneTarget:
+            def __init__(self) -> None:
+                self._started = False
+
+            def start(self) -> None:
+                self._started = True
+                lifecycle_order.append("target.start")
+
+            def vsync_read_fd(self) -> int | None:
+                return read_fd if self._started else None
+
+            def set_vsync_preferred_fps(self, fps: int) -> None:
+                configured_fps.append(int(fps))
+
+            def present_scene(self, frame, target_present_time: float | None = None) -> None:
+                presented_times.append(target_present_time)
+
+            def pump_events(self) -> None:
+                os.write(write_fd, struct.pack("<d", 42.25))
+
+            def should_close(self) -> bool:
+                return False
+
+            def stop(self) -> None:
+                lifecycle_order.append("target.stop")
+                self._started = False
+                destroy_vsync_pipe(read_fd, write_fd)
+
+        with tempfile.TemporaryDirectory() as td:
+            app_dir = Path(td)
+            (app_dir / "app.toml").write_text(
+                'app_id = "test.vsync.wiring"\nprotocol_version = "1"\nentrypoint = "app_main:create"\n'
+                'required_capabilities = ["window.write"]\noptional_capabilities = []\n',
+                encoding="utf-8",
+            )
+            (app_dir / "app_main.py").write_text(
+                "import time\n"
+                "class _App:\n"
+                "    def init(self, ctx): pass\n"
+                "    def loop(self, ctx, dt):\n"
+                "        ctx.begin_scene_frame()\n"
+                "        ctx.clear_scene((0, 0, 0, 255))\n"
+                "        ctx.finalize_scene_frame()\n"
+                "        time.sleep(0.005)\n"
+                "    def stop(self, ctx): pass\n"
+                "def create(): return _App()\n",
+                encoding="utf-8",
+            )
+
+            scene_target = _VsyncSceneTarget()
+            runtime = UnifiedRuntime(
+                matrix=WindowMatrix(height=2, width=2),
+                target=_RecordingTarget(),
+                scene_target=scene_target,
+                render_mode="scene",
+                hdi=HDIThread(source=_NoopHDISource(), background_poll=False),
+                sensor_manager=_FakeSensorManager(),
+                capability_decider=lambda _cap: True,
+            )
+            orig_stop_loop = runtime._scene_display_runtime.stop_present_loop
+
+            def _tracked_stop_loop() -> None:
+                lifecycle_order.append("scene_display.stop_present_loop")
+                orig_stop_loop()
+
+            runtime._scene_display_runtime.stop_present_loop = _tracked_stop_loop  # type: ignore[method-assign]
+            result = runtime.run_app(app_dir, max_ticks=3, target_fps=120)
+
+        self.assertEqual(result.ticks_run, 3)
+        self.assertEqual(configured_fps, [120])
+        self.assertIn(42.25, presented_times)
+        self.assertLess(
+            lifecycle_order.index("scene_display.stop_present_loop"),
+            lifecycle_order.index("target.stop"),
+        )
+
 
 class SceneBackingScaleWiringTests(unittest.TestCase):
     class _Ctx:
