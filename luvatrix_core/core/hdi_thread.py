@@ -35,7 +35,7 @@ class HDIThread:
         self,
         source: HDIEventSource | None,
         max_queue_size: int = 1024,
-        poll_interval_s: float = 1 / 240,
+        poll_interval_s: float = 1 / 120,
         hold_threshold_s: float = 0.35,
         hold_tick_interval_s: float = 0.10,
         double_press_threshold_s: float = 0.25,
@@ -72,6 +72,7 @@ class HDIThread:
         self._lock = threading.Lock()
         self._poll_lock = threading.Lock()
         self._running = threading.Event()
+        self._wakeup = threading.Event()
         self._thread: threading.Thread | None = None
         self._last_error: Exception | None = None
         self._keyboard_state: dict[str, _KeyPressState] = {}
@@ -88,10 +89,32 @@ class HDIThread:
             "events_coalesced": 0,
             "queue_latency_ns_max": 0,
         }
+        self._attach_source_wakeup()
+
+    def notify_event(self) -> None:
+        """Wake the background HDI polling loop immediately when input arrives."""
+        self._wakeup.set()
+
+    def _attach_source_wakeup(self) -> None:
+        setter = getattr(self._source, "set_wakeup_callback", None)
+        if callable(setter):
+            try:
+                setter(self.notify_event)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _detach_source_wakeup(self) -> None:
+        setter = getattr(self._source, "set_wakeup_callback", None)
+        if callable(setter):
+            try:
+                setter(None)
+            except Exception:  # noqa: BLE001
+                pass
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
+        self._attach_source_wakeup()
         self._running.set()
         if not self._background_poll:
             return
@@ -100,9 +123,11 @@ class HDIThread:
 
     def stop(self) -> None:
         self._running.clear()
+        self._wakeup.set()
         if self._thread:
             self._thread.join(timeout=1.0)
             self._thread = None
+        self._detach_source_wakeup()
 
     def poll_events(self, max_events: int) -> list[HDIEvent]:
         if max_events <= 0:
@@ -174,15 +199,27 @@ class HDIThread:
             self._running.clear()
             raise
 
+    def _next_wait_interval_s(self) -> float:
+        wait_s = self._poll_interval_s
+        if self._keyboard_state:
+            with self._poll_lock:
+                has_held = any(state.is_down for state in self._keyboard_state.values())
+            if has_held:
+                wait_s = min(wait_s, self._hold_threshold_s, self._hold_tick_interval_s)
+        return wait_s
+
     def _run(self) -> None:
         while self._running.is_set():
+            self._wakeup.clear()
             try:
                 self._collect_once()
             except Exception as exc:  # noqa: BLE001
                 self._last_error = exc
                 self._running.clear()
                 break
-            time.sleep(self._poll_interval_s)
+            if not self._running.is_set():
+                break
+            self._wakeup.wait(timeout=self._next_wait_interval_s())
 
     def _collect_once(self) -> None:
         if self._source is None:

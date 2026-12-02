@@ -758,6 +758,10 @@ class SceneGraphBuffer:
                 return None
             return self._frame
 
+    def has_pending_blit(self) -> bool:
+        with self._event_cv:
+            return bool(self._events)
+
     def pop_scene_blit(self, timeout: float | None = None) -> SceneBlitEvent | None:
         with self._event_cv:
             if not self._events:

@@ -136,6 +136,7 @@ class UnifiedRuntime:
         self._render_mode = render_mode
         self._scene_target = scene_target
         self._active_provider = active_provider
+        self._vsync_read_fd = vsync_read_fd
         self._app_loop_rate = _RollingRate()
         self._app_loop_ticks = 0
         self._frames_presented = 0
@@ -182,6 +183,18 @@ class UnifiedRuntime:
             return bool(self._active_provider())
         except Exception:  # noqa: BLE001
             return True
+
+    def _resolve_scene_target_vsync_fd(self) -> int | None:
+        if self._scene_target is None:
+            return None
+        getter = getattr(self._scene_target, "vsync_read_fd", None)
+        try:
+            fd = getter() if callable(getter) else getter
+        except Exception:  # noqa: BLE001
+            return None
+        if isinstance(fd, int) and not isinstance(fd, bool) and fd >= 0:
+            return fd
+        return None
 
     def _runtime_telemetry(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -299,8 +312,19 @@ class UnifiedRuntime:
             on_targets_started()
         scene_present_loop_started = False
         if self._scene_display_runtime is not None and self._scene_target in active_targets:
+            effective_present_fps = present_fps or target_fps
+            set_vsync_fps = getattr(self._scene_target, "set_vsync_preferred_fps", None)
+            if callable(set_vsync_fps):
+                try:
+                    set_vsync_fps(int(effective_present_fps))
+                except Exception:  # noqa: BLE001
+                    pass
+            if self._vsync_read_fd is None:
+                target_vsync_fd = self._resolve_scene_target_vsync_fd()
+                if target_vsync_fd is not None:
+                    self._scene_display_runtime.set_vsync_read_fd(target_vsync_fd)
             self._scene_display_runtime.start_present_loop(
-                present_fps=present_fps or target_fps,
+                present_fps=effective_present_fps,
                 repeat_latest=False,
             )
             scene_present_loop_started = True
@@ -332,6 +356,7 @@ class UnifiedRuntime:
                 mcp_session = self._serve_mcp_session(bridge, log_handler, manifest, app_path)
             tick_idx = 0
             while max_ticks is None or tick_idx < max_ticks:
+                tick_started_at = time.perf_counter()
                 for active_target in active_targets:
                     active_target.pump_events()
                 if (
@@ -348,12 +373,14 @@ class UnifiedRuntime:
                 if mcp_session is not None and not mcp_session.bridge.gate.tick_permitted():
                     # MCP gate closed: keep pumping targets, idle briefly, and
                     # reset the dt anchor so resuming does not produce a huge dt.
+                    rate.reset_deadline()
                     last = time.perf_counter()
                     time.sleep(0.01)
                     continue
                 now = time.perf_counter()
                 active = self._is_active()
                 if not active:
+                    rate.reset_deadline()
                     was_active = False
                     last = now
                     time.sleep(0.02)
@@ -407,13 +434,11 @@ class UnifiedRuntime:
                     if frames_presented > 0 or scene_frames > 0 or time.perf_counter() >= deferred_hdi_deadline:
                         ctx.hdi.start()
                         hdi_started = True
-                sleep_for = rate.compute_sleep(
-                    loop_started_at=now,
+                rate.wait_for_next_tick(
+                    loop_started_at=tick_started_at,
                     loop_finished_at=time.perf_counter(),
                     throttle_multiplier=throttle_multiplier,
                 )
-                if sleep_for > 0:
-                    time.sleep(sleep_for)
         except KeyboardInterrupt:
             # Treat Ctrl+C the same way as a normal target-close stop so callers
             # get a graceful exit path instead of a traceback.
@@ -431,6 +456,8 @@ class UnifiedRuntime:
                 if started:
                     if scene_present_loop_started and self._scene_display_runtime is not None:
                         self._scene_display_runtime.stop_present_loop()
+                        if self._vsync_read_fd is None:
+                            self._scene_display_runtime.set_vsync_read_fd(None)
                         if self._scene_display_runtime.frames_presented == 0:
                             self._scene_display_runtime.run_once(timeout=0.0, repeat_latest=True)
                     for active_target in reversed(active_targets):

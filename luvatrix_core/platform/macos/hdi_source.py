@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Callable
 import time
 
 from luvatrix_core.core.hdi_thread import HDIEvent, HDIEventSource
@@ -25,11 +26,28 @@ class MacOSWindowHDISource(HDIEventSource):
         self._monitor = None
         self._last_mouse_buttons_mask = 0
         self._last_pointer_payload: dict[str, float | int] | None = None
+        self._wakeup_callback: Callable[[], None] | None = None
         # IOKit path (populated by _install_iohid; None → NSEvent fallback).
         self._iohid = None
         self._last_window_active_local = True
         self._install_iohid()
         self._install_monitor()
+
+    def set_wakeup_callback(self, callback: Callable[[], None] | None) -> None:
+        self._wakeup_callback = callback
+        iohid = getattr(self, "_iohid", None)
+        if iohid is not None:
+            setter = getattr(iohid, "set_wakeup_callback", None)
+            if callable(setter):
+                setter(callback)
+
+    def _notify_wakeup(self) -> None:
+        cb = getattr(self, "_wakeup_callback", None)
+        if cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
 
     # ── IOKit HID setup ───────────────────────────────────────────────────────
 
@@ -239,8 +257,10 @@ class MacOSWindowHDISource(HDIEventSource):
             scroll_index = self._find_last_queued_scroll_index(event)
             if scroll_index is not None:
                 self._queued_events[scroll_index] = _merge_scroll_events(self._queued_events[scroll_index], event)
+                self._notify_wakeup()
                 return
         self._queued_events.append(event)
+        self._notify_wakeup()
 
     def _find_last_queued_scroll_index(self, incoming: HDIEvent) -> int | None:
         incoming_key = _scroll_coalesce_key(incoming)
@@ -400,7 +420,14 @@ class MacOSWindowHDISource(HDIEventSource):
     # ── cleanup ───────────────────────────────────────────────────────────────
 
     def close(self) -> None:
+        self._wakeup_callback = None
         if self._iohid is not None:
+            setter = getattr(self._iohid, "set_wakeup_callback", None)
+            if callable(setter):
+                try:
+                    setter(None)
+                except Exception:
+                    pass
             try:
                 self._iohid.stop()
             except Exception:
