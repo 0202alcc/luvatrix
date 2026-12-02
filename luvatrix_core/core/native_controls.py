@@ -30,9 +30,31 @@ SAFARI_MACOS_USER_AGENT: str = (
     "Version/18.0 Safari/605.1.15"
 )
 
-_INLINE_WEBVIEW_SCHEMES: frozenset[str] = frozenset({"about", "blob", "data"})
+_INLINE_WEBVIEW_SCHEMES: frozenset[str] = frozenset({"about", "blob", "data", "javascript"})
 _HTTP_WEBVIEW_SCHEMES: frozenset[str] = frozenset({"http", "https"})
 _DEFAULT_EXTERNAL_SCHEMES: tuple[str, ...] = ("mailto",)
+
+
+def sanitize_webview_url_for_log(url: str | None) -> str:
+    """Format a URL for diagnostic logging without query strings, fragments, or credentials."""
+    if not isinstance(url, str):
+        return "<empty>"
+    raw = url.strip()
+    if not raw:
+        return "<empty>"
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return "<malformed>"
+    scheme = (parsed.scheme or "").lower()
+    if not scheme:
+        return "<unknown>"
+    if scheme in _HTTP_WEBVIEW_SCHEMES:
+        host = (parsed.hostname or "").strip().lower()
+        port = f":{parsed.port}" if parsed.port is not None else ""
+        path = parsed.path or "/"
+        return f"{scheme}://{host}{port}{path}"
+    return f"{scheme}:"
 
 
 def resolve_webview_user_agent(custom_user_agent: str | None) -> str | None:
@@ -70,15 +92,20 @@ def classify_webview_navigation(
     *,
     in_app_hosts: tuple[str, ...] | list[str] | None = None,
     open_external_links: bool = True,
+    redirect_prefix: str | None = None,
     is_new_window: bool = False,
+    is_user_link: bool = True,
+    http_method: str = "GET",
     allowed_external_schemes: tuple[str, ...] = _DEFAULT_EXTERNAL_SCHEMES,
-) -> Literal["allow", "open_external", "block"]:
-    """Decide whether a WebView navigation stays in-app, opens externally, or is blocked."""
+) -> Literal["allow", "open_external", "block", "redirect"]:
+    """Decide whether a WebView navigation stays in-app, opens externally, redirects, or is blocked."""
     if not isinstance(url, str):
         return "block"
     raw = url.strip()
     if not raw or any(ch.isspace() for ch in raw):
         return "block"
+    if isinstance(redirect_prefix, str) and redirect_prefix and raw.startswith(redirect_prefix):
+        return "redirect"
     try:
         parsed = urlsplit(raw)
         scheme = (parsed.scheme or "").lower()
@@ -95,6 +122,11 @@ def classify_webview_navigation(
         host = (hostname or "").strip().lower().rstrip(".")
         if not host:
             return "block"
+        method = str(http_method or "GET").strip().upper() or "GET"
+        # Redirects, form submissions, back/forward, reloads, and non-GET requests
+        # must stay inside the WebView so OAuth/2FA cookies and POST bodies are preserved.
+        if not is_user_link or method != "GET":
+            return "allow"
         if in_app_hosts is None:
             if is_new_window:
                 return "open_external" if open_external_links else "block"

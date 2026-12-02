@@ -1050,6 +1050,7 @@ class TestProductionNativeWebView:
         view = bridge.create_web_view(
             0, 0, 800, 600, "https://accounts.google.com/signin?secret_token=DO_NOT_LOG"
         )
+        capsys.readouterr()  # Drain bridge setup log before checking failure handlers.
         delegate = view.ns_web_view.navigation_delegate
 
         # NSURLErrorCancelled (-999) is normal during redirects/external handoffs -> silent.
