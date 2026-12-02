@@ -9,6 +9,8 @@ __all__ = [
     "AppUIRenderer",
     "AppVariant",
     "ResolvedAppVariant",
+    "AuditSink",
+    "CompositeAuditSink",
     "JsonlAuditSink",
     "DisplayRuntime",
     "DebugMenuDispatchResult",
@@ -131,6 +133,8 @@ __all__ = [
 ]
 
 _MODULE_MAP: dict[str, str] = {
+    "AuditSink": ".audit",
+    "CompositeAuditSink": ".audit",
     "JsonlAuditSink": ".audit",
     "SQLiteAuditSink": ".audit",
     "APP_PROTOCOL_VERSION": ".app_runtime",

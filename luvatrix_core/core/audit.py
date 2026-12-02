@@ -1,11 +1,37 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 import json
 from pathlib import Path
 import sqlite3
 import threading
-from typing import Any
+from typing import Any, Protocol
 import atexit
+
+
+class AuditSink(Protocol):
+    def log(self, entry: dict[str, Any]) -> None: ...
+
+
+class CompositeAuditSink:
+    """Fan-out audit sink that writes each event to multiple sinks."""
+
+    def __init__(self, sinks: Sequence[AuditSink]) -> None:
+        self._sinks: tuple[AuditSink, ...] = tuple(sinks)
+
+    @property
+    def sinks(self) -> tuple[AuditSink, ...]:
+        return self._sinks
+
+    def log(self, entry: dict[str, Any]) -> None:
+        for sink in self._sinks:
+            sink.log(entry)
+
+    def close(self) -> None:
+        for sink in self._sinks:
+            close_fn = getattr(sink, "close", None)
+            if callable(close_fn):
+                close_fn()
 
 
 class JsonlAuditSink:
