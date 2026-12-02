@@ -727,29 +727,7 @@ def test_agent_e2e_polyglot_node_workflow(tmp_path: Path) -> None:
     app_mjs = app_dir / "app.mjs"
     assert app_mjs.is_file()
 
-    # Authoring refinement (as documented in skills/luvatrix-app/SKILL.md):
-    # honor host.hello.render.supports_scene_graph and fall back to matrix.submit
-    # when running under matrix-only headless targets (e.g. `run-app --render headless`).
-    starter_src = app_mjs.read_text(encoding="utf-8")
-    updated_src = starter_src.replace(
-        "let ticks = 0;",
-        "let ticks = 0;\nlet supportsSceneGraph = true;",
-        1,
-    ).replace(
-        '  if (msg.type === "host.hello") {\n',
-        '  if (msg.type === "host.hello") {\n    supportsSceneGraph = Boolean(msg.render?.supports_scene_graph ?? true);\n',
-        1,
-    ).replace(
-        "    if (msg.render_permitted !== false) {\n      send({\n        v: V,\n        type: \"scene.submit\",",
-        '    if (msg.render_permitted !== false && !supportsSceneGraph) {\n'
-        '      send({ v: V, type: "matrix.submit", ops: [{ op: "solid_fill", rgba: [18, 22, 32, 255] }] });\n'
-        "    } else if (msg.render_permitted !== false) {\n      send({\n        v: V,\n        type: \"scene.submit\",",
-        1,
-    )
-    assert updated_src != starter_src
-    app_mjs.write_text(updated_src, encoding="utf-8")
-
-    # 2. validate_app
+    # 2. validate_app (unmodified scaffold must work without manual patching)
     val_payload, val_err = _call_manager_tool(
         server,
         "validate_app",
