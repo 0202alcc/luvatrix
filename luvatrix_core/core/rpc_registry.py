@@ -108,6 +108,11 @@ class RpcResponse:
             "type": msg_type,
             "req_id": self.req_id,
             "ok": self.ok,
+            "status": (
+                "OK"
+                if self.ok
+                else ("DENIED" if self.error_code == RPC_ERROR_CAPABILITY_DENIED else "ERROR")
+            ),
         }
         if self.ok:
             payload["result"] = self.result

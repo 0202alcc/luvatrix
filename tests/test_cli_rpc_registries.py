@@ -514,6 +514,7 @@ class RpcHandlerRegistryTests(unittest.TestCase):
                 "type": "host.rpc_response",
                 "req_id": 10,
                 "ok": True,
+                "status": "OK",
                 "result": {"name": "token", "present": True},
             },
         )
@@ -525,13 +526,16 @@ class RpcHandlerRegistryTests(unittest.TestCase):
         self.assertFalse(denied.ok)
         self.assertEqual(denied.error_code, RPC_ERROR_CAPABILITY_DENIED)
         self.assertEqual(denied.capability, "secrets.app")
-        self.assertEqual(denied.to_wire()["error"]["capability"], "secrets.app")
+        denied_wire = denied.to_wire()
+        self.assertEqual(denied_wire["status"], "DENIED")
+        self.assertEqual(denied_wire["error"]["capability"], "secrets.app")
 
         missing = registry.dispatch_envelope(
             {"v": 3, "type": "app.rpc", "req_id": 12, "method": "no.such.method", "params": {}},
         )
         self.assertFalse(missing.ok)
         self.assertEqual(missing.error_code, RPC_ERROR_METHOD_NOT_FOUND)
+        self.assertEqual(missing.to_wire()["status"], "ERROR")
 
         bad_params = registry.dispatch_envelope(
             {"v": 3, "type": "app.rpc", "req_id": 13, "method": "secrets.get", "params": {"name": ""}},
@@ -539,6 +543,7 @@ class RpcHandlerRegistryTests(unittest.TestCase):
         )
         self.assertFalse(bad_params.ok)
         self.assertEqual(bad_params.error_code, RPC_ERROR_INVALID_PARAMS)
+        self.assertEqual(bad_params.to_wire()["status"], "ERROR")
 
         non_dict_params = registry.dispatch_envelope(
             {"v": 3, "type": "app.rpc", "req_id": 14, "method": "secrets.get", "params": ["bad"]},
@@ -546,6 +551,7 @@ class RpcHandlerRegistryTests(unittest.TestCase):
         )
         self.assertFalse(non_dict_params.ok)
         self.assertEqual(non_dict_params.error_code, RPC_ERROR_INVALID_PARAMS)
+        self.assertEqual(non_dict_params.to_wire()["status"], "ERROR")
 
         boom = registry.dispatch_envelope(
             {"v": 3, "type": "app.rpc", "req_id": 15, "method": "secrets.get", "params": {"name": "boom"}},
@@ -553,6 +559,7 @@ class RpcHandlerRegistryTests(unittest.TestCase):
         )
         self.assertFalse(boom.ok)
         self.assertEqual(boom.error_code, RPC_ERROR_INTERNAL)
+        self.assertEqual(boom.to_wire()["status"], "ERROR")
 
     def test_rpc_registry_merge_is_atomic_and_copy_unregister_work(self) -> None:
         base = RpcHandlerRegistry()
