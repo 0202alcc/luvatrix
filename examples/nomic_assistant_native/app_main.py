@@ -21,6 +21,7 @@ from luvatrix.app import App, native_controls
 import na_api
 import na_auth
 import na_config
+import na_fonts
 import na_sse
 import na_store
 import na_views
@@ -353,6 +354,7 @@ class NomicAssistantNativeApp(App):
             self._on_authenticated()
 
     def setup(self) -> None:
+        na_fonts.register_app_fonts()
         self.set_continuous_render(False)
         self._sync_login_state()
         if self.auth.needs_login():
@@ -413,6 +415,10 @@ class NomicAssistantNativeApp(App):
                         x=float(prim["x"]),
                         y=float(prim["y"]),
                         color=tuple(prim["color"]),
+                        font_family=str(prim.get("font_family") or na_config.FONT_FAMILY),
+                        font_size_px=float(
+                            prim.get("font_size_px") or na_config.FONT_SIZE_UI_PX
+                        ),
                     )
 
     def teardown(self) -> None:

@@ -97,91 +97,110 @@ def build_scene_primitives(
         }
     )
 
-    out.append(
-        {
+    def _text(
+        *,
+        role: str,
+        x: float,
+        y: float,
+        text: str,
+        color: tuple[int, int, int, int],
+        font_size_px: float = na_config.FONT_SIZE_UI_PX,
+        **extra: Any,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
             "kind": "text",
-            "role": "sidebar",
-            "x": layout.sidebar.x + 16,
-            "y": 18,
-            "text": "Nomic",
-            "color": na_config.COLOR_FG,
+            "role": role,
+            "x": x,
+            "y": y,
+            "text": text,
+            "color": color,
+            "font_family": na_config.FONT_FAMILY,
+            "font_size_px": float(font_size_px),
         }
+        payload.update(extra)
+        return payload
+
+    out.append(
+        _text(
+            role="sidebar",
+            x=layout.sidebar.x + 16,
+            y=18,
+            text="Nomic",
+            color=na_config.COLOR_FG,
+            font_size_px=na_config.FONT_SIZE_BRAND_PX,
+        )
     )
     if state.needs_login:
         out.append(
-            {
-                "kind": "text",
-                "role": "header",
-                "x": layout.transcript.x + 24,
-                "y": 18,
-                "text": state.status_message or "Sign in to continue",
-                "color": na_config.COLOR_MUTED,
-            }
+            _text(
+                role="header",
+                x=layout.transcript.x + 24,
+                y=18,
+                text=state.status_message or "Sign in to continue",
+                color=na_config.COLOR_MUTED,
+                font_size_px=na_config.FONT_SIZE_MUTED_PX,
+            )
         )
     elif state.status_message:
         out.append(
-            {
-                "kind": "text",
-                "role": "header",
-                "x": layout.transcript.x + 24,
-                "y": 18,
-                "text": state.status_message,
-                "color": na_config.COLOR_MUTED,
-            }
+            _text(
+                role="header",
+                x=layout.transcript.x + 24,
+                y=18,
+                text=state.status_message,
+                color=na_config.COLOR_MUTED,
+                font_size_px=na_config.FONT_SIZE_MUTED_PX,
+            )
         )
     out.append(
-        {
-            "kind": "text",
-            "role": "sidebar",
-            "x": layout.sidebar.x + 16,
-            "y": 56,
-            "text": "New Session",
-            "color": na_config.COLOR_PRIMARY,
-        }
+        _text(
+            role="sidebar",
+            x=layout.sidebar.x + 16,
+            y=56,
+            text="New Session",
+            color=na_config.COLOR_PRIMARY,
+        )
     )
 
     row_y = 96.0
     for session in state.sessions:
         out.append(
-            {
-                "kind": "text",
-                "role": "sidebar",
-                "x": layout.sidebar.x + 16,
-                "y": row_y,
-                "text": session.title or "New session",
-                "color": na_config.COLOR_FG,
-                "session_id": session.id,
-            }
+            _text(
+                role="sidebar",
+                x=layout.sidebar.x + 16,
+                y=row_y,
+                text=session.title or "New session",
+                color=na_config.COLOR_FG,
+                session_id=session.id,
+            )
         )
         row_y += 28.0
 
     msg_y = layout.transcript.y + 20.0
     for message in state.messages:
         out.append(
-            {
-                "kind": "text",
-                "role": "transcript",
-                "x": layout.transcript.x + 24,
-                "y": msg_y,
-                "text": message.text,
-                "color": na_config.COLOR_FG,
-                "message_id": message.id,
-                "message_role": message.role,
-            }
+            _text(
+                role="transcript",
+                x=layout.transcript.x + 24,
+                y=msg_y,
+                text=message.text,
+                color=na_config.COLOR_FG,
+                message_id=message.id,
+                message_role=message.role,
+            )
         )
         msg_y += 36.0
 
     composer_label = state.composer_text.strip() or na_config.DEFAULT_PLACEHOLDER
     out.append(
-        {
-            "kind": "text",
-            "role": "composer",
-            "x": layout.composer.x + 24,
-            "y": layout.composer.y + 28,
-            "text": composer_label,
-            "color": na_config.COLOR_MUTED
+        _text(
+            role="composer",
+            x=layout.composer.x + 24,
+            y=layout.composer.y + 28,
+            text=composer_label,
+            color=na_config.COLOR_MUTED
             if not state.composer_text.strip()
             else na_config.COLOR_FG,
-        }
+        )
     )
     return out

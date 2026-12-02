@@ -45,3 +45,9 @@ SIDEBAR_WIDTH = 256
 COMPOSER_HEIGHT = 120
 HEADER_HEIGHT = 52
 DEFAULT_PLACEHOLDER = "Task Nomic with anything..."
+
+# Brand type (Fontshare Switzer — see assets/fonts/FFL.txt + README.md).
+FONT_FAMILY = "Switzer"
+FONT_SIZE_BRAND_PX = 22.0
+FONT_SIZE_UI_PX = 15.0
+FONT_SIZE_MUTED_PX = 13.0
