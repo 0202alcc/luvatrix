@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections import deque
+from dataclasses import dataclass
 import hashlib
 import os
 from pathlib import Path
@@ -70,6 +72,8 @@ MACOS_NETWORK_MACH_SERVICES: tuple[str, ...] = (
 )
 
 _FORBIDDEN_SBPL_CHARS: frozenset[str] = frozenset({'"', "(", ")"})
+MAX_SYMLINK_HOPS = 40
+_PYVENV_CFG_MAX_BYTES = 16384
 _BASE_TRAVERSAL_DIRS: tuple[str, ...] = (
     "/",
     "/etc",
@@ -80,8 +84,187 @@ _BASE_TRAVERSAL_DIRS: tuple[str, ...] = (
 )
 
 
+@dataclass(frozen=True)
+class _SymlinkWalkResult:
+    target_paths: tuple[str, ...]
+    symlink_paths: tuple[str, ...]
+
+
 def _has_forbidden_sbpl_char(text: str) -> bool:
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch in _FORBIDDEN_SBPL_CHARS for ch in text)
+
+
+def _collapse_leading_dot_segments(resolved_parts: list[str], remaining: deque[str]) -> None:
+    while remaining:
+        head = remaining[0]
+        if head in ("", "."):
+            remaining.popleft()
+        elif head == "..":
+            remaining.popleft()
+            if resolved_parts:
+                resolved_parts.pop()
+        else:
+            break
+
+
+def _walk_symlink_hops(raw_path: str, *, max_hops: int = MAX_SYMLINK_HOPS) -> _SymlinkWalkResult:
+    """Walk POSIX path components left-to-right, recording every file and directory symlink hop.
+
+    Uses cycle detection and a hard `max_hops` bound so symlink loops or deep chains
+    terminate safely while preserving SBPL injection validation on every symlink target.
+    """
+    normalized = _normalize_raw_path(raw_path)
+    target_paths: list[str] = [normalized]
+    symlink_paths: list[str] = []
+
+    resolved_parts: list[str] = []
+    remaining: deque[str] = deque(part for part in normalized.split("/") if part)
+    _collapse_leading_dot_segments(resolved_parts, remaining)
+
+    seen_expansions: set[tuple[str, tuple[str, ...]]] = set()
+    hops = 0
+    completed = True
+
+    while remaining:
+        part = remaining.popleft()
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if resolved_parts:
+                resolved_parts.pop()
+            continue
+
+        prefix = "/" + "/".join((*resolved_parts, part))
+        try:
+            is_link = os.path.islink(prefix)
+        except OSError:
+            is_link = False
+
+        if not is_link:
+            resolved_parts.append(part)
+            continue
+
+        expansion_key = (prefix, tuple(remaining))
+        if expansion_key in seen_expansions:
+            symlink_paths.append(prefix)
+            completed = False
+            break
+        if hops >= max_hops:
+            completed = False
+            break
+
+        seen_expansions.add(expansion_key)
+        hops += 1
+        symlink_paths.append(prefix)
+
+        try:
+            link_target = os.readlink(prefix)
+        except OSError:
+            completed = False
+            break
+
+        if not link_target:
+            completed = False
+            break
+        if _has_forbidden_sbpl_char(link_target):
+            raise SandboxPolicyError(f"SBPL symlink target contains forbidden character: {link_target!r}")
+
+        target_parts = [seg for seg in link_target.split("/") if seg]
+        if link_target.startswith("/"):
+            resolved_parts = []
+        for seg in reversed(target_parts):
+            remaining.appendleft(seg)
+
+        _collapse_leading_dot_segments(resolved_parts, remaining)
+
+        if ".." not in remaining and "." not in remaining:
+            joined = "/" + "/".join((*resolved_parts, *remaining)) if (resolved_parts or remaining) else "/"
+            target_paths.append(_normalize_raw_path(joined))
+
+    if completed:
+        final_path = "/" + "/".join(resolved_parts) if resolved_parts else "/"
+        target_paths.append(_normalize_raw_path(final_path))
+
+    return _SymlinkWalkResult(
+        target_paths=tuple(dict.fromkeys(target_paths)),
+        symlink_paths=tuple(dict.fromkeys(symlink_paths)),
+    )
+
+
+def _is_within_subpath(path: str, subpath: str) -> bool:
+    if subpath == "/":
+        return True
+    return path == subpath or path.startswith(subpath + "/")
+
+
+def _read_pyvenv_home(cfg_path: str) -> str | None:
+    try:
+        with open(cfg_path, "r", encoding="utf-8", errors="replace") as fh:
+            content = fh.read(_PYVENV_CFG_MAX_BYTES)
+    except OSError:
+        return None
+    for line in content.splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.strip().lower() == "home":
+            candidate = value.strip()
+            if candidate.startswith("/") and not _has_forbidden_sbpl_char(candidate):
+                return candidate
+    return None
+
+
+def _collect_pyvenv_support_paths(
+    exec_candidates: Iterable[str],
+    *,
+    authorized_ro_subpaths: Sequence[str],
+    max_hops: int = MAX_SYMLINK_HOPS,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Collect optional `pyvenv.cfg` read literals and authorized `home` symlink hops."""
+    read_literals: list[str] = []
+    traversal_paths: list[str] = []
+    seen_cfg: set[str] = set()
+
+    for exec_path in exec_candidates:
+        exec_dir = os.path.dirname(exec_path)
+        if not exec_dir or exec_dir == "/":
+            continue
+        parent_dir = os.path.dirname(exec_dir)
+        cfg_candidates = [os.path.join(exec_dir, "pyvenv.cfg")]
+        if parent_dir and parent_dir != "/" and parent_dir != exec_dir:
+            cfg_candidates.append(os.path.join(parent_dir, "pyvenv.cfg"))
+
+        for cfg_path in cfg_candidates:
+            if cfg_path in seen_cfg:
+                continue
+            seen_cfg.add(cfg_path)
+            try:
+                is_cfg_file = os.path.isfile(cfg_path)
+            except OSError:
+                is_cfg_file = False
+            if not is_cfg_file:
+                continue
+
+            cfg_walk = _walk_symlink_hops(cfg_path, max_hops=max_hops)
+            read_literals.extend(cfg_walk.target_paths)
+            read_literals.extend(cfg_walk.symlink_paths)
+            traversal_paths.extend(cfg_walk.target_paths)
+            traversal_paths.extend(cfg_walk.symlink_paths)
+
+            home_val = _read_pyvenv_home(cfg_path)
+            if home_val is None:
+                continue
+            home_walk = _walk_symlink_hops(home_val, max_hops=max_hops)
+            resolved_home = home_walk.target_paths[-1] if home_walk.target_paths else None
+            if resolved_home is not None and any(
+                _is_within_subpath(resolved_home, ro) for ro in authorized_ro_subpaths
+            ):
+                read_literals.extend(home_walk.symlink_paths)
+                traversal_paths.extend(home_walk.target_paths)
+                traversal_paths.extend(home_walk.symlink_paths)
+
+    return (
+        tuple(dict.fromkeys(read_literals)),
+        tuple(dict.fromkeys(traversal_paths)),
+    )
 
 
 def _normalize_raw_path(path: Path | str) -> str:
@@ -158,19 +341,34 @@ def compile_seatbelt_profile(
     )
     rw_subpaths_raw = sorted({_normalize_raw_path(p) for p in policy.effective_read_write_paths()})
     allowed_exec_subpaths_raw = sorted({app_dir_raw, *(_normalize_raw_path(p) for p in policy.allowed_exec_paths)})
-    exec_literals_raw = sorted({_normalize_raw_path(p) for p in executable_paths})
+
+    exec_literals_set: set[str] = set()
+    symlink_literals_set: set[str] = set()
+    for raw_exec in executable_paths:
+        walk = _walk_symlink_hops(_normalize_raw_path(raw_exec))
+        exec_literals_set.update(walk.target_paths)
+        symlink_literals_set.update(walk.symlink_paths)
+
+    exec_literals_raw = sorted(exec_literals_set)
+    pyvenv_read_literals_raw, pyvenv_traversal_paths_raw = _collect_pyvenv_support_paths(
+        exec_literals_raw,
+        authorized_ro_subpaths=ro_subpaths_raw,
+    )
+    read_literals_raw = sorted(exec_literals_set | symlink_literals_set | set(pyvenv_read_literals_raw))
 
     ro_subpaths = [escape_sbpl_path(p) for p in ro_subpaths_raw]
     rw_subpaths = [escape_sbpl_path(p) for p in rw_subpaths_raw]
     allowed_exec_subpaths = [escape_sbpl_path(p) for p in allowed_exec_subpaths_raw]
     exec_literals = [escape_sbpl_path(p) for p in exec_literals_raw]
+    read_literals = [escape_sbpl_path(p) for p in read_literals_raw]
 
     all_paths_for_traversal = [
         *MACOS_ESSENTIAL_READ_SUBPATHS,
         *MACOS_ESSENTIAL_READ_LITERALS,
         *ro_subpaths_raw,
         *rw_subpaths_raw,
-        *exec_literals_raw,
+        *read_literals_raw,
+        *pyvenv_traversal_paths_raw,
     ]
     if policy.allow_network:
         all_paths_for_traversal.extend(MACOS_NETWORK_READ_LITERALS)
@@ -223,7 +421,7 @@ def compile_seatbelt_profile(
             "allow file-read*",
             [
                 *(f'(subpath "{p}")' for p in ro_subpaths),
-                *(f'(literal "{p}")' for p in exec_literals),
+                *(f'(literal "{p}")' for p in read_literals),
             ],
         ),
         _format_rule_block(
@@ -296,31 +494,19 @@ def compile_seatbelt_profile(
 
 
 def _resolve_initial_executable_paths(executable: str, *, env: Mapping[str, str]) -> tuple[str, ...]:
-    candidates: list[str] = []
     if "/" in executable or os.path.isabs(executable):
         # Preserve raw string if it contains forbidden chars so compile_seatbelt_profile rejects it.
         if _has_forbidden_sbpl_char(executable):
             return (executable,)
-        abs_path = os.path.abspath(executable)
-        candidates.append(abs_path)
-        try:
-            resolved = str(Path(abs_path).resolve())
-            if resolved != abs_path:
-                candidates.append(resolved)
-        except OSError:
-            pass
+        initial = os.path.abspath(executable)
     else:
         located = shutil.which(executable, path=env.get("PATH"))
-        if located is not None:
-            abs_located = os.path.abspath(located)
-            candidates.append(abs_located)
-            try:
-                resolved = str(Path(abs_located).resolve())
-                if resolved != abs_located:
-                    candidates.append(resolved)
-            except OSError:
-                pass
-    return tuple(dict.fromkeys(candidates))
+        if located is None:
+            return ()
+        if _has_forbidden_sbpl_char(located):
+            return (located,)
+        initial = os.path.abspath(located)
+    return _walk_symlink_hops(initial).target_paths
 
 
 class MacOSSeatbeltBackend:
