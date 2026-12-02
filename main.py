@@ -693,11 +693,17 @@ def main(
             )
             return
 
-        from luvatrix_core.core.app_runtime import read_app_display_config
+        from luvatrix_core.core.app_runtime import read_app_display_spec
 
-        native_w, native_h, bar_color, display_title, display_icon = read_app_display_config(args.app_dir)
-        has_native = native_w is not None and native_h is not None
+        display_spec = read_app_display_spec(args.app_dir)
+        bar_color = display_spec.bar_color_rgba
+        display_title = display_spec.title
+        display_icon = display_spec.icon
         app_title = display_title or "Luvatrix App"
+        titlebar_style = (
+            getattr(getattr(getattr(validation, "manifest", None), "install", None), "titlebar_style", None)
+            or "default"
+        )
         icon_path = None
         if display_icon is not None:
             icon_candidate_path = Path(display_icon)
@@ -708,17 +714,19 @@ def main(
                 "--render macos-scene only supports scene rendering (use --render-mode auto or scene)"
             )
 
-        if has_native and args.render in ("macos", "macos-metal", "macos-scene"):
-            screen = _detect_screen_size() or (2560, 1440)
-            raw_scale = min(screen[0] * 0.82 / native_w, screen[1] * 0.82 / native_h)
-            scale = max(1, int(raw_scale))
-            width, height = native_w * scale, native_h * scale
-        else:
-            width, height = _resolve_run_dimensions(args.render, args.width, args.height)
+        width, height, logical_width, logical_height, window_resizable = _resolve_display_window_plan(
+            render=args.render,
+            cli_width=args.width,
+            cli_height=args.height,
+            lock_window_size=bool(getattr(args, "lock_window_size", False)),
+            display_width=display_spec.width,
+            display_height=display_spec.height,
+            native_width=display_spec.native_width,
+            native_height=display_spec.native_height,
+            display_resizable=display_spec.resizable,
+        )
 
         render_scale = _resolve_render_scale(args.render_scale)
-        logical_width = int(native_w if has_native else width)
-        logical_height = int(native_h if has_native else height)
         matrix_width = max(1, int(round(float(logical_width) * render_scale)))
         matrix_height = max(1, int(round(float(logical_height) * render_scale)))
 
@@ -765,8 +773,9 @@ def main(
 
                 scene_backend = MacOSMetalSceneBackend(
                     bar_color_rgba=bar_color,
-                    resizable=not has_native,
+                    resizable=window_resizable,
                     icon_path=icon_path,
+                    titlebar_style=titlebar_style,
                 )
                 scene_target = MacOSMetalSceneTarget(
                     width=width,
@@ -801,8 +810,9 @@ def main(
                     height=height,
                     title=app_title,
                     bar_color_rgba=bar_color,
-                    resizable=not has_native,
+                    resizable=window_resizable,
                     icon_path=icon_path,
+                    titlebar_style=titlebar_style,
                 )
                 target = MetalTarget(presenter=presenter)
                 _macos_backend = presenter.backend
@@ -839,7 +849,7 @@ def main(
                     height=height,
                     title=app_title,
                     bar_color_rgba=bar_color,
-                    lock_window_size=has_native,
+                    lock_window_size=not window_resizable,
                     icon_path=icon_path,
                 )
                 target = VulkanTarget(presenter=presenter)
@@ -1024,6 +1034,67 @@ def _build_energy_safety(args, sensors: SensorManagerThread, audit_logger):
         audit_logger=audit_logger,
         enforce_shutdown=args.energy_safety == "enforce",
     )
+
+
+def _resolve_display_window_plan(
+    *,
+    render: str,
+    cli_width: int | None,
+    cli_height: int | None,
+    lock_window_size: bool = False,
+    display_width: int | None = None,
+    display_height: int | None = None,
+    native_width: int | None = None,
+    native_height: int | None = None,
+    display_resizable: bool | None = None,
+    screen_size: tuple[int, int] | None = None,
+) -> tuple[int, int, int, int, bool]:
+    """Resolve ``(window_w, window_h, logical_w, logical_h, resizable)`` for ``run-app``.
+
+    Preserves backward compatibility when ``[display]`` only declares
+    ``native_width`` / ``native_height`` (non-resizable integer-scaled window)
+    while enabling resizable desktop windows when ``resizable = true`` or
+    ``width`` / ``height`` are declared. ``--lock-window-size`` always forces
+    a non-resizable window.
+    """
+    has_native = native_width is not None and native_height is not None
+    if lock_window_size:
+        resizable = False
+    elif display_resizable is not None:
+        resizable = bool(display_resizable)
+    else:
+        resizable = not has_native
+
+    if cli_width is not None or cli_height is not None:
+        width, height = _resolve_run_dimensions(render, cli_width, cli_height)
+        if has_native and not resizable:
+            logical_width, logical_height = int(native_width), int(native_height)
+        else:
+            logical_width, logical_height = int(width), int(height)
+        return width, height, logical_width, logical_height, resizable
+
+    if has_native and not resizable:
+        assert native_width is not None and native_height is not None
+        if render in ("macos", "macos-metal", "macos-scene"):
+            screen = screen_size or _detect_screen_size() or (2560, 1440)
+            raw_scale = min(screen[0] * 0.82 / native_width, screen[1] * 0.82 / native_height)
+            scale = max(1, int(raw_scale))
+            width, height = int(native_width) * scale, int(native_height) * scale
+        else:
+            width, height = _resolve_run_dimensions(render, None, None)
+        return width, height, int(native_width), int(native_height), False
+
+    if display_width is not None or display_height is not None:
+        width, height = _resolve_run_dimensions(render, display_width, display_height)
+        return width, height, int(width), int(height), resizable
+
+    if has_native:
+        assert native_width is not None and native_height is not None
+        width, height = int(native_width), int(native_height)
+        return width, height, width, height, resizable
+
+    width, height = _resolve_run_dimensions(render, None, None)
+    return width, height, int(width), int(height), resizable
 
 
 def _resolve_run_dimensions(render: str, width: int | None, height: int | None) -> tuple[int, int]:

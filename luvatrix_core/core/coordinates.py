@@ -38,6 +38,15 @@ class CoordinateFrameRegistry:
     def default_frame(self) -> str:
         return self._default_frame
 
+    def set_viewport(self, width: int, height: int) -> None:
+        """Update preset coordinate frame viewport dimensions after a window resize."""
+        w = int(width)
+        h = int(height)
+        if w <= 0 or h <= 0:
+            raise ValueError("width and height must be > 0")
+        self._width = w
+        self._height = h
+
     def set_default_frame(self, frame_name: str) -> None:
         self._resolve(frame_name)
         self._default_frame = frame_name

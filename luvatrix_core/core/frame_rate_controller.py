@@ -110,6 +110,7 @@ class FrameRateController:
         loop_finished_at: float | None = None,
         throttle_multiplier: float = 1.0,
         *,
+        allow_precision_spin: bool = True,
         clock: Callable[[], float] = time.perf_counter,
         sleep_fn: Callable[[float], None] = time.sleep,
     ) -> float:
@@ -125,7 +126,11 @@ class FrameRateController:
         deadline = self._next_tick_at
         interval = self.target_dt * float(throttle_multiplier)
         effective_fps = float(self.target_fps) / float(throttle_multiplier)
-        cushion = self._precision_cushion(interval, effective_fps)
+        cushion = (
+            self._precision_cushion(interval, effective_fps)
+            if allow_precision_spin
+            else 0.0
+        )
         if deadline is None or cushion <= 0.0:
             sleep_fn(remaining)
             return remaining

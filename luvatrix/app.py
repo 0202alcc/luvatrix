@@ -1649,11 +1649,22 @@ class App:
         """Request a render on the next app-loop tick."""
         self._render_requested = True
 
+    @property
+    def continuous_render(self) -> bool:
+        """Whether the app renders continuously every tick or only on invalidation."""
+        return bool(getattr(self, "_continuous_render", True))
+
     def set_continuous_render(self, enabled: bool) -> None:
         """Choose continuous animation or render-on-invalidation scheduling."""
         self._continuous_render = bool(enabled)
         if enabled:
             self.invalidate()
+
+    def set_window_title(self, title: str) -> None:
+        """Update the host window title when supported by the active platform bridge."""
+        setter = getattr(self.ctx, "set_window_title", None)
+        if callable(setter):
+            setter(str(title))
 
     def set_scene_content_offset(self, x: float, y: float) -> None:
         """Move the retained scene without rebuilding its nodes."""
@@ -1898,7 +1909,12 @@ _LAZY_EXPORTS = {
     "NativeTextField": ("luvatrix_core.core.native_controls", "NativeTextField"),
     "NativeWebView": ("luvatrix_core.core.native_controls", "NativeWebView"),
     "NullNativeControlBridge": ("luvatrix_core.core.native_controls", "NullNativeControlBridge"),
+    "SAFARI_MACOS_USER_AGENT": ("luvatrix_core.core.native_controls", "SAFARI_MACOS_USER_AGENT"),
+    "classify_webview_navigation": ("luvatrix_core.core.native_controls", "classify_webview_navigation"),
+    "host_matches_pattern": ("luvatrix_core.core.native_controls", "host_matches_pattern"),
     "native_controls": ("luvatrix_core.core.native_controls", "active_native_control_bridge"),
+    "resolve_webview_user_agent": ("luvatrix_core.core.native_controls", "resolve_webview_user_agent"),
+    "unique_download_path": ("luvatrix_core.core.native_controls", "unique_download_path"),
 }
 
 
@@ -1951,9 +1967,12 @@ __all__ = [
     "MissingOptionalDependencyError",
     "NativeButton",
     "NativeControlBridge",
+    "NativeGlassSurface",
     "NativeTextField",
+    "NativeWebView",
     "NullNativeControlBridge",
     "ResolvedAppVariant",
+    "SAFARI_MACOS_USER_AGENT",
     "SceneFrame",
     "ScrollbarController",
     "ScrollbarMetrics",
@@ -1965,9 +1984,13 @@ __all__ = [
     "UIFrame",
     "apply_hdi_events",
     "check_app_install",
+    "classify_webview_navigation",
     "draw_rounded_rect_to_matrix",
     "draw_text_to_matrix",
+    "host_matches_pattern",
     "load_app_manifest",
     "native_controls",
+    "resolve_webview_user_agent",
+    "unique_download_path",
     "validate_app_install",
 ]

@@ -189,8 +189,11 @@ class AppManifest:
     min_runtime_protocol_version: str | None = None
     max_runtime_protocol_version: str | None = None
     debug_policy: AppDebugPolicy = field(default_factory=AppDebugPolicy)
+    display_width: int | None = None
+    display_height: int | None = None
     display_native_width: int | None = None
     display_native_height: int | None = None
+    display_resizable: bool | None = None
     display_title: str | None = None
     display_icon: str | None = None
     display_bar_color_rgba: tuple[int, int, int, int] = (0, 0, 0, 255)
@@ -279,6 +282,37 @@ class AppContext:
     @property
     def display_height_px(self) -> float:
         return float(self.logical_height_px if self.logical_height_px is not None else self.matrix.height)
+
+    def set_logical_size(self, width: float, height: float) -> bool:
+        """Update logical viewport dimensions after a live window resize.
+
+        Returns True when the dimensions actually changed.
+        """
+        w = float(width)
+        h = float(height)
+        if w <= 0.0 or h <= 0.0 or w != w or h != h:
+            return False
+        cur_w = float(self.logical_width_px) if self.logical_width_px is not None else float(self.matrix.width)
+        cur_h = float(self.logical_height_px) if self.logical_height_px is not None else float(self.matrix.height)
+        if abs(cur_w - w) <= 1e-6 and abs(cur_h - h) <= 1e-6:
+            return False
+        self.logical_width_px = w
+        self.logical_height_px = h
+        if self.coordinate_frames is not None:
+            setter = getattr(self.coordinate_frames, "set_viewport", None)
+            if callable(setter):
+                setter(max(1, int(round(w))), max(1, int(round(h))))
+        return True
+
+    def set_window_title(self, title: str) -> None:
+        """Update the host window title when a native control bridge is active."""
+        from .native_controls import active_native_control_bridge
+
+        bridge = active_native_control_bridge()
+        if bridge is not None:
+            setter = getattr(bridge, "set_window_title", None)
+            if callable(setter):
+                setter(str(title))
 
     def submit_write_batch(self, batch: WriteBatch) -> CallBlitEvent:
         self._require_capability("window.write")
@@ -1190,6 +1224,66 @@ class AppContext:
         )
 
 
+@dataclass(frozen=True)
+class AppDisplayConfig:
+    """Parsed ``[display]`` section fields used for pre-launch window sizing."""
+
+    width: int | None = None
+    height: int | None = None
+    native_width: int | None = None
+    native_height: int | None = None
+    resizable: bool | None = None
+    bar_color_rgba: tuple[int, int, int, int] = (0, 0, 0, 255)
+    title: str | None = None
+    icon: str | None = None
+
+
+def _coerce_optional_positive_int(value: object, field_name: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{field_name} must be a positive integer")
+    return int(value)
+
+
+def _coerce_optional_bool(value: object, field_name: str) -> bool | None:
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise ValueError(f"{field_name} must be a boolean")
+    return value
+
+
+def read_app_display_spec(app_dir: str | Path) -> AppDisplayConfig:
+    """Read the full ``[display]`` configuration from ``app.toml``."""
+    toml_path = Path(app_dir) / "app.toml"
+    if not toml_path.exists():
+        return AppDisplayConfig()
+    with toml_path.open("rb") as f:
+        raw = tomllib.load(f)
+    d = raw.get("display", {})
+    if not isinstance(d, dict):
+        return AppDisplayConfig()
+    width = _coerce_optional_positive_int(d.get("width"), "display.width") if "width" in d else None
+    height = _coerce_optional_positive_int(d.get("height"), "display.height") if "height" in d else None
+    native_w = _coerce_optional_positive_int(d.get("native_width"), "display.native_width") if "native_width" in d else None
+    native_h = _coerce_optional_positive_int(d.get("native_height"), "display.native_height") if "native_height" in d else None
+    resizable = _coerce_optional_bool(d.get("resizable"), "display.resizable") if "resizable" in d else None
+    bar = d.get("bar_color_rgba", [0, 0, 0, 255])
+    title = str(d["title"]) if "title" in d else None
+    icon = str(d["icon"]) if "icon" in d else None
+    return AppDisplayConfig(
+        width=width,
+        height=height,
+        native_width=native_w,
+        native_height=native_h,
+        resizable=resizable,
+        bar_color_rgba=(int(bar[0]), int(bar[1]), int(bar[2]), int(bar[3])),
+        title=title,
+        icon=icon,
+    )
+
+
 def read_app_display_config(
     app_dir: str | Path,
 ) -> tuple[int | None, int | None, tuple[int, int, int, int], str | None, str | None]:
@@ -1199,18 +1293,8 @@ def read_app_display_config(
     before constructing UnifiedRuntime.  Returns (None, None, (0,0,0,255), None, None)
     when the [display] section is absent or the file does not exist.
     """
-    toml_path = Path(app_dir) / "app.toml"
-    if not toml_path.exists():
-        return None, None, (0, 0, 0, 255), None, None
-    with toml_path.open("rb") as f:
-        raw = tomllib.load(f)
-    d = raw.get("display", {})
-    w = int(d["native_width"]) if "native_width" in d else None
-    h = int(d["native_height"]) if "native_height" in d else None
-    bar = d.get("bar_color_rgba", [0, 0, 0, 255])
-    title = str(d["title"]) if "title" in d else None
-    icon = str(d["icon"]) if "icon" in d else None
-    return w, h, (int(bar[0]), int(bar[1]), int(bar[2]), int(bar[3])), title, icon
+    spec = read_app_display_spec(app_dir)
+    return spec.native_width, spec.native_height, spec.bar_color_rgba, spec.title, spec.icon
 
 
 class AppRuntime:
@@ -1277,8 +1361,33 @@ class AppRuntime:
         )
         debug_policy = _coerce_debug_policy(raw.get("debug_policy", None))
         display_raw = raw.get("display", {})
-        display_native_width = int(display_raw["native_width"]) if "native_width" in display_raw else None
-        display_native_height = int(display_raw["native_height"]) if "native_height" in display_raw else None
+        if not isinstance(display_raw, dict):
+            raise ValueError("display must be a table/object")
+        display_width = (
+            _coerce_optional_positive_int(display_raw.get("width"), "display.width")
+            if "width" in display_raw
+            else None
+        )
+        display_height = (
+            _coerce_optional_positive_int(display_raw.get("height"), "display.height")
+            if "height" in display_raw
+            else None
+        )
+        display_native_width = (
+            _coerce_optional_positive_int(display_raw.get("native_width"), "display.native_width")
+            if "native_width" in display_raw
+            else None
+        )
+        display_native_height = (
+            _coerce_optional_positive_int(display_raw.get("native_height"), "display.native_height")
+            if "native_height" in display_raw
+            else None
+        )
+        display_resizable = (
+            _coerce_optional_bool(display_raw.get("resizable"), "display.resizable")
+            if "resizable" in display_raw
+            else None
+        )
         display_title = _coerce_optional_str(display_raw.get("title"), "display.title")
         display_icon = _coerce_optional_str(display_raw.get("icon"), "display.icon")
         bar_raw = display_raw.get("bar_color_rgba", [0, 0, 0, 255])
@@ -1310,8 +1419,11 @@ class AppRuntime:
             min_runtime_protocol_version=min_runtime_protocol_version,
             max_runtime_protocol_version=max_runtime_protocol_version,
             debug_policy=debug_policy,
+            display_width=display_width,
+            display_height=display_height,
             display_native_width=display_native_width,
             display_native_height=display_native_height,
+            display_resizable=display_resizable,
             display_title=display_title,
             display_icon=display_icon,
             display_bar_color_rgba=display_bar_color_rgba,
