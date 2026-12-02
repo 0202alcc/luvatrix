@@ -355,7 +355,10 @@ class NomicAssistantNativeApp(App):
 
     def setup(self) -> None:
         na_fonts.register_app_fonts()
-        self.set_continuous_render(False)
+        # Keep the display link painting while the login sheet / SSE settle;
+        # scene chrome is cheap and continuous avoids a blank first frame after
+        # Keychain/webview work on the main thread.
+        self.set_continuous_render(True)
         self._sync_login_state()
         if self.auth.needs_login():
             self._present_login_sheet()
@@ -410,16 +413,32 @@ class NomicAssistantNativeApp(App):
                         color=tuple(prim["color"]),
                     )
                 elif prim["kind"] == "text":
-                    frame.text(
-                        str(prim["text"]),
-                        x=float(prim["x"]),
-                        y=float(prim["y"]),
-                        color=tuple(prim["color"]),
-                        font_family=str(prim.get("font_family") or na_config.FONT_FAMILY),
-                        font_size_px=float(
-                            prim.get("font_size_px") or na_config.FONT_SIZE_UI_PX
-                        ),
+                    text = str(prim["text"])
+                    x = float(prim["x"])
+                    y = float(prim["y"])
+                    color = tuple(prim["color"])
+                    font_family = str(prim.get("font_family") or na_config.FONT_FAMILY)
+                    font_size_px = float(
+                        prim.get("font_size_px") or na_config.FONT_SIZE_UI_PX
                     )
+                    try:
+                        frame.text(
+                            text,
+                            x=x,
+                            y=y,
+                            color=color,
+                            font_family=font_family,
+                            font_size_px=font_size_px,
+                        )
+                    except TypeError:
+                        # Older frame adapters may omit font_family.
+                        frame.text(
+                            text,
+                            x=x,
+                            y=y,
+                            color=color,
+                            font_size_px=font_size_px,
+                        )
 
     def teardown(self) -> None:
         self._stop_session_list_watch()
