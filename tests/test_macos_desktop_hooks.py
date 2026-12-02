@@ -187,8 +187,10 @@ class LazyImportTests(unittest.TestCase):
             "Quartz": None,
             "objc": None,
         }
+        mod_name = "luvatrix_core.platform.macos.desktop_hooks"
         with patch.dict("sys.modules", blocked):
-            mod = importlib.reload(importlib.import_module("luvatrix_core.platform.macos.desktop_hooks"))
+            sys.modules.pop(mod_name, None)
+            mod = importlib.import_module(mod_name)
             self.assertTrue(hasattr(mod, "MacOSNotificationsAdapter"))
             self.assertTrue(hasattr(mod, "MacOSTrayAdapter"))
             self.assertTrue(hasattr(mod, "MacOSDesktopHooks"))
