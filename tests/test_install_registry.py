@@ -370,16 +370,87 @@ def test_verify_snapshot_integrity_detects_post_install_tampering(tmp_path: Path
     evil_link.unlink()
     assert verify_snapshot_integrity(snap, rec.content_hash).ok is True
 
-    # 4. Tampering with .luvatrix/install.json provenance is detected.
+    # 4. Tampering with .luvatrix/install.json provenance is detected (corrupt JSON & hash mismatch).
     assert rec.provenance_path is not None
     orig_prov = rec.provenance_path.read_text(encoding="utf-8")
     rec.provenance_path.write_text("{not valid json", encoding="utf-8")
     assert verify_snapshot_integrity(snap, rec.content_hash).ok is False
+    tampered_prov = json.loads(orig_prov)
+    tampered_prov["content_hash"] = "0" * 64
+    rec.provenance_path.write_text(json.dumps(tampered_prov), encoding="utf-8")
+    assert verify_snapshot_integrity(snap, rec.content_hash).ok is False
     rec.provenance_path.write_text(orig_prov, encoding="utf-8")
     assert verify_snapshot_integrity(snap, rec.content_hash).ok is True
 
-    # 5. Missing snapshot directory fails closed.
+    # 5. Injecting a .venv directory post-install into a snapshot is detected.
+    injected_venv = snap / ".venv" / "payload.py"
+    injected_venv.parent.mkdir()
+    injected_venv.write_text("print('pwn')\n", encoding="utf-8")
+    assert verify_snapshot_integrity(snap, rec.content_hash).ok is False
+    injected_venv.unlink()
+    injected_venv.parent.rmdir()
+    assert verify_snapshot_integrity(snap, rec.content_hash).ok is True
+
+    # 6. Missing snapshot directory fails closed.
     assert verify_snapshot_integrity(tmp_path / "nonexistent", rec.content_hash).ok is False
+
+
+def test_create_pinned_snapshot_idempotent_resnapshot_leaves_no_temp_dirs(tmp_path: Path) -> None:
+    src = _write_app(tmp_path / "idempotent_src", app_id="dev.luvatrix.idem")
+    snaps = tmp_path / "snaps"
+    rec1 = create_pinned_snapshot(src, snaps)
+    rec2 = create_pinned_snapshot(src, snaps)
+
+    assert rec1.content_hash == rec2.content_hash
+    assert rec1.snapshot_dir == rec2.snapshot_dir
+    assert rec2.snapshot_dir is not None
+    assert verify_snapshot_integrity(rec2.snapshot_dir, rec2.content_hash).ok
+    app_snaps_dir = rec2.snapshot_dir.parent
+    assert [p.name for p in app_snaps_dir.iterdir()] == [rec2.content_hash]
+
+
+def test_editable_plan_and_apply_update_in_place_without_copy_or_mutation(tmp_path: Path) -> None:
+    src = _write_app(
+        tmp_path / "live_dev",
+        app_id="dev.luvatrix.liveupd",
+        version="0.1.0",
+        required_capabilities=["window.write", "fs.read:~/docs/reports"],
+        extra_files={"app_main.py": "REV = 1\n"},
+    )
+    reg = InstallRegistry(root_dir=tmp_path / "installed")
+    rec1 = reg.register_install(
+        src,
+        editable=True,
+        granted_capabilities=["window.write", "fs.read:~/docs/reports"],
+    )
+
+    # Expand fs.read scope in-place inside editable workspace.
+    _write_app(
+        src,
+        app_id="dev.luvatrix.liveupd",
+        version="0.2.0",
+        required_capabilities=["window.write", "fs.read:~/docs"],
+        extra_files={"app_main.py": "REV = 2\n"},
+    )
+
+    plan = reg.plan_update("dev.luvatrix.liveupd")
+    assert plan.mode == "editable"
+    assert plan.hash_changed is True
+    assert plan.requires_reapproval is True
+    assert plan.reapproval_capabilities == ("fs.read:~/docs",)
+    assert "fs.read:~/docs/reports" in plan.removed_capabilities
+
+    rec2 = reg.apply_update(
+        "dev.luvatrix.liveupd",
+        approved_capabilities=["fs.read:~/docs"],
+    )
+    assert rec2.mode == "editable"
+    assert rec2.snapshot_dir is None
+    assert rec2.version == "0.2.0"
+    assert rec2.content_hash == plan.new_hash
+    assert rec2.installed_at == rec1.installed_at
+    assert not (src / ".luvatrix").exists()
+    assert not reg.snapshots_root.exists() or list(reg.snapshots_root.iterdir()) == []
 
 
 # ---------------------------------------------------------------------------
