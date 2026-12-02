@@ -12,7 +12,10 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from luvatrix_core.install.signing import CleanEnvVerificationResult, CodesignOptions
 
 from luvatrix_core.install.lvx_archive import (
     LvxPackResult,
@@ -69,6 +72,8 @@ class StandaloneExportOptions:
     overwrite: bool = True
     codesign_hook: CodesignHook | None = None
     post_export_hook: PostExportHook | None = None
+    codesign_options: CodesignOptions | None = None
+    verify_clean_env: bool = False
 
 
 @dataclass(frozen=True)
@@ -95,6 +100,7 @@ class StandaloneExportResult:
     lvx_result: LvxPackResult | None = None
     codesign_metadata: Any = None
     post_export_metadata: Any = None
+    clean_env_verification: CleanEnvVerificationResult | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -140,9 +146,23 @@ class StandaloneExportResult:
                 }
             )
         if self.codesign_metadata is not None:
-            payload["codesign_metadata"] = self.codesign_metadata
+            payload["codesign_metadata"] = (
+                self.codesign_metadata.to_dict()
+                if hasattr(self.codesign_metadata, "to_dict")
+                else self.codesign_metadata
+            )
+        if self.clean_env_verification is not None:
+            payload["clean_env_verification"] = (
+                self.clean_env_verification.to_dict()
+                if hasattr(self.clean_env_verification, "to_dict")
+                else self.clean_env_verification
+            )
         if self.post_export_metadata is not None:
-            payload["post_export_metadata"] = self.post_export_metadata
+            payload["post_export_metadata"] = (
+                self.post_export_metadata.to_dict()
+                if hasattr(self.post_export_metadata, "to_dict")
+                else self.post_export_metadata
+            )
         return payload
 
 
@@ -347,16 +367,24 @@ def export_standalone_app(
     allow_unsigned_lvx: bool = False,
     codesign_hook: CodesignHook | None = None,
     post_export_hook: PostExportHook | None = None,
+    codesign_options: CodesignOptions | None = None,
+    verify_clean_env: bool | None = None,
 ) -> StandaloneExportResult:
     """Export a Luvatrix app as a standalone relocatable ``.app`` bundle or ``.lvx`` archive."""
     if format not in ("app", "lvx"):
         raise StandaloneExportError(f"unsupported export format: {format!r} (expected 'app' or 'lvx')")
 
     opts = options if options is not None else StandaloneExportOptions()
-    effective_codesign_hook = codesign_hook if codesign_hook is not None else opts.codesign_hook
+    explicit_codesign_hook = codesign_hook if codesign_hook is not None else opts.codesign_hook
+    effective_codesign_options = codesign_options if codesign_options is not None else opts.codesign_options
+    effective_verify_clean_env = opts.verify_clean_env if verify_clean_env is None else bool(verify_clean_env)
     effective_post_export_hook = post_export_hook if post_export_hook is not None else opts.post_export_hook
 
     if format == "lvx":
+        if effective_codesign_options is not None:
+            raise StandaloneExportError("codesign_options is only supported for format='app'")
+        if effective_verify_clean_env:
+            raise StandaloneExportError("verify_clean_env is only supported for format='app'")
         return _export_lvx_format(
             source_dir,
             out_path,
@@ -364,6 +392,18 @@ def export_standalone_app(
             allow_unsigned_lvx=allow_unsigned_lvx,
             post_export_hook=effective_post_export_hook,
         )
+
+    if explicit_codesign_hook is not None and effective_codesign_options is not None:
+        raise StandaloneExportError("specify either codesign_hook or codesign_options, not both")
+
+    if explicit_codesign_hook is not None:
+        effective_codesign_hook: CodesignHook | None = explicit_codesign_hook
+    elif effective_codesign_options is not None:
+        from luvatrix_core.install.signing import build_codesign_hook
+
+        effective_codesign_hook = build_codesign_hook(effective_codesign_options)
+    else:
+        effective_codesign_hook = None
 
     source_path = Path(source_dir)
     if not source_path.exists():
@@ -536,6 +576,12 @@ def export_standalone_app(
         manifest_path=final_runtime_manifest_path,
     )
 
+    clean_env_verification: CleanEnvVerificationResult | None = None
+    if effective_verify_clean_env:
+        from luvatrix_core.install.signing import verify_clean_env_standalone_launch
+
+        clean_env_verification = verify_clean_env_standalone_launch(bundle_path)
+
     result = StandaloneExportResult(
         format="app",
         standalone=True,
@@ -555,6 +601,7 @@ def export_standalone_app(
         runtime_manifest_path=final_runtime_manifest_path,
         runtime_manifest=final_runtime_manifest,
         codesign_metadata=codesign_metadata,
+        clean_env_verification=clean_env_verification,
     )
 
     # Post-promotion extension slot (e.g., Wave 7 clean-env launch verification).
@@ -580,6 +627,7 @@ def export_standalone_app(
             runtime_manifest=result.runtime_manifest,
             codesign_metadata=result.codesign_metadata,
             post_export_metadata=post_meta,
+            clean_env_verification=result.clean_env_verification,
         )
 
     return result

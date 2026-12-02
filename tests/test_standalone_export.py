@@ -473,11 +473,96 @@ def test_verify_clean_env_standalone_launch_rejects_tampering_and_host_paths(tmp
     with pytest.raises(CleanEnvVerificationError, match="sandbox_required"):
         verify_clean_env_standalone_launch(bundle)
 
+    # 3. standalone=False must fail closed
+    bad_standalone_cfg = dict(original_cfg)
+    bad_standalone_cfg["standalone"] = False
+    cfg_path.write_text(json.dumps(bad_standalone_cfg), encoding="utf-8")
+    with pytest.raises(CleanEnvVerificationError, match="standalone"):
+        verify_clean_env_standalone_launch(bundle)
+
     # Restore valid config, then tamper with Contents/Resources/app -> SHA-256 mismatch
     cfg_path.write_text(json.dumps(original_cfg), encoding="utf-8")
     (bundle / "Contents" / "Resources" / "app" / "tampered.txt").write_text("evil\n", encoding="utf-8")
     with pytest.raises(CleanEnvVerificationError, match="snapshot"):
         verify_clean_env_standalone_launch(bundle)
+
+
+def test_verify_clean_env_standalone_launch_in_process_env_and_runtime_probe(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    probe_src = tmp_path / "env_probe_src"
+    probe_src.mkdir(parents=True)
+    (probe_src / "app.toml").write_text(
+        'app_id = "dev.luvatrix.clean_env_probe"\n'
+        'protocol_version = "3"\n'
+        'version = "1.0.0"\n'
+        'entrypoint = "app_main:create"\n'
+        'required_capabilities = ["window.write"]\n'
+        "\n"
+        "[display]\n"
+        'title = "Clean Env Probe"\n'
+        "native_width = 64\n"
+        "native_height = 64\n",
+        encoding="utf-8",
+    )
+    (probe_src / "app_main.py").write_text(
+        "import json, os, pathlib, luvatrix_core\n"
+        "class _Probe:\n"
+        "    def init(self, ctx):\n"
+        "        snapshot = {\n"
+        "            'core_file': str(pathlib.Path(luvatrix_core.__file__).resolve()),\n"
+        "            'pythonpath': os.environ.get('PYTHONPATH'),\n"
+        "            'virtual_env': os.environ.get('VIRTUAL_ENV'),\n"
+        "            'uv_env': os.environ.get('UV_PROJECT_ENVIRONMENT'),\n"
+        "            'aws_secret': os.environ.get('AWS_SECRET_ACCESS_KEY'),\n"
+        "            'standalone_flag': os.environ.get('LUVATRIX_STANDALONE_BUNDLE'),\n"
+        "            'sandbox_flag': os.environ.get('LUVATRIX_SANDBOX_REQUIRED'),\n"
+        "            'home': os.environ.get('HOME'),\n"
+        "            'tmpdir': os.environ.get('TMPDIR'),\n"
+        "            'path': os.environ.get('PATH', ''),\n"
+        "        }\n"
+        "        print('CLEAN_ENV_PROBE=' + json.dumps(snapshot, sort_keys=True), flush=True)\n"
+        "    def loop(self, ctx, dt):\n"
+        "        pass\n"
+        "    def stop(self, ctx):\n"
+        "        pass\n"
+        "def create():\n"
+        "    return _Probe()\n",
+        encoding="utf-8",
+    )
+
+    stage_parent = tmp_path / "probe_export_stage"
+    orig_bundle = stage_parent / "Clean Env Probe.app"
+    export_standalone_app(probe_src, orig_bundle, format="app")
+    isolated = tmp_path / "probe_isolated"
+    isolated.mkdir()
+    relocated = isolated / "Probe Relocated.app"
+    shutil.move(str(orig_bundle), str(relocated))
+    shutil.rmtree(stage_parent)
+
+    monkeypatch.setenv("PYTHONPATH", str(REPO_ROOT))
+    monkeypatch.setenv("VIRTUAL_ENV", str(REPO_ROOT / ".venv"))
+    monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", str(REPO_ROOT / ".venv"))
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "top-secret-leaked")
+
+    result = verify_clean_env_standalone_launch(relocated, render="headless", ticks=1)
+    probe_lines = [line for line in result.stdout.splitlines() if line.startswith("CLEAN_ENV_PROBE=")]
+    assert len(probe_lines) == 1, f"missing probe line in stdout:\n{result.stdout}"
+    observed = json.loads(probe_lines[0].removeprefix("CLEAN_ENV_PROBE="))
+
+    expected_runtime = (relocated / "Contents" / "Resources" / "runtime").resolve()
+    assert Path(observed["core_file"]).is_relative_to(expected_runtime)
+    assert not Path(observed["core_file"]).is_relative_to(REPO_ROOT)
+    assert observed["pythonpath"] == str(expected_runtime)
+    assert observed["virtual_env"] is None
+    assert observed["uv_env"] is None
+    assert observed["aws_secret"] is None
+    assert observed["standalone_flag"] == "1"
+    assert observed["sandbox_flag"] == "1"
+    assert str(REPO_ROOT) not in observed["path"]
+    assert observed["home"] != os.environ.get("HOME")
+    assert observed["tmpdir"] is not None
 
 
 # ---------------------------------------------------------------------------
@@ -573,6 +658,77 @@ def test_cli_export_app_signing_and_verify_clean_env_flags(tmp_path: Path) -> No
     )
     assert code_lvx_v == 2
     assert "format" in err_lv.lower() or "app" in err_lv.lower()
+
+
+def test_cli_export_app_codesign_options_wiring_hardened_and_disabled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import luvatrix_core.install.signing as signing_mod
+
+    recorded: list[tuple[CodesignOptions, list[str]]] = []
+
+    def _fake_build_codesign_hook(options: CodesignOptions, **_kwargs: object):
+        def _hook(staged_bundle: Path, _meta: dict[str, object]) -> CodesignResult:
+            cmds: list[str] = []
+
+            def _runner(cmd: list[str] | tuple[str, ...]) -> subprocess.CompletedProcess[str]:
+                cmds.extend(list(cmd))
+                return subprocess.CompletedProcess(list(cmd), 0, stdout="ok\n", stderr="")
+
+            res = sign_macos_app_bundle(staged_bundle, options, runner=_runner)
+            recorded.append((options, cmds))
+            return res
+
+        return _hook
+
+    monkeypatch.setattr(signing_mod, "build_codesign_hook", _fake_build_codesign_hook)
+
+    # Default --codesign-identity enables hardened runtime + least-privilege entitlements
+    b1 = tmp_path / "SignedDefault.app"
+    code1, out1, err1 = _run_cli_inproc(
+        [
+            "export-app",
+            str(HELLO_WORLD_DIR),
+            "--standalone",
+            "--out",
+            str(b1),
+            "--codesign-identity",
+            "Developer ID Application: Test (TEAM123)",
+            "--json",
+        ]
+    )
+    assert code1 == 0, err1
+    p1 = json.loads(out1)
+    assert p1["codesign_metadata"]["hardened_runtime"] is True
+    assert p1["codesign_metadata"]["entitlements_applied"] is True
+    assert p1["codesign_metadata"]["verified"] is True
+    assert recorded[0][0].hardened_runtime is True
+    assert recorded[0][0].entitlements_xml is not None
+    parsed_ent = plistlib.loads(recorded[0][0].entitlements_xml)
+    assert parsed_ent[ENTITLEMENT_ALLOW_JIT] is False
+
+    # --no-hardened-runtime disables hardened runtime and entitlements
+    b2 = tmp_path / "SignedNoHR.app"
+    code2, out2, err2 = _run_cli_inproc(
+        [
+            "export-app",
+            str(HELLO_WORLD_DIR),
+            "--standalone",
+            "--out",
+            str(b2),
+            "--codesign-identity",
+            "-",
+            "--no-hardened-runtime",
+            "--json",
+        ]
+    )
+    assert code2 == 0, err2
+    p2 = json.loads(out2)
+    assert p2["codesign_metadata"]["hardened_runtime"] is False
+    assert p2["codesign_metadata"]["entitlements_applied"] is False
+    assert recorded[1][0].hardened_runtime is False
+    assert recorded[1][0].entitlements_xml is None
 
 
 # ---------------------------------------------------------------------------
