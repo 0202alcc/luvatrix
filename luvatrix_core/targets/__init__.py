@@ -6,6 +6,9 @@ __all__ = [
     "CpuSceneTarget",
     "SceneRenderTarget",
     "SceneTargetAdapter",
+    "WindowsWindowTarget",
+    "WindowsTargetBundle",
+    "create_windows_target",
 ]
 
 _MODULE_MAP = {
@@ -16,6 +19,9 @@ _MODULE_MAP = {
     "CpuSceneTarget": ".cpu_scene_target",
     "SceneRenderTarget": ".scene_target",
     "SceneTargetAdapter": ".scene_target",
+    "WindowsWindowTarget": ".windows_target",
+    "WindowsTargetBundle": ".windows_target",
+    "create_windows_target": ".windows_target",
 }
 
 
