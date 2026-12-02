@@ -344,6 +344,18 @@ class ScopedFilesystemRpcTests(unittest.TestCase):
         listed_names = [e["name"] for e in listed["result"]["entries"]]
         self.assertEqual(listed_names, ["safe.txt"])
 
+        # Symlink loop inside scope is rejected cleanly.
+        loop_link = self.scope_dir / "loop_link"
+        loop_link.symlink_to(loop_link)
+        loop_res = self._dispatch(
+            "fs.read_file",
+            {"scope": scope, "path": "loop_link"},
+            req_id="sym-loop",
+            granted_capabilities=caps,
+        )
+        self.assertEqual(loop_res["status"], "ERROR")
+        self.assertEqual(loop_res["error"]["code"], RPC_ERROR_INVALID_PARAMS)
+
     def test_fs_size_limits_and_direct_service_enforcement(self) -> None:
         scope = str(self.scope_dir)
         caps = {f"fs.read:{scope}", f"fs.write:{scope}"}
@@ -608,6 +620,33 @@ class HostHttpProxyRpcTests(unittest.TestCase):
         self.assertEqual(len(self.transport_calls), 1)
         self.assertEqual(self.transport_calls[0].url, "https://api.example.com/redir")
 
+        # Protocol-relative redirect to unapproved host is also denied.
+        self.responses_by_url["https://api.example.com/proto-rel"] = HttpTransportResponse(
+            status_code=302,
+            headers={"Location": "//evil.example.org/steal"},
+            body=b"",
+            url="https://api.example.com/proto-rel",
+        )
+        proto_rel = self._dispatch(
+            "net.http_request",
+            {"url": "https://api.example.com/proto-rel"},
+            req_id="ssrf-proto-rel",
+            granted_capabilities={"network.hosts:api.example.com"},
+        )
+        self.assertEqual(proto_rel["status"], "DENIED")
+        self.assertEqual(proto_rel["error"]["capability"], "network.hosts:evil.example.org")
+
+        # follow_redirects=False returns 302 directly without calling transport again.
+        no_follow = self._dispatch(
+            "net.http_request",
+            {"url": "https://api.example.com/proto-rel", "follow_redirects": False},
+            req_id="no-follow",
+            granted_capabilities={"network.hosts:api.example.com"},
+        )
+        self.assertEqual(no_follow["status"], "OK")
+        self.assertEqual(no_follow["result"]["status_code"], 302)
+        self.assertEqual(no_follow["result"]["redirect_count"], 0)
+
     def test_redirect_to_forbidden_scheme_rejected(self) -> None:
         self.responses_by_url["https://api.example.com/bad-redir"] = HttpTransportResponse(
             status_code=302,
@@ -690,6 +729,7 @@ class HostHttpProxyRpcTests(unittest.TestCase):
                 "ftp://api.example.com/file",
                 "javascript:alert(1)",
                 "https://user:pass@api.example.com/secret",
+                "https://*.example.com/wildcard-bypass",
                 "https://api.example.com/\r\nX-Injected: 1",
             )
         ):
