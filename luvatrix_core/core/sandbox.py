@@ -532,10 +532,16 @@ class _RegisteredBackend:
 class SandboxBackendRegistry:
     """Thread-safe registry for OS sandbox backends with priority and platform resolution."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        lazy_loader: Callable[[SandboxBackendRegistry, str], None] | None = None,
+    ) -> None:
         self._lock = threading.RLock()
         self._entries: dict[str, _RegisteredBackend] = {}
         self._next_order = 0
+        self._lazy_loader = lazy_loader
+        self._lazy_loaded_platforms: set[str] = set()
 
     def register(self, backend: SandboxBackend, *, priority: int = 0, replace: bool = False) -> None:
         name = backend.name.strip()
@@ -586,6 +592,14 @@ class SandboxBackendRegistry:
         fail_closed: bool = True,
     ) -> SandboxBackend | None:
         target_platform = current_platform() if platform is None else platform
+        if self._lazy_loader is not None:
+            should_load = False
+            with self._lock:
+                if target_platform not in self._lazy_loaded_platforms:
+                    self._lazy_loaded_platforms.add(target_platform)
+                    should_load = True
+            if should_load:
+                self._lazy_loader(self, target_platform)
         if preferred is not None:
             backend = self.get(preferred)
             if backend is not None and target_platform in backend.platforms and backend.is_available():
@@ -624,9 +638,17 @@ class SandboxBackendRegistry:
         return clone
 
 
+def _lazy_register_builtin_backend(registry: SandboxBackendRegistry, target_platform: str) -> None:
+    if target_platform == "macos" and current_platform() == "macos":
+        if registry.get("macos-seatbelt") is None:
+            from luvatrix_core.core.sandbox_macos import register_macos_seatbelt_backend
+
+            register_macos_seatbelt_backend(registry=registry, replace=False)
+
+
 # Global registry where OS backend modules (P1-PR8b, P5-PR2, P5-PR4) plug in.
-# Intentionally empty in P1-PR8a so fail-closed launches refuse to run unsandboxed.
-DEFAULT_SANDBOX_REGISTRY = SandboxBackendRegistry()
+# Starts empty until explicitly registered or lazily resolved for the active OS.
+DEFAULT_SANDBOX_REGISTRY = SandboxBackendRegistry(lazy_loader=_lazy_register_builtin_backend)
 
 
 def register_sandbox_backend(backend: SandboxBackend, *, priority: int = 0, replace: bool = False) -> None:
