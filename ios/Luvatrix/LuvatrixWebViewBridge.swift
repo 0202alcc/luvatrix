@@ -706,6 +706,11 @@ private final class _MainActorWebViewStore {
 /// Native iOS WKWebView host bridge callable from Python (via rubicon-objc)
 /// on the background `run_loop` thread while keeping all UIKit/WebKit access
 /// on `DispatchQueue.main` without blocking the Python GIL.
+private final class _CookieJSONBox: @unchecked Sendable {
+    var value: String = "[]"
+    var ok: Bool = false
+}
+
 @objc(LuvatrixWebViewBridge)
 public final class LuvatrixWebViewBridge: NSObject, @unchecked Sendable {
     @objc public static let shared = LuvatrixWebViewBridge()
@@ -714,9 +719,89 @@ public final class LuvatrixWebViewBridge: NSObject, @unchecked Sendable {
     private var nextId: Int = 1
     private var snapshots: [String: _WebViewSnapshot] = [:]
     private var pendingEvents: [[String: String]] = []
+    private var cookieCache: [String: String] = [:]
 
     private override init() {
         super.init()
+    }
+
+    private static func serializeCookies(_ cookies: [HTTPCookie]) -> String {
+        let payload: [[String: Any]] = cookies.map { cookie in
+            var item: [String: Any] = [
+                "name": cookie.name,
+                "value": cookie.value,
+                "domain": cookie.domain,
+                "path": cookie.path,
+                "secure": cookie.isSecure,
+                "httpOnly": cookie.isHTTPOnly,
+                "sameSite": "",
+            ]
+            if let policy = cookie.sameSitePolicy {
+                switch policy {
+                case .lax:
+                    item["sameSite"] = "Lax"
+                case .strict:
+                    item["sameSite"] = "Strict"
+                case .none:
+                    item["sameSite"] = "None"
+                @unknown default:
+                    break
+                }
+            }
+            if let expires = cookie.expiresDate {
+                item["expiresDate"] = expires.timeIntervalSince1970
+            } else {
+                item["expiresDate"] = NSNull()
+            }
+            return item
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
+              let text = String(data: data, encoding: .utf8) else {
+            return "[]"
+        }
+        return text
+    }
+
+    private static func httpCookie(from dict: [String: Any]) -> HTTPCookie? {
+        guard let name = dict["name"] as? String,
+              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        var props: [HTTPCookiePropertyKey: Any] = [
+            .name: name,
+            .value: (dict["value"] as? String) ?? "",
+            .path: {
+                let path = (dict["path"] as? String) ?? "/"
+                return path.isEmpty ? "/" : path
+            }(),
+        ]
+        if let domain = dict["domain"] as? String, !domain.isEmpty {
+            props[.domain] = domain
+        }
+        if let secure = dict["secure"] as? Bool, secure {
+            props[.secure] = "TRUE"
+        }
+        if let httpOnly = dict["httpOnly"] as? Bool, httpOnly {
+            props[HTTPCookiePropertyKey("HttpOnly")] = "TRUE"
+        }
+        if let sameSite = dict["sameSite"] as? String {
+            switch sameSite.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "lax":
+                props[.sameSitePolicy] = "lax"
+            case "strict":
+                props[.sameSitePolicy] = "strict"
+            case "none":
+                props[.sameSitePolicy] = "none"
+            default:
+                break
+            }
+        }
+        if let expires = dict["expiresDate"] as? Double {
+            props[.expires] = Date(timeIntervalSince1970: expires)
+        } else if let expiresNumber = dict["expiresDate"] as? NSNumber {
+            props[.expires] = Date(timeIntervalSince1970: expiresNumber.doubleValue)
+        }
+        return HTTPCookie(properties: props)
     }
 
     private func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
@@ -915,5 +1000,93 @@ public final class LuvatrixWebViewBridge: NSObject, @unchecked Sendable {
             return "[]"
         }
         return text
+    }
+
+    @objc(getCookiesJson:)
+    public func getCookiesJson(_ viewId: String) -> String {
+        // Never block the UIKit main thread waiting on getAllCookies.
+        if Thread.isMainThread {
+            stateLock.lock()
+            let cached = cookieCache[viewId] ?? "[]"
+            stateLock.unlock()
+            DispatchQueue.main.async { [weak self] in
+                self?.refreshCookieCache(viewId: viewId)
+            }
+            return cached
+        }
+
+        let box = _CookieJSONBox()
+        let sem = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async { [weak self] in
+            guard let self,
+                  let managed = _MainActorWebViewStore.shared.views[viewId] else {
+                box.value = "[]"
+                sem.signal()
+                return
+            }
+            managed.webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
+                let json = Self.serializeCookies(cookies)
+                box.value = json
+                self.stateLock.lock()
+                self.cookieCache[viewId] = json
+                self.stateLock.unlock()
+                sem.signal()
+            }
+        }
+        _ = sem.wait(timeout: .now() + 5.0)
+        return box.value
+    }
+
+    @objc(setCookieJson:json:)
+    public func setCookieJson(_ viewId: String, json: String) -> Bool {
+        guard let data = json.data(using: .utf8),
+              let raw = try? JSONSerialization.jsonObject(with: data, options: []),
+              let dict = raw as? [String: Any],
+              let cookie = Self.httpCookie(from: dict) else {
+            return false
+        }
+
+        if Thread.isMainThread {
+            guard let managed = _MainActorWebViewStore.shared.views[viewId] else {
+                return false
+            }
+            managed.webView.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
+            refreshCookieCache(viewId: viewId)
+            return true
+        }
+
+        let box = _CookieJSONBox()
+        let sem = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async { [weak self] in
+            guard let self,
+                  let managed = _MainActorWebViewStore.shared.views[viewId] else {
+                box.ok = false
+                sem.signal()
+                return
+            }
+            managed.webView.configuration.websiteDataStore.httpCookieStore.setCookie(cookie) {
+                self.refreshCookieCache(viewId: viewId)
+                box.ok = true
+                sem.signal()
+            }
+        }
+        _ = sem.wait(timeout: .now() + 5.0)
+        return box.ok
+    }
+
+    private func refreshCookieCache(viewId: String) {
+        guard let managed = _MainActorWebViewStore.shared.views[viewId] else {
+            stateLock.lock()
+            cookieCache.removeValue(forKey: viewId)
+            stateLock.unlock()
+            return
+        }
+        managed.webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
+            guard let self else { return }
+            let json = Self.serializeCookies(cookies)
+            self.stateLock.lock()
+            self.cookieCache[viewId] = json
+            self.stateLock.unlock()
+        }
     }
 }

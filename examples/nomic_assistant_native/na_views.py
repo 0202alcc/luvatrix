@@ -1,0 +1,165 @@
+"""Scene chrome primitives for sidebar + transcript + composer (headless-testable)."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import na_config
+import na_store
+
+COMPOSER_HEIGHT = na_config.COMPOSER_HEIGHT
+SIDEBAR_WIDTH = na_config.SIDEBAR_WIDTH
+
+
+@dataclass(frozen=True)
+class Rect:
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+@dataclass(frozen=True)
+class Layout:
+    sidebar: Rect
+    transcript: Rect
+    composer: Rect
+    header: Rect
+
+
+def compute_layout(
+    *,
+    width: float,
+    height: float,
+    sidebar_width: float = SIDEBAR_WIDTH,
+) -> Layout:
+    w = float(width)
+    h = float(height)
+    side_w = max(52.0, min(float(sidebar_width), w * 0.7))
+    composer_h = float(COMPOSER_HEIGHT)
+    header_h = float(na_config.HEADER_HEIGHT)
+    main_x = side_w
+    main_w = max(0.0, w - side_w)
+    return Layout(
+        sidebar=Rect(0.0, 0.0, side_w, h),
+        header=Rect(main_x, 0.0, main_w, header_h),
+        transcript=Rect(main_x, header_h, main_w, max(0.0, h - header_h - composer_h)),
+        composer=Rect(main_x, h - composer_h, main_w, composer_h),
+    )
+
+
+def build_scene_primitives(
+    state: na_store.AssistantStore,
+    *,
+    width: float,
+    height: float,
+    sidebar_width: float = SIDEBAR_WIDTH,
+) -> list[dict[str, Any]]:
+    """Return a flat list of draw commands (not a live Metal scene).
+
+    Unit tests assert on this structure. ``app_main`` maps the same geometry
+    onto ``frame.rect`` / ``frame.text`` when a real target is present.
+    """
+    layout = compute_layout(width=width, height=height, sidebar_width=sidebar_width)
+    out: list[dict[str, Any]] = []
+
+    out.append(
+        {
+            "kind": "rect",
+            "role": "sidebar",
+            "x": layout.sidebar.x,
+            "y": layout.sidebar.y,
+            "width": layout.sidebar.width,
+            "height": layout.sidebar.height,
+            "color": na_config.COLOR_SIDEBAR,
+        }
+    )
+    out.append(
+        {
+            "kind": "rect",
+            "role": "transcript",
+            "x": layout.transcript.x,
+            "y": layout.transcript.y,
+            "width": layout.transcript.width,
+            "height": layout.transcript.height,
+            "color": na_config.COLOR_BG,
+        }
+    )
+    out.append(
+        {
+            "kind": "rect",
+            "role": "composer",
+            "x": layout.composer.x,
+            "y": layout.composer.y,
+            "width": layout.composer.width,
+            "height": layout.composer.height,
+            "color": na_config.COLOR_SURFACE,
+        }
+    )
+
+    out.append(
+        {
+            "kind": "text",
+            "role": "sidebar",
+            "x": layout.sidebar.x + 16,
+            "y": 18,
+            "text": "Nomic",
+            "color": na_config.COLOR_FG,
+        }
+    )
+    out.append(
+        {
+            "kind": "text",
+            "role": "sidebar",
+            "x": layout.sidebar.x + 16,
+            "y": 56,
+            "text": "New Session",
+            "color": na_config.COLOR_PRIMARY,
+        }
+    )
+
+    row_y = 96.0
+    for session in state.sessions:
+        out.append(
+            {
+                "kind": "text",
+                "role": "sidebar",
+                "x": layout.sidebar.x + 16,
+                "y": row_y,
+                "text": session.title or "New session",
+                "color": na_config.COLOR_FG,
+                "session_id": session.id,
+            }
+        )
+        row_y += 28.0
+
+    msg_y = layout.transcript.y + 20.0
+    for message in state.messages:
+        out.append(
+            {
+                "kind": "text",
+                "role": "transcript",
+                "x": layout.transcript.x + 24,
+                "y": msg_y,
+                "text": message.text,
+                "color": na_config.COLOR_FG,
+                "message_id": message.id,
+                "message_role": message.role,
+            }
+        )
+        msg_y += 36.0
+
+    composer_label = state.composer_text.strip() or na_config.DEFAULT_PLACEHOLDER
+    out.append(
+        {
+            "kind": "text",
+            "role": "composer",
+            "x": layout.composer.x + 24,
+            "y": layout.composer.y + 28,
+            "text": composer_label,
+            "color": na_config.COLOR_MUTED
+            if not state.composer_text.strip()
+            else na_config.COLOR_FG,
+        }
+    )
+    return out

@@ -1,0 +1,26 @@
+"""Host URLs and design tokens for the native iOS Nomic Assistant scaffold."""
+from __future__ import annotations
+
+BASE_HOST = "alec.drive-research.nomic.ai"
+BASE_URL = f"https://{BASE_HOST}"
+LOGIN_URL = f"{BASE_URL}/login"
+ASSISTANT_URL = f"{BASE_URL}/assistant"
+DOCS_SESSION_URL = f"{BASE_URL}/api/docs-session"
+SESSION_COOKIE_NAME = "wos-session"
+APP_ID = "ai.nomic.drive.assistant.native"
+BUNDLE_DISPLAY_NAME = "Nomic Assistant"
+
+# Spotify-light-adjacent Nomic palette (light mode MVP).
+COLOR_BG = (250, 250, 250, 255)  # --background / gray-50
+COLOR_SIDEBAR = (241, 241, 236, 255)  # --sidebar / gray-100
+COLOR_SURFACE = (255, 255, 255, 255)
+COLOR_BORDER = (225, 225, 225, 255)
+COLOR_FG = (38, 43, 39, 255)  # --foreground / gray-700
+COLOR_MUTED = (146, 149, 147, 255)  # gray-400-ish
+COLOR_PRIMARY = (102, 154, 144, 255)  # teal-500
+COLOR_SIDEBAR_ACTIVE_BG = (68, 127, 117, 20)  # teal-600 @ ~8%
+
+SIDEBAR_WIDTH = 256
+COMPOSER_HEIGHT = 120
+HEADER_HEIGHT = 52
+DEFAULT_PLACEHOLDER = "Task Nomic with anything..."

@@ -368,6 +368,73 @@ class _UIKitWebView:
         except Exception:  # noqa: BLE001
             return ""
 
+    def get_cookies(self) -> list[dict[str, object]]:
+        if self.destroyed:
+            return []
+        getter = getattr(self._native, "getCookiesJson_", None)
+        if not callable(getter):
+            return []
+        try:
+            raw = getter(self.view_id)
+            if not raw:
+                return []
+            parsed = json.loads(str(raw))
+        except Exception:  # noqa: BLE001
+            return []
+        if not isinstance(parsed, list):
+            return []
+        out: list[dict[str, object]] = []
+        for item in parsed:
+            if isinstance(item, dict) and str(item.get("name", "")).strip():
+                out.append(dict(item))
+        return out
+
+    def set_cookie(self, cookie: dict[str, object]) -> bool:
+        if self.destroyed:
+            return False
+        if not isinstance(cookie, dict):
+            return False
+        name = str(cookie.get("name", "")).strip()
+        if not name:
+            return False
+        setter = getattr(self._native, "setCookieJson_json_", None)
+        if not callable(setter):
+            return False
+        payload = {
+            "name": name,
+            "value": str(cookie.get("value", "")),
+            "domain": str(cookie.get("domain", "")),
+            "path": str(cookie.get("path", "/") or "/"),
+            "secure": bool(cookie.get("secure", False)),
+            "httpOnly": bool(cookie.get("httpOnly", False)),
+            "sameSite": str(cookie.get("sameSite", "")),
+            "expiresDate": cookie.get("expiresDate"),
+        }
+        try:
+            return bool(setter(self.view_id, json.dumps(payload, sort_keys=True)))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def find_cookie(
+        self,
+        name: str,
+        *,
+        domain: str | None = None,
+    ) -> dict[str, object] | None:
+        wanted = str(name).strip()
+        if not wanted:
+            return None
+        domain_filter = None if domain is None else str(domain).strip().lower()
+        for cookie in self.get_cookies():
+            if str(cookie.get("name", "")) != wanted:
+                continue
+            if domain_filter is not None:
+                cookie_domain = str(cookie.get("domain", "")).strip().lower().lstrip(".")
+                if cookie_domain != domain_filter.lstrip("."):
+                    continue
+            return cookie
+        return None
+
     def set_frame(self, x: float, y: float, width: float, height: float) -> None:
         self._logical_frame = (float(x), float(y), float(width), float(height))
         if self.destroyed:

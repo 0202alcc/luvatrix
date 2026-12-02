@@ -1,0 +1,21 @@
+app_id = "ai.nomic.drive.assistant.native"
+protocol_version = "3"
+entrypoint = "app_main:create"
+platform_support = ["ios"]
+required_capabilities = ["window.write"]
+optional_capabilities = ["hdi.keyboard", "hdi.mouse", "hdi.trackpad", "secrets.app"]
+
+[display]
+native_width = 393
+native_height = 852
+bar_color_rgba = [241, 241, 236, 255]
+default_coordinate_frame = "screen_tl"
+title = "Nomic Assistant"
+icon = "assets/icon.png"
+
+[render]
+preferred = "scene"
+fallbacks = ["scene", "matrix"]
+
+[mcp]
+enabled = true
