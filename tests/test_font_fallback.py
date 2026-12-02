@@ -200,3 +200,184 @@ class TestEmojiRasterIntegration:
         assert img is not None and box is not None
         assert img[:, :, 3].sum() > 0, "emoji glyph should have ink"
         assert img.tobytes() != box.tobytes(), "emoji must not render as the .notdef box"
+
+
+class TestFontDiscoveryCachingAndSansResolution:
+    """Startup optimization: avoid repeated rglob walks per (family, size) and
+    ensure generic 'sans' resolves to a real Latin UI sans font rather than
+    substring-matching non-Latin script fonts like NotoSansLepcha-Regular.ttf."""
+
+    def test_resolve_system_font_path_walks_directories_at_most_once(self, tmp_path, monkeypatch):
+        from pathlib import Path
+        from luvatrix_core.core import ui_frame_renderer as ufr
+
+        font_dir = tmp_path / "fonts"
+        font_dir.mkdir()
+        (font_dir / "HelveticaNeue.ttc").write_bytes(b"fake")
+        (font_dir / "DejaVuSans.ttf").write_bytes(b"fake")
+        (font_dir / "DejaVuSansMono.ttf").write_bytes(b"fake")
+
+        if hasattr(ufr, "_clear_font_discovery_cache"):
+            ufr._clear_font_discovery_cache()
+
+        monkeypatch.setenv("LUVATRIX_FONT_DIRS", str(font_dir))
+        if hasattr(ufr, "_font_search_dirs"):
+            monkeypatch.setattr(ufr, "_font_search_dirs", lambda: (font_dir,))
+
+        rglob_calls = 0
+        walk_calls = 0
+        orig_rglob = Path.rglob
+        orig_walk = os.walk
+
+        def counted_rglob(self_path, pattern, *args, **kwargs):
+            nonlocal rglob_calls
+            if str(self_path).startswith(str(font_dir)):
+                rglob_calls += 1
+            return orig_rglob(self_path, pattern, *args, **kwargs)
+
+        def counted_walk(top, *args, **kwargs):
+            nonlocal walk_calls
+            if str(top).startswith(str(font_dir)):
+                walk_calls += 1
+            return orig_walk(top, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "rglob", counted_rglob)
+        monkeypatch.setattr(os, "walk", counted_walk)
+
+        first = ufr._resolve_system_font_path("sans")
+        second = ufr._resolve_system_font_path("Helvetica Neue")
+        third = ufr._resolve_system_font_path("DejaVu Sans")
+        fourth = ufr._resolve_system_font_path("sans")
+
+        assert first and second and third and fourth
+        assert first == fourth
+        total_walks = rglob_calls + walk_calls
+        assert total_walks <= 1, (
+            f"expected at most 1 directory walk across repeated calls, got "
+            f"{total_walks} (rglob={rglob_calls}, os.walk={walk_calls})"
+        )
+
+    def test_sans_never_matches_noto_sans_lepcha_macos_layout(self, tmp_path, monkeypatch):
+        from luvatrix_core.core import ui_frame_renderer as ufr
+
+        # Simulate macOS /System/Library/Fonts/Supplemental where
+        # NotoSansLepcha-Regular.ttf can appear before HelveticaNeue.ttc / Arial.ttf.
+        font_dir = tmp_path / "macos_fonts"
+        font_dir.mkdir()
+        (font_dir / "NotoSansLepcha-Regular.ttf").write_bytes(b"fake")
+        (font_dir / "NotoSansAdlam-Regular.ttf").write_bytes(b"fake")
+        (font_dir / "HelveticaNeue.ttc").write_bytes(b"fake")
+        (font_dir / "SFNS.ttf").write_bytes(b"fake")
+        (font_dir / "Arial.ttf").write_bytes(b"fake")
+
+        if hasattr(ufr, "_clear_font_discovery_cache"):
+            ufr._clear_font_discovery_cache()
+
+        monkeypatch.setenv("LUVATRIX_FONT_DIRS", str(font_dir))
+        if hasattr(ufr, "_font_search_dirs"):
+            monkeypatch.setattr(ufr, "_font_search_dirs", lambda: (font_dir,))
+
+        for alias in ("sans", "sans-serif", "Sans", "system-ui"):
+            resolved = ufr._resolve_system_font_path(alias)
+            name = os.path.basename(resolved)
+            assert "lepcha" not in name.lower(), f"{alias!r} matched non-Latin script font: {resolved}"
+            assert "adlam" not in name.lower(), f"{alias!r} matched non-Latin script font: {resolved}"
+            assert name in {"HelveticaNeue.ttc", "SFNS.ttf", "Arial.ttf"}, (
+                f"{alias!r} should resolve to a Latin UI sans font, got: {resolved}"
+            )
+
+    def test_sans_prefers_latin_noto_sans_over_script_specific_noto_sans(self, tmp_path, monkeypatch):
+        from luvatrix_core.core import ui_frame_renderer as ufr
+
+        dir_first = tmp_path / "noto_lepcha_first"
+        dir_second = tmp_path / "noto_latin_second"
+        dir_first.mkdir()
+        dir_second.mkdir()
+        (dir_first / "NotoSansLepcha-Regular.ttf").write_bytes(b"fake")
+        (dir_second / "NotoSans-Regular.ttf").write_bytes(b"fake")
+
+        if hasattr(ufr, "_clear_font_discovery_cache"):
+            ufr._clear_font_discovery_cache()
+
+        monkeypatch.setenv("LUVATRIX_FONT_DIRS", f"{dir_first}{os.pathsep}{dir_second}")
+        if hasattr(ufr, "_font_search_dirs"):
+            monkeypatch.setattr(ufr, "_font_search_dirs", lambda: (dir_first, dir_second))
+
+        resolved = ufr._resolve_system_font_path("sans")
+        assert os.path.basename(resolved) == "NotoSans-Regular.ttf", resolved
+
+
+class TestFallbackDeduplicationAndLazyLoading:
+    def test_fallback_font_paths_deduplicates_realpath_and_canonical_name(self, tmp_path, monkeypatch):
+        dir_a = tmp_path / "dir_a"
+        dir_b = tmp_path / "dir_b"
+        dir_a.mkdir()
+        dir_b.mkdir()
+
+        # Put Arial Unicode in dir_a (scanned first) and Arial.ttf in dir_b so
+        # naive substring matching for "arial" hits Arial Unicode a second time.
+        arial_unicode = dir_a / "Arial Unicode.ttf"
+        arial_unicode.write_bytes(b"fake")
+        helvetica = dir_a / "Helvetica.ttc"
+        helvetica.write_bytes(b"fake")
+        emoji = dir_a / "Apple Color Emoji.ttc"
+        emoji.write_bytes(b"fake")
+
+        arial = dir_b / "Arial.ttf"
+        arial.write_bytes(b"fake")
+        # Duplicate via symlink and duplicate filename in second directory.
+        (dir_b / "Arial Unicode.ttf").symlink_to(arial_unicode)
+        (dir_b / "Helvetica.ttc").write_bytes(b"fake")
+
+        monkeypatch.setattr(ff, "_font_dirs", lambda: [dir_a, dir_b])
+        monkeypatch.setattr(ff.sys, "platform", "darwin")
+        monkeypatch.setattr(ff, "_FALLBACK_PATHS_CACHE", None)
+
+        paths = ff.fallback_font_paths()
+        realpaths = [os.path.realpath(p) for p in paths]
+        basenames = [os.path.basename(p).lower() for p in paths]
+
+        assert len(realpaths) == len(set(realpaths)), f"duplicate realpaths in fallback list: {paths}"
+        assert basenames.count("arial unicode.ttf") == 1, f"Arial Unicode duplicated: {paths}"
+        assert "arial.ttf" in basenames, f"distinct Arial.ttf should still be included: {paths}"
+
+    @needs_dejavu
+    @needs_wqy
+    @needs_noto_emoji
+    def test_font_chain_loads_fallbacks_lazily_on_demand(self, monkeypatch):
+        from luvatrix_core.core import ui_frame_renderer as ufr
+
+        monkeypatch.setattr(ff, "_CHAIN_CACHE", {})
+        monkeypatch.setattr(ff, "_FALLBACK_PATHS_CACHE", None)
+        if hasattr(ufr, "_clear_font_discovery_cache"):
+            ufr._clear_font_discovery_cache()
+
+        loaded_paths: list[str] = []
+        orig_load = ff._load_chain_font
+
+        def spy_load(font_path: str, size_px: float):
+            loaded_paths.append(font_path)
+            return orig_load(font_path, size_px)
+
+        monkeypatch.setattr(ff, "_load_chain_font", spy_load)
+
+        chain = ff.get_font_chain("DejaVu Sans Mono", 20.0)
+        assert len(loaded_paths) == 1, f"get_font_chain must only open primary font eagerly, loaded: {loaded_paths}"
+
+        for ch in "Hello, World! 0123456789":
+            assert chain.font_for(ch) is chain.primary
+        assert len(loaded_paths) == 1, f"ASCII queries must not open fallback fonts, loaded: {loaded_paths}"
+
+        # CJK miss loads fallbacks on demand until one covers '中', without opening emoji.
+        cjk_font = chain.font_for("中")
+        assert cjk_font is not chain.primary
+        assert len(loaded_paths) > 1
+        assert not any("emoji" in os.path.basename(p).lower() for p in loaded_paths), (
+            f"emoji font should remain unopened for CJK query: {loaded_paths}"
+        )
+
+        # Emoji miss loads the emoji fallback on demand.
+        emoji_font = chain.font_for("\U0001F525")
+        assert emoji_font is not chain.primary
+        assert any("emoji" in os.path.basename(p).lower() for p in loaded_paths)
+

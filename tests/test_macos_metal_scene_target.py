@@ -1189,5 +1189,201 @@ class MacOSMetalSceneInitializeOwnershipMetadataTests(unittest.TestCase):
         )
 
 
+class MacOSMetalSceneShaderCompileTests(unittest.TestCase):
+    """MacOSMetalSceneBackend.initialize() must compile _SCENE_MSL once into a
+    shared MTLLibrary and reuse it across all 5 built-in pipelines."""
+
+    def test_initialize_compiles_scene_msl_once_across_all_five_pipelines(self) -> None:
+        class _CompileLayer:
+            def setDevice_(self, _d) -> None:
+                pass
+
+            def setPixelFormat_(self, _fmt) -> None:
+                pass
+
+            def setFramebufferOnly_(self, _flag) -> None:
+                pass
+
+            def setAllowsNextDrawableTimeout_(self, _flag) -> None:
+                pass
+
+            def setContentsScale_(self, _s) -> None:
+                pass
+
+            def setDrawableSize_(self, _sz) -> None:
+                pass
+
+            def pixelFormat(self) -> int:
+                return 80
+
+        class _CompileWindowSystem:
+            def create_window(self, *_args, **_kwargs):
+                return types.SimpleNamespace(window=_FakeScaleWindow(2.0), layer=_CompileLayer())
+
+        class _FakeLibrary:
+            def __init__(self, source: str) -> None:
+                self.source = source
+                self.requested_functions: list[str] = []
+
+            def newFunctionWithName_(self, name: str):
+                self.requested_functions.append(name)
+                return f"fn:{name}"
+
+        class _FakeColorAttach:
+            def setPixelFormat_(self, _fmt) -> None:
+                pass
+
+            def setBlendingEnabled_(self, _flag) -> None:
+                pass
+
+            def setRgbBlendOperation_(self, _op) -> None:
+                pass
+
+            def setAlphaBlendOperation_(self, _op) -> None:
+                pass
+
+            def setSourceRGBBlendFactor_(self, _f) -> None:
+                pass
+
+            def setSourceAlphaBlendFactor_(self, _f) -> None:
+                pass
+
+            def setDestinationRGBBlendFactor_(self, _f) -> None:
+                pass
+
+            def setDestinationAlphaBlendFactor_(self, _f) -> None:
+                pass
+
+        class _FakeAttachments:
+            def objectAtIndexedSubscript_(self, _idx: int):
+                return _FakeColorAttach()
+
+        class _FakePipelineDescriptor:
+            def __init__(self) -> None:
+                self.vertex_fn = None
+                self.fragment_fn = None
+
+            @classmethod
+            def alloc(cls):
+                return cls()
+
+            def init(self):
+                return self
+
+            def setVertexFunction_(self, fn) -> None:
+                self.vertex_fn = fn
+
+            def setFragmentFunction_(self, fn) -> None:
+                self.fragment_fn = fn
+
+            def colorAttachments(self):
+                return _FakeAttachments()
+
+        class _CompileDevice:
+            def __init__(self) -> None:
+                self.compiled_sources: list[str] = []
+                self.libraries: list[_FakeLibrary] = []
+                self.pipelines: list[tuple[object, object]] = []
+
+            def newCommandQueue(self):
+                return object()
+
+            def newLibraryWithSource_options_error_(self, source: str, _options, _error):
+                self.compiled_sources.append(source)
+                lib = _FakeLibrary(source)
+                self.libraries.append(lib)
+                return (lib, None)
+
+            def newRenderPipelineStateWithDescriptor_error_(self, desc, _error):
+                pso = (desc.vertex_fn, desc.fragment_fn)
+                self.pipelines.append(pso)
+                return (pso, None)
+
+        device = _CompileDevice()
+        fake_metal = types.SimpleNamespace(
+            MTLCreateSystemDefaultDevice=lambda: device,
+            MTLRenderPipelineDescriptor=_FakePipelineDescriptor,
+        )
+        fake_objc = types.SimpleNamespace(
+            registerMetaDataForSelector=lambda *_a, **_kw: None,
+            autorelease_pool=lambda: contextlib.nullcontext(),
+        )
+
+        backend = mst.MacOSMetalSceneBackend(window_system=_CompileWindowSystem())
+        with (
+            unittest.mock.patch.dict("sys.modules", {"Metal": fake_metal, "objc": fake_objc}),
+            unittest.mock.patch.object(mst, "_create_sampler", return_value="smp"),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            backend.initialize(320, 200, "test")
+
+        self.assertEqual(
+            len(device.compiled_sources),
+            1,
+            f"expected _SCENE_MSL to compile once per initialize(), got {len(device.compiled_sources)}",
+        )
+        self.assertEqual(device.compiled_sources[0], mst._SCENE_MSL)
+        self.assertEqual(
+            device.pipelines,
+            [
+                ("fn:rect_vertex", "fn:rect_fragment"),
+                ("fn:circle_vertex", "fn:circle_fragment"),
+                ("fn:rounded_rect_vertex", "fn:rounded_rect_fragment"),
+                ("fn:textured_vertex", "fn:textured_fragment"),
+                ("fn:glyph_vertex", "fn:glyph_fragment"),
+            ],
+        )
+        self.assertIsNotNone(backend._state)
+        self.assertEqual(backend._state.rect_pipeline_state, ("fn:rect_vertex", "fn:rect_fragment"))
+        self.assertEqual(backend._state.atlas_pipeline_state, ("fn:glyph_vertex", "fn:glyph_fragment"))
+
+    def test_compile_pipeline_supports_custom_source_string(self) -> None:
+        class _FakeLibrary:
+            def newFunctionWithName_(self, name: str):
+                return f"fn:{name}"
+
+        class _FakeColorAttach:
+            def __getattr__(self, _name):
+                return lambda *_a, **_kw: None
+
+        class _FakePipelineDescriptor:
+            @classmethod
+            def alloc(cls):
+                return cls()
+
+            def init(self):
+                return self
+
+            def setVertexFunction_(self, fn) -> None:
+                self.vertex_fn = fn
+
+            def setFragmentFunction_(self, fn) -> None:
+                self.fragment_fn = fn
+
+            def colorAttachments(self):
+                return types.SimpleNamespace(objectAtIndexedSubscript_=lambda _i: _FakeColorAttach())
+
+        compiled: list[str] = []
+
+        class _CustomDevice:
+            def newLibraryWithSource_options_error_(self, source: str, _options, _error):
+                compiled.append(source)
+                return (_FakeLibrary(), None)
+
+            def newRenderPipelineStateWithDescriptor_error_(self, desc, _error):
+                return ((desc.vertex_fn, desc.fragment_fn), None)
+
+        fake_metal = types.SimpleNamespace(MTLRenderPipelineDescriptor=_FakePipelineDescriptor)
+        layer = types.SimpleNamespace(pixelFormat=lambda: 80)
+        custom_msl = "// custom shader source"
+
+        with unittest.mock.patch.dict("sys.modules", {"Metal": fake_metal}):
+            pso = mst._compile_pipeline(_CustomDevice(), layer, "custom_v", "custom_f", source=custom_msl)
+
+        self.assertEqual(compiled, [custom_msl])
+        self.assertEqual(pso, ("fn:custom_v", "fn:custom_f"))
+
+
+
 if __name__ == "__main__":
     unittest.main()
