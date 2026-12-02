@@ -260,6 +260,12 @@ def main() -> None:
     run.add_argument("--energy-power-critical-w", type=float, default=25.0)
     run.add_argument("--energy-critical-streak", type=int, default=30)
     run.add_argument("--audit-sqlite", type=Path, default=None, help="Path to write performance audit events.")
+    run.add_argument(
+        "--audit-jsonl",
+        type=Path,
+        default=None,
+        help="Path to write structured JSONL audit events.",
+    )
 
     build_web = subparsers.add_parser("build-web", help="Build a static browser-side web app")
     build_web.add_argument("app_dir", type=Path, help="Path to the app directory (containing app.toml)")
@@ -553,8 +559,8 @@ def main() -> None:
             from luvatrix_core.platform.macos.sensors import make_default_macos_sensor_providers
             providers = make_default_macos_sensor_providers()
 
-        sensors = SensorManagerThread(providers=providers)
-        audit_logger = _build_audit_sink(args.audit_sqlite)
+        audit_logger = _build_audit_sink(args.audit_sqlite, args.audit_jsonl)
+        sensors = SensorManagerThread(providers=providers, audit_logger=audit_logger)
 
         try:
             sensors.start()
@@ -715,6 +721,10 @@ def main() -> None:
             )
         finally:
             sensors.stop()
+            audit_sink = getattr(audit_logger, "__self__", None)
+            close_audit = getattr(audit_sink, "close", None)
+            if callable(close_audit):
+                close_audit()
 
 
 def _resolve_target_fps(fps_arg: int | None) -> int:
@@ -736,11 +746,20 @@ def _resolve_presentation_mode(render: str, mode: str | None) -> PresentationMod
     return PresentationMode.STRETCH
 
 
-def _build_audit_sink(audit_sqlite: Path | None):
+def _build_audit_sink(audit_sqlite: Path | None, audit_jsonl: Path | None = None):
+    sinks = []
     if audit_sqlite is not None:
         from luvatrix_core.core.audit import SQLiteAuditSink
-        return SQLiteAuditSink(audit_sqlite).append
-    return None
+        sinks.append(SQLiteAuditSink(audit_sqlite))
+    if audit_jsonl is not None:
+        from luvatrix_core.core.audit import JsonlAuditSink
+        sinks.append(JsonlAuditSink(audit_jsonl))
+    if not sinks:
+        return None
+    if len(sinks) == 1:
+        return sinks[0].log
+    from luvatrix_core.core.audit import CompositeAuditSink
+    return CompositeAuditSink(sinks).log
 
 
 def _build_energy_safety(args, sensors: SensorManagerThread, audit_logger):

@@ -180,10 +180,9 @@ Audit sink classes:
 1. SQLite (`SQLiteAuditSink.log`)
 2. JSONL (`JsonlAuditSink.log`)
 
-The CLI exposes `--audit-sqlite` on `run-app`. It does not expose `--audit-jsonl`
-or an `audit-report` subcommand. `run-app` currently passes
-`SQLiteAuditSink.append`, and the sink implements `log`, so that flag does not
-record events until the callback matches `log`. JSONL remains a library sink.
+The CLI exposes `--audit-sqlite` and `--audit-jsonl` on `run-app` (either or
+both may be passed; when both are supplied, events fan out to both sinks via
+`CompositeAuditSink.log`). It does not expose an `audit-report` subcommand.
 
 Audit events include capability and sensor security decisions.
 

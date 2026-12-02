@@ -28,7 +28,7 @@ Audit to SQLite:
 uv run --python 3.14+freethreaded python main.py run-app examples/app_protocol/input_sensor_logger --render headless --ticks 120 --audit-sqlite ./.luvatrix/audit.db
 ```
 
-There is no `audit-report` subcommand and no `--audit-jsonl` flag. `SQLiteAuditSink` and `JsonlAuditSink` both record through `.log`. `run-app --audit-sqlite` currently binds `.append`, so the CLI flag does not write audit rows until that callback uses `.log`. Summaries are available on the sink objects in `luvatrix_core/core/audit.py`, not through the CLI.
+There is no `audit-report` subcommand. `run-app` accepts `--audit-sqlite <path>` and `--audit-jsonl <path>` (either or both), writing through `SQLiteAuditSink.log` and `JsonlAuditSink.log`. Summaries are available on the sink objects in `luvatrix_core/core/audit.py`, not through the CLI.
 
 Energy safety warn mode:
 
