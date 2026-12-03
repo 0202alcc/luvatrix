@@ -566,7 +566,10 @@ class TestIOSNativeTemplateContractsAndParity:
             "WKUIDelegate",
             "WKWebsiteDataStore.default()",
             "WKWebsiteDataStore.nonPersistent()",
-            "safeAreaLayoutGuide",
+            # fill_window pins to the host view edges (edge-to-edge); safe-area
+            # padding is applied in-page via env(safe-area-inset-*).
+            "hostView.topAnchor",
+            "contentInsetAdjustmentBehavior",
             "allowsBackForwardNavigationGestures",
             "#available(iOS 16.4, *)",
             "isInspectable",

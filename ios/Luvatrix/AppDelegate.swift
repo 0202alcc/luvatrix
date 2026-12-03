@@ -505,13 +505,16 @@ final class LuvatrixTouchCaptureView: UIView {
 
     func attachWindowAndStartRuntimeIfNeeded(for windowScene: UIWindowScene) -> UIWindow {
         let window = UIWindow(windowScene: windowScene)
-        let rootVC = UIViewController()
+        let rootVC = LuvatrixRootViewController()
+        // Dark chrome so edge-to-edge WKWebView never flashes white under the
+        // status bar / home indicator before the page paints.
         rootVC.view.backgroundColor = UIColor(
-            red: 250.0 / 255.0,
-            green: 250.0 / 255.0,
-            blue: 250.0 / 255.0,
+            red: 28.0 / 255.0,
+            green: 28.0 / 255.0,
+            blue: 28.0 / 255.0,
             alpha: 1.0
         )
+        window.backgroundColor = rootVC.view.backgroundColor
         window.rootViewController = rootVC
         window.makeKeyAndVisible()
         self.window = window
@@ -634,6 +637,26 @@ final class LuvatrixTouchCaptureView: UIView {
 
     func applicationDidBecomeActive(_ application: UIApplication) {
         handleDidBecomeActive()
+    }
+}
+
+/// Root VC for the Metal + WKWebView host. Forces a light status bar over dark chrome.
+@MainActor
+@objc class LuvatrixRootViewController: UIViewController {
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        .lightContent
+    }
+
+    override var prefersStatusBarHidden: Bool {
+        false
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        // Let child WKWebViews paint under the status bar / home indicator.
+        edgesForExtendedLayout = .all
+        extendedLayoutIncludesOpaqueBars = true
+        additionalSafeAreaInsets = .zero
     }
 }
 
