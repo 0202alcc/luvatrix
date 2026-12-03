@@ -46,6 +46,17 @@ _IOS_SIMULATOR_GUI_CANDIDATES: tuple[str, ...] = (
 )
 
 
+def ios_should_attach_scene_target(render_mode: str) -> bool:
+    """Whether the iOS runner should construct an ``IOSMetalSceneTarget``.
+
+    Android already attaches a scene target for both ``auto`` and ``scene``.
+    iOS historically only did so for exact ``scene``, so ``auto`` (the default
+    launch-config value) fell through to the matrix bitmap path — ALL-CAPS
+    3×5 debug glyphs instead of FreeType/Switzer scene text.
+    """
+    return str(render_mode or "auto").strip().lower() in ("auto", "scene")
+
+
 @dataclass(frozen=True)
 class _IOSAppBranding:
     display_name: str = _DEFAULT_IOS_DISPLAY_NAME
@@ -800,7 +811,7 @@ def run_loop(app_dir: str) -> None:
             height=_layer_height,
             backend=IOSMetalSceneBackend(window_system=ws, bar_color_rgba=bar_color),
         )
-        if render_mode == "scene"
+        if ios_should_attach_scene_target(render_mode)
         else None
     )
     ios_fps_default = "60" if render_mode == "matrix" else "120"
@@ -930,7 +941,9 @@ def _run_ios_simulator(
     import shutil
     _ = low_latency_mode
 
-    ios_dir = _resolve_ios_project(app_dir, native_project_dir)
+    # Always absolute: relative ``--native-project ios`` + ``cwd=ios_dir`` made
+    # ``-project ios/Luvatrix.xcodeproj`` resolve to ``ios/ios/...`` and fail.
+    ios_dir = _resolve_ios_project(app_dir, native_project_dir).resolve()
     derived_data_dir = ios_dir / ".build"
     packages_dir = _ios_packages_dir(ios_dir, "simulator")
     _ensure_ios_numpy_available(ios_dir, "simulator")
@@ -979,7 +992,7 @@ def _run_ios_simulator(
             f"LUVATRIX_DISPLAY_NAME={branding.display_name}",
         ],
         check=True,
-        cwd=ios_dir,
+        cwd=str(ios_dir),
     )
 
     app_path = derived_data_dir / "Build" / "Products" / "Debug-iphonesimulator" / "Luvatrix.app"
@@ -1645,7 +1658,7 @@ def _run_ios_device(
     import shutil
     _ = low_latency_mode
 
-    ios_dir = _resolve_ios_project(app_dir, native_project_dir)
+    ios_dir = _resolve_ios_project(app_dir, native_project_dir).resolve()
     packages_dir = _ios_packages_dir(ios_dir, "device")
     _ensure_ios_numpy_available(ios_dir, "device")
 

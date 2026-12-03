@@ -243,13 +243,24 @@ private final class _ManagedWebView: NSObject, WKNavigationDelegate, WKUIDelegat
         }
     }
 
+    private func preferredHostView(for rootVC: UIViewController) -> UIView? {
+        // Prefer the UIWindow so the sheet sits above the CAMetalLayer hosted on
+        // rootVC.view (same pattern as the HDI touch view). Fall back to the VC
+        // view when the window is not ready yet.
+        if let window = rootVC.view?.window {
+            return window
+        }
+        return rootVC.view
+    }
+
     private func attachToRootViewController() {
-        guard let rootVC = Self.rootViewController(), let hostView = rootVC.view else {
+        guard let rootVC = Self.rootViewController(),
+              let hostView = preferredHostView(for: rootVC)
+        else {
             print("[ios-webview] warning: rootViewController unavailable when attaching WKWebView")
             return
         }
         let bgColor = _WebViewPolicy.parseColor(config.backgroundColorHex)
-        hostView.backgroundColor = bgColor
         webView.isOpaque = true
         webView.backgroundColor = bgColor
         webView.scrollView.backgroundColor = bgColor
@@ -259,11 +270,12 @@ private final class _ManagedWebView: NSObject, WKNavigationDelegate, WKUIDelegat
 
         if config.fillWindow {
             webView.translatesAutoresizingMaskIntoConstraints = false
+            let guide = hostView.safeAreaLayoutGuide
             NSLayoutConstraint.activate([
-                webView.topAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.topAnchor),
-                webView.bottomAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.bottomAnchor),
-                webView.leadingAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.leadingAnchor),
-                webView.trailingAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.trailingAnchor),
+                webView.topAnchor.constraint(equalTo: guide.topAnchor),
+                webView.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
+                webView.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+                webView.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
             ])
         } else {
             webView.translatesAutoresizingMaskIntoConstraints = true
@@ -274,6 +286,29 @@ private final class _ManagedWebView: NSObject, WKNavigationDelegate, WKUIDelegat
                 height: config.height
             )
         }
+    }
+
+    func bringToFront() {
+        guard let rootVC = Self.rootViewController(),
+              let preferred = preferredHostView(for: rootVC)
+        else {
+            return
+        }
+        if webView.superview !== preferred {
+            webView.removeFromSuperview()
+            preferred.addSubview(webView)
+            if !config.fillWindow {
+                webView.translatesAutoresizingMaskIntoConstraints = true
+                webView.frame = CGRect(
+                    x: config.x,
+                    y: config.y,
+                    width: config.width,
+                    height: config.height
+                )
+            }
+        }
+        preferred.bringSubviewToFront(webView)
+        webView.isHidden = false
     }
 
     private func installObservers() {
@@ -706,6 +741,11 @@ private final class _MainActorWebViewStore {
 /// Native iOS WKWebView host bridge callable from Python (via rubicon-objc)
 /// on the background `run_loop` thread while keeping all UIKit/WebKit access
 /// on `DispatchQueue.main` without blocking the Python GIL.
+private final class _CookieJSONBox: @unchecked Sendable {
+    var value: String = "[]"
+    var ok: Bool = false
+}
+
 @objc(LuvatrixWebViewBridge)
 public final class LuvatrixWebViewBridge: NSObject, @unchecked Sendable {
     @objc public static let shared = LuvatrixWebViewBridge()
@@ -714,9 +754,87 @@ public final class LuvatrixWebViewBridge: NSObject, @unchecked Sendable {
     private var nextId: Int = 1
     private var snapshots: [String: _WebViewSnapshot] = [:]
     private var pendingEvents: [[String: String]] = []
+    private var cookieCache: [String: String] = [:]
 
     private override init() {
         super.init()
+    }
+
+    private static func serializeCookies(_ cookies: [HTTPCookie]) -> String {
+        let payload: [[String: Any]] = cookies.map { cookie in
+            var item: [String: Any] = [
+                "name": cookie.name,
+                "value": cookie.value,
+                "domain": cookie.domain,
+                "path": cookie.path,
+                "secure": cookie.isSecure,
+                "httpOnly": cookie.isHTTPOnly,
+                "sameSite": "",
+            ]
+            if let policy = cookie.sameSitePolicy {
+                // HTTPCookieStringPolicy is a typed NSString enum — not case .lax/.strict.
+                if policy == .sameSiteLax {
+                    item["sameSite"] = "Lax"
+                } else if policy == .sameSiteStrict {
+                    item["sameSite"] = "Strict"
+                } else if policy.rawValue.lowercased() == "none" {
+                    item["sameSite"] = "None"
+                }
+            }
+            if let expires = cookie.expiresDate {
+                item["expiresDate"] = expires.timeIntervalSince1970
+            } else {
+                item["expiresDate"] = NSNull()
+            }
+            return item
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
+              let text = String(data: data, encoding: .utf8) else {
+            return "[]"
+        }
+        return text
+    }
+
+    private static func httpCookie(from dict: [String: Any]) -> HTTPCookie? {
+        guard let name = dict["name"] as? String,
+              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        var props: [HTTPCookiePropertyKey: Any] = [
+            .name: name,
+            .value: (dict["value"] as? String) ?? "",
+            .path: {
+                let path = (dict["path"] as? String) ?? "/"
+                return path.isEmpty ? "/" : path
+            }(),
+        ]
+        if let domain = dict["domain"] as? String, !domain.isEmpty {
+            props[.domain] = domain
+        }
+        if let secure = dict["secure"] as? Bool, secure {
+            props[.secure] = "TRUE"
+        }
+        if let httpOnly = dict["httpOnly"] as? Bool, httpOnly {
+            props[HTTPCookiePropertyKey("HttpOnly")] = "TRUE"
+        }
+        if let sameSite = dict["sameSite"] as? String {
+            switch sameSite.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "lax":
+                props[.sameSitePolicy] = "lax"
+            case "strict":
+                props[.sameSitePolicy] = "strict"
+            case "none":
+                props[.sameSitePolicy] = "none"
+            default:
+                break
+            }
+        }
+        if let expires = dict["expiresDate"] as? Double {
+            props[.expires] = Date(timeIntervalSince1970: expires)
+        } else if let expiresNumber = dict["expiresDate"] as? NSNumber {
+            props[.expires] = Date(timeIntervalSince1970: expiresNumber.doubleValue)
+        }
+        return HTTPCookie(properties: props)
     }
 
     private func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
@@ -871,6 +989,13 @@ public final class LuvatrixWebViewBridge: NSObject, @unchecked Sendable {
         }
     }
 
+    @objc(bringToFront:)
+    public func bringToFront(_ viewId: String) {
+        onMain {
+            _MainActorWebViewStore.shared.views[viewId]?.bringToFront()
+        }
+    }
+
     @objc(destroy:)
     public func destroy(_ viewId: String) {
         stateLock.lock()
@@ -916,4 +1041,306 @@ public final class LuvatrixWebViewBridge: NSObject, @unchecked Sendable {
         }
         return text
     }
+
+    @objc(getCookiesJson:)
+    public func getCookiesJson(_ viewId: String) -> String {
+        // Never block the UIKit main thread waiting on getAllCookies.
+        if Thread.isMainThread {
+            stateLock.lock()
+            let cached = cookieCache[viewId] ?? "[]"
+            stateLock.unlock()
+            MainActor.assumeIsolated {
+                refreshCookieCache(viewId: viewId)
+            }
+            return cached
+        }
+
+        let box = _CookieJSONBox()
+        let sem = DispatchSemaphore(value: 0)
+        onMain { [weak self] in
+            guard let self else {
+                box.value = "[]"
+                sem.signal()
+                return
+            }
+            guard let managed = _MainActorWebViewStore.shared.views[viewId] else {
+                box.value = "[]"
+                sem.signal()
+                return
+            }
+            managed.webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
+                let json = Self.serializeCookies(cookies)
+                box.value = json
+                self.stateLock.lock()
+                self.cookieCache[viewId] = json
+                self.stateLock.unlock()
+                sem.signal()
+            }
+        }
+        _ = sem.wait(timeout: .now() + 5.0)
+        return box.value
+    }
+
+    @objc(setCookieJson:json:)
+    public func setCookieJson(_ viewId: String, json: String) -> Bool {
+        guard let data = json.data(using: .utf8),
+              let raw = try? JSONSerialization.jsonObject(with: data, options: []),
+              let dict = raw as? [String: Any],
+              let cookie = Self.httpCookie(from: dict) else {
+            return false
+        }
+
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated {
+                guard let managed = _MainActorWebViewStore.shared.views[viewId] else {
+                    return false
+                }
+                managed.webView.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
+                refreshCookieCache(viewId: viewId)
+                return true
+            }
+        }
+
+        let box = _CookieJSONBox()
+        let sem = DispatchSemaphore(value: 0)
+        onMain { [weak self] in
+            guard let self else {
+                box.ok = false
+                sem.signal()
+                return
+            }
+            guard let managed = _MainActorWebViewStore.shared.views[viewId] else {
+                box.ok = false
+                sem.signal()
+                return
+            }
+            managed.webView.configuration.websiteDataStore.httpCookieStore.setCookie(cookie) {
+                MainActor.assumeIsolated {
+                    self.refreshCookieCache(viewId: viewId)
+                }
+                box.ok = true
+                sem.signal()
+            }
+        }
+        _ = sem.wait(timeout: .now() + 5.0)
+        return box.ok
+    }
+
+    @MainActor
+    private func refreshCookieCache(viewId: String) {
+        guard let managed = _MainActorWebViewStore.shared.views[viewId] else {
+            stateLock.lock()
+            cookieCache.removeValue(forKey: viewId)
+            stateLock.unlock()
+            return
+        }
+        managed.webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
+            guard let self else { return }
+            let json = Self.serializeCookies(cookies)
+            self.stateLock.lock()
+            self.cookieCache[viewId] = json
+            self.stateLock.unlock()
+        }
+    }
+
+    @objc(createTextField:)
+    public func createTextField(_ configJson: String) -> String {
+        guard let data = configJson.data(using: .utf8),
+              let raw = try? JSONSerialization.jsonObject(with: data, options: []),
+              let dict = raw as? [String: Any] else {
+            return ""
+        }
+        let fieldId = (dict["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedId = (fieldId?.isEmpty == false) ? fieldId! : "tf-\(UUID().uuidString)"
+        let x = (dict["x"] as? NSNumber)?.doubleValue ?? 0.0
+        let y = (dict["y"] as? NSNumber)?.doubleValue ?? 0.0
+        let width = (dict["width"] as? NSNumber)?.doubleValue ?? 120.0
+        let height = (dict["height"] as? NSNumber)?.doubleValue ?? 40.0
+        let placeholder = (dict["placeholder"] as? String) ?? ""
+        let value = (dict["value"] as? String) ?? ""
+        let frame = CGRect(x: x, y: y, width: max(1.0, width), height: max(1.0, height))
+
+        onMain { [weak self] in
+            guard let self else { return }
+            let managed = _ManagedTextField(
+                fieldId: resolvedId,
+                frame: frame,
+                placeholder: placeholder,
+                value: value,
+                bridge: self
+            )
+            _MainActorTextFieldStore.shared.fields[resolvedId] = managed
+        }
+        return resolvedId
+    }
+
+    @objc(setTextFieldValue:value:)
+    public func setTextFieldValue(_ fieldId: String, value: String) {
+        onMain {
+            _MainActorTextFieldStore.shared.fields[fieldId]?.setValue(value)
+        }
+    }
+
+    @objc(textFieldValue:)
+    public func textFieldValue(_ fieldId: String) -> String {
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated {
+                _MainActorTextFieldStore.shared.fields[fieldId]?.value() ?? ""
+            }
+        }
+        let box = _CookieJSONBox()
+        let sem = DispatchSemaphore(value: 0)
+        onMain {
+            box.value = _MainActorTextFieldStore.shared.fields[fieldId]?.value() ?? ""
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 2.0)
+        return box.value
+    }
+
+    @objc(setTextFieldFrame:x:y:width:height:)
+    public func setTextFieldFrame(_ fieldId: String, x: Double, y: Double, width: Double, height: Double) {
+        onMain {
+            _MainActorTextFieldStore.shared.fields[fieldId]?.setFrame(x: x, y: y, width: width, height: height)
+        }
+    }
+
+    @objc(setTextFieldVisible:visible:)
+    public func setTextFieldVisible(_ fieldId: String, visible: Bool) {
+        onMain {
+            _MainActorTextFieldStore.shared.fields[fieldId]?.setVisible(visible)
+        }
+    }
+
+    @objc(focusTextField:)
+    public func focusTextField(_ fieldId: String) {
+        onMain {
+            _MainActorTextFieldStore.shared.fields[fieldId]?.focus()
+        }
+    }
+
+    @objc(resignTextField:)
+    public func resignTextField(_ fieldId: String) {
+        onMain {
+            _MainActorTextFieldStore.shared.fields[fieldId]?.resign()
+        }
+    }
+
+    @objc(destroyTextField:)
+    public func destroyTextField(_ fieldId: String) {
+        onMain {
+            if let managed = _MainActorTextFieldStore.shared.fields.removeValue(forKey: fieldId) {
+                managed.destroy()
+            }
+        }
+    }
+
 }
+
+
+
+// MARK: - Native UITextField bridge (composer)
+
+@MainActor
+private final class _MainActorTextFieldStore {
+    static let shared = _MainActorTextFieldStore()
+    var fields: [String: _ManagedTextField] = [:]
+}
+
+@MainActor
+private final class _ManagedTextField: NSObject, UITextFieldDelegate {
+    let fieldId: String
+    let textField: UITextField
+    private weak var bridge: LuvatrixWebViewBridge?
+    private var logicalFrame: CGRect
+
+    init(fieldId: String, frame: CGRect, placeholder: String, value: String, bridge: LuvatrixWebViewBridge) {
+        self.fieldId = fieldId
+        self.bridge = bridge
+        self.logicalFrame = frame
+        let field = UITextField(frame: frame)
+        field.borderStyle = .roundedRect
+        field.autocapitalizationType = .sentences
+        field.autocorrectionType = .yes
+        field.returnKeyType = .send
+        field.font = UIFont.systemFont(ofSize: 16.0) // avoid focus zoom
+        field.textColor = UIColor(white: 0.95, alpha: 1.0)
+        field.backgroundColor = UIColor(red: 36.0/255.0, green: 36.0/255.0, blue: 36.0/255.0, alpha: 1.0)
+        field.attributedPlaceholder = NSAttributedString(
+            string: placeholder,
+            attributes: [.foregroundColor: UIColor(white: 0.55, alpha: 1.0)]
+        )
+        field.text = value
+        field.keyboardAppearance = .dark
+        self.textField = field
+        super.init()
+        field.delegate = self
+        field.addTarget(self, action: #selector(editingChanged), for: .editingChanged)
+        attach()
+    }
+
+    private func preferredHostView() -> UIView? {
+        guard let rootVC = _ManagedWebView.rootViewController() else { return nil }
+        return rootVC.view?.window ?? rootVC.view
+    }
+
+    private func attach() {
+        guard let host = preferredHostView() else { return }
+        host.addSubview(textField)
+        host.bringSubviewToFront(textField)
+    }
+
+    func setFrame(x: Double, y: Double, width: Double, height: Double) {
+        logicalFrame = CGRect(x: x, y: y, width: width, height: height)
+        textField.frame = logicalFrame
+    }
+
+    func setVisible(_ visible: Bool) {
+        textField.isHidden = !visible
+        if visible {
+            preferredHostView()?.bringSubviewToFront(textField)
+        }
+    }
+
+    func setValue(_ value: String) {
+        textField.text = value
+    }
+
+    func value() -> String {
+        textField.text ?? ""
+    }
+
+    func focus() {
+        preferredHostView()?.bringSubviewToFront(textField)
+        textField.becomeFirstResponder()
+    }
+
+    func resign() {
+        textField.resignFirstResponder()
+    }
+
+    func destroy() {
+        textField.delegate = nil
+        textField.removeTarget(self, action: #selector(editingChanged), for: .editingChanged)
+        textField.removeFromSuperview()
+    }
+
+    @objc private func editingChanged() {
+        bridge?.enqueueEvent([
+            "type": "text_change",
+            "view_id": fieldId,
+            "value": textField.text ?? "",
+        ])
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        bridge?.enqueueEvent([
+            "type": "text_submit",
+            "view_id": fieldId,
+            "value": textField.text ?? "",
+        ])
+        return true
+    }
+}
+
+

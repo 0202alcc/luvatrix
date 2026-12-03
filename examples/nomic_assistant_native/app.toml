@@ -1,0 +1,38 @@
+app_id = "ai.nomic.drive.assistant.native"
+protocol_version = "3"
+entrypoint = "app_main:create"
+platform_support = ["ios"]
+required_capabilities = [
+  "window.write",
+  "secrets.app",
+]
+optional_capabilities = [
+  "hdi.keyboard",
+  "hdi.mouse",
+  "hdi.trackpad",
+  "storage.app",
+  "network.any",
+]
+
+[display]
+native_width = 393
+native_height = 852
+bar_color_rgba = [241, 241, 236, 255]
+default_coordinate_frame = "screen_tl"
+title = "Nomic Assistant"
+icon = "assets/icon.png"
+
+[render]
+preferred = "scene"
+fallbacks = ["scene", "matrix"]
+
+[install]
+display_name = "Nomic Assistant Native"
+bundle_id = "ai.nomic.drive.assistant.native"
+icon = "assets/icon.png"
+titlebar_style = "default"
+category = "public.app-category.productivity"
+assets = ["assets/icon.png"]
+
+[mcp]
+enabled = true

@@ -7,8 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		083667DECEB337640A94101F /* LuvatrixStorageSecretsBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AC51A3A0D43A1010CD32F51 /* LuvatrixStorageSecretsBridge.swift */; };
 		218CECE1EC57342B65652098 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8896C28887D187CDBCA8354 /* main.swift */; };
 		3BD473B88644598961F63601 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61213F89A6A4DE3D03CF454E /* AppDelegate.swift */; };
+		842BE8DAA774F72EE03DC912 /* LuvatrixWebViewBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F64C3C7B8F0A2063CFAF26E /* LuvatrixWebViewBridge.swift */; };
+		8903BF1FE80AE70C55B96263 /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 00911C019DB1A89D1550A2A7 /* WebKit.framework */; };
 		9405EB3E653CCC3FC3F7E47C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 7921384591E0C229DDE5A73F /* Assets.xcassets */; };
 		A643FDDC3C673D390556E8A0 /* PythonSupport.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = B9A630BDAACD3E769650BB30 /* PythonSupport.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		BF82641C8F296ED6B17C5F97 /* PythonBridge.m in Sources */ = {isa = PBXBuildFile; fileRef = 3E16DB9766E14E9B259B1994 /* PythonBridge.m */; };
@@ -30,12 +33,15 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		00911C019DB1A89D1550A2A7 /* WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WebKit.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT; };
+		3AC51A3A0D43A1010CD32F51 /* LuvatrixStorageSecretsBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LuvatrixStorageSecretsBridge.swift; sourceTree = "<group>"; };
 		3E16DB9766E14E9B259B1994 /* PythonBridge.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = PythonBridge.m; sourceTree = "<group>"; };
 		4C62DEFF7E6DFFF3E7D0DA68 /* Luvatrix.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Luvatrix.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		595633B91D1538CB963D417E /* Luvatrix.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Luvatrix.entitlements; sourceTree = "<group>"; };
 		61213F89A6A4DE3D03CF454E /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		6D816955E6279DE6449BB05D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		7921384591E0C229DDE5A73F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		8F64C3C7B8F0A2063CFAF26E /* LuvatrixWebViewBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LuvatrixWebViewBridge.swift; sourceTree = "<group>"; };
 		93343642DC49F4C2FAE37C34 /* PythonBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = PythonBridge.h; sourceTree = "<group>"; };
 		B8896C28887D187CDBCA8354 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
 		B9A630BDAACD3E769650BB30 /* PythonSupport.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = PythonSupport.xcframework; path = Python/PythonSupport.xcframework; sourceTree = "<group>"; };
@@ -48,6 +54,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				CA1FEFCCAB0AEDAA285FC64D /* PythonSupport.xcframework in Frameworks */,
+				8903BF1FE80AE70C55B96263 /* WebKit.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -58,6 +65,7 @@
 			isa = PBXGroup;
 			children = (
 				B9A630BDAACD3E769650BB30 /* PythonSupport.xcframework */,
+				00911C019DB1A89D1550A2A7 /* WebKit.framework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -79,6 +87,8 @@
 				6D816955E6279DE6449BB05D /* Info.plist */,
 				C2F2377D7C94E7D7754E0095 /* Luvatrix-Bridging-Header.h */,
 				595633B91D1538CB963D417E /* Luvatrix.entitlements */,
+				3AC51A3A0D43A1010CD32F51 /* LuvatrixStorageSecretsBridge.swift */,
+				8F64C3C7B8F0A2063CFAF26E /* LuvatrixWebViewBridge.swift */,
 				B8896C28887D187CDBCA8354 /* main.swift */,
 				93343642DC49F4C2FAE37C34 /* PythonBridge.h */,
 				3E16DB9766E14E9B259B1994 /* PythonBridge.m */,
@@ -184,7 +194,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -e\nREPO_ROOT=\"$(cd \"$PROJECT_DIR/..\" && pwd)\"\nif [ \"$PLATFORM_NAME\" = \"iphonesimulator\" ]; then\n  PY_PACKAGES_DIR=\"$PROJECT_DIR/PyPackages-simulator\"\nelse\n  PY_PACKAGES_DIR=\"$PROJECT_DIR/PyPackages-device\"\nfi\nif [ ! -d \"$PY_PACKAGES_DIR\" ]; then\n  PY_PACKAGES_DIR=\"$PROJECT_DIR/PyPackages\"\nfi\n# Always sync local luvatrix packages from the live repo so edits are picked up\n# without re-running setup_ios.sh.\nrsync -a --delete \\\n  --exclude \"__pycache__\" --exclude \"*.pyc\" \\\n  \"$REPO_ROOT/luvatrix/\" \\\n  \"$PY_PACKAGES_DIR/luvatrix/\"\nrsync -a --delete \\\n  --exclude \"__pycache__\" --exclude \"*.pyc\" \\\n  \"$REPO_ROOT/luvatrix_core/\" \\\n  \"$PY_PACKAGES_DIR/luvatrix_core/\"\nrsync -a --delete \\\n  --exclude \"__pycache__\" --exclude \"*.pyc\" \\\n  \"$REPO_ROOT/luvatrix_ui/\" \\\n  \"$PY_PACKAGES_DIR/luvatrix_ui/\"\nSRC=\"$PY_PACKAGES_DIR\"\nDST=\"$BUILT_PRODUCTS_DIR/$PRODUCT_NAME.app/PyPackages\"\nrsync -a --delete \"$SRC/\" \"$DST/\"\n# Xcode direct-run fallback. The CLI overwrites this in its temp bundle\n# with the requested app directory before installing.\nif [ -d \"$REPO_ROOT/examples/full_suite_interactive\" ]; then\n  rsync -a --delete \\\n    --exclude \"__pycache__\" --exclude \"*.pyc\" \\\n    \"$REPO_ROOT/examples/full_suite_interactive/\" \\\n    \"$DST/luvatrix_app/\"\nfi\nif [ \"${LUVATRIX_IMPORT_PROBE:-0}\" = \"1\" ]; then\n  echo \"1\" > \"$BUILT_PRODUCTS_DIR/$PRODUCT_NAME.app/LuvatrixImportProbe\"\nelse\n  rm -f \"$BUILT_PRODUCTS_DIR/$PRODUCT_NAME.app/LuvatrixImportProbe\"\nfi\n";
+			shellScript = "set -e\nREPO_ROOT=\"$(cd \"$PROJECT_DIR/..\" && pwd)\"\nif [ \"$PLATFORM_NAME\" = \"iphonesimulator\" ]; then\n  PY_PACKAGES_DIR=\"$PROJECT_DIR/PyPackages-simulator\"\nelse\n  PY_PACKAGES_DIR=\"$PROJECT_DIR/PyPackages-device\"\nfi\nif [ ! -d \"$PY_PACKAGES_DIR\" ]; then\n  PY_PACKAGES_DIR=\"$PROJECT_DIR/PyPackages\"\nfi\n# Always sync local luvatrix packages from the live repo so edits are picked up\n# without re-running setup_ios.sh.\nrsync -a --delete \\\n  --exclude \"__pycache__\" --exclude \"*.pyc\" \\\n  \"$REPO_ROOT/luvatrix/\" \\\n  \"$PY_PACKAGES_DIR/luvatrix/\"\nrsync -a --delete \\\n  --exclude \"__pycache__\" --exclude \"*.pyc\" \\\n  \"$REPO_ROOT/luvatrix_core/\" \\\n  \"$PY_PACKAGES_DIR/luvatrix_core/\"\nrsync -a --delete \\\n  --exclude \"__pycache__\" --exclude \"*.pyc\" \\\n  \"$REPO_ROOT/luvatrix_ui/\" \\\n  \"$PY_PACKAGES_DIR/luvatrix_ui/\"\nSRC=\"$PY_PACKAGES_DIR\"\nDST=\"$BUILT_PRODUCTS_DIR/$PRODUCT_NAME.app/PyPackages\"\nrsync -a --delete \"$SRC/\" \"$DST/\"\n# Xcode direct-run fallback. Only populate full_suite_interactive when\n# no app was synced into PyPackages/luvatrix_app by the CLI.\nif [ ! -f \"$DST/luvatrix_app/app.toml\" ] && [ -d \"$REPO_ROOT/examples/full_suite_interactive\" ]; then\n  rsync -a --delete \\\n    --exclude \"__pycache__\" --exclude \"*.pyc\" \\\n    \"$REPO_ROOT/examples/full_suite_interactive/\" \\\n    \"$DST/luvatrix_app/\"\nfi\nif [ \"${LUVATRIX_IMPORT_PROBE:-0}\" = \"1\" ]; then\n  echo \"1\" > \"$BUILT_PRODUCTS_DIR/$PRODUCT_NAME.app/LuvatrixImportProbe\"\nelse\n  rm -f \"$BUILT_PRODUCTS_DIR/$PRODUCT_NAME.app/LuvatrixImportProbe\"\nfi\n";
 		};
 		68D2DB353F2579E838C192BA /* Sign Python stdlib extensions */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -238,7 +248,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -e\nif [ \"$PLATFORM_NAME\" = \"iphonesimulator\" ]; then\n  PLATFORM_FAMILY_NAME=\"iOS-simulator\"\nelse\n  PLATFORM_FAMILY_NAME=\"iOS\"\nfi\nCODESIGNING_FOLDER_PATH=\"$BUILT_PRODUCTS_DIR/$PRODUCT_NAME.app\"\nPRODUCT_BUNDLE_IDENTIFIER=\"${PRODUCT_BUNDLE_IDENTIFIER:-com.luvatrix.app}\"\n. \"$PROJECT_DIR/Python/PythonSupport.xcframework/build/utils.sh\"\nprocess_dylibs \"Python/PythonSupport.xcframework\" \"PyPackages\"\nFRAMEWORK_ROOT=\"$BUILT_PRODUCTS_DIR/$PRODUCT_NAME.app/Frameworks\"\nif [ -d \"$FRAMEWORK_ROOT\" ]; then\n  find \"$FRAMEWORK_ROOT\" -maxdepth 1 -name \"*.framework\" -type d -print | while IFS= read -r framework; do\n    info_plist=\"$framework/Info.plist\"\n    [ -f \"$info_plist\" ] || continue\n    executable=\"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' \"$info_plist\" 2>/dev/null || basename \"$framework\" .framework)\"\n    case \"$executable\" in\n      Python)\n        continue\n        ;;\n    esac\n    safe_suffix=\"$(printf '%s' \"$executable\" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9][^a-z0-9]*/-/g; s/^-//; s/-$//')\"\n    if [ -n \"$safe_suffix\" ]; then\n      /usr/libexec/PlistBuddy -c \"Set :CFBundleIdentifier ${PRODUCT_BUNDLE_IDENTIFIER}.pyext.${safe_suffix}\" \"$info_plist\"\n    fi\n    if [ \"${CODE_SIGNING_ALLOWED:-YES}\" != \"NO\" ]; then\n      SIGN_IDENTITY=\"${EXPANDED_CODE_SIGN_IDENTITY:-}\"\n      if [ -z \"$SIGN_IDENTITY\" ]; then\n        SIGN_IDENTITY=\"${CODE_SIGN_IDENTITY:-}\"\n      fi\n      if [ -z \"$SIGN_IDENTITY\" ]; then\n        SIGN_IDENTITY=\"-\"\n      fi\n      /usr/bin/codesign --force --sign \"$SIGN_IDENTITY\" \"$framework\"\n    fi\n  done\nfi\n";
+			shellScript = "set -e\nPYTHON_XCFRAMEWORK_PATH=\"Python/PythonSupport.xcframework\"\nif [ \"$PLATFORM_NAME\" = \"iphonesimulator\" ] && [ -f \"$PROJECT_DIR/$PYTHON_XCFRAMEWORK_PATH/build/iOS-simulator-dylib-Info-template.plist\" ]; then\n  PLATFORM_FAMILY_NAME=\"iOS-simulator\"\nelse\n  PLATFORM_FAMILY_NAME=\"iOS\"\nfi\nif [ -z \"${EXPANDED_CODE_SIGN_IDENTITY:-}\" ]; then\n  EXPANDED_CODE_SIGN_IDENTITY=\"${CODE_SIGN_IDENTITY:-}\"\n  if [ -z \"${EXPANDED_CODE_SIGN_IDENTITY:-}\" ]; then\n    EXPANDED_CODE_SIGN_IDENTITY=\"-\"\n  fi\n  EXPANDED_CODE_SIGN_IDENTITY_NAME=\"${EXPANDED_CODE_SIGN_IDENTITY_NAME:-ad-hoc}\"\nfi\nexport EXPANDED_CODE_SIGN_IDENTITY EXPANDED_CODE_SIGN_IDENTITY_NAME\nCODESIGNING_FOLDER_PATH=\"$BUILT_PRODUCTS_DIR/$PRODUCT_NAME.app\"\nPRODUCT_BUNDLE_IDENTIFIER=\"${PRODUCT_BUNDLE_IDENTIFIER:-com.luvatrix.app}\"\nPLISTBUDDY=\"${PLISTBUDDY:-/usr/libexec/PlistBuddy}\"\nCODESIGN=\"${CODESIGN:-/usr/bin/codesign}\"\nFRAMEWORK_ROOT=\"$CODESIGNING_FOLDER_PATH/Frameworks\"\nif [ -d \"$FRAMEWORK_ROOT\" ]; then\n  find \"$FRAMEWORK_ROOT\" -maxdepth 1 -name \"*.framework\" -type d -print | while IFS= read -r stale_fw; do\n    if [ ! -f \"$stale_fw/Info.plist\" ]; then\n      rm -rf \"$stale_fw\"\n    fi\n  done\nfi\n. \"$PROJECT_DIR/$PYTHON_XCFRAMEWORK_PATH/build/utils.sh\"\nprocess_dylibs \"$PYTHON_XCFRAMEWORK_PATH\" \"PyPackages\"\nif [ -d \"$FRAMEWORK_ROOT\" ]; then\n  find \"$FRAMEWORK_ROOT\" -maxdepth 1 -name \"*.framework\" -type d -print | while IFS= read -r framework; do\n    info_plist=\"$framework/Info.plist\"\n    [ -f \"$info_plist\" ] || continue\n    executable=\"$(\"$PLISTBUDDY\" -c 'Print :CFBundleExecutable' \"$info_plist\" 2>/dev/null || basename \"$framework\" .framework)\"\n    case \"$executable\" in\n      Python)\n        continue\n        ;;\n    esac\n    safe_suffix=\"$(printf '%s' \"$executable\" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9][^a-z0-9]*/-/g; s/^-//; s/-$//')\"\n    if [ -n \"$safe_suffix\" ]; then\n      \"$PLISTBUDDY\" -c \"Set :CFBundleIdentifier ${PRODUCT_BUNDLE_IDENTIFIER}.pyext.${safe_suffix}\" \"$info_plist\"\n    fi\n    if [ \"$PLATFORM_NAME\" = \"iphonesimulator\" ]; then\n      SIGN_IDENTITY=\"${EXPANDED_CODE_SIGN_IDENTITY}\"\n      \"$CODESIGN\" --force --sign \"$SIGN_IDENTITY\" --preserve-metadata=identifier,entitlements,flags --timestamp=none \"$framework\"\n    elif [ \"${CODE_SIGNING_ALLOWED:-YES}\" != \"NO\" ]; then\n      SIGN_IDENTITY=\"${EXPANDED_CODE_SIGN_IDENTITY}\"\n      \"$CODESIGN\" --force --sign \"$SIGN_IDENTITY\" \"$framework\"\n    fi\n  done\nfi\n";
 		};
 		E671EF36E2EBE87E11EF376F /* Copy Python stdlib into bundle */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -267,6 +277,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				3BD473B88644598961F63601 /* AppDelegate.swift in Sources */,
+				083667DECEB337640A94101F /* LuvatrixStorageSecretsBridge.swift in Sources */,
+				842BE8DAA774F72EE03DC912 /* LuvatrixWebViewBridge.swift in Sources */,
 				BF82641C8F296ED6B17C5F97 /* PythonBridge.m in Sources */,
 				218CECE1EC57342B65652098 /* main.swift in Sources */,
 			);
@@ -352,6 +364,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
+				LUVATRIX_DISPLAY_NAME = Luvatrix;
 				ONLY_ACTIVE_ARCH = NO;
 				OTHER_SWIFT_FLAGS = "-Xcc -fmodule-map-file=$(BUILT_PRODUCTS_DIR)/Python.framework/Headers/module.modulemap";
 				PRODUCT_BUNDLE_IDENTIFIER = com.luvatrix.app;
@@ -382,6 +395,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
+				LUVATRIX_DISPLAY_NAME = Luvatrix;
 				ONLY_ACTIVE_ARCH = YES;
 				OTHER_SWIFT_FLAGS = "-Xcc -fmodule-map-file=$(BUILT_PRODUCTS_DIR)/Python.framework/Headers/module.modulemap";
 				PRODUCT_BUNDLE_IDENTIFIER = com.luvatrix.app;

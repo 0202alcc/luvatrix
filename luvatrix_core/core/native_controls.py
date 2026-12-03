@@ -396,6 +396,31 @@ class NativeWebView(Protocol):
         """Return the view's current URL string, or empty string if none."""
         ...
 
+    def get_cookies(self) -> list[dict[str, object]]:
+        """Return HTTP cookies from the view's ``WKHTTPCookieStore`` as dicts.
+
+        Each dict uses keys ``name``, ``value``, ``domain``, ``path``, ``secure``,
+        ``httpOnly``, ``sameSite``, and optional ``expiresDate`` (unix seconds).
+        """
+        ...
+
+    def set_cookie(self, cookie: dict[str, object]) -> bool:
+        """Inject one cookie into the view's ``WKHTTPCookieStore``.
+
+        Requires a non-empty ``name``. Returns ``False`` when the view is
+        destroyed or the cookie payload is rejected by the host bridge.
+        """
+        ...
+
+    def find_cookie(
+        self,
+        name: str,
+        *,
+        domain: str | None = None,
+    ) -> dict[str, object] | None:
+        """Return the first cookie matching ``name`` (and optional ``domain``)."""
+        ...
+
     def set_frame(self, x: float, y: float, width: float, height: float) -> None: ...
 
     def show(self) -> None: ...

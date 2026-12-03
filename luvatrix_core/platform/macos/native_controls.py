@@ -898,6 +898,23 @@ class _AppKitWebView:
         except Exception:  # noqa: BLE001
             return ""
 
+    def get_cookies(self) -> list[dict[str, object]]:
+        """macOS cookie harvest is a follow-up; iOS implements the Option A path."""
+        return []
+
+    def set_cookie(self, cookie: dict[str, object]) -> bool:
+        _ = cookie
+        return False
+
+    def find_cookie(
+        self,
+        name: str,
+        *,
+        domain: str | None = None,
+    ) -> dict[str, object] | None:
+        _ = name, domain
+        return None
+
     def _current_title(self) -> str:
         try:
             title = self._wk.title()

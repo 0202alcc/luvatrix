@@ -21,6 +21,7 @@ from .sign_in import (
     GoogleSignInController,
     GoogleSignInState,
     PlatformGoogleAuthSession,
+    SecureStringStore,
     SecureTokenStore,
 )
 
@@ -39,6 +40,7 @@ __all__ = [
     "GoogleSignInController",
     "GoogleSignInState",
     "PlatformGoogleAuthSession",
+    "SecureStringStore",
     "SecureTokenStore",
     "InMemoryTokenStore",
     "TokenStore",

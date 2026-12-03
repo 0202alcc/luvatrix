@@ -206,6 +206,128 @@ class SecureTokenStore:
         self._delete_secret(self._key)
 
 
+class SecureStringStore:
+    """Opaque string secret store for session cookies and similar Keychain values.
+
+    Unlike ``SecureTokenStore`` (Google OAuth JSON), this persists a raw string
+    such as a WorkOS ``wos-session`` cookie value under an app-scoped key.
+    """
+
+    def __init__(
+        self,
+        *,
+        read_secret: Callable[[str], str | None] | None = None,
+        write_secret: Callable[[str, str], None] | None = None,
+        delete_secret: Callable[[str], object] | None = None,
+        secrets: SecretsStore | None = None,
+        key: str,
+    ) -> None:
+        if not key.strip():
+            raise ValueError("secure string store key is required")
+        callbacks = (read_secret, write_secret, delete_secret)
+        has_any_callback = any(cb is not None for cb in callbacks)
+        if secrets is not None:
+            if has_any_callback:
+                raise ValueError("provide either 'secrets' or explicit secret callbacks, not both")
+            self._read_secret: Callable[[str], str | None] = secrets.get
+            self._write_secret: Callable[[str, str], None] = secrets.set
+            self._delete_secret: Callable[[str], object] = secrets.delete
+        else:
+            if read_secret is None or write_secret is None or delete_secret is None:
+                raise ValueError(
+                    "provide either 'secrets' or all of read_secret, write_secret, and delete_secret"
+                )
+            self._read_secret = read_secret
+            self._write_secret = write_secret
+            self._delete_secret = delete_secret
+        self._key = key
+
+    @classmethod
+    def from_secrets(
+        cls,
+        secrets: SecretsStore,
+        *,
+        key: str = "wos-session",
+    ) -> "SecureStringStore":
+        """Build a ``SecureStringStore`` backed by an app-scoped secrets handle."""
+        return cls(secrets=secrets, key=key)
+
+    @classmethod
+    def from_keychain(
+        cls,
+        *,
+        app_id: str,
+        key: str = "wos-session",
+        platform: str | None = None,
+        backend: Any | None = None,
+        capability_gate: Callable[[str, str], bool] | None = None,
+        granted_capabilities: Collection[str] | None = None,
+        audit_logger: Callable[[dict[str, object]], None] | None = None,
+        base_dir: Any | None = None,
+    ) -> "SecureStringStore":
+        """Build a fail-closed store backed by macOS Keychain or iOS Keychain Services.
+
+        Lazily imports platform modules so ``luvatrix.auth`` stays import-safe on
+        Linux/headless hosts. Pass ``platform="ios"`` with an
+        ``InMemoryIOSKeychainBackend`` (or native bridge) for unit tests.
+
+        On iOS the App Support root defaults to ``ios_storage_base_dir()`` (stable
+        across relaunches). Secrets themselves live in Keychain Services; the
+        base dir is only for companion ``storage.app`` files. Do not use
+        ``mkdtemp`` here — that left orphan ``luvatrix-ios-secrets-*`` dirs and
+        made process-local fallbacks look like a working Keychain.
+        """
+        import sys
+        from pathlib import Path
+
+        resolved = (platform or sys.platform).strip().lower()
+        if resolved in {"ios", "iphoneos", "iphonesimulator"}:
+            from luvatrix_core.platform.ios.storage_secrets_bridge import (
+                IOSStorageSecretsBridge,
+                ios_storage_base_dir,
+            )
+
+            storage_root = Path(base_dir) if base_dir is not None else ios_storage_base_dir()
+            bridge = IOSStorageSecretsBridge(
+                base_dir=storage_root,
+                keychain_backend=backend,
+                capability_gate=capability_gate,
+                audit_logger=audit_logger,
+            )
+            scoped = bridge.secrets_for_app(
+                app_id,
+                granted_capabilities=granted_capabilities,
+            )
+            return cls(secrets=scoped, key=key)
+
+        from luvatrix_core.platform.macos.keychain import AppSecretsService
+
+        service = AppSecretsService(
+            backend=backend,
+            capability_gate=capability_gate,
+            audit_logger=audit_logger,
+        )
+        scoped = service.for_app(app_id, granted_capabilities=granted_capabilities)
+        return cls(secrets=scoped, key=key)
+
+    def load(self) -> str | None:
+        value = self._read_secret(self._key)
+        if value is None:
+            return None
+        text = str(value)
+        return text if text else None
+
+    def save(self, value: str) -> None:
+        if not isinstance(value, str):
+            raise TypeError("secure string store value must be a str")
+        if not value:
+            raise ValueError("secure string store value must be non-empty")
+        self._write_secret(self._key, value)
+
+    def clear(self) -> None:
+        self._delete_secret(self._key)
+
+
 ProfileFetcher = Callable[[GoogleOAuthToken], Mapping[str, object]]
 
 

@@ -500,6 +500,13 @@ class IOSMetalSceneBackend:
             self._next_drawable_slow += 1
             print(f"[ios-metal] nextDrawable slow: {nd_ms:.0f}ms", file=sys.stderr, flush=True)
 
+        # If UIKit collapsed drawableSize to points, heal and skip this frame so
+        # text raster + viewport both see a Retina backing store next present.
+        if _ensure_retina_drawable_size(s.window_handle.layer, context, drawable):
+            return
+
+        drawable_w, drawable_h = _drawable_pixel_extent(drawable, context)
+
         _sp("luvatrix_sp_encode_begin")
         cmd = s.command_queue.commandBuffer()
         if cmd is None:
@@ -508,13 +515,13 @@ class IOSMetalSceneBackend:
 
         pm = getattr(frame, "presentation_mode", None)
         if pm == "crop_fit":
-            scale = max(context.width / frame.logical_width, context.height / frame.logical_height)
+            scale = max(drawable_w / frame.logical_width, drawable_h / frame.logical_height)
         else:
-            scale = min(context.width / frame.logical_width, context.height / frame.logical_height)
+            scale = min(drawable_w / frame.logical_width, drawable_h / frame.logical_height)
         vp_w = frame.logical_width * scale
         vp_h = frame.logical_height * scale
-        vp_x = (context.width - vp_w) / 2.0
-        vp_y = (context.height - vp_h) / 2.0
+        vp_x = (drawable_w - vp_w) / 2.0
+        vp_y = (drawable_h - vp_h) / 2.0
 
         pass_desc = ObjCClass("MTLRenderPassDescriptor").renderPassDescriptor()
         color_attach = pass_desc.colorAttachments.objectAtIndexedSubscript_(0)
@@ -564,7 +571,13 @@ class IOSMetalSceneBackend:
         _sp("luvatrix_sp_encode_end")
 
         _sp("luvatrix_sp_text_begin")
-        _draw_text_nodes(enc, s, frame)
+        _draw_text_nodes(
+            enc,
+            s,
+            frame,
+            drawable_w=float(drawable_w),
+            drawable_h=float(drawable_h),
+        )
         t3 = time.perf_counter()
         _sp("luvatrix_sp_text_end")
 
@@ -959,11 +972,90 @@ def _draw_gpu_primitives(enc, state: _IOSMetalSceneState, frame: SceneFrame) -> 
         )
 
 
-def _draw_text_nodes(enc, state: _IOSMetalSceneState, frame: SceneFrame) -> None:
-    scale = min(
-        float(frame.display_width) / max(1.0, float(frame.logical_width)),
-        float(frame.display_height) / max(1.0, float(frame.logical_height)),
+def _text_raster_scale(frame: SceneFrame, drawable_w: float, drawable_h: float) -> float:
+    """Text textures must raster at the DRAWABLE scale, not display/logical.
+
+    iOS surfaces are sized in points, so ``display_* == logical_*`` (ratio 1.0)
+    even on a 2x/3x Retina drawable. Rasterizing glyphs at that 1.0 scale and
+    letting Metal upscale them produced the same chunky/pixelated text we fixed
+    on macOS Metal (``metal_scene_target._text_raster_scale``).
+    """
+    if getattr(frame, "presentation_mode", None) == "crop_fit":
+        return max(
+            drawable_w / max(1.0, float(frame.logical_width)),
+            drawable_h / max(1.0, float(frame.logical_height)),
+        )
+    return min(
+        drawable_w / max(1.0, float(frame.logical_width)),
+        drawable_h / max(1.0, float(frame.logical_height)),
     )
+
+
+def _drawable_pixel_extent(drawable, context: MetalContext) -> tuple[float, float]:
+    """Prefer the live Metal texture size; fall back to the configured context.
+
+    ``CAMetalLayer.drawableSize`` can silently fall back to point-sized bounds
+    after UIKit layout / background restore. Using a stale Retina ``context``
+    while the texture is 1× would raster glyphs at 3× into a 1× framebuffer
+    (NEAREST minify → chunky "NOMIC"), so always read the texture when present.
+    """
+    cw = float(getattr(context, "width", 0.0) or 0.0)
+    ch = float(getattr(context, "height", 0.0) or 0.0)
+    try:
+        texture = getattr(drawable, "texture", None)
+        if texture is not None:
+            tw = float(texture.width())
+            th = float(texture.height())
+            if tw > 0.0 and th > 0.0:
+                return tw, th
+    except Exception:  # noqa: BLE001
+        pass
+    return max(1.0, cw), max(1.0, ch)
+
+
+def _ensure_retina_drawable_size(layer, context: MetalContext, drawable) -> bool:
+    """Re-apply Retina ``drawableSize`` when the live texture is point-sized.
+
+    Returns True when the caller should skip this frame and acquire a fresh
+    drawable on the next present (size change invalidates the current one).
+    """
+    cw = float(getattr(context, "width", 0.0) or 0.0)
+    ch = float(getattr(context, "height", 0.0) or 0.0)
+    if cw < 2.0 or ch < 2.0:
+        return False
+    tw, th = _drawable_pixel_extent(drawable, context)
+    # Heal when the texture is clearly below the configured backing store
+    # (e.g. 393×852 points vs 1179×2556 pixels on 3×).
+    if tw >= cw * 0.9 and th >= ch * 0.9:
+        return False
+    size = _CGSize(float(cw), float(ch))
+    try:
+        set_size = layer.setDrawableSize_
+        try:
+            layer.setDrawableSize_(_coerce_struct(set_size, 0, size))
+        except Exception:  # noqa: BLE001
+            # Plain callables (unit fakes) accept the CGSize directly.
+            layer.setDrawableSize_(size)
+        print(
+            f"[ios-metal] healed drawableSize {tw:.0f}x{th:.0f} → {cw:.0f}x{ch:.0f}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001
+        print(f"[ios-metal] drawableSize heal failed: {exc}", file=sys.stderr, flush=True)
+        return False
+
+
+def _draw_text_nodes(
+    enc,
+    state: _IOSMetalSceneState,
+    frame: SceneFrame,
+    *,
+    drawable_w: float,
+    drawable_h: float,
+) -> None:
+    scale = _text_raster_scale(frame, drawable_w, drawable_h)
     text_nodes = [node for node in frame.nodes if isinstance(node, TextNode)]
     if not text_nodes:
         return
