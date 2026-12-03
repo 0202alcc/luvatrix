@@ -33,6 +33,7 @@ OP_ROUNDED_RECT = 19
 OP_MODEL_3D = 20
 OP_ROUNDED_CUBOID_3D = 21
 OP_IMAGE_3D = 22
+OP_IMAGE = 23
 SHADER_IDS = {"solid": 1, "full_suite_background": 2}
 
 
@@ -401,6 +402,9 @@ class BrowserAppContext:
     def draw_image3d(self, **kwargs: object) -> None:
         self._require_builder().image3d(**kwargs)
 
+    def draw_image(self, **kwargs: object) -> None:
+        self._require_builder().image(**kwargs)
+
     def draw_dot_grid3d(self, **kwargs: object) -> None:
         self._require_builder().dot_grid3d(**kwargs)
 
@@ -537,6 +541,17 @@ class SceneFrame(AbstractContextManager["SceneFrame"]):
             max_width_px=max_width_px,
             rotation_deg=rotation_deg,
         )
+
+    def image(self, asset: str, *, x: float, y: float, width: float, height: float, opacity: float = 1.0, z_index: int = 0, frame: str | None = None) -> None:
+        _ = z_index
+        if not asset:
+            raise ValueError("asset must be non-empty")
+        if width <= 0 or height <= 0:
+            raise ValueError("width and height must be > 0")
+        if opacity < 0.0 or opacity > 1.0:
+            raise ValueError("opacity must be in [0, 1]")
+        rx, ry, rw, rh = self._rect(x, y, width, height, frame=frame)
+        self._ctx.draw_image(asset=asset, x=rx, y=ry, width=rw, height=rh, opacity=opacity)
 
     def camera3d(
         self,
@@ -872,6 +887,13 @@ class CommandBufferBuilder:
         start = len(self.floats)
         values = [*map(float, center), *map(float, size), *map(float, rotation), float(opacity)]
         self.headers.extend([OP_IMAGE_3D, start, len(values), asset_id])
+        self.floats.extend(values)
+
+    def image(self, *, asset: str, x: float, y: float, width: float, height: float, opacity: float = 1.0) -> None:
+        asset_id = self._intern(asset)
+        start = len(self.floats)
+        values = [float(x), float(y), float(width), float(height), float(opacity)]
+        self.headers.extend([OP_IMAGE, start, len(values), asset_id])
         self.floats.extend(values)
 
     def dot_grid3d(self, *, center: tuple[float, float, float], extent: float, spacing: float, point_size: float, color_rgba: tuple[int, int, int, int]) -> None:
