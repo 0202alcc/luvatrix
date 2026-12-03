@@ -40,7 +40,8 @@ def test_scene_primitives_use_dark_surfaces() -> None:
             status="finished",
         )
     ]
-    prims = na_views.build_scene_primitives(store, width=393.0, height=852.0)
+    # Wide layout includes transcript; phone stack omits the empty column rect.
+    prims = na_views.build_scene_primitives(store, width=1024.0, height=768.0)
     by_role = {p["role"]: p for p in prims if p["kind"] == "rect"}
     assert by_role["sidebar"]["color"][0] <= 50
     assert by_role["transcript"]["color"][0] <= 50

@@ -46,6 +46,17 @@ _IOS_SIMULATOR_GUI_CANDIDATES: tuple[str, ...] = (
 )
 
 
+def ios_should_attach_scene_target(render_mode: str) -> bool:
+    """Whether the iOS runner should construct an ``IOSMetalSceneTarget``.
+
+    Android already attaches a scene target for both ``auto`` and ``scene``.
+    iOS historically only did so for exact ``scene``, so ``auto`` (the default
+    launch-config value) fell through to the matrix bitmap path — ALL-CAPS
+    3×5 debug glyphs instead of FreeType/Switzer scene text.
+    """
+    return str(render_mode or "auto").strip().lower() in ("auto", "scene")
+
+
 @dataclass(frozen=True)
 class _IOSAppBranding:
     display_name: str = _DEFAULT_IOS_DISPLAY_NAME
@@ -800,7 +811,7 @@ def run_loop(app_dir: str) -> None:
             height=_layer_height,
             backend=IOSMetalSceneBackend(window_system=ws, bar_color_rgba=bar_color),
         )
-        if render_mode == "scene"
+        if ios_should_attach_scene_target(render_mode)
         else None
     )
     ios_fps_default = "60" if render_mode == "matrix" else "120"

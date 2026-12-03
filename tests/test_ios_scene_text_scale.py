@@ -44,6 +44,51 @@ class IOSRetinaTextScaleTests(unittest.TestCase):
         crop = self._points_frame(presentation_mode="crop_fit")
         self.assertEqual(ist._text_raster_scale(crop, 1206.0, 800.0), 1206.0 / 402.0)
 
+    def test_drawable_pixel_extent_prefers_live_texture(self) -> None:
+        class _Tex:
+            def width(self):
+                return 393
+
+            def height(self):
+                return 852
+
+        class _Drawable:
+            texture = _Tex()
+
+        from luvatrix_core.targets.metal_target import MetalContext
+
+        ctx = MetalContext(width=1179, height=2556, title="t")
+        # Live texture is point-sized — report that so heal/raster stay consistent.
+        self.assertEqual(
+            ist._drawable_pixel_extent(_Drawable(), ctx),
+            (393.0, 852.0),
+        )
+
+    def test_ensure_retina_drawable_size_heals_point_texture(self) -> None:
+        class _Tex:
+            def width(self):
+                return 393
+
+            def height(self):
+                return 852
+
+        class _Drawable:
+            texture = _Tex()
+
+        class _Layer:
+            def __init__(self):
+                self.size = None
+
+            def setDrawableSize_(self, size):
+                self.size = size
+
+        from luvatrix_core.targets.metal_target import MetalContext
+
+        layer = _Layer()
+        ctx = MetalContext(width=1179, height=2556, title="t")
+        self.assertTrue(ist._ensure_retina_drawable_size(layer, ctx, _Drawable()))
+        self.assertIsNotNone(layer.size)
+
 
 if __name__ == "__main__":
     unittest.main()

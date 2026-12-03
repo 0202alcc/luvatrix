@@ -123,6 +123,24 @@ def test_setup_presents_login_sheet_when_no_session(monkeypatch) -> None:
     assert app._login_webview is view
 
 
+def test_preview_signed_in_skips_login_sheet_and_seeds_sessions(monkeypatch) -> None:
+    bridge = _FakeBridge()
+    monkeypatch.setattr("app_main._get_native_controls", lambda: bridge)
+    monkeypatch.setenv("LUVATRIX_NA_PREVIEW_SIGNED_IN", "1")
+    store = _MemoryStore()
+    app = NomicAssistantNativeApp(session_store=store)
+    app.ctx = _FakeCtx()
+    app.setup()
+
+    assert bridge.created == []
+    assert app._login_webview is None
+    assert app.auth.needs_login() is False
+    assert app.store.needs_login is False
+    assert store.load() == "preview-local-session"
+    assert len(app.store.sessions) >= 2
+    assert app.store.status_message == "Signed in (preview)"
+
+
 def test_url_change_harvests_cookie_dismisses_sheet_and_shows_session_ui(monkeypatch) -> None:
     bridge = _FakeBridge()
     monkeypatch.setattr("app_main._get_native_controls", lambda: bridge)
@@ -255,7 +273,7 @@ def test_composer_tap_submits_smoke_prompt(monkeypatch) -> None:
 
     api = _Api()
     app.api = api  # type: ignore[assignment]
-    # Tap composer region (main column bottom).
-    app._handle_pointer_tap(300.0, 800.0)
+    # Tap composer region (full-width bar at bottom on phone).
+    app._handle_pointer_tap(196.0, 800.0)
     assert api.calls
     assert "native iOS" in api.calls[0]["text"]

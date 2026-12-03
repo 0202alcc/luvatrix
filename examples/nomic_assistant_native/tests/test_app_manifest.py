@@ -27,8 +27,9 @@ def test_create_factory_builds_app_with_layout_regions() -> None:
     app = create()
     assert app is not None
     layout = app.layout_snapshot(width=393, height=852)
-    assert layout["sidebar"]["width"] == 256
-    assert layout["transcript"]["x"] == 256
+    # Phone portrait: full-bleed list + composer (not a thin side column).
+    assert layout["sidebar"]["width"] == 393
+    assert layout["composer"]["width"] == 393
     assert layout["composer"]["height"] > 0
     import na_config
 

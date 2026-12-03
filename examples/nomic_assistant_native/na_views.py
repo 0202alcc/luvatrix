@@ -27,6 +27,11 @@ class Layout:
     header: Rect
 
 
+# Below this remaining main-column width, phone portrait stacks list + composer
+# full-bleed instead of squeezing a ~100pt side strip (broken UITextField).
+_PHONE_MAIN_MIN_WIDTH = 180.0
+
+
 def compute_layout(
     *,
     width: float,
@@ -42,10 +47,18 @@ def compute_layout(
     side_w = max(52.0, min(float(sidebar_width), w * 0.7))
     composer_h = float(COMPOSER_HEIGHT)
     header_h = float(na_config.HEADER_HEIGHT)
-    main_x = side_w
-    main_w = max(0.0, w - side_w)
     content_bottom = max(top + header_h + composer_h, h - bottom)
     composer_y = content_bottom - composer_h
+    # Phone / narrow: full-width session list above a full-width composer bar.
+    if (w - side_w) < _PHONE_MAIN_MIN_WIDTH:
+        return Layout(
+            sidebar=Rect(0.0, top, w, max(0.0, composer_y - top)),
+            header=Rect(0.0, top, w, 0.0),
+            transcript=Rect(0.0, top, 0.0, 0.0),
+            composer=Rect(0.0, composer_y, w, composer_h),
+        )
+    main_x = side_w
+    main_w = max(0.0, w - side_w)
     header_y = top
     transcript_y = header_y + header_h
     transcript_h = max(0.0, composer_y - transcript_y)
@@ -63,48 +76,45 @@ def build_scene_primitives(
     width: float,
     height: float,
     sidebar_width: float = SIDEBAR_WIDTH,
+    include_composer_label: bool = True,
 ) -> list[dict[str, Any]]:
     """Return a flat list of draw commands (not a live Metal scene).
 
     Unit tests assert on this structure. ``app_main`` maps the same geometry
     onto ``frame.rect`` / ``frame.text`` when a real target is present.
+
+    When a native ``UITextField`` owns the composer, pass
+    ``include_composer_label=False`` so the scene placeholder does not draw
+    under / beside the field (truncated double-text).
     """
     layout = compute_layout(width=width, height=height, sidebar_width=sidebar_width)
     out: list[dict[str, Any]] = []
 
-    out.append(
-        {
-            "kind": "rect",
-            "role": "sidebar",
-            "x": layout.sidebar.x,
-            "y": layout.sidebar.y,
-            "width": layout.sidebar.width,
-            "height": layout.sidebar.height,
-            "color": na_config.COLOR_SIDEBAR,
-        }
-    )
-    out.append(
-        {
-            "kind": "rect",
-            "role": "transcript",
-            "x": layout.transcript.x,
-            "y": layout.transcript.y,
-            "width": layout.transcript.width,
-            "height": layout.transcript.height,
-            "color": na_config.COLOR_BG,
-        }
-    )
-    out.append(
-        {
-            "kind": "rect",
-            "role": "composer",
-            "x": layout.composer.x,
-            "y": layout.composer.y,
-            "width": layout.composer.width,
-            "height": layout.composer.height,
-            "color": na_config.COLOR_SURFACE,
-        }
-    )
+    def _rect(
+        *,
+        role: str,
+        rect: Rect,
+        color: tuple[int, int, int, int],
+    ) -> None:
+        # Scene graph rejects width/height <= 0; phone stacked layout collapses
+        # transcript/header to empty rects — skip them instead of crashing the frame.
+        if rect.width <= 0.0 or rect.height <= 0.0:
+            return
+        out.append(
+            {
+                "kind": "rect",
+                "role": role,
+                "x": rect.x,
+                "y": rect.y,
+                "width": rect.width,
+                "height": rect.height,
+                "color": color,
+            }
+        )
+
+    _rect(role="sidebar", rect=layout.sidebar, color=na_config.COLOR_SIDEBAR)
+    _rect(role="transcript", rect=layout.transcript, color=na_config.COLOR_BG)
+    _rect(role="composer", rect=layout.composer, color=na_config.COLOR_SURFACE)
 
     def _text(
         *,
@@ -139,23 +149,34 @@ def build_scene_primitives(
             font_size_px=na_config.FONT_SIZE_BRAND_PX,
         )
     )
+
+    def _status_anchor() -> tuple[float, float]:
+        # Wide layout: status lives in the main-column header.
+        # Phone stack collapses the header — keep status under "New Session"
+        # so it never paints through the brand wordmark.
+        if layout.header.height > 0.0 and layout.transcript.width > 0.0:
+            return layout.transcript.x + 24.0, layout.header.y + 18.0
+        return layout.sidebar.x + 16.0, layout.sidebar.y + 78.0
+
     if state.needs_login:
+        sx, sy = _status_anchor()
         out.append(
             _text(
                 role="header",
-                x=layout.transcript.x + 24,
-                y=layout.header.y + 18,
+                x=sx,
+                y=sy,
                 text=state.status_message or "Sign in to continue",
                 color=na_config.COLOR_MUTED,
                 font_size_px=na_config.FONT_SIZE_MUTED_PX,
             )
         )
     elif state.status_message:
+        sx, sy = _status_anchor()
         out.append(
             _text(
                 role="header",
-                x=layout.transcript.x + 24,
-                y=layout.header.y + 18,
+                x=sx,
+                y=sy,
                 text=state.status_message,
                 color=na_config.COLOR_MUTED,
                 font_size_px=na_config.FONT_SIZE_MUTED_PX,
@@ -215,16 +236,17 @@ def build_scene_primitives(
         msg_y += 36.0
 
     # Composer label stays as a fallback when native UITextField is unavailable.
-    composer_label = state.composer_text.strip() or na_config.DEFAULT_PLACEHOLDER
-    out.append(
-        _text(
-            role="composer",
-            x=layout.composer.x + 24,
-            y=layout.composer.y + 28,
-            text=composer_label,
-            color=na_config.COLOR_MUTED
-            if not state.composer_text.strip()
-            else na_config.COLOR_FG,
+    if include_composer_label:
+        composer_label = state.composer_text.strip() or na_config.DEFAULT_PLACEHOLDER
+        out.append(
+            _text(
+                role="composer",
+                x=layout.composer.x + 24,
+                y=layout.composer.y + 28,
+                text=composer_label,
+                color=na_config.COLOR_MUTED
+                if not state.composer_text.strip()
+                else na_config.COLOR_FG,
+            )
         )
-    )
     return out

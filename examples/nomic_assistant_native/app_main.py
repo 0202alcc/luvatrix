@@ -49,6 +49,19 @@ def _get_native_controls() -> Any:
         return None
 
 
+def _composer_field_frame(layout: na_views.Layout) -> tuple[float, float, float, float]:
+    """UITextField rect inset inside the composer chrome, vertically centered."""
+    pad_x = 16.0
+    field_h = 44.0
+    pad_y = max(8.0, (layout.composer.height - field_h) * 0.5)
+    return (
+        layout.composer.x + pad_x,
+        layout.composer.y + pad_y,
+        max(80.0, layout.composer.width - pad_x * 2),
+        field_h,
+    )
+
+
 def _make_session_store() -> na_auth.SessionSecretStore:
     """Prefer iOS/macOS Keychain; fall back to in-memory for headless unit tests."""
     try:
@@ -128,6 +141,46 @@ class NomicAssistantNativeApp(App):
             self.store.status_message = "Sign in to continue"
         elif not needs and self.store.status_message == "Sign in to continue":
             self.store.status_message = ""
+
+    def _maybe_apply_preview_signed_in(self) -> bool:
+        """Harness-only: skip the login sheet with seeded chrome for Simulator shots.
+
+        Enabled by ``LUVATRIX_NA_PREVIEW_SIGNED_IN=1``. Does not hit the network;
+        composer + Switzer session list become visible without a real ``wos-session``.
+        """
+        import os as _os
+
+        flag = _os.environ.get("LUVATRIX_NA_PREVIEW_SIGNED_IN", "").strip().lower()
+        if flag not in {"1", "true", "yes"}:
+            return False
+        if not self.auth.needs_login():
+            return False
+        try:
+            self._session_store.save("preview-local-session")
+        except Exception:  # noqa: BLE001
+            return False
+        self._sync_login_state()
+        if not self.store.sessions:
+            self.store.sessions = [
+                na_store.SessionSummary(
+                    id="preview-1",
+                    title="Atlas walkthrough",
+                    status="finished",
+                ),
+                na_store.SessionSummary(
+                    id="preview-2",
+                    title="Embedding eval notes",
+                    status="finished",
+                ),
+                na_store.SessionSummary(
+                    id="preview-3",
+                    title="Drive folder triage",
+                    status="running",
+                ),
+            ]
+            self.store.active_session_id = "preview-1"
+        self.store.status_message = "Signed in (preview)"
+        return True
 
     def _viewport(self) -> tuple[float, float]:
         ctx = getattr(self, "ctx", None)
@@ -440,13 +493,13 @@ class NomicAssistantNativeApp(App):
             return
         width, height = self._viewport()
         layout = na_views.compute_layout(width=width, height=height)
-        pad = 16.0
+        x, y, w, h = _composer_field_frame(layout)
         try:
             self._composer_field = bridge.create_text_field(
-                x=layout.composer.x + pad,
-                y=layout.composer.y + 24.0,
-                width=max(80.0, layout.composer.width - pad * 2 - 72.0),
-                height=44.0,
+                x=x,
+                y=y,
+                width=w,
+                height=h,
                 placeholder=na_config.DEFAULT_PLACEHOLDER,
                 value=self.store.composer_text,
                 on_change=self._on_composer_change,
@@ -490,14 +543,9 @@ class NomicAssistantNativeApp(App):
             return
         width, height = self._viewport()
         layout = na_views.compute_layout(width=width, height=height)
-        pad = 16.0
+        x, y, w, h = _composer_field_frame(layout)
         try:
-            self._composer_field.set_frame(
-                layout.composer.x + pad,
-                layout.composer.y + 24.0,
-                max(80.0, layout.composer.width - pad * 2 - 72.0),
-                44.0,
-            )
+            self._composer_field.set_frame(x, y, w, h)
             if hasattr(self._composer_field, "show"):
                 self._composer_field.show()
         except Exception:  # noqa: BLE001
@@ -579,6 +627,7 @@ class NomicAssistantNativeApp(App):
     def setup(self) -> None:
         na_fonts.register_app_fonts()
         self._sync_login_state()
+        preview = self._maybe_apply_preview_signed_in()
         if self.auth.needs_login():
             # Pause continuous Metal while the login sheet is up — on Simulator a
             # constantly-presenting CAMetalLayer can composite over the WKWebView
@@ -588,9 +637,11 @@ class NomicAssistantNativeApp(App):
             self._present_login_sheet()
         else:
             self.set_continuous_render(True)
-            self._bootstrap_session_state()
+            if not preview:
+                self._bootstrap_session_state()
             self._ensure_composer_field()
-            self._start_session_list_watch()
+            if not preview:
+                self._start_session_list_watch()
         self.invalidate()
 
     def update(self, dt: float) -> None:
@@ -684,6 +735,7 @@ class NomicAssistantNativeApp(App):
             self.store,
             width=width,
             height=height,
+            include_composer_label=self._composer_field is None,
         )
         with self.frame(clear=na_config.COLOR_BG) as frame:
             for prim in primitives:
