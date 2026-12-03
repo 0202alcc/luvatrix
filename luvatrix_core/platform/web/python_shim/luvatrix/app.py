@@ -70,6 +70,7 @@ class InputState:
     key_last: str = ""
     key_state: str = ""
     keys_down: list[str] | None = None
+    key_events: list[dict[str, object]] = field(default_factory=list)
 
     @property
     def pointer(self) -> tuple[float, float]:
@@ -219,7 +220,9 @@ class InputManager:
         return self._state
 
     def snapshot(self, max_events: int = 256, frame: str | None = None) -> InputState:
-        _ = max_events, frame
+        _ = frame
+        if max_events <= 0:
+            raise ValueError("max_events must be > 0")
         payload = self._ctx.input_provider()
         if hasattr(payload, "to_py"):
             payload = payload.to_py()
@@ -231,7 +234,23 @@ class InputManager:
         self._state.right_clicked = False
         self._state.key_last = ""
         self._state.key_state = ""
+        self._state.key_events = []
+        key_events: list[dict[str, object]] = []
+        if isinstance(payload, dict):
+            raw_events = payload.get("key_events")
+            if isinstance(raw_events, list):
+                for item in raw_events[: max(0, int(max_events))]:
+                    if not isinstance(item, dict):
+                        continue
+                    key = str(item.get("key", "") or "")
+                    state = str(item.get("state", "") or "")
+                    if not key and not state:
+                        continue
+                    key_events.append({"key": key, "state": state, "repeat": bool(item.get("repeat", False))})
         apply_hdi_events(self._state, [payload])
+        if key_events:
+            self._state.key_events = key_events
+            apply_hdi_events(self._state, [{"key_last": event["key"], "key_state": event["state"]} for event in key_events])
         return self._state
 
 
@@ -503,10 +522,21 @@ class SceneFrame(AbstractContextManager["SceneFrame"]):
         rx, ry = self._point(cx, cy, frame=frame)
         self._ctx.draw_circle(cx=rx, cy=ry, radius=radius, fill_rgba=_rgba(fill), stroke_rgba=_rgba(stroke), stroke_width=stroke_width)
 
-    def text(self, text: str, *, x: float, y: float, font_size_px: float = 14.0, color: tuple[int, int, int, int] | str = (255, 255, 255, 255), z_index: int = 0, cache_key: str | None = None, rotation_deg: float = 0.0, frame: str | None = None) -> None:
+    def text(self, text: str, *, x: float, y: float, font_size_px: float = 14.0, color: tuple[int, int, int, int] | str = (255, 255, 255, 255), z_index: int = 0, cache_key: str | None = None, rotation_deg: float = 0.0, frame: str | None = None, font_family: str | None = None, max_width_px: float | None = None) -> None:
         _ = z_index, cache_key
+        if max_width_px is not None and max_width_px <= 0:
+            raise ValueError("max_width_px must be > 0 when provided")
         rx, ry = self._point(x, y, frame=frame)
-        self._ctx.draw_text(text, x=rx, y=ry, font_size_px=font_size_px, color_rgba=_rgba(color), rotation_deg=rotation_deg)
+        self._ctx.draw_text(
+            text,
+            x=rx,
+            y=ry,
+            font_family=font_family or "Comic Mono",
+            font_size_px=font_size_px,
+            color_rgba=_rgba(color),
+            max_width_px=max_width_px,
+            rotation_deg=rotation_deg,
+        )
 
     def camera3d(
         self,

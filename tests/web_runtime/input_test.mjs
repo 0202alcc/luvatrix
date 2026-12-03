@@ -42,7 +42,7 @@ test("input adapter queues every key event until the frame ends", () => {
   ]);
   assert.equal(snapshot.key_last, "a");
   assert.equal(snapshot.key_state, "up");
-  assert.deepEqual(snapshot.keys_down, ["a", "b"]);
+  assert.deepEqual(snapshot.keys_down, ["b"]);
 
   input.endFrame();
   assert.deepEqual(input.snapshot().key_events, []);
