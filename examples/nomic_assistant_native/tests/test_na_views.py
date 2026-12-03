@@ -8,17 +8,20 @@ APP_DIR = Path(__file__).resolve().parents[1]
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
+import na_config
 import na_store
 import na_views
 
 
 def test_layout_regions_match_mvp_geometry() -> None:
     layout = na_views.compute_layout(width=393, height=852, sidebar_width=256)
-    assert layout.sidebar == na_views.Rect(0, 0, 256, 852)
+    top = na_config.SAFE_AREA_TOP_PX
+    bottom = na_config.SAFE_AREA_BOTTOM_PX
+    assert layout.sidebar == na_views.Rect(0, top, 256, 852 - top - bottom)
     assert layout.transcript.x == 256
     assert layout.transcript.width == 393 - 256
     assert layout.composer.height == na_views.COMPOSER_HEIGHT
-    assert layout.composer.y == 852 - na_views.COMPOSER_HEIGHT
+    assert layout.composer.y == 852 - bottom - na_views.COMPOSER_HEIGHT
     assert layout.composer.width == layout.transcript.width
 
 

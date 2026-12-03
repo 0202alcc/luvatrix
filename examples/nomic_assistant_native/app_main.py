@@ -108,6 +108,7 @@ class NomicAssistantNativeApp(App):
         self.auth = na_auth.AuthSession(store=self._session_store)
         self.api = api_client or na_api.AssistantApiClient(auth=self.auth)
         self._login_webview: Any = None
+        self._composer_field: Any = None
         self._viewport_size: tuple[float, float] = (0.0, 0.0)
         self._continuous_render = False
         self._render_requested = True
@@ -117,6 +118,7 @@ class NomicAssistantNativeApp(App):
         self._prev_touch_count = 0
         self._login_present_attempts = 0
         self._login_empty_ticks = 0
+        self._scroll_drag_origin: tuple[float, float, str, float] | None = None
         self._sync_login_state()
 
     def _sync_login_state(self) -> None:
@@ -201,6 +203,7 @@ class NomicAssistantNativeApp(App):
         except Exception:  # noqa: BLE001
             pass
         self._bootstrap_session_state()
+        self._ensure_composer_field()
         self._start_session_list_watch()
         self.invalidate()
 
@@ -381,14 +384,26 @@ class NomicAssistantNativeApp(App):
         ):
             return "composer"
         # "New Session" affordance — top of sidebar under brand.
-        if layout.sidebar.x <= x <= layout.sidebar.x + layout.sidebar.width and 48.0 <= y <= 84.0:
+        new_top = layout.sidebar.y + 48.0
+        new_bot = layout.sidebar.y + 84.0
+        if layout.sidebar.x <= x <= layout.sidebar.x + layout.sidebar.width and new_top <= y <= new_bot:
             return "new_session"
-        # Session rows.
-        row_y = 96.0
+        # Session rows (respect sidebar scroll).
+        row_y = layout.sidebar.y + 96.0 - float(self.store.sidebar_scroll_y or 0.0)
         for session in self.store.sessions:
-            if layout.sidebar.x <= x <= layout.sidebar.x + layout.sidebar.width and row_y <= y <= row_y + 28.0:
+            if (
+                layout.sidebar.x <= x <= layout.sidebar.x + layout.sidebar.width
+                and row_y <= y <= row_y + 28.0
+            ):
                 return f"session:{session.id}"
             row_y += 28.0
+        if layout.sidebar.x <= x <= layout.sidebar.x + layout.sidebar.width and layout.sidebar.y <= y <= layout.sidebar.y + layout.sidebar.height:
+            return "sidebar_scroll"
+        if (
+            layout.transcript.x <= x <= layout.transcript.x + layout.transcript.width
+            and layout.transcript.y <= y <= layout.transcript.y + layout.transcript.height
+        ):
+            return "transcript_scroll"
         return None
 
     def _handle_pointer_tap(self, x: float, y: float) -> None:
@@ -398,7 +413,12 @@ class NomicAssistantNativeApp(App):
         if hit is None:
             return
         if hit == "composer":
-            # Phase 1: no UITextField yet — submit pending draft or a smoke prompt.
+            if self._composer_field is not None:
+                try:
+                    self._composer_field.focus()
+                except Exception:  # noqa: BLE001
+                    pass
+                return
             draft = str(self.store.composer_text or "").strip()
             if not draft:
                 draft = "Hello from native iOS Nomic Assistant"
@@ -411,6 +431,77 @@ class NomicAssistantNativeApp(App):
         if hit.startswith("session:"):
             self.store.active_session_id = hit.split(":", 1)[1]
             self.invalidate()
+
+    def _ensure_composer_field(self) -> None:
+        if self.store.needs_login or self._composer_field is not None:
+            return
+        bridge = _get_native_controls()
+        if bridge is None or not hasattr(bridge, "create_text_field"):
+            return
+        width, height = self._viewport()
+        layout = na_views.compute_layout(width=width, height=height)
+        pad = 16.0
+        try:
+            self._composer_field = bridge.create_text_field(
+                x=layout.composer.x + pad,
+                y=layout.composer.y + 24.0,
+                width=max(80.0, layout.composer.width - pad * 2 - 72.0),
+                height=44.0,
+                placeholder=na_config.DEFAULT_PLACEHOLDER,
+                value=self.store.composer_text,
+                on_change=self._on_composer_change,
+                on_submit=self._on_composer_submit,
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.store.status_message = f"Composer field unavailable: {exc.__class__.__name__}"
+            self._composer_field = None
+
+    def _on_composer_change(self, value: str) -> None:
+        self.store.composer_text = str(value or "")
+        self.invalidate()
+
+    def _on_composer_submit(self, value: str) -> None:
+        self.store.composer_text = str(value or "")
+        self.submit_composer(value)
+        if self._composer_field is not None:
+            try:
+                self._composer_field.set_value("")
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _dismiss_composer_field(self) -> None:
+        field = self._composer_field
+        self._composer_field = None
+        if field is None:
+            return
+        try:
+            if hasattr(field, "resign"):
+                field.resign()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if hasattr(field, "destroy"):
+                field.destroy()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _sync_composer_field_frame(self) -> None:
+        if self._composer_field is None:
+            return
+        width, height = self._viewport()
+        layout = na_views.compute_layout(width=width, height=height)
+        pad = 16.0
+        try:
+            self._composer_field.set_frame(
+                layout.composer.x + pad,
+                layout.composer.y + 24.0,
+                max(80.0, layout.composer.width - pad * 2 - 72.0),
+                44.0,
+            )
+            if hasattr(self._composer_field, "show"):
+                self._composer_field.show()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _present_login_sheet(self, *, force: bool = False) -> None:
         if self._login_webview is not None and not force:
@@ -493,10 +584,12 @@ class NomicAssistantNativeApp(App):
             # constantly-presenting CAMetalLayer can composite over the WKWebView
             # sibling and hide AuthKit entirely.
             self.set_continuous_render(False)
+            self._dismiss_composer_field()
             self._present_login_sheet()
         else:
             self.set_continuous_render(True)
             self._bootstrap_session_state()
+            self._ensure_composer_field()
             self._start_session_list_watch()
         self.invalidate()
 
@@ -528,20 +621,36 @@ class NomicAssistantNativeApp(App):
                 pass
         self._poll_harvest()
 
-        # Pointer / touch: submit on composer tap, select sessions in sidebar.
+        # Pointer / touch: composer focus, session select, inner-list scroll.
         try:
             state = self.input.snapshot(max_events=64, frame="screen_tl")
         except Exception:  # noqa: BLE001
             state = None
         if state is not None:
+            mx = float(state.mouse_x)
+            my = float(state.mouse_y)
             if state.left_clicked:
-                self._handle_pointer_tap(float(state.mouse_x), float(state.mouse_y))
+                self._handle_pointer_tap(mx, my)
+                hit = self._hit_test_pointer(mx, my)
+                if hit in {"sidebar_scroll", "transcript_scroll"}:
+                    key = "sidebar_scroll_y" if hit == "sidebar_scroll" else "transcript_scroll_y"
+                    self._scroll_drag_origin = (mx, my, key, float(getattr(self.store, key) or 0.0))
             touch_count = int(getattr(state, "touch_count", 0) or 0)
             if self._prev_touch_count > 0 and touch_count == 0:
-                self._handle_pointer_tap(float(state.mouse_x), float(state.mouse_y))
+                self._handle_pointer_tap(mx, my)
+                self._scroll_drag_origin = None
+            elif touch_count > 0 and self._scroll_drag_origin is not None:
+                _ox, oy, key, base = self._scroll_drag_origin
+                delta = oy - my
+                setattr(self.store, key, max(0.0, base + delta))
+                self.invalidate()
+            if not bool(getattr(state, "left_down", False)) and touch_count == 0:
+                self._scroll_drag_origin = None
             self._prev_touch_count = touch_count
 
         width, height = self._viewport()
+        if self._composer_field is not None and (width, height) != self._viewport_size:
+            self._sync_composer_field_frame()
         if self._login_webview is not None and (width, height) != self._viewport_size:
             # Resize only when the viewport changes — per-tick setFrame cancels
             # in-flight AuthKit navigations on Simulator.
@@ -616,6 +725,7 @@ class NomicAssistantNativeApp(App):
 
     def teardown(self) -> None:
         self._stop_session_list_watch()
+        self._dismiss_composer_field()
         self._dismiss_login_sheet()
 
 

@@ -30,4 +30,9 @@ def test_create_factory_builds_app_with_layout_regions() -> None:
     assert layout["sidebar"]["width"] == 256
     assert layout["transcript"]["x"] == 256
     assert layout["composer"]["height"] > 0
-    assert layout["composer"]["y"] + layout["composer"]["height"] == 852
+    import na_config
+
+    assert (
+        layout["composer"]["y"] + layout["composer"]["height"]
+        == 852 - na_config.SAFE_AREA_BOTTOM_PX
+    )

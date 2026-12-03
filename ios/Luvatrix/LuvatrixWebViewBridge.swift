@@ -1142,4 +1142,205 @@ public final class LuvatrixWebViewBridge: NSObject, @unchecked Sendable {
             self.stateLock.unlock()
         }
     }
+
+    @objc(createTextField:)
+    public func createTextField(_ configJson: String) -> String {
+        guard let data = configJson.data(using: .utf8),
+              let raw = try? JSONSerialization.jsonObject(with: data, options: []),
+              let dict = raw as? [String: Any] else {
+            return ""
+        }
+        let fieldId = (dict["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedId = (fieldId?.isEmpty == false) ? fieldId! : "tf-\(UUID().uuidString)"
+        let x = (dict["x"] as? NSNumber)?.doubleValue ?? 0.0
+        let y = (dict["y"] as? NSNumber)?.doubleValue ?? 0.0
+        let width = (dict["width"] as? NSNumber)?.doubleValue ?? 120.0
+        let height = (dict["height"] as? NSNumber)?.doubleValue ?? 40.0
+        let placeholder = (dict["placeholder"] as? String) ?? ""
+        let value = (dict["value"] as? String) ?? ""
+        let frame = CGRect(x: x, y: y, width: max(1.0, width), height: max(1.0, height))
+
+        onMain { [weak self] in
+            guard let self else { return }
+            let managed = _ManagedTextField(
+                fieldId: resolvedId,
+                frame: frame,
+                placeholder: placeholder,
+                value: value,
+                bridge: self
+            )
+            _MainActorTextFieldStore.shared.fields[resolvedId] = managed
+        }
+        return resolvedId
+    }
+
+    @objc(setTextFieldValue:value:)
+    public func setTextFieldValue(_ fieldId: String, value: String) {
+        onMain {
+            _MainActorTextFieldStore.shared.fields[fieldId]?.setValue(value)
+        }
+    }
+
+    @objc(textFieldValue:)
+    public func textFieldValue(_ fieldId: String) -> String {
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated {
+                _MainActorTextFieldStore.shared.fields[fieldId]?.value() ?? ""
+            }
+        }
+        let box = _CookieJSONBox()
+        let sem = DispatchSemaphore(value: 0)
+        onMain {
+            box.value = _MainActorTextFieldStore.shared.fields[fieldId]?.value() ?? ""
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 2.0)
+        return box.value
+    }
+
+    @objc(setTextFieldFrame:x:y:width:height:)
+    public func setTextFieldFrame(_ fieldId: String, x: Double, y: Double, width: Double, height: Double) {
+        onMain {
+            _MainActorTextFieldStore.shared.fields[fieldId]?.setFrame(x: x, y: y, width: width, height: height)
+        }
+    }
+
+    @objc(setTextFieldVisible:visible:)
+    public func setTextFieldVisible(_ fieldId: String, visible: Bool) {
+        onMain {
+            _MainActorTextFieldStore.shared.fields[fieldId]?.setVisible(visible)
+        }
+    }
+
+    @objc(focusTextField:)
+    public func focusTextField(_ fieldId: String) {
+        onMain {
+            _MainActorTextFieldStore.shared.fields[fieldId]?.focus()
+        }
+    }
+
+    @objc(resignTextField:)
+    public func resignTextField(_ fieldId: String) {
+        onMain {
+            _MainActorTextFieldStore.shared.fields[fieldId]?.resign()
+        }
+    }
+
+    @objc(destroyTextField:)
+    public func destroyTextField(_ fieldId: String) {
+        onMain {
+            if let managed = _MainActorTextFieldStore.shared.fields.removeValue(forKey: fieldId) {
+                managed.destroy()
+            }
+        }
+    }
+
 }
+
+
+
+// MARK: - Native UITextField bridge (composer)
+
+@MainActor
+private final class _MainActorTextFieldStore {
+    static let shared = _MainActorTextFieldStore()
+    var fields: [String: _ManagedTextField] = [:]
+}
+
+@MainActor
+private final class _ManagedTextField: NSObject, UITextFieldDelegate {
+    let fieldId: String
+    let textField: UITextField
+    private weak var bridge: LuvatrixWebViewBridge?
+    private var logicalFrame: CGRect
+
+    init(fieldId: String, frame: CGRect, placeholder: String, value: String, bridge: LuvatrixWebViewBridge) {
+        self.fieldId = fieldId
+        self.bridge = bridge
+        self.logicalFrame = frame
+        let field = UITextField(frame: frame)
+        field.borderStyle = .roundedRect
+        field.autocapitalizationType = .sentences
+        field.autocorrectionType = .yes
+        field.returnKeyType = .send
+        field.font = UIFont.systemFont(ofSize: 16.0) // avoid focus zoom
+        field.textColor = UIColor(white: 0.95, alpha: 1.0)
+        field.backgroundColor = UIColor(red: 36.0/255.0, green: 36.0/255.0, blue: 36.0/255.0, alpha: 1.0)
+        field.attributedPlaceholder = NSAttributedString(
+            string: placeholder,
+            attributes: [.foregroundColor: UIColor(white: 0.55, alpha: 1.0)]
+        )
+        field.text = value
+        field.keyboardAppearance = .dark
+        self.textField = field
+        super.init()
+        field.delegate = self
+        field.addTarget(self, action: #selector(editingChanged), for: .editingChanged)
+        attach()
+    }
+
+    private func preferredHostView() -> UIView? {
+        guard let rootVC = _ManagedWebView.rootViewController() else { return nil }
+        return rootVC.view?.window ?? rootVC.view
+    }
+
+    private func attach() {
+        guard let host = preferredHostView() else { return }
+        host.addSubview(textField)
+        host.bringSubviewToFront(textField)
+    }
+
+    func setFrame(x: Double, y: Double, width: Double, height: Double) {
+        logicalFrame = CGRect(x: x, y: y, width: width, height: height)
+        textField.frame = logicalFrame
+    }
+
+    func setVisible(_ visible: Bool) {
+        textField.isHidden = !visible
+        if visible {
+            preferredHostView()?.bringSubviewToFront(textField)
+        }
+    }
+
+    func setValue(_ value: String) {
+        textField.text = value
+    }
+
+    func value() -> String {
+        textField.text ?? ""
+    }
+
+    func focus() {
+        preferredHostView()?.bringSubviewToFront(textField)
+        textField.becomeFirstResponder()
+    }
+
+    func resign() {
+        textField.resignFirstResponder()
+    }
+
+    func destroy() {
+        textField.delegate = nil
+        textField.removeTarget(self, action: #selector(editingChanged), for: .editingChanged)
+        textField.removeFromSuperview()
+    }
+
+    @objc private func editingChanged() {
+        bridge?.enqueueEvent([
+            "type": "text_change",
+            "view_id": fieldId,
+            "value": textField.text ?? "",
+        ])
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        bridge?.enqueueEvent([
+            "type": "text_submit",
+            "view_id": fieldId,
+            "value": textField.text ?? "",
+        ])
+        return true
+    }
+}
+
+

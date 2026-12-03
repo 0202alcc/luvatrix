@@ -32,19 +32,28 @@ def compute_layout(
     width: float,
     height: float,
     sidebar_width: float = SIDEBAR_WIDTH,
+    safe_top: float | None = None,
+    safe_bottom: float | None = None,
 ) -> Layout:
     w = float(width)
     h = float(height)
+    top = float(na_config.SAFE_AREA_TOP_PX if safe_top is None else safe_top)
+    bottom = float(na_config.SAFE_AREA_BOTTOM_PX if safe_bottom is None else safe_bottom)
     side_w = max(52.0, min(float(sidebar_width), w * 0.7))
     composer_h = float(COMPOSER_HEIGHT)
     header_h = float(na_config.HEADER_HEIGHT)
     main_x = side_w
     main_w = max(0.0, w - side_w)
+    content_bottom = max(top + header_h + composer_h, h - bottom)
+    composer_y = content_bottom - composer_h
+    header_y = top
+    transcript_y = header_y + header_h
+    transcript_h = max(0.0, composer_y - transcript_y)
     return Layout(
-        sidebar=Rect(0.0, 0.0, side_w, h),
-        header=Rect(main_x, 0.0, main_w, header_h),
-        transcript=Rect(main_x, header_h, main_w, max(0.0, h - header_h - composer_h)),
-        composer=Rect(main_x, h - composer_h, main_w, composer_h),
+        sidebar=Rect(0.0, top, side_w, max(0.0, content_bottom - top)),
+        header=Rect(main_x, header_y, main_w, header_h),
+        transcript=Rect(main_x, transcript_y, main_w, transcript_h),
+        composer=Rect(main_x, composer_y, main_w, composer_h),
     )
 
 
@@ -124,7 +133,7 @@ def build_scene_primitives(
         _text(
             role="sidebar",
             x=layout.sidebar.x + 16,
-            y=18,
+            y=layout.sidebar.y + 18,
             text="Nomic",
             color=na_config.COLOR_FG,
             font_size_px=na_config.FONT_SIZE_BRAND_PX,
@@ -135,7 +144,7 @@ def build_scene_primitives(
             _text(
                 role="header",
                 x=layout.transcript.x + 24,
-                y=18,
+                y=layout.header.y + 18,
                 text=state.status_message or "Sign in to continue",
                 color=na_config.COLOR_MUTED,
                 font_size_px=na_config.FONT_SIZE_MUTED_PX,
@@ -146,7 +155,7 @@ def build_scene_primitives(
             _text(
                 role="header",
                 x=layout.transcript.x + 24,
-                y=18,
+                y=layout.header.y + 18,
                 text=state.status_message,
                 color=na_config.COLOR_MUTED,
                 font_size_px=na_config.FONT_SIZE_MUTED_PX,
@@ -156,14 +165,21 @@ def build_scene_primitives(
         _text(
             role="sidebar",
             x=layout.sidebar.x + 16,
-            y=56,
+            y=layout.sidebar.y + 56,
             text="New Session",
             color=na_config.COLOR_PRIMARY,
         )
     )
 
-    row_y = 96.0
+    scroll_y = float(getattr(state, "sidebar_scroll_y", 0.0) or 0.0)
+    row_y = layout.sidebar.y + 96.0 - scroll_y
+    sidebar_bottom = layout.sidebar.y + layout.sidebar.height
     for session in state.sessions:
+        if row_y + 28.0 < layout.sidebar.y + 84.0:
+            row_y += 28.0
+            continue
+        if row_y > sidebar_bottom:
+            break
         out.append(
             _text(
                 role="sidebar",
@@ -176,8 +192,15 @@ def build_scene_primitives(
         )
         row_y += 28.0
 
-    msg_y = layout.transcript.y + 20.0
+    msg_scroll = float(getattr(state, "transcript_scroll_y", 0.0) or 0.0)
+    msg_y = layout.transcript.y + 20.0 - msg_scroll
+    transcript_bottom = layout.transcript.y + layout.transcript.height
     for message in state.messages:
+        if msg_y + 36.0 < layout.transcript.y:
+            msg_y += 36.0
+            continue
+        if msg_y > transcript_bottom:
+            break
         out.append(
             _text(
                 role="transcript",
@@ -191,6 +214,7 @@ def build_scene_primitives(
         )
         msg_y += 36.0
 
+    # Composer label stays as a fallback when native UITextField is unavailable.
     composer_label = state.composer_text.strip() or na_config.DEFAULT_PLACEHOLDER
     out.append(
         _text(

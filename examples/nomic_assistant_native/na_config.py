@@ -31,19 +31,22 @@ DEFAULT_IN_APP_HOSTS: tuple[str, ...] = (
     "appleid.apple.com",
 )
 
-# Spotify-light-adjacent Nomic palette (light mode MVP).
-COLOR_BG = (250, 250, 250, 255)  # --background / gray-50
-COLOR_SIDEBAR = (241, 241, 236, 255)  # --sidebar / gray-100
-COLOR_SURFACE = (255, 255, 255, 255)
-COLOR_BORDER = (225, 225, 225, 255)
-COLOR_FG = (38, 43, 39, 255)  # --foreground / gray-700
-COLOR_MUTED = (146, 149, 147, 255)  # gray-400-ish
+# Dark edge-to-edge chrome (matches WKWebView shell #1c1c1c learning).
+COLOR_BG = (28, 28, 28, 255)  # #1c1c1c
+COLOR_SIDEBAR = (22, 22, 22, 255)
+COLOR_SURFACE = (36, 36, 36, 255)
+COLOR_BORDER = (58, 58, 58, 255)
+COLOR_FG = (242, 242, 242, 255)
+COLOR_MUTED = (160, 160, 160, 255)
 COLOR_PRIMARY = (102, 154, 144, 255)  # teal-500
-COLOR_SIDEBAR_ACTIVE_BG = (68, 127, 117, 20)  # teal-600 @ ~8%
+COLOR_SIDEBAR_ACTIVE_BG = (68, 127, 117, 48)
 
 SIDEBAR_WIDTH = 256
 COMPOSER_HEIGHT = 120
 HEADER_HEIGHT = 52
+# Approximate iPhone safe areas until the runtime exposes live insets.
+SAFE_AREA_TOP_PX = 59.0
+SAFE_AREA_BOTTOM_PX = 34.0
 DEFAULT_PLACEHOLDER = "Task Nomic with anything..."
 
 # Brand type (Fontshare Switzer — see assets/fonts/FFL.txt + README.md).

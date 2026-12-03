@@ -26,6 +26,9 @@ class AssistantStore:
     composer_text: str = ""
     needs_login: bool = True
     status_message: str = ""
+    # Inner-list scroll only (whole scene does not rubber-band).
+    sidebar_scroll_y: float = 0.0
+    transcript_scroll_y: float = 0.0
 
     def active_session(self) -> SessionSummary | None:
         if self.active_session_id is None:
