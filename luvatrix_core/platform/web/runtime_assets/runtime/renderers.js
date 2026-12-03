@@ -63,15 +63,18 @@ export class CanvasRenderer {
         this.ctx.font = `${a[2]}px ${command.font}, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
         this.ctx.textBaseline = "top";
         this.ctx.fillStyle = cssRgba(a, 3);
+        const maxWidth = Number(a[7] || 0);
         const rotationDeg = Number(a[8] || 0);
+        const lineHeight = Number(a[2]) * 1.2;
+        const lines = maxWidth > 0 ? wrapTextLines(this.ctx, command.text, maxWidth) : [command.text];
         if (rotationDeg) {
           this.ctx.save();
           this.ctx.translate(a[0], a[1]);
           this.ctx.rotate((rotationDeg * Math.PI) / 180);
-          this.ctx.fillText(command.text, 0, 0, a[7] || undefined);
+          lines.forEach((line, index) => this.ctx.fillText(line, 0, index * lineHeight));
           this.ctx.restore();
         } else {
-          this.ctx.fillText(command.text, a[0], a[1], a[7] || undefined);
+          lines.forEach((line, index) => this.ctx.fillText(line, a[0], a[1] + index * lineHeight));
         }
       }
     }
@@ -2061,6 +2064,25 @@ function cssRgba(values, offset) {
   const b = Math.round(255 * Number(values[offset + 2] || 0));
   const a = Number(values[offset + 3] ?? 1);
   return `rgba(${r}, ${g}, ${b}, ${a})`;
+}
+
+function wrapTextLines(ctx, text, maxWidth) {
+  const lines = [];
+  for (const rawLine of String(text).split("\n")) {
+    const words = rawLine.split(" ");
+    let current = words[0];
+    for (const word of words.slice(1)) {
+      const candidate = `${current} ${word}`;
+      if (ctx.measureText(candidate).width <= maxWidth) {
+        current = candidate;
+      } else {
+        lines.push(current);
+        current = word;
+      }
+    }
+    lines.push(current);
+  }
+  return lines.length ? lines : [""];
 }
 
 function drawFullSuiteBackground(ctx, a) {
