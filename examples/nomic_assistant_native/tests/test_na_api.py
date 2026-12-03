@@ -1,6 +1,7 @@
 """Native assistant HTTP client stubs: Cookie injection, Set-Cookie, 401 refresh."""
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -147,3 +148,113 @@ def test_list_watch_sse_injects_cookie_and_parses_frames() -> None:
     assert transport.calls[0]["headers"]["Cookie"] == "wos-session=live-session"
     assert frames[0]["event"] == "list.title"
     assert frames[0]["data"]["title"] == "From SSE"
+
+
+def test_seed_chat_history_via_server_action() -> None:
+    store = _MemoryStore("live-session")
+    auth = na_auth.AuthSession(store=store)
+    transport = _FakeTransport()
+    action_hash = "0123456789abcdef0123456789abcdef01234567"
+    transport.responses.extend(
+        [
+            # GET /assistant HTML with script tag
+            na_api.HttpResponse(
+                status=200,
+                headers={"Content-Type": "text/html"},
+                body=(
+                    b"<html><script src=\"/assets/actions.js\"></script></html>"
+                ),
+            ),
+            # JS bundle with createServerReference
+            na_api.HttpResponse(
+                status=200,
+                headers={"Content-Type": "application/javascript"},
+                body=(
+                    f'createServerReference("{action_hash}",callServer,void 0,'
+                    f'findSourceMapURL,"getChatHistoryAction")'
+                ).encode(),
+            ),
+            # Server Action POST result
+            na_api.HttpResponse(
+                status=200,
+                headers={"Content-Type": "text/x-component"},
+                body=(
+                    b'1:{"success":true,"chatHistory":['
+                    b'{"id":"11111111-1111-4111-8111-111111111111",'
+                    b'"title":"Seeded","sessionStatus":"finished"}]}'
+                ),
+            ),
+        ]
+    )
+    client = na_api.AssistantApiClient(auth=auth, transport=transport)
+    sessions = client.seed_chat_history()
+    assert len(sessions) == 1
+    assert sessions[0].title == "Seeded"
+    assert transport.calls[2]["method"] == "POST"
+    assert transport.calls[2]["headers"]["Next-Action"] == action_hash
+    assert transport.calls[2]["headers"]["Cookie"] == "wos-session=live-session"
+    assert transport.calls[2]["headers"]["Origin"] == na_config.BASE_URL
+
+
+def test_seed_falls_back_to_assistant_rsc_when_action_missing() -> None:
+    store = _MemoryStore("live-session")
+    auth = na_auth.AuthSession(store=store)
+    transport = _FakeTransport()
+    transport.responses.extend(
+        [
+            na_api.HttpResponse(
+                status=200,
+                headers={"Content-Type": "text/html"},
+                body=b"<html><body>no actions</body></html>",
+            ),
+            na_api.HttpResponse(
+                status=200,
+                headers={"Content-Type": "text/x-component"},
+                body=(
+                    b'1:{"chatHistory":[{"id":"22222222-2222-4222-8222-222222222222",'
+                    b'"title":"RSC seed","sessionStatus":"running"}]}'
+                ),
+            ),
+        ]
+    )
+    client = na_api.AssistantApiClient(auth=auth, transport=transport)
+    sessions = client.seed_chat_history()
+    assert sessions[0].title == "RSC seed"
+    assert transport.calls[1]["headers"].get("RSC") == "1"
+
+
+def test_create_interactive_session_via_server_action() -> None:
+    store = _MemoryStore("live-session")
+    auth = na_auth.AuthSession(store=store)
+    transport = _FakeTransport()
+    action_hash = "abcdef0123456789abcdef0123456789abcdef01"
+    transport.responses.extend(
+        [
+            na_api.HttpResponse(
+                status=200,
+                headers={"Content-Type": "text/html"},
+                body=b'<script src="/bundle.js"></script>',
+            ),
+            na_api.HttpResponse(
+                status=200,
+                headers={"Content-Type": "application/javascript"},
+                body=(
+                    f'createServerReference("{action_hash}",callServer,void 0,'
+                    f'findSourceMapURL,"createAssistantSessionAction")'
+                ).encode(),
+            ),
+            na_api.HttpResponse(
+                status=200,
+                headers={"Content-Type": "text/x-component"},
+                body=(
+                    b'1:{"success":true,"assistantSessionId":'
+                    b'"33333333-3333-4333-8333-333333333333"}'
+                ),
+            ),
+        ]
+    )
+    client = na_api.AssistantApiClient(auth=auth, transport=transport)
+    session_id = client.create_interactive_session()
+    assert session_id == "33333333-3333-4333-8333-333333333333"
+    body = json.loads(transport.calls[2]["body"].decode())
+    assert body[0]["fileIds"] == []

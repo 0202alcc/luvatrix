@@ -10,6 +10,7 @@ if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
 import na_config
+import na_store
 from app_main import NomicAssistantNativeApp, create
 
 
@@ -201,3 +202,60 @@ def test_ingest_session_list_sse_updates_sidebar() -> None:
     assert changed == 1
     assert app.store.sessions[0].id == "sx"
     assert app.store.sessions[0].title == "Watched"
+
+
+def test_bootstrap_applies_seeded_sessions(monkeypatch) -> None:
+    store = _MemoryStore("tok")
+    app = NomicAssistantNativeApp(session_store=store)
+
+    class _Api:
+        def get_docs_session(self):
+            return {"name": "Alec"}
+
+        def seed_chat_history(self):
+            return [
+                na_store.SessionSummary(
+                    id="11111111-1111-4111-8111-111111111111",
+                    title="Review plans",
+                    status="finished",
+                )
+            ]
+
+        def create_interactive_session(self):
+            raise AssertionError("should not create when seed returns rows")
+
+    app.api = _Api()  # type: ignore[assignment]
+    app._bootstrap_session_state()
+    assert app.store.sessions[0].title == "Review plans"
+    assert app.store.active_session_id == "11111111-1111-4111-8111-111111111111"
+    assert "Alec" in (app.store.status_message or "")
+
+
+def test_composer_tap_submits_smoke_prompt(monkeypatch) -> None:
+    store = _MemoryStore("tok")
+    app = NomicAssistantNativeApp(session_store=store)
+    app.ctx = _FakeCtx()
+    app.store.needs_login = False
+    app.store.active_session_id = "11111111-1111-4111-8111-111111111111"
+    app.store.sessions = [
+        na_store.SessionSummary(
+            id="11111111-1111-4111-8111-111111111111",
+            title="Active",
+            status="finished",
+        )
+    ]
+
+    class _Api:
+        def __init__(self) -> None:
+            self.calls = []
+
+        def submit_prompt(self, **kwargs):
+            self.calls.append(kwargs)
+            return {"ok": True}
+
+    api = _Api()
+    app.api = api  # type: ignore[assignment]
+    # Tap composer region (main column bottom).
+    app._handle_pointer_tap(300.0, 800.0)
+    assert api.calls
+    assert "native iOS" in api.calls[0]["text"]
