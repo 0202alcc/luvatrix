@@ -22,6 +22,7 @@ import na_api
 import na_auth
 import na_config
 import na_fonts
+import na_seed
 import na_sse
 import na_store
 import na_views
@@ -112,7 +113,10 @@ class NomicAssistantNativeApp(App):
         self._render_requested = True
         self._list_watch_stop = threading.Event()
         self._list_watch_thread: threading.Thread | None = None
-        self._list_watch_interval_s = 5.0
+        self._list_watch_interval_s = 2.5
+        self._prev_touch_count = 0
+        self._login_present_attempts = 0
+        self._login_empty_ticks = 0
         self._sync_login_state()
 
     def _sync_login_state(self) -> None:
@@ -191,31 +195,69 @@ class NomicAssistantNativeApp(App):
         self._sync_login_state()
         self.store.status_message = ""
         self._dismiss_login_sheet()
+        # Resume continuous Metal once the WKWebView sheet is gone.
+        try:
+            self.set_continuous_render(True)
+        except Exception:  # noqa: BLE001
+            pass
         self._bootstrap_session_state()
         self._start_session_list_watch()
         self.invalidate()
 
     def _bootstrap_session_state(self) -> None:
-        """Best-effort hydrate from docs-session; native UI still shows on failure."""
+        """Hydrate identity + real interactive session list (Option A seed)."""
         if self.auth.needs_login():
             return
+        name = ""
         try:
             docs = self.api.get_docs_session()
+            if isinstance(docs, dict):
+                name = str(docs.get("name") or docs.get("email") or "").strip()
         except Exception as exc:  # noqa: BLE001
-            self.store.status_message = f"Signed in — session hydrate pending ({exc.__class__.__name__})"
+            self.store.status_message = (
+                f"Signed in — session hydrate pending ({exc.__class__.__name__})"
+            )
             self._start_session_list_watch()
             return
-        # docs-session shape varies; keep a light status + optional session stub.
-        name = ""
-        if isinstance(docs, dict):
-            name = str(docs.get("name") or docs.get("email") or "").strip()
         if name:
             self.store.status_message = f"Signed in as {name}"
-        if not self.store.sessions:
-            self.store.sessions = [
-                na_store.SessionSummary(id="local-bootstrap", title="New session", status="finished")
-            ]
-            self.store.active_session_id = "local-bootstrap"
+
+        try:
+            seeded = self.api.seed_chat_history()
+            applied = na_seed.apply_seed_to_store(self.store, seeded)
+            if applied:
+                self.store.status_message = (
+                    f"Signed in as {name}" if name else f"{applied} sessions"
+                )
+            elif not self.store.sessions:
+                # Empty history — mint one interactive session for composer.
+                session_id = self.api.create_interactive_session()
+                self.store.sessions = [
+                    na_store.SessionSummary(
+                        id=session_id,
+                        title="New session",
+                        status="waiting",
+                    )
+                ]
+                self.store.active_session_id = session_id
+        except Exception as exc:  # noqa: BLE001
+            if not self.store.sessions:
+                self.store.status_message = (
+                    (f"Signed in as {name} — " if name else "")
+                    + f"session seed pending ({exc.__class__.__name__})"
+                )
+            self._start_session_list_watch()
+            return
+        self._start_session_list_watch()
+        # Optional one-shot smoke submit (set by harness; not for production UX).
+        import os as _os
+
+        if _os.environ.get("LUVATRIX_NA_SMOKE_SUBMIT", "").strip() in {"1", "true", "yes"}:
+            self.store.composer_text = "Hello from native iOS smoke submit"
+            try:
+                self.submit_composer()
+            except Exception:  # noqa: BLE001
+                pass
 
     def ingest_session_list_sse(self, raw: str) -> int:
         """Parse an SSE chunk and patch the sidebar store. Returns frames applied."""
@@ -268,17 +310,50 @@ class NomicAssistantNativeApp(App):
         if thread is not None and thread.is_alive():
             thread.join(timeout=0.2)
 
-    def submit_composer(self) -> dict[str, Any] | None:
-        """POST composer text to the active session (Phase 1 stub without UITextField)."""
-        text = str(self.store.composer_text or "").strip()
-        session_id = self.store.active_session_id
-        if not text or not session_id or self.auth.needs_login():
+    def ensure_active_session(self) -> str | None:
+        """Return the active session id, creating an interactive session when needed."""
+        if self.auth.needs_login():
+            return None
+        active = str(self.store.active_session_id or "").strip()
+        if active:
+            return active
+        for session in self.store.sessions:
+            sid = str(session.id or "").strip()
+            if sid:
+                self.store.active_session_id = sid
+                return sid
+        try:
+            session_id = self.api.create_interactive_session()
+        except na_api.AuthRequiredError:
+            self._sync_login_state()
+            self._present_login_sheet()
+            self.invalidate()
+            return None
+        except Exception as exc:  # noqa: BLE001
+            self.store.status_message = f"Create session failed: {exc.__class__.__name__}"
+            self.invalidate()
+            return None
+        self.store.sessions.insert(
+            0,
+            na_store.SessionSummary(id=session_id, title="New session", status="waiting"),
+        )
+        self.store.active_session_id = session_id
+        self.invalidate()
+        return session_id
+
+    def submit_composer(self, text: str | None = None) -> dict[str, Any] | None:
+        """POST composer text to the active session (Phase 1 without UITextField)."""
+        payload = str(text if text is not None else self.store.composer_text or "").strip()
+        if not payload or self.auth.needs_login():
+            return None
+        session_id = self.ensure_active_session()
+        if not session_id:
             return None
         client_request_id = str(uuid.uuid4())
         try:
             result = self.api.submit_prompt(
                 session_id=session_id,
-                text=text,
+                text=payload,
                 client_request_id=client_request_id,
             )
         except na_api.AuthRequiredError:
@@ -286,16 +361,62 @@ class NomicAssistantNativeApp(App):
             self._present_login_sheet()
             self.invalidate()
             return None
+        except Exception as exc:  # noqa: BLE001
+            self.store.status_message = f"Submit failed: {exc.__class__.__name__}"
+            self.invalidate()
+            return None
         self.store.messages.append(
-            na_store.ChatMessage(id=client_request_id, role="user", text=text)
+            na_store.ChatMessage(id=client_request_id, role="user", text=payload)
         )
         self.store.composer_text = ""
         self.invalidate()
         return result
 
-    def _present_login_sheet(self) -> None:
-        if self._login_webview is not None:
+    def _hit_test_pointer(self, x: float, y: float) -> str | None:
+        width, height = self._viewport()
+        layout = na_views.compute_layout(width=width, height=height)
+        if (
+            layout.composer.x <= x <= layout.composer.x + layout.composer.width
+            and layout.composer.y <= y <= layout.composer.y + layout.composer.height
+        ):
+            return "composer"
+        # "New Session" affordance — top of sidebar under brand.
+        if layout.sidebar.x <= x <= layout.sidebar.x + layout.sidebar.width and 48.0 <= y <= 84.0:
+            return "new_session"
+        # Session rows.
+        row_y = 96.0
+        for session in self.store.sessions:
+            if layout.sidebar.x <= x <= layout.sidebar.x + layout.sidebar.width and row_y <= y <= row_y + 28.0:
+                return f"session:{session.id}"
+            row_y += 28.0
+        return None
+
+    def _handle_pointer_tap(self, x: float, y: float) -> None:
+        if self.store.needs_login or self._login_webview is not None:
             return
+        hit = self._hit_test_pointer(x, y)
+        if hit is None:
+            return
+        if hit == "composer":
+            # Phase 1: no UITextField yet — submit pending draft or a smoke prompt.
+            draft = str(self.store.composer_text or "").strip()
+            if not draft:
+                draft = "Hello from native iOS Nomic Assistant"
+                self.store.composer_text = draft
+            self.submit_composer(draft)
+            return
+        if hit == "new_session":
+            self.ensure_active_session()
+            return
+        if hit.startswith("session:"):
+            self.store.active_session_id = hit.split(":", 1)[1]
+            self.invalidate()
+
+    def _present_login_sheet(self, *, force: bool = False) -> None:
+        if self._login_webview is not None and not force:
+            return
+        if force and self._login_webview is not None:
+            self._dismiss_login_sheet()
         bridge = _get_native_controls()
         if bridge is None:
             self.store.status_message = "Native WebView unavailable — cannot present login sheet"
@@ -303,6 +424,8 @@ class NomicAssistantNativeApp(App):
         width, height = self._viewport()
         x, y, sheet_w, sheet_h = _sheet_frame(width, height)
         self._viewport_size = (width, height)
+        self._login_present_attempts += 1
+        self._login_empty_ticks = 0
         try:
             self._login_webview = bridge.create_web_view(
                 x,
@@ -333,16 +456,25 @@ class NomicAssistantNativeApp(App):
             self._login_webview = None
             self.store.status_message = f"Login sheet failed: {exc}"
             return
-        # Some bridges create without navigating when url= is ignored — force load.
-        if self._login_webview is not None and hasattr(self._login_webview, "load_url"):
+        view = self._login_webview
+        if view is None:
+            return
+        # Keep the sheet above the Metal layer and force navigation.
+        try:
+            if hasattr(view, "show"):
+                view.show()
+        except Exception:  # noqa: BLE001
+            pass
+        if hasattr(view, "load_url"):
             try:
                 current = ""
-                if hasattr(self._login_webview, "current_url"):
-                    current = str(self._login_webview.current_url() or "")
+                if hasattr(view, "current_url"):
+                    current = str(view.current_url() or "")
                 if not current:
-                    self._login_webview.load_url(na_config.LOGIN_URL)
+                    view.load_url(na_config.LOGIN_URL)
             except Exception:  # noqa: BLE001
                 pass
+        self.store.status_message = "Sign in to continue"
 
     def _poll_harvest(self) -> None:
         """Retry harvest each tick — cookies can land after the URL change event."""
@@ -355,14 +487,15 @@ class NomicAssistantNativeApp(App):
 
     def setup(self) -> None:
         na_fonts.register_app_fonts()
-        # Keep the display link painting while the login sheet / SSE settle;
-        # scene chrome is cheap and continuous avoids a blank first frame after
-        # Keychain/webview work on the main thread.
-        self.set_continuous_render(True)
         self._sync_login_state()
         if self.auth.needs_login():
+            # Pause continuous Metal while the login sheet is up — on Simulator a
+            # constantly-presenting CAMetalLayer can composite over the WKWebView
+            # sibling and hide AuthKit entirely.
+            self.set_continuous_render(False)
             self._present_login_sheet()
         else:
+            self.set_continuous_render(True)
             self._bootstrap_session_state()
             self._start_session_list_watch()
         self.invalidate()
@@ -375,16 +508,57 @@ class NomicAssistantNativeApp(App):
                 bridge.drain_events()
             except Exception:  # noqa: BLE001
                 pass
+        self._sync_login_state()
+        if self.auth.needs_login() and self._login_webview is None:
+            self._present_login_sheet()
+        elif self.auth.needs_login() and self._login_webview is not None:
+            # WKWebView can attach before the first URL commit. Only recreate
+            # after a long empty window — aggressive reloads cancel AuthKit (-999).
+            try:
+                current = ""
+                if hasattr(self._login_webview, "current_url"):
+                    current = str(self._login_webview.current_url() or "")
+                if not current:
+                    self._login_empty_ticks += 1
+                else:
+                    self._login_empty_ticks = 0
+                if self._login_empty_ticks >= 600 and self._login_present_attempts < 3:
+                    self._present_login_sheet(force=True)
+            except Exception:  # noqa: BLE001
+                pass
         self._poll_harvest()
+
+        # Pointer / touch: submit on composer tap, select sessions in sidebar.
+        try:
+            state = self.input.snapshot(max_events=64, frame="screen_tl")
+        except Exception:  # noqa: BLE001
+            state = None
+        if state is not None:
+            if state.left_clicked:
+                self._handle_pointer_tap(float(state.mouse_x), float(state.mouse_y))
+            touch_count = int(getattr(state, "touch_count", 0) or 0)
+            if self._prev_touch_count > 0 and touch_count == 0:
+                self._handle_pointer_tap(float(state.mouse_x), float(state.mouse_y))
+            self._prev_touch_count = touch_count
+
         width, height = self._viewport()
-        if (width, height) != self._viewport_size and self._login_webview is not None:
+        if self._login_webview is not None and (width, height) != self._viewport_size:
+            # Resize only when the viewport changes — per-tick setFrame cancels
+            # in-flight AuthKit navigations on Simulator.
             self._viewport_size = (width, height)
             x, y, sheet_w, sheet_h = _sheet_frame(width, height)
-            if hasattr(self._login_webview, "set_frame"):
-                try:
+            try:
+                if hasattr(self._login_webview, "set_frame"):
                     self._login_webview.set_frame(x, y, sheet_w, sheet_h)
-                except Exception:  # noqa: BLE001
-                    pass
+                if hasattr(self._login_webview, "show"):
+                    self._login_webview.show()
+                native = getattr(self._login_webview, "_native", None)
+                view_id = getattr(self._login_webview, "view_id", None)
+                bring = getattr(native, "bringToFront_", None) if native is not None else None
+                if callable(bring) and view_id:
+                    bring(view_id)
+            except Exception:  # noqa: BLE001
+                pass
             self.invalidate()
 
     def render(self) -> None:

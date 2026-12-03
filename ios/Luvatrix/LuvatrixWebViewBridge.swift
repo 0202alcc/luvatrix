@@ -243,13 +243,24 @@ private final class _ManagedWebView: NSObject, WKNavigationDelegate, WKUIDelegat
         }
     }
 
+    private func preferredHostView(for rootVC: UIViewController) -> UIView? {
+        // Prefer the UIWindow so the sheet sits above the CAMetalLayer hosted on
+        // rootVC.view (same pattern as the HDI touch view). Fall back to the VC
+        // view when the window is not ready yet.
+        if let window = rootVC.view?.window {
+            return window
+        }
+        return rootVC.view
+    }
+
     private func attachToRootViewController() {
-        guard let rootVC = Self.rootViewController(), let hostView = rootVC.view else {
+        guard let rootVC = Self.rootViewController(),
+              let hostView = preferredHostView(for: rootVC)
+        else {
             print("[ios-webview] warning: rootViewController unavailable when attaching WKWebView")
             return
         }
         let bgColor = _WebViewPolicy.parseColor(config.backgroundColorHex)
-        hostView.backgroundColor = bgColor
         webView.isOpaque = true
         webView.backgroundColor = bgColor
         webView.scrollView.backgroundColor = bgColor
@@ -259,11 +270,12 @@ private final class _ManagedWebView: NSObject, WKNavigationDelegate, WKUIDelegat
 
         if config.fillWindow {
             webView.translatesAutoresizingMaskIntoConstraints = false
+            let guide = hostView.safeAreaLayoutGuide
             NSLayoutConstraint.activate([
-                webView.topAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.topAnchor),
-                webView.bottomAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.bottomAnchor),
-                webView.leadingAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.leadingAnchor),
-                webView.trailingAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.trailingAnchor),
+                webView.topAnchor.constraint(equalTo: guide.topAnchor),
+                webView.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
+                webView.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+                webView.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
             ])
         } else {
             webView.translatesAutoresizingMaskIntoConstraints = true
@@ -274,6 +286,29 @@ private final class _ManagedWebView: NSObject, WKNavigationDelegate, WKUIDelegat
                 height: config.height
             )
         }
+    }
+
+    func bringToFront() {
+        guard let rootVC = Self.rootViewController(),
+              let preferred = preferredHostView(for: rootVC)
+        else {
+            return
+        }
+        if webView.superview !== preferred {
+            webView.removeFromSuperview()
+            preferred.addSubview(webView)
+            if !config.fillWindow {
+                webView.translatesAutoresizingMaskIntoConstraints = true
+                webView.frame = CGRect(
+                    x: config.x,
+                    y: config.y,
+                    width: config.width,
+                    height: config.height
+                )
+            }
+        }
+        preferred.bringSubviewToFront(webView)
+        webView.isHidden = false
     }
 
     private func installObservers() {
@@ -951,6 +986,13 @@ public final class LuvatrixWebViewBridge: NSObject, @unchecked Sendable {
 
         onMain {
             _MainActorWebViewStore.shared.views[viewId]?.setVisible(visible)
+        }
+    }
+
+    @objc(bringToFront:)
+    public func bringToFront(_ viewId: String) {
+        onMain {
+            _MainActorWebViewStore.shared.views[viewId]?.bringToFront()
         }
     }
 
