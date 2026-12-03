@@ -37,14 +37,16 @@ private struct _WebViewConfig: Sendable {
             height: (dict["height"] as? NSNumber)?.doubleValue ?? 0.0,
             url: (dict["url"] as? String) ?? "",
             redirectPrefix: (dict["redirect_prefix"] as? String) ?? "",
-            persistent: (dict["persistent"] as? Bool) ?? true,
+            persistent: _WebViewPolicy.jsonBool(dict, "persistent", default: true),
             inAppHosts: hosts,
-            openExternalLinks: (dict["open_external_links"] as? Bool) ?? true,
-            allowBackForwardGestures: (dict["allow_back_forward_gestures"] as? Bool) ?? true,
+            openExternalLinks: _WebViewPolicy.jsonBool(dict, "open_external_links", default: true),
+            allowBackForwardGestures: _WebViewPolicy.jsonBool(dict, "allow_back_forward_gestures", default: true),
             customUserAgent: (dict["custom_user_agent"] as? String) ?? "",
-            inspectable: (dict["inspectable"] as? Bool) ?? true,
-            fillWindow: (dict["fill_window"] as? Bool) ?? false,
-            backgroundColorHex: (dict["background_color"] as? String) ?? "#FAFAFA"
+            inspectable: _WebViewPolicy.jsonBool(dict, "inspectable", default: true),
+            fillWindow: _WebViewPolicy.jsonBool(dict, "fill_window", default: false),
+            // Dark chrome default matches Nomic Assistant (#1c1c1c) so safe-area
+            // letterboxing never flashes light bars before page CSS loads.
+            backgroundColorHex: (dict["background_color"] as? String) ?? "#1C1C1C"
         )
     }
 }
@@ -191,12 +193,86 @@ private enum _WebViewPolicy {
             let a = CGFloat(rgba & 0xFF) / 255.0
             return UIColor(red: r, green: g, blue: b, alpha: a)
         }
-        return UIColor(red: 250.0 / 255.0, green: 250.0 / 255.0, blue: 250.0 / 255.0, alpha: 1.0)
+        return UIColor(red: 28.0 / 255.0, green: 28.0 / 255.0, blue: 28.0 / 255.0, alpha: 1.0)
+    }
+
+    /// Injected at document-start for fill-window shells we do not own the page for.
+    static let edgeToEdgeUserScriptSource = """
+    (function() {
+      function apply() {
+        try {
+          var meta = document.querySelector('meta[name="viewport"]');
+          var content = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover';
+          if (!meta) {
+            meta = document.createElement('meta');
+            meta.setAttribute('name', 'viewport');
+            (document.head || document.documentElement).appendChild(meta);
+          }
+          meta.setAttribute('content', content);
+
+          var style = document.getElementById('luvatrix-edge-to-edge');
+          if (!style) {
+            style = document.createElement('style');
+            style.id = 'luvatrix-edge-to-edge';
+            (document.head || document.documentElement).appendChild(style);
+          }
+          style.textContent = [
+            'html, body {',
+            '  height: 100% !important;',
+            '  max-height: 100% !important;',
+            '  overflow: hidden !important;',
+            '  overscroll-behavior: none !important;',
+            '  background-color: #1c1c1c !important;',
+            '  margin: 0 !important;',
+            '}',
+            'body {',
+            '  padding-top: env(safe-area-inset-top) !important;',
+            '  padding-right: env(safe-area-inset-right) !important;',
+            '  padding-bottom: env(safe-area-inset-bottom) !important;',
+            '  padding-left: env(safe-area-inset-left) !important;',
+            '  box-sizing: border-box !important;',
+            '}',
+            'html::before, html::after {',
+            '  content: \"\" !important;',
+            '  position: fixed !important;',
+            '  left: 0 !important;',
+            '  right: 0 !important;',
+            '  background-color: #1c1c1c !important;',
+            '  pointer-events: none !important;',
+            '  z-index: 2147483647 !important;',
+            '}',
+            'html::before {',
+            '  top: 0 !important;',
+            '  height: env(safe-area-inset-top) !important;',
+            '}',
+            'html::after {',
+            '  bottom: 0 !important;',
+            '  height: env(safe-area-inset-bottom) !important;',
+            '}',
+            'input, select, textarea, button { font-size: 16px !important; }'
+          ].join('\\n');
+        } catch (e) {}
+      }
+      apply();
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', apply);
+      }
+    })();
+    """
+
+    static func jsonBool(_ dict: [String: Any], _ key: String, default defaultValue: Bool) -> Bool {
+        if let value = dict[key] as? Bool {
+            return value
+        }
+        if let number = dict[key] as? NSNumber {
+            return number.boolValue
+        }
+        return defaultValue
     }
 }
 
 @MainActor
-private final class _ManagedWebView: NSObject, WKNavigationDelegate, WKUIDelegate {
+private final class _ManagedWebView: NSObject, WKNavigationDelegate, WKUIDelegate, UIScrollViewDelegate {
     let viewId: String
     let webView: WKWebView
     let config: _WebViewConfig
@@ -215,6 +291,14 @@ private final class _ManagedWebView: NSObject, WKNavigationDelegate, WKUIDelegat
             ? WKWebsiteDataStore.default()
             : WKWebsiteDataStore.nonPersistent()
         wkConfig.allowsInlineMediaPlayback = true
+        if config.fillWindow {
+            let script = WKUserScript(
+                source: _WebViewPolicy.edgeToEdgeUserScriptSource,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            )
+            wkConfig.userContentController.addUserScript(script)
+        }
 
         let initialFrame = CGRect(
             x: config.x,
@@ -235,12 +319,43 @@ private final class _ManagedWebView: NSObject, WKNavigationDelegate, WKUIDelegat
 
         wk.navigationDelegate = self
         wk.uiDelegate = self
+        configureScrollViewChrome(wk.scrollView)
         attachToRootViewController()
         installObservers()
 
         if !config.url.isEmpty {
             navigate(urlString: config.url)
         }
+    }
+
+    private func configureScrollViewChrome(_ scrollView: UIScrollView) {
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.automaticallyAdjustsScrollIndicatorInsets = false
+        scrollView.contentInset = .zero
+        scrollView.scrollIndicatorInsets = .zero
+        scrollView.backgroundColor = _WebViewPolicy.parseColor(config.backgroundColorHex)
+        // Lock outer document rubber-band / pinch-zoom; nested overflow regions
+        // inside the page still scroll via WebKit's internal overflow scrollers.
+        if config.fillWindow {
+            scrollView.isScrollEnabled = false
+            scrollView.bounces = false
+            scrollView.alwaysBounceVertical = false
+            scrollView.alwaysBounceHorizontal = false
+            scrollView.minimumZoomScale = 1.0
+            scrollView.maximumZoomScale = 1.0
+            scrollView.pinchGestureRecognizer?.isEnabled = false
+            scrollView.delegate = self
+            for gesture in scrollView.gestureRecognizers ?? [] {
+                if let tap = gesture as? UITapGestureRecognizer, tap.numberOfTapsRequired == 2 {
+                    tap.isEnabled = false
+                }
+            }
+        }
+    }
+
+    // Disable UIScrollView zooming even if a gesture sneaks through.
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+        return nil
     }
 
     private func attachToRootViewController() {
@@ -250,7 +365,8 @@ private final class _ManagedWebView: NSObject, WKNavigationDelegate, WKUIDelegat
         }
         let bgColor = _WebViewPolicy.parseColor(config.backgroundColorHex)
         hostView.backgroundColor = bgColor
-        webView.isOpaque = true
+        // Non-opaque so the dark host shows through before first paint.
+        webView.isOpaque = false
         webView.backgroundColor = bgColor
         webView.scrollView.backgroundColor = bgColor
 
@@ -259,11 +375,13 @@ private final class _ManagedWebView: NSObject, WKNavigationDelegate, WKUIDelegat
 
         if config.fillWindow {
             webView.translatesAutoresizingMaskIntoConstraints = false
+            // Edge-to-edge: pin to the superview, not the safe-area guide. Page
+            // content pads with env(safe-area-inset-*) via the injected script.
             NSLayoutConstraint.activate([
-                webView.topAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.topAnchor),
-                webView.bottomAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.bottomAnchor),
-                webView.leadingAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.leadingAnchor),
-                webView.trailingAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.trailingAnchor),
+                webView.topAnchor.constraint(equalTo: hostView.topAnchor),
+                webView.bottomAnchor.constraint(equalTo: hostView.bottomAnchor),
+                webView.leadingAnchor.constraint(equalTo: hostView.leadingAnchor),
+                webView.trailingAnchor.constraint(equalTo: hostView.trailingAnchor),
             ])
         } else {
             webView.translatesAutoresizingMaskIntoConstraints = true

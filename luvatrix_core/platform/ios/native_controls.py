@@ -87,6 +87,7 @@ class UIKitNativeControlBridge:
         on_url_change: Callable[[str], None] | None = None,
         on_title_change: Callable[[str], None] | None = None,
         fill_window: bool = False,
+        background_color: str | None = None,
     ) -> "_UIKitWebView":
         if not self.available:
             raise RuntimeError("iOS native-control bridge is not available")
@@ -116,6 +117,7 @@ class UIKitNativeControlBridge:
             on_url_change=on_url_change,
             on_title_change=on_title_change,
             fill_window=fill_window,
+            background_color=background_color,
         )
         self._web_views.append(view)
         if view.view_id:
@@ -276,6 +278,7 @@ class _UIKitWebView:
         on_url_change: Callable[[str], None] | None = None,
         on_title_change: Callable[[str], None] | None = None,
         fill_window: bool = False,
+        background_color: str | None = None,
     ) -> None:
         self._bridge = bridge
         self._native = bridge._native_bridge
@@ -292,7 +295,7 @@ class _UIKitWebView:
         self.destroyed = False
 
         resolved_ua = resolve_webview_user_agent(custom_user_agent, platform="ios")
-        payload = {
+        payload: dict[str, object] = {
             "x": float(x),
             "y": float(y),
             "width": float(width),
@@ -309,6 +312,8 @@ class _UIKitWebView:
             "inspectable": bool(inspectable),
             "fill_window": self.fill_window,
         }
+        if background_color:
+            payload["background_color"] = str(background_color)
         raw_id = self._native.createWebView_(json.dumps(payload, sort_keys=True))
         self.view_id = str(raw_id or "")
         if not self.view_id:
