@@ -347,3 +347,144 @@ class TestSecureStringStoreForSessionCookie:
         assert store.load() == "native-session"
         store.clear()
         assert store.load() is None
+
+    def test_from_keychain_ios_round_trip_across_new_store_instance(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """Relaunch simulation: save with one store, load with a fresh store.
+
+        Production bug: ``from_keychain(platform="ios")`` used ``mkdtemp`` and/or
+        failed to resolve Rubicon ObjC selectors, so ``wos-session`` never survived
+        process restart.
+        """
+        import tempfile
+        from pathlib import Path
+
+        from luvatrix.auth import SecureStringStore
+        from luvatrix_core.platform.ios.storage_secrets_bridge import (
+            InMemoryIOSKeychainBackend,
+            NativeIOSKeychainBackend,
+            ios_storage_base_dir,
+        )
+        from luvatrix_core.platform.mobile_storage_contract import SECRETS_CAPABILITY
+
+        monkeypatch.setenv("LUVATRIX_IOS_APP_SUPPORT_DIR", str(tmp_path / "AppSupport"))
+        caps = {SECRETS_CAPABILITY}
+        app_id = "ai.nomic.drive.assistant.native"
+
+        # Shared Keychain backend = same Keychain Services across "process" restarts.
+        backend = InMemoryIOSKeychainBackend()
+        before_tmp = set(Path(tempfile.gettempdir()).glob("luvatrix-ios-secrets-*"))
+
+        writer = SecureStringStore.from_keychain(
+            app_id=app_id,
+            key="wos-session",
+            platform="ios",
+            backend=backend,
+            granted_capabilities=caps,
+        )
+        writer.save("sealed-wos-across-relaunch")
+
+        reader = SecureStringStore.from_keychain(
+            app_id=app_id,
+            key="wos-session",
+            platform="ios",
+            backend=backend,
+            granted_capabilities=caps,
+        )
+        assert reader.load() == "sealed-wos-across-relaunch"
+
+        after_tmp = set(Path(tempfile.gettempdir()).glob("luvatrix-ios-secrets-*"))
+        assert after_tmp == before_tmp, (
+            "from_keychain(platform='ios') must not create orphan "
+            f"luvatrix-ios-secrets-* dirs; new={after_tmp - before_tmp}"
+        )
+        # Default base_dir must be the stable App Support root, not a temp folder.
+        expected_root = ios_storage_base_dir(
+            env={"LUVATRIX_IOS_APP_SUPPORT_DIR": str(tmp_path / "AppSupport")}
+        )
+        assert expected_root == tmp_path / "AppSupport" / "Luvatrix" / "apps"
+
+        # Rubicon-style ObjC selectors (keychainSet:account:value:) must round-trip
+        # across a new SecureStringStore / NativeIOSKeychainBackend instance.
+        class _RubiconStyleBridge:
+            def __init__(self) -> None:
+                self.store: dict[tuple[str, str], str] = {}
+
+            def keychainSet_account_value_(
+                self, service: str, account: str, value: str
+            ) -> bool:
+                self.store[(service, account)] = value
+                return True
+
+            def keychainGet_account_(self, service: str, account: str) -> str | None:
+                return self.store.get((service, account))
+
+            def keychainDelete_account_(self, service: str, account: str) -> bool:
+                return self.store.pop((service, account), None) is not None
+
+            def keychainListKeys_(self, service: str) -> list[str]:
+                return sorted(a for svc, a in self.store if svc == service)
+
+        native = _RubiconStyleBridge()
+        rubicon_backend = NativeIOSKeychainBackend(native)
+        rubicon_writer = SecureStringStore.from_keychain(
+            app_id=app_id,
+            key="wos-session",
+            platform="ios",
+            backend=rubicon_backend,
+            granted_capabilities=caps,
+        )
+        rubicon_writer.save("rubicon-persisted-session")
+
+        rubicon_reader = SecureStringStore.from_keychain(
+            app_id=app_id,
+            key="wos-session",
+            platform="ios",
+            backend=NativeIOSKeychainBackend(native),
+            granted_capabilities=caps,
+        )
+        assert rubicon_reader.load() == "rubicon-persisted-session"
+
+    def test_from_keychain_ios_cleans_mkdtemp_on_construction_failure(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """If construction fails after creating a temp root, remove the empty dir."""
+        import tempfile
+        from pathlib import Path
+
+        import pytest
+
+        from luvatrix.auth import SecureStringStore
+
+        monkeypatch.setenv("LUVATRIX_IOS_APP_SUPPORT_DIR", str(tmp_path / "AppSupport"))
+        before = set(Path(tempfile.gettempdir()).glob("luvatrix-ios-secrets-*"))
+
+        class _BoomBackend:
+            def get_secret(self, app_id: str, key: str) -> str | None:
+                raise RuntimeError("boom")
+
+            def set_secret(self, app_id: str, key: str, value: str) -> None:
+                raise RuntimeError("boom")
+
+            def delete_secret(self, app_id: str, key: str) -> bool:
+                raise RuntimeError("boom")
+
+            def list_secret_keys(self, app_id: str, *, prefix: str | None = None) -> list[str]:
+                raise RuntimeError("boom")
+
+        # Force the legacy mkdtemp path via an explicit sentinel if still supported,
+        # otherwise construction with a broken backend must not leave orphans either.
+        with pytest.raises(Exception):
+            store = SecureStringStore.from_keychain(
+                app_id="not a valid app id!!",
+                key="wos-session",
+                platform="ios",
+                backend=_BoomBackend(),
+                granted_capabilities={"secrets.app"},
+            )
+            # Probe that matches _make_session_store
+            _ = store.load()
+
+        after = set(Path(tempfile.gettempdir()).glob("luvatrix-ios-secrets-*"))
+        assert after == before

@@ -34,6 +34,35 @@ def test_register_app_fonts_resolves_switzer(monkeypatch) -> None:
     assert "Switzer" in Path(resolved).name
 
 
+def test_switzer_resolves_from_luvatrix_app_bundle_layout(tmp_path, monkeypatch) -> None:
+    """Sim/device install: fonts live under PyPackages/luvatrix_app/assets/fonts.
+
+    Discovery must work even when ``LUVATRIX_FONT_DIRS`` was never set (cold
+    start before ``setup``), otherwise Metal falls back to Menlo and Alec sees
+    the wrong face.
+    """
+    import sys
+
+    from luvatrix_core.core.ui_frame_renderer import (
+        _clear_font_discovery_cache,
+        _resolve_system_font_path,
+    )
+
+    monkeypatch.delenv("LUVATRIX_FONT_DIRS", raising=False)
+    py_packages = tmp_path / "PyPackages"
+    bundled = py_packages / "luvatrix_app" / "assets" / "fonts"
+    bundled.mkdir(parents=True)
+    src = na_fonts.fonts_dir() / "Switzer-500.ttf"
+    (bundled / "Switzer-500.ttf").write_bytes(src.read_bytes())
+
+    monkeypatch.syspath_prepend(str(py_packages))
+    _clear_font_discovery_cache()
+    resolved = _resolve_system_font_path("Switzer")
+    assert resolved
+    assert Path(resolved).name.startswith("Switzer")
+    assert "luvatrix_app" in Path(resolved).parts
+
+
 def test_scene_primitives_request_switzer_font_family() -> None:
     store = na_store.AssistantStore()
     store.needs_login = False
