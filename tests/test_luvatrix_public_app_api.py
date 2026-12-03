@@ -19,6 +19,7 @@ from luvatrix.app import (
     PLATFORM_ANDROID,
     PLATFORM_IOS,
     PLATFORM_MACOS,
+    PLATFORM_WEB,
     ScrollbarController,
     SwipeMomentumController,
     apply_hdi_events,
@@ -564,6 +565,18 @@ class LuvatrixPublicAppApiTests(unittest.TestCase):
 
             self.assertTrue(validation.ok)
             self.assertEqual(validation.target_platform, PLATFORM_ANDROID)
+            self.assertEqual(validation.required_extras, ())
+            self.assertEqual(validation.missing_modules, ())
+
+    def test_headless_validation_infers_first_declared_platform_for_multi_platform_apps(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_app(root, [PLATFORM_IOS, PLATFORM_WEB])
+
+            validation = check_app_install(root, render="headless", host_os="macos", host_arch="arm64")
+
+            self.assertTrue(validation.ok)
+            self.assertEqual(validation.target_platform, PLATFORM_IOS)
             self.assertEqual(validation.required_extras, ())
             self.assertEqual(validation.missing_modules, ())
 
