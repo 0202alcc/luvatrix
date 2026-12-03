@@ -1481,10 +1481,20 @@ def _font_search_dirs() -> tuple[Path, ...]:
     bundled_font_dirs = [
         py_packages_dir / "luvatrix_assets" / "fonts",
         py_packages_dir / "assets" / "fonts",
+        # iOS/Android native bundles sync the app folder as ``luvatrix_app``.
+        # Brand TTFs live under ``luvatrix_app/assets/fonts`` — include them even
+        # when ``LUVATRIX_FONT_DIRS`` was not set yet (cold start / missed setup).
+        py_packages_dir / "luvatrix_app" / "assets" / "fonts",
     ]
     for entry in sys.path:
-        if entry:
-            bundled_font_dirs.append(Path(entry) / "luvatrix_assets" / "fonts")
+        if not entry:
+            continue
+        root = Path(entry)
+        bundled_font_dirs.append(root / "luvatrix_assets" / "fonts")
+        bundled_font_dirs.append(root / "luvatrix_app" / "assets" / "fonts")
+        # When ``luvatrix_app`` itself is on sys.path (some native launchers).
+        if root.name == "luvatrix_app":
+            bundled_font_dirs.append(root / "assets" / "fonts")
     extra_font_dirs = [
         Path(item)
         for item in os.getenv("LUVATRIX_FONT_DIRS", "").split(os.pathsep)

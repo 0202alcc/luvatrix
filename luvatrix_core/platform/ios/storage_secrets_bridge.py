@@ -145,13 +145,25 @@ class NativeIOSKeychainBackend:
     def _service(self, app_id: str) -> str:
         return ios_keychain_service_name(app_id, prefix=self._service_prefix)
 
+    # Rubicon exposes ObjC selectors like ``keychainSet:account:value:`` as
+    # ``keychainSet_account_value_``. Plain ``keychainSet`` only exists on Python
+    # mocks — looking it up alone made production fall through to in-memory.
+    _METHOD_ALIASES: dict[str, tuple[str, ...]] = {
+        "keychainGet": ("keychainGet", "keychainGet_account_", "keychain_get"),
+        "keychainSet": ("keychainSet", "keychainSet_account_value_", "keychain_set"),
+        "keychainDelete": ("keychainDelete", "keychainDelete_account_", "keychain_delete"),
+        "keychainListKeys": ("keychainListKeys", "keychainListKeys_", "keychain_list_keys"),
+    }
+
     def _resolve_method(self, camel: str, snake: str):
         if self._native_bridge is None:
             raise SecretsUnavailableError("iOS native Keychain bridge is unavailable")
-        method = getattr(self._native_bridge, camel, None) or getattr(self._native_bridge, snake, None)
-        if not callable(method):
-            raise SecretsUnavailableError(f"iOS native Keychain bridge does not implement {camel}")
-        return method
+        names = self._METHOD_ALIASES.get(camel, (camel, snake))
+        for name in names:
+            method = getattr(self._native_bridge, name, None)
+            if callable(method):
+                return method
+        raise SecretsUnavailableError(f"iOS native Keychain bridge does not implement {camel}")
 
     def get_secret(self, app_id: str, key: str) -> str | None:
         service = self._service(app_id)
@@ -169,9 +181,13 @@ class NativeIOSKeychainBackend:
         valid_value = validate_secret_value(value)
         setter = self._resolve_method("keychainSet", "keychain_set")
         try:
-            setter(service, valid_key, valid_value)
+            result = setter(service, valid_key, valid_value)
         except Exception:
             raise SecretsUnavailableError("iOS Keychain write failed") from None
+        # Swift ``keychainSet`` returns Bool — treat an explicit False as failure
+        # so callers never believe a no-op SecItemAdd succeeded.
+        if result is False:
+            raise SecretsUnavailableError("iOS Keychain write failed")
 
     def delete_secret(self, app_id: str, key: str) -> bool:
         service = self._service(app_id)

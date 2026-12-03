@@ -19,14 +19,20 @@ def fonts_dir() -> Path:
 
 
 def register_app_fonts() -> Path:
-    """Ensure Switzer is discoverable by ``_resolve_system_font_path``."""
+    """Ensure Switzer is discoverable by ``_resolve_system_font_path``.
+
+    Always prepends this app's ``assets/fonts`` to ``LUVATRIX_FONT_DIRS`` and
+    clears the renderer discovery cache so a prior Menlo/system fallback cannot
+    stick after the brand TTFs become visible.
+    """
     path = fonts_dir()
     if not path.is_dir():
         return path
     current = [p for p in os.environ.get("LUVATRIX_FONT_DIRS", "").split(os.pathsep) if p.strip()]
     resolved = str(path.resolve())
-    if resolved not in current:
-        os.environ["LUVATRIX_FONT_DIRS"] = os.pathsep.join([resolved, *current])
+    # Keep brand fonts first even if a stale system path was injected earlier.
+    rest = [p for p in current if p != resolved]
+    os.environ["LUVATRIX_FONT_DIRS"] = os.pathsep.join([resolved, *rest])
     try:
         from luvatrix_core.core.ui_frame_renderer import _clear_font_discovery_cache
 

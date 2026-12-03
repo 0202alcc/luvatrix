@@ -270,22 +270,24 @@ class SecureStringStore:
         Lazily imports platform modules so ``luvatrix.auth`` stays import-safe on
         Linux/headless hosts. Pass ``platform="ios"`` with an
         ``InMemoryIOSKeychainBackend`` (or native bridge) for unit tests.
+
+        On iOS the App Support root defaults to ``ios_storage_base_dir()`` (stable
+        across relaunches). Secrets themselves live in Keychain Services; the
+        base dir is only for companion ``storage.app`` files. Do not use
+        ``mkdtemp`` here — that left orphan ``luvatrix-ios-secrets-*`` dirs and
+        made process-local fallbacks look like a working Keychain.
         """
         import sys
-        import tempfile
         from pathlib import Path
 
         resolved = (platform or sys.platform).strip().lower()
         if resolved in {"ios", "iphoneos", "iphonesimulator"}:
             from luvatrix_core.platform.ios.storage_secrets_bridge import (
                 IOSStorageSecretsBridge,
+                ios_storage_base_dir,
             )
 
-            storage_root = (
-                Path(base_dir)
-                if base_dir is not None
-                else Path(tempfile.mkdtemp(prefix="luvatrix-ios-secrets-"))
-            )
+            storage_root = Path(base_dir) if base_dir is not None else ios_storage_base_dir()
             bridge = IOSStorageSecretsBridge(
                 base_dir=storage_root,
                 keychain_backend=backend,

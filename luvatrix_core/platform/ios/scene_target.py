@@ -564,7 +564,13 @@ class IOSMetalSceneBackend:
         _sp("luvatrix_sp_encode_end")
 
         _sp("luvatrix_sp_text_begin")
-        _draw_text_nodes(enc, s, frame)
+        _draw_text_nodes(
+            enc,
+            s,
+            frame,
+            drawable_w=float(context.width),
+            drawable_h=float(context.height),
+        )
         t3 = time.perf_counter()
         _sp("luvatrix_sp_text_end")
 
@@ -959,11 +965,34 @@ def _draw_gpu_primitives(enc, state: _IOSMetalSceneState, frame: SceneFrame) -> 
         )
 
 
-def _draw_text_nodes(enc, state: _IOSMetalSceneState, frame: SceneFrame) -> None:
-    scale = min(
-        float(frame.display_width) / max(1.0, float(frame.logical_width)),
-        float(frame.display_height) / max(1.0, float(frame.logical_height)),
+def _text_raster_scale(frame: SceneFrame, drawable_w: float, drawable_h: float) -> float:
+    """Text textures must raster at the DRAWABLE scale, not display/logical.
+
+    iOS surfaces are sized in points, so ``display_* == logical_*`` (ratio 1.0)
+    even on a 2x/3x Retina drawable. Rasterizing glyphs at that 1.0 scale and
+    letting Metal upscale them produced the same chunky/pixelated text we fixed
+    on macOS Metal (``metal_scene_target._text_raster_scale``).
+    """
+    if getattr(frame, "presentation_mode", None) == "crop_fit":
+        return max(
+            drawable_w / max(1.0, float(frame.logical_width)),
+            drawable_h / max(1.0, float(frame.logical_height)),
+        )
+    return min(
+        drawable_w / max(1.0, float(frame.logical_width)),
+        drawable_h / max(1.0, float(frame.logical_height)),
     )
+
+
+def _draw_text_nodes(
+    enc,
+    state: _IOSMetalSceneState,
+    frame: SceneFrame,
+    *,
+    drawable_w: float,
+    drawable_h: float,
+) -> None:
+    scale = _text_raster_scale(frame, drawable_w, drawable_h)
     text_nodes = [node for node in frame.nodes if isinstance(node, TextNode)]
     if not text_nodes:
         return

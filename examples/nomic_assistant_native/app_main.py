@@ -730,4 +730,7 @@ class NomicAssistantNativeApp(App):
 
 
 def create() -> NomicAssistantNativeApp:
+    # Register brand fonts before the first Metal frame so Switzer is visible
+    # even if ``setup`` is delayed behind auth bootstrap.
+    na_fonts.register_app_fonts()
     return NomicAssistantNativeApp()
