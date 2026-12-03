@@ -250,6 +250,7 @@ test("canvas renderer restores alpha after drawing an image", async () => {
     strings: ["assets/wordmark.png"],
   };
 
+  renderer.render(buffer);
   await new Promise((resolve) => setTimeout(resolve, 0));
   renderer.render(buffer);
 

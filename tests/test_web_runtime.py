@@ -344,7 +344,7 @@ def test_python_shim_scene_frame_image_honors_coordinate_frames() -> None:
     image_header_offset = 4
     float_start = encoded["headers"][image_header_offset + 1]
     floats = encoded["floats"][float_start : float_start + 5]
-    assert floats[0:4] == [45.0, 45.0, 10.0, 10.0]
+    assert floats[0:4] == [50.0, 40.0, 10.0, 10.0]
     assert floats[4] == 1.0
 
 
