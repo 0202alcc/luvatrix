@@ -930,7 +930,9 @@ def _run_ios_simulator(
     import shutil
     _ = low_latency_mode
 
-    ios_dir = _resolve_ios_project(app_dir, native_project_dir)
+    # Always absolute: relative ``--native-project ios`` + ``cwd=ios_dir`` made
+    # ``-project ios/Luvatrix.xcodeproj`` resolve to ``ios/ios/...`` and fail.
+    ios_dir = _resolve_ios_project(app_dir, native_project_dir).resolve()
     derived_data_dir = ios_dir / ".build"
     packages_dir = _ios_packages_dir(ios_dir, "simulator")
     _ensure_ios_numpy_available(ios_dir, "simulator")
@@ -979,7 +981,7 @@ def _run_ios_simulator(
             f"LUVATRIX_DISPLAY_NAME={branding.display_name}",
         ],
         check=True,
-        cwd=ios_dir,
+        cwd=str(ios_dir),
     )
 
     app_path = derived_data_dir / "Build" / "Products" / "Debug-iphonesimulator" / "Luvatrix.app"
@@ -1645,7 +1647,7 @@ def _run_ios_device(
     import shutil
     _ = low_latency_mode
 
-    ios_dir = _resolve_ios_project(app_dir, native_project_dir)
+    ios_dir = _resolve_ios_project(app_dir, native_project_dir).resolve()
     packages_dir = _ios_packages_dir(ios_dir, "device")
     _ensure_ios_numpy_available(ios_dir, "device")
 
