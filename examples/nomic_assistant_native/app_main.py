@@ -62,6 +62,47 @@ def _composer_field_frame(layout: na_views.Layout) -> tuple[float, float, float,
     )
 
 
+def _record_session_store_backend(kind: str, *, detail: str = "") -> None:
+    """Best-effort Documents probe so cold-start Keychain failures are visible."""
+    try:
+        from pathlib import Path as _P
+
+        _P.home().joinpath("Documents", "session_store_backend.txt").write_text(
+            f"backend={kind}\nDetail={detail}\n",
+            encoding="utf-8",
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _record_session_load_probe(
+    store: na_auth.SessionSecretStore,
+    *,
+    phase: str,
+) -> None:
+    """Write whether ``store.load()`` succeeded — before network can ``auth.clear()``.
+
+    Fake harness tokens survive Keychain across terminate/relaunch, then get a
+    401 from docs-session / list-watch which calls ``auth.clear()``. The UI then
+    looks like a failed cold start even though Keychain load worked. This probe
+    is the durable evidence for that load.
+    """
+    try:
+        from pathlib import Path as _P
+
+        loaded = store.load()
+        text = str(loaded).strip() if loaded is not None else ""
+        _P.home().joinpath("Documents", "session_load_probe.txt").write_text(
+            f"phase={phase}\n"
+            f"loaded={'1' if text else '0'}\n"
+            f"needs_login={'0' if text else '1'}\n"
+            f"len={len(text)}\n",
+            encoding="utf-8",
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _make_session_store() -> na_auth.SessionSecretStore:
     """Prefer iOS/macOS Keychain; fall back to in-memory for headless unit tests."""
     try:
@@ -78,19 +119,29 @@ def _make_session_store() -> na_auth.SessionSecretStore:
             )
             # Probe access so a denied capability fails over to memory early.
             _ = store.load()
+            _record_session_store_backend("ios-keychain")
             return store
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            ios_err = f"{type(exc).__name__}:{exc}"
         # Darwin / macOS host fallback (simulator harness on Mac desktop tests).
-        store = SecureStringStore.from_keychain(
-            app_id=na_config.APP_ID,
-            key=na_config.SESSION_COOKIE_NAME,
-            platform="darwin",
-            granted_capabilities={SECRETS_CAPABILITY},
-        )
-        _ = store.load()
-        return store
-    except Exception:  # noqa: BLE001
+        try:
+            store = SecureStringStore.from_keychain(
+                app_id=na_config.APP_ID,
+                key=na_config.SESSION_COOKIE_NAME,
+                platform="darwin",
+                granted_capabilities={SECRETS_CAPABILITY},
+            )
+            _ = store.load()
+            _record_session_store_backend("darwin-keychain", detail=f"ios_failed={ios_err}")
+            return store
+        except Exception as exc:  # noqa: BLE001
+            _record_session_store_backend(
+                "memory",
+                detail=f"ios_failed={ios_err}; darwin_failed={type(exc).__name__}:{exc}",
+            )
+            return _MemorySessionStore()
+    except Exception as exc:  # noqa: BLE001
+        _record_session_store_backend("memory", detail=f"outer={type(exc).__name__}:{exc}")
         return _MemorySessionStore()
 
 
@@ -141,6 +192,67 @@ class NomicAssistantNativeApp(App):
             self.store.status_message = "Sign in to continue"
         elif not needs and self.store.status_message == "Sign in to continue":
             self.store.status_message = ""
+
+    def _maybe_seed_session_from_env(self) -> bool:
+        """Harness-only: write a fake ``wos-session`` through the real Keychain store.
+
+        Enabled by ``LUVATRIX_NA_SEED_SESSION=<value>``. This exercises the same
+        ``SecureStringStore.save`` path as AuthKit harvest — not the preview UI
+        bypass — so terminate/relaunch can prove Keychain persistence without a
+        human sign-in.
+        """
+        import os as _os
+        from pathlib import Path as _P
+
+        def _write_seed_probe(**fields: object) -> None:
+            try:
+                body = "".join(f"{key}={fields[key]}\n" for key in fields)
+                _P.home().joinpath("Documents", "session_seed_probe.txt").write_text(
+                    body,
+                    encoding="utf-8",
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+        raw = _os.environ.get("LUVATRIX_NA_SEED_SESSION")
+        seed = (raw or "").strip()
+        if not seed:
+            _write_seed_probe(
+                seeded=0,
+                reason="env-unset" if raw is None else "env-blank",
+                env_present="1" if raw is not None else "0",
+            )
+            return False
+        try:
+            self._session_store.save(seed)
+        except Exception as exc:  # noqa: BLE001
+            _write_seed_probe(
+                seeded=0,
+                reason="save-failed",
+                err=f"{type(exc).__name__}:{exc}",
+                store=type(self._session_store).__name__,
+            )
+            return False
+        self._sync_login_state()
+        loaded = None
+        try:
+            loaded = self._session_store.load()
+        except Exception as exc:  # noqa: BLE001
+            _write_seed_probe(
+                seeded=0,
+                reason="load-failed",
+                err=f"{type(exc).__name__}:{exc}",
+            )
+            return False
+        _write_seed_probe(
+            seeded=1,
+            loaded="1" if loaded == seed else "0",
+            needs_login="1" if self.auth.needs_login() else "0",
+            len=len(seed),
+        )
+        if not self.auth.needs_login():
+            self.store.status_message = "Signed in (seeded session)"
+        return not self.auth.needs_login()
 
     def _maybe_apply_preview_signed_in(self) -> bool:
         """Harness-only: skip the login sheet with seeded chrome for Simulator shots.
@@ -627,6 +739,11 @@ class NomicAssistantNativeApp(App):
     def setup(self) -> None:
         na_fonts.register_app_fonts()
         self._sync_login_state()
+        # Capture Keychain load before seed/preview/network can mutate or clear it.
+        _record_session_load_probe(self._session_store, phase="setup")
+        seeded = self._maybe_seed_session_from_env()
+        if seeded:
+            _record_session_load_probe(self._session_store, phase="setup-after-seed")
         preview = self._maybe_apply_preview_signed_in()
         if self.auth.needs_login():
             # Pause continuous Metal while the login sheet is up — on Simulator a
@@ -637,10 +754,10 @@ class NomicAssistantNativeApp(App):
             self._present_login_sheet()
         else:
             self.set_continuous_render(True)
-            if not preview:
+            if not preview and not seeded:
                 self._bootstrap_session_state()
             self._ensure_composer_field()
-            if not preview:
+            if not preview and not seeded:
                 self._start_session_list_watch()
         self.invalidate()
 

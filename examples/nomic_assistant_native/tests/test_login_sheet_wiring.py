@@ -141,6 +141,73 @@ def test_preview_signed_in_skips_login_sheet_and_seeds_sessions(monkeypatch) -> 
     assert app.store.status_message == "Signed in (preview)"
 
 
+def test_seed_session_env_writes_through_real_store_path(monkeypatch) -> None:
+    """LUVATRIX_NA_SEED_SESSION uses SecureStringStore.save (Keychain path), not preview UI."""
+    bridge = _FakeBridge()
+    monkeypatch.setattr("app_main._get_native_controls", lambda: bridge)
+    monkeypatch.delenv("LUVATRIX_NA_PREVIEW_SIGNED_IN", raising=False)
+    monkeypatch.setenv("LUVATRIX_NA_SEED_SESSION", "fake-persist-token")
+    store = _MemoryStore()
+    app = NomicAssistantNativeApp(session_store=store)
+    app.ctx = _FakeCtx()
+    app.setup()
+
+    assert store.load() == "fake-persist-token"
+    assert app.auth.needs_login() is False
+    assert app._login_webview is None
+    assert bridge.created == []
+    assert app.store.status_message == "Signed in (seeded session)"
+
+
+def test_setup_records_session_load_probe_before_network(monkeypatch, tmp_path) -> None:
+    """Cold-start evidence: setup writes whether Keychain load succeeded before API runs.
+
+    Fake tokens get 401 + ``auth.clear()`` from the session-list watch, which would
+    otherwise erase the only proof that Keychain survived terminate/relaunch. The
+    Documents probe must capture the load result first.
+    """
+    home = tmp_path / "home"
+    docs = home / "Documents"
+    docs.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+
+    bridge = _FakeBridge()
+    monkeypatch.setattr("app_main._get_native_controls", lambda: bridge)
+    monkeypatch.delenv("LUVATRIX_NA_PREVIEW_SIGNED_IN", raising=False)
+    monkeypatch.delenv("LUVATRIX_NA_SEED_SESSION", raising=False)
+
+    class _Api:
+        def get_docs_session(self):
+            raise RuntimeError("GET /api/docs-session failed with HTTP 401")
+
+        def seed_chat_history(self):
+            raise AssertionError("seed_chat_history should not run after docs-session fail")
+
+        def fetch_session_list_sse_chunk(self, *, timeout_s: float = 5.0):
+            _ = timeout_s
+            return ""
+
+    store = _MemoryStore("fake-persist-token-round3")
+    app = NomicAssistantNativeApp(session_store=store)
+    app.api = _Api()  # type: ignore[assignment]
+    app.ctx = _FakeCtx()
+    try:
+        app.setup()
+
+        probe = (docs / "session_load_probe.txt").read_text(encoding="utf-8")
+        assert "phase=setup" in probe
+        assert "loaded=1" in probe
+        assert "needs_login=0" in probe
+        assert "len=25" in probe
+
+        # Later network auth failure may clear Keychain — probe must still prove the load.
+        store.clear()
+        assert store.load() is None
+        assert "loaded=1" in (docs / "session_load_probe.txt").read_text(encoding="utf-8")
+    finally:
+        app._stop_session_list_watch()
+
+
 def test_url_change_harvests_cookie_dismisses_sheet_and_shows_session_ui(monkeypatch) -> None:
     bridge = _FakeBridge()
     monkeypatch.setattr("app_main._get_native_controls", lambda: bridge)

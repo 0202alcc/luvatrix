@@ -146,13 +146,14 @@ class NativeIOSKeychainBackend:
         return ios_keychain_service_name(app_id, prefix=self._service_prefix)
 
     # Rubicon exposes ObjC selectors like ``keychainSet:account:value:`` as
-    # ``keychainSet_account_value_``. Plain ``keychainSet`` only exists on Python
-    # mocks — looking it up alone made production fall through to in-memory.
+    # ``keychainSet_account_value_``. It may ALSO expose a bare ``keychainSet``
+    # that is not the 3-arg SecItem API — prefer the fully-qualified Rubicon
+    # names first or production writes raise and fall back to in-memory.
     _METHOD_ALIASES: dict[str, tuple[str, ...]] = {
-        "keychainGet": ("keychainGet", "keychainGet_account_", "keychain_get"),
-        "keychainSet": ("keychainSet", "keychainSet_account_value_", "keychain_set"),
-        "keychainDelete": ("keychainDelete", "keychainDelete_account_", "keychain_delete"),
-        "keychainListKeys": ("keychainListKeys", "keychainListKeys_", "keychain_list_keys"),
+        "keychainGet": ("keychainGet_account_", "keychainGet", "keychain_get"),
+        "keychainSet": ("keychainSet_account_value_", "keychainSet", "keychain_set"),
+        "keychainDelete": ("keychainDelete_account_", "keychainDelete", "keychain_delete"),
+        "keychainListKeys": ("keychainListKeys_", "keychainListKeys", "keychain_list_keys"),
     }
 
     def _resolve_method(self, camel: str, snake: str):
@@ -165,15 +166,68 @@ class NativeIOSKeychainBackend:
                 return method
         raise SecretsUnavailableError(f"iOS native Keychain bridge does not implement {camel}")
 
+    def _read_last_status(self) -> str:
+        bridge = self._native_bridge
+        if bridge is None:
+            return "n/a"
+        raw = getattr(bridge, "keychainLastStatus", None)
+        if raw is None:
+            return "n/a"
+        try:
+            return str(int(raw))
+        except Exception:
+            return repr(raw)
+
+    def _record_keychain_op(
+        self,
+        op: str,
+        *,
+        ok: bool,
+        detail: str,
+        service: str,
+        account: str,
+        status: str | None = None,
+    ) -> None:
+        """Best-effort Documents probe of SecItem outcomes (never logs secret values)."""
+        try:
+            from pathlib import Path as _P
+
+            status_text = status if status is not None else self._read_last_status()
+            _P.home().joinpath("Documents", "keychain_secitem_probe.txt").write_text(
+                f"op={op}\nok={'1' if ok else '0'}\n"
+                f"service={service}\naccount={account}\n"
+                f"status={status_text}\ndetail={detail}\n",
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
     def get_secret(self, app_id: str, key: str) -> str | None:
         service = self._service(app_id)
         valid_key = validate_secret_key(key)
         getter = self._resolve_method("keychainGet", "keychain_get")
         try:
             raw = getter(service, valid_key)
-        except Exception:
+        except Exception as exc:
+            self._record_keychain_op(
+                "get",
+                ok=False,
+                detail=f"exc={type(exc).__name__}:{exc}",
+                service=service,
+                account=valid_key,
+                status=self._read_last_status(),
+            )
             raise SecretsUnavailableError("iOS Keychain read failed") from None
-        return str(raw) if raw is not None else None
+        text = None if raw is None else str(raw)
+        self._record_keychain_op(
+            "get",
+            ok=True,
+            detail=f"hit={'1' if text else '0'} len={0 if not text else len(text)}",
+            service=service,
+            account=valid_key,
+            status=self._read_last_status(),
+        )
+        return text if text else None
 
     def set_secret(self, app_id: str, key: str, value: str) -> None:
         service = self._service(app_id)
@@ -182,12 +236,40 @@ class NativeIOSKeychainBackend:
         setter = self._resolve_method("keychainSet", "keychain_set")
         try:
             result = setter(service, valid_key, valid_value)
-        except Exception:
+        except Exception as exc:
+            self._record_keychain_op(
+                "set",
+                ok=False,
+                detail=f"exc={type(exc).__name__}:{exc}",
+                service=service,
+                account=valid_key,
+                status=self._read_last_status(),
+            )
             raise SecretsUnavailableError("iOS Keychain write failed") from None
-        # Swift ``keychainSet`` returns Bool — treat an explicit False as failure
-        # so callers never believe a no-op SecItemAdd succeeded.
-        if result is False:
-            raise SecretsUnavailableError("iOS Keychain write failed")
+        # Swift ``keychainSet`` returns Bool — treat an explicit False / 0 as failure
+        # so callers never believe a no-op SecItemAdd succeeded. Rubicon may surface
+        # Swift ``false`` as ``0`` rather than ``False``.
+        status = self._read_last_status()
+        if result is False or result == 0 or result is None:
+            self._record_keychain_op(
+                "set",
+                ok=False,
+                detail=f"result={result!r}",
+                service=service,
+                account=valid_key,
+                status=status,
+            )
+            raise SecretsUnavailableError(
+                f"iOS Keychain write failed (SecItem status={status})"
+            )
+        self._record_keychain_op(
+            "set",
+            ok=True,
+            detail=f"result={result!r}",
+            service=service,
+            account=valid_key,
+            status=status,
+        )
 
     def delete_secret(self, app_id: str, key: str) -> bool:
         service = self._service(app_id)
@@ -216,6 +298,22 @@ class NativeIOSKeychainBackend:
         return keys
 
 
+def _resolve_objc_shared_instance(bridge_cls: object) -> object:
+    """Resolve Swift ``@objc public static let shared`` via Rubicon.
+
+    Rubicon exposes that attribute as a live ``ObjCInstance`` (not callable).
+    Calling ``bridge_cls.shared()`` raises ``TypeError: 'ObjCInstance' object is
+    not callable``, which previously made production fall back to an in-memory
+    session store so ``wos-session`` never survived terminate/relaunch.
+    """
+    shared_attr = getattr(bridge_cls, "shared", None)
+    if shared_attr is None:
+        raise SecretsUnavailableError("iOS Keychain Services bridge has no shared instance")
+    if callable(shared_attr):
+        return shared_attr()
+    return shared_attr
+
+
 class RubiconIOSKeychainBackend:
     """Lazy iOS Keychain backend that resolves ``LuvatrixStorageSecretsBridge`` at runtime.
 
@@ -241,7 +339,9 @@ class RubiconIOSKeychainBackend:
             from rubicon.objc import ObjCClass  # noqa: PLC0415
 
             bridge_cls = ObjCClass("LuvatrixStorageSecretsBridge")
-            instance = bridge_cls.shared()
+            instance = _resolve_objc_shared_instance(bridge_cls)
+        except SecretsUnavailableError:
+            raise
         except Exception:
             raise SecretsUnavailableError("iOS Keychain Services bridge is unavailable") from None
         self._resolved = NativeIOSKeychainBackend(instance, service_prefix=self._service_prefix)
@@ -444,33 +544,42 @@ public final class LuvatrixStorageSecretsBridge: NSObject {
 
     // MARK: - Direct @objc Keychain Bridge (never logs secret values)
 
+    /// Last SecItem OSStatus from ``keychainSet`` / ``keychainGet`` / ``keychainDelete``.
+    /// Exposed for Rubicon diagnostics — never includes secret values.
+    @objc public private(set) var keychainLastStatus: Int32 = 0
+
     @objc public func keychainSet(_ service: String, account: String, value: String) -> Bool {
         guard !service.isEmpty, !account.isEmpty, account.count <= Self.maxKeyLength,
               !account.contains("\\u{0}"), !value.contains("\\u{0}") else {
+            keychainLastStatus = errSecParam
             return false
         }
         let encoded = Data(value.utf8)
         var query = baseKeychainQuery(service: service, account: account)
+        // Update value only. Including ``kSecAttrAccessible`` in SecItemUpdate
+        // attributes commonly returns ``errSecParam`` on existing items.
         let updateStatus = SecItemUpdate(
             query as CFDictionary,
-            [
-                kSecValueData as String: encoded,
-                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-            ] as CFDictionary
+            [kSecValueData as String: encoded] as CFDictionary
         )
+        keychainLastStatus = updateStatus
         if updateStatus == errSecSuccess {
             return true
         }
-        if updateStatus == errSecItemNotFound {
-            query[kSecValueData as String] = encoded
-            query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
+        if updateStatus != errSecItemNotFound {
+            // Incompatible existing item (accessibility / class mismatch): replace.
+            _ = SecItemDelete(query as CFDictionary)
         }
-        return false
+        query[kSecValueData as String] = encoded
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let addStatus = SecItemAdd(query as CFDictionary, nil)
+        keychainLastStatus = addStatus
+        return addStatus == errSecSuccess
     }
 
     @objc public func keychainGet(_ service: String, account: String) -> String? {
         guard !service.isEmpty, !account.isEmpty else {
+            keychainLastStatus = errSecParam
             return nil
         }
         var query = baseKeychainQuery(service: service, account: account)
@@ -478,6 +587,7 @@ public final class LuvatrixStorageSecretsBridge: NSObject {
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
+        keychainLastStatus = status
         guard status == errSecSuccess, let data = result as? Data else {
             return nil
         }
@@ -486,11 +596,13 @@ public final class LuvatrixStorageSecretsBridge: NSObject {
 
     @objc public func keychainDelete(_ service: String, account: String) -> Bool {
         guard !service.isEmpty, !account.isEmpty else {
+            keychainLastStatus = errSecParam
             return false
         }
         let query = baseKeychainQuery(service: service, account: account)
         let status = SecItemDelete(query as CFDictionary)
-        return status == errSecSuccess
+        keychainLastStatus = status
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 
     @objc public func keychainListKeys(_ service: String) -> [String] {

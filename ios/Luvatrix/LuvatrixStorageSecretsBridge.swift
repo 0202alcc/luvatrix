@@ -115,33 +115,42 @@ public final class LuvatrixStorageSecretsBridge: NSObject {
 
     // MARK: - Direct @objc Keychain Bridge (never logs secret values)
 
+    /// Last SecItem OSStatus from ``keychainSet`` / ``keychainGet`` / ``keychainDelete``.
+    /// Exposed for Rubicon diagnostics — never includes secret values.
+    @objc public private(set) var keychainLastStatus: Int32 = 0
+
     @objc public func keychainSet(_ service: String, account: String, value: String) -> Bool {
         guard !service.isEmpty, !account.isEmpty, account.count <= Self.maxKeyLength,
               !account.contains("\u{0}"), !value.contains("\u{0}") else {
+            keychainLastStatus = errSecParam
             return false
         }
         let encoded = Data(value.utf8)
         var query = baseKeychainQuery(service: service, account: account)
+        // Update value only. Including ``kSecAttrAccessible`` in SecItemUpdate
+        // attributes commonly returns ``errSecParam`` on existing items.
         let updateStatus = SecItemUpdate(
             query as CFDictionary,
-            [
-                kSecValueData as String: encoded,
-                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-            ] as CFDictionary
+            [kSecValueData as String: encoded] as CFDictionary
         )
+        keychainLastStatus = updateStatus
         if updateStatus == errSecSuccess {
             return true
         }
-        if updateStatus == errSecItemNotFound {
-            query[kSecValueData as String] = encoded
-            query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
+        if updateStatus != errSecItemNotFound {
+            // Incompatible existing item (accessibility / class mismatch): replace.
+            _ = SecItemDelete(query as CFDictionary)
         }
-        return false
+        query[kSecValueData as String] = encoded
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let addStatus = SecItemAdd(query as CFDictionary, nil)
+        keychainLastStatus = addStatus
+        return addStatus == errSecSuccess
     }
 
     @objc public func keychainGet(_ service: String, account: String) -> String? {
         guard !service.isEmpty, !account.isEmpty else {
+            keychainLastStatus = errSecParam
             return nil
         }
         var query = baseKeychainQuery(service: service, account: account)
@@ -149,6 +158,7 @@ public final class LuvatrixStorageSecretsBridge: NSObject {
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
+        keychainLastStatus = status
         guard status == errSecSuccess, let data = result as? Data else {
             return nil
         }
@@ -157,11 +167,13 @@ public final class LuvatrixStorageSecretsBridge: NSObject {
 
     @objc public func keychainDelete(_ service: String, account: String) -> Bool {
         guard !service.isEmpty, !account.isEmpty else {
+            keychainLastStatus = errSecParam
             return false
         }
         let query = baseKeychainQuery(service: service, account: account)
         let status = SecItemDelete(query as CFDictionary)
-        return status == errSecSuccess
+        keychainLastStatus = status
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 
     @objc public func keychainListKeys(_ service: String) -> [String] {
