@@ -18,6 +18,7 @@ from luvatrix_core.core.figma_document import (
     CanvasNode,
     ComponentNode,
     ComponentSetNode,
+    DocumentNode,
     FigmaDocumentError,
     FrameNode,
     InstanceNode,
@@ -64,13 +65,23 @@ def _drop_shadow(offset_x: float, offset_y: float, radius: float, spread: float)
     }
 
 
-def _frame(node_id: str, name: str, x: float, y: float, width: float, height: float, **extra: object) -> dict[str, object]:
+def _frame(
+    node_id: str,
+    name: str,
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+    rel: tuple[float, float] | None = None,
+    **extra: object,
+) -> dict[str, object]:
+    offset_x, offset_y = rel if rel is not None else (x, y)
     node: dict[str, object] = {
         "id": node_id,
         "name": name,
         "type": "FRAME",
         "absoluteBoundingBox": {"x": x, "y": y, "width": width, "height": height},
-        "relativeTransform": [[1, 0, x], [0, 1, y]],
+        "relativeTransform": [[1, 0, offset_x], [0, 1, offset_y]],
     }
     node.update(extra)
     return node
@@ -278,6 +289,7 @@ def _main_page_section() -> dict[str, object]:
                 -8453,
                 1920,
                 1080,
+                rel=(680, 213),
                 fills=[_solid("#fafaf9")],
                 children=[
                     _sidebar_instance(),
@@ -323,8 +335,8 @@ def _mobile_section() -> dict[str, object]:
         "absoluteBoundingBox": {"x": -12287.5, "y": -8767, "width": 3169, "height": 1542},
         "relativeTransform": [[1, 0, -12287.5], [0, 1, -8767]],
         "children": [
-            _frame("6492:42089", "Main page", -12177.5, -8530, 390, 844, fills=[_solid("#fafaf9")]),
-            _frame("6492:40426", "Assistant main page/Cards view", -12208.0, -8687, 375, 812, fills=[_solid("#fafaf9")]),
+            _frame("6492:42089", "Main page", -12177.5, -8530, 390, 844, rel=(110, 237), fills=[_solid("#fafaf9")]),
+            _frame("6492:40426", "Assistant main page/Cards view", -12208.0, -8687, 375, 812, rel=(79.5, 80), fills=[_solid("#fafaf9")]),
         ],
     }
 
@@ -458,7 +470,7 @@ class FigmaDocumentParseTests(unittest.TestCase):
         document = parse_figma_document(_assistant_document())
 
         root = document.root
-        self.assertIsInstance(root, type(document.root))
+        self.assertIsInstance(root, DocumentNode)
         self.assertEqual(root.kind, NodeKind.DOCUMENT)
         canvas = root.children[0]
         self.assertIsInstance(canvas, CanvasNode)
@@ -819,7 +831,7 @@ class FigmaValidationTests(unittest.TestCase):
         with self.assertRaises(FigmaDocumentError) as raised:
             parse_figma_document(data)
         self.assertIn("STICKY", str(raised.exception))
-        self.assertIn("children[2]", str(raised.exception))
+        self.assertIn("children[3]", str(raised.exception))
 
     def test_duplicate_node_ids_raise(self) -> None:
         data = _assistant_document()
