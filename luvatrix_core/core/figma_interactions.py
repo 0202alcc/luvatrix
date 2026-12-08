@@ -43,6 +43,7 @@ from .figma_document import (
     UrlAction,
 )
 from .figma_scene import FigmaSceneMapping, map_figma_frame_to_scene
+from .figma_variables import FigmaVariableError
 
 __all__ = [
     "InteractionEngine",
@@ -82,10 +83,12 @@ class InteractionEngine:
         library: ComponentLibrary,
         start_frame_id: str | None = None,
         assets: Mapping[str, str] | None = None,
+        variable_store: Any | None = None,
     ) -> None:
         self._document = document
         self._library = library
         self._assets = assets
+        self._variable_store = variable_store
         self.current_frame_id = start_frame_id or self._default_start_frame()
         self.back_stack: tuple[str, ...] = ()
         self.overlays: tuple[str, ...] = ()
@@ -110,6 +113,21 @@ class InteractionEngine:
     @property
     def warnings(self) -> tuple[str, ...]:
         return tuple(self._warnings)
+
+    def variable_value(self, ref: str) -> Any:
+        """Resolve a variable ref: runtime overrides first, then the store."""
+        full_ids: tuple[str, ...] = (str(ref),)
+        if self._variable_store is not None:
+            full_ids = self._variable_store.normalize(str(ref)) or (str(ref),)
+        for full_id in full_ids:
+            if full_id in self.variables:
+                return self.variables[full_id]
+        if self._variable_store is None:
+            raise FigmaVariableError(f"no variable store; variable `{ref}` is unresolved")
+        resolved = self._variable_store.resolve(ref)
+        if resolved.hex_color is not None:
+            return resolved.hex_color
+        return resolved.value
 
     # ── input dispatch ─────────────────────────────────────────────────────
 
@@ -330,7 +348,15 @@ class InteractionEngine:
         if isinstance(action, NodeAction):
             return self._execute_node_action(action, source_node, transient=transient)
         if isinstance(action, SetVariableAction):
-            self.variables[action.variable_id] = action.value
+            variable_id = action.variable_id
+            if self._variable_store is not None:
+                try:
+                    variable_id = self._variable_store.normalize_first(action.variable_id)
+                except Exception:
+                    # Unknown to the snapshot: keep the raw ref so the
+                    # value still lands in a predictable place.
+                    pass
+            self.variables[variable_id] = action.value
             return action
         if isinstance(action, ConditionalAction):
             truthy = bool(self.variables.get(action.expression_variable_id or "")) if action.expression_variable_id else True

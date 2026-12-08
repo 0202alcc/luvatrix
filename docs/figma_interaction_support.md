@@ -41,20 +41,31 @@ Multiple actions per trigger execute in order. Transitions (`DISSOLVE`,
 easing, duration) parse into `NodeAction.transition_type`/`duration` but play
 instantly — transition animation is out of scope for v1.
 
-## Variables — blocked on snapshot refresh
+## Variables — resolved through the id-bearing snapshot
 
-`SET_VARIABLE` and `CONDITIONAL` run against a store keyed by the raw
-`VariableID:<collection-hash>/<local-id>` strings from the document. Resolving
-those ids to names/values needs a variables snapshot that carries ids,
-collections, and modes. The REST variables API is Enterprise-only (403 for
-this file), and the frozen snapshot
-(`internal/figma/variables-main-page.json`, name → resolved value only) has no
-ids — so id-based resolution cannot run today. The Assistant Main page
-document references 81 distinct variable ids (full list in
-`internal/figma/referenced-variable-ids.json`). Until the snapshot refresh
-lands, the engine treats variable ids as opaque strings: callers pre-seed
-`engine.variables` or actions set them at runtime; no theme binding happens by
-id.
+`SET_VARIABLE` and `CONDITIONAL` run against a store keyed on full variable ids
+(`VariableID:<key>/<a>:<b>`), with short refs resolved through the snapshot's
+`refIndex` (the refreshed snapshot resolves every id the Assistant page
+references — 81/81 cross-checked). The snapshot lives outside the repository
+(agent store: `internal/figma/variables-snapshot-with-ids.json`, extracted via
+the read-only Plugin API from the 'Design system | v1.1' library — the file has
+no local variables) and parses through `luvatrix_core/core/figma_variables.py`:
+
+- `parse_variable_snapshot` merges `variables` + `aliasTargets` into one typed
+  registry with collections (modes + defaults) and the refIndex map.
+- `VariableStore.resolve` picks each collection's selected mode (defaults
+  initially; `set_mode("Theme", "Dark")` switches Light/Dark), resolves alias
+  values dynamically through the target variable's selected mode, applies the
+  alias + `opacityPercent` shape (`alpha = target_alpha * opacity_percent /
+  100`), and falls back to the snapshot's pre-resolved value when the alias
+  target is not in the snapshot. Colors render token-style (uppercase hex,
+  8-digit when alpha < 1).
+- `InteractionEngine(variable_store=...)` normalizes `SET_VARIABLE` refs to
+  full ids and `engine.variable_value(ref)` resolves runtime overrides first,
+  then the store.
+
+Duplicate library collection copies keep distinct collection ids; per-key
+duplicates (two ids sharing one key, e.g. Theme) resolve independently.
 
 ## Real-data coverage (Nomic Platform v3, Assistant page)
 
