@@ -30,7 +30,7 @@ import json
 import math
 import sys
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 
 def compare_frames(
@@ -75,19 +75,34 @@ def compare_frames(
     }
 
 
+def load_asset_rgba(path: str | Path) -> Any:
+    """Decode an image asset into an HxWx4 uint8 array for the CPU raster."""
+    import numpy as np
+    from PIL import Image
+
+    return np.asarray(Image.open(path).convert("RGBA"), dtype=np.uint8)
+
+
 def run_parity_gate(
     document: Mapping[str, Any],
     frame_id: str,
     reference_rgba: Any,
     *,
     assets: Mapping[str, str] | None = None,
+    asset_loader: Callable[[str], Any] | None = None,
     tolerance: int = 8,
 ) -> dict[str, Any]:
-    """Map + rasterize a frame and diff it against the reference pixels."""
-    from dataclasses import asdict
+    """Map + rasterize a frame and diff it against the reference pixels.
+
+    ``asset_loader`` decodes manifest asset ids into HxWx4 uint8 arrays so
+    ImageNode icons/logos actually paint in the CPU raster; without a
+    loader, unmanifested/unloaded assets are skipped.
+    """
+    from dataclasses import asdict, replace
 
     from luvatrix_core.core.figma_document import parse_figma_document
     from luvatrix_core.core.figma_scene import map_figma_frame_to_scene
+    from luvatrix_core.core.scene_graph import ImageNode
     from luvatrix_core.core.scene_rasterizer import rasterize_scene_frame
 
     parsed = parse_figma_document(document)
@@ -95,7 +110,19 @@ def run_parity_gate(
     if root is None:
         raise ValueError(f"frame `{frame_id}` not found in document")
     mapping = map_figma_frame_to_scene(root, assets=assets)
-    render = rasterize_scene_frame(mapping.frame)
+    frame = mapping.frame
+    if asset_loader is not None:
+        loaded_nodes: list[Any] = []
+        changed = False
+        for node in frame.nodes:
+            if isinstance(node, ImageNode) and node.rgba is None:
+                loaded_nodes.append(replace(node, rgba=asset_loader(node.image_id)))
+                changed = True
+            else:
+                loaded_nodes.append(node)
+        if changed:
+            frame = replace(frame, nodes=tuple(loaded_nodes))
+    render = rasterize_scene_frame(frame)
     metrics = compare_frames(render, reference_rgba, text_boxes=mapping.text_boxes, tolerance=tolerance)
     return {
         "frame_id": frame_id,
@@ -111,6 +138,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--frame-id", required=True, help="node id of the frame to render")
     parser.add_argument("--reference", required=True, help="path to the reference PNG")
     parser.add_argument("--assets", help="optional JSON map of node id -> image asset path")
+    parser.add_argument("--assets-dir", help="optional directory resolving relative asset paths for raster painting")
     parser.add_argument("--tolerance", type=int, default=8)
     args = parser.parse_args(argv)
 
@@ -120,11 +148,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     document = json.loads(Path(args.document).read_text(encoding="utf-8"))
     reference = np.asarray(Image.open(args.reference).convert("RGBA"))
     assets = json.loads(Path(args.assets).read_text(encoding="utf-8")) if args.assets else None
+    assets_dir = Path(args.assets_dir) if args.assets_dir else None
+
+    def asset_loader(asset: str):
+        path = Path(asset)
+        if not path.is_absolute() and assets_dir is not None:
+            path = assets_dir / path
+        return load_asset_rgba(path)
+
     result = run_parity_gate(
         document,
         args.frame_id,
         reference,
         assets=assets,
+        asset_loader=asset_loader if args.assets_dir else None,
         tolerance=args.tolerance,
     )
     json.dump(result, sys.stdout, indent=2)
