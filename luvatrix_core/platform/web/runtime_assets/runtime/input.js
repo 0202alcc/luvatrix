@@ -64,6 +64,17 @@ export function createInputAdapter(canvas) {
     state.mouse_in_window = false;
   });
   canvas.addEventListener("pointerdown", (event) => {
+    // Touch gestures are owned by the touchstart/touchend handlers: iOS fires
+    // BOTH pointer and touch events for one tap, and registering the click
+    // here too made every tap land twice.
+    if (event.pointerType === "touch") {
+      canvas.focus();
+      canvas.setPointerCapture?.(event.pointerId);
+      const pt = point(event);
+      touches.set(event.pointerId, [pt.x, pt.y]);
+      updateTouchGesture();
+      return;
+    }
     canvas.focus();
     canvas.setPointerCapture?.(event.pointerId);
     const pt = point(event);
@@ -75,16 +86,15 @@ export function createInputAdapter(canvas) {
     state.left_clicked = (event.button || 0) === 0 ? true : state.left_clicked;
     state.right_clicked = (event.button || 0) === 2 ? true : state.right_clicked;
     state.pressure = Number(event.pressure || 0);
-    if (event.pointerType === "touch") {
-      touches.set(event.pointerId, [pt.x, pt.y]);
-      updateTouchGesture();
-    }
   });
   canvas.addEventListener("pointerup", (event) => {
+    if (event.pointerType === "touch") {
+      touches.delete(event.pointerId);
+      updateTouchGesture();
+      return;
+    }
     state.left_down = (event.button || 0) === 0 ? false : state.left_down;
     state.right_down = (event.button || 0) === 2 ? false : state.right_down;
-    touches.delete(event.pointerId);
-    updateTouchGesture();
     state.pressure = 0;
   });
   canvas.addEventListener("touchstart", (event) => {
@@ -190,6 +200,12 @@ export function createKeyboardProxy({ parent = null } = {}) {
   (parent || document.body || document.documentElement).appendChild(el);
   return {
     el,
+    value() {
+      return el.value;
+    },
+    setValue(next) {
+      el.value = next;
+    },
     focus() {
       el.focus({ preventScroll: true });
     },
