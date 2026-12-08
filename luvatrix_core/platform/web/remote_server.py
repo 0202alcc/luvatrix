@@ -402,7 +402,9 @@ function reportViewportSettled() {
 const visualViewportObject = getVisualViewport();
 if (visualViewportObject) {
   visualViewportObject.addEventListener("resize", () => { reanchor(); sendInput(); reportViewportSettled(); });
-  visualViewportObject.addEventListener("scroll", () => reanchor());
+  // iOS pans the VISUAL viewport during keyboard cycles; pin the page scroll
+  // there too or offsetTop residue shifts the anchored stage between cycles.
+  visualViewportObject.addEventListener("scroll", () => { window.scrollTo(0, 0); reanchor(); });
 }
 window.addEventListener("resize", () => { sendInput(); reportViewportSettled(); });
 window.addEventListener("orientationchange", () => { sendInput(); reportViewportSettled(); });
@@ -422,6 +424,7 @@ ws.onclose = () => {
   }
 };
 let composerRect = null;
+let focusHintSeen = false;
 
 function positionProxyOverComposer() {
   if (!keyboard || !composerRect) return;
@@ -445,7 +448,13 @@ ws.onmessage = (ev) => {
     composerRect = msg.composerRect;
     positionProxyOverComposer();
   }
-  if (msg.focusInput && keyboard) keyboard.focus();
+  // Edge-triggered keyboard hint: focus only on the false->true transition.
+  // A per-frame focus re-opened the keyboard on every tap; blurs stay app-
+  // owned (the app drops the hint when the composer blurs), so the client
+  // never blurs the proxy from a frame.
+  const focusHint = !!msg.focusInput;
+  if (focusHint && keyboard && !focusHintSeen) keyboard.focus();
+  focusHintSeen = focusHint;
   // NEVER blur from a frame: iOS only reopens the OS keyboard for focus()
   // inside a touch gesture, so a snapshot-driven blur would strand the user
   // with a closed keyboard mid-draft. Focus comes from the touchend path.

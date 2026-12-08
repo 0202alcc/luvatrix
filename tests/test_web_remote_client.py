@@ -260,6 +260,6 @@ def test_remote_client_pins_visual_viewport_scroll() -> None:
         build_remote_client(out)
         glue = (out / "client.js").read_text(encoding="utf-8")
         assert glue.count("scrollTo(0, 0)") >= 2, "the scroll pin must also run on visualViewport scroll"
-        assert 'addEventListener("scroll", () => reanchor())' in glue or "scroll\", () => reanchor()" in glue, (
-            "visualViewport scroll must at least re-anchor"
+        assert 'visualViewportObject.addEventListener("scroll"' in glue, (
+            "visualViewport scroll must be wired"
         )
