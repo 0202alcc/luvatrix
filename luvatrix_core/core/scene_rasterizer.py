@@ -180,7 +180,14 @@ def _encode_node_for_rs(node: SceneNode, sx: float, sy: float, frame: SceneFrame
             float(node.height * sy),
             *_rgba4(node.color_rgba),
         )]
+    if isinstance(node, ShadowNode):
+        # No shadow primitive in the Rust raster ops; fall back so the
+        # optional core never renders a different frame than Python.
+        return None
     if isinstance(node, RoundedRectNode):
+        if node.stroke_width > 0 and node.stroke_rgba[3] > 0:
+            # The lowering has no stroke encoding; fall back to Python.
+            return None
         return [(
             2,
             float((node.x - offsets.x) * sx),
