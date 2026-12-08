@@ -169,3 +169,31 @@ def test_remote_client_reports_device_metrics_and_sizes_the_canvas() -> None:
         assert "style.width" in glue, "canvas CSS must be sized in exact scene px"
         html = (out / "index.html").read_text(encoding="utf-8")
         assert "touch-action: manipulation" in html, "stage must allow gesture-owned taps"
+
+
+def test_remote_client_anchors_the_stage_to_the_visual_viewport() -> None:
+    """RED: keyboard-open viewports must not leave a body-background void.
+
+    iOS Safari shrinks visualViewport.height and grows offsetTop without a
+    window resize; the stage must re-anchor to the visual viewport (offsets
+    applied to the fixed-position canvas, updated on visualViewport resize
+    AND scroll) and the page background must track the frame's clear color
+    so no dark void shows between the stage and the keyboard.
+    """
+    from luvatrix_core.platform.web.remote_server import build_remote_client
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "client"
+        build_remote_client(out)
+        glue = (out / "client.js").read_text(encoding="utf-8")
+        assert "anchorStage" in glue, "the stage must be anchored to the visual viewport"
+        assert "visualViewport" in glue
+        assert glue.count('addEventListener("scroll"') + glue.count("addEventListener('scroll'") >= 1, (
+            "visual viewport pans (keyboard open) must re-anchor via the scroll event"
+        )
+        assert "position: fixed" in (out / "index.html").read_text(encoding="utf-8"), (
+            "the stage must be fixed-positioned to follow the visual viewport"
+        )
+        assert "document.body.style.background" in glue, (
+            "the page background must track the frame clear color so no dark void shows"
+        )
