@@ -134,6 +134,22 @@ class RemoteSceneServer:
     def push_input(self, snapshot: dict[str, Any]) -> None:
         self.target.push_input(snapshot)
 
+    def focus_input_hint(self) -> bool:
+        """Whether the app wants a real keyboard focused in the client.
+
+        Apps implement an optional ``remote_focus_input() -> bool`` hook; the
+        scene renderer cannot raise a mobile OS keyboard on its own, so the
+        hint travels on the frame protocol and the thin client focuses its
+        hidden input element when it flips to True.
+        """
+        hook = getattr(self.target._app, "remote_focus_input", None)
+        if not callable(hook):
+            return False
+        try:
+            return bool(hook())
+        except Exception:  # noqa: BLE001 - a broken hint must not kill ticks
+            return False
+
     def collect_frames(self) -> list[dict[str, Any]]:
         """Drain the mailbox; the WS handler sends these to the client."""
         frames = self._frames
@@ -168,7 +184,7 @@ def build_remote_client(out_dir: str | Path) -> Path:
 
 CLIENT_GLUE_JS = """
 // Thin WS client: renders server-side scene command buffers. JS only.
-import { createInputAdapter } from "./input.js";
+import { createInputAdapter, createKeyboardProxy, createTapIndicator } from "./input.js";
 import { createRenderer } from "./renderers.js";
 
 const canvas = document.getElementById("stage");
@@ -178,6 +194,18 @@ const cacheKey = Date.now().toString(36);
 
 const input = createInputAdapter(canvas);
 const renderer = await createRenderer(canvas, status, { webglCanvas: canvas3d });
+
+// Dev-only tap indicator (?dev=taps): a fading dot + x/y label at the
+// post-transform coordinates each tap resolves to. Off by default.
+const tapDev = new URLSearchParams(location.search).get("dev") === "taps";
+const tapIndicator = tapDev
+  ? createTapIndicator({ getCanvas: () => ({ width: canvas.width, height: canvas.height }) })
+  : null;
+
+// Hidden input so a composer tap raises the mobile OS keyboard: the server
+// reports focusInput when the app focuses the scene composer.
+const keyboard = createKeyboardProxy();
+const focusInputEl = document.getElementById("focus-proxy") || null;
 
 const ws = new WebSocket(
   (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws"
@@ -192,6 +220,8 @@ ws.onclose = () => {
 ws.onmessage = (ev) => {
   const msg = JSON.parse(ev.data);
   if (msg.type !== "frame") return;
+  if (msg.focusInput && keyboard) keyboard.focus();
+  if (!msg.focusInput && keyboard) keyboard.blur();
   const f = msg.frame;
   // The server sends plain JSON arrays; the renderer consumes typed arrays.
   const frame = {
@@ -202,14 +232,22 @@ ws.onmessage = (ev) => {
     height: f.height || 1,
   };
   renderer.render(frame);
-  input.endFrame();
 };
 
 function sendInput() {
   if (ws.readyState !== 1) return;
   const snapshot = input.snapshot();
   snapshot.key_events = snapshot.key_events || [];
+  if (tapIndicator && (snapshot.left_clicked || snapshot.touch_count > 0)) {
+    // Show the post-transform point the hit-test actually received.
+    tapIndicator.register(snapshot.mouse_x, snapshot.mouse_y, {
+      rect: canvas.getBoundingClientRect(),
+    });
+  }
   ws.send(JSON.stringify({ type: "input", snapshot }));
+  // Events ship exactly once: drain the queue the same tick it was read, so
+  // the next send cannot replay a key that already reached the server.
+  input.endFrame();
 }
 
 window.setInterval(sendInput, 33);
@@ -250,7 +288,7 @@ def build_websocket_app(server: RemoteSceneServer) -> Callable[[Any], Any]:
         # Send the first frame immediately so the client paints.
         server.tick(0.016)
         for frame in server.collect_frames():
-            await _send_frame(ws, frame, server._clear)
+            await _send_frame(ws, frame, server._clear, server.focus_input_hint())
         try:
             while True:
                 # The socket timeout (not asyncio.wait_for) drives the tick:
@@ -266,18 +304,24 @@ def build_websocket_app(server: RemoteSceneServer) -> Callable[[Any], Any]:
                 dt = min(0.1, max(0.001, time.monotonic() - server._last_tick))
                 server._last_tick = time.monotonic()
                 server.tick(dt)
+                focus = server.focus_input_hint()
                 for frame in server.collect_frames():
-                    await _send_frame(ws, frame, server._clear)
+                    await _send_frame(ws, frame, server._clear, focus)
         except Exception:  # noqa: BLE001 - connection closed
             return
 
     return handler
 
 
-async def _send_frame(ws: Any, frame: dict[str, Any], clear: tuple[float, float, float, float]) -> None:
+async def _send_frame(
+    ws: Any,
+    frame: dict[str, Any],
+    clear: tuple[float, float, float, float],
+    focus_input: bool = False,
+) -> None:
     frame = dict(frame)
     frame.setdefault("clear", list(clear))
-    await ws.send_str(json.dumps({"type": "frame", "frame": frame}))
+    await ws.send_str(json.dumps({"type": "frame", "frame": frame, "focusInput": focus_input}))
 
 
 def run_remote_server(
