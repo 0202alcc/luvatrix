@@ -101,15 +101,8 @@ def test_server_serves_client_and_streams_frames(tmp_path: Path) -> None:
     ws = _FakeWebSocket()
     handler = build_websocket_app(server)
 
-    # First message is a ready frame with the app manifest.
-    import asyncio
-
-    async def run():
-        await handler(ws)
-        return None
-
-    # Drive a few ticks.
-    asyncio.get_event_loop()
+    # The handler drives itself per connection; here we only assert the
+    # server's own tick/mailbox surface that the handler consumes.
     server.tick(0.016)
     frames = server.collect_frames()
     assert frames, "server produced no frames"

@@ -1,0 +1,314 @@
+"""WebSocket scene transport: run the app server-side, stream frames to the thin client.
+
+``RemoteSceneServer`` owns a :class:`~luvatrix_core.platform.web.remote.RemoteTarget`
+and a frame mailbox: every tick produces a command buffer; input snapshots from
+the connected client flow back through ``push_input`` before the next tick.
+``build_websocket_app`` adapts it to an aiohttp websocket handler, and
+``run_remote_server`` hosts everything (client page at ``/``, WS at ``/ws``)
+on an aiohttp or stdlib server.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from luvatrix_core.platform.web.remote import RemoteTarget
+
+CLIENT_HTML = """<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Nomic Assistant</title></head>
+<body style="margin:0;background:#191d1a;overflow:hidden">
+<canvas id="stage" tabindex="0" style="display:block;width:100vw;height:100vh"></canvas>
+<div id="status" style="position:fixed;top:8px;left:10px;color:#919492;font:12px sans-serif">Connecting…</div>
+<script type="module">
+const canvas = document.getElementById("stage");
+const status = document.getElementById("status");
+const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+
+function render(frame) {
+  if (canvas.width !== frame.width || canvas.height !== frame.height) {
+    canvas.width = frame.width;
+    canvas.height = frame.height;
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "rgb(" + Math.round(frame.clear[0] * 255) + "," + Math.round(frame.clear[1] * 255) + "," + Math.round(frame.clear[2] * 255) + ")";
+  ctx.fillRect(0, 0, frame.width, frame.height);
+  const strings = frame.strings || [];
+  for (let i = 0; i < (frame.headers || []).length; i += 4) {
+    const op = frame.headers[i], start = frame.headers[i + 1], count = frame.headers[i + 2], id0 = frame.headers[i + 3];
+    if (op === 1) continue; // clear handled above
+    if (op === 3 || op === 19) {
+      const a = frame.floats.slice(start, start + count);
+      let color = [1, 1, 1, 1];
+      if (op === 3 && count >= 8) color = a.slice(4, 8);
+      ctx.fillStyle = "rgba(" + Math.round(color[0]*255) + "," + Math.round(color[1]*255) + "," + Math.round(color[2]*255) + "," + color[3] + ")";
+      ctx.fillRect(a[0], a[1], a[2], a[3]);
+    } else if (op === 5) {
+      const a = frame.floats.slice(start, start + count);
+      const text = strings[id0] ?? "";
+      const color = a.length >= 8 ? a.slice(3, 7) : [0.9, 0.9, 0.9, 1];
+      ctx.fillStyle = "rgba(" + Math.round(color[0]*255) + "," + Math.round(color[1]*255) + "," + Math.round(color[2]*255) + "," + color[3] + ")";
+      ctx.font = a[2] + "px " + (strings[0] === text ? "Switzer" : "Switzer");
+      ctx.textBaseline = "top";
+      ctx.fillText(text, a[0], a[1], a[6] || undefined);
+    }
+  }
+}
+
+ws.onopen = () => { status.style.display = "none"; };
+ws.onmessage = (ev) => {
+  const msg = JSON.parse(ev.data);
+  if (msg.type === "frame") render(msg.frame);
+};
+ws.onclose = () => { status.textContent = "Disconnected"; status.style.display = "block"; };
+
+let mouse = { mouse_x: 0, mouse_y: 0, mouse_in_window: true, left_down: false, left_clicked: false, key_last: "", key_state: "", keys_down: [], touch_count: 0, scroll_x: 0, scroll_y: 0 };
+window.addEventListener("keydown", (e) => { mouse.key_last = e.key; mouse.key_state = "down"; send(); });
+window.addEventListener("keyup", (e) => { mouse.key_last = e.key; mouse.key_state = "up"; send(); });
+canvas.addEventListener("pointermove", (e) => {
+  const r = canvas.getBoundingClientRect();
+  mouse.mouse_x = (e.clientX - r.left) * (canvas.width / r.width);
+  mouse.mouse_y = (e.clientY - r.top) * (canvas.height / r.height);
+});
+canvas.addEventListener("pointerdown", (e) => { mouse.left_down = true; mouse.left_clicked = true; send(); });
+window.addEventListener("pointerup", () => { mouse.left_down = false; });
+let sendTimer = null;
+function send() {
+  if (sendTimer) return;
+  sendTimer = setTimeout(() => {
+    sendTimer = null;
+    if (ws.readyState === 1) ws.send(JSON.stringify({ type: "input", snapshot: mouse }));
+    mouse.left_clicked = false;
+    mouse.key_state = "";
+  }, 8);
+}
+setInterval(() => { if (ws.readyState === 1) send(); }, 16);
+</script>
+</body>
+</html>
+"""
+
+
+class RemoteSceneServer:
+    """Server-side scene pump with a frame mailbox for the connected client."""
+
+    def __init__(self, app_dir: str | Path, *, width: int = 402, height: int = 874) -> None:
+        self.target = RemoteTarget.load(app_dir)
+        self.width = int(width)
+        self.height = int(height)
+        self.target.init_browser(width=self.width, height=self.height)
+        self._frames: list[dict[str, Any]] = []
+        self._last_tick = time.monotonic()
+        self._clear: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 1.0)
+
+    def tick(self, dt: float) -> dict[str, Any] | None:
+        """Run one app loop; returns the new frame (or None if unchanged)."""
+        frame = self.target.loop(dt)
+        if frame is None:
+            return None
+        self._frames.append(frame)
+        self._capture_clear(frame)
+        return frame
+
+    def _capture_clear(self, frame: dict[str, Any]) -> None:
+        headers = frame.get("headers") or []
+        floats = frame.get("floats") or []
+        for i in range(0, len(headers), 4):
+            if headers[i] == 1:  # OP_CLEAR
+                start, count = headers[i + 1], headers[i + 2]
+                values = floats[start : start + count]
+                if len(values) >= 4:
+                    self._clear = (
+                        float(values[0]),
+                        float(values[1]),
+                        float(values[2]),
+                        float(values[3]),
+                    )
+                return
+
+    def push_input(self, snapshot: dict[str, Any]) -> None:
+        self.target.push_input(snapshot)
+
+    def collect_frames(self) -> list[dict[str, Any]]:
+        """Drain the mailbox; the WS handler sends these to the client."""
+        frames = self._frames
+        self._frames = []
+        return frames
+
+    def client_html(self) -> str:
+        return CLIENT_HTML
+
+
+def build_websocket_app(server: RemoteSceneServer) -> Callable[[Any], Any]:
+    """Build a websocket handler coroutine for the server."""
+
+    async def handler(ws: Any) -> None:
+        # Send the first frame immediately so the client paints.
+        server.tick(0.016)
+        for frame in server.collect_frames():
+            await _send_frame(ws, frame, server._clear)
+        try:
+            while True:
+                try:
+                    message = await asyncio.wait_for(ws.receive_str(), timeout=0.033)
+                except (TimeoutError, asyncio.TimeoutError):
+                    message = None
+                if message:
+                    parsed = json.loads(message)
+                    if parsed.get("type") == "input":
+                        server.push_input(parsed.get("snapshot") or {})
+                dt = min(0.1, max(0.001, time.monotonic() - server._last_tick))
+                server._last_tick = time.monotonic()
+                server.tick(dt)
+                for frame in server.collect_frames():
+                    await _send_frame(ws, frame, server._clear)
+        except Exception:  # noqa: BLE001 - connection closed
+            return
+
+    return handler
+
+
+async def _send_frame(ws: Any, frame: dict[str, Any], clear: tuple[float, float, float, float]) -> None:
+    frame = dict(frame)
+    frame.setdefault("clear", list(clear))
+    await ws.send_str(json.dumps({"type": "frame", "frame": frame}))
+
+
+def run_remote_server(
+    app_dir: str | Path,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8769,
+    width: int = 402,
+    height: int = 874,
+) -> None:
+    """Host the thin client and its WebSocket with the stdlib only.
+
+    Uses ``http.server`` for the page and a raw-socket WebSocket (RFC 6455
+    subset: text frames, no compression) to avoid adding aiohttp as a
+    dependency of the web target.
+    """
+    import base64
+    import hashlib
+    import struct
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    server = RemoteSceneServer(app_dir, width=width, height=height)
+    ws_handler = build_websocket_app(server)
+
+    class ClientHandler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 - stdlib naming
+            if self.path.startswith("/ws"):
+                self._handle_ws()
+                return
+            body = CLIENT_HTML.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _handle_ws(self) -> None:
+            key = self.headers.get("Sec-WebSocket-Key")
+            if not key:
+                self.send_response(400)
+                self.end_headers()
+                return
+            accept = base64.b64encode(
+                hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()
+                ).digest()
+            ).decode()
+            self.send_response(101)
+            self.send_header("Upgrade", "websocket")
+            self.send_header("Connection", "Upgrade")
+            self.send_header("Sec-WebSocket-Accept", accept)
+            self.end_headers()
+            _ws_serve(self.connection, server, ws_handler)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    httpd = ThreadingHTTPServer((host, port), ClientHandler)
+    print(f"[luvatrix] remote web app ready at http://{host}:{port}")
+    httpd.serve_forever()
+
+
+class _WsConnection:
+    """Raw-socket RFC 6455 text-frame websocket for the stdlib server."""
+
+    def __init__(self, sock: Any) -> None:
+        self._sock = sock
+        self._buf = b""
+
+    async def send_str(self, text: str) -> None:
+        payload = text.encode("utf-8")
+        mask_bit = 0x80
+        header = bytearray([0x81])  # FIN + text opcode
+        length = len(payload)
+        if length < 126:
+            header.append(mask_bit | length)
+        elif length < 65536:
+            header.append(mask_bit | 126)
+            header.extend(struct.pack("!H", length))
+        else:
+            header.append(mask_bit | 127)
+            header.extend(struct.pack("!Q", length))
+        header.extend(b"\x00" * 4)  # server frames are unmasked
+        self._sock.sendall(bytes(header) + payload)
+
+    async def receive_str(self, timeout=None):
+        # Read one client text frame (masked). Simplified: single-frame only.
+        try:
+            if timeout is not None:
+                self._sock.settimeout(timeout)
+            header = self._recv_exact(2)
+            opcode = header[0] & 0x0F
+            length = header[1] & 0x7F
+            if length == 126:
+                length = struct.unpack("!H", self._recv_exact(2))[0]
+            elif length == 127:
+                length = struct.unpack("!Q", self._recv_exact(8))[0]
+            mask = self._recv_exact(4)
+            payload = bytearray(self._recv_exact(length))
+            for i, m in enumerate(mask):
+                payload[i] ^= m
+            if opcode == 0x8:  # close
+                raise ConnectionError("client closed")
+            return payload.decode("utf-8", errors="replace")
+        except (TimeoutError, OSError):
+            raise TimeoutError("no message") from None
+
+    def _recv_exact(self, n: int) -> bytes:
+        while len(self._buf) < n:
+            chunk = self._sock.recv(4096)
+            if not chunk:
+                raise ConnectionError("socket closed")
+            self._buf += chunk
+        out, self._buf = self._buf[:n], self._buf[n:]
+        return out
+
+    async def close(self):
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+
+
+def _ws_serve(sock: Any, server: RemoteSceneServer, handler: Any) -> None:
+    """Drive the async handler on a dedicated event loop for this socket."""
+
+    async def runner() -> None:
+        connection = _WsConnection(sock)
+        await handler(connection)
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(runner())
+    except (ConnectionError, TimeoutError, OSError):
+        pass
+    finally:
+        loop.close()
