@@ -23,9 +23,14 @@ export class CanvasRenderer {
 
   render(rawBuffer, options = {}) {
     const buffer = normalizeCommandBuffer(rawBuffer);
-    this._resize(buffer.width, buffer.height);
+    // The backing store scales by the device pixel ratio (the caller reads
+    // window.devicePixelRatio) so a 3x phone paints crisp scene pixels
+    // instead of upscaling 1x CSS px. All scene ops then draw 1:1 under the
+    // ctx transform; the scene stays scene-sized server-side.
+    const dpr = Number(options.dpr) > 0 ? Number(options.dpr) : 1;
+    this._resize(buffer.width, buffer.height, dpr);
     if (options.transparent) {
-      this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      this.ctx.clearRect(0, 0, buffer.width, buffer.height);
     }
     for (const command of decodeCommandBuffer(buffer)) {
       const a = command.args;
@@ -34,7 +39,7 @@ export class CanvasRenderer {
           continue;
         }
         this.ctx.fillStyle = cssRgba(a, 0);
-        this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+        this.ctx.fillRect(0, 0, buffer.width, buffer.height);
       } else if (command.opcode === OPCODES.SHADER_RECT) {
         if (command.shader === "full_suite_background") {
           drawFullSuiteBackground(this.ctx, a);
@@ -91,13 +96,16 @@ export class CanvasRenderer {
     }
   }
 
-  _resize(width, height) {
-    const w = Math.max(1, Math.round(width));
-    const h = Math.max(1, Math.round(height));
+  _resize(width, height, dpr = 1) {
+    const w = Math.max(1, Math.round(width * dpr));
+    const h = Math.max(1, Math.round(height * dpr));
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;
     }
+    // Re-apply every render: the DPR can change mid-session (zoom, moved
+    // between displays) even when the scene size does not.
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
   imageEntry(asset) {
@@ -157,17 +165,18 @@ export class LayeredSceneRenderer {
     return Boolean(canvas3d?.getContext?.("webgl"));
   }
 
-  render(rawBuffer) {
+  render(rawBuffer, options = {}) {
     const buffer = normalizeCommandBuffer(rawBuffer);
     const commands = decodeCommandBuffer(buffer);
     const has3d = commands.some((command) => command.opcode === OPCODES.CAMERA_3D || command.opcode === OPCODES.CUBE_3D || command.opcode === RUNTIME_OPCODES.CUBOID_3D || command.opcode === RUNTIME_OPCODES.ROUNDED_CUBOID_3D || command.opcode === RUNTIME_OPCODES.SPHERE_3D || command.opcode === RUNTIME_OPCODES.MODEL_3D || command.opcode === RUNTIME_OPCODES.IMAGE_3D || command.opcode === OPCODES.DOT_GRID_3D || command.opcode === OPCODES.DOT_PLANE_3D || command.opcode === OPCODES.INFINITE_DOT_PLANE_3D || command.opcode === RUNTIME_OPCODES.INFINITE_GRID_3D || command.opcode === OPCODES.LINE_3D || command.opcode === OPCODES.HORIZON_3D || command.opcode === OPCODES.TEXT_3D || command.opcode === OPCODES.GROUND_PLANE_3D || command.opcode === OPCODES.INFINITE_GROUND_3D);
+    const dpr = Number(options.dpr) > 0 ? Number(options.dpr) : 1;
     if (!has3d || !this.webgl?.isReady) {
-      this.webgl?.clear(buffer);
-      this.canvas2d.render(buffer);
+      this.webgl?.clear(buffer, dpr);
+      this.canvas2d.render(buffer, options);
       return;
     }
-    this.webgl.render(buffer, commands);
-    this.canvas2d.render(buffer, { skipClear: true, transparent: true });
+    this.webgl.render(buffer, commands, dpr);
+    this.canvas2d.render(buffer, { ...options, skipClear: true, transparent: true });
   }
 }
 
@@ -288,9 +297,9 @@ class CubeWebGlRenderer {
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   }
 
-  render(buffer, commands) {
+  render(buffer, commands, dpr = 1) {
     const gl = this.gl;
-    resizeCanvas(this.canvas, buffer.width, buffer.height);
+    resizeCanvas(this.canvas, buffer.width * dpr, buffer.height * dpr);
     const clear = commands.find((command) => command.opcode === OPCODES.CLEAR);
     if (clear) {
       gl.clearColor(clear.args[0], clear.args[1], clear.args[2], clear.args[3]);
@@ -1030,9 +1039,9 @@ class CubeWebGlRenderer {
     return new Float32Array(values);
   }
 
-  clear(buffer) {
+  clear(buffer, dpr = 1) {
     const gl = this.gl;
-    resizeCanvas(this.canvas, buffer.width, buffer.height);
+    resizeCanvas(this.canvas, buffer.width * dpr, buffer.height * dpr);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);

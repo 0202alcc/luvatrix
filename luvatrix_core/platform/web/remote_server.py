@@ -225,6 +225,12 @@ const canvas = document.getElementById("stage");
 const canvas3d = document.getElementById("stage3d");
 const status = document.getElementById("status");
 const cacheKey = Date.now().toString(36);
+// The server scene (frame.width/height) stays 1x; the backing store scales
+// by the device pixel ratio so 3x phones paint crisp scene pixels.
+const scene = { width: 0, height: 0 };
+function deviceDpr() {
+  return (window.devicePixelRatio || 1);
+}
 
 const input = createInputAdapter(canvas);
 const renderer = await createRenderer(canvas, status, { webglCanvas: canvas3d });
@@ -236,7 +242,10 @@ const tapDev =
   /[#&?]dev=taps\b/.test(location.hash + "?" + location.search) ||
   location.hash.includes("dev=taps");
 const tapIndicator = tapDev
-  ? createTapIndicator({ getCanvas: () => ({ width: canvas.width, height: canvas.height }) })
+  ? createTapIndicator({
+      getCanvas: () => ({ width: canvas.width, height: canvas.height }),
+      getSceneSize: () => ({ width: scene.width, height: scene.height }),
+    })
   : null;
 
 // Hidden input so a composer tap raises the mobile OS keyboard: the server
@@ -291,8 +300,11 @@ let composerRect = null;
 function positionProxyOverComposer() {
   if (!keyboard || !composerRect) return;
   const rect = canvas.getBoundingClientRect();
-  const scaleX = Math.max(1, rect.width) / canvas.width;
-  const scaleY = Math.max(1, rect.height) / canvas.height;
+  // Scene size, not the (DPR-scaled) backing store: the proxy overlays CSS px.
+  const sceneWidth = Math.max(1, scene.width || canvas.width / deviceDpr());
+  const sceneHeight = Math.max(1, scene.height || canvas.height / deviceDpr());
+  const scaleX = Math.max(1, rect.width) / sceneWidth;
+  const scaleY = Math.max(1, rect.height) / sceneHeight;
   const style = keyboard.el.style;
   style.left = `${rect.left + composerRect[0] * scaleX}px`;
   style.top = `${rect.top + composerRect[1] * scaleY}px`;
@@ -320,7 +332,13 @@ ws.onmessage = (ev) => {
     width: f.width || 1,
     height: f.height || 1,
   };
-  renderer.render(frame);
+  scene.width = frame.width;
+  scene.height = frame.height;
+  // Keep the CSS->scene input mapping DPR-independent while the backing
+  // store scales by the device ratio (crisp on 3x phones).
+  input.setSceneSize(frame.width, frame.height);
+  const dpr = deviceDpr();
+  renderer.render(frame, { dpr });
 };
 
 function sendInput() {
