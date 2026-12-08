@@ -132,6 +132,24 @@ class RemoteSceneServer:
                 return
 
     def push_input(self, snapshot: dict[str, Any]) -> None:
+        """Run one app loop with the client's snapshot; resize on viewport changes.
+
+        A snapshot carrying a new ``viewport`` re-layouts THIS session through
+        the same deterministic path (the app reads the context dimensions on
+        its next render), so resize/rotation/URL-bar collapse need no special
+        casing.
+        """
+        viewport = snapshot.get("viewport") if isinstance(snapshot, dict) else None
+        if isinstance(viewport, dict):
+            try:
+                new_width = int(round(float(viewport.get("width") or 0)))
+                new_height = int(round(float(viewport.get("height") or 0)))
+            except (TypeError, ValueError):
+                new_width = new_height = 0
+            if new_width > 0 and new_height > 0 and (new_width, new_height) != (self.width, self.height):
+                self.width = new_width
+                self.height = new_height
+                self.target.resize(new_width, new_height)
         self.target.push_input(snapshot)
 
     def focus_input_hint(self) -> bool:
@@ -265,6 +283,45 @@ const scene = { width: 0, height: 0 };
 function deviceDpr() {
   return (window.devicePixelRatio || 1);
 }
+// One endpoint serves every device: the client reports its metrics and the
+// server sizes this connection's session to them.
+function viewportSize() {
+  const vv = window.visualViewport;
+  if (vv) return { width: Math.round(vv.width), height: Math.round(vv.height) };
+  return { width: window.innerWidth, height: window.innerHeight };
+}
+// env() insets are only readable from a probe element's computed style.
+function safeAreaInsets() {
+  const zero = { top: 0, right: 0, bottom: 0, left: 0 };
+  try {
+    const probe = document.createElement("div");
+    probe.style.cssText =
+      "position:fixed;top:-1px;left:-1px;visibility:hidden;" +
+      "padding-top:env(safe-area-inset-top);padding-right:env(safe-area-inset-right);" +
+      "padding-bottom:env(safe-area-inset-bottom);padding-left:env(safe-area-inset-left);";
+    document.body.appendChild(probe);
+    const cs = getComputedStyle(probe);
+    const insets = {
+      top: parseFloat(cs.paddingTop) || 0,
+      right: parseFloat(cs.paddingRight) || 0,
+      bottom: parseFloat(cs.paddingBottom) || 0,
+      left: parseFloat(cs.paddingLeft) || 0,
+    };
+    probe.remove();
+    return insets;
+  } catch {
+    return zero;
+  }
+}
+function deviceMetrics() {
+  return {
+    viewport: viewportSize(),
+    devicePixelRatio: deviceDpr(),
+    touch: (navigator.maxTouchPoints || 0) > 0 ||
+      (window.matchMedia && matchMedia("(pointer: coarse)").matches),
+    safeArea: safeAreaInsets(),
+  };
+}
 
 const input = createInputAdapter(canvas);
 const renderer = await createRenderer(canvas, status, { webglCanvas: canvas3d });
@@ -322,7 +379,12 @@ const focusInputEl = document.getElementById("focus-proxy") || null;
 const ws = new WebSocket(
   (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws"
 );
-ws.onopen = () => status && (status.style.display = "none");
+ws.onopen = () => {
+  status && (status.style.display = "none");
+  // First thing on connect: report this device so the server sizes the
+  // session (layout picks mobile vs desktop from these metrics).
+  ws.send(JSON.stringify({ type: "hello", metrics: deviceMetrics() }));
+};
 ws.onclose = () => {
   if (status) {
     status.textContent = "Disconnected";
@@ -330,6 +392,12 @@ ws.onclose = () => {
   }
 };
 let composerRect = null;
+
+// Re-layout on viewport changes goes through the same metrics path: the
+// snapshot's viewport is the server's only sizing input.
+window.visualViewport && visualViewport.addEventListener("resize", () => sendInput());
+window.addEventListener("resize", () => sendInput());
+window.addEventListener("orientationchange", () => sendInput());
 
 function positionProxyOverComposer() {
   if (!keyboard || !composerRect) return;
@@ -368,6 +436,10 @@ ws.onmessage = (ev) => {
   };
   scene.width = frame.width;
   scene.height = frame.height;
+  // Exact scene-px CSS sizing: the canvas is never CSS-stretched, so a
+  // frame that lags a window resize letterboxes instead of squashing.
+  canvas.style.width = frame.width + "px";
+  canvas.style.height = frame.height + "px";
   // Keep the CSS->scene input mapping DPR-independent while the backing
   // store scales by the device ratio (crisp on 3x phones).
   input.setSceneSize(frame.width, frame.height);
@@ -379,6 +451,7 @@ function sendInput() {
   if (ws.readyState !== 1) return;
   const snapshot = input.snapshot();
   snapshot.key_events = snapshot.key_events || [];
+  snapshot.viewport = viewportSize();
   if (keyboard) {
     // Always ship the key: string while focused, null when blurred, so a
     // stale value can never linger server-side and overwrite app state.
@@ -423,7 +496,7 @@ CLIENT_HTML = """<!doctype html>
   #stage-wrap { position: relative; width: 100dvw; height: 100dvh; }
   #stage3d, #stage { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
   #stage3d { z-index: 0; }
-  #stage { z-index: 1; outline: none; touch-action: none; }
+  #stage { z-index: 1; outline: none; touch-action: manipulation; }
   #status { position: fixed; left: 10px; top: 8px; color: #919492; font: 12px system-ui; }
 </style>
 </head>
@@ -476,17 +549,80 @@ def format_input_log_line(payload: dict[str, Any], *, now: float | None = None) 
     )
 
 
-def build_websocket_app(server: RemoteSceneServer) -> Callable[[Any], Any]:
+def resolve_scene_size(metrics: Any) -> tuple[int, int]:
+    """Resolve the scene's CSS-px size from reported client device metrics.
+
+    Pure and deterministic by construction: identical metrics always resolve
+    to identical output (no clocks, counters, or hidden state), inputs are
+    clamped, and the fallback is the CLI default. The scene stays in CSS px —
+    ``devicePixelRatio`` never changes it (the client scales only the canvas
+    backing store), and safe-area insets are carried for apps that inset
+    their chrome without shrinking the scene.
+    """
+    viewport: dict[str, Any] = {}
+    if isinstance(metrics, dict) and isinstance(metrics.get("viewport"), dict):
+        viewport = metrics["viewport"]
+
+    def clamp(value: Any, fallback: int) -> int:
+        try:
+            number = int(round(float(value)))
+        except (TypeError, ValueError):
+            return fallback
+        return max(1, min(16384, number))
+
+    return (
+        clamp(viewport.get("width"), 402),
+        clamp(viewport.get("height"), 874),
+    )
+
+
+class RemoteSessionManager:
+    """One app instance per connected client, sized by its device metrics.
+
+    A single serve-web-remote endpoint serves every device: each WebSocket
+    connection opens its own ``RemoteSceneServer`` (and therefore its own
+    app instance), sized either from the client's hello metrics or from the
+    CLI default for metric-less clients (tests, raw sockets) — preserving
+    the single-server behavior those rely on.
+    """
+
+    def __init__(self, app_dir: str | Path, *, width: int = 402, height: int = 874) -> None:
+        self._app_dir = app_dir
+        self._default_size = (int(width), int(height))
+
+    def open_session(self) -> "RemoteSceneServer":
+        return RemoteSceneServer(
+            self._app_dir, width=self._default_size[0], height=self._default_size[1]
+        )
+
+    def open_session_for_metrics(self, metrics: Any) -> "RemoteSceneServer":
+        width, height = resolve_scene_size(metrics)
+        return RemoteSceneServer(self._app_dir, width=width, height=height)
+
+    @staticmethod
+    def close_session(session: "RemoteSceneServer") -> None:
+        try:
+            session.target.teardown()
+        except Exception:  # noqa: BLE001 - teardown must never break the connection loop
+            pass
+
+
+def build_websocket_app(server: Any) -> Callable[[Any], Any]:
     """Build a websocket handler coroutine for the server."""
 
     async def handler(ws: Any) -> None:
         import os as _os
 
         input_log_path = _os.environ.get("LUVATRIX_REMOTE_INPUT_LOG") or None
+        # A RemoteSessionManager gives every connection its own app
+        # instance; a bare RemoteSceneServer keeps the legacy single-server
+        # behavior (tests drive it directly).
+        manager = server if isinstance(server, RemoteSessionManager) else None
+        session = manager.open_session() if manager is not None else server
         # Send the first frame immediately so the client paints.
-        server.tick(0.016)
-        for frame in server.collect_frames():
-            await _send_frame(ws, frame, server._clear, server.focus_input_hint(), server.composer_rect_hint())
+        session.tick(0.016)
+        for frame in session.collect_frames():
+            await _send_frame(ws, frame, session._clear, session.focus_input_hint(), session.composer_rect_hint())
         try:
             while True:
                 # The socket timeout (not asyncio.wait_for) drives the tick:
@@ -497,7 +633,17 @@ def build_websocket_app(server: RemoteSceneServer) -> Callable[[Any], Any]:
                     message = None
                 if message:
                     parsed = json.loads(message)
-                    if parsed.get("type") == "input":
+                    if parsed.get("type") == "hello" and manager is not None:
+                        # The client's reported metrics size THIS connection's
+                        # session from now on; the interim default-sized
+                        # session is torn down.
+                        next_session = manager.open_session_for_metrics(parsed.get("metrics"))
+                        manager.close_session(session)
+                        session = next_session
+                        session.tick(0.016)
+                        for frame in session.collect_frames():
+                            await _send_frame(ws, frame, session._clear, session.focus_input_hint(), session.composer_rect_hint())
+                    elif parsed.get("type") == "input":
                         snapshot = parsed.get("snapshot") or {}
                         if input_log_path is not None:
                             line = format_input_log_line(snapshot)
@@ -507,16 +653,19 @@ def build_websocket_app(server: RemoteSceneServer) -> Callable[[Any], Any]:
                                         fh.write(line)
                                 except OSError:
                                     pass  # logging must never break the input path
-                        server.push_input(snapshot)
-                dt = min(0.1, max(0.001, time.monotonic() - server._last_tick))
-                server._last_tick = time.monotonic()
-                server.tick(dt)
-                focus = server.focus_input_hint()
-                composer_rect = server.composer_rect_hint()
-                for frame in server.collect_frames():
-                    await _send_frame(ws, frame, server._clear, focus, composer_rect)
+                        session.push_input(snapshot)
+                dt = min(0.1, max(0.001, time.monotonic() - session._last_tick))
+                session._last_tick = time.monotonic()
+                session.tick(dt)
+                focus = session.focus_input_hint()
+                composer_rect = session.composer_rect_hint()
+                for frame in session.collect_frames():
+                    await _send_frame(ws, frame, session._clear, focus, composer_rect)
         except Exception:  # noqa: BLE001 - connection closed
             return
+        finally:
+            if manager is not None:
+                manager.close_session(session)
 
     return handler
 
@@ -555,7 +704,7 @@ def run_remote_server(
     import struct
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-    server = RemoteSceneServer(app_dir, width=width, height=height)
+    server = RemoteSessionManager(app_dir, width=width, height=height)
     ws_handler = build_websocket_app(server)
 
     import mimetypes
@@ -691,7 +840,7 @@ class _WsConnection:
             pass
 
 
-def _ws_serve(sock: Any, server: RemoteSceneServer, handler: Any) -> None:
+def _ws_serve(sock: Any, server: Any, handler: Any) -> None:
     """Drive the async handler on a dedicated event loop for this socket."""
 
     async def runner() -> None:

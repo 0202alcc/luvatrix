@@ -161,7 +161,7 @@ def test_remote_client_reports_device_metrics_and_sizes_the_canvas() -> None:
         out = Path(tmp) / "client"
         build_remote_client(out)
         glue = (out / "client.js").read_text(encoding="utf-8")
-        assert '"type": "hello"' in glue, "client must hello-report device metrics on connect"
+        assert 'type: "hello"' in glue, "client must hello-report device metrics on connect"
         assert "visualViewport" in glue, "viewport metrics come from visualViewport"
         assert "safe-area-inset-top" in glue, "safe-area insets must be probed and reported"
         assert "maxTouchPoints" in glue, "touch capability must be reported"

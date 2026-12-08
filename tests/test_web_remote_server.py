@@ -47,8 +47,14 @@ class CounterApp(App):
 
     def init_browser(self, *, width, height, input_provider, manifest):
         self._input_provider = input_provider
-        self._w = width
-        self._h = height
+        # Mirror the shim context: RemoteTarget.resize() updates these in
+        # place, and the app's frames must echo them.
+        class _Ctx:
+            pass
+
+        self.ctx = _Ctx()
+        self.ctx.width = width
+        self.ctx.height = height
 
     def loop_browser(self, dt):
         payload = self._input_provider()
@@ -59,10 +65,10 @@ class CounterApp(App):
             self.clicks += 1
         return {
             "headers": [1, 0, 4, 0],
-            "floats": [0.0, 0.0, self._w, self._h, 1.0, 1.0, 1.0, 1.0],
+            "floats": [0.0, 0.0, self.ctx.width, self.ctx.height, 1.0, 1.0, 1.0, 1.0],
             "strings": [f"typed={self.typed} clicks={self.clicks}"],
-            "width": self._w,
-            "height": self._h,
+            "width": self.ctx.width,
+            "height": self.ctx.height,
         }
 
     def teardown_browser(self):
@@ -547,7 +553,7 @@ def test_hello_metrics_size_the_session_scene(tmp_path: Path) -> None:
             },
         }))
         frames = client.recv_frames(1.2)
-        sized = [json.loads(text) for _, _, text in frames]
+        sized = [(json.loads(text).get("frame") or {}) for _, _, text in frames]
         sizes = {(f.get("width"), f.get("height")) for f in sized}
         assert (390, 664) in sizes, f"hello-sized frames missing; got sizes {sizes}"
     finally:
@@ -562,8 +568,8 @@ def test_two_clients_get_independent_metric_sized_sessions(tmp_path: Path) -> No
     try:
         phone.send_text(json.dumps({"type": "hello", "metrics": {"viewport": {"width": 390, "height": 844}}}))
         desktop.send_text(json.dumps({"type": "hello", "metrics": {"viewport": {"width": 1920, "height": 1080}}}))
-        phone_frames = [json.loads(text) for _, _, text in phone.recv_frames(1.2)]
-        desktop_frames = [json.loads(text) for _, _, text in desktop.recv_frames(0.6)]
+        phone_frames = [(json.loads(text).get("frame") or {}) for _, _, text in phone.recv_frames(1.2)]
+        desktop_frames = [(json.loads(text).get("frame") or {}) for _, _, text in desktop.recv_frames(0.6)]
         phone_sizes = {(f.get("width"), f.get("height")) for f in phone_frames}
         desktop_sizes = {(f.get("width"), f.get("height")) for f in desktop_frames}
         assert (390, 844) in phone_sizes, f"phone session not sized; got {phone_sizes}"
@@ -589,7 +595,7 @@ def test_viewport_snapshot_resizes_the_session_scene(tmp_path: Path) -> None:
             "type": "input",
             "snapshot": {"viewport": {"width": 390, "height": 664}},
         }))
-        frames = [json.loads(text) for _, _, text in client.recv_frames(1.2)]
+        frames = [(json.loads(text).get("frame") or {}) for _, _, text in client.recv_frames(1.2)]
         sizes = {(f.get("width"), f.get("height")) for f in frames}
         assert (390, 664) in sizes, f"viewport resize missing from frames; got {sizes}"
     finally:
