@@ -26,6 +26,11 @@ from luvatrix_core.core.figma_refresh import (
 from luvatrix_core.core.figma_scene import map_figma_frame_to_scene
 
 
+# Fixture file key: deliberately low-entropy and obviously fake so secret
+# scanners never mistake it for a credential.
+_TEST_FILE_KEY = "file-key-fixture-000"
+
+
 def _rgba_from_hex(hex_color: str) -> dict[str, float]:
     value = hex_color.lstrip("#")
     alpha = int(value[6:8], 16) / 255.0 if len(value) == 8 else 1.0
@@ -118,7 +123,7 @@ def _client(
 ) -> FigmaRefreshClient:
     return FigmaRefreshClient(
         token=token,
-        file_key="m1yknwVYuQ3ICs0PPxIdRt",
+        file_key=_TEST_FILE_KEY,
         cache_dir=tmp_path,
         api_base="https://api.example.test",
         transport=transport,
@@ -147,7 +152,7 @@ class LiveDocumentRefreshTests(unittest.TestCase):
             self.assertEqual(result.document.name, "Nomic Platform v3")
             self.assertIsNotNone(result.document.find_by_id("2388:41824"))
             self.assertTrue(result.cache_path is not None and result.cache_path.exists())
-            self.assertTrue(any("/v1/files/m1yknwVYuQ3ICs0PPxIdRt" in url for url, _ in transport.calls))
+            self.assertTrue(any(f"/v1/files/{_TEST_FILE_KEY}" in url for url, _ in transport.calls))
             # The token rides the header only.
             headers = transport.calls[0][1]
             self.assertEqual(headers.get("X-Figma-Token"), "secret-token-value")
@@ -265,7 +270,7 @@ class LiveDocumentRefreshTests(unittest.TestCase):
                     {"https://api.example.test/v1/files/": (200, json.dumps(_document_payload()).encode("utf-8"))}
                 )
                 client = FigmaRefreshClient.from_env(
-                    file_key="m1yknwVYuQ3ICs0PPxIdRt",
+                    file_key=_TEST_FILE_KEY,
                     cache_dir=Path(raw_dir),
                     api_base="https://api.example.test",
                     transport=transport,
@@ -295,7 +300,7 @@ class NodeImageRefreshTests(unittest.TestCase):
 
             self.assertEqual(images, {"2388:41817": "https://s3.example/img.png"})
             url = transport.calls[0][0]
-            self.assertIn("/v1/images/m1yknwVYuQ3ICs0PPxIdRt", url)
+            self.assertIn(f"/v1/images/{_TEST_FILE_KEY}", url)
             self.assertIn("ids=2388%3A41817", url)
             self.assertIn("format=png", url)
             self.assertIn("scale=2", url)
@@ -306,7 +311,7 @@ class NodeImageRefreshTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw_dir:
             transport = _FakeTransport(
                 {
-                    "https://api.example.test/v1/files/m1yknwVYuQ3ICs0PPxIdRt/images": (
+                    f"https://api.example.test/v1/files/{_TEST_FILE_KEY}/images": (
                         200,
                         b'{"meta": {"images": {"abc123": "https://s3.example/fill.png"}}}',
                     )
