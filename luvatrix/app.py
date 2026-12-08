@@ -1835,15 +1835,11 @@ def _infer_headless_target_platform(manifest: AppManifest, *, host_os: str | Non
         return normalized_host
 
     supported = tuple(dict.fromkeys(manifest.platform_support))
-    if len(supported) == 1:
-        return supported[0]
-
-    supported_display = ",".join(sorted(supported))
-    raise RuntimeError(
-        f"headless validation for app `{manifest.app_id}` cannot infer target platform from "
-        f"host os `{normalized_host}`; supported={supported_display}. Use a platform render target "
-        "such as --render android-emulator, --render ios-simulator, or --render web."
-    )
+    # Headless validation is a smoke check, not a device run: when the host is
+    # not a declared platform, deterministically validate the first platform
+    # the app declares so multi-platform apps stay headless-testable. Pass an
+    # explicit --render target to validate a different platform.
+    return supported[0]
 
 
 def _normalize_host_os(value: str) -> str:

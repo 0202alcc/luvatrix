@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 import shutil
 import subprocess
@@ -198,7 +199,12 @@ def test_node_runtime_assets_when_node_available() -> None:
     if node is None:
         pytest.skip("node is not installed")
     completed = subprocess.run(
-        [node, "--test", str(ROOT / "tests" / "web_runtime" / "command_buffer_test.mjs")],
+        [
+            node,
+            "--test",
+            str(ROOT / "tests" / "web_runtime" / "command_buffer_test.mjs"),
+            str(ROOT / "tests" / "web_runtime" / "input_test.mjs"),
+        ],
         check=False,
         text=True,
         capture_output=True,
@@ -206,6 +212,125 @@ def test_node_runtime_assets_when_node_available() -> None:
     if completed.returncode < 0 and "Library not loaded" in completed.stderr:
         pytest.skip("node is installed but cannot load its dynamic libraries")
     assert completed.returncode == 0, completed.stderr + completed.stdout
+
+
+def _load_python_shim(module_name: str):
+    shim_path = ROOT / "luvatrix_core" / "platform" / "web" / "python_shim" / "luvatrix" / "app.py"
+    spec = importlib.util.spec_from_file_location(module_name, shim_path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_python_shim_scene_frame_text_forwards_font_family_and_max_width() -> None:
+    module = _load_python_shim("luvatrix_web_text_shim_for_test")
+
+    class Demo(module.App):
+        def render(self):
+            with self.frame(clear=(0, 0, 0, 255)) as frame:
+                frame.text("hello", x=4, y=8, font_family="Switzer", max_width_px=120.0)
+
+    app = Demo()
+    app.init_browser(width=100, height=100, input_provider=lambda: {}, manifest={})
+    encoded = app.loop_browser(1 / 60)
+
+    text_header_offset = 4
+    assert encoded["headers"][text_header_offset] == module.OP_TEXT
+    float_start = encoded["headers"][text_header_offset + 1]
+    floats = encoded["floats"][float_start : float_start + 9]
+    assert floats[7] == 120.0
+    text_id = encoded["headers"][text_header_offset + 3]
+    font_id = encoded["headers"][text_header_offset + 4]
+    assert encoded["strings"][text_id] == "hello"
+    assert encoded["strings"][font_id] == "Switzer"
+
+
+def test_python_shim_scene_frame_text_rejects_non_positive_max_width() -> None:
+    module = _load_python_shim("luvatrix_web_text_max_width_shim_for_test")
+    app = module.App()
+    app.init_browser(width=100, height=100, input_provider=lambda: {}, manifest={})
+
+    with pytest.raises(ValueError):
+        with app.frame(clear=(0, 0, 0, 255)) as frame:
+            frame.text("hello", x=0, y=0, max_width_px=0.0)
+
+
+def test_python_shim_input_manager_drains_key_event_queue() -> None:
+    module = _load_python_shim("luvatrix_web_input_events_shim_for_test")
+    payload = {
+        "mouse_x": 1.0,
+        "mouse_y": 2.0,
+        "mouse_in_window": True,
+        "keys_down": ["b"],
+        "key_events": [
+            {"key": "a", "state": "down", "repeat": False},
+            {"key": "b", "state": "down", "repeat": False},
+            {"key": "a", "state": "up", "repeat": False},
+        ],
+    }
+    ctx = module.BrowserAppContext(width=100, height=100, input_provider=lambda: payload, manifest={})
+    manager = module.InputManager(ctx)
+
+    state = manager.snapshot()
+
+    assert state.key_events == [
+        {"key": "a", "state": "down", "repeat": False},
+        {"key": "b", "state": "down", "repeat": False},
+        {"key": "a", "state": "up", "repeat": False},
+    ]
+    assert state.key_last == "a"
+    assert state.key_state == "up"
+    assert state.keys_down == ["b"]
+    assert state.mouse_x == 1.0
+
+    state = manager.snapshot(max_events=2)
+    assert len(state.key_events) == 2
+    assert state.key_state == "down"
+
+    with pytest.raises(ValueError):
+        manager.snapshot(max_events=0)
+
+
+def test_python_shim_input_manager_keeps_legacy_state_payload_support() -> None:
+    module = _load_python_shim("luvatrix_web_legacy_input_shim_for_test")
+    payload = {"mouse_x": 3.0, "mouse_y": 4.0, "mouse_in_window": True, "key_last": "z", "key_state": "down"}
+    ctx = module.BrowserAppContext(width=100, height=100, input_provider=lambda: payload, manifest={})
+    manager = module.InputManager(ctx)
+
+    state = manager.snapshot()
+
+    assert state.key_events == []
+    assert state.key_last == "z"
+    assert state.key_state == "down"
+    assert state.mouse_x == 3.0
+
+
+def test_serve_web_app_sends_cross_origin_isolation_headers(tmp_path: Path) -> None:
+    import http.client
+    import threading
+
+    from luvatrix_core.platform.web.server import web_request_handler
+
+    (tmp_path / "index.html").write_text("<html><body>ok</body></html>", encoding="utf-8")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), web_request_handler(tmp_path))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+        conn.request("GET", "/index.html")
+        response = conn.getresponse()
+        body = response.read().decode(encoding="utf-8")
+        conn.close()
+        assert response.status == 200
+        assert response.getheader("Cross-Origin-Opener-Policy") == "same-origin"
+        assert response.getheader("Cross-Origin-Embedder-Policy") == "require-corp"
+        assert response.getheader("Cross-Origin-Resource-Policy") == "same-origin"
+        assert "ok" in body
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def shutil_which(binary: str) -> str | None:
