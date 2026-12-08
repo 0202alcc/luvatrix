@@ -197,3 +197,29 @@ def test_remote_client_anchors_the_stage_to_the_visual_viewport() -> None:
         assert "document.body.style.background" in glue, (
             "the page background must track the frame clear color so no dark void shows"
         )
+
+
+def test_remote_client_settles_viewport_reports_and_pins_scroll() -> None:
+    """RED: keyboard-cycle determinism client-side.
+
+    iOS visualViewport resize bursts fire intermediate heights during the
+    keyboard animation and may miss the final settled state; the client must
+    re-report on a trailing settle timer so the settled metrics always win.
+    iOS scroll-into-view on focus scrolls the document; the client pins the
+    page scroll (window.scrollTo(0, 0)) so the layout viewport cannot drift.
+    Snapshots must carry the devicePixelRatio alongside the viewport.
+    """
+    from luvatrix_core.platform.web.remote_server import build_remote_client
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "client"
+        build_remote_client(out)
+        glue = (out / "client.js").read_text(encoding="utf-8")
+        assert "viewportSettleTimer" in glue, "viewport reports need a trailing settle timer"
+        assert glue.count("sendInput") >= 6, "settle path must re-send input"
+        assert "scrollTo(0, 0)" in glue, "iOS scroll-into-view must be pinned"
+        assert "devicePixelRatio: deviceDpr()" in glue, "snapshots must carry the dpr"
+        html = (out / "index.html").read_text(encoding="utf-8")
+        assert "image-rendering: pixelated" in html, (
+            "the canvas must not be CSS-smoothed when a frame lags the viewport"
+        )

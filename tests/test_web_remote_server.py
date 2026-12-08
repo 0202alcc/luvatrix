@@ -636,3 +636,65 @@ def test_websocket_handshake_is_http_1_1_for_webkit(tmp_path: Path) -> None:
         )
     finally:
         sock.close()
+
+
+def test_viewport_snapshot_carries_dpr_to_the_session_ctx(tmp_path: Path) -> None:
+    """RED: the app's layout needs the client's devicePixelRatio.
+
+    The crispness fix (device-pixel-grid snapped fits) lives app-side; the
+    runtime must deliver the reported DPR to the session's app context at
+    hello time and on every viewport resize, so the fit can quantize to the
+    real device grid (dpr 3 on iPhone) instead of a default of 1.
+    """
+    port = _start_remote_server(_write_fixture_app(tmp_path))
+    client = _RawWsClient("127.0.0.1", port)
+    try:
+        client.send_text(json.dumps({
+            "type": "hello",
+            "metrics": {"viewport": {"width": 390, "height": 844}, "devicePixelRatio": 3, "touch": True, "safeArea": {}},
+        }))
+        frames = [(json.loads(text).get("frame") or {}) for _, _, text in client.recv_frames(1.2)]
+        assert any(f.get("dpr") == 3 for f in frames), "hello dpr must reach the app ctx"
+        client.send_text(json.dumps({
+            "type": "input",
+            "snapshot": {"viewport": {"width": 390, "height": 350, "devicePixelRatio": 3}},
+        }))
+        frames = [(json.loads(text).get("frame") or {}) for _, _, text in client.recv_frames(1.2)]
+        assert any(f.get("dpr") == 3 and f.get("height") == 350 for f in frames), (
+            "viewport snapshots must carry the dpr through the resize"
+        )
+    finally:
+        client.close()
+
+
+def test_frames_are_lossless_json_command_buffers(tmp_path: Path) -> None:
+    """RED: nothing in the frame path is lossy-compressed.
+
+    The blur complaint suspected lossy frames; the wire format must be raw
+    JSON command buffers (text opcodes, exact IEEE-754 doubles) with no
+    binary/image payloads — every float must round-trip exactly.
+    """
+    port = _start_remote_server(_write_fixture_app(tmp_path))
+    client = _RawWsClient("127.0.0.1", port)
+    try:
+        client.send_text(json.dumps({
+            "type": "hello",
+            "metrics": {"viewport": {"width": 390, "height": 844}, "devicePixelRatio": 3, "touch": True, "safeArea": {}},
+        }))
+        raw_frames = [payload for _, _, payload in client.recv_frames(1.2)]
+        assert raw_frames, "server sent no frames"
+        for payload in raw_frames:
+            for chunk in (payload[:4000], payload[-4000:]):
+                assert "base64" not in chunk, "frames must not embed compressed payloads"
+        parsed = [json.loads(p) for p in raw_frames]
+        for message in parsed:
+            frame = message.get("frame") or {}
+            floats = frame.get("floats") or []
+            assert all(isinstance(v, (int, float)) for v in floats), (
+                "frame floats must be exact JSON numbers, not encoded images"
+            )
+            # Exact-double round-trip: the literal re-serializes bit-identically.
+            for value in floats:
+                assert float(json.dumps(value)) == value
+    finally:
+        client.close()
