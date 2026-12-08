@@ -205,6 +205,7 @@ def test_node_runtime_assets_when_node_available() -> None:
             str(ROOT / "tests" / "web_runtime" / "command_buffer_test.mjs"),
             str(ROOT / "tests" / "web_runtime" / "input_test.mjs"),
             str(ROOT / "tests" / "web_runtime" / "renderer_dpr_test.mjs"),
+            str(ROOT / "tests" / "web_runtime" / "keyboard_viewport_test.mjs"),
         ],
         check=False,
         text=True,
