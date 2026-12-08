@@ -69,6 +69,7 @@ class CounterApp(App):
             "strings": [f"typed={self.typed} clicks={self.clicks}"],
             "width": self.ctx.width,
             "height": self.ctx.height,
+            "dpr": getattr(self.ctx, "device_pixel_ratio", None) or 1,
         }
 
     def teardown_browser(self):

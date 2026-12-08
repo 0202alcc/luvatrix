@@ -144,12 +144,15 @@ class RemoteSceneServer:
             try:
                 new_width = int(round(float(viewport.get("width") or 0)))
                 new_height = int(round(float(viewport.get("height") or 0)))
+                dpr = float(viewport.get("devicePixelRatio") or 0)
             except (TypeError, ValueError):
                 new_width = new_height = 0
-            if new_width > 0 and new_height > 0 and (new_width, new_height) != (self.width, self.height):
-                self.width = new_width
-                self.height = new_height
-                self.target.resize(new_width, new_height)
+                dpr = 0.0
+            if new_width > 0 and new_height > 0:
+                if (new_width, new_height) != (self.width, self.height) or dpr > 0:
+                    self.width = new_width
+                    self.height = new_height
+                    self.target.resize(new_width, new_height, dpr if dpr > 0 else None)
         self.target.push_input(snapshot)
 
     def focus_input_hint(self) -> bool:
@@ -388,13 +391,24 @@ function getVisualViewport() {
 function reanchor() {
   anchorStage(canvas, getVisualViewport());
 }
+// iOS visualViewport resize bursts carry intermediate heights during the
+// keyboard animation and can miss the final settled state; the trailing
+// settle timer re-reports so the settled metrics always win the layout.
+let viewportSettleTimer = null;
+function reportViewportSettled() {
+  if (viewportSettleTimer) clearTimeout(viewportSettleTimer);
+  viewportSettleTimer = setTimeout(() => { viewportSettleTimer = null; sendInput(); }, 120);
+}
 const visualViewportObject = getVisualViewport();
 if (visualViewportObject) {
-  visualViewportObject.addEventListener("resize", () => { reanchor(); sendInput(); });
+  visualViewportObject.addEventListener("resize", () => { reanchor(); sendInput(); reportViewportSettled(); });
   visualViewportObject.addEventListener("scroll", () => reanchor());
 }
-window.addEventListener("resize", () => sendInput());
-window.addEventListener("orientationchange", () => sendInput());
+window.addEventListener("resize", () => { sendInput(); reportViewportSettled(); });
+window.addEventListener("orientationchange", () => { sendInput(); reportViewportSettled(); });
+// iOS scroll-into-view on focus scrolls the document; pin the page scroll
+// so the layout viewport cannot drift across a keyboard cycle.
+window.addEventListener("scroll", () => window.scrollTo(0, 0));
 ws.onopen = () => {
   status && (status.style.display = "none");
   // First thing on connect: report this device so the server sizes the
@@ -470,7 +484,7 @@ function sendInput() {
   if (ws.readyState !== 1) return;
   const snapshot = input.snapshot();
   snapshot.key_events = snapshot.key_events || [];
-  snapshot.viewport = viewportSize();
+  snapshot.viewport = { width: viewportSize().width, height: viewportSize().height, devicePixelRatio: deviceDpr() };
   if (keyboard) {
     // Always ship the key: string while focused, null when blurred, so a
     // stale value can never linger server-side and overwrite app state.
@@ -514,7 +528,7 @@ CLIENT_HTML = """<!doctype html>
   html, body { width: 100%; height: 100%; margin: 0; background: #191d1a; overflow: hidden; }
   #stage-wrap { position: relative; width: 100dvw; height: 100dvh; }
   #stage3d { position: absolute; inset: 0; width: 100%; height: 100%; display: block; z-index: 0; }
-  #stage { position: fixed; left: 0; top: 0; display: block; z-index: 1; outline: none; touch-action: manipulation; }
+  #stage { position: fixed; left: 0; top: 0; display: block; z-index: 1; outline: none; touch-action: manipulation; image-rendering: pixelated; }
   #status { position: fixed; left: 10px; top: 8px; color: #919492; font: 12px system-ui; }
 </style>
 </head>
@@ -615,7 +629,14 @@ class RemoteSessionManager:
 
     def open_session_for_metrics(self, metrics: Any) -> "RemoteSceneServer":
         width, height = resolve_scene_size(metrics)
-        return RemoteSceneServer(self._app_dir, width=width, height=height)
+        session = RemoteSceneServer(self._app_dir, width=width, height=height)
+        try:
+            dpr = float(metrics.get("devicePixelRatio") or 0) if isinstance(metrics, dict) else 0.0
+        except (TypeError, ValueError):
+            dpr = 0.0
+        if dpr > 0:
+            session.target.set_device_pixel_ratio(dpr)
+        return session
 
     @staticmethod
     def close_session(session: "RemoteSceneServer") -> None:

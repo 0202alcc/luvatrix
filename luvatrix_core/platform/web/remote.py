@@ -131,18 +131,30 @@ class RemoteTarget:
         if "scroll_y" not in payload:
             self._input_payload["scroll_y"] = 0.0
 
-    def resize(self, width: int, height: int) -> None:
+    def resize(self, width: int, height: int, dpr: float | None = None) -> None:
         """Resize the app's browser context (the client viewport) in place.
 
         No setup() re-run: the app reads the context dimensions on its next
         render/layout pass, so a viewport change re-layouts the same session
-        deterministically.
+        deterministically. ``dpr`` (the client's reported devicePixelRatio)
+        lands on the context too: layouts that quantize to the device-pixel
+        grid need the real ratio, not a default.
         """
         ctx = getattr(self._app, "ctx", None)
         if ctx is None:
             return
         ctx.width = int(width)
         ctx.height = int(height)
+        if dpr is not None and float(dpr) > 0:
+            ctx.device_pixel_ratio = float(dpr)
+
+    def set_device_pixel_ratio(self, dpr: float) -> None:
+        """Store the client's reported devicePixelRatio on the app context."""
+        ctx = getattr(self._app, "ctx", None)
+        if ctx is None:
+            return
+        if dpr is not None and float(dpr) > 0:
+            ctx.device_pixel_ratio = float(dpr)
 
     def loop(self, dt: float) -> dict[str, Any]:
         """One app tick; returns the command buffer for the client to render."""
