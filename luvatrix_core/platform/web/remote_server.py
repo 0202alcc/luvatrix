@@ -144,6 +144,105 @@ class RemoteSceneServer:
         return CLIENT_HTML
 
 
+REMOTE_CLIENT_DIR = "remote_client"
+
+
+def build_remote_client(out_dir: str | Path) -> Path:
+    """Emit the standalone Pyodide-free thin client.
+
+    Copies the existing runtime renderer/input JS (the same command-buffer
+    contract the Pyodide client renders) plus a WS glue page. No Python
+    runtime ships: the browser runs JS only.
+    """
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    runtime_src = Path(__file__).with_name("runtime_assets") / "runtime"
+    for name in ("renderers.js", "command-buffer.js", "input.js"):
+        source = runtime_src / name
+        if source.is_file():
+            (out / name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    (out / "client.js").write_text(CLIENT_GLUE_JS, encoding="utf-8")
+    (out / "index.html").write_text(CLIENT_HTML, encoding="utf-8")
+    return out
+
+
+CLIENT_GLUE_JS = """
+// Thin WS client: renders server-side scene command buffers. JS only.
+import { createInputAdapter } from "./input.js";
+import { createRenderer } from "./renderers.js";
+
+const canvas = document.getElementById("stage");
+const canvas3d = document.getElementById("stage3d");
+const status = document.getElementById("status");
+const cacheKey = Date.now().toString(36);
+
+const input = createInputAdapter(canvas);
+const renderer = await createRenderer(canvas, status, { webglCanvas: canvas3d });
+
+const ws = new WebSocket(
+  (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws"
+);
+ws.onopen = () => status && (status.style.display = "none");
+ws.onclose = () => {
+  if (status) {
+    status.textContent = "Disconnected";
+    status.style.display = "block";
+  }
+};
+ws.onmessage = (ev) => {
+  const msg = JSON.parse(ev.data);
+  if (msg.type !== "frame") return;
+  const f = msg.frame;
+  // The server sends plain JSON arrays; the renderer consumes typed arrays.
+  const frame = {
+    headers: new Uint32Array(f.headers || []),
+    floats: new Float32Array(f.floats || []),
+    strings: f.strings || [],
+    width: f.width || 1,
+    height: f.height || 1,
+  };
+  renderer.render(frame);
+  input.endFrame();
+};
+
+function sendInput() {
+  if (ws.readyState !== 1) return;
+  const snapshot = input.snapshot();
+  snapshot.key_events = snapshot.key_events || [];
+  ws.send(JSON.stringify({ type: "input", snapshot }));
+}
+
+window.setInterval(sendInput, 33);
+canvas.focus();
+"""
+
+CLIENT_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nomic Assistant</title>
+<style>
+  html, body { width: 100%; height: 100%; margin: 0; background: #191d1a; overflow: hidden; }
+  #stage-wrap { position: relative; width: 100dvw; height: 100dvh; }
+  #stage3d, #stage { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #stage3d { z-index: 0; }
+  #stage { z-index: 1; outline: none; touch-action: none; }
+  #status { position: fixed; left: 10px; top: 8px; color: #919492; font: 12px system-ui; }
+</style>
+</head>
+<body>
+<div id="stage-wrap">
+  <canvas id="stage3d" aria-hidden="true"></canvas>
+  <canvas id="stage" tabindex="0"></canvas>
+</div>
+<div id="status" data-transport="WebSocket">Connecting…</div>
+<script type="module" src="./client.js"></script>
+</body>
+</html>
+"""
+
+
 def build_websocket_app(server: RemoteSceneServer) -> Callable[[Any], Any]:
     """Build a websocket handler coroutine for the server."""
 
@@ -203,6 +302,10 @@ def run_remote_server(
     server = RemoteSceneServer(app_dir, width=width, height=height)
     ws_handler = build_websocket_app(server)
 
+    import mimetypes
+
+    client_dir = Path(__file__).with_name(REMOTE_CLIENT_DIR)
+
     class ClientHandler(BaseHTTPRequestHandler):
         # Unbuffered request reads: a buffered rfile would swallow WebSocket
         # frames that arrive in the same TCP segment as the HTTP upgrade.
@@ -212,9 +315,21 @@ def run_remote_server(
             if self.path.startswith("/ws"):
                 self._handle_ws()
                 return
-            body = CLIENT_HTML.encode("utf-8")
+            if self.path == "/":
+                self._serve_file(client_dir / "index.html", "text/html; charset=utf-8")
+                return
+            rel = self.path.lstrip("/").split("?")[0]
+            target = (client_dir / rel).resolve()
+            if client_dir.resolve() not in target.parents or not target.is_file():
+                self.send_response(404)
+                self.end_headers()
+                return
+            self._serve_file(target, mimetypes.guess_type(str(target))[0] or "application/octet-stream")
+
+        def _serve_file(self, target: Path, content_type: str) -> None:
+            body = target.read_bytes()
             self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)

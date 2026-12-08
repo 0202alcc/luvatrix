@@ -270,6 +270,16 @@ def main() -> None:
     serve_web.add_argument("--host", default="127.0.0.1", help="Host interface to bind. Default: 127.0.0.1.")
     serve_web.add_argument("--port", type=int, default=8765, help="HTTP port to bind. Default: 8765.")
 
+    serve_web_remote = subparsers.add_parser(
+        "serve-web-remote",
+        help="Serve a web app server-side (no browser Python) and stream scene frames over WebSocket",
+    )
+    serve_web_remote.add_argument("app_dir", type=Path, help="Path to the app directory (containing app.toml)")
+    serve_web_remote.add_argument("--host", default="127.0.0.1", help="Host interface to bind. Default: 127.0.0.1.")
+    serve_web_remote.add_argument("--port", type=int, default=8769, help="HTTP port to bind. Default: 8769.")
+    serve_web_remote.add_argument("--width", type=int, default=402, help="Scene width in CSS px. Default: 402.")
+    serve_web_remote.add_argument("--height", type=int, default=874, help="Scene height in CSS px. Default: 874.")
+
     run_shortcut = subparsers.add_parser("run", help="Run a Luvatrix shortcut command")
     run_shortcut.add_argument("target", choices=["web"], help="Runtime target to launch")
     run_shortcut.add_argument(
@@ -371,6 +381,18 @@ def main() -> None:
         from luvatrix_core.platform.web.server import serve_web_app
 
         serve_web_app(args.app_dir, host=args.host, port=args.port)
+        return
+
+    if args.command == "serve-web-remote":
+        from luvatrix_core.platform.web.remote_server import run_remote_server
+
+        run_remote_server(
+            args.app_dir,
+            host=args.host,
+            port=args.port,
+            width=args.width,
+            height=args.height,
+        )
         return
 
     if args.command == "run":
