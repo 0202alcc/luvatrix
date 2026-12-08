@@ -197,7 +197,10 @@ const renderer = await createRenderer(canvas, status, { webglCanvas: canvas3d })
 
 // Dev-only tap indicator (?dev=taps): a fading dot + x/y label at the
 // post-transform coordinates each tap resolves to. Off by default.
-const tapDev = new URLSearchParams(location.search).get("dev") === "taps";
+const tapDev =
+  new URLSearchParams(location.search).get("dev") === "taps" ||
+  /[#&?]dev=taps\b/.test(location.hash + "?" + location.search) ||
+  location.hash.includes("dev=taps");
 const tapIndicator = tapDev
   ? createTapIndicator({ getCanvas: () => ({ width: canvas.width, height: canvas.height }) })
   : null;
@@ -250,6 +253,11 @@ function sendInput() {
   input.endFrame();
 }
 
+// Touch must ship its snapshot in the same tick the adapter recorded it:
+// the 33ms interval can race endFrame on WebKit and drop the tap entirely.
+canvas.addEventListener("touchstart", () => sendInput(), { passive: true });
+canvas.addEventListener("touchend", () => sendInput(), { passive: true });
+canvas.addEventListener("pointerdown", () => sendInput(), { passive: true });
 window.setInterval(sendInput, 33);
 canvas.focus();
 """

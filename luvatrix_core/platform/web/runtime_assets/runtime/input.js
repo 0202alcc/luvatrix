@@ -218,7 +218,7 @@ export function createTapIndicator({ parent = null, getCanvas = null } = {}) {
   let animationHandle = null;
   let startedAt = 0;
   let lastInfo = null;
-  const DURATION_MS = 700;
+  const DURATION_MS = 1500;
 
   function ensureElements() {
     if (dot) return;
@@ -226,13 +226,14 @@ export function createTapIndicator({ parent = null, getCanvas = null } = {}) {
     dot.setAttribute("aria-hidden", "true");
     Object.assign(dot.style, {
       position: "fixed",
-      width: "18px",
-      height: "18px",
+      width: "36px",
+      height: "36px",
       borderRadius: "50%",
-      background: "rgba(102, 154, 144, 0.9)",
-      border: "2px solid rgba(255,255,255,0.85)",
+      background: "rgba(102, 154, 144, 0.95)",
+      border: "3px solid rgba(255,255,255,0.95)",
+      boxShadow: "0 0 12px 2px rgba(102, 154, 144, 0.7)",
       pointerEvents: "none",
-      zIndex: "9999",
+      zIndex: "99999",
       opacity: "0",
       transform: "translate(-50%, -50%) scale(1.6)",
     });
@@ -286,13 +287,20 @@ export function createTapIndicator({ parent = null, getCanvas = null } = {}) {
       lastInfo = info;
       dot.style.left = `${clientX}px`;
       dot.style.top = `${clientY}px`;
-      label.style.left = `${clientX + 14}px`;
-      label.style.top = `${clientY - 18}px`;
+      label.style.left = `${clientX + 26}px`;
+      label.style.top = `${clientY - 30}px`;
       label.textContent = `${Math.round(x)},${Math.round(y)}`;
       startedAt = (typeof performance !== "undefined" ? performance.now() : Date.now());
+      // Paint the peak state immediately so the dot is visible even if
+      // requestAnimationFrame is throttled or stalls on a real device.
+      dot.style.opacity = "1";
+      dot.style.transform = "translate(-50%, -50%) scale(1.2)";
+      label.style.opacity = "1";
       if (typeof requestAnimationFrame === "function") {
         if (animationHandle) cancelAnimationFrame(animationHandle);
         animationHandle = requestAnimationFrame(tick);
+      } else {
+        setTimeout(tick, 33);
       }
       return info;
     },
