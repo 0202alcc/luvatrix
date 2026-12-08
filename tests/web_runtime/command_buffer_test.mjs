@@ -361,3 +361,112 @@ function fakeGl(calls) {
     depthMask: () => {},
   };
 }
+
+test("shadow opcode decodes and renders as offset blurred rounded rect", () => {
+  const events = [];
+  const ctx = {
+    fillStyle: "",
+    filter: "",
+    save: () => events.push(["save"]),
+    restore: () => events.push(["restore"]),
+    beginPath: () => {},
+    roundRect: (...args) => events.push(["roundRect", ...args]),
+    fill: () => events.push(["fill", ctx.filter, ctx.fillStyle]),
+    fillRect: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    quadraticCurveTo: () => {},
+    closePath: () => {},
+  };
+  const canvas = { width: 1, height: 1, getContext: () => ctx };
+  const renderer = new CanvasRenderer(canvas);
+
+  const decoded = decodeCommandBuffer({
+    headers: new Uint32Array([OPCODES.SHADOW, 0, 13, 0]),
+    floats: new Float32Array([10, 20, 100, 40, 8, 0, 0, 0, 0.1, 0, 4, 6, -4]),
+    strings: [],
+  });
+  assert.equal(decoded[0].opcode, OPCODES.SHADOW);
+
+  renderer.render({
+    width: 64,
+    height: 64,
+    headers: new Uint32Array([OPCODES.SHADOW, 0, 13, 0]),
+    floats: new Float32Array([10, 20, 100, 40, 8, 0, 0, 0, 0.1, 0, 4, 6, -4]),
+    strings: [],
+  });
+
+  assert.equal(OPCODES.SHADOW, 24);
+  assert.deepEqual(events.find((e) => e[0] === "roundRect"), ["roundRect", 10, 24, 100, 40, 8]);
+  const fill = events.find((e) => e[0] === "fill");
+  assert.equal(fill[1], "blur(6px)");
+  assert.equal(events[events.length - 1][0], "restore");
+});
+
+test("canvas renderer strokes rounded rect when stroke floats present", () => {
+  const calls = [];
+  const ctx = {
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 0,
+    beginPath: () => {},
+    roundRect: () => {},
+    fill: () => calls.push(["fill"]),
+    stroke: () => calls.push(["stroke", ctx.strokeStyle, ctx.lineWidth]),
+    fillRect: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    quadraticCurveTo: () => {},
+    closePath: () => {},
+  };
+  const canvas = { width: 1, height: 1, getContext: () => ctx };
+  const renderer = new CanvasRenderer(canvas);
+
+  renderer.render({
+    width: 64,
+    height: 64,
+    headers: new Uint32Array([OPCODES.ROUNDED_RECT, 0, 14, 0]),
+    floats: new Float32Array([
+      0, 0, 100, 40, 8,
+      1, 1, 1, 1,
+      190 / 255, 192 / 255, 191 / 255, 1,
+      2,
+    ]),
+    strings: [],
+  });
+
+  assert.deepEqual(calls, ["fill", ["stroke", "rgba(190, 192, 191, 1)", 2]]);
+});
+
+test("canvas renderer honors explicit line height and letter spacing", () => {
+  const calls = [];
+  const ctx = {
+    fillStyle: "",
+    font: "",
+    textBaseline: "",
+    letterSpacing: "",
+    measureText: (text) => ({ width: text.length * 10 }),
+    fillText: (...args) => calls.push([...args]),
+    fillRect: () => {},
+    beginPath: () => {},
+    arc: () => {},
+    fill: () => {},
+  };
+  const canvas = { width: 1, height: 1, getContext: () => ctx };
+  const renderer = new CanvasRenderer(canvas);
+
+  renderer.render({
+    width: 64,
+    height: 64,
+    headers: new Uint32Array([OPCODES.TEXT, 0, 11, 0, 1]),
+    floats: new Float32Array([5, 7, 10, 1, 1, 1, 1, 70, 0, 24, -2]),
+    strings: ["aaa bb ccc dddd", "system"],
+  });
+
+  assert.equal(ctx.letterSpacing, "-2px");
+  assert.deepEqual(calls, [
+    ["aaa bb", 5, 7],
+    ["ccc", 5, 31],
+    ["dddd", 5, 55],
+  ]);
+});
