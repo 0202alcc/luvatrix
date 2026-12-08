@@ -126,8 +126,7 @@ test("canvas renderer preserves explicit line breaks when wrapping", () => {
   ]);
 });
 
-test("canvas renderer draws single-line text without max width", () => {
-  const calls = [];
+test("canvas renderer draws single-line text without max width", () => {  const calls = [];
   const ctx = {
     fillStyle: "",
     font: "",
@@ -151,6 +150,112 @@ test("canvas renderer draws single-line text without max width", () => {
   });
 
   assert.deepEqual(calls, [["hello", 4, 5]]);
+});
+
+test("decoder exposes image asset string", () => {
+  const decoded = decodeCommandBuffer({
+    headers: new Uint32Array([OPCODES.IMAGE, 0, 5, 0]),
+    floats: new Float32Array([10, 20, 100, 50, 0.5]),
+    strings: ["assets/wordmark.png"],
+  });
+
+  assert.equal(decoded.length, 1);
+  assert.equal(decoded[0].opcode, OPCODES.IMAGE);
+  assert.equal(decoded[0].asset, "assets/wordmark.png");
+});
+
+test("canvas renderer skips image until loaded, then draws it at the rect", async () => {
+  globalThis.Image = class {
+    constructor() {
+      this._src = "";
+    }
+    set src(value) {
+      this._src = value;
+      queueMicrotask(() => this.onload?.());
+    }
+    get src() {
+      return this._src;
+    }
+  };
+  const calls = [];
+  const ctx = {
+    fillStyle: "",
+    font: "",
+    textBaseline: "",
+    globalAlpha: 1,
+    measureText: () => ({ width: 0 }),
+    fillRect: (...args) => calls.push(["fillRect", ...args]),
+    fillText: (...args) => calls.push(["fillText", ...args]),
+    drawImage: (image, ...args) => calls.push(["drawImage", image, ...args, ctx.globalAlpha]),
+    beginPath: () => {},
+    arc: () => {},
+    fill: () => {},
+  };
+  const canvas = { width: 1, height: 1, getContext: () => ctx };
+  const renderer = new CanvasRenderer(canvas);
+  const buffer = {
+    width: 64,
+    height: 64,
+    headers: new Uint32Array([OPCODES.IMAGE, 0, 5, 0]),
+    floats: new Float32Array([10, 20, 100, 50, 0.5]),
+    strings: ["assets/wordmark.png"],
+  };
+
+  renderer.render(buffer);
+  assert.equal(calls.filter((call) => call[0] === "drawImage").length, 0);
+
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  renderer.render(buffer);
+
+  const drawCalls = calls.filter((call) => call[0] === "drawImage");
+  assert.equal(drawCalls.length, 1);
+  assert.deepEqual(drawCalls[0].slice(2), [10, 20, 100, 50, 0.5]);
+  assert.equal(drawCalls[0][1]._src, "assets/wordmark.png");
+});
+
+test("canvas renderer restores alpha after drawing an image", async () => {
+  globalThis.Image = class {
+    constructor() {
+      this._src = "";
+    }
+    set src(value) {
+      this._src = value;
+      queueMicrotask(() => this.onload?.());
+    }
+    get src() {
+      return this._src;
+    }
+  };
+  const alphas = [];
+  const ctx = {
+    fillStyle: "",
+    font: "",
+    textBaseline: "",
+    globalAlpha: 1,
+    measureText: () => ({ width: 0 }),
+    fillRect: () => {},
+    fillText: () => {},
+    drawImage: () => alphas.push(ctx.globalAlpha),
+    beginPath: () => {},
+    arc: () => {},
+    fill: () => {},
+  };
+  const canvas = { width: 1, height: 1, getContext: () => ctx };
+  const renderer = new CanvasRenderer(canvas);
+  const buffer = {
+    width: 64,
+    height: 64,
+    headers: new Uint32Array([OPCODES.IMAGE, 0, 5, 0]),
+    floats: new Float32Array([0, 0, 10, 10, 0.25]),
+    strings: ["assets/wordmark.png"],
+  };
+
+  renderer.render(buffer);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  renderer.render(buffer);
+
+  assert.deepEqual(alphas, [0.25]);
+  assert.equal(ctx.globalAlpha, 1);
 });
 
 test("layered renderer routes 3d commands to webgl and overlay commands to 2d", () => {

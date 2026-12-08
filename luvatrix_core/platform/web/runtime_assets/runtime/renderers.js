@@ -14,6 +14,7 @@ export class CanvasRenderer {
   constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
+    this.imageCache = new Map();
   }
 
   static isSupported(canvas) {
@@ -76,6 +77,16 @@ export class CanvasRenderer {
         } else {
           lines.forEach((line, index) => this.ctx.fillText(line, a[0], a[1] + index * lineHeight));
         }
+      } else if (command.opcode === OPCODES.IMAGE) {
+        const entry = this.imageEntry(command.asset);
+        if (!entry.ready) {
+          continue;
+        }
+        const opacity = Math.max(0, Math.min(1, Number(a[4] ?? 1)));
+        const previousAlpha = this.ctx.globalAlpha;
+        this.ctx.globalAlpha = previousAlpha * opacity;
+        this.ctx.drawImage(entry.image, a[0], a[1], a[2], a[3]);
+        this.ctx.globalAlpha = previousAlpha;
       }
     }
   }
@@ -87,6 +98,30 @@ export class CanvasRenderer {
       this.canvas.width = w;
       this.canvas.height = h;
     }
+  }
+
+  imageEntry(asset) {
+    const cached = this.imageCache.get(asset);
+    if (cached) {
+      this.imageCache.delete(asset);
+      this.imageCache.set(asset, cached);
+      return cached;
+    }
+    const entry = { ready: false, image: null };
+    this.imageCache.set(asset, entry);
+    if (this.imageCache.size > 64) {
+      this.imageCache.delete(this.imageCache.keys().next().value);
+    }
+    loadImageAsset(asset)
+      .then((image) => {
+        entry.image = image;
+        entry.ready = true;
+      })
+      .catch((error) => {
+        console.warn(error);
+        this.imageCache.delete(asset);
+      });
+    return entry;
   }
 }
 
