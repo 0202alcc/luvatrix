@@ -600,3 +600,39 @@ def test_viewport_snapshot_resizes_the_session_scene(tmp_path: Path) -> None:
         assert (390, 664) in sizes, f"viewport resize missing from frames; got {sizes}"
     finally:
         client.close()
+
+
+def test_websocket_handshake_is_http_1_1_for_webkit(tmp_path: Path) -> None:
+    """RED: WebKit/Safari rejects WebSocket upgrades answered over HTTP/1.0.
+
+    BaseHTTPRequestHandler defaults to protocol_version HTTP/1.0, and the
+    upgrade status line then reads "HTTP/1.0 101" — Chrome tolerates it but
+    WebKit (real Safari) fails the handshake with "Server ignored WebSocket
+    handshake". RFC 6455 requires HTTP/1.1.
+    """
+    port = _start_remote_server(_write_fixture_app(tmp_path))
+    sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+    try:
+        key = base64.b64encode(os.urandom(16)).decode()
+        sock.sendall(
+            (
+                "GET /ws HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {key}\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n"
+            ).encode()
+        )
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            head += chunk
+        status_line = head.split(b"\r\n", 1)[0].decode()
+        assert status_line.startswith("HTTP/1.1 101"), (
+            f"upgrade must be answered over HTTP/1.1, got {status_line!r}"
+        )
+    finally:
+        sock.close()
