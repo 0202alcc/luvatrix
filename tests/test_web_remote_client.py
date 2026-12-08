@@ -53,3 +53,31 @@ def test_main_cli_exposes_serve_web_remote() -> None:
         timeout=120,
     )
     assert "serve-web-remote" in result.stdout, result.stdout[-400:]
+
+
+def test_remote_client_ships_input_on_touch_and_pointer_events() -> None:
+    from luvatrix_core.platform.web.remote_server import build_remote_client
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "client"
+        build_remote_client(out)
+        glue = (out / "client.js").read_text(encoding="utf-8")
+        # Touch/pointer snapshots must ship in the same tick the adapter
+        # records them: on WebKit the 33ms interval can race endFrame and
+        # drop the tap state entirely (taps silently doing nothing).
+        for event in ("touchstart", "touchend", "pointerdown"):
+            needle = f'canvas.addEventListener("{event}", () => sendInput()'
+            assert needle in glue, f"shipped client does not ship input on {event}"
+
+
+def test_remote_client_dev_gate_accepts_hash_param() -> None:
+    from luvatrix_core.platform.web.remote_server import build_remote_client
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "client"
+        build_remote_client(out)
+        glue = (out / "client.js").read_text(encoding="utf-8")
+        # In-app browsers can strip the query string; #dev=taps must also
+        # activate the dev tap indicator.
+        assert "location.search" in glue, "query-string dev gate missing"
+        assert "location.hash" in glue, "hash dev gate missing"
