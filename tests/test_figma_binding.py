@@ -289,7 +289,7 @@ class BindRepeatRegionTests(unittest.TestCase):
         self.assertEqual(len(rows), 3)
         positions = [row.box.y if row.box else None for row in rows]
         self.assertEqual(positions, [80.0, 144.0, 208.0])
-        texts = [row.find_by_id("2:35787;title") for row in rows]
+        texts = [row.find_by_name("title") for row in rows]
         self.assertEqual([text.characters if text else None for text in texts],
                          ["Ship the parity gate", "Wire drive-next demo", "Review the stack"])
         # Hover record selects the hover variant paints.
@@ -319,9 +319,9 @@ class MappingIntegrationTests(unittest.TestCase):
             },
         )
 
-        texts = [n for n in mapping.frame.nodes if isinstance(n, SceneTextNode)]
+        texts = [n.text for n in mapping.frame.nodes if isinstance(n, SceneTextNode)]
         self.assertEqual(
-            sorted(t.text for t in texts if t.text in ("Row one", "Row two")),
+            sorted(t for t in texts if t in ("Row one", "Row two")),
             ["Row one", "Row two"],
         )
         # Bound region's template rows are replaced; the only remaining
