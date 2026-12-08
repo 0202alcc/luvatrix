@@ -81,3 +81,22 @@ def test_remote_client_dev_gate_accepts_hash_param() -> None:
         # activate the dev tap indicator.
         assert "location.search" in glue, "query-string dev gate missing"
         assert "location.hash" in glue, "hash dev gate missing"
+
+def test_remote_client_wires_device_pixel_ratio() -> None:
+    """RED: the thin client must render into a DPR-scaled backing store.
+
+    A 3x phone upscales a 1x backing store into a pixelated blur; the client
+    must scale the canvas backing store by devicePixelRatio, keep the
+    CSS->scene input mapping DPR-independent, and position the keyboard proxy
+    from the server scene size rather than the backing store.
+    """
+    from luvatrix_core.platform.web.remote_server import build_remote_client
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "client"
+        build_remote_client(out)
+        glue = (out / "client.js").read_text(encoding="utf-8")
+        assert "devicePixelRatio" in glue, "client must read the device pixel ratio"
+        assert "setSceneSize" in glue, "client must keep input mapping DPR-independent"
+        assert "renderer.render(frame, { dpr })" in glue, "render must receive the dpr"
+        assert "sceneWidth" in glue, "keyboard proxy positioning must use scene size"

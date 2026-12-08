@@ -307,3 +307,64 @@ test("keyboard proxy never intercepts taps (pointer-events none)", () => {
   });
   assert.equal(proxy.el.style.pointerEvents, "none");
 });
+
+test("setSceneSize makes the CSS->scene mapping DPR-independent", () => {
+  // A 390x844 scene on a 3x phone: the backing store is 1170x2532 but taps
+  // must report scene coordinates. Without a scene-size override the adapter
+  // would multiply by the backing store and report 3x coordinates.
+  const listeners = new Map();
+  const canvas = {
+    width: 1170,
+    height: 2532,
+    focus() {},
+    setPointerCapture() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }),
+    addEventListener(type, handler) {
+      listeners.set(type, handler);
+    },
+  };
+  const adapter = createInputAdapter(canvas);
+  assert.equal(typeof adapter.setSceneSize, "function", "adapter must expose setSceneSize");
+  adapter.setSceneSize(390, 844);
+  const touchStart = listeners.get("touchstart");
+  assert.ok(touchStart);
+  touchStart({ touches: [{ clientX: 195, clientY: 100 }] });
+  const snap = adapter.snapshot();
+  assert.equal(Math.round(snap.mouse_x), 195, "tap x must be scene px, not backing px");
+  assert.equal(Math.round(snap.mouse_y), 100, "tap y must be scene px, not backing px");
+  adapter.endFrame();
+});
+
+test("toScene honors setSceneSize (composer hit-test stays DPR-correct)", () => {
+  const listeners = new Map();
+  const canvas = {
+    width: 1170,
+    height: 2532,
+    focus() {},
+    setPointerCapture() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }),
+    addEventListener(type, handler) {
+      listeners.set(type, handler);
+    },
+  };
+  const adapter = createInputAdapter(canvas);
+  adapter.setSceneSize(390, 844);
+  const [sx, sy] = adapter.toScene(78, 42);
+  assert.equal(Math.round(sx), 78);
+  assert.equal(Math.round(sy), 42);
+  adapter.endFrame();
+});
+
+test("tap indicator maps scene->CSS through getSceneSize at a 3x backing store", () => {
+  const indicator = createTapIndicator({
+    parent: { appendChild() {} },
+    getCanvas: () => ({ width: 1170, height: 2532 }),
+    getSceneSize: () => ({ width: 390, height: 844 }),
+  });
+  assert.ok(indicator);
+  const info = indicator.register(195, 100, { rect: { left: 10, top: 20, width: 390, height: 844 } });
+  // With a 3x backing store the inverse map must use the SCENE size, or the
+  // dot lands a third of the way toward the finger instead of under it.
+  assert.equal(Math.round(info.clientX), 205, "10 + 195 * (390 / 390)");
+  assert.equal(Math.round(info.clientY), 120, "20 + 100 * (844 / 844)");
+});
