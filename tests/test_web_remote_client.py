@@ -223,3 +223,43 @@ def test_remote_client_settles_viewport_reports_and_pins_scroll() -> None:
         assert "image-rendering: pixelated" in html, (
             "the canvas must not be CSS-smoothed when a frame lags the viewport"
         )
+
+
+def test_remote_client_edge_triggers_the_keyboard_hint() -> None:
+    """RED: the focusInput hint must not refocus the keyboard every frame.
+
+    While the app holds the composer focused, every frame carried
+    focusInput=true and the client re-focused the proxy on each one — on a
+    real iPhone any tap anywhere re-opened the keyboard. The client must
+    focus only on the hint's false->true transition and never blur from
+    frames (the app drops the hint when the composer blurs).
+    """
+    from luvatrix_core.platform.web.remote_server import build_remote_client
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "client"
+        build_remote_client(out)
+        glue = (out / "client.js").read_text(encoding="utf-8")
+        assert "focusHintSeen" in glue, "the hint must be edge-triggered"
+        assert glue.count("msg.focusInput") <= 1, "the raw hint may only feed the edge detector"
+        assert "focusInput && keyboard" not in glue, "per-frame refocus is the bug"
+
+
+def test_remote_client_pins_visual_viewport_scroll() -> None:
+    """RED: visualViewport pans must not strand the stage mid-keyboard-cycle.
+
+    iOS pans the visual viewport (not the window) during keyboard
+    show/hide, leaving offsetTop residue that shifts the anchored stage to
+    different heights after each cycle. The pin must cover the visual
+    viewport's own scroll event too.
+    """
+    from luvatrix_core.platform.web.remote_server import build_remote_client
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "client"
+        build_remote_client(out)
+        glue = (out / "client.js").read_text(encoding="utf-8")
+        assert glue.count("scrollTo(0, 0)") >= 2, "the scroll pin must also run on visualViewport scroll"
+        assert 'addEventListener("scroll", () => reanchor())' in glue or "scroll\", () => reanchor()" in glue, (
+            "visualViewport scroll must at least re-anchor"
+        )
