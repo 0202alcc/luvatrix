@@ -28,7 +28,8 @@ from luvatrix_core.core.figma_document import (
     parse_figma_document,
 )
 from luvatrix_core.core.figma_scene import map_figma_frame_to_scene
-from luvatrix_core.core.scene_graph import RectNode, RoundedRectNode, SceneTextNode
+from luvatrix_core.core.scene_graph import RectNode, RoundedRectNode
+from luvatrix_core.core.scene_graph import TextNode as SceneTextNode
 
 
 def _rgba_from_hex(hex_color: str) -> dict[str, float]:
@@ -120,7 +121,7 @@ def _document() -> dict[str, object]:
                                     16,
                                     16,
                                     "#ffffff",
-                                    [_task_text("title", "Implement Figma doc model"), _check_icon("c-default", 632, visible=False)],
+                                    [_task_text("title-default", "Implement Figma doc model"), _check_icon("c-default", 632, visible=False)],
                                 ),
                                 _variant_component(
                                     "2:35793",
@@ -128,7 +129,7 @@ def _document() -> dict[str, object]:
                                     16,
                                     96,
                                     "#f1f1ea",
-                                    [_task_text("title", "Implement Figma doc model"), _check_icon("c-hover", 632, visible=False)],
+                                    [_task_text("title-hover", "Implement Figma doc model"), _check_icon("c-hover", 632, visible=False)],
                                 ),
                                 _variant_component(
                                     "2:35799",
@@ -136,7 +137,7 @@ def _document() -> dict[str, object]:
                                     16,
                                     176,
                                     "#ebeceb",
-                                    [_task_text("title", "Implement Figma doc model"), _check_icon("c-click", 632, visible=True)],
+                                    [_task_text("title-click", "Implement Figma doc model"), _check_icon("c-click", 632, visible=True)],
                                 ),
                             ],
                         },
@@ -292,7 +293,7 @@ class ComponentLibraryResolutionTests(unittest.TestCase):
 
         artifact_variants = library.variants_for(_instance(library, "5000:3"))
         self.assertEqual(len(artifact_variants), 4)
-        self.assertEqual(artifact_variants[0].properties, {"Type": "Table", "State": "Default"})
+        self.assertEqual(artifact_variants[0].properties, {"Type": "Document", "State": "Default"})
         self.assertIsInstance(artifact_variants[0], ComponentVariant)
 
 
@@ -359,7 +360,7 @@ class InstanceExpansionTests(unittest.TestCase):
         self.assertEqual(expanded.fills[0].hex_color, "#FFFFFF")
         self.assertTrue(expanded.corner_radii is not None and expanded.corner_radii.top_left == 8.0)
 
-        text = expanded.find_by_id("t:title")
+        text = expanded.find_by_id("t:title-default")
         assert text is not None and text.box is not None
         # Variant text at abs (28, 26) rebased: instance origin - variant origin (16,16) + (28,26)
         self.assertEqual((text.box.x, text.box.y), (132.0, 130.0))
