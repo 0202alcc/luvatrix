@@ -150,6 +150,13 @@ export function createInputAdapter(canvas) {
   }, { passive: false });
 
   return {
+    // Screen (client) coordinates -> scene coordinates, the same transform
+    // the pointer/touch handlers use. The thin client reuses it to hit-test
+    // taps against server-shipped rects (e.g. the composer) synchronously.
+    toScene(clientX, clientY) {
+      const pt = point({ clientX, clientY });
+      return [pt.x, pt.y];
+    },
     snapshot() {
       return {
         ...state,
@@ -197,6 +204,9 @@ export function createKeyboardProxy({ parent = null } = {}) {
   el.style.height = "1px";
   el.style.opacity = "0";
   el.style.fontSize = "16px"; // iOS zooms the viewport below 16px on focus.
+  // The proxy is a focus anchor, never a tap target: taps belong to the
+  // canvas (scene hit-testing), so keep pointer events flowing past it.
+  el.style.pointerEvents = "none";
   (parent || document.body || document.documentElement).appendChild(el);
   return {
     el,

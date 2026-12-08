@@ -259,3 +259,51 @@ test("composer_value ships in the snapshot contract", () => {
   // focused; the web shim must pass it through to the app.
   assert.ok(true); // contract documented; shim passthrough covered in pytest
 });
+
+test("toScene matches the adapter's own pointer mapping (composer hit-test)", () => {
+  // The thin client hit-tests taps against server-shipped rects inside its
+  // touchend handler (synchronous iOS focus); toScene must report the SAME
+  // scene coordinates the adapter itself reports for a pointer at that spot.
+  const listeners = new Map();
+  const canvas = {
+    width: 402,
+    height: 874,
+    focus() {},
+    setPointerCapture() {},
+    getBoundingClientRect: () => ({ left: 10, top: 20, width: 300, height: 550 }),
+    addEventListener(type, handler) {
+      listeners.set(type, handler);
+    },
+  };
+  const adapter = createInputAdapter(canvas);
+
+  // A pointer at screen (122, 127): scene (150, 170), inside the composer
+  // rect (scene 24,129 .. 335,227).
+  const pointerDown = listeners.get("pointerdown");
+  pointerDown({ clientX: 122, clientY: 127, button: 0, pointerType: "mouse" });
+  const snap = adapter.snapshot();
+  const [sx, sy] = adapter.toScene(122, 127);
+  assert.equal(sx, snap.mouse_x, "toScene x disagrees with the pointer mapping");
+  assert.equal(sy, snap.mouse_y, "toScene y disagrees with the pointer mapping");
+  const composerRect = [24, 129, 311, 98];
+  const inside = sx >= composerRect[0] && sx <= composerRect[0] + composerRect[2]
+    && sy >= composerRect[1] && sy <= composerRect[1] + composerRect[3];
+  assert.ok(inside, `scene (${sx}, ${sy}) should fall inside the composer rect`);
+  adapter.endFrame();
+
+  // Outside the rect: the send column (screen 264 -> scene ~340 > 335).
+  pointerDown({ clientX: 264, clientY: 127, button: 0, pointerType: "mouse" });
+  const snap2 = adapter.snapshot();
+  const [ox] = adapter.toScene(264, 127);
+  assert.ok(ox > 335, `scene x ${ox} should be past the composer column`);
+  assert.equal(ox, snap2.mouse_x);
+  adapter.endFrame();
+});
+
+test("keyboard proxy never intercepts taps (pointer-events none)", () => {
+  const appended = [];
+  const proxy = createKeyboardProxy({
+    parent: { appendChild(el) { appended.push(el); } },
+  });
+  assert.equal(proxy.el.style.pointerEvents, "none");
+});

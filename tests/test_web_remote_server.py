@@ -395,3 +395,109 @@ def test_composer_value_survives_key_event_reapplication(tmp_path: Path) -> None
     state = manager.snapshot()
     assert getattr(state, "composer_value", None) is None
     assert str(getattr(state, "key_last", "")) == "c"
+
+
+def test_composer_rect_hint_duck_types_app_hook(tmp_path: Path) -> None:
+    """The client's synchronous focus path needs the composer rect on frames."""
+    app_dir = _write_fixture_app(tmp_path)
+    server = RemoteSceneServer(app_dir)
+    server.tick(0.016)
+    server.collect_frames()
+    # No hook -> no rect.
+    assert server.composer_rect_hint() is None
+
+    app = server.target._app
+    app.remote_composer_rect = lambda: [24, 129, 311, 98]
+    assert server.composer_rect_hint() == [24.0, 129.0, 311.0, 98.0]
+
+    # Malformed hooks must degrade to None, never kill a tick.
+    app.remote_composer_rect = lambda: "not-a-rect"
+    assert server.composer_rect_hint() is None
+    def _boom():
+        raise RuntimeError("boom")
+    app.remote_composer_rect = _boom
+    assert server.composer_rect_hint() is None
+
+
+def test_client_focuses_proxy_in_gesture_and_never_blurs(tmp_path: Path) -> None:
+    """iOS focus reliability contract, asserted on the built client."""
+    from luvatrix_core.platform.web.remote_server import build_remote_client
+
+    out = Path(build_remote_client(tmp_path / "client"))
+    glue = (out / "client.js").read_text(encoding="utf-8")
+    # Synchronous in-gesture focus: the touchend listener hit-tests the rect.
+    assert 'canvas.addEventListener(\n  "touchend"' in glue
+    assert "input.toScene" in glue
+    assert "keyboard.focus()" in glue
+    # Never blur from a snapshot: the old frame-driven blur stranded users
+    # with a closed keyboard mid-draft.
+    assert "keyboard.blur()" not in glue
+    # The proxy rides over the composer rect (pointer-events: none keeps
+    # taps on the canvas for scene hit-testing).
+    assert "positionProxyOverComposer" in glue
+
+
+def test_client_assets_are_cache_busted_and_no_store(tmp_path: Path) -> None:
+    """A live preview must never serve a stale script to iOS Safari."""
+    from luvatrix_core.platform.web.remote_server import build_remote_client
+
+    out = Path(build_remote_client(tmp_path / "client"))
+    html = (out / "index.html").read_text(encoding="utf-8")
+    glue = (out / "client.js").read_text(encoding="utf-8")
+    # Versioned asset URLs: the hash changes whenever input.js or the glue does.
+    assert "src=\"./client.js?v=" in html
+    assert "from \"./input.js?v=" in glue
+    src = Path(
+        "luvatrix_core/platform/web/remote_server.py"
+    ).read_text(encoding="utf-8")
+    assert 'self.send_header("Cache-Control", "no-store")' in src
+
+
+def test_format_input_log_line_filters_and_serializes() -> None:
+    """The raw snapshot logger: signal-bearing snapshots only, composer_value first."""
+    from luvatrix_core.platform.web.remote_server import format_input_log_line
+
+    # Idle heartbeat snapshot -> not worth a line.
+    assert format_input_log_line({"mouse_x": 1.0}, now=1700000000.0) is None
+    # A typing snapshot keeps composer_value + key events for correlation.
+    line = format_input_log_line(
+        {
+            "composer_value": "ab",
+            "key_events": [{"key": "a", "state": "down"}, {"key": "a", "state": "down"}],
+            "touch_count": 0,
+        },
+        now=1700000000.0,
+    )
+    assert line is not None and line.endswith("\n")
+    parsed = json.loads(line)
+    assert parsed["composer_value"] == "ab"
+    assert parsed["key_events"] == [{"key": "a", "state": "down"}, {"key": "a", "state": "down"}]
+    assert parsed["ts"].startswith("2023-11-14T22:13:20")
+    # A click-only snapshot is logged too (tap dedup diagnosis).
+    assert format_input_log_line({"left_clicked": True}, now=1.0) is not None
+    # Null composer_value still logs when keys are present (blur diagnosis).
+    assert format_input_log_line({"composer_value": None, "key_events": [{"key": "x", "state": "down"}]}, now=1.0) is not None
+
+
+def test_serve_web_remote_serves_app_assets_under_app_prefix(tmp_path: Path) -> None:
+    """The /app/ route serves the app's own assets (fonts, icons) for @font-face."""
+    import http.client
+
+    app_dir = _write_fixture_app(tmp_path)
+    (app_dir / "assets").mkdir()
+    (app_dir / "assets" / "Switzer-400.ttf").write_bytes(b"fake-ttf-bytes")
+    port = _start_remote_server(app_dir)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    conn.request("GET", "/app/assets/Switzer-400.ttf")
+    response = conn.getresponse()
+    body = response.read()
+    assert response.status == 200, response.status
+    assert body == b"fake-ttf-bytes"
+    assert response.getheader("Cache-Control") == "no-store"
+
+    # Traversal out of the app dir must not serve files.
+    conn.request("GET", "/app/../../../../etc/hostname")
+    traversal = conn.getresponse()
+    traversal.read()
+    assert traversal.status == 404, traversal.status
+    conn.close()
