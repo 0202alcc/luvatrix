@@ -219,6 +219,25 @@ def _figma_frame_document() -> dict[str, object]:
                                     "relativeTransform": [[1, 0, 600], [0, 1, 260]],
                                     "fills": [_solid("#bec0bf")],
                                 },
+                                {
+                                    "id": "I6387:10127;10821:10671",
+                                    "name": "Tree",
+                                    "type": "SLOT",
+                                    "absoluteBoundingBox": {"x": 256, "y": 52, "width": 111, "height": 32},
+                                    "relativeTransform": [[1, 0, 256], [0, 1, 52]],
+                                    "children": [
+                                        {
+                                            "id": "I6387:10127;10821:11764",
+                                            "name": "_Project selection",
+                                            "type": "INSTANCE",
+                                            "componentId": "6387:10110",
+                                            "absoluteBoundingBox": {"x": 276, "y": 62, "width": 111, "height": 32},
+                                            "relativeTransform": [[1, 0, 20], [0, 1, 10]],
+                                            "fills": [_solid("#f1f1ea")],
+                                            "children": [],
+                                        }
+                                    ],
+                                },
                             ],
                         }
                     ],
@@ -260,7 +279,7 @@ class FigmaSceneMappingTests(unittest.TestCase):
         _, mapping = _mapping()
 
         nodes = mapping.frame.nodes
-        self.assertEqual(len(nodes), 10)
+        self.assertEqual(len(nodes), 11)
         self.assertEqual(
             [type(node) for node in nodes],
             [
@@ -274,10 +293,20 @@ class FigmaSceneMappingTests(unittest.TestCase):
                 ImageNode,        # icon asset
                 CircleNode,       # dot
                 RoundedRectNode,  # badge
+                RectNode,         # slot child instance (slot itself paints nothing)
             ],
         )
         z_indices = [node.z_index for node in nodes if hasattr(node, "z_index")]
         self.assertEqual(z_indices, sorted(z_indices))
+
+    def test_slot_containers_recurse_without_painting(self) -> None:
+        _, mapping = _mapping()
+
+        rects = [n for n in mapping.frame.nodes if isinstance(n, RectNode)]
+        self.assertEqual(len(rects), 1)
+        child = rects[0]
+        self.assertEqual((child.x, child.y, child.width, child.height), (276.0, 62.0, 111.0, 32.0))
+        self.assertEqual(child.color_rgba, (241, 241, 234, 255))
 
     def test_mapped_z_order_puts_shadows_beneath_their_box(self) -> None:
         _, mapping = _mapping()
@@ -388,7 +417,7 @@ class FigmaSceneMappingTests(unittest.TestCase):
         self.assertEqual(
             mapping.stats,
             FigmaSceneStats(
-                rects=0,
+                rects=1,
                 rounded_rects=3,
                 circles=1,
                 texts=2,
@@ -750,6 +779,7 @@ class SceneDrawDispatcherTests(unittest.TestCase):
         names = [call[0] for call in scene.calls]
         self.assertNotIn("clear", names)
         self.assertEqual(names.count("rounded_rect"), 3)
+        self.assertEqual(names.count("rect"), 1)
         self.assertEqual(names.count("text"), 2)
         self.assertEqual(names.count("circle"), 1)
         first_text = next(call for call in scene.calls if call[0] == "text")
@@ -780,7 +810,7 @@ class SceneDrawDispatcherTests(unittest.TestCase):
         warnings = draw_figma_scene(scene, mapping)
         self.assertTrue(any("image" in warning for warning in warnings))
         self.assertTrue(any("shadow" in warning for warning in warnings))
-        self.assertEqual(scene.calls.count("rect") + scene.calls.count("rounded_rect"), 3)
+        self.assertEqual(scene.calls.count("rect") + scene.calls.count("rounded_rect"), 4)
 
     def test_draw_passes_stroke_and_shadow_parameters_when_supported(self) -> None:
         recording = _RecordingScene()

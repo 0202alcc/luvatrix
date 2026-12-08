@@ -29,6 +29,7 @@ from .figma_document import (
     FrameNode,
     InstanceNode,
     NodeKind,
+    PaintedNode,
     SolidPaint,
     TextNode as FigmaDocumentTextNode,
     Typography,
@@ -218,6 +219,13 @@ def map_figma_frame_to_scene(
                 ),
                 "circles",
             )
+            return
+
+        if not isinstance(node, PaintedNode):
+            # Slots, sections, component sets, and canvases are pure
+            # containers in this mapping; recurse into children only.
+            for child in node.children:
+                visit(child)
             return
 
         # Rect-like painted nodes: FRAME, GROUP, INSTANCE, COMPONENT, RECTANGLE.
