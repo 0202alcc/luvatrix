@@ -80,7 +80,9 @@ export class CanvasRenderer {
           this.ctx.stroke();
         }
       } else if (command.opcode === OPCODES.TEXT) {
-        this.ctx.font = `${a[2]}px ${command.font}, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+        const fontWeight = a.length > 15 ? Number(a[15] || 400) : 400;
+        const weightPrefix = fontWeight && fontWeight !== 400 ? `${fontWeight} ` : "";
+        this.ctx.font = `${weightPrefix}${a[2]}px ${command.font}, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
         this.ctx.textBaseline = "top";
         this.ctx.fillStyle = cssRgba(a, 3);
         const maxWidth = Number(a[7] || 0);
@@ -88,10 +90,32 @@ export class CanvasRenderer {
         const explicitLineHeight = a.length > 9 ? Number(a[9] || 0) : 0;
         const lineHeight = explicitLineHeight > 0 ? explicitLineHeight : Number(a[2]) * 1.2;
         const letterSpacing = a.length > 10 ? Number(a[10] || 0) : 0;
+        const boxW = a.length > 11 ? Number(a[11] || 0) : 0;
+        const boxH = a.length > 12 ? Number(a[12] || 0) : 0;
+        const alignH = a.length > 13 ? Number(a[13] || 0) : 0;
+        const alignV = a.length > 14 ? Number(a[14] || 0) : 0;
         if (letterSpacing !== 0 && typeof this.ctx.letterSpacing === "string") {
           this.ctx.letterSpacing = `${letterSpacing}px`;
         }
         const lines = maxWidth > 0 ? wrapTextLines(this.ctx, command.text, maxWidth) : [command.text];
+        const lineX = (line) => {
+          if (alignH === 1 && boxW > 0) {
+            return a[0] + (boxW - this.ctx.measureText(line).width) / 2;
+          }
+          if (alignH === 2 && boxW > 0) {
+            return a[0] + boxW - this.ctx.measureText(line).width;
+          }
+          return a[0];
+        };
+        const firstBaselineY = () => {
+          let y = a[1];
+          if (alignV === 1 && boxH > 0) {
+            y += (boxH - lines.length * lineHeight) / 2 + (lineHeight - Number(a[2]) * 1.2) / 2;
+          } else if (alignV === 2 && boxH > 0) {
+            y += boxH - lines.length * lineHeight + (lineHeight - Number(a[2]) * 1.2) / 2;
+          }
+          return y;
+        };
         if (rotationDeg) {
           this.ctx.save();
           this.ctx.translate(a[0], a[1]);
@@ -99,7 +123,8 @@ export class CanvasRenderer {
           lines.forEach((line, index) => this.ctx.fillText(line, 0, index * lineHeight));
           this.ctx.restore();
         } else {
-          lines.forEach((line, index) => this.ctx.fillText(line, a[0], a[1] + index * lineHeight));
+          const baseY = firstBaselineY();
+          lines.forEach((line, index) => this.ctx.fillText(line, lineX(line), baseY + index * lineHeight));
         }
         if (letterSpacing !== 0 && typeof this.ctx.letterSpacing === "string") {
           this.ctx.letterSpacing = "0px";

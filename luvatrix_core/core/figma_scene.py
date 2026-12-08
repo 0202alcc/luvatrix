@@ -203,18 +203,28 @@ def map_figma_frame_to_scene(
             # Unresolvable instance: fall through to its own paints below.
 
         if isinstance(node, FigmaDocumentTextNode):
+            typography = node.typography or Typography()
             emit(
                 SceneTextNode(
                     node.characters,
                     x=x,
                     y=y,
                     font_family=_text_family(node),
-                    font_size_px=float((node.typography or Typography()).size),
+                    font_size_px=float(typography.size),
                     color_rgba=_text_color(node),
                     z_index=next_z,
-                    max_width_px=width_px if width_px > 0 else None,
-                    line_height_px=(node.typography.line_height_px if node.typography else None),
-                    letter_spacing_px=float(node.typography.letter_spacing) if node.typography else 0.0,
+                    max_width_px=(
+                        width_px
+                        if width_px > 0 and typography.text_auto_resize not in ("WIDTH_AND_HEIGHT",)
+                        else None
+                    ),
+                    line_height_px=typography.line_height_px,
+                    letter_spacing_px=float(typography.letter_spacing),
+                    font_weight=int(typography.weight),
+                    align_horizontal=typography.align_horizontal,
+                    align_vertical=typography.align_vertical,
+                    box_width_px=width_px if width_px > 0 else None,
+                    box_height_px=height_px if height_px > 0 else None,
                 ),
                 "texts",
             )
@@ -437,6 +447,13 @@ def draw_figma_scene(scene: Any, mapping: FigmaSceneMapping) -> tuple[str, ...]:
                 kwargs["line_height_px"] = node.line_height_px
             if _accepts(text_params, "letter_spacing_px"):
                 kwargs["letter_spacing_px"] = node.letter_spacing_px
+            if _accepts(text_params, "font_weight"):
+                kwargs["font_weight"] = node.font_weight
+            if _accepts(text_params, "align_horizontal"):
+                kwargs["align_horizontal"] = node.align_horizontal
+                kwargs["align_vertical"] = node.align_vertical
+                kwargs["box_width_px"] = node.box_width_px
+                kwargs["box_height_px"] = node.box_height_px
             scene.text(node.text, **kwargs)
         elif isinstance(node, ImageNode):
             if not has_image:

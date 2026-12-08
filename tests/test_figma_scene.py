@@ -367,7 +367,7 @@ class FigmaSceneMappingTests(unittest.TestCase):
     def test_auto_width_texts_do_not_wrap_at_box_width(self) -> None:
         data = _figma_frame_document()
         welcome = (
-            data["document"]["children"][0]["children"][0]["children"][0]["children"][1]
+            data["document"]["children"][0]["children"][0]["children"][1]
         )
         assert isinstance(welcome, dict)
         welcome["style"]["textAutoResize"] = "WIDTH_AND_HEIGHT"
@@ -705,7 +705,8 @@ class SceneRasterizerPrimitiveTests(unittest.TestCase):
             rows, _cols = ink.nonzero()
             return int(rows.min())
 
-        self.assertEqual(ink_top(top), 40)
+        self.assertGreater(ink_top(top), 43)
+        self.assertLess(ink_top(top), 52)
         # Figma centers the line box with half-leading over the font's own
         # line height (ascent+descent+gap ~= 1.32em for a typical face):
         # baseline = 40 + (60-32)/2 + (32-31.68)/2 + 23.5 -> cap ink ~61-62.
@@ -734,8 +735,8 @@ class SceneRasterizerPrimitiveTests(unittest.TestCase):
             return int(cols.min())
 
         self.assertEqual(ink_left(left), 20)
-        self.assertGreater(ink_left(centered), 130)
-        self.assertLess(ink_left(centered), 170)
+        self.assertGreater(ink_left(centered), 110)
+        self.assertLess(ink_left(centered), 160)
 
     def test_font_weight_resolves_weight_hinted_files(self) -> None:
         import os

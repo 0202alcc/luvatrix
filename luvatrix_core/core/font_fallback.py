@@ -205,15 +205,15 @@ class FontChain:
 _CHAIN_CACHE: dict[tuple[str, int], FontChain] = {}
 
 
-def get_font_chain(font_family: str, size_px: float) -> FontChain:
-    """Primary font for ``font_family`` + this host's fallback cascade."""
+def get_font_chain(font_family: str, size_px: float, weight: int = 400) -> FontChain:
+    """Primary font for ``font_family`` (+ weight) + this host's fallback cascade."""
     from luvatrix_core.core.ui_frame_renderer import _load_font, _resolve_system_font_path
 
-    key = (font_family, max(1, int(round(size_px))))
+    key = (font_family, max(1, int(round(size_px))), int(weight))
     chain = _CHAIN_CACHE.get(key)
     if chain is not None:
         return chain
-    primary_path = _resolve_system_font_path(font_family)
+    primary_path = _resolve_system_font_path(font_family, weight)
     primary = _load_chain_font(primary_path, size_px)
     if primary is None:
         # Keep the historical last-resort behavior (PIL default / fallback font).

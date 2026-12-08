@@ -36,6 +36,8 @@ OP_IMAGE_3D = 22
 OP_IMAGE = 23
 OP_SHADOW = 24
 SHADER_IDS = {"solid": 1, "full_suite_background": 2}
+_ALIGN_H_CODES = {"LEFT": 0, "CENTER": 1, "RIGHT": 2, "JUSTIFIED": 0}
+_ALIGN_V_CODES = {"TOP": 0, "CENTER": 1, "BOTTOM": 2}
 
 
 @dataclass
@@ -556,12 +558,22 @@ class SceneFrame(AbstractContextManager["SceneFrame"]):
         rx, ry = self._point(cx, cy, frame=frame)
         self._ctx.draw_circle(cx=rx, cy=ry, radius=radius, fill_rgba=_rgba(fill), stroke_rgba=_rgba(stroke), stroke_width=stroke_width)
 
-    def text(self, text: str, *, x: float, y: float, font_size_px: float = 14.0, color: tuple[int, int, int, int] | str = (255, 255, 255, 255), z_index: int = 0, cache_key: str | None = None, rotation_deg: float = 0.0, frame: str | None = None, font_family: str | None = None, max_width_px: float | None = None, line_height_px: float | None = None, letter_spacing_px: float = 0.0) -> None:
+    def text(self, text: str, *, x: float, y: float, font_size_px: float = 14.0, color: tuple[int, int, int, int] | str = (255, 255, 255, 255), z_index: int = 0, cache_key: str | None = None, rotation_deg: float = 0.0, frame: str | None = None, font_family: str | None = None, max_width_px: float | None = None, line_height_px: float | None = None, letter_spacing_px: float = 0.0, font_weight: int = 400, align_horizontal: str = "LEFT", align_vertical: str = "TOP", box_width_px: float | None = None, box_height_px: float | None = None) -> None:
         _ = z_index, cache_key
         if max_width_px is not None and max_width_px <= 0:
             raise ValueError("max_width_px must be > 0 when provided")
         if line_height_px is not None and line_height_px <= 0:
             raise ValueError("line_height_px must be > 0 when provided")
+        if box_width_px is not None and box_width_px <= 0:
+            raise ValueError("box_width_px must be > 0 when provided")
+        if box_height_px is not None and box_height_px <= 0:
+            raise ValueError("box_height_px must be > 0 when provided")
+        if font_weight <= 0:
+            raise ValueError("font_weight must be > 0")
+        if align_horizontal not in ("LEFT", "CENTER", "RIGHT", "JUSTIFIED"):
+            raise ValueError("align_horizontal must be LEFT, CENTER, RIGHT, or JUSTIFIED")
+        if align_vertical not in ("TOP", "CENTER", "BOTTOM"):
+            raise ValueError("align_vertical must be TOP, CENTER, or BOTTOM")
         rx, ry = self._point(x, y, frame=frame)
         self._ctx.draw_text(
             text,
@@ -574,6 +586,11 @@ class SceneFrame(AbstractContextManager["SceneFrame"]):
             rotation_deg=rotation_deg,
             line_height_px=line_height_px,
             letter_spacing_px=letter_spacing_px,
+            font_weight=font_weight,
+            align_horizontal=align_horizontal,
+            align_vertical=align_vertical,
+            box_width_px=box_width_px,
+            box_height_px=box_height_px,
         )
 
     def image(self, asset: str, *, x: float, y: float, width: float, height: float, opacity: float = 1.0, z_index: int = 0, frame: str | None = None) -> None:
@@ -877,11 +894,25 @@ class CommandBufferBuilder:
         self.headers.extend([OP_CIRCLE, start, len(values), 0])
         self.floats.extend(values)
 
-    def text(self, text: str, *, x: float, y: float, font_family: str = "Comic Mono", font_size_px: float = 14.0, color_rgba: tuple[int, int, int, int] = (255, 255, 255, 255), max_width_px: float | None = None, rotation_deg: float = 0.0, line_height_px: float | None = None, letter_spacing_px: float = 0.0) -> None:
+    def text(self, text: str, *, x: float, y: float, font_family: str = "Comic Mono", font_size_px: float = 14.0, color_rgba: tuple[int, int, int, int] = (255, 255, 255, 255), max_width_px: float | None = None, rotation_deg: float = 0.0, line_height_px: float | None = None, letter_spacing_px: float = 0.0, font_weight: int = 400, align_horizontal: str = "LEFT", align_vertical: str = "TOP", box_width_px: float | None = None, box_height_px: float | None = None) -> None:
         text_id = self._intern(text)
         font_id = self._intern(font_family)
         start = len(self.floats)
-        values = [float(x), float(y), float(font_size_px), *_rgba_floats(color_rgba), float(max_width_px or 0.0), float(rotation_deg), float(line_height_px or 0.0), float(letter_spacing_px)]
+        values = [
+            float(x),
+            float(y),
+            float(font_size_px),
+            *_rgba_floats(color_rgba),
+            float(max_width_px or 0.0),
+            float(rotation_deg),
+            float(line_height_px or 0.0),
+            float(letter_spacing_px),
+            float(box_width_px or 0.0),
+            float(box_height_px or 0.0),
+            float(_ALIGN_H_CODES.get(align_horizontal, 0)),
+            float(_ALIGN_V_CODES.get(align_vertical, 0)),
+            float(font_weight),
+        ]
         self.headers.extend([OP_TEXT, start, len(values), text_id, font_id])
         self.floats.extend(values)
 

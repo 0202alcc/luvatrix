@@ -1429,7 +1429,20 @@ def _pick_regular_face(matches: list[Path]) -> Path:
     return matches[0]
 
 
-def _resolve_system_font_path(family: str) -> str:
+_WEIGHT_FILE_HINTS = {
+    100: "thin",
+    200: "extralight",
+    300: "light",
+    400: "regular",
+    500: "medium",
+    600: "semibold",
+    700: "bold",
+    800: "extrabold",
+    900: "black",
+}
+
+
+def _resolve_system_font_path(family: str, weight: int = 400) -> str:
     wanted = (family.strip() or "Comic Mono").lower().replace(" ", "")
     is_mono_request = any(hint in wanted for hint in _MONO_FAMILY_HINTS)
     family_fallbacks = (
@@ -1477,6 +1490,15 @@ def _resolve_system_font_path(family: str) -> str:
                 continue  # a sans pattern must not land on a mono cut (dejavusans⊂dejavusansmono)
             matches.append(path)
         if matches:
+            hint = _WEIGHT_FILE_HINTS.get(int(weight)) if weight else None
+            if hint:
+                hinted = [
+                    path
+                    for path in matches
+                    if hint in path.stem.lower().replace(" ", "").replace("-", "").replace("_", "")
+                ]
+                if hinted:
+                    return str(_pick_regular_face(hinted))
             return str(_pick_regular_face(matches))
     if candidates:
         return str(candidates[0])
