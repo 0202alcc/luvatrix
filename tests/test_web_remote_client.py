@@ -100,3 +100,45 @@ def test_remote_client_wires_device_pixel_ratio() -> None:
         assert "setSceneSize" in glue, "client must keep input mapping DPR-independent"
         assert "renderer.render(frame, { dpr })" in glue, "render must receive the dpr"
         assert "sceneWidth" in glue, "keyboard proxy positioning must use scene size"
+
+
+def test_remote_client_injects_app_fonts() -> None:
+    """RED: the thin client page must register the app's bundled fonts.
+
+    The /app/ route serves the app's own assets, but nothing injected
+    @font-face rules, so canvas text fell back to monospace on devices
+    without the family installed. The build generates one @font-face per
+    bundled font file (family from the stem, weight from a -NNN suffix),
+    sourced from the same-origin /app/ route.
+    """
+    import inspect
+
+    from luvatrix_core.platform.web import remote_server
+
+    with tempfile.TemporaryDirectory() as tmp:
+        app = Path(tmp) / "app"
+        fonts = app / "assets" / "fonts"
+        fonts.mkdir(parents=True)
+        (fonts / "Switzer-400.ttf").write_bytes(b"fake")
+        (fonts / "Switzer-600.ttf").write_bytes(b"fake")
+        (fonts / "Phosphor.ttf").write_bytes(b"fake")
+        out = Path(tmp) / "client"
+        remote_server.build_remote_client(out, app_dir=app)
+        html = (out / "index.html").read_text(encoding="utf-8")
+        assert "@font-face" in html, "the page must register the app's fonts"
+        assert 'font-family: "Switzer"' in html
+        assert "font-weight: 400" in html
+        assert "font-weight: 600" in html
+        assert "./app/assets/fonts/Switzer-400.ttf" in html
+        assert 'font-family: "Phosphor"' in html
+
+        bare = Path(tmp) / "client2"
+        remote_server.build_remote_client(bare)
+        assert "@font-face" not in (bare / "index.html").read_text(encoding="utf-8"), (
+            "no bundled fonts must mean no font-face block"
+        )
+
+    source = inspect.getsource(remote_server.run_remote_server)
+    assert "build_remote_client(client_dir, app_dir=app_dir)" in source, (
+        "the server must hand its app dir to the client build"
+    )
