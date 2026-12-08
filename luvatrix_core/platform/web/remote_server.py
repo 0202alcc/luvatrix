@@ -357,13 +357,14 @@ def run_remote_server(
         rbufsize = 0
 
         def do_GET(self):  # noqa: N802 - stdlib naming
-            if self.path.startswith("/ws"):
+            route = self.path.split("?")[0]
+            if route.startswith("/ws"):
                 self._handle_ws()
                 return
-            if self.path == "/":
+            if route == "/":
                 self._serve_file(client_dir / "index.html", "text/html; charset=utf-8")
                 return
-            rel = self.path.lstrip("/").split("?")[0]
+            rel = route.lstrip("/")
             target = (client_dir / rel).resolve()
             if client_dir.resolve() not in target.parents or not target.is_file():
                 self.send_response(404)
