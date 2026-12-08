@@ -44,23 +44,30 @@ __all__ = [
     "ComponentRef",
     "ComponentSetNode",
     "ComponentSetRef",
+    "ConditionalAction",
     "CornerRadii",
     "DocumentNode",
+    "FigmaAction",
     "FigmaDocument",
     "FigmaDocumentError",
+    "FigmaInteraction",
     "FigmaNode",
     "FrameNode",
     "InstanceNode",
+    "InteractionTrigger",
+    "NodeAction",
     "NodeKind",
     "PaintedNode",
     "RGBA",
     "SectionNode",
+    "SetVariableAction",
     "ShadowEffect",
     "SlotNode",
     "SolidPaint",
     "TextNode",
     "Transform",
     "Typography",
+    "UrlAction",
     "VectorNode",
     "parse_figma_document",
 ]
@@ -100,6 +107,18 @@ _TEXT_ALIGNS_VERTICAL = frozenset({"TOP", "BOTTOM", "CENTER"})
 _TEXT_AUTO_RESIZE = frozenset({"NONE", "FIXED", "HEIGHT", "WIDTH_AND_HEIGHT"})
 _STROKE_ALIGNS = frozenset({"INSIDE", "OUTSIDE", "CENTER"})
 _SHADOW_KINDS = frozenset({"DROP_SHADOW", "INNER_SHADOW"})
+_TRIGGER_TYPES = frozenset(
+    {
+        "ON_CLICK",
+        "ON_HOVER",
+        "ON_PRESS",
+        "ON_DRAG",
+        "MOUSE_ENTER",
+        "MOUSE_LEAVE",
+        "ON_KEY_DOWN",
+        "AFTER_TIMEOUT",
+    }
+)
 _VECTOR_KINDS = frozenset(
     {
         NodeKind.VECTOR,
@@ -262,6 +281,48 @@ class Typography:
 
 
 @dataclass(frozen=True)
+class InteractionTrigger:
+    type: str
+    key_codes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class NodeAction:
+    destination_id: str | None
+    navigation: str
+    transition_type: str | None = None
+    duration: float | None = None
+
+
+@dataclass(frozen=True)
+class SetVariableAction:
+    variable_id: str
+    value: Any
+
+
+@dataclass(frozen=True)
+class ConditionalAction:
+    conditional_id: str
+    expression_variable_id: str | None = None
+    then_actions: tuple["FigmaAction", ...] = ()
+    else_actions: tuple["FigmaAction", ...] = ()
+
+
+@dataclass(frozen=True)
+class UrlAction:
+    url: str
+
+
+FigmaAction = NodeAction | SetVariableAction | ConditionalAction | UrlAction
+
+
+@dataclass(frozen=True)
+class FigmaInteraction:
+    trigger: InteractionTrigger
+    actions: tuple[FigmaAction, ...] = ()
+
+
+@dataclass(frozen=True)
 class ComponentRef:
     node_id: str
     key: str = ""
@@ -291,6 +352,7 @@ class FigmaNode:
     box: Box | None = None
     relative_transform: Transform = IDENTITY_TRANSFORM
     absolute_transform: Transform = IDENTITY_TRANSFORM
+    interactions: tuple[FigmaInteraction, ...] = ()
 
     @property
     def is_hidden(self) -> bool:
@@ -350,6 +412,8 @@ class DocumentNode(FigmaNode):
 @dataclass(frozen=True)
 class CanvasNode(PaintedNode):
     """Page node; its ``background`` paints are exposed as ``fills``."""
+
+    prototype_start_node_id: str | None = None
 
     @property
     def background(self) -> tuple[SolidPaint, ...]:
@@ -474,6 +538,7 @@ class _Parser:
     def __init__(self) -> None:
         self._warnings: list[str] = []
         self._seen_ids: set[str] = set()
+        self._conditionals: Mapping[str, Any] = {}
 
     def parse(self, data: Any) -> FigmaDocument:
         if not isinstance(data, Mapping):
@@ -481,6 +546,10 @@ class _Parser:
         root_data = data.get("document")
         if not isinstance(root_data, Mapping):
             raise FigmaDocumentError("document", "figma document must contain a `document` node")
+        conditionals = data.get("conditionals")
+        if conditionals is not None and not isinstance(conditionals, Mapping):
+            raise FigmaDocumentError("conditionals", "`conditionals` must be a JSON object")
+        self._conditionals = conditionals if isinstance(conditionals, Mapping) else {}
         root = self._parse_node(root_data, "document", IDENTITY_TRANSFORM)
         if root.kind is not NodeKind.DOCUMENT:
             raise FigmaDocumentError(
@@ -557,7 +626,13 @@ class _Parser:
             "box": box,
             "relative_transform": relative,
             "absolute_transform": absolute,
+            "interactions": self._parse_interactions(node, path),
         }
+        if kind is NodeKind.CANVAS:
+            start_node = node.get("prototypeStartNodeID")
+            if start_node is not None and not isinstance(start_node, str):
+                raise FigmaDocumentError(path, "`prototypeStartNodeID` must be a string")
+            common["prototype_start_node_id"] = start_node
 
         if kind is NodeKind.TEXT:
             common.update(self._parse_text_payload(node, path))
@@ -570,6 +645,128 @@ class _Parser:
         elif issubclass(node_class, PaintedNode):
             common.update(self._parse_painted_payload(node, path))
         return node_class(**common)
+
+    def _parse_interactions(self, node: Mapping[str, Any], path: str) -> tuple[FigmaInteraction, ...]:
+        """Parse prototype interactions and legacy reactions.
+
+        Modern REST carries ``interactions`` (trigger + multiple actions);
+        legacy payloads carry ``reactions`` (trigger + single action). Both
+        normalize into the same typed shape. Unknown trigger types are kept
+        raw with a warning (the runtime no-ops them); unknown action kinds
+        are skipped with a warning.
+        """
+        raw: list[tuple[Any, Any]] = []
+        interactions = node.get("interactions")
+        if interactions is not None and not isinstance(interactions, list):
+            raise FigmaDocumentError(path, "`interactions` must be an array")
+        for interaction in interactions or []:
+            if isinstance(interaction, Mapping):
+                raw.append((interaction.get("trigger"), interaction.get("actions")))
+        reactions = node.get("reactions")
+        if reactions is not None and not isinstance(reactions, list):
+            raise FigmaDocumentError(path, "`reactions` must be an array")
+        for reaction in reactions or []:
+            if isinstance(reaction, Mapping):
+                action = reaction.get("action")
+                raw.append((reaction.get("trigger"), [action] if action is not None else []))
+
+        parsed: list[FigmaInteraction] = []
+        for trigger_data, actions_data in raw:
+            if not isinstance(trigger_data, Mapping):
+                self._warnings.append(f"skipped interaction without a trigger at {path}")
+                continue
+            trigger_type = str(trigger_data.get("type") or "")
+            if trigger_type and trigger_type not in _TRIGGER_TYPES:
+                self._warnings.append(
+                    f"unsupported interaction trigger type `{trigger_type}` at {path} (parsed, runtime no-op)"
+                )
+            key_codes = tuple(
+                str(code) for code in trigger_data.get("keyCodes") or [] if isinstance(code, (str, int))
+            )
+            actions: list[FigmaAction] = []
+            if actions_data is not None and not isinstance(actions_data, list):
+                raise FigmaDocumentError(path, "interaction `actions` must be an array")
+            for action_data in actions_data or []:
+                if not isinstance(action_data, Mapping):
+                    continue
+                action = self._parse_action(action_data, path)
+                if action is not None:
+                    actions.append(action)
+            parsed.append(
+                FigmaInteraction(
+                    trigger=InteractionTrigger(type=trigger_type, key_codes=key_codes),
+                    actions=tuple(actions),
+                )
+            )
+        return tuple(parsed)
+
+    def _parse_action(self, action: Mapping[str, Any], path: str) -> FigmaAction | None:
+        action_type = str(action.get("type") or "")
+        if action_type == "NODE":
+            destination = action.get("destinationId")
+            if destination is not None and not isinstance(destination, str):
+                raise FigmaDocumentError(path, "NODE action `destinationId` must be a string or null")
+            navigation = str(action.get("navigation") or "NAVIGATE")
+            transition = action.get("transition")
+            transition_type: str | None = None
+            duration: float | None = None
+            if isinstance(transition, Mapping):
+                if transition.get("type") is not None:
+                    transition_type = str(transition["type"])
+                if isinstance(transition.get("duration"), (int, float)):
+                    duration = float(transition["duration"])
+            return NodeAction(
+                destination_id=destination,
+                navigation=navigation,
+                transition_type=transition_type,
+                duration=duration,
+            )
+        if action_type == "SET_VARIABLE":
+            variable_id = action.get("variableId")
+            if not isinstance(variable_id, str) or not variable_id:
+                raise FigmaDocumentError(path, "SET_VARIABLE action requires a `variableId` string")
+            return SetVariableAction(variable_id=variable_id, value=action.get("variableValue"))
+        if action_type == "CONDITIONAL":
+            conditional_id = action.get("conditionalId")
+            if not isinstance(conditional_id, str) or not conditional_id:
+                raise FigmaDocumentError(path, "CONDITIONAL action requires a `conditionalId` string")
+            block = self._conditionals.get(conditional_id)
+            expression_variable_id: str | None = None
+            then_actions: list[FigmaAction] = []
+            else_actions: list[FigmaAction] = []
+            if isinstance(block, Mapping):
+                expression = block.get("expression")
+                if isinstance(expression, Mapping) and isinstance(expression.get("variableId"), str):
+                    expression_variable_id = expression["variableId"]
+                for branch_key, target in (("actionA", then_actions), ("actionB", else_actions)):
+                    branch = block.get(branch_key)
+                    branch_items = branch if isinstance(branch, list) else [branch] if branch else []
+                    for branch_action in branch_items:
+                        if isinstance(branch_action, Mapping):
+                            parsed_branch = self._parse_action(branch_action, path)
+                            if parsed_branch is not None:
+                                target.append(parsed_branch)
+            else:
+                self._warnings.append(
+                    f"unresolved conditional `{conditional_id}` at {path}; actions will no-op"
+                )
+            return ConditionalAction(
+                conditional_id=conditional_id,
+                expression_variable_id=expression_variable_id,
+                then_actions=tuple(then_actions),
+                else_actions=tuple(else_actions),
+            )
+        if action_type in ("URL", "OPEN_URL"):
+            url = action.get("url")
+            if not isinstance(url, str) or not url:
+                raise FigmaDocumentError(path, f"{action_type} action requires a `url` string")
+            if action_type == "OPEN_URL":
+                self._warnings.append(f"legacy {action_type} action parsed as URL at {path}")
+            return UrlAction(url=url)
+        self._warnings.append(
+            f"unsupported interaction action type `{action_type}` at {path} (skipped)"
+        )
+        return None
 
     def _parse_text_payload(self, node: Mapping[str, Any], path: str) -> dict[str, Any]:
         characters = node.get("characters")

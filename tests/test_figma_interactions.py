@@ -30,7 +30,8 @@ from luvatrix_core.core.figma_interactions import (
     InteractionEvent,
 )
 from luvatrix_core.core.figma_scene import map_figma_frame_to_scene
-from luvatrix_core.core.scene_graph import RoundedRectNode, SceneTextNode
+from luvatrix_core.core.scene_graph import RoundedRectNode
+from luvatrix_core.core.scene_graph import TextNode as SceneTextNode
 
 
 def _rgba_from_hex(hex_color: str) -> dict[str, float]:
@@ -196,6 +197,17 @@ def _document() -> dict[str, object]:
                                     ],
                                 },
                                 {
+                                    "id": "9000:7",
+                                    "name": "check",
+                                    "type": "FRAME",
+                                    "absoluteBoundingBox": {"x": 20, "y": 320, "width": 100, "height": 30},
+                                    "relativeTransform": [[1, 0, 20], [0, 1, 320]],
+                                    "fills": [_solid("#bec0bf")],
+                                    "interactions": [
+                                        {"trigger": {"type": "ON_CLICK"}, "actions": [{"type": "CONDITIONAL", "conditionalId": "c1"}]}
+                                    ],
+                                },
+                                {
                                     "id": "9000:6",
                                     "name": "legacy",
                                     "type": "FRAME",
@@ -303,7 +315,7 @@ def _document() -> dict[str, object]:
     }
 
 
-def _engine(document_data: dict[str, object] | None = None):
+def make_engine(document_data: dict[str, object] | None = None):
     document = parse_figma_document(document_data or _document())
     library = build_component_library(document)
     engine = InteractionEngine(document, library=library)
@@ -317,7 +329,7 @@ def _click(engine: InteractionEngine, x: float, y: float) -> None:
 
 class InteractionParsingTests(unittest.TestCase):
     def test_parse_change_to_hover_and_click_variants(self) -> None:
-        document, _engine = _engine()
+        document, engine = make_engine()
         row = document.find_by_id("9000:2")
         assert row is not None
         self.assertEqual(len(row.interactions), 2)
@@ -329,7 +341,7 @@ class InteractionParsingTests(unittest.TestCase):
         self.assertEqual(click.actions[0].destination_id, "2:35799")
 
     def test_parse_multiple_actions_per_trigger(self) -> None:
-        document, _engine = _engine()
+        document, engine = make_engine()
         go = document.find_by_id("9000:3")
         assert go is not None
         click = go.interactions[0]
@@ -346,7 +358,7 @@ class InteractionParsingTests(unittest.TestCase):
         self.assertEqual(conditional.else_actions[0].value, "else")
 
     def test_parse_legacy_reactions(self) -> None:
-        document, _engine = _engine()
+        document, engine = make_engine()
         legacy = document.find_by_id("9000:6")
         assert legacy is not None
         self.assertEqual(len(legacy.interactions), 1)
@@ -355,7 +367,7 @@ class InteractionParsingTests(unittest.TestCase):
         self.assertEqual(press.actions[0].destination_id, "9000:9")
 
     def test_parse_unsupported_trigger_and_action_warn(self) -> None:
-        document, _engine = _engine()
+        document, engine = make_engine()
         ghost = document.find_by_id("9000:4")
         assert ghost is not None
         # The OPEN_URL action and the TELEPORT trigger both parse tolerantly:
@@ -368,7 +380,7 @@ class InteractionParsingTests(unittest.TestCase):
         self.assertTrue(any("OPEN_URL" in warning for warning in document.warnings))
 
     def test_canvas_prototype_start_node_parses(self) -> None:
-        document, _engine = _engine()
+        document, engine = make_engine()
         canvas = document.canvases()[0]
         self.assertIsInstance(canvas, CanvasNode)
         self.assertEqual(canvas.prototype_start_node_id, "9000:1")
@@ -376,11 +388,11 @@ class InteractionParsingTests(unittest.TestCase):
 
 class InteractionEngineNavigationTests(unittest.TestCase):
     def test_start_frame_from_prototype_start_node(self) -> None:
-        _document_parsed, engine = _engine()
+        _document_parsed, engine = make_engine()
         self.assertEqual(engine.current_frame_id, "9000:1")
 
     def test_click_navigates_and_back_returns(self) -> None:
-        _document_parsed, engine = _engine()
+        _document_parsed, engine = make_engine()
 
         _click(engine, 60, 110)  # the "go" frame
 
@@ -393,21 +405,21 @@ class InteractionEngineNavigationTests(unittest.TestCase):
         self.assertEqual(engine.back_stack, ())
 
     def test_press_trigger_navigates(self) -> None:
-        _document_parsed, engine = _engine()
+        _document_parsed, engine = make_engine()
 
         engine.dispatch(InteractionEvent(type="pointer_down", x=60, y=290))  # "legacy" ON_PRESS
 
         self.assertEqual(engine.current_frame_id, "9000:9")
 
     def test_timeout_trigger_navigates(self) -> None:
-        _document_parsed, engine = _engine()
+        _document_parsed, engine = make_engine()
 
         engine.dispatch(InteractionEvent(type="timeout"))  # "auto": AFTER_TIMEOUT -> NAVIGATE
 
         self.assertEqual(engine.current_frame_id, "9000:9")
 
     def test_overlay_open_and_close(self) -> None:
-        _document_parsed, engine = _engine()
+        _document_parsed, engine = make_engine()
 
         _click(engine, 60, 110)  # navigate to Detail
         _click(engine, 60, 100)  # "open modal" -> overlay
@@ -420,7 +432,7 @@ class InteractionEngineNavigationTests(unittest.TestCase):
         self.assertEqual(engine.current_frame_id, "9000:9")
 
     def test_scroll_to_sets_content_offset(self) -> None:
-        _document_parsed, engine = _engine()
+        _document_parsed, engine = make_engine()
 
         _click(engine, 60, 110)   # to Detail
         _click(engine, 60, 160)   # "deep" -> SCROLL_TO 9000:30
@@ -428,7 +440,7 @@ class InteractionEngineNavigationTests(unittest.TestCase):
         self.assertEqual(engine.content_offset, (0.0, 400.0))
 
     def test_hover_swaps_variant_state_and_repaints(self) -> None:
-        document, engine = _engine()
+        document, engine = make_engine()
 
         engine.dispatch(InteractionEvent(type="pointer_move", x=100, y=40))  # inside "row"
 
@@ -437,7 +449,7 @@ class InteractionEngineNavigationTests(unittest.TestCase):
         rounded = [n for n in mapping.frame.nodes if isinstance(n, RoundedRectNode)]
         self.assertTrue(any(n.color_rgba == (241, 241, 234, 255) for n in rounded))
 
-        engine.dispatch(InteractionEvent(type="pointer_move", x=400, y=40))  # leave
+        engine.dispatch(InteractionEvent(type="pointer_move", x=10, y=200))  # leave (outside the 662px row)
         self.assertNotIn("9000:2", engine.instance_variants)
 
         _click(engine, 100, 40)  # ON_CLICK -> Click variant sticks
@@ -447,7 +459,7 @@ class InteractionEngineNavigationTests(unittest.TestCase):
         self.assertTrue(any(n.color_rgba == (235, 236, 235, 255) for n in rounded))
 
     def test_set_variable_and_conditional_dispatch(self) -> None:
-        _document_parsed, engine = _engine()
+        _document_parsed, engine = make_engine()
 
         _click(engine, 60, 110)  # "go": NAVIGATE + SET_VARIABLE(true) + CONDITIONAL
 
@@ -456,26 +468,31 @@ class InteractionEngineNavigationTests(unittest.TestCase):
         # so the "then" branch runs.
         self.assertEqual(engine.variables["VariableID:abc123/10064:2"], "then")
 
-        engine.variables["VariableID:abc123/10064:1"] = False
-        _click(engine, 60, 110)  # navigate again from... we are on Detail; nothing to do
-        # Directly dispatch the conditional action path via the go node on Home:
+        # The else branch: flip the variable and click the dedicated "check"
+        # button, whose only action is the conditional.
         engine.current_frame_id = "9000:1"
-        _click(engine, 60, 110)
+        engine.variables["VariableID:abc123/10064:1"] = False
+        _click(engine, 60, 335)
         self.assertEqual(engine.variables["VariableID:abc123/10064:2"], "else")
 
     def test_unsupported_action_and_trigger_warn_once_and_noop(self) -> None:
-        document, engine = _engine()
+        document, engine = make_engine()
 
         engine.dispatch(InteractionEvent(type="pointer_move", x=60, y=180))  # hover "ghost" -> OPEN_URL
         engine.dispatch(InteractionEvent(type="pointer_down", x=60, y=180))
 
         self.assertEqual(engine.current_frame_id, "9000:1")  # teleport trigger never fired
-        self.assertEqual(engine.warnings, ("OPEN_URL", "TELEPORT"))
+        # Runtime warnings use once-per-kind naming: URL actions warn as URL
+        # once; the unsupported TELEPORT trigger stays a document-level parse
+        # warning (it never matches a dispatched trigger, so it can never fire).
+        self.assertEqual(engine.warnings, ("URL",))
+        document = parse_figma_document(_document())
+        self.assertTrue(any("TELEPORT" in warning for warning in document.warnings))
 
     def test_render_reflects_variable_bound_variant(self) -> None:
         # Variant state changes flow through the mapping: the engine render
         # matches a direct mapping with the same variant override.
-        document, engine = _engine()
+        document, engine = make_engine()
         root = document.find_by_id("9000:1")
         assert root is not None
         library = build_component_library(document)
