@@ -156,6 +156,21 @@ class LiveDocumentRefreshTests(unittest.TestCase):
             self.assertIn("Nomic Platform v3", cached_text)
             self.assertNotIn("secret-token-value", cached_text)
 
+    def test_live_fetch_can_scope_to_node_ids(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as raw_dir:
+            tmp_path = Path(raw_dir)
+            transport = _FakeTransport(
+                {"https://api.example.test/v1/files/": (200, json.dumps(_document_payload()).encode("utf-8"))}
+            )
+            client = _client(tmp_path, transport)
+
+            client.fetch_document(node_ids=["2388:41817"])
+
+            url = transport.calls[0][0]
+            self.assertIn("ids=2388%3A41817", url)
+
     def test_cached_document_served_without_refetch(self) -> None:
         import tempfile
 
