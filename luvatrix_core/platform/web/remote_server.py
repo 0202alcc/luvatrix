@@ -150,6 +150,29 @@ class RemoteSceneServer:
         except Exception:  # noqa: BLE001 - a broken hint must not kill ticks
             return False
 
+    def composer_rect_hint(self) -> list[float] | None:
+        """Scene rect of the composer input area, for synchronous focusing.
+
+        Apps implement an optional ``remote_composer_rect() -> [x, y, w, h]``
+        hook. iOS Safari only opens the OS keyboard for focus() inside the
+        touch gesture; a frame-driven hint arrives outside it and works only
+        sometimes. The client hit-tests taps against this rect in its
+        touchend handler and focuses the proxy right there.
+        """
+        hook = getattr(self.target._app, "remote_composer_rect", None)
+        if not callable(hook):
+            return None
+        try:
+            rect = hook()
+        except Exception:  # noqa: BLE001 - a broken hint must not kill ticks
+            return None
+        if not isinstance(rect, (list, tuple)) or len(rect) != 4:
+            return None
+        try:
+            return [float(rect[0]), float(rect[1]), float(rect[2]), float(rect[3])]
+        except (TypeError, ValueError):
+            return None
+
     def collect_frames(self) -> list[dict[str, Any]]:
         """Drain the mailbox; the WS handler sends these to the client."""
         frames = self._frames
@@ -177,8 +200,19 @@ def build_remote_client(out_dir: str | Path) -> Path:
         source = runtime_src / name
         if source.is_file():
             (out / name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
-    (out / "client.js").write_text(CLIENT_GLUE_JS, encoding="utf-8")
-    (out / "index.html").write_text(CLIENT_HTML, encoding="utf-8")
+    # Content-hash cache busting: iOS Safari caches scripts when responses
+    # carry no Cache-Control (the dev server adds no-store too, but the URL
+    # must also change with content so a reload can never serve stale JS).
+    import hashlib
+
+    stamp = hashlib.sha256(
+        ((out / "input.js").read_text(encoding="utf-8") + CLIENT_GLUE_JS).encode("utf-8")
+    ).hexdigest()[:12]
+    glue = CLIENT_GLUE_JS.replace('from "./input.js"', f'from "./input.js?v={stamp}"')
+    glue = glue.replace('from "./renderers.js"', f'from "./renderers.js?v={stamp}"')
+    (out / "client.js").write_text(glue, encoding="utf-8")
+    html = CLIENT_HTML.replace('src="./client.js"', f'src="./client.js?v={stamp}"')
+    (out / "index.html").write_text(html, encoding="utf-8")
     return out
 
 
@@ -221,6 +255,25 @@ window.addEventListener("keydown", (event) => {
     keyboard.setValue("");
   }
 });
+// Synchronous in-gesture focus: iOS Safari opens the OS keyboard reliably
+// only when focus() runs inside the touch handler. The frame-driven hint
+// above is a best-effort backup; every tap inside the composer rect (shipped
+// on frames) focuses the proxy right here, in the gesture call stack.
+canvas.addEventListener(
+  "touchend",
+  (event) => {
+    if (!composerRect || !keyboard) return;
+    for (const touch of event.changedTouches) {
+      const [x, y] = input.toScene(touch.clientX, touch.clientY);
+      const [rx, ry, rw, rh] = composerRect;
+      if (x >= rx && x <= rx + rw && y >= ry && y <= ry + rh) {
+        keyboard.focus();
+        break;
+      }
+    }
+  },
+  { passive: true },
+);
 const focusInputEl = document.getElementById("focus-proxy") || null;
 
 const ws = new WebSocket(
@@ -233,11 +286,31 @@ ws.onclose = () => {
     status.style.display = "block";
   }
 };
+let composerRect = null;
+
+function positionProxyOverComposer() {
+  if (!keyboard || !composerRect) return;
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = Math.max(1, rect.width) / canvas.width;
+  const scaleY = Math.max(1, rect.height) / canvas.height;
+  const style = keyboard.el.style;
+  style.left = `${rect.left + composerRect[0] * scaleX}px`;
+  style.top = `${rect.top + composerRect[1] * scaleY}px`;
+  style.width = `${Math.max(1, composerRect[2] * scaleX)}px`;
+  style.height = `${Math.max(1, composerRect[3] * scaleY)}px`;
+}
+
 ws.onmessage = (ev) => {
   const msg = JSON.parse(ev.data);
   if (msg.type !== "frame") return;
+  if (msg.composerRect) {
+    composerRect = msg.composerRect;
+    positionProxyOverComposer();
+  }
   if (msg.focusInput && keyboard) keyboard.focus();
-  if (!msg.focusInput && keyboard) keyboard.blur();
+  // NEVER blur from a frame: iOS only reopens the OS keyboard for focus()
+  // inside a touch gesture, so a snapshot-driven blur would strand the user
+  // with a closed keyboard mid-draft. Focus comes from the touchend path.
   const f = msg.frame;
   // The server sends plain JSON arrays; the renderer consumes typed arrays.
   const frame = {
@@ -313,14 +386,54 @@ CLIENT_HTML = """<!doctype html>
 """
 
 
+def format_input_log_line(payload: dict[str, Any], *, now: float | None = None) -> str | None:
+    """One JSON log line for a snapshot worth diagnosing, else None.
+
+    Only snapshots that carry typing/tap signal are logged (a key event, a
+    non-null composer_value, a click, or a touch): the idle 33ms heartbeat
+    would drown the interesting lines otherwise.
+    """
+    import json as _json
+    from datetime import datetime, timezone
+
+    key_events = payload.get("key_events")
+    composer_value = payload.get("composer_value")
+    if (
+        not key_events
+        and composer_value is None
+        and not payload.get("left_clicked")
+        and not payload.get("touch_count")
+    ):
+        return None
+    stamp = datetime.fromtimestamp(now if now is not None else time.time(), tz=timezone.utc)
+    return (
+        _json.dumps(
+            {
+                "ts": stamp.isoformat(timespec="milliseconds"),
+                "composer_value": composer_value,
+                "key_events": key_events,
+                "key_last": payload.get("key_last"),
+                "keys_down": payload.get("keys_down"),
+                "touch_count": payload.get("touch_count"),
+                "left_clicked": payload.get("left_clicked"),
+                "mouse": [payload.get("mouse_x"), payload.get("mouse_y")],
+            }
+        )
+        + "\n"
+    )
+
+
 def build_websocket_app(server: RemoteSceneServer) -> Callable[[Any], Any]:
     """Build a websocket handler coroutine for the server."""
 
     async def handler(ws: Any) -> None:
+        import os as _os
+
+        input_log_path = _os.environ.get("LUVATRIX_REMOTE_INPUT_LOG") or None
         # Send the first frame immediately so the client paints.
         server.tick(0.016)
         for frame in server.collect_frames():
-            await _send_frame(ws, frame, server._clear, server.focus_input_hint())
+            await _send_frame(ws, frame, server._clear, server.focus_input_hint(), server.composer_rect_hint())
         try:
             while True:
                 # The socket timeout (not asyncio.wait_for) drives the tick:
@@ -332,13 +445,23 @@ def build_websocket_app(server: RemoteSceneServer) -> Callable[[Any], Any]:
                 if message:
                     parsed = json.loads(message)
                     if parsed.get("type") == "input":
-                        server.push_input(parsed.get("snapshot") or {})
+                        snapshot = parsed.get("snapshot") or {}
+                        if input_log_path is not None:
+                            line = format_input_log_line(snapshot)
+                            if line is not None:
+                                try:
+                                    with open(input_log_path, "a", encoding="utf-8") as fh:
+                                        fh.write(line)
+                                except OSError:
+                                    pass  # logging must never break the input path
+                        server.push_input(snapshot)
                 dt = min(0.1, max(0.001, time.monotonic() - server._last_tick))
                 server._last_tick = time.monotonic()
                 server.tick(dt)
                 focus = server.focus_input_hint()
+                composer_rect = server.composer_rect_hint()
                 for frame in server.collect_frames():
-                    await _send_frame(ws, frame, server._clear, focus)
+                    await _send_frame(ws, frame, server._clear, focus, composer_rect)
         except Exception:  # noqa: BLE001 - connection closed
             return
 
@@ -350,10 +473,14 @@ async def _send_frame(
     frame: dict[str, Any],
     clear: tuple[float, float, float, float],
     focus_input: bool = False,
+    composer_rect: list[float] | None = None,
 ) -> None:
     frame = dict(frame)
     frame.setdefault("clear", list(clear))
-    await ws.send_str(json.dumps({"type": "frame", "frame": frame, "focusInput": focus_input}))
+    payload: dict[str, Any] = {"type": "frame", "frame": frame, "focusInput": focus_input}
+    if composer_rect is not None:
+        payload["composerRect"] = composer_rect
+    await ws.send_str(json.dumps(payload))
 
 
 def run_remote_server(
@@ -382,6 +509,7 @@ def run_remote_server(
 
     client_dir = Path(__file__).with_name(REMOTE_CLIENT_DIR)
     build_remote_client(client_dir)
+    app_dir = Path(app_dir)  # the /app/ route joins app_dir with asset paths
 
     class ClientHandler(BaseHTTPRequestHandler):
         # Unbuffered request reads: a buffered rfile would swallow WebSocket
@@ -396,6 +524,15 @@ def run_remote_server(
             if route == "/":
                 self._serve_file(client_dir / "index.html", "text/html; charset=utf-8")
                 return
+            if route.startswith("/app/"):
+                rel = route[len("/app/"):].lstrip("/")
+                target = (app_dir / rel).resolve()
+                if not target.is_file() or app_dir.resolve() not in target.parents:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self._serve_file(target, mimetypes.guess_type(str(target))[0] or "application/octet-stream")
+                return
             rel = route.lstrip("/")
             target = (client_dir / rel).resolve()
             if client_dir.resolve() not in target.parents or not target.is_file():
@@ -409,6 +546,10 @@ def run_remote_server(
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
+            # This is a live preview server: a cached page or script must
+            # never mask a deploy. Versioned URLs bust on content change;
+            # no-store keeps mid-session reloads fresh too.
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
 
