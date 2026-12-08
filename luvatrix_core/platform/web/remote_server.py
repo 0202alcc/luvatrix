@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import struct
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -153,8 +154,10 @@ def build_websocket_app(server: RemoteSceneServer) -> Callable[[Any], Any]:
             await _send_frame(ws, frame, server._clear)
         try:
             while True:
+                # The socket timeout (not asyncio.wait_for) drives the tick:
+                # wait_for cannot cancel a blocking recv.
                 try:
-                    message = await asyncio.wait_for(ws.receive_str(), timeout=0.033)
+                    message = await ws.receive_str(timeout=0.033)
                 except (TimeoutError, asyncio.TimeoutError):
                     message = None
                 if message:
@@ -201,6 +204,10 @@ def run_remote_server(
     ws_handler = build_websocket_app(server)
 
     class ClientHandler(BaseHTTPRequestHandler):
+        # Unbuffered request reads: a buffered rfile would swallow WebSocket
+        # frames that arrive in the same TCP segment as the HTTP upgrade.
+        rbufsize = 0
+
         def do_GET(self):  # noqa: N802 - stdlib naming
             if self.path.startswith("/ws"):
                 self._handle_ws()
@@ -246,18 +253,17 @@ class _WsConnection:
 
     async def send_str(self, text: str) -> None:
         payload = text.encode("utf-8")
-        mask_bit = 0x80
+        # Server frames are unmasked per RFC 6455: no mask bit, no mask key.
         header = bytearray([0x81])  # FIN + text opcode
         length = len(payload)
         if length < 126:
-            header.append(mask_bit | length)
+            header.append(length)
         elif length < 65536:
-            header.append(mask_bit | 126)
+            header.append(126)
             header.extend(struct.pack("!H", length))
         else:
-            header.append(mask_bit | 127)
+            header.append(127)
             header.extend(struct.pack("!Q", length))
-        header.extend(b"\x00" * 4)  # server frames are unmasked
         self._sock.sendall(bytes(header) + payload)
 
     async def receive_str(self, timeout=None):
@@ -274,12 +280,12 @@ class _WsConnection:
                 length = struct.unpack("!Q", self._recv_exact(8))[0]
             mask = self._recv_exact(4)
             payload = bytearray(self._recv_exact(length))
-            for i, m in enumerate(mask):
-                payload[i] ^= m
+            for i in range(len(payload)):
+                payload[i] ^= mask[i % 4]
             if opcode == 0x8:  # close
                 raise ConnectionError("client closed")
             return payload.decode("utf-8", errors="replace")
-        except (TimeoutError, OSError):
+        except TimeoutError:
             raise TimeoutError("no message") from None
 
     def _recv_exact(self, n: int) -> bytes:
