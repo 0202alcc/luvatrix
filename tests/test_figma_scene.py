@@ -885,6 +885,91 @@ class ParityGateToolTests(unittest.TestCase):
         self.assertGreater(result["metrics"]["mismatch_rate"], 0.0)
         self.assertGreater(result["metrics"]["mismatch_rate_text"], result["metrics"]["mismatch_rate_non_text"])
 
+    def test_load_asset_rgba_reads_png_pixels(self) -> None:
+        import tempfile
+
+        import numpy as np
+        from PIL import Image
+
+        gate = self.gate
+        with tempfile.TemporaryDirectory() as raw_dir:
+            path = Path(raw_dir) / "icon.png"
+            Image.new("RGBA", (4, 4), (10, 20, 30, 255)).save(path)
+
+            rgba = gate.load_asset_rgba(path)
+
+        self.assertEqual(rgba.shape, (4, 4, 4))
+        self.assertEqual(rgba[0, 0].tolist(), [10, 20, 30, 255])
+
+    def test_run_parity_gate_paints_assets_when_loader_provided(self) -> None:
+        import tempfile
+
+        import numpy as np
+
+        gate = self.gate
+
+        def loader(asset: str):
+            array = np.zeros((4, 4, 4), dtype=np.uint8)
+            array[..., 0] = 255
+            array[..., 2] = 255
+            array[..., 3] = 255
+            return array
+
+        document = {
+            "name": "Icons",
+            "document": {
+                "id": "0:0",
+                "name": "Document",
+                "type": "DOCUMENT",
+                "children": [
+                    {
+                        "id": "0:1",
+                        "name": "Page",
+                        "type": "CANVAS",
+                        "background": [_solid("#ffffff")],
+                        "children": [
+                            {
+                                "id": "1:1",
+                                "name": "Panel",
+                                "type": "FRAME",
+                                "absoluteBoundingBox": {"x": 0, "y": 0, "width": 200, "height": 100},
+                                "relativeTransform": [[1, 0, 0], [0, 1, 0]],
+                                "fills": [_solid("#ffffff")],
+                                "children": [
+                                    {
+                                        "id": "1:2",
+                                        "name": "icon",
+                                        "type": "RECTANGLE",
+                                        "absoluteBoundingBox": {"x": 10, "y": 10, "width": 16, "height": 16},
+                                        "relativeTransform": [[1, 0, 10], [0, 1, 10]],
+                                        "fills": [_solid("#ffffff")],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            },
+        }
+        reference = np.full((100, 200, 4), 255, dtype=np.uint8)
+
+        with_loader = gate.run_parity_gate(
+            document,
+            "1:1",
+            reference,
+            assets={"1:2": "assets/icons/dot.png"},
+            asset_loader=loader,
+        )
+        without_loader = gate.run_parity_gate(
+            document,
+            "1:1",
+            reference,
+            assets={"1:2": "assets/icons/dot.png"},
+        )
+
+        self.assertGreater(with_loader["metrics"]["mismatch_rate"], 0.0)
+        self.assertEqual(without_loader["metrics"]["mismatch_rate"], 0.0)
+
     def test_run_parity_gate_unknown_frame_raises(self) -> None:
         import numpy as np
 
