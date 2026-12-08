@@ -270,7 +270,7 @@ def build_remote_client(out_dir: str | Path, *, app_dir: str | Path | None = Non
 
 CLIENT_GLUE_JS = """
 // Thin WS client: renders server-side scene command buffers. JS only.
-import { createInputAdapter, createKeyboardProxy, createTapIndicator } from "./input.js";
+import { createInputAdapter, createKeyboardProxy, createTapIndicator, anchorStage, viewportMetrics } from "./input.js";
 import { createRenderer } from "./renderers.js";
 
 const canvas = document.getElementById("stage");
@@ -286,9 +286,8 @@ function deviceDpr() {
 // One endpoint serves every device: the client reports its metrics and the
 // server sizes this connection's session to them.
 function viewportSize() {
-  const vv = window.visualViewport;
-  if (vv) return { width: Math.round(vv.width), height: Math.round(vv.height) };
-  return { width: window.innerWidth, height: window.innerHeight };
+  const metrics = viewportMetrics(getVisualViewport());
+  return { width: metrics.width, height: metrics.height };
 }
 // env() insets are only readable from a probe element's computed style.
 function safeAreaInsets() {
@@ -379,6 +378,23 @@ const focusInputEl = document.getElementById("focus-proxy") || null;
 const ws = new WebSocket(
   (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws"
 );
+function getVisualViewport() {
+  return typeof window !== "undefined" ? window.visualViewport || null : null;
+}
+// Keyboard show/hide is another viewport change: iOS Safari shrinks
+// visualViewport.height and grows offsetTop without a window resize, so the
+// stage re-anchors to the visual viewport (no body-background void between
+// the stage and the keyboard) and the snapshot re-reports the metrics.
+function reanchor() {
+  anchorStage(canvas, getVisualViewport());
+}
+const visualViewportObject = getVisualViewport();
+if (visualViewportObject) {
+  visualViewportObject.addEventListener("resize", () => { reanchor(); sendInput(); });
+  visualViewportObject.addEventListener("scroll", () => reanchor());
+}
+window.addEventListener("resize", () => sendInput());
+window.addEventListener("orientationchange", () => sendInput());
 ws.onopen = () => {
   status && (status.style.display = "none");
   // First thing on connect: report this device so the server sizes the
@@ -392,12 +408,6 @@ ws.onclose = () => {
   }
 };
 let composerRect = null;
-
-// Re-layout on viewport changes goes through the same metrics path: the
-// snapshot's viewport is the server's only sizing input.
-window.visualViewport && visualViewport.addEventListener("resize", () => sendInput());
-window.addEventListener("resize", () => sendInput());
-window.addEventListener("orientationchange", () => sendInput());
 
 function positionProxyOverComposer() {
   if (!keyboard || !composerRect) return;
@@ -433,6 +443,7 @@ ws.onmessage = (ev) => {
     strings: f.strings || [],
     width: f.width || 1,
     height: f.height || 1,
+    clear: f.clear || [],
   };
   scene.width = frame.width;
   scene.height = frame.height;
@@ -440,6 +451,14 @@ ws.onmessage = (ev) => {
   // frame that lags a window resize letterboxes instead of squashing.
   canvas.style.width = frame.width + "px";
   canvas.style.height = frame.height + "px";
+  // Anchor to the visual viewport (keyboard pans) and paint the page
+  // background with the frame's clear color so no dark void shows between
+  // the stage and the keyboard or in transient letterbox bands.
+  reanchor();
+  if (frame.clear && frame.clear.length >= 3) {
+    const [r, g, b] = frame.clear;
+    document.body.style.background = `rgb(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)})`;
+  }
   // Keep the CSS->scene input mapping DPR-independent while the backing
   // store scales by the device ratio (crisp on 3x phones).
   input.setSceneSize(frame.width, frame.height);
@@ -494,9 +513,8 @@ CLIENT_HTML = """<!doctype html>
   /* __APP_FONTS__ */
   html, body { width: 100%; height: 100%; margin: 0; background: #191d1a; overflow: hidden; }
   #stage-wrap { position: relative; width: 100dvw; height: 100dvh; }
-  #stage3d, #stage { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-  #stage3d { z-index: 0; }
-  #stage { z-index: 1; outline: none; touch-action: manipulation; }
+  #stage3d { position: absolute; inset: 0; width: 100%; height: 100%; display: block; z-index: 0; }
+  #stage { position: fixed; left: 0; top: 0; display: block; z-index: 1; outline: none; touch-action: manipulation; }
   #status { position: fixed; left: 10px; top: 8px; color: #919492; font: 12px system-ui; }
 </style>
 </head>
