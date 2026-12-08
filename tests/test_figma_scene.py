@@ -364,6 +364,22 @@ class FigmaSceneMappingTests(unittest.TestCase):
         self.assertEqual(placeholder.box_width_px, 400.0)
         self.assertEqual(placeholder.box_height_px, 20.0)
 
+    def test_auto_width_texts_do_not_wrap_at_box_width(self) -> None:
+        data = _figma_frame_document()
+        welcome = (
+            data["document"]["children"][0]["children"][0]["children"][0]["children"][1]
+        )
+        assert isinstance(welcome, dict)
+        welcome["style"]["textAutoResize"] = "WIDTH_AND_HEIGHT"
+        document = parse_figma_document(data)
+        root = document.find_by_id("2388:41817")
+        assert root is not None
+        mapping = map_figma_frame_to_scene(root)
+        texts = [n for n in mapping.frame.nodes if isinstance(n, SceneTextNode)]
+        self.assertEqual(texts[0].max_width_px, None)
+        # Fixed-height texts still wrap at the box width.
+        self.assertEqual(texts[1].max_width_px, 400.0)
+
     def test_effects_map_to_shadow_layers(self) -> None:
         _, mapping = _mapping()
 
@@ -690,9 +706,11 @@ class SceneRasterizerPrimitiveTests(unittest.TestCase):
             return int(rows.min())
 
         self.assertEqual(ink_top(top), 40)
-        # Centered ink starts below the box top by roughly (60-32)/2 + half-leading.
-        self.assertGreater(ink_top(centered), 46)
-        self.assertLess(ink_top(centered), 60)
+        # Figma centers the line box with half-leading over the font's own
+        # line height (ascent+descent+gap ~= 1.32em for a typical face):
+        # baseline = 40 + (60-32)/2 + (32-31.68)/2 + 23.5 -> cap ink ~61-62.
+        self.assertGreater(ink_top(centered), 55)
+        self.assertLess(ink_top(centered), 75)
 
     def test_horizontal_centering_places_ink_around_box_center(self) -> None:
         left = self._render(

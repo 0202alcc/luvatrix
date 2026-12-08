@@ -674,6 +674,24 @@ class FigmaTypographyTests(unittest.TestCase):
         self.assertEqual(typography.align_horizontal, "CENTER")
         self.assertEqual(typography.align_vertical, "CENTER")
 
+    def test_text_auto_resize_parses(self) -> None:
+        document = parse_figma_document(_assistant_document())
+        welcome = document.root.find_by_id("2388:41824")
+        assert welcome is not None and welcome.typography is not None
+        self.assertEqual(welcome.typography.text_auto_resize, "NONE")
+
+    def test_text_auto_resize_validated(self) -> None:
+        data = _assistant_document()
+        text_node = (
+            data["document"]["children"][0]["children"][0]["children"][0]["children"][1]
+            ["children"][1]["children"][0]["children"][0]["children"][0]
+        )
+        assert isinstance(text_node, dict)
+        text_node["style"]["textAutoResize"] = "SIDEWAYS"
+        with self.assertRaises(FigmaDocumentError) as raised:
+            parse_figma_document(data)
+        self.assertIn("textAutoResize", str(raised.exception))
+
     def test_small_typography_parses(self) -> None:
         document = parse_figma_document(_assistant_document())
 
