@@ -501,3 +501,96 @@ def test_serve_web_remote_serves_app_assets_under_app_prefix(tmp_path: Path) -> 
     traversal.read()
     assert traversal.status == 404, traversal.status
     conn.close()
+
+
+def test_resolve_scene_size_is_pure_and_clamped() -> None:
+    """RED: scene size is a pure function of the reported device metrics.
+
+    Identical metrics must always resolve identically (no clocks, counters,
+    or hidden state); junk metrics clamp to sane sizes; devicePixelRatio and
+    safe-area insets never change the scene (the scene is CSS px; DPR scales
+    only the client's canvas backing store).
+    """
+    from luvatrix_core.platform.web.remote_server import resolve_scene_size
+
+    metrics = {
+        "viewport": {"width": 390.4, "height": 664.2},
+        "devicePixelRatio": 3,
+        "touch": True,
+        "safeArea": {"top": 59, "bottom": 34, "left": 0, "right": 0},
+    }
+    first = resolve_scene_size(metrics)
+    second = resolve_scene_size(metrics)
+    assert first == (390, 664), first
+    assert first == second, "identical metrics must resolve identically"
+    # DPR never changes the scene; only the client's backing store scales.
+    assert resolve_scene_size({**metrics, "devicePixelRatio": 1}) == first
+    assert resolve_scene_size({**metrics, "devicePixelRatio": 3}) == first
+    # Junk metrics clamp instead of crashing.
+    assert resolve_scene_size({"viewport": {"width": -5, "height": 0}}) == (1, 1)
+    assert resolve_scene_size({"viewport": {"width": 99999, "height": 99999}})[0] <= 16384
+    assert resolve_scene_size({}) == (402, 874), "no metrics falls back to the CLI default"
+
+
+def test_hello_metrics_size_the_session_scene(tmp_path: Path) -> None:
+    """RED: a hello with device metrics sizes that connection's app instance."""
+    port = _start_remote_server(_write_fixture_app(tmp_path))
+    client = _RawWsClient("127.0.0.1", port)
+    try:
+        client.send_text(json.dumps({
+            "type": "hello",
+            "metrics": {
+                "viewport": {"width": 390, "height": 664},
+                "devicePixelRatio": 3,
+                "touch": True,
+                "safeArea": {"top": 59, "bottom": 34, "left": 0, "right": 0},
+            },
+        }))
+        frames = client.recv_frames(1.2)
+        sized = [json.loads(text) for _, _, text in frames]
+        sizes = {(f.get("width"), f.get("height")) for f in sized}
+        assert (390, 664) in sizes, f"hello-sized frames missing; got sizes {sizes}"
+    finally:
+        client.close()
+
+
+def test_two_clients_get_independent_metric_sized_sessions(tmp_path: Path) -> None:
+    """RED: each connection owns its app instance — no cross-session state."""
+    port = _start_remote_server(_write_fixture_app(tmp_path))
+    phone = _RawWsClient("127.0.0.1", port)
+    desktop = _RawWsClient("127.0.0.1", port)
+    try:
+        phone.send_text(json.dumps({"type": "hello", "metrics": {"viewport": {"width": 390, "height": 844}}}))
+        desktop.send_text(json.dumps({"type": "hello", "metrics": {"viewport": {"width": 1920, "height": 1080}}}))
+        phone_frames = [json.loads(text) for _, _, text in phone.recv_frames(1.2)]
+        desktop_frames = [json.loads(text) for _, _, text in desktop.recv_frames(0.6)]
+        phone_sizes = {(f.get("width"), f.get("height")) for f in phone_frames}
+        desktop_sizes = {(f.get("width"), f.get("height")) for f in desktop_frames}
+        assert (390, 844) in phone_sizes, f"phone session not sized; got {phone_sizes}"
+        assert (1920, 1080) in desktop_sizes, f"desktop session not sized; got {desktop_sizes}"
+        # Typing in the desktop session must not leak into the phone session.
+        desktop.send_text(json.dumps({"type": "input", "snapshot": {"key_last": "z", "key_state": "down"}}))
+        phone.recv_frames(0.4)
+        leaked = [text for _, _, text in phone.recv_frames(0.6)]
+        assert not any("typed=z" in text for text in leaked), "session state leaked across clients"
+    finally:
+        phone.close()
+        desktop.close()
+
+
+def test_viewport_snapshot_resizes_the_session_scene(tmp_path: Path) -> None:
+    """RED: an input snapshot's viewport re-layouts the same session."""
+    port = _start_remote_server(_write_fixture_app(tmp_path))
+    client = _RawWsClient("127.0.0.1", port)
+    try:
+        client.send_text(json.dumps({"type": "hello", "metrics": {"viewport": {"width": 390, "height": 844}}}))
+        client.recv_frames(0.8)
+        client.send_text(json.dumps({
+            "type": "input",
+            "snapshot": {"viewport": {"width": 390, "height": 664}},
+        }))
+        frames = [json.loads(text) for _, _, text in client.recv_frames(1.2)]
+        sizes = {(f.get("width"), f.get("height")) for f in frames}
+        assert (390, 664) in sizes, f"viewport resize missing from frames; got {sizes}"
+    finally:
+        client.close()

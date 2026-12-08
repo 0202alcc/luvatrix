@@ -142,3 +142,30 @@ def test_remote_client_injects_app_fonts() -> None:
     assert "build_remote_client(client_dir, app_dir=app_dir)" in source, (
         "the server must hand its app dir to the client build"
     )
+
+
+def test_remote_client_reports_device_metrics_and_sizes_the_canvas() -> None:
+    """RED: the client hello-reports its metrics and never stretches the canvas.
+
+    One endpoint serves every device: on connect the client must report
+    visualViewport size, devicePixelRatio, touch capability, and safe-area
+    insets so the server can size that session; ongoing snapshots carry the
+    viewport for re-layout on resize/rotation/URL-bar collapse. The canvas
+    is sized in exact scene px (never CSS-stretched), and the stage uses
+    touch-action: manipulation so iOS taps stay gesture-owned without the
+    double-tap zoom delay.
+    """
+    from luvatrix_core.platform.web.remote_server import build_remote_client
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "client"
+        build_remote_client(out)
+        glue = (out / "client.js").read_text(encoding="utf-8")
+        assert '"type": "hello"' in glue, "client must hello-report device metrics on connect"
+        assert "visualViewport" in glue, "viewport metrics come from visualViewport"
+        assert "safe-area-inset-top" in glue, "safe-area insets must be probed and reported"
+        assert "maxTouchPoints" in glue, "touch capability must be reported"
+        assert "snapshot.viewport" in glue, "snapshots must carry the viewport for re-layout"
+        assert "style.width" in glue, "canvas CSS must be sized in exact scene px"
+        html = (out / "index.html").read_text(encoding="utf-8")
+        assert "touch-action: manipulation" in html, "stage must allow gesture-owned taps"
