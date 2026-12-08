@@ -355,3 +355,43 @@ def test_serve_web_remote_serves_built_client_page(tmp_path: Path) -> None:
     assert response.status == 200, response.status
     assert "stage" in body, "client page does not mount the canvas stage"
     assert "pyodide" not in body.lower(), "served client page must stay Pyodide-free"
+
+def test_composer_value_survives_key_event_reapplication(tmp_path: Path) -> None:
+    """iOS ships committed text (composer_value) next to double-fired key events.
+
+    The shim re-applies the payload through ``apply_hdi_events`` once for the
+    full snapshot and again for the key-event pass; that second pass must not
+    wipe the composer_value the first pass just set (the presence guard).
+    """
+    from luvatrix_core.platform.web.python_shim.luvatrix.app import BrowserAppContext, InputManager
+
+    app_dir = _write_fixture_app(tmp_path)
+    server = RemoteSceneServer(app_dir)
+    server.tick(0.016)
+    server.push_input(
+        {
+            "composer_value": "ab",
+            "key_events": [
+                {"key": "a", "state": "down"},
+                {"key": "a", "state": "down"},
+                {"key": "b", "state": "down"},
+            ],
+        }
+    )
+    server.tick(0.016)
+    ctx = BrowserAppContext(
+        width=1,
+        height=1,
+        input_provider=lambda: dict(server.target._input_payload),
+        manifest={},
+    )
+    manager = InputManager(ctx)
+    state = manager.snapshot()
+    assert getattr(state, "composer_value", None) == "ab"
+
+    # A blurred proxy ships composer_value=null -> the app falls back to keys.
+    server.push_input({"composer_value": None, "key_events": [{"key": "c", "state": "down"}]})
+    server.tick(0.016)
+    state = manager.snapshot()
+    assert getattr(state, "composer_value", None) is None
+    assert str(getattr(state, "key_last", "")) == "c"

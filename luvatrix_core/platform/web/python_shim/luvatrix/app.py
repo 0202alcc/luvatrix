@@ -72,6 +72,10 @@ class InputState:
     key_state: str = ""
     keys_down: list[str] | None = None
     key_events: list[dict[str, object]] = field(default_factory=list)
+    # Ground-truth composer text from the client's keyboard proxy (mobile OS
+    # keyboards double-fire keydowns via autocorrect/predictive inserts; the
+    # proxy input's committed value is authoritative over raw key events).
+    composer_value: str | None = None
 
     @property
     def pointer(self) -> tuple[float, float]:
@@ -199,6 +203,12 @@ def apply_hdi_events(state: InputState, events: list[object]) -> InputState:
         state.scroll_y = float(payload.get("scroll_y", 0.0) or 0.0)
         state.key_last = str(payload.get("key_last", "") or "")
         state.key_state = str(payload.get("key_state", "") or "")
+        # Presence-guarded: the key-event follow-up pass (line ~260) reuses
+        # this applier with payloads that lack the key and must not wipe a
+        # value the snapshot pass just set.
+        if "composer_value" in payload:
+            composer_value = payload.get("composer_value")
+            state.composer_value = str(composer_value) if isinstance(composer_value, str) else None
         keys_down = payload.get("keys_down")
         if isinstance(keys_down, list):
             state.keys_down = [str(k) for k in keys_down]

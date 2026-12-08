@@ -208,6 +208,19 @@ const tapIndicator = tapDev
 // Hidden input so a composer tap raises the mobile OS keyboard: the server
 // reports focusInput when the app focuses the scene composer.
 const keyboard = createKeyboardProxy();
+// The OS keyboard's committed text is ground truth: iOS Safari double-fires
+// keydowns through autocorrect/predictive inserts, and raw key events cannot
+// be trusted for text. The app prefers this value when present.
+// Enter must still ship the PRE-Enter value alongside the Enter key event
+// (that pair IS the submit); the proxy then restarts empty for the next
+// draft, so chars typed right after Enter never join the submitted text.
+let pendingSubmitValue = null;
+window.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && keyboard) {
+    pendingSubmitValue = keyboard.value();
+    keyboard.setValue("");
+  }
+});
 const focusInputEl = document.getElementById("focus-proxy") || null;
 
 const ws = new WebSocket(
@@ -241,6 +254,16 @@ function sendInput() {
   if (ws.readyState !== 1) return;
   const snapshot = input.snapshot();
   snapshot.key_events = snapshot.key_events || [];
+  if (keyboard) {
+    // Always ship the key: string while focused, null when blurred, so a
+    // stale value can never linger server-side and overwrite app state.
+    snapshot.composer_value =
+      pendingSubmitValue !== null
+        ? pendingSubmitValue
+        : document.activeElement === keyboard.el
+          ? keyboard.value()
+          : null;
+  }
   if (tapIndicator && (snapshot.left_clicked || snapshot.touch_count > 0)) {
     // Show the post-transform point the hit-test actually received.
     tapIndicator.register(snapshot.mouse_x, snapshot.mouse_y, {
@@ -251,6 +274,7 @@ function sendInput() {
   // Events ship exactly once: drain the queue the same tick it was read, so
   // the next send cannot replay a key that already reached the server.
   input.endFrame();
+  pendingSubmitValue = null;
 }
 
 // Touch must ship its snapshot in the same tick the adapter recorded it:
