@@ -714,6 +714,10 @@ def run_remote_server(
     app_dir = Path(app_dir)  # the /app/ route joins app_dir with asset paths
 
     class ClientHandler(BaseHTTPRequestHandler):
+        # RFC 6455 requires HTTP/1.1: WebKit (real iOS Safari) rejects a
+        # WebSocket upgrade answered over an HTTP/1.0 status line, which is
+        # BaseHTTPRequestHandler's default protocol_version.
+        protocol_version = "HTTP/1.1"
         # Unbuffered request reads: a buffered rfile would swallow WebSocket
         # frames that arrive in the same TCP segment as the HTTP upgrade.
         rbufsize = 0
@@ -731,6 +735,7 @@ def run_remote_server(
                 target = (app_dir / rel).resolve()
                 if not target.is_file() or app_dir.resolve() not in target.parents:
                     self.send_response(404)
+                    self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
                 self._serve_file(target, mimetypes.guess_type(str(target))[0] or "application/octet-stream")
@@ -739,6 +744,7 @@ def run_remote_server(
             target = (client_dir / rel).resolve()
             if client_dir.resolve() not in target.parents or not target.is_file():
                 self.send_response(404)
+                self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
             self._serve_file(target, mimetypes.guess_type(str(target))[0] or "application/octet-stream")
@@ -759,6 +765,7 @@ def run_remote_server(
             key = self.headers.get("Sec-WebSocket-Key")
             if not key:
                 self.send_response(400)
+                self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
             accept = base64.b64encode(
