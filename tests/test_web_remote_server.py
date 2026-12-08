@@ -324,3 +324,17 @@ def test_frames_stream_without_client_input(tmp_path: Path) -> None:
         assert len(frames) >= 3, f"expected continuous ticks, got {len(frames)} frames"
     finally:
         client.close()
+
+
+def test_serve_web_remote_serves_built_client_page(tmp_path: Path) -> None:
+    import http.client
+
+    port = _start_remote_server(_write_fixture_app(tmp_path))
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    conn.request("GET", "/")
+    response = conn.getresponse()
+    body = response.read().decode("utf-8")
+    conn.close()
+    assert response.status == 200, response.status
+    assert "stage" in body, "client page does not mount the canvas stage"
+    assert "pyodide" not in body.lower(), "served client page must stay Pyodide-free"

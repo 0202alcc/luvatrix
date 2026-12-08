@@ -305,6 +305,7 @@ def run_remote_server(
     import mimetypes
 
     client_dir = Path(__file__).with_name(REMOTE_CLIENT_DIR)
+    build_remote_client(client_dir)
 
     class ClientHandler(BaseHTTPRequestHandler):
         # Unbuffered request reads: a buffered rfile would swallow WebSocket
