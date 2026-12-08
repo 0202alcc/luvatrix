@@ -435,7 +435,7 @@ test("canvas renderer strokes rounded rect when stroke floats present", () => {
     strings: [],
   });
 
-  assert.deepEqual(calls, ["fill", ["stroke", "rgba(190, 192, 191, 1)", 2]]);
+  assert.deepEqual(calls, [["fill"], ["stroke", "rgba(190, 192, 191, 1)", 2]]);
 });
 
 test("canvas renderer honors explicit line height and letter spacing", () => {
@@ -446,7 +446,7 @@ test("canvas renderer honors explicit line height and letter spacing", () => {
     textBaseline: "",
     letterSpacing: "",
     measureText: (text) => ({ width: text.length * 10 }),
-    fillText: (...args) => calls.push([...args]),
+    fillText: (...args) => calls.push([...args, ctx.letterSpacing]),
     fillRect: () => {},
     beginPath: () => {},
     arc: () => {},
@@ -463,10 +463,9 @@ test("canvas renderer honors explicit line height and letter spacing", () => {
     strings: ["aaa bb ccc dddd", "system"],
   });
 
-  assert.equal(ctx.letterSpacing, "-2px");
   assert.deepEqual(calls, [
-    ["aaa bb", 5, 7],
-    ["ccc", 5, 31],
-    ["dddd", 5, 55],
+    ["aaa bb", 5, 7, "-2px"],
+    ["ccc", 5, 31, "-2px"],
+    ["dddd", 5, 55, "-2px"],
   ]);
 });

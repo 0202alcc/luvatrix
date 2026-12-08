@@ -22,6 +22,7 @@ export const OPCODES = Object.freeze({
   ROUNDED_CUBOID_3D: 21,
   IMAGE_3D: 22,
   IMAGE: 23,
+  SHADOW: 24,
 });
 
 export const SHADERS = Object.freeze({

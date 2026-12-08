@@ -90,14 +90,20 @@ class RoundedRectNode:
     radius: float
     color_rgba: tuple[int, int, int, int]
     z_index: int = 0
+    stroke_rgba: tuple[int, int, int, int] = (0, 0, 0, 0)
+    stroke_width: float = 0.0
 
     def __post_init__(self) -> None:
         _validate_rect(self.x, self.y, self.width, self.height)
         radius = _finite(self.radius, "radius")
         if radius < 0:
             raise ValueError("radius must be >= 0")
+        stroke_width = _finite(self.stroke_width, "stroke_width")
+        if stroke_width < 0:
+            raise ValueError("stroke_width must be >= 0")
         object.__setattr__(self, "radius", radius)
         object.__setattr__(self, "color_rgba", _rgba(self.color_rgba))
+        object.__setattr__(self, "stroke_rgba", _rgba(self.stroke_rgba))
 
 
 @dataclass(frozen=True)
@@ -135,13 +141,18 @@ class TextNode:
     max_width_px: float | None = None
     rotation_deg: float = 0.0
     cache_key: str | None = None
+    line_height_px: float | None = None
+    letter_spacing_px: float = 0.0
 
     def __post_init__(self) -> None:
         if self.font_size_px <= 0:
             raise ValueError("font_size_px must be > 0")
         if self.max_width_px is not None and self.max_width_px <= 0:
             raise ValueError("max_width_px must be > 0 when provided")
+        if self.line_height_px is not None and self.line_height_px <= 0:
+            raise ValueError("line_height_px must be > 0 when provided")
         _finite(self.rotation_deg, "rotation_deg")
+        _finite(self.letter_spacing_px, "letter_spacing_px")
         object.__setattr__(self, "color_rgba", _rgba(self.color_rgba))
 
 
@@ -526,6 +537,43 @@ class ImageNode:
 
 
 @dataclass(frozen=True)
+class ShadowNode:
+    """One box-shadow layer: a rounded-rect silhouette drawn beneath its box.
+
+    ``blur_radius`` follows CSS/Figma semantics (gaussian falloff);
+    ``spread`` grows (positive) or shrinks (negative) the silhouette.
+    Multi-layer shadows emit one node per layer, before their box.
+    """
+
+    x: float
+    y: float
+    width: float
+    height: float
+    radius: float
+    color_rgba: tuple[int, int, int, int]
+    offset_x: float = 0.0
+    offset_y: float = 0.0
+    blur_radius: float = 0.0
+    spread: float = 0.0
+    z_index: int = 0
+
+    def __post_init__(self) -> None:
+        _validate_rect(self.x, self.y, self.width, self.height)
+        radius = _finite(self.radius, "radius")
+        if radius < 0:
+            raise ValueError("radius must be >= 0")
+        blur = _finite(self.blur_radius, "blur_radius")
+        if blur < 0:
+            raise ValueError("blur_radius must be >= 0")
+        object.__setattr__(self, "radius", radius)
+        object.__setattr__(self, "blur_radius", blur)
+        object.__setattr__(self, "offset_x", _finite(self.offset_x, "offset_x"))
+        object.__setattr__(self, "offset_y", _finite(self.offset_y, "offset_y"))
+        object.__setattr__(self, "spread", _finite(self.spread, "spread"))
+        object.__setattr__(self, "color_rgba", _rgba(self.color_rgba))
+
+
+@dataclass(frozen=True)
 class SvgNode:
     svg_markup: str
     x: float
@@ -580,6 +628,7 @@ SceneNode: TypeAlias = (
     | Horizon3DNode
     | Text3DNode
     | ImageNode
+    | ShadowNode
     | SvgNode
     | CpuLayerNode
 )

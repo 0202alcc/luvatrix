@@ -276,7 +276,7 @@ class FigmaSceneMappingTests(unittest.TestCase):
                 RoundedRectNode,  # badge
             ],
         )
-        z_indices = [node.z_index for node in nodes]
+        z_indices = [node.z_index for node in nodes if hasattr(node, "z_index")]
         self.assertEqual(z_indices, sorted(z_indices))
 
     def test_mapped_z_order_puts_shadows_beneath_their_box(self) -> None:
@@ -699,7 +699,11 @@ class WebCommandBufferEncodingTests(unittest.TestCase):
 
     def test_image_node_encodes_image_opcode_with_asset(self) -> None:
         encoded = encode_scene_frame(
-            _frame_for((ImageNode(image_id="assets/icons/send.svg", x=0, y=0, width=16, height=16)))
+            _frame_for(
+                (
+                    ImageNode(image_id="assets/icons/send.svg", x=0, y=0, width=16, height=16),
+                )
+            )
         )
         self.assertEqual(encoded.headers[0], OP_IMAGE)
         self.assertEqual(encoded.floats, [0.0, 0.0, 16.0, 16.0, 1.0])

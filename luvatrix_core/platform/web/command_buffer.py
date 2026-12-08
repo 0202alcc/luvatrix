@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from luvatrix_core.core.scene_graph import Camera3DNode, CircleNode, ClearNode, Cube3DNode, Cuboid3DNode, DotGrid3DNode, DotPlane3DNode, GroundPlane3DNode, Horizon3DNode, Image3DNode, InfiniteDotPlane3DNode, InfiniteGrid3DNode, InfiniteGround3DNode, Line3DNode, Model3DNode, RectNode, RoundedCuboid3DNode, RoundedRectNode, SceneFrame, ShaderRectNode, Sphere3DNode, Text3DNode, TextNode
+from luvatrix_core.core.scene_graph import Camera3DNode, CircleNode, ClearNode, Cube3DNode, Cuboid3DNode, DotGrid3DNode, DotPlane3DNode, GroundPlane3DNode, Horizon3DNode, Image3DNode, ImageNode, InfiniteDotPlane3DNode, InfiniteGrid3DNode, InfiniteGround3DNode, Line3DNode, Model3DNode, RectNode, RoundedCuboid3DNode, RoundedRectNode, SceneFrame, ShaderRectNode, ShadowNode, Sphere3DNode, Text3DNode, TextNode
 
 
 OP_CLEAR = 1
@@ -27,6 +27,8 @@ OP_ROUNDED_RECT = 19
 OP_MODEL_3D = 20
 OP_ROUNDED_CUBOID_3D = 21
 OP_IMAGE_3D = 22
+OP_IMAGE = 23
+OP_SHADOW = 24
 
 SHADER_IDS = {
     "solid": 1,
@@ -80,10 +82,67 @@ class CommandBufferBuilder:
         self.headers.extend([OP_RECT, start, len(values), 0])
         self.floats.extend(values)
 
-    def rounded_rect(self, *, x: float, y: float, width: float, height: float, radius: float, color_rgba: tuple[int, int, int, int]) -> None:
+    def rounded_rect(
+        self,
+        *,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        radius: float,
+        color_rgba: tuple[int, int, int, int],
+        stroke_rgba: tuple[int, int, int, int] = (0, 0, 0, 0),
+        stroke_width: float = 0.0,
+    ) -> None:
         start = len(self.floats)
-        values = [float(x), float(y), float(width), float(height), float(radius), *_rgba_floats(color_rgba)]
+        values = [
+            float(x),
+            float(y),
+            float(width),
+            float(height),
+            float(radius),
+            *_rgba_floats(color_rgba),
+            *_rgba_floats(stroke_rgba),
+            float(stroke_width),
+        ]
         self.headers.extend([OP_ROUNDED_RECT, start, len(values), 0])
+        self.floats.extend(values)
+
+    def shadow(
+        self,
+        *,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        radius: float,
+        color_rgba: tuple[int, int, int, int],
+        offset_x: float = 0.0,
+        offset_y: float = 0.0,
+        blur_radius: float = 0.0,
+        spread: float = 0.0,
+    ) -> None:
+        start = len(self.floats)
+        values = [
+            float(x),
+            float(y),
+            float(width),
+            float(height),
+            float(radius),
+            *_rgba_floats(color_rgba),
+            float(offset_x),
+            float(offset_y),
+            float(blur_radius),
+            float(spread),
+        ]
+        self.headers.extend([OP_SHADOW, start, len(values), 0])
+        self.floats.extend(values)
+
+    def image(self, *, asset: str, x: float, y: float, width: float, height: float, opacity: float = 1.0) -> None:
+        asset_id = self._intern(asset)
+        start = len(self.floats)
+        values = [float(x), float(y), float(width), float(height), float(opacity)]
+        self.headers.extend([OP_IMAGE, start, len(values), asset_id])
         self.floats.extend(values)
 
     def circle(
@@ -119,11 +178,22 @@ class CommandBufferBuilder:
         color_rgba: tuple[int, int, int, int] = (255, 255, 255, 255),
         max_width_px: float | None = None,
         rotation_deg: float = 0.0,
+        line_height_px: float | None = None,
+        letter_spacing_px: float = 0.0,
     ) -> None:
         text_id = self._intern(text)
         font_id = self._intern(font_family)
         start = len(self.floats)
-        values = [float(x), float(y), float(font_size_px), *_rgba_floats(color_rgba), float(max_width_px or 0.0), float(rotation_deg)]
+        values = [
+            float(x),
+            float(y),
+            float(font_size_px),
+            *_rgba_floats(color_rgba),
+            float(max_width_px or 0.0),
+            float(rotation_deg),
+            float(line_height_px or 0.0),
+            float(letter_spacing_px),
+        ]
         self.headers.extend([OP_TEXT, start, len(values), text_id, font_id])
         self.floats.extend(values)
 
@@ -405,7 +475,31 @@ def encode_scene_frame(frame: SceneFrame) -> EncodedCommandBuffer:
         elif isinstance(node, RectNode):
             builder.rect(x=node.x, y=node.y, width=node.width, height=node.height, color_rgba=node.color_rgba)
         elif isinstance(node, RoundedRectNode):
-            builder.rounded_rect(x=node.x, y=node.y, width=node.width, height=node.height, radius=node.radius, color_rgba=node.color_rgba)
+            builder.rounded_rect(
+                x=node.x,
+                y=node.y,
+                width=node.width,
+                height=node.height,
+                radius=node.radius,
+                color_rgba=node.color_rgba,
+                stroke_rgba=node.stroke_rgba,
+                stroke_width=node.stroke_width,
+            )
+        elif isinstance(node, ShadowNode):
+            builder.shadow(
+                x=node.x,
+                y=node.y,
+                width=node.width,
+                height=node.height,
+                radius=node.radius,
+                color_rgba=node.color_rgba,
+                offset_x=node.offset_x,
+                offset_y=node.offset_y,
+                blur_radius=node.blur_radius,
+                spread=node.spread,
+            )
+        elif isinstance(node, ImageNode):
+            builder.image(asset=node.image_id, x=node.x, y=node.y, width=node.width, height=node.height)
         elif isinstance(node, CircleNode):
             builder.circle(
                 cx=node.cx,
@@ -425,6 +519,8 @@ def encode_scene_frame(frame: SceneFrame) -> EncodedCommandBuffer:
                 color_rgba=node.color_rgba,
                 max_width_px=node.max_width_px,
                 rotation_deg=node.rotation_deg,
+                line_height_px=node.line_height_px,
+                letter_spacing_px=node.letter_spacing_px,
             )
         elif isinstance(node, Camera3DNode):
             builder.camera3d(

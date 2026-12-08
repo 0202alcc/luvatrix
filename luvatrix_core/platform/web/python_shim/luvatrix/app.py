@@ -34,6 +34,7 @@ OP_MODEL_3D = 20
 OP_ROUNDED_CUBOID_3D = 21
 OP_IMAGE_3D = 22
 OP_IMAGE = 23
+OP_SHADOW = 24
 SHADER_IDS = {"solid": 1, "full_suite_background": 2}
 
 
@@ -405,6 +406,9 @@ class BrowserAppContext:
     def draw_image(self, **kwargs: object) -> None:
         self._require_builder().image(**kwargs)
 
+    def draw_shadow(self, **kwargs: object) -> None:
+        self._require_builder().shadow(**kwargs)
+
     def draw_dot_grid3d(self, **kwargs: object) -> None:
         self._require_builder().dot_grid3d(**kwargs)
 
@@ -516,20 +520,48 @@ class SceneFrame(AbstractContextManager["SceneFrame"]):
         color: tuple[int, int, int, int] | str,
         z_index: int = 0,
         frame: str | None = None,
+        stroke: tuple[int, int, int, int] | str = (0, 0, 0, 0),
+        stroke_width: float = 0.0,
     ) -> None:
         _ = z_index
         rx, ry, rw, rh = self._rect(x, y, width, height, frame=frame)
-        self._ctx.draw_rounded_rect(x=rx, y=ry, width=rw, height=rh, radius=radius, color_rgba=_rgba(color))
+        self._ctx.draw_rounded_rect(x=rx, y=ry, width=rw, height=rh, radius=radius, color_rgba=_rgba(color), stroke_rgba=_rgba(stroke), stroke_width=stroke_width)
+
+    def shadow(
+        self,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        radius: float,
+        color: tuple[int, int, int, int] | str,
+        *,
+        offset_x: float = 0.0,
+        offset_y: float = 0.0,
+        blur_radius: float = 0.0,
+        spread: float = 0.0,
+        z_index: int = 0,
+        frame: str | None = None,
+    ) -> None:
+        _ = z_index
+        if width <= 0 or height <= 0:
+            raise ValueError("width and height must be > 0")
+        if blur_radius < 0.0:
+            raise ValueError("blur_radius must be >= 0")
+        rx, ry, rw, rh = self._rect(x, y, width, height, frame=frame)
+        self._ctx.draw_shadow(x=rx, y=ry, width=rw, height=rh, radius=radius, color_rgba=_rgba(color), offset_x=offset_x, offset_y=offset_y, blur_radius=blur_radius, spread=spread)
 
     def circle(self, *, cx: float, cy: float, radius: float, fill: tuple[int, int, int, int] | str, stroke: tuple[int, int, int, int] | str = (0, 0, 0, 0), stroke_width: float = 0.0, z_index: int = 0, frame: str | None = None) -> None:
         _ = z_index
         rx, ry = self._point(cx, cy, frame=frame)
         self._ctx.draw_circle(cx=rx, cy=ry, radius=radius, fill_rgba=_rgba(fill), stroke_rgba=_rgba(stroke), stroke_width=stroke_width)
 
-    def text(self, text: str, *, x: float, y: float, font_size_px: float = 14.0, color: tuple[int, int, int, int] | str = (255, 255, 255, 255), z_index: int = 0, cache_key: str | None = None, rotation_deg: float = 0.0, frame: str | None = None, font_family: str | None = None, max_width_px: float | None = None) -> None:
+    def text(self, text: str, *, x: float, y: float, font_size_px: float = 14.0, color: tuple[int, int, int, int] | str = (255, 255, 255, 255), z_index: int = 0, cache_key: str | None = None, rotation_deg: float = 0.0, frame: str | None = None, font_family: str | None = None, max_width_px: float | None = None, line_height_px: float | None = None, letter_spacing_px: float = 0.0) -> None:
         _ = z_index, cache_key
         if max_width_px is not None and max_width_px <= 0:
             raise ValueError("max_width_px must be > 0 when provided")
+        if line_height_px is not None and line_height_px <= 0:
+            raise ValueError("line_height_px must be > 0 when provided")
         rx, ry = self._point(x, y, frame=frame)
         self._ctx.draw_text(
             text,
@@ -540,6 +572,8 @@ class SceneFrame(AbstractContextManager["SceneFrame"]):
             color_rgba=_rgba(color),
             max_width_px=max_width_px,
             rotation_deg=rotation_deg,
+            line_height_px=line_height_px,
+            letter_spacing_px=letter_spacing_px,
         )
 
     def image(self, asset: str, *, x: float, y: float, width: float, height: float, opacity: float = 1.0, z_index: int = 0, frame: str | None = None) -> None:
@@ -825,10 +859,16 @@ class CommandBufferBuilder:
         self.headers.extend([OP_RECT, start, len(values), 0])
         self.floats.extend(values)
 
-    def rounded_rect(self, *, x: float, y: float, width: float, height: float, radius: float, color_rgba: tuple[int, int, int, int]) -> None:
+    def rounded_rect(self, *, x: float, y: float, width: float, height: float, radius: float, color_rgba: tuple[int, int, int, int], stroke_rgba: tuple[int, int, int, int] = (0, 0, 0, 0), stroke_width: float = 0.0) -> None:
         start = len(self.floats)
-        values = [float(x), float(y), float(width), float(height), float(radius), *_rgba_floats(color_rgba)]
+        values = [float(x), float(y), float(width), float(height), float(radius), *_rgba_floats(color_rgba), *_rgba_floats(stroke_rgba), float(stroke_width)]
         self.headers.extend([OP_ROUNDED_RECT, start, len(values), 0])
+        self.floats.extend(values)
+
+    def shadow(self, *, x: float, y: float, width: float, height: float, radius: float, color_rgba: tuple[int, int, int, int], offset_x: float = 0.0, offset_y: float = 0.0, blur_radius: float = 0.0, spread: float = 0.0) -> None:
+        start = len(self.floats)
+        values = [float(x), float(y), float(width), float(height), float(radius), *_rgba_floats(color_rgba), float(offset_x), float(offset_y), float(blur_radius), float(spread)]
+        self.headers.extend([OP_SHADOW, start, len(values), 0])
         self.floats.extend(values)
 
     def circle(self, *, cx: float, cy: float, radius: float, fill_rgba: tuple[int, int, int, int], stroke_rgba: tuple[int, int, int, int] = (0, 0, 0, 0), stroke_width: float = 0.0) -> None:
@@ -837,11 +877,11 @@ class CommandBufferBuilder:
         self.headers.extend([OP_CIRCLE, start, len(values), 0])
         self.floats.extend(values)
 
-    def text(self, text: str, *, x: float, y: float, font_family: str = "Comic Mono", font_size_px: float = 14.0, color_rgba: tuple[int, int, int, int] = (255, 255, 255, 255), max_width_px: float | None = None, rotation_deg: float = 0.0) -> None:
+    def text(self, text: str, *, x: float, y: float, font_family: str = "Comic Mono", font_size_px: float = 14.0, color_rgba: tuple[int, int, int, int] = (255, 255, 255, 255), max_width_px: float | None = None, rotation_deg: float = 0.0, line_height_px: float | None = None, letter_spacing_px: float = 0.0) -> None:
         text_id = self._intern(text)
         font_id = self._intern(font_family)
         start = len(self.floats)
-        values = [float(x), float(y), float(font_size_px), *_rgba_floats(color_rgba), float(max_width_px or 0.0), float(rotation_deg)]
+        values = [float(x), float(y), float(font_size_px), *_rgba_floats(color_rgba), float(max_width_px or 0.0), float(rotation_deg), float(line_height_px or 0.0), float(letter_spacing_px)]
         self.headers.extend([OP_TEXT, start, len(values), text_id, font_id])
         self.floats.extend(values)
 

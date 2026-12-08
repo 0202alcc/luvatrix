@@ -50,6 +50,25 @@ export class CanvasRenderer {
         roundedRectPath(this.ctx, a[0], a[1], a[2], a[3], a[4]);
         this.ctx.fillStyle = cssRgba(a, 5);
         this.ctx.fill();
+        const strokeWidth = a.length > 13 ? Number(a[13] || 0) : 0;
+        if (strokeWidth > 0 && a.length > 12 && a[12] > 0) {
+          this.ctx.strokeStyle = cssRgba(a, 9);
+          this.ctx.lineWidth = strokeWidth;
+          this.ctx.stroke();
+        }
+      } else if (command.opcode === OPCODES.SHADOW) {
+        const offsetX = a.length > 9 ? Number(a[9] || 0) : 0;
+        const offsetY = a.length > 10 ? Number(a[10] || 0) : 0;
+        const blur = a.length > 11 ? Number(a[11] || 0) : 0;
+        this.ctx.save();
+        if (typeof this.ctx.filter === "string") {
+          this.ctx.filter = `blur(${blur}px)`;
+        }
+        this.ctx.beginPath();
+        roundedRectPath(this.ctx, a[0] + offsetX, a[1] + offsetY, a[2], a[3], a[4]);
+        this.ctx.fillStyle = cssRgba(a, 5);
+        this.ctx.fill();
+        this.ctx.restore();
       } else if (command.opcode === OPCODES.CIRCLE) {
         this.ctx.beginPath();
         this.ctx.arc(a[0], a[1], a[2], 0, Math.PI * 2);
@@ -66,7 +85,12 @@ export class CanvasRenderer {
         this.ctx.fillStyle = cssRgba(a, 3);
         const maxWidth = Number(a[7] || 0);
         const rotationDeg = Number(a[8] || 0);
-        const lineHeight = Number(a[2]) * 1.2;
+        const explicitLineHeight = a.length > 9 ? Number(a[9] || 0) : 0;
+        const lineHeight = explicitLineHeight > 0 ? explicitLineHeight : Number(a[2]) * 1.2;
+        const letterSpacing = a.length > 10 ? Number(a[10] || 0) : 0;
+        if (letterSpacing !== 0 && typeof this.ctx.letterSpacing === "string") {
+          this.ctx.letterSpacing = `${letterSpacing}px`;
+        }
         const lines = maxWidth > 0 ? wrapTextLines(this.ctx, command.text, maxWidth) : [command.text];
         if (rotationDeg) {
           this.ctx.save();
@@ -76,6 +100,9 @@ export class CanvasRenderer {
           this.ctx.restore();
         } else {
           lines.forEach((line, index) => this.ctx.fillText(line, a[0], a[1] + index * lineHeight));
+        }
+        if (letterSpacing !== 0 && typeof this.ctx.letterSpacing === "string") {
+          this.ctx.letterSpacing = "0px";
         }
       } else if (command.opcode === OPCODES.IMAGE) {
         const entry = this.imageEntry(command.asset);
