@@ -6,11 +6,18 @@ silhouette (Spotify Light's pill thumb, round 28) shows whatever is behind
 it at the transparent pixels. The CPU rasterizer must composite the same
 way — a straight copy paints the clipped corners' stale RGB and the two
 render paths diverge.
+
+The public draw path (App.scene_frame -> SceneFrame paints) must reach the
+same CPU raster primitives the scene graph already renders: shadow layers,
+image payloads, and the #411 text placement model (vertical/horizontal
+centering, weight-hinted font files) mirrored here as end-to-end probes.
 """
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
+from luvatrix_core.core.font_fallback import fallback_font_paths
 from luvatrix_core.core.scene_graph import (
     CpuLayerNode,
     RectNode,
@@ -67,3 +74,162 @@ class TestLayerAlphaBlending:
         img = rasterize_scene_frame(_frame(nodes))
         lum = int(img[0, 0, :3].sum()) / 3
         assert 120 <= lum <= 135, f"black at half alpha over white must land mid-gray, got {lum}"
+
+
+class _NoopHDISource:
+    def poll(self, window_active: bool, ts_ns: int) -> list:
+        return []
+
+
+def _public_scene_app(width: int, height: int):
+    """An app whose scene draws land in a real SceneGraphBuffer."""
+    from luvatrix.app import App
+    from luvatrix_core.core.app_runtime import AppRuntime
+    from luvatrix_core.core.hdi_thread import HDIThread
+    from luvatrix_core.core.scene_graph import SceneGraphBuffer
+    from luvatrix_core.core.sensor_manager import SensorManagerThread
+    from luvatrix_core.core.window_matrix import WindowMatrix
+
+    scene_buffer = SceneGraphBuffer()
+    ctx = AppRuntime(
+        matrix=WindowMatrix(width, height),
+        hdi=HDIThread(source=_NoopHDISource()),
+        sensor_manager=SensorManagerThread(providers={}),
+    ).build_context({"window.write"})
+    ctx.scene_buffer = scene_buffer
+    app = App()
+    app.init(ctx)
+    return app, scene_buffer
+
+
+def _render_public(app, scene_buffer):
+    latest = scene_buffer.latest_frame()
+    assert latest is not None, "scene frame never finalized"
+    return np.asarray(rasterize_scene_frame(latest))
+
+
+def _ink_top(image):
+    ink = (image[:, :, :3] < 200).any(axis=2)
+    rows, _cols = ink.nonzero()
+    return int(rows.min())
+
+
+def _ink_left(image):
+    ink = (image[:, :, :3] < 200).any(axis=2)
+    _rows, cols = ink.nonzero()
+    return int(cols.min())
+
+
+class TestPublicScenePaintPath:
+    """The core SceneFrame paints must render on the CPU reference target."""
+
+    def test_public_shadow_darkens_area_below_the_box(self):
+        app, scene_buffer = _public_scene_app(400, 300)
+        with app.scene_frame(clear=(255, 255, 255, 255)) as frame:
+            frame.shadow(100, 100, 100, 40, 8.0, (0, 0, 0, 90), offset_y=8.0, blur_radius=6.0)
+            frame.rounded_rect(x=100, y=100, width=100, height=40, radius=8.0, color=(255, 255, 255, 255))
+        render = _render_public(app, scene_buffer)
+        below_box = render[100 + 40 + 4, 100 + 50]
+        above_shadow = render[100 - 20, 100 + 50]
+        assert int(below_box[0]) < 250, "shadow should darken pixels below the box"
+        assert int(above_shadow[0]) > 250, "pixels far above the shadow stay clean"
+
+    def test_public_image_paints_payload_and_noops_without_one(self):
+        payload = np.zeros((2, 2, 4), dtype=np.uint8)
+        payload[:, :] = (200, 100, 50, 255)
+
+        app, scene_buffer = _public_scene_app(8, 8)
+        with app.scene_frame(clear=(0, 0, 0, 255)) as frame:
+            frame.image("tile.png", x=2, y=2, width=2, height=2, rgba=payload)
+        painted = _render_public(app, scene_buffer)
+        assert tuple(int(v) for v in painted[2, 2, :3]) == (200, 100, 50)
+
+        app, scene_buffer = _public_scene_app(8, 8)
+        with app.scene_frame(clear=(0, 0, 0, 255)) as frame:
+            frame.image("tile.png", x=2, y=2, width=2, height=2)
+        skipped = _render_public(app, scene_buffer)
+        assert tuple(int(v) for v in skipped[2, 2, :3]) == (0, 0, 0), \
+            "a geometry-only image node must no-op on the CPU target"
+
+    @pytest.mark.skipif(not fallback_font_paths(), reason="no fallback fonts on this host")
+    def test_public_text_vertical_centering_places_ink_around_box_center(self):
+        app, scene_buffer = _public_scene_app(400, 300)
+        with app.scene_frame(clear=(255, 255, 255, 255)) as frame:
+            frame.text(
+                "WW", x=20, y=40, font_size_px=24, color=(0, 0, 0, 255),
+                line_height_px=32.0, align_vertical="TOP", box_height_px=60.0,
+            )
+        top = _render_public(app, scene_buffer)
+
+        app, scene_buffer = _public_scene_app(400, 300)
+        with app.scene_frame(clear=(255, 255, 255, 255)) as frame:
+            frame.text(
+                "WW", x=20, y=40, font_size_px=24, color=(0, 0, 0, 255),
+                line_height_px=32.0, align_vertical="CENTER", box_height_px=60.0,
+            )
+        centered = _render_public(app, scene_buffer)
+
+        assert 43 < _ink_top(top) < 52
+        # Figma centers the line box with half-leading over the font's own
+        # line height, mirroring the #411 probe's tolerance band.
+        assert 55 < _ink_top(centered) < 75
+
+    @pytest.mark.skipif(not fallback_font_paths(), reason="no fallback fonts on this host")
+    def test_public_text_horizontal_centering_places_ink_around_box_center(self):
+        app, scene_buffer = _public_scene_app(400, 300)
+        with app.scene_frame(clear=(255, 255, 255, 255)) as frame:
+            frame.text("WW", x=20, y=40, font_size_px=24, color=(0, 0, 0, 255),
+                       align_horizontal="LEFT", box_width_px=300.0)
+        left = _render_public(app, scene_buffer)
+
+        app, scene_buffer = _public_scene_app(400, 300)
+        with app.scene_frame(clear=(255, 255, 255, 255)) as frame:
+            frame.text("WW", x=20, y=40, font_size_px=24, color=(0, 0, 0, 255),
+                       align_horizontal="CENTER", box_width_px=300.0)
+        centered = _render_public(app, scene_buffer)
+
+        assert _ink_left(left) == 20
+        assert 110 < _ink_left(centered) < 160
+
+    @pytest.mark.skipif(not fallback_font_paths(), reason="no fallback fonts on this host")
+    def test_public_text_font_weight_resolves_weight_hinted_files(self):
+        import os
+        import shutil
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        from luvatrix_core.core import font_fallback as ff
+        from luvatrix_core.core import scene_rasterizer
+
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as raw_dir:
+            font_dir = Path(raw_dir)
+            source = root / "assets" / "fonts" / "Phosphor.ttf"
+            shutil.copyfile(source, font_dir / "ParityFamily-Regular.ttf")
+            shutil.copyfile(source, font_dir / "ParityFamily-Bold.ttf")
+
+            with mock.patch.dict(os.environ, {"LUVATRIX_FONT_DIRS": str(font_dir)}):
+                ff._CHAIN_CACHE.clear()
+                scene_rasterizer._TEXT_MASK_CACHE.clear()
+                real_get_chain = ff.get_font_chain
+                resolved: list[object] = []
+
+                def spy(family, size, weight=400):
+                    chain = real_get_chain(family, size, weight=weight)
+                    resolved.append(chain)
+                    return chain
+
+                app, scene_buffer = _public_scene_app(400, 300)
+                with app.scene_frame(clear=(255, 255, 255, 255)) as frame:
+                    frame.text("W", x=10, y=10, font_size_px=24, color=(0, 0, 0, 255),
+                              font_family="ParityFamily", font_weight=700)
+                    with mock.patch.object(ff, "get_font_chain", spy):
+                        _render_public(app, scene_buffer)
+                ff._CHAIN_CACHE.clear()
+                scene_rasterizer._TEXT_MASK_CACHE.clear()
+
+            assert resolved, "the raster must resolve a font chain for the drawn text"
+            bold_path = Path(getattr(resolved[0].primary.pil, "path", ""))
+            assert bold_path.name == "ParityFamily-Bold.ttf", \
+                "font_weight=700 through the public path must pick the weight-hinted file"
