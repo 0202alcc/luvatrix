@@ -34,8 +34,16 @@ from luvatrix import __version__
 from luvatrix_core import accel
 from luvatrix_core.core.app_runtime import AppRuntime
 from luvatrix_core.core.coordinates import CoordinateFrameRegistry
+from luvatrix_core.core.figma_scene import FigmaSceneMapping, draw_figma_scene
 from luvatrix_core.core.hdi_thread import HDIEvent, HDIThread
-from luvatrix_core.core.scene_graph import RectNode, SceneGraphBuffer, TextNode
+from luvatrix_core.core.scene_graph import (
+    ImageNode,
+    RectNode,
+    SceneGraphBuffer,
+    SceneFrame as SceneGraphFrame,
+    ShadowNode,
+    TextNode,
+)
 from luvatrix_core.core.sensor_manager import SensorManagerThread
 from luvatrix_core.core.window_matrix import WindowMatrix
 
@@ -974,6 +982,241 @@ class LuvatrixPublicAppApiTests(unittest.TestCase):
         self.assertIn("name: uvx-published-smoke (${{ matrix.os }})", workflow)
         self.assertIn("ubuntu-latest", workflow)
         self.assertIn("macos-latest", workflow)
+
+
+class LuvatrixPublicScenePaintSurfaceTests(unittest.TestCase):
+    """Core SceneFrame image/shadow paints and text extensions (NATIVE-01).
+
+    The web shim grew `image`/`shadow` and extended-text parameters in the
+    figma chain; the core scene draw path must offer the same contracts so
+    `draw_figma_scene` picks them up natively instead of skipping them with
+    capability warnings. Validation mirrors the web-shim contracts: positive
+    rect, opacity in [0, 1], blur radius >= 0.
+    """
+
+    def _scene_app(self) -> tuple[App, SceneGraphBuffer]:
+        scene_buffer = SceneGraphBuffer()
+        ctx = AppRuntime(
+            matrix=WindowMatrix(101, 101),
+            hdi=HDIThread(source=_NoopHDISource()),
+            sensor_manager=SensorManagerThread(providers={}),
+        ).build_context({"window.write"})
+        ctx.scene_buffer = scene_buffer
+        app = App()
+        app.init(ctx)
+        return app, scene_buffer
+
+    def test_scene_frame_image_emits_image_node(self) -> None:
+        app, scene_buffer = self._scene_app()
+
+        with app.scene_frame(clear=(0, 0, 0, 255)) as frame:
+            frame.image("assets/icons/send.svg", x=1, y=2, width=16, height=16, z_index=3)
+
+        latest = scene_buffer.latest_frame()
+        self.assertIsNotNone(latest)
+        assert latest is not None
+        image = next(node for node in latest.nodes if isinstance(node, ImageNode))
+        self.assertEqual(image.image_id, "assets/icons/send.svg")
+        self.assertEqual((image.x, image.y, image.width, image.height), (1.0, 2.0, 16.0, 16.0))
+        self.assertEqual(image.z_index, 3)
+        self.assertIsNone(image.rgba)
+
+    def test_scene_frame_image_scales_payload_alpha_by_opacity(self) -> None:
+        app, scene_buffer = self._scene_app()
+        payload = accel.from_sequence([200, 100, 50, 255], (1, 1, 4))
+
+        with app.scene_frame(clear=(0, 0, 0, 255)) as frame:
+            frame.image("assets/tile.png", x=0, y=0, width=1, height=1, rgba=payload, opacity=0.5)
+
+        latest = scene_buffer.latest_frame()
+        assert latest is not None
+        image = next(node for node in latest.nodes if isinstance(node, ImageNode))
+        self.assertEqual(_rgba_at(image.rgba, 0, 0), (200, 100, 50, 128))
+        self.assertEqual(_rgba_at(payload, 0, 0), (200, 100, 50, 255), "caller payload must not be mutated")
+
+    def test_scene_frame_image_opacity_scales_cross_backend_payload(self) -> None:
+        """Bugbot (local pass 1): with the torch accel tier active (the desktop
+        extra), a numpy rgba payload hit the vectorized alpha scale and
+        crashed with an uncaught AttributeError instead of falling back — the
+        documented torch/numpy/accel payload contract must hold on every
+        backend mix."""
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("numpy not available")
+
+        app, scene_buffer = self._scene_app()
+        payload = np.full((1, 1, 4), (200, 100, 50, 255), dtype=np.uint8)
+
+        with app.scene_frame(clear=(0, 0, 0, 255)) as frame:
+            frame.image("assets/tile.png", x=0, y=0, width=1, height=1, rgba=payload, opacity=0.5)
+
+        latest = scene_buffer.latest_frame()
+        assert latest is not None
+        image = next(node for node in latest.nodes if isinstance(node, ImageNode))
+        self.assertEqual(_rgba_at(image.rgba, 0, 0), (200, 100, 50, 128))
+        self.assertEqual(_rgba_at(payload, 0, 0), (200, 100, 50, 255), "caller payload must not be mutated")
+
+    def test_scene_frame_image_validates_web_shim_contract(self) -> None:
+        app, _ = self._scene_app()
+
+        with app.scene_frame(clear=(0, 0, 0, 255)) as frame:
+            for kwargs in (
+                {"asset": "", "x": 1, "y": 2, "width": 4, "height": 4},
+                {"asset": "a.png", "x": 1, "y": 2, "width": 0, "height": 4},
+                {"asset": "a.png", "x": 1, "y": 2, "width": 4, "height": -1},
+                {"asset": "a.png", "x": 1, "y": 2, "width": 4, "height": 4, "opacity": -0.1},
+                {"asset": "a.png", "x": 1, "y": 2, "width": 4, "height": 4, "opacity": 1.1},
+            ):
+                with self.assertRaises(ValueError, msg=str(kwargs)):
+                    frame.image(**kwargs)
+
+    def test_scene_frame_shadow_emits_shadow_node(self) -> None:
+        app, scene_buffer = self._scene_app()
+
+        with app.scene_frame(clear=(0, 0, 0, 255)) as frame:
+            frame.shadow(
+                1,
+                2,
+                100,
+                40,
+                8.0,
+                (0, 0, 0, 90),
+                offset_x=0.0,
+                offset_y=8.0,
+                blur_radius=6.0,
+                spread=-2.0,
+                z_index=5,
+            )
+
+        latest = scene_buffer.latest_frame()
+        assert latest is not None
+        shadow = next(node for node in latest.nodes if isinstance(node, ShadowNode))
+        self.assertEqual((shadow.x, shadow.y, shadow.width, shadow.height), (1.0, 2.0, 100.0, 40.0))
+        self.assertEqual(shadow.radius, 8.0)
+        self.assertEqual(shadow.color_rgba, (0, 0, 0, 90))
+        self.assertEqual((shadow.offset_x, shadow.offset_y, shadow.blur_radius, shadow.spread), (0.0, 8.0, 6.0, -2.0))
+        self.assertEqual(shadow.z_index, 5)
+
+    def test_scene_frame_shadow_validates_web_shim_contract(self) -> None:
+        app, _ = self._scene_app()
+
+        with app.scene_frame(clear=(0, 0, 0, 255)) as frame:
+            for args in (
+                (1, 2, 0, 40, 8.0, (0, 0, 0, 90)),
+                (1, 2, 100, 0, 8.0, (0, 0, 0, 90)),
+                (1, 2, 100, 40, -1.0, (0, 0, 0, 90)),
+            ):
+                with self.assertRaises(ValueError, msg=str(args)):
+                    frame.shadow(*args)
+            with self.assertRaises(ValueError):
+                frame.shadow(1, 2, 100, 40, 8.0, (0, 0, 0, 90), blur_radius=-1.0)
+
+    def test_scene_frame_text_extension_params_reach_text_node(self) -> None:
+        app, scene_buffer = self._scene_app()
+
+        with app.scene_frame(clear=(0, 0, 0, 255)) as frame:
+            frame.text(
+                "hello",
+                x=1,
+                y=2,
+                font_family="Switzer",
+                max_width_px=200.0,
+                line_height_px=32.0,
+                letter_spacing_px=-2.0,
+                font_weight=600,
+                align_horizontal="CENTER",
+                align_vertical="CENTER",
+                box_width_px=488.0,
+                box_height_px=32.0,
+            )
+            frame.text("plain", x=0, y=20)
+
+        latest = scene_buffer.latest_frame()
+        assert latest is not None
+        texts = {node.text: node for node in latest.nodes if isinstance(node, TextNode)}
+        styled = texts["hello"]
+        self.assertEqual(styled.font_family, "Switzer")
+        self.assertEqual(styled.max_width_px, 200.0)
+        self.assertEqual(styled.line_height_px, 32.0)
+        self.assertEqual(styled.letter_spacing_px, -2.0)
+        self.assertEqual(styled.font_weight, 600)
+        self.assertEqual(styled.align_horizontal, "CENTER")
+        self.assertEqual(styled.align_vertical, "CENTER")
+        self.assertEqual(styled.box_width_px, 488.0)
+        self.assertEqual(styled.box_height_px, 32.0)
+        plain = texts["plain"]
+        self.assertIsNone(plain.line_height_px)
+        self.assertEqual(plain.letter_spacing_px, 0.0)
+        self.assertEqual(plain.font_weight, 400)
+        self.assertEqual(plain.align_horizontal, "LEFT")
+        self.assertEqual(plain.align_vertical, "TOP")
+        self.assertIsNone(plain.box_width_px)
+        self.assertIsNone(plain.box_height_px)
+
+    def test_scene_frame_text_extension_params_validate_bounds(self) -> None:
+        app, _ = self._scene_app()
+
+        with app.scene_frame(clear=(0, 0, 0, 255)) as frame:
+            for kwargs in (
+                {"line_height_px": 0.0},
+                {"letter_spacing_px": float("nan")},
+                {"font_weight": 0},
+                {"align_horizontal": "MIDDLE"},
+                {"align_vertical": "JUSTIFIED"},
+                {"box_width_px": 0.0},
+                {"box_height_px": -3.0},
+                {"max_width_px": 0.0},
+            ):
+                with self.assertRaises(ValueError, msg=str(kwargs)):
+                    frame.text("t", x=0, y=0, **kwargs)
+
+    def test_draw_figma_scene_picks_up_core_image_shadow_and_text_natively(self) -> None:
+        mapping = FigmaSceneMapping(
+            frame=SceneGraphFrame(
+                revision=1,
+                logical_width=101,
+                logical_height=101,
+                display_width=101,
+                display_height=101,
+                ts_ns=1,
+                nodes=(
+                    ImageNode(image_id="assets/icons/send.svg", x=1, y=2, width=16, height=16, z_index=1),
+                    ShadowNode(
+                        x=4, y=4, width=40, height=20, radius=6.0,
+                        color_rgba=(0, 0, 0, 90), offset_y=4.0, blur_radius=6.0, z_index=2,
+                    ),
+                    TextNode(
+                        "hello", x=8, y=32, font_size_px=24,
+                        line_height_px=32.0, letter_spacing_px=-1.0, font_weight=600,
+                        align_horizontal="CENTER", align_vertical="CENTER",
+                        box_width_px=80.0, box_height_px=32.0, z_index=3,
+                    ),
+                ),
+            )
+        )
+        app, scene_buffer = self._scene_app()
+
+        with app.scene_frame(clear=(255, 255, 255, 255)) as frame:
+            self.assertTrue(hasattr(frame, "image"), "draw_figma_scene feature-detects image via hasattr")
+            self.assertTrue(hasattr(frame, "shadow"), "draw_figma_scene feature-detects shadow via hasattr")
+            warnings = draw_figma_scene(frame, mapping)
+
+        self.assertEqual(warnings, (), "the core SceneFrame must serve image/shadow natively")
+        latest = scene_buffer.latest_frame()
+        assert latest is not None
+        images = [node for node in latest.nodes if isinstance(node, ImageNode)]
+        shadows = [node for node in latest.nodes if isinstance(node, ShadowNode)]
+        texts = [node for node in latest.nodes if isinstance(node, TextNode)]
+        self.assertEqual(len(images), 1)
+        self.assertEqual(images[0].image_id, "assets/icons/send.svg")
+        self.assertEqual((images[0].x, images[0].y, images[0].width, images[0].height), (1.0, 2.0, 16.0, 16.0))
+        self.assertEqual(len(shadows), 1)
+        self.assertEqual((shadows[0].blur_radius, shadows[0].offset_y), (6.0, 4.0))
+        self.assertEqual(len(texts), 1)
+        self.assertEqual(texts[0].font_weight, 600)
+        self.assertEqual(texts[0].line_height_px, 32.0)
+        self.assertEqual(texts[0].align_horizontal, "CENTER")
 
 
 if __name__ == "__main__":
