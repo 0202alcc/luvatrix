@@ -29,4 +29,5 @@ jobs:
             examples/app_protocol/input_sensor_logger \
             --render macos \
             --ticks 120 \
-            --fps 30
+            --fps 30 \
+            --require-scene-frames
