@@ -98,7 +98,7 @@ GENERATED_PACKAGE_FILES = tuple(path for path in GENERATED_FILES if path.endswit
 # Regeneration hash golden for the fixture (byte-identical generated/).
 # Pinned when the implementation landed; update it only alongside an
 # intentional fixture or emitter change.
-GOLDEN_DIGEST = "SHA256:PENDING-IMPLEMENTATION"
+GOLDEN_DIGEST = "SHA256:a4b3647544f06c27d0da447f15fd0ac8caf885802552576c6353c915af592118"
 
 _BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".ttf", ".otf", ".woff", ".woff2", ".ttc"}
 
@@ -877,9 +877,25 @@ class FigmaCodegenEmissionTests(_GeneratedModuleTestCase):
             self.assertIn(node_id, doc_ids)
 
     def test_every_painted_node_is_anchored_in_emitted_sources(self) -> None:
+        # The expected anchor set is every node painted by ANY compiled
+        # stream: the default mapping plus one mapping per D7 flip variant.
         plan = _plan()
-        source_ids = {paint.source.id.removesuffix(":expanded") for paint in plan.paints}
-        self.assertTrue(source_ids)
+        expected_ids = {paint.source.id.removesuffix(":expanded") for paint in plan.paints}
+        interactions = self._load_generated("interactions")
+        for instance_id, flips in interactions.VARIANT_FLIPS.items():
+            for variant_key in flips.values():
+                properties = dict(part.split("=", 1) for part in variant_key.split(", "))
+                document, root = _fixture_root()
+                override_plan = plan_figma_frame(
+                    root,
+                    assets=FIXTURE_ASSETS,
+                    component_library=build_component_library(document),
+                    variant_overrides={instance_id: properties},
+                )
+                expected_ids |= {
+                    paint.source.id.removesuffix(":expanded") for paint in override_plan.paints
+                }
+        self.assertTrue(expected_ids)
         generated = _compile_fixture()
         sources = "\n".join(
             text
@@ -891,7 +907,7 @@ class FigmaCodegenEmissionTests(_GeneratedModuleTestCase):
             for line in sources.splitlines()
             if line.strip().startswith("# figma `")
         }
-        self.assertEqual(source_ids, anchor_ids)
+        self.assertEqual(expected_ids, anchor_ids)
         document, _ = _fixture_root()
         doc_ids = {node.id for node in document.root.walk()}
         self.assertTrue(anchor_ids.issubset(doc_ids), f"anchors referencing unknown nodes: {anchor_ids - doc_ids}")
@@ -985,9 +1001,8 @@ class FigmaCodegenEmissionTests(_GeneratedModuleTestCase):
         document_data = _fixture_document()
         canvas = document_data["document"]["children"][0]
         frame = canvas["children"][2]
-        press_chip = frame["children"][8]
-        press_chip["interactions"] = [_interaction("ON_CLICK", _change_to("6492:6010"))]
-        press_chip["name"] = "click chip"
+        composer = frame["children"][2]["children"][1]
+        composer["interactions"].append(_interaction("ON_CLICK", _change_to("6492:6010")))
         document = parse_figma_document(document_data)
         generated = compile_figma_app(
             document,
@@ -1001,6 +1016,9 @@ class FigmaCodegenEmissionTests(_GeneratedModuleTestCase):
             any("6492:6010" in warning for warning in generated.warnings),
             generated.warnings,
         )
+        # The resolvable flips for the instance survive the skipped target.
+        self.assertIn("'ON_HOVER': 'State=Hover'", interactions_source)
+        self.assertIn("'ON_CLICK': 'State=Active'", interactions_source)
 
 
 # ── visit-order contract (the oracle is draw_figma_scene) ──────────────────
@@ -1053,12 +1071,18 @@ class FigmaCodegenVisitOrderTests(_GeneratedModuleTestCase):
 
         mapping = _mapping()
         self.assertEqual(screens.CLEAR_COLOR, mapping.frame.nodes[0].color_rgba)
+        clear_node = next(node for node in latest.nodes if isinstance(node, ClearNode))
+        self.assertEqual(clear_node.color_rgba, mapping.frame.nodes[0].color_rgba)
         expected = tuple(
             dataclasses.replace(node, z_index=0)
             for node in mapping.frame.nodes
             if not isinstance(node, ClearNode)
         )
-        actual = tuple(dataclasses.replace(node, z_index=0) for node in latest.nodes)
+        actual = tuple(
+            dataclasses.replace(node, z_index=0)
+            for node in latest.nodes
+            if not isinstance(node, ClearNode)
+        )
         self.assertEqual(actual, expected)
 
 

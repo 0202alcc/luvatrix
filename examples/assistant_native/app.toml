@@ -1,0 +1,15 @@
+app_id = "examples.assistant_native"
+protocol_version = "3"
+entrypoint = "app_main:create"
+required_capabilities = ["window.write"]
+optional_capabilities = ["hdi.keyboard", "hdi.mouse", "hdi.trackpad"]
+
+[display]
+native_width = 390
+native_height = 844
+default_coordinate_frame = "screen_tl"
+title = "Assistant (mobile)"
+
+[render]
+preferred = "scene"
+fallbacks = ["scene", "ui", "matrix"]
