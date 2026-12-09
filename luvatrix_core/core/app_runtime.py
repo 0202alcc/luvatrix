@@ -1605,7 +1605,10 @@ def _scaled_image_payload(rgba: object, opacity: float) -> object:
     try:
         alpha = scaled[:, :, 3]
         scaled[:, :, 3] = accel.to_uint8(accel.round_arr(accel.to_float32(alpha) * opacity))
-    except (TypeError, ValueError, RuntimeError):
+    except (AttributeError, TypeError, ValueError, RuntimeError):
+        # Cross-backend payloads (e.g. numpy arrays under the torch tier)
+        # and non-array objects raise AttributeError here; fall back to the
+        # tolerant per-pixel path instead of failing the draw.
         height, width, _channels = scaled.shape
         for row in range(height):
             for col in range(width):
