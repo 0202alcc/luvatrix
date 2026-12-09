@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import types
 import unittest
 import unittest.mock
@@ -7,7 +8,7 @@ import contextlib
 import ctypes
 import io
 
-from luvatrix_core.core.scene_graph import CircleNode, ClearNode, CpuLayerNode, ImageNode, RectNode, RoundedRectNode, SceneFrame, ShaderRectNode, TextNode
+from luvatrix_core.core.scene_graph import CircleNode, ClearNode, CpuLayerNode, ImageNode, RectNode, RoundedRectNode, SceneFrame, ShaderRectNode, ShadowNode, TextNode
 from luvatrix_core.core.scene_rasterizer import rasterize_scene_frame
 from luvatrix_core.platform.macos import metal_scene_target as mst
 from luvatrix_core.platform.macos.metal_scene_target import (
@@ -276,10 +277,18 @@ class _FakeTexture:
     def __init__(self, width: int, height: int) -> None:
         self.width = width
         self.height = height
-        self.uploads: list[bytes] = []
+        self.uploads: list = []
 
     def replaceRegion_mipmapLevel_withBytes_bytesPerRow_(self, _region, _level, payload, _bpr) -> None:
-        self.uploads.append(bytes(payload))
+        try:
+            data: object = bytes(payload)
+        except TypeError:
+            # iOS uploads hand a raw c_void_p pointer; read the bytes it addresses.
+            try:
+                data = ctypes.string_at(int(payload), self.width * self.height * 4)
+            except Exception:
+                data = None
+        self.uploads.append(data)
 
 
 def _bare_state() -> _MacOSMetalSceneState:
@@ -552,3 +561,436 @@ class MacOSMetalBackingScaleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------
+# NATIVE-02 (figma-native plan): Metal-native paints — ShadowNode gaussian
+# textures (the D2 stretch goal), weight-aware text placement, and payload
+# ImageNode quads in the textured pass. Metal itself cannot run on Linux;
+# these exercise the target's pure helpers against fakes, with the CPU
+# rasterizer as the parity reference. Real-Metal acceptance (shadow texture
+# render on device, glyph atlas placement) rides the macos-gui-smoke lane
+# per the AGENTS.md macOS-renderer-test convention (decision D6).
+# ---------------------------------------------------------------------------
+
+_DEJAVU_MONO = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
+_needs_dejavu = unittest.skipUnless(os.path.exists(_DEJAVU_MONO), "DejaVuSansMono missing")
+
+
+class ShadowNodePassTests(unittest.TestCase):
+    """Shadows ride the textured pass so the z-order planner interleaves them
+    beneath their boxes; the kind-grouped fast path would otherwise paint the
+    shadow over the box it belongs to."""
+
+    @staticmethod
+    def _frame(nodes) -> SceneFrame:
+        return SceneFrame(
+            logical_width=200,
+            logical_height=100,
+            display_width=200,
+            display_height=100,
+            revision=1,
+            ts_ns=1,
+            nodes=tuple(nodes),
+        )
+
+    def test_pass_kind_maps_shadow_to_texture_pass(self):
+        node = ShadowNode(0, 0, 10, 10, 2, (0, 0, 0, 128), blur_radius=4)
+        self.assertEqual(mst._pass_kind_for_node(node), "texture")
+
+    def test_shadow_before_rect_forces_z_ordered_batches(self):
+        frame = self._frame([
+            ShadowNode(10, 10, 60, 20, 4, (0, 0, 0, 90), blur_radius=6, z_index=1),
+            RectNode(0, 0, 100, 40, (1, 2, 3, 255), z_index=2),
+        ])
+        self.assertTrue(_needs_z_ordered_batches(frame))
+
+    def test_shadow_only_frame_stays_on_the_fast_path(self):
+        frame = self._frame([ShadowNode(10, 10, 60, 20, 4, (0, 0, 0, 90), z_index=1)])
+        self.assertFalse(_needs_z_ordered_batches(frame))
+
+
+class _FakeEncoder:
+    """Encoder that records the quad uniforms the textured pass submits."""
+
+    def __init__(self) -> None:
+        self.quads: list[tuple[float, float, float, float]] = []
+        self.textures: list[object] = []
+        self.draws = 0
+
+    def setRenderPipelineState_(self, _state) -> None:
+        pass
+
+    def setFragmentSamplerState_atIndex_(self, _sampler, _index) -> None:
+        pass
+
+    def setVertexBytes_length_atIndex_(self, payload, _length, index) -> None:
+        if index == 0:
+            quad = mst._QuadUniforms.from_buffer_copy(bytes(payload))
+            self.quads.append((quad.x, quad.y, quad.width, quad.height))
+
+    def setFragmentTexture_atIndex_(self, texture, _index) -> None:
+        self.textures.append(texture)
+
+    def drawPrimitives_vertexStart_vertexCount_(self, _prim, _start, _count) -> None:
+        self.draws += 1
+
+
+class TexturedPassDrawTests(unittest.TestCase):
+    """The shared per-node textured-pass draw: text quads carry the placement
+    offset, shadow quads sit at the reference rect, payload images keep the
+    content-keyed texture path, and unimplemented shapes keep the skip."""
+
+    @staticmethod
+    def _frame() -> SceneFrame:
+        return SceneFrame(1, 200, 100, 200, 100, 1, ())
+
+    def test_text_node_draws_at_the_placement_offset(self):
+        enc = _FakeEncoder()
+        state = _bare_state()
+        node = TextNode("WW", 20, 40, font_weight=700)
+        cached = types.SimpleNamespace(texture=object(), width=44, height=26, offset_x=147.5, offset_y=12.5)
+        with unittest.mock.patch.object(mst, "_cached_text_texture", return_value=cached):
+            drawn = mst._draw_texture_node(enc, state, node, self._frame(), scale=1.0)
+        self.assertTrue(drawn)
+        self.assertEqual(len(enc.quads), 1)
+        self.assertEqual(enc.quads[0], (20.0 + 147.5, 40.0 + 12.5, 44.0, 26.0))
+        self.assertIs(enc.textures[0], cached.texture)
+
+    def test_rotated_text_defers_to_the_atlas_pass(self):
+        enc = _FakeEncoder()
+        state = _bare_state()
+        node = TextNode("spin", 0, 0, rotation_deg=90.0)
+        with unittest.mock.patch.object(mst, "_cached_text_texture", return_value=None) as texture:
+            drawn = mst._draw_texture_node(enc, state, node, self._frame(), scale=1.0)
+        self.assertFalse(drawn)
+        texture.assert_not_called()
+
+    def test_shadow_node_draws_a_texture_quad(self):
+        enc = _FakeEncoder()
+        state = _bare_state()
+        node = ShadowNode(100, 100, 80, 30, 8, (10, 10, 10, 90), offset_x=4, offset_y=8, blur_radius=6, spread=2)
+        cached = types.SimpleNamespace(texture=object(), width=104, height=54, margin=10.0)
+        with unittest.mock.patch.object(mst, "_cached_shadow_texture", return_value=cached):
+            drawn = mst._draw_texture_node(enc, state, node, self._frame(), scale=1.0)
+        self.assertTrue(drawn)
+        self.assertEqual(enc.quads[0], (92.0, 96.0, 104.0, 54.0))
+        self.assertIs(enc.textures[0], cached.texture)
+
+    def test_shadow_without_texture_keeps_the_graceful_skip(self):
+        enc = _FakeEncoder()
+        state = _bare_state()
+        node = ShadowNode(0, 0, 10, 10, 2, (0, 0, 0, 128), blur_radius=4)
+        with unittest.mock.patch.object(mst, "_cached_shadow_texture", return_value=None):
+            self.assertFalse(mst._draw_texture_node(enc, state, node, self._frame(), scale=1.0))
+        self.assertEqual(enc.quads, [])
+
+    def test_payload_image_draws_quad_and_geometry_only_image_skips(self):
+        np = __import__("numpy")
+        enc = _FakeEncoder()
+        state = _bare_state()
+        rgba = np.full((4, 6, 4), (9, 9, 9, 255), dtype=np.uint8)
+
+        def fake_dynamic(_state, node):
+            return object() if node.rgba is not None else None
+
+        with unittest.mock.patch.object(mst, "_cached_dynamic_layer_texture", side_effect=fake_dynamic):
+            payload = ImageNode("art", 5, 6, 20, 10, rgba=rgba)
+            geometry_only = ImageNode("art", 5, 6, 20, 10)
+            self.assertTrue(mst._draw_texture_node(enc, state, payload, self._frame(), scale=1.0))
+            self.assertFalse(mst._draw_texture_node(enc, state, geometry_only, self._frame(), scale=1.0))
+        self.assertEqual(len(enc.quads), 1)
+        self.assertEqual(enc.quads[0], (5.0, 6.0, 20.0, 10.0))
+
+    def test_non_texture_kinds_do_not_draw(self):
+        enc = _FakeEncoder()
+        state = _bare_state()
+        node = RectNode(0, 0, 5, 5, (1, 1, 1, 255))
+        self.assertFalse(mst._draw_texture_node(enc, state, node, self._frame(), scale=1.0))
+        self.assertEqual(enc.quads, [])
+
+
+class ShadowTextureTests(unittest.TestCase):
+    """D2 stretch goal: ShadowNode renders natively as a gaussian-blurred
+    silhouette texture with retained LRU caching, compositing identically
+    to the CPU reference gaussian."""
+
+    def _node(self, **overrides):
+        params = dict(
+            x=100.0,
+            y=100.0,
+            width=80.0,
+            height=30.0,
+            radius=8.0,
+            color_rgba=(10, 10, 10, 90),
+            offset_x=4.0,
+            offset_y=8.0,
+            blur_radius=6.0,
+            spread=2.0,
+        )
+        params.update(overrides)
+        return ShadowNode(**params)
+
+    def _patched_create(self, made: list):
+        def fake_create(_device, w, h):
+            tex = _FakeTexture(w, h)
+            made.append(tex)
+            return tex
+
+        return unittest.mock.patch.object(mst, "_create_texture", side_effect=fake_create)
+
+    def test_shadow_texture_composites_like_the_cpu_reference(self):
+        np = __import__("numpy")
+        node = self._node()
+        state = _bare_state()
+        made: list = []
+        with self._patched_create(made):
+            cached = mst._cached_shadow_texture(state, node, scale=1.0)
+        self.assertIsNotNone(cached)
+
+        quad_x, quad_y, _quad_w, _quad_h = mst._shadow_quad_rect(node, cached, scale=1.0)
+        arr = np.frombuffer(made[0].uploads[0], dtype=np.uint8).reshape(made[0].height, made[0].width, 4)
+        # Rebuild the fragment shader's straight-alpha source-over composite
+        # over a white canvas at the quad position.
+        canvas = np.full((240, 240, 4), 255, dtype=np.uint8)
+        x0, y0 = int(round(quad_x)), int(round(quad_y))
+        patch = canvas[y0:y0 + made[0].height, x0:x0 + made[0].width]
+        alpha = arr[:, :, 3].astype(np.float32) / 255.0
+        patch[:, :, :3] = np.clip(
+            arr[:, :, :3].astype(np.float32) * alpha[:, :, None]
+            + patch[:, :, :3].astype(np.float32) * (1.0 - alpha[:, :, None]),
+            0, 255,
+        ).astype(np.uint8)
+
+        frame = SceneFrame(1, 240, 240, 240, 240, 1, (ClearNode((255, 255, 255, 255)), node))
+        reference = rasterize_scene_frame(frame)
+        diff = np.abs(canvas[:, :, :3].astype(int) - reference[:, :, :3].astype(int))
+        self.assertLessEqual(int(diff.max()), 2, "shadow texture must composite like the CPU gaussian")
+
+    def test_shadow_texture_cache_retains_by_shape_and_is_bounded(self):
+        state = _bare_state()
+        made: list = []
+        with self._patched_create(made):
+            first = mst._cached_shadow_texture(state, self._node(), scale=1.0)
+            moved = mst._cached_shadow_texture(state, self._node(offset_x=40.0, offset_y=99.0), scale=1.0)
+            other_blur = mst._cached_shadow_texture(state, self._node(blur_radius=3.0), scale=1.0)
+            repeat = mst._cached_shadow_texture(state, self._node(), scale=1.0)
+        self.assertIsNot(first, None)
+        self.assertIs(first, moved, "offsets ride the quad and must not fork the silhouette cache")
+        self.assertIs(first, repeat, "same shadow shape must reuse the retained texture")
+        self.assertIsNot(first, other_blur)
+        self.assertEqual(len(made), 2)
+        self.assertEqual(len(made[0].uploads), 1, "cache hits must not re-upload pixels")
+
+        limit = mst._SHADOW_TEXTURE_LIMIT
+        with self._patched_create(made):
+            for i in range(limit + 8):
+                mst._cached_shadow_texture(state, self._node(blur_radius=float(i % 90) + 0.5), scale=1.0)
+        self.assertLessEqual(len(state.shadow_textures), limit)
+
+    def test_shadow_texture_skips_gracefully_when_unbounded(self):
+        state = _bare_state()
+        made: list = []
+        with self._patched_create(made):
+            self.assertIsNone(mst._cached_shadow_texture(state, self._node(blur_radius=1e6), scale=1.0))
+            self.assertIsNone(mst._cached_shadow_texture(state, self._node(width=20000.0), scale=2.0))
+            self.assertIsNone(mst._cached_shadow_texture(state, self._node(color_rgba=(0, 0, 0, 0)), scale=1.0))
+        self.assertEqual(made, [])
+
+    def test_shadow_quad_rect_extends_by_spread_and_margin(self):
+        cached = types.SimpleNamespace(width=104, height=54, margin=10.0)
+        node = self._node()
+        self.assertEqual(
+            mst._shadow_quad_rect(node, cached, scale=1.0),
+            (92.0, 96.0, 104.0, 54.0),
+        )
+        self.assertEqual(
+            mst._shadow_quad_rect(node, cached, scale=2.0),
+            (97.0, 101.0, 52.0, 27.0),
+        )
+
+
+class WeightAwareTextPlacementTests(unittest.TestCase):
+    """NATIVE-02: Metal text must select weight-hinted font files and share
+    the CPU reference's half-leading box placement (the #411 model)."""
+
+    def test_text_node_texture_key_separates_weight_and_placement(self):
+        base = dict(text="hi", x=10, y=10, font_size_px=14.0, color_rgba=(255, 255, 255, 255))
+        plain = mst._text_node_texture_key(TextNode(**base), 1.0)
+        bold = mst._text_node_texture_key(TextNode(**base | {"font_weight": 700}), 1.0)
+        boxed = mst._text_node_texture_key(
+            TextNode(**base | {"align_horizontal": "CENTER", "align_vertical": "CENTER",
+                               "box_width_px": 300.0, "box_height_px": 60.0}),
+            1.0,
+        )
+        spaced = mst._text_node_texture_key(
+            TextNode(**base | {"letter_spacing_px": 1.5, "line_height_px": 32.0}),
+            1.0,
+        )
+        self.assertNotEqual(plain, bold)
+        self.assertNotEqual(plain, boxed)
+        self.assertNotEqual(plain, spaced)
+
+    @_needs_dejavu
+    def test_rasterized_text_requests_weight_hinted_chain(self):
+        from luvatrix_core.core import font_fallback as ff
+
+        node = TextNode("hi-70w", 0, 0, font_family="DejaVu Sans Mono",
+                        font_size_px=26.0, font_weight=700)
+        with unittest.mock.patch(
+            "luvatrix_core.core.font_fallback.get_font_chain", wraps=ff.get_font_chain
+        ) as spy:
+            result = mst._rasterize_text_node(node, scale=1.0)
+        self.assertIsNotNone(result)
+        spy.assert_any_call("DejaVu Sans Mono", 26.0, weight=700)
+
+    @_needs_dejavu
+    def test_boxed_centered_text_texture_places_ink_like_cpu_reference(self):
+        from luvatrix_core.core.scene_rasterizer import _text_mask_for_node
+
+        node = TextNode(
+            "WW", x=20, y=40, font_family="DejaVu Sans Mono", font_size_px=24.0,
+            color_rgba=(0, 0, 0, 255), line_height_px=32.0,
+            align_horizontal="CENTER", align_vertical="CENTER",
+            box_width_px=300.0, box_height_px=60.0,
+        )
+        mode, _mask, paste_x, paste_y = _text_mask_for_node(node, 1.0, 1.0)
+        self.assertEqual(mode, "blend")
+
+        state = _bare_state()
+        made: list = []
+        with unittest.mock.patch.object(mst, "_create_texture", side_effect=lambda _d, w, h: made.append(_FakeTexture(w, h)) or made[-1]):
+            cached = mst._cached_text_texture(state, node, scale=1.0)
+        self.assertIsNotNone(cached)
+        self.assertEqual((cached.offset_x, cached.offset_y), (paste_x - 20.0, paste_y - 40.0))
+        # Probe bands (mirrors tests/test_figma_scene centering probes).
+        self.assertTrue(110 < 20.0 + cached.offset_x < 160)
+        self.assertTrue(55 < 40.0 + cached.offset_y < 75)
+
+    @_needs_dejavu
+    def test_unboxed_text_texture_keeps_ink_at_node_origin(self):
+        node = TextNode("WW", 5, 7, font_family="DejaVu Sans Mono", font_size_px=24.0,
+                        color_rgba=(0, 0, 0, 255))
+        state = _bare_state()
+        made: list = []
+        with unittest.mock.patch.object(mst, "_create_texture", side_effect=lambda _d, w, h: made.append(_FakeTexture(w, h)) or made[-1]):
+            cached = mst._cached_text_texture(state, node, scale=1.0)
+        self.assertIsNotNone(cached)
+        self.assertEqual((cached.offset_x, cached.offset_y), (0.0, 0.0))
+
+    @_needs_dejavu
+    def test_glyph_atlas_is_weight_aware(self):
+        from luvatrix_core.core import font_fallback as ff
+
+        state = _bare_state()
+        made: list = []
+        with unittest.mock.patch.object(mst, "_create_texture", side_effect=lambda _d, w, h: made.append(_FakeTexture(w, h)) or made[-1]), \
+             unittest.mock.patch(
+                 "luvatrix_core.core.font_fallback.get_font_chain", wraps=ff.get_font_chain
+             ) as spy:
+            atlas_400 = mst._glyph_atlas(state, "DejaVu Sans Mono", 20.0, 1.0, weight=400)
+            atlas_700 = mst._glyph_atlas(state, "DejaVu Sans Mono", 20.0, 1.0, weight=700)
+        self.assertIsNotNone(atlas_400)
+        self.assertIsNot(atlas_400, atlas_700)
+        spy.assert_any_call("DejaVu Sans Mono", 20.0, weight=700)
+        self.assertEqual(len(state.glyph_atlases), 2)
+
+
+class IOSSceneTargetNativePaintTests(unittest.TestCase):
+    """The iOS scene target shares the NATIVE-02 paint contracts: text
+    placement through the same CPU reference path, shadows through the
+    dynamic overlay pipeline (the iOS target's supported dynamic-paint
+    path, with straight-alpha compositing).
+
+    These live in the Metal scene-target suite because the NATIVE-02 row's
+    test surface is tests/test_macos_metal_scene_target.py; no separate iOS
+    scene-target suite exists.
+    """
+
+    @staticmethod
+    def _bare_ios_state():
+        from luvatrix_core.platform.ios import scene_target as ios
+
+        return ios, ios._IOSMetalSceneState(
+            device=object(),
+            command_queue=None,
+            scene_pipeline_state=None,
+            overlay_pipeline_state=None,
+            primitive_pipeline_state=None,
+            textured_quad_pipeline_state=None,
+            atlas_pipeline_state=None,
+            sampler_state=None,
+            window_handle=None,
+            window_system=None,
+        )
+
+    def test_dynamic_overlay_includes_shadow_nodes(self):
+        from luvatrix_core.platform.ios import scene_target as ios
+
+        shadow = ShadowNode(0, 0, 10, 10, 2, (0, 0, 0, 128), blur_radius=4)
+        self.assertTrue(ios._is_dynamic_overlay_node(shadow))
+        self.assertFalse(ios._is_dynamic_overlay_node(TextNode("x", 0, 0)))
+
+    def test_overlay_shadow_composites_like_cpu_reference(self):
+        np = __import__("numpy")
+        from luvatrix_core.platform.ios import scene_target as ios
+
+        node = ShadowNode(100, 100, 100, 40, 8, (10, 10, 10, 90), offset_y=8, blur_radius=6)
+        frame = SceneFrame(1, 240, 240, 240, 240, 1, (ClearNode((255, 255, 255, 255)), node))
+        overlay = ios._rasterize_overlay(frame, ios._is_dynamic_overlay_node)
+        self.assertIsNotNone(overlay, "shadow nodes must reach the dynamic overlay raster")
+
+        # The overlay pipeline composites straight-alpha source-over; rebuild
+        # that over white and compare with the CPU reference.
+        alpha = overlay[:, :, 3:4].astype(np.float32) / 255.0
+        composited = np.clip(
+            overlay[:, :, :3].astype(np.float32) * alpha + 255.0 * (1.0 - alpha),
+            0, 255,
+        ).astype(np.uint8)
+        reference = rasterize_scene_frame(frame)
+        diff = np.abs(composited.astype(int) - reference[:, :, :3].astype(int))
+        self.assertLessEqual(int(diff.max()), 2, "overlay shadow must composite like the CPU gaussian")
+        self.assertEqual(int(overlay[80, 150, 3]), 0, "pixels far above the shadow stay untouched")
+
+    def test_ios_text_texture_key_separates_weight_and_placement(self):
+        from luvatrix_core.platform.ios import scene_target as ios
+
+        base = dict(text="hi", x=10, y=10, font_size_px=14.0, color_rgba=(255, 255, 255, 255))
+        plain = ios._text_node_texture_key(TextNode(**base), 1.0)
+        bold = ios._text_node_texture_key(TextNode(**base | {"font_weight": 700}), 1.0)
+        boxed = ios._text_node_texture_key(
+            TextNode(**base | {"align_horizontal": "CENTER", "box_width_px": 300.0, "box_height_px": 60.0}),
+            1.0,
+        )
+        rotated = ios._text_node_texture_key(TextNode(**base | {"rotation_deg": 90.0}), 1.0)
+        self.assertNotEqual(plain, bold)
+        self.assertNotEqual(plain, boxed)
+        self.assertNotEqual(plain, rotated)
+
+    @_needs_dejavu
+    def test_ios_boxed_text_texture_places_ink_like_cpu_reference(self):
+        from luvatrix_core.core.scene_rasterizer import _text_mask_for_node
+
+        ios, state = self._bare_ios_state()
+        node = TextNode(
+            "WW", x=20, y=40, font_family="DejaVu Sans Mono", font_size_px=24.0,
+            color_rgba=(0, 0, 0, 255), line_height_px=32.0,
+            align_horizontal="CENTER", align_vertical="CENTER",
+            box_width_px=300.0, box_height_px=60.0,
+        )
+        mode, _mask, paste_x, paste_y = _text_mask_for_node(node, 1.0, 1.0)
+        self.assertEqual(mode, "blend")
+
+        textures: list = []
+
+        def fake_create(_device, w, h):
+            tex = _FakeTexture(w, h)
+            textures.append(tex)
+            return tex
+
+        with unittest.mock.patch.object(ios, "_create_texture", side_effect=fake_create), \
+             unittest.mock.patch.object(ios, "_texture_region", side_effect=lambda texture, w, h: ("region", w, h)):
+            cached = ios._cached_text_texture(state, node, scale=1.0)
+        self.assertIsNotNone(cached)
+        self.assertEqual((cached.offset_x, cached.offset_y), (paste_x - 20.0, paste_y - 40.0))
+        self.assertTrue(55 < 40.0 + cached.offset_y < 75)
