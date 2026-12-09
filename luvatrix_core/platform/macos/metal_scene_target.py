@@ -383,6 +383,7 @@ class MacOSMetalSceneBackend:
     _debug_menu_dispatcher: DebugMenuDispatcher = field(default_factory=DebugMenuDispatcher, init=False, repr=False)
     _auto_capture_frame: int | None = field(default=None, init=False, repr=False)
     _auto_capture_done: bool = field(default=False, init=False, repr=False)
+    _drawable_checksum_pending: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.window_system is None:
@@ -390,6 +391,7 @@ class MacOSMetalSceneBackend:
 
             self.window_system = AppKitWindowSystem()
         self._register_debug_actions()
+        self._drawable_checksum_pending = _drawable_checksum_enabled()
         raw_capture_frame = os.getenv("LUVATRIX_DEBUG_SCREENSHOT_FRAME", "").strip()
         if raw_capture_frame:
             try:
@@ -526,6 +528,12 @@ class MacOSMetalSceneBackend:
         else:
             cmd.presentDrawable_(drawable)
         cmd.commit()
+        if self._drawable_checksum_pending:
+            # One-shot, log-only GPU readback proof (Alec's Dec 9 smoke
+            # requirement): armed by LUVATRIX_MACOS_DRAWABLE_CHECKSUM, fires at
+            # the first present, and can never change the run verdict.
+            self._drawable_checksum_pending = False
+            _log_drawable_checksum(drawable)
         state.stream_buffer_index = (state.stream_buffer_index + 1) % len(state.rect_stream_buffers)
 
         self._present_commits += 1
@@ -1863,6 +1871,43 @@ def _cached_dynamic_layer_texture(state: _MacOSMetalSceneState, node: CpuLayerNo
 
 def _texture_region(width: int, height: int):
     return ((0, 0, 0), (int(width), int(height), 1))
+
+
+def _drawable_checksum_enabled() -> bool:
+    """Env gate for the one-shot drawable readback proof (smoke runs only)."""
+    return os.getenv("LUVATRIX_MACOS_DRAWABLE_CHECKSUM", "").strip() not in ("", "0")
+
+
+def _log_drawable_checksum(drawable) -> bool:
+    """Log a sha256 of the drawable's pixels as a one-shot GPU readback proof.
+
+    Log-only by design: any readback failure (API coercion, missing texture)
+    is logged and swallowed, so the checksum can never fail a run. Reachable
+    only from the macOS Metal present path, armed by
+    LUVATRIX_MACOS_DRAWABLE_CHECKSUM — Linux/headless never see it.
+    """
+    try:
+        texture = drawable.texture()
+        width = int(texture.width())
+        height = int(texture.height())
+        row_bytes = width * 4
+        buf = bytearray(row_bytes * height)
+        region = ((0, 0, 0), (width, height, 1))
+        texture.getBytes_bytesPerRow_fromRegion_mipmapLevel_(buf, row_bytes, region, 0)
+        digest = hashlib.sha256(bytes(buf)).hexdigest()[:16]
+        print(
+            f"[macos-metal-scene] drawable checksum={digest} {width}x{height}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return True
+    except Exception as exc:
+        print(
+            f"[macos-metal-scene] drawable checksum unavailable: {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return False
 
 
 def _frame_digest(rgba) -> str:
