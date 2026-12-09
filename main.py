@@ -189,6 +189,15 @@ def main() -> None:
         help="Rendering contract to use. scene enables the retained SceneFrame path when supported.",
     )
     run.add_argument(
+        "--require-scene-frames",
+        action="store_true",
+        help=(
+            "Fail the run (nonzero exit) when the scene path presented no frames. "
+            "Used by GUI smoke runs to prove real rendering; off by default so other "
+            "render targets and headless use keep their exit semantics."
+        ),
+    )
+    run.add_argument(
         "--mcp",
         action="store_true",
         help=(
@@ -710,9 +719,14 @@ def main() -> None:
             )
             print(
                 f"run complete: ticks={result.ticks_run} frames={result.frames_presented} "
+                f"scene_frames={result.scene_frames_presented} "
                 f"stopped_by_target_close={result.stopped_by_target_close} "
                 f"stopped_by_energy_safety={result.stopped_by_energy_safety}"
             )
+            if args.require_scene_frames and result.scene_frames_presented <= 0:
+                raise SystemExit(
+                    "run complete: 0 scene frames presented (required by --require-scene-frames)"
+                )
         finally:
             sensors.stop()
 
