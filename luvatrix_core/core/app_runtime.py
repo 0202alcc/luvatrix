@@ -39,6 +39,7 @@ from .scene_graph import (
     InfiniteGrid3DNode,
     InfiniteGround3DNode,
     Image3DNode,
+    ImageNode,
     Line3DNode,
     Model3DNode,
     RectNode,
@@ -51,6 +52,7 @@ from .scene_graph import (
     ShaderKind,
     ShaderRectNode,
     SceneTelemetry,
+    ShadowNode,
     Sphere3DNode,
     Text3DNode,
     TextNode,
@@ -667,6 +669,13 @@ class AppContext:
         rotation_deg: float = 0.0,
         z_index: int = 0,
         cache_key: str | None = None,
+        line_height_px: float | None = None,
+        letter_spacing_px: float = 0.0,
+        font_weight: int = 400,
+        align_horizontal: str = "LEFT",
+        align_vertical: str = "TOP",
+        box_width_px: float | None = None,
+        box_height_px: float | None = None,
     ) -> None:
         self.add_scene_node(
             TextNode(
@@ -680,6 +689,87 @@ class AppContext:
                 rotation_deg=rotation_deg,
                 z_index=z_index,
                 cache_key=cache_key,
+                line_height_px=line_height_px,
+                letter_spacing_px=letter_spacing_px,
+                font_weight=font_weight,
+                align_horizontal=align_horizontal,
+                align_vertical=align_vertical,
+                box_width_px=box_width_px,
+                box_height_px=box_height_px,
+            )
+        )
+
+    def draw_image(
+        self,
+        asset: str,
+        *,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        rgba: object | None = None,
+        opacity: float = 1.0,
+        z_index: int = 0,
+    ) -> None:
+        """Queue an ImageNode for the active scene frame.
+
+        ``rgba`` is the HxWx4 uint8 pixel payload (torch/numpy/accel array);
+        the CPU raster paints it and the Metal scene target uploads it as a
+        texture. A node without a payload is geometry-only and targets skip
+        it, so callers can feature-detect payload-backed painting. The web
+        target resolves ``asset`` ids browser-side instead.
+        """
+        if not asset:
+            raise ValueError("asset must be non-empty")
+        if opacity < 0.0 or opacity > 1.0:
+            raise ValueError("opacity must be in [0, 1]")
+        self.add_scene_node(
+            ImageNode(
+                image_id=asset,
+                x=x,
+                y=y,
+                width=width,
+                height=height,
+                rgba=_scaled_image_payload(rgba, opacity),
+                z_index=z_index,
+            )
+        )
+
+    def draw_shadow(
+        self,
+        *,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        radius: float,
+        color_rgba: tuple[int, int, int, int],
+        offset_x: float = 0.0,
+        offset_y: float = 0.0,
+        blur_radius: float = 0.0,
+        spread: float = 0.0,
+        z_index: int = 0,
+    ) -> None:
+        """Queue one box-shadow layer (ShadowNode) beneath its box.
+
+        ``blur_radius`` follows CSS/Figma gaussian semantics; multi-layer
+        shadows emit one node per layer. Rendered by the CPU raster; the
+        Metal/iOS scene targets skip it until native support lands
+        (figma-native NATIVE-02).
+        """
+        self.add_scene_node(
+            ShadowNode(
+                x=x,
+                y=y,
+                width=width,
+                height=height,
+                radius=radius,
+                color_rgba=color_rgba,
+                offset_x=offset_x,
+                offset_y=offset_y,
+                blur_radius=blur_radius,
+                spread=spread,
+                z_index=z_index,
             )
         )
 
@@ -1500,6 +1590,37 @@ class AppRuntime:
                 "actor": "app_runtime",
             }
         )
+
+
+def _scaled_image_payload(rgba: object, opacity: float) -> object:
+    """Scale an HxWx4 payload's alpha channel by ``opacity`` on a copy.
+
+    Vectorized on the torch/numpy accel tiers; exotic payloads fall back to
+    a per-pixel pass so no backend silently misrenders opacity. The caller's
+    buffer is never mutated.
+    """
+    if rgba is None or opacity >= 1.0:
+        return rgba
+    scaled = accel.clone(rgba)
+    try:
+        alpha = scaled[:, :, 3]
+        scaled[:, :, 3] = accel.to_uint8(accel.round_arr(accel.to_float32(alpha) * opacity))
+    except (TypeError, ValueError, RuntimeError):
+        height, width, _channels = scaled.shape
+        for row in range(height):
+            for col in range(width):
+                scaled[row, col, 3] = int(round(_channel_u8(scaled[row, col, 3]) * opacity))
+    return scaled
+
+
+def _channel_u8(value: object) -> int:
+    item = getattr(value, "item", None)
+    if item is not None:
+        return int(item())
+    data = getattr(value, "_data", None)
+    if data is not None:
+        return int(data[0])
+    return int(value)
 
 
 def _coerce_string_list(value: object, field_name: str) -> list[str]:

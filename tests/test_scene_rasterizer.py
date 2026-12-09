@@ -223,9 +223,9 @@ class TestPublicScenePaintPath:
                 app, scene_buffer = _public_scene_app(400, 300)
                 with app.scene_frame(clear=(255, 255, 255, 255)) as frame:
                     frame.text("W", x=10, y=10, font_size_px=24, color=(0, 0, 0, 255),
-                              font_family="ParityFamily", font_weight=700)
-                    with mock.patch.object(ff, "get_font_chain", spy):
-                        _render_public(app, scene_buffer)
+                               font_family="ParityFamily", font_weight=700)
+                with mock.patch.object(ff, "get_font_chain", spy):
+                    _render_public(app, scene_buffer)
                 ff._CHAIN_CACHE.clear()
                 scene_rasterizer._TEXT_MASK_CACHE.clear()
 

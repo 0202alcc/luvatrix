@@ -717,9 +717,83 @@ class SceneFrame(AbstractContextManager["SceneFrame"]):
             z_index=z_index,
         )
 
-    def text(self, text: str, *, x: float, y: float, font_size_px: float = 14.0, color: tuple[int, int, int, int] | str = (255, 255, 255, 255), z_index: int = 0, cache_key: str | None = None, rotation_deg: float = 0.0, frame: str | None = None, font_family: str | None = None) -> None:
+    def shadow(
+        self,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        radius: float,
+        color: tuple[int, int, int, int] | str,
+        *,
+        offset_x: float = 0.0,
+        offset_y: float = 0.0,
+        blur_radius: float = 0.0,
+        spread: float = 0.0,
+        z_index: int = 0,
+        frame: str | None = None,
+    ) -> None:
+        """Queue one rounded-box shadow layer beneath its box.
+
+        Matches the web shim's contract: ``blur_radius`` follows CSS/Figma
+        gaussian semantics and must be >= 0; multi-layer shadows call this
+        once per layer. The CPU scene raster renders it; macOS/iOS scene
+        targets skip it as a pass-unknown node until native support lands.
+        """
+        if width <= 0 or height <= 0:
+            raise ValueError("width and height must be > 0")
+        if blur_radius < 0.0:
+            raise ValueError("blur_radius must be >= 0")
+        rx, ry, rw, rh = self._rect(x, y, width, height, frame=frame)
+        self._ctx.draw_shadow(
+            x=rx,
+            y=ry,
+            width=rw,
+            height=rh,
+            radius=radius,
+            color_rgba=_rgba(color),
+            offset_x=offset_x,
+            offset_y=offset_y,
+            blur_radius=blur_radius,
+            spread=spread,
+            z_index=z_index,
+        )
+
+    def image(
+        self,
+        asset: str,
+        *,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        rgba: object | None = None,
+        opacity: float = 1.0,
+        z_index: int = 0,
+        frame: str | None = None,
+    ) -> None:
+        """Queue an image draw at ``x, y`` sized ``width x height``.
+
+        Matches the web shim's contract (non-empty asset, positive rect,
+        opacity in [0, 1]); the browser target resolves ``asset`` ids
+        server-side. On native targets, pass the HxWx4 uint8 ``rgba``
+        payload (torch/numpy/accel array) to actually paint — the CPU
+        raster composites it and the Metal scene target uploads it as a
+        texture. A geometry-only node (no payload) is skipped by targets,
+        and ``opacity`` scales the payload's alpha without mutating it.
+        """
+        if not asset:
+            raise ValueError("asset must be non-empty")
+        if width <= 0 or height <= 0:
+            raise ValueError("width and height must be > 0")
+        if opacity < 0.0 or opacity > 1.0:
+            raise ValueError("opacity must be in [0, 1]")
+        rx, ry, rw, rh = self._rect(x, y, width, height, frame=frame)
+        self._ctx.draw_image(asset, x=rx, y=ry, width=rw, height=rh, rgba=rgba, opacity=opacity, z_index=z_index)
+
+    def text(self, text: str, *, x: float, y: float, font_size_px: float = 14.0, color: tuple[int, int, int, int] | str = (255, 255, 255, 255), z_index: int = 0, cache_key: str | None = None, rotation_deg: float = 0.0, frame: str | None = None, font_family: str | None = None, max_width_px: float | None = None, line_height_px: float | None = None, letter_spacing_px: float = 0.0, font_weight: int = 400, align_horizontal: str = "LEFT", align_vertical: str = "TOP", box_width_px: float | None = None, box_height_px: float | None = None) -> None:
         rx, ry = self._point(x, y, frame=frame)
-        self._ctx.draw_text(text, x=rx, y=ry, font_family=font_family or "Comic Mono", font_size_px=font_size_px, color_rgba=_rgba(color), z_index=z_index, cache_key=cache_key, rotation_deg=rotation_deg)
+        self._ctx.draw_text(text, x=rx, y=ry, font_family=font_family or "Comic Mono", font_size_px=font_size_px, color_rgba=_rgba(color), z_index=z_index, cache_key=cache_key, rotation_deg=rotation_deg, max_width_px=max_width_px, line_height_px=line_height_px, letter_spacing_px=letter_spacing_px, font_weight=font_weight, align_horizontal=align_horizontal, align_vertical=align_vertical, box_width_px=box_width_px, box_height_px=box_height_px)
 
     def camera3d(
         self,
