@@ -994,3 +994,65 @@ class IOSSceneTargetNativePaintTests(unittest.TestCase):
         self.assertIsNotNone(cached)
         self.assertEqual((cached.offset_x, cached.offset_y), (paste_x - 20.0, paste_y - 40.0))
         self.assertTrue(55 < 40.0 + cached.offset_y < 75)
+
+
+class DrawableChecksumTests(unittest.TestCase):
+    """Alec's requirement 3 (Dec 9): a cheap one-shot GPU readback proof,
+    env-gated to the macOS Metal path so Linux/headless stays green, and
+    log-only by design so it can never change the run verdict."""
+
+    @staticmethod
+    def _fake_drawable(width=4, height=3, fill=(7, 8, 9)):
+        np = __import__("numpy")
+        arr = np.full((height, width, 4), (*fill, 255), dtype=np.uint8)
+
+        class _Tex:
+            def width(self):
+                return width
+
+            def height(self):
+                return height
+
+            def getBytes_bytesPerRow_fromRegion_mipmapLevel_(self, buf, _row_bytes, _region, _level):
+                buf[:] = arr.tobytes()
+
+        class _Drawable:
+            def texture(self):
+                return _Tex()
+
+        return _Drawable()
+
+    def test_logs_checksum_of_drawable_bytes(self):
+        import hashlib
+
+        np = __import__("numpy")
+        arr = np.full((3, 4, 4), (7, 8, 9, 255), dtype=np.uint8)
+        expected = hashlib.sha256(arr.tobytes()).hexdigest()[:16]
+
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            ok = mst._log_drawable_checksum(self._fake_drawable())
+        self.assertTrue(ok)
+        out = buf.getvalue()
+        self.assertIn(f"[macos-metal-scene] drawable checksum={expected} 4x3", out)
+
+    def test_readback_failure_is_logged_not_raised(self):
+        class _BrokenDrawable:
+            def texture(self):
+                raise RuntimeError("drawable gone")
+
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            ok = mst._log_drawable_checksum(_BrokenDrawable())
+        self.assertFalse(ok)
+        self.assertIn("drawable checksum unavailable", buf.getvalue())
+        self.assertIn("drawable gone", buf.getvalue())
+
+    def test_checksum_gate_is_env_gated_and_one_shot(self):
+        backend = mst.MacOSMetalSceneBackend(window_system=object())
+        self.assertFalse(backend._drawable_checksum_pending)
+        with unittest.mock.patch.dict(os.environ, {"LUVATRIX_MACOS_DRAWABLE_CHECKSUM": "1"}):
+            self.assertTrue(mst._drawable_checksum_enabled())
+            armed = mst.MacOSMetalSceneBackend(window_system=object())
+            self.assertTrue(armed._drawable_checksum_pending)
+        self.assertFalse(mst._drawable_checksum_enabled())
