@@ -176,6 +176,112 @@ class LiveDocumentRefreshTests(unittest.TestCase):
             url = transport.calls[0][0]
             self.assertIn("ids=2388%3A41817", url)
 
+    def test_scoped_fetch_writes_scope_tagged_cache_file(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as raw_dir:
+            tmp_path = Path(raw_dir)
+            transport = _FakeTransport(
+                {"https://api.example.test/v1/files/": (200, json.dumps(_document_payload()).encode("utf-8"))}
+            )
+            client = _client(tmp_path, transport)
+
+            result = client.fetch_document(node_ids=["2388:41817"])
+
+            assert result.cache_path is not None
+            self.assertNotEqual(result.cache_path.name, "file-key-fixture-000.document.json")
+            self.assertIn("2388-41817", result.cache_path.name)
+            cached_files = sorted(path.name for path in tmp_path.iterdir())
+            self.assertEqual(cached_files, [result.cache_path.name])
+            # Re-fetching the same scope reuses its own cache entry.
+            calls_after_live = len(transport.calls)
+            second = client.fetch_document(node_ids=["2388:41817"])
+            self.assertEqual(second.source, "cache")
+            self.assertEqual(len(transport.calls), calls_after_live)
+
+    def test_scoped_fetch_does_not_poison_full_document_cache(self) -> None:
+        import tempfile
+
+        def _payload(name: str) -> bytes:
+            payload = _document_payload()
+            payload["name"] = name
+            return json.dumps(payload).encode("utf-8")
+
+        with tempfile.TemporaryDirectory() as raw_dir:
+            tmp_path = Path(raw_dir)
+            transport = _FakeTransport(
+                {
+                    "https://api.example.test/v1/files/file-key-fixture-000?ids=": (200, _payload("Scoped page")),
+                    "https://api.example.test/v1/files/": (200, _payload("Nomic Platform v3")),
+                }
+            )
+            client = _client(tmp_path, transport)
+
+            full = client.fetch_document()
+            self.assertEqual(full.source, "live")
+            scoped = client.fetch_document(node_ids=["2388:41817"])
+            self.assertEqual(scoped.document.name, "Scoped page")
+
+            # The full-document cache is untouched by the scoped fetch.
+            again = client.fetch_document()
+            self.assertEqual(again.source, "cache")
+            self.assertEqual(again.document.name, "Nomic Platform v3")
+
+    def test_different_scopes_do_not_collide(self) -> None:
+        import tempfile
+
+        def _payload(name: str) -> bytes:
+            payload = _document_payload()
+            payload["name"] = name
+            return json.dumps(payload).encode("utf-8")
+
+        with tempfile.TemporaryDirectory() as raw_dir:
+            tmp_path = Path(raw_dir)
+            transport = _FakeTransport(
+                {
+                    "https://api.example.test/v1/files/file-key-fixture-000?ids=2388%3A41817": (
+                        200,
+                        _payload("Scoped main"),
+                    ),
+                    "https://api.example.test/v1/files/file-key-fixture-000?ids=6492%3A42089": (
+                        200,
+                        _payload("Scoped mobile"),
+                    ),
+                }
+            )
+            client = _client(tmp_path, transport)
+
+            first = client.fetch_document(node_ids=["2388:41817"])
+            second = client.fetch_document(node_ids=["6492:42089"])
+            self.assertEqual(first.document.name, "Scoped main")
+            self.assertEqual(second.document.name, "Scoped mobile")
+
+            calls_after_live = len(transport.calls)
+            cached_first = client.fetch_document(node_ids=["2388:41817"])
+            self.assertEqual(cached_first.source, "cache")
+            self.assertEqual(cached_first.document.name, "Scoped main")
+            self.assertEqual(len(transport.calls), calls_after_live)
+            cached_files = sorted(path.name for path in tmp_path.iterdir())
+            self.assertEqual(len(cached_files), 2)
+
+    def test_scoped_cache_served_without_token(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as raw_dir:
+            tmp_path = Path(raw_dir)
+            transport = _FakeTransport(
+                {"https://api.example.test/v1/files/": (200, json.dumps(_document_payload()).encode("utf-8"))}
+            )
+            seeding_client = _client(tmp_path, transport)
+            seeding_client.fetch_document(node_ids=["2388:41817"])
+
+            offline_transport = _FakeTransport({})
+            offline_client = _client(tmp_path, offline_transport, token=None)
+            result = offline_client.fetch_document(node_ids=["2388:41817"])
+
+            self.assertEqual(result.source, "cache")
+            self.assertEqual(offline_transport.calls, [])
+
     def test_cached_document_served_without_refetch(self) -> None:
         import tempfile
 
