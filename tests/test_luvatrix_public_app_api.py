@@ -1034,6 +1034,29 @@ class LuvatrixPublicScenePaintSurfaceTests(unittest.TestCase):
         self.assertEqual(_rgba_at(image.rgba, 0, 0), (200, 100, 50, 128))
         self.assertEqual(_rgba_at(payload, 0, 0), (200, 100, 50, 255), "caller payload must not be mutated")
 
+    def test_scene_frame_image_opacity_scales_cross_backend_payload(self) -> None:
+        """Bugbot (local pass 1): with the torch accel tier active (the desktop
+        extra), a numpy rgba payload hit the vectorized alpha scale and
+        crashed with an uncaught AttributeError instead of falling back — the
+        documented torch/numpy/accel payload contract must hold on every
+        backend mix."""
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("numpy not available")
+
+        app, scene_buffer = self._scene_app()
+        payload = np.full((1, 1, 4), (200, 100, 50, 255), dtype=np.uint8)
+
+        with app.scene_frame(clear=(0, 0, 0, 255)) as frame:
+            frame.image("assets/tile.png", x=0, y=0, width=1, height=1, rgba=payload, opacity=0.5)
+
+        latest = scene_buffer.latest_frame()
+        assert latest is not None
+        image = next(node for node in latest.nodes if isinstance(node, ImageNode))
+        self.assertEqual(_rgba_at(image.rgba, 0, 0), (200, 100, 50, 128))
+        self.assertEqual(_rgba_at(payload, 0, 0), (200, 100, 50, 255), "caller payload must not be mutated")
+
     def test_scene_frame_image_validates_web_shim_contract(self) -> None:
         app, _ = self._scene_app()
 
