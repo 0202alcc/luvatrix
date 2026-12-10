@@ -34,6 +34,8 @@ jobs:
             --fps 30 \
             --require-scene-frames
       - name: Run macOS baked Figma frame smoke
+        env:
+          LUVATRIX_MACOS_DRAWABLE_CHECKSUM: "1"
         run: |
           uv run --python 3.14 python main.py run-app \
             examples/assistant_native \
