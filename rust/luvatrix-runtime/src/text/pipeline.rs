@@ -1,9 +1,11 @@
 //! The wgpu glyph pass: one draw call per text node per atlas page.
 //!
-//! Glyph quads are instanced (rect + UV + color per instance) sampling the
-//! R8 atlas page for the node's font/size/weight; the frame uniform
-//! (logical size + content offset) is shared with the shape pipeline so
-//! retained-scroll revisions translate text as a transform too.
+//! Glyph quads are instanced (logical-px rect + UV + color per instance)
+//! sampling the R8 atlas page for the node's font/size/weight; the
+//! rasters are produced at device resolution (the display/logical scale)
+//! but placed in logical units, and the frame uniform carries the scene's
+//! logical dims + logical content offset — the same transform the shape
+//! pass uses, so retained-scroll revisions translate text too.
 //!
 //! GPU memory stays bounded with the CPU registry: page textures exist
 //! only for resident atlas keys, and keys evicted from the registry drop
@@ -193,7 +195,11 @@ impl TextPipeline {
         }
     }
 
-    /// Write the frame uniform (logical size + content offset).
+    /// Write the text frame uniform. Glyph quads are logical-space
+    /// (`layout_scene_node` rasterizes at the display/logical scale and
+    /// converts placement back to logical units), so the uniform carries
+    /// the scene's logical dims plus the logical content offset — the
+    /// same transform the shape pass uses.
     pub fn write_frame_uniform(
         &self,
         queue: &wgpu::Queue,

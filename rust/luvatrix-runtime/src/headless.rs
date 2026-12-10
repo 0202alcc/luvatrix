@@ -221,16 +221,16 @@ impl HeadlessRenderer {
                 .text_pipeline
                 .as_mut()
                 .ok_or_else(|| RenderError::Text("text pipeline missing".to_string()))?;
-            // The glyph pipeline lays out at display scale (crisp hidpi
-            // rasterization), so its uniform keeps the display dims; the
-            // content offset it receives is in logical units, which
-            // shortchanges text scroll whenever display != logical
-            // (pre-existing text-lane behavior, relayed to the RUST-04/08
-            // owners — the shape passes above are fully scale-correct).
+            // Glyph quads are logical-space (layout_scene_node rasterizes at
+            // device scale then converts placement back to logical units),
+            // so the text uniform carries the same logical dims + logical
+            // content offset the shape pass uses — the CPU rasterizer's
+            // subtract-before-scaling contract, pinned by the text-parity
+            // gate at display != logical.
             pipeline.write_frame_uniform(
                 &self.queue,
-                self.width as f32,
-                self.height as f32,
+                self.frame_logical.0,
+                self.frame_logical.1,
                 self.content_offset,
             );
             let groups =
@@ -267,8 +267,8 @@ impl HeadlessRenderer {
         if let Some(pipeline) = self.text_pipeline.as_ref() {
             pipeline.write_frame_uniform(
                 &self.queue,
-                self.width as f32,
-                self.height as f32,
+                self.frame_logical.0,
+                self.frame_logical.1,
                 self.content_offset,
             );
         }

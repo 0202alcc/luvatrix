@@ -10,7 +10,7 @@ jobs:
   macos-gui-smoke:
     runs-on: macos-latest
     if: ${{ vars.LUVATRIX_ENABLE_MACOS_GUI_SMOKE == '1' }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Install uv
@@ -18,13 +18,51 @@ jobs:
       - name: Set up Python
         run: uv python install 3.14
       - name: Sync deps
-        run: uv sync
+        run: uv sync --frozen --extra macos --extra vulkan
       - name: Run deterministic tests
-        run: uv run --python 3.14 python -m unittest discover -s tests -p 'test_*.py'
+        run: |
+          TESTS=$(grep -v '^[[:space:]]*#' .github/workflows/macos-gui-smoke-tests.txt | grep -v '^[[:space:]]*$')
+          PYTHONPATH="$PWD/tests" uv run --python 3.14 python -m unittest $TESTS
+      # The rust legs run before the legacy macOS window smoke so a
+      # pre-existing failure in that legacy leg cannot mask this row's
+      # Metal evidence (the split the figma-chain verification report
+      # recommended). The legacy smoke stays last and unweakened: it is
+      # currently expected-red on this stack — the input_sensor_logger
+      # app is matrix-only by construction, so the scene lane presents
+      # zero frames and --require-scene-frames refuses the vacuous pass
+      # (relayed to the figma-chain owners, documented in PR #427).
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup default 1.95.0
+      - name: Rust windowed scene gate (wgpu/Metal + drawable checksum)
+        env:
+          LUVATRIX_MACOS_DRAWABLE_CHECKSUM: "1"
+        run: |
+          cargo build --manifest-path rust/Cargo.toml -p luvatrix-runtime --bin scene-gate --release
+          rust/target/release/scene-gate --presents 3
+      - name: Build rust bridge extension
+        run: |
+          LUVATRIX_BUILD_RUST=1 PYO3_PYTHON="$PWD/.venv/bin/python" \
+            uv run --with setuptools-rust python setup.py build_ext --inplace
+      - name: Rust run-app smoke (headless wgpu/Metal, require scene frames)
+        run: |
+          uv run --python 3.14 python main.py run-app \
+            examples/hello_world \
+            --render rust \
+            --ticks 5 \
+            --energy-safety off \
+            --require-scene-frames
+      - name: Rust parity + bridge suites
+        run: |
+          uv run --with pytest pytest tests/test_runtime_bridge.py tests/test_rust_parity_gate.py
       - name: Run macOS window smoke
+        env:
+          LUVATRIX_MACOS_DRAWABLE_CHECKSUM: "1"
         run: |
           uv run --python 3.14 python main.py run-app \
             examples/app_protocol/input_sensor_logger \
             --render macos \
             --ticks 120 \
-            --fps 30
+            --fps 30 \
+            --require-scene-frames

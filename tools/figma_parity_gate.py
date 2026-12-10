@@ -20,7 +20,15 @@ should be confined to text boxes at glyph anti-aliasing edges.
 Usage:
     uv run python tools/figma_parity_gate.py \
         --document path/to/file.json --frame-id 2388:41817 \
-        --reference path/to/reference.png [--assets assets.json]
+        --reference path/to/reference.png [--assets assets.json] \
+        [--engine cpu|rust] [--max-mae 1.3094]
+
+``--engine rust`` renders the mapped scene through the PyO3 bridge
+(``luvatrix_core._runtime_bridge``, headless wgpu — Metal on the M1 lane,
+lavapipe on the CI lane) instead of the CPU rasterizer; the metrics and
+evidence stay numeric/text only. ``--max-mae`` fails the run (nonzero
+exit, metrics printed) when the MAE exceeds the threshold, so CI can
+gate a lane on a fixed numeric floor.
 """
 
 from __future__ import annotations
@@ -30,7 +38,17 @@ import json
 import math
 import sys
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Mapping, NamedTuple, Sequence
+
+
+class RustRenderResult(NamedTuple):
+    """Numeric/text evidence from one rust-engine render."""
+
+    rgba: Any
+    adapter: str
+    checksum: int
+    presents: int
+    skipped_nodes: tuple[str, ...] = ()
 
 
 def compare_frames(
@@ -83,6 +101,92 @@ def load_asset_rgba(path: str | Path) -> Any:
     return np.asarray(Image.open(path).convert("RGBA"), dtype=np.uint8)
 
 
+def render_frame_rust(frame: Any) -> RustRenderResult:
+    """Render one SceneFrame through the PyO3 bridge (headless wgpu).
+
+    The same frame the CPU engine rasterizes goes through scene v0 and one
+    GPU present; payload-backed image assets sync into the bridge's asset
+    table (bytes never leave it) and payload-less image nodes stay
+    geometry-only and are dropped from the emitted document — the
+    ``RustSceneTarget`` contract. Fonts resolve through
+    ``LUVATRIX_FONT_DIRS`` (the FFL boundary).
+    """
+    import numpy as np
+
+    try:
+        import luvatrix_core._runtime_bridge as _bridge
+    except ImportError as exc:  # pragma: no cover - depends on build state
+        raise RuntimeError(
+            "the rust engine requires the optional luvatrix_core._runtime_bridge "
+            "extension; build it with: LUVATRIX_BUILD_RUST=1 uv run "
+            "--with setuptools-rust python setup.py build_ext --inplace"
+        ) from exc
+
+    from luvatrix_core.core.scene_format import document_to_dict
+    from luvatrix_core.core.scene_graph import CircleNode, ImageNode, RoundedRectNode
+    from dataclasses import replace
+
+    # The rust runtime renders shapes fill-only (stroked rounded rects and
+    # circles are unsupported by design — fail-closed, never silently
+    # dropped); the gate keeps each node's fill and zeroes just the
+    # stroke, so the metrics lose only the thin stroke lines and record
+    # them as skipped.
+    skipped: list[str] = []
+    renderable: list[Any] = []
+    for node in frame.nodes:
+        if isinstance(node, (RoundedRectNode, CircleNode)) and float(node.stroke_width) > 0.0:
+            skipped.append(f"{type(node).__name__}(stroke)")
+            renderable.append(replace(node, stroke_width=0.0))
+            continue
+        renderable.append(node)
+    if skipped:
+        frame = replace(frame, nodes=tuple(renderable))
+
+    display_width = max(1, int(frame.display_width))
+    display_height = max(1, int(frame.display_height))
+    renderer = _bridge.SceneRenderer(display_width, display_height)
+    renderer.configure_fonts_from_env()
+
+    # Bridge asset ids are opaque keys (fail-closed validation); manifest
+    # values can be paths, so remap each distinct id to a synthetic key and
+    # rewrite the emitted document to match.
+    id_remap: dict[str, str] = {}
+    for node in frame.nodes:
+        if not isinstance(node, ImageNode) or node.rgba is None:
+            continue
+        view = np.ascontiguousarray(node.rgba)
+        if view.dtype != np.uint8 or view.ndim != 3 or int(view.shape[2]) != 4:
+            continue
+        height, width = int(view.shape[0]), int(view.shape[1])
+        if node.image_id not in id_remap:
+            id_remap[node.image_id] = f"gate-asset-{len(id_remap)}"
+        renderer.set_asset(id_remap[node.image_id], width, height, view.tobytes())
+
+    payload = document_to_dict(frame)
+    if any(isinstance(node, ImageNode) for node in frame.nodes):
+        kept: list[Any] = []
+        for node in payload["frame"]["nodes"]:
+            if node.get("type") != "image":
+                kept.append(node)
+                continue
+            remapped = id_remap.get(node.get("image_id"))
+            if remapped is None:
+                continue
+            node["image_id"] = remapped
+            kept.append(node)
+        payload["frame"]["nodes"] = kept
+    renderer.present_document(json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False))
+    raw = renderer.frame_rgba()
+    rgba = np.frombuffer(raw, dtype=np.uint8).reshape(display_height, display_width, 4)
+    return RustRenderResult(
+        rgba=rgba,
+        adapter=str(renderer.adapter_name()),
+        checksum=int(renderer.checksum()),
+        presents=1,
+        skipped_nodes=tuple(skipped),
+    )
+
+
 def run_parity_gate(
     document: Mapping[str, Any],
     frame_id: str,
@@ -91,13 +195,22 @@ def run_parity_gate(
     assets: Mapping[str, str] | None = None,
     asset_loader: Callable[[str], Any] | None = None,
     tolerance: int = 8,
+    engine: str = "cpu",
 ) -> dict[str, Any]:
-    """Map + rasterize a frame and diff it against the reference pixels.
+    """Map + render a frame and diff it against the reference pixels.
 
     ``asset_loader`` decodes manifest asset ids into HxWx4 uint8 arrays so
     ImageNode icons/logos actually paint in the CPU raster; without a
     loader, unmanifested/unloaded assets are skipped.
+
+    ``engine`` picks the render lane: ``cpu`` (the rasterizer, default) or
+    ``rust`` (the PyO3 bridge, headless wgpu — the M1 Metal lane / CI
+    lavapipe). Both lanes render the same mapped frame and report the
+    same numeric metrics; the rust lane adds adapter/checksum evidence.
     """
+    if engine not in ("cpu", "rust"):
+        raise ValueError(f"unknown engine {engine!r}: expected 'cpu' or 'rust'")
+
     from dataclasses import asdict, replace
 
     from luvatrix_core.core.figma_document import parse_figma_document
@@ -122,13 +235,25 @@ def run_parity_gate(
                 loaded_nodes.append(node)
         if changed:
             frame = replace(frame, nodes=tuple(loaded_nodes))
-    render = rasterize_scene_frame(frame)
+    if engine == "rust":
+        rust = render_frame_rust(frame)
+        render = rust.rgba
+        evidence = {
+            "engine": "rust",
+            "adapter": rust.adapter,
+            "checksum": rust.checksum,
+            "skipped_nodes": list(rust.skipped_nodes),
+        }
+    else:
+        render = rasterize_scene_frame(frame)
+        evidence = {"engine": "cpu"}
     metrics = compare_frames(render, reference_rgba, text_boxes=mapping.text_boxes, tolerance=tolerance)
     return {
         "frame_id": frame_id,
         "metrics": metrics,
         "scene_stats": asdict(mapping.stats),
         "warnings": list(mapping.warnings),
+        **evidence,
     }
 
 
@@ -140,6 +265,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--assets", help="optional JSON map of node id -> image asset path")
     parser.add_argument("--assets-dir", help="optional directory resolving relative asset paths for raster painting")
     parser.add_argument("--tolerance", type=int, default=8)
+    parser.add_argument(
+        "--engine",
+        choices=["cpu", "rust"],
+        default="cpu",
+        help="render lane: cpu rasterizer (default) or the rust bridge (headless wgpu).",
+    )
+    parser.add_argument(
+        "--max-mae",
+        type=float,
+        default=None,
+        help="fail the run (nonzero exit, metrics printed) when mae exceeds this threshold.",
+    )
     args = parser.parse_args(argv)
 
     import numpy as np
@@ -163,9 +300,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         assets=assets,
         asset_loader=asset_loader if args.assets_dir else None,
         tolerance=args.tolerance,
+        engine=args.engine,
     )
     json.dump(result, sys.stdout, indent=2)
     sys.stdout.write("\n")
+    if args.max_mae is not None and result["metrics"]["mae"] > float(args.max_mae):
+        sys.stderr.write(
+            f"parity gate failed: mae {result['metrics']['mae']:.4f} exceeds "
+            f"--max-mae {float(args.max_mae):.4f}\n"
+        )
+        return 1
     return 0
 
 
