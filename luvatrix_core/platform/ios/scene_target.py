@@ -1014,7 +1014,7 @@ def _draw_gpu_primitives(enc, state: _IOSMetalSceneState, frame: SceneFrame) -> 
     lw = float(frame.logical_width)
     lh = float(frame.logical_height)
     for node in primitives:
-        shape = _set_primitive_uniforms(node, lw, lh)
+        _set_primitive_uniforms(node, lw, lh)
         enc.setVertexBytes_length_atIndex_(
             _QUAD_UNI_BYREF,
             _QUAD_UNI_SIZE,
@@ -1025,13 +1025,15 @@ def _draw_gpu_primitives(enc, state: _IOSMetalSceneState, frame: SceneFrame) -> 
             _PRIM_UNI_SIZE,
             0,
         )
-        # The rounded-rect SDF branch reads the quad size in points.
-        if shape == 2.0:
-            enc.setFragmentBytes_length_atIndex_(
-                _QUAD_UNI_BYREF,
-                _QUAD_UNI_SIZE,
-                1,
-            )
+        # Bound for every draw: the fragment declares the quad size at
+        # buffer 1 statically, and Metal's per-draw argument validation
+        # checks the declaration, not the executed branch — a conditionally
+        # unbound buffer fails debug/validation runs on rect/circle draws.
+        enc.setFragmentBytes_length_atIndex_(
+            _QUAD_UNI_BYREF,
+            _QUAD_UNI_SIZE,
+            1,
+        )
         enc.drawPrimitives_vertexStart_vertexCount_(
             _MTL_PRIMITIVE_TYPE_TRIANGLE_STRIP,
             0,
