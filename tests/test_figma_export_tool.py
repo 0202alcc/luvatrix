@@ -98,7 +98,7 @@ def _mini_document() -> dict[str, object]:
 FILE_KEY = "FILEKEY123"
 TOKEN = "fig_token_test_value_0123456789"
 MANIFEST_ASSETS = {"F:3": "assets/icons/icon.svg"}
-EXPECTED_BAKE = {"F:2": "assets/baked/logo-F_2.svg"}
+EXPECTED_BAKE = {"F:2": "assets/baked/logo-f_2.svg"}
 EXPECTED_SVG_URL = f"https://api.figma.com/v1/images/{FILE_KEY}?ids=F%3A2&format=svg"
 EXPECTED_PNG_URL = f"https://api.figma.com/v1/images/{FILE_KEY}?ids=F%3A2&format=png&scale=2"
 
@@ -158,19 +158,19 @@ class FigmaExportToolTests(unittest.TestCase):
                 manifest,
                 {
                     "F:2": {
-                        "svg": "assets/baked/logo-F_2.svg",
-                        "raster": "assets/baked/logo-F_2@2x.png",
+                        "svg": "assets/baked/logo-f_2.svg",
+                        "raster": "assets/baked/logo-f_2@2x.png",
                     }
                 },
             )
-            svg_path = Path(tmp) / "assets/baked/logo-F_2.svg"
-            png_path = Path(tmp) / "assets/baked/logo-F_2@2x.png"
+            svg_path = Path(tmp) / "assets/baked/logo-f_2.svg"
+            png_path = Path(tmp) / "assets/baked/logo-f_2@2x.png"
             self.assertEqual(svg_path.read_bytes(), b"<svg xmlns='test'><rect/></svg>")
             self.assertEqual(png_path.read_bytes(), b"\x89PNG fake raster twin")
             manifest_path = Path(tmp) / "manifest.json"
             self.assertEqual(
                 json.loads(manifest_path.read_text(encoding="utf-8")),
-                {"svg": {"F:2": "assets/baked/logo-F_2.svg"}, "raster": {"F:2": "assets/baked/logo-F_2@2x.png"}},
+                {"svg": {"F:2": "assets/baked/logo-f_2.svg"}, "raster": {"F:2": "assets/baked/logo-f_2@2x.png"}},
             )
 
     def test_rest_surface_is_the_images_endpoint_svg_first(self) -> None:

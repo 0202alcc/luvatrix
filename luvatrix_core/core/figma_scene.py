@@ -23,9 +23,12 @@ construction, not re-implemented.
 
 Coordinates are normalized to the mapping root's ``absoluteBoundingBox``
 origin; hidden subtrees and unsupported vector shapes are skipped with
-warnings and counted in :class:`FigmaSceneStats`. ``text_boxes`` carries
-the mapped text rects so callers can run numeric parity metrics with a
-text/non-text split.
+warnings and counted in :class:`FigmaSceneStats`. Skip decisions are
+also recorded structurally in the plan (``FigmaScenePlan.skipped``,
+:class:`SceneSkip`) so downstream consumers — the native codegen's
+fallback bake list — can mirror the warn+skip set without parsing
+warning strings. ``text_boxes`` carries the mapped text rects so callers
+can run numeric parity metrics with a text/non-text split.
 """
 
 from __future__ import annotations
@@ -61,10 +64,12 @@ __all__ = [
     "FigmaScenePlan",
     "FigmaSceneStats",
     "ScenePaint",
+    "SceneSkip",
     "draw_figma_scene",
     "map_figma_frame_to_scene",
     "plan_figma_frame",
 ]
+
 
 RgbBytes = tuple[int, int, int, int]
 
@@ -94,7 +99,24 @@ class FigmaSceneStats:
 
 
 @dataclass(frozen=True)
+class SceneSkip:
+    """One mapping warn+skip record: a node the paint surface cannot express.
+
+    Recorded structurally (not parsed back from warning strings) so the
+    codegen's fallback bake list can equal the mapping's warn+skip set
+    by construction. Reasons: ``unsupported-vector`` (bake-eligible),
+    ``missing-box``, ``ellipse-without-fill``.
+    """
+
+    node_id: str
+    name: str
+    kind: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class ScenePaint:
+
     """One typed scene draw with its doc-model anchor.
 
     ``source`` is the Figma node whose paint produced ``node`` (synthetic
@@ -119,6 +141,7 @@ class FigmaScenePlan:
     stats: FigmaSceneStats = field(default_factory=FigmaSceneStats)
     warnings: tuple[str, ...] = ()
     text_boxes: tuple[tuple[float, float, float, float], ...] = ()
+    skipped: tuple[SceneSkip, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -198,7 +221,9 @@ def plan_figma_frame(
     warnings: list[str] = []
     text_boxes: list[tuple[float, float, float, float]] = []
     paints: list[ScenePaint] = []
+    skipped: list[SceneSkip] = []
     next_z = 1
+
 
     def emit(node: Any, kind_key: str, source: FigmaNode, origin_id: str) -> None:
         nonlocal next_z
@@ -214,6 +239,7 @@ def plan_figma_frame(
         if node.box is None:
             warnings.append(f"skipped {node.kind.value} `{node.id}` without absoluteBoundingBox")
             stats.skipped_unsupported += 1
+            skipped.append(SceneSkip(node.id, str(node.name), node.kind.value, "missing-box"))
             return
 
         x = float(node.box.x) - origin_x
@@ -275,6 +301,7 @@ def plan_figma_frame(
         if node.kind in _VECTOR_ONLY_KINDS:
             warnings.append(f"skipped unsupported vector `{node.id}` ({node.name}); add it to the asset manifest")
             stats.skipped_unsupported += 1
+            skipped.append(SceneSkip(node.id, str(node.name), node.kind.value, "unsupported-vector"))
             return
 
         if node.kind is NodeKind.ELLIPSE:
@@ -283,6 +310,7 @@ def plan_figma_frame(
             fill = _first_visible_paint(node.fills)
             if fill is None:
                 stats.skipped_unsupported += 1
+                skipped.append(SceneSkip(node.id, str(node.name), node.kind.value, "ellipse-without-fill"))
                 return
             emit(
                 CircleNode(
@@ -402,6 +430,7 @@ def plan_figma_frame(
         stats=stats,
         warnings=tuple(warnings),
         text_boxes=tuple(text_boxes),
+        skipped=tuple(skipped),
     )
 
 

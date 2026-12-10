@@ -27,10 +27,12 @@ Seams this app demonstrates:
   `FLIP_TARGET_BOXES` the baked hit boxes; wire pointer events to
   `variant_choices` on `build_screen`. The equivalent #412
   `InteractionEngine` construction is the doc-backed alternative.
-- Assets (NATIVE-04/05): `generated.assets.ASSET_REFS` ids resolve to
-  HxWx4 rgba payloads at runtime; image paints stay geometry-only and
-  targets skip them until a payload loader is wired. Fonts may be
-  embedded at runtime but are never committed (decision D3).
+- Assets (NATIVE-04/05): `generated.assets.ASSET_FOR` resolves every
+  image draw — #411 manifest refs plus the NATIVE-04 baked fallbacks
+  (`BAKE_ASSETS`) — to HxWx4 rgba payloads at runtime; image paints
+  stay geometry-only and targets skip them until a payload loader is
+  wired. Fonts may be embedded at runtime but are never committed
+  (decision D3).
 """
 
 from __future__ import annotations

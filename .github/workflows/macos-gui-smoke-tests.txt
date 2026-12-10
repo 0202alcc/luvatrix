@@ -28,6 +28,7 @@ test_android_runner
 test_android_scene_target
 test_android_sensors
 test_android_vulkan_target
+test_assistant_native_app
 test_audit_sink
 test_coordinates
 test_debug_bundle
@@ -46,6 +47,7 @@ test_figma_binding
 test_figma_codegen
 test_figma_components
 test_figma_document
+test_figma_export_tool
 test_figma_import
 test_figma_interactions
 test_figma_refresh

@@ -146,7 +146,7 @@ def build_screen(frame, *, variant_choices=None):
 
     # figma `6492:42140` (list-checks)
     frame.image(
-        assets.ASSET_REFS['6492:42140'],
+        assets.ASSET_FOR['6492:42140'],
         x=24.0,
         y=160.0,
         width=16.0,
@@ -179,6 +179,34 @@ def build_screen(frame, *, variant_choices=None):
         width=100.0,
         height=32.0,
         color=tokens.COLOR_BEC0BF,
+    )
+
+    # figma `6492:42196` (action one)
+    frame.rect(
+        x=36.0,
+        y=636.0,
+        width=318.0,
+        height=28.0,
+        color=tokens.COLOR_F1F1EA,
+    )
+
+    # figma `6492:42197` (action two)
+    frame.rect(
+        x=36.0,
+        y=672.0,
+        width=318.0,
+        height=28.0,
+        color=tokens.COLOR_EBECEB,
+    )
+
+    # figma `6492:42190` (unmanifested logo)
+    frame.image(
+        assets.ASSET_FOR['6492:42190'],
+        x=300.0,
+        y=160.0,
+        width=40.0,
+        height=40.0,
+        opacity=1.0,
     )
 
 

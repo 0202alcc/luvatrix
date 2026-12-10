@@ -123,10 +123,9 @@ GENERATED_PACKAGE_FILES = tuple(path for path in GENERATED_FILES if path.endswit
 
 # Regeneration hash golden for the fixture (byte-identical generated/).
 # Pinned when the implementation landed; update it only alongside an
-# intentional fixture or emitter change. Placeholder while the NATIVE-04
-# emitter change is in flight (red phase) — the green commit pins the
-# real digest alongside the regenerated committed tree.
-GOLDEN_DIGEST = "SHA256:pinned-when-the-implementation-lands"
+# intentional fixture or emitter change (the NATIVE-04 bake + fixture
+# extension re-pinned it).
+GOLDEN_DIGEST = "SHA256:97640992858f4ce43195672909259cfd43ba029d95898fb188bb49e5c8546d28"
 
 
 _BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".ttf", ".otf", ".woff", ".woff2", ".ttc"}
@@ -1208,12 +1207,14 @@ class FigmaCodegenLayoutBakingTests(_GeneratedModuleTestCase):
 
     def test_constraint_frames_bake_absolute_per_d8(self) -> None:
         calls = self._emitted_calls()
-        constrained = [kwargs for name, kwargs in calls if name == "rect" and kwargs["color"] == (235, 236, 235, 255)]
+        constrained = [
+            kwargs for name, kwargs in calls if name == "rect" and kwargs["y"] == 672.0
+        ]
         self.assertEqual(len(constrained), 1)
         # The TOP/SCALE constraint is ignored (D8): the child bakes at its
         # absoluteBoundingBox, exactly where the web mapping renders it.
         self.assertEqual(constrained[0]["x"], 36.0)
-        self.assertEqual(constrained[0]["y"], 672.0)
+        self.assertEqual(constrained[0]["color"], (235, 236, 235, 255))
 
     def test_auto_width_text_carries_measured_boxes(self) -> None:
         calls = self._emitted_calls()
@@ -1330,7 +1331,10 @@ class FigmaCodegenDeferredLowTests(unittest.TestCase):
         document_data = _fixture_document()
         canvas = document_data["document"]["children"][0]
         frame = canvas["children"][2]
-        frame["name"] = 'He said "hi" \\ bye\ttab'
+        # The emitter collapses whitespace in titles, so the escaping
+        # contract here is quotes and backslashes (a raw title would
+        # break TOML parsing outright).
+        frame["name"] = 'He said "hi" \\ bye'
         document = parse_figma_document(document_data)
         generated = compile_figma_app(
             document,
@@ -1339,7 +1343,7 @@ class FigmaCodegenDeferredLowTests(unittest.TestCase):
             assets=FIXTURE_ASSETS,
         )
         manifest = tomllib.loads(dict(generated.files)["app.toml"])
-        self.assertEqual(manifest["display"]["title"], 'He said "hi" \\ bye\ttab')
+        self.assertEqual(manifest["display"]["title"], 'He said "hi" \\ bye')
 
 
 # ── emitted-code safety and the committed example app ─────────────────────

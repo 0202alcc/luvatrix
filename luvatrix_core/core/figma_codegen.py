@@ -31,6 +31,14 @@ Compilation contract (plans/figma-native-compiler):
   payloads; image draws stay geometry-only until a payload loader is
   wired (targets skip them, per the NATIVE-01 contract). Fonts may be
   embedded in the app at runtime but never emitted or vendored (D3).
+- **Fallback bake list (NATIVE-04)**: every vector the shared mapping
+  would warn+skip and the manifest does not already carry gets a
+  deterministic baked asset id (``assets/baked/<slug>.svg``, SVG-first
+  per the #411 conventions) via :func:`compute_bake_assets`, a codegen
+  warning naming the assignment, and an image draw in the emitted tree
+  through the merged ``ASSET_FOR`` lookup. Hidden subtrees never bake.
+  Blur effects are a documented gap: the doc parser drops them at parse
+  time, so they are invisible to both the mapping and this emitter.
 - **Regeneration safety**: same doc in, byte-identical ``generated/``
   out (sorted emission, no timestamps, no hash-order iteration); the
   writer only ever writes ``app.toml`` and ``generated/**`` — the output
@@ -74,11 +82,13 @@ __all__ = [
     "FigmaCodegenError",
     "GeneratedApp",
     "compile_figma_app",
+    "compute_bake_assets",
     "write_generated_app",
 ]
 
 _D7_TRIGGERS = ("ON_HOVER", "ON_CLICK")
 _GENERATED_PACKAGE = "generated"
+_BAKE_ASSET_DIR = "assets/baked"
 
 
 class FigmaCodegenError(ValueError):
@@ -173,6 +183,39 @@ def write_generated_app(generated: GeneratedApp, output_root: str | Path) -> tup
             if existing.is_file() and existing.relative_to(root_path).as_posix() not in emitted:
                 existing.unlink()
     return tuple(sorted(written))
+
+
+# ── fallback bake list ───────────────────────────────────────────────────────
+
+
+def compute_bake_assets(
+    document: FigmaDocument,
+    *,
+    frame_id: str,
+    assets: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Baked fallback asset ids for every warn+skip vector of a frame.
+
+    Equals the shared mapping's warn+skip set by construction: a probe
+    plan (drawn with the manifest assets only) records structural skips,
+    and every ``unsupported-vector`` node gets a deterministic
+    SVG-first asset id, ``assets/baked/<name-slug>-<id-slug>.svg``,
+    matching the #411 export conventions. Nodes the manifest already
+    carries never appear (the probe paints them); hidden subtrees never
+    appear (invisible nodes are not part of the warn+skip set). The
+    same scheme drives ``tools/figma_export.py`` so exported payloads
+    resolve against the emitted references byte-for-byte.
+    """
+    root = _require_root(document, frame_id)
+    library = build_component_library(document)
+    probe = plan_figma_frame(root, assets=dict(assets or {}), component_library=library)
+    bake: dict[str, str] = {}
+    for skip in probe.skipped:
+        if skip.reason != "unsupported-vector":
+            continue
+        node_id = skip.node_id.removesuffix(":expanded")
+        bake[node_id] = f"{_BAKE_ASSET_DIR}/{_slug(skip.name)}-{_slug(node_id)}.svg"
+    return dict(sorted(bake.items()))
 
 
 # ── deterministic formatting helpers ───────────────────────────────────────
@@ -360,7 +403,7 @@ def _emit_paint(paint: ScenePaint, tokens: _TokenTable, indent: str = "    ") ->
     if isinstance(node, ImageNode):
         return [
             f"{indent}frame.image(",
-            f"{indent}    assets.ASSET_REFS[{paint.source.id.removesuffix(':expanded')!r}],",
+            f"{indent}    assets.ASSET_FOR[{paint.source.id.removesuffix(':expanded')!r}],",
             f"{indent}    x={_fmt_float(node.x)},",
             f"{indent}    y={_fmt_float(node.y)},",
             f"{indent}    width={_fmt_float(node.width)},",
@@ -445,6 +488,24 @@ def _match_flip_action(
     return _variant_key(match.properties), None
 
 
+def _record_flip(
+    flips: dict[str, dict[str, str]],
+    instance_id: str,
+    trigger_type: str,
+    key: str,
+) -> str | None:
+    """Record one D7 flip; multiple CHANGE_TO actions take last write."""
+    table = flips.setdefault(instance_id, {})
+    previous = table.get(trigger_type)
+    table[trigger_type] = key
+    if previous is not None and previous != key:
+        return (
+            f"codegen: multiple CHANGE_TO actions on `{trigger_type}` for instance "
+            f"`{instance_id}`; last write wins (`{key}`)"
+        )
+    return None
+
+
 def _collect_flip_targets(
     root: FigmaNode,
     library: ComponentLibrary,
@@ -471,7 +532,9 @@ def _collect_flip_targets(
                 if warning is not None:
                     warnings.append(warning)
                 elif key:
-                    flips.setdefault(instance.id, {})[interaction.trigger.type] = key
+                    write_warning = _record_flip(flips, instance.id, interaction.trigger.type, key)
+                    if write_warning is not None:
+                        warnings.append(write_warning)
     return flips, warnings
 
 
@@ -810,22 +873,34 @@ def _render_interactions(
     return "\n".join(lines)
 
 
-def _render_assets(assets: Mapping[str, str]) -> str:
-    refs = dict(sorted(assets.items()))
-    asset_ids = tuple(sorted(set(refs.values())))
+def _render_assets(manifest_assets: Mapping[str, str], bake_assets: Mapping[str, str]) -> str:
+    refs = dict(sorted(manifest_assets.items()))
+    bakes = dict(sorted(bake_assets.items()))
+    merged = {**refs, **bakes}
+    asset_ids = tuple(sorted(set(merged.values())))
     lines = [
         '"""Generated asset references (compiler output — regenerate, do not edit).',
         "",
-        "The #411 icon-manifest references: Figma node id -> asset id.",
-        "Image paints stay geometry-only; hand code resolves asset ids to",
-        "HxWx4 uint8 rgba payloads at runtime (targets skip unloaded",
-        "assets). Payloads are never inlined and never committed (D3 keeps",
-        "fonts and binaries out of the repo).",
+        "The #411 icon-manifest references: Figma node id -> asset id",
+        "(ASSET_REFS) plus the NATIVE-04 baked fallbacks (BAKE_ASSETS):",
+        "every vector the paint surface cannot express that the manifest",
+        "does not already carry, assigned deterministically by",
+        "`compute_bake_assets`. Builders resolve draws through the merged",
+        "ASSET_FOR lookup. Image paints stay geometry-only; hand code",
+        "resolves asset ids to HxWx4 uint8 rgba payloads at runtime",
+        "(targets skip unloaded assets). Payloads are never inlined and",
+        "never committed (D3 keeps fonts and binaries out of the repo).",
         '"""',
         "",
         "ASSET_REFS = {",
     ]
     for node_id, asset_id in refs.items():
+        lines.append(f"    {node_id!r}: {asset_id!r},")
+    lines.extend(["}", "", "BAKE_ASSETS = {"])
+    for node_id, asset_id in bakes.items():
+        lines.append(f"    {node_id!r}: {asset_id!r},")
+    lines.extend(["}", "", "ASSET_FOR = {"])
+    for node_id, asset_id in sorted(merged.items()):
         lines.append(f"    {node_id!r}: {asset_id!r},")
     lines.extend(["}", "", f"ASSET_IDS = {asset_ids!r}", ""])
     return "\n".join(lines)
@@ -854,6 +929,27 @@ def _render_init(app_id: str, frame_id: str, logical_size: tuple[int, int]) -> s
     )
 
 
+def _toml_escape(value: str) -> str:
+    """Escape a TOML basic string (titles may carry quotes/newlines)."""
+    out: list[str] = []
+    for char in value:
+        if char == "\\":
+            out.append("\\\\")
+        elif char == '"':
+            out.append('\\"')
+        elif char == "\n":
+            out.append("\\n")
+        elif char == "\r":
+            out.append("\\r")
+        elif char == "\t":
+            out.append("\\t")
+        elif ord(char) < 0x20 or ord(char) == 0x7F:
+            out.append(f"\\u{ord(char):04X}")
+        else:
+            out.append(char)
+    return "".join(out)
+
+
 def _render_app_toml(
     app_id: str,
     root: FrameNode | InstanceNode,
@@ -872,7 +968,7 @@ def _render_app_toml(
             f"native_width = {logical_size[0]}",
             f"native_height = {logical_size[1]}",
             'default_coordinate_frame = "screen_tl"',
-            f'title = "{title}"',
+            f'title = "{_toml_escape(title)}"',
             "",
             "[render]",
             'preferred = "scene"',
@@ -880,6 +976,28 @@ def _render_app_toml(
             "",
         ]
     )
+
+
+def _filter_unbuildable_flips(
+    flips: dict[str, dict[str, str]],
+    units: list[_ComponentUnit],
+) -> list[str]:
+    """Drop flip entries whose instance never compiled into a builder.
+
+    A dangling entry would point the emitted tables at a builder that
+    does not exist; dropping it with a warning keeps the flip table
+    closed over the builders that did compile (NATIVE-03 review low).
+    """
+    built_ids = {unit.instance.id for unit in units}
+    dropped: list[str] = []
+    for instance_id in sorted(flips):
+        if instance_id not in built_ids:
+            dropped.append(
+                f"codegen: flip table entry for instance `{instance_id}` dropped; "
+                f"the instance has no compiled component builder"
+            )
+            del flips[instance_id]
+    return dropped
 
 
 # ── public API ──────────────────────────────────────────────────────────────
@@ -896,8 +1014,11 @@ def compile_figma_app(
 
     ``assets`` is the #411 icon-manifest mapping (Figma node id -> asset
     id); referenced ids compile into ``generated/assets.py`` and
-    geometry-only image draws. The output is deterministic: the same
-    document in, byte-identical files out.
+    geometry-only image draws. Vectors the manifest does not carry get
+    deterministic baked fallback assignments
+    (:func:`compute_bake_assets`) and paint as image draws too, through
+    the merged ``ASSET_FOR`` lookup. The output is deterministic: the
+    same document in, byte-identical files out.
     """
     if not app_id:
         raise FigmaCodegenError("app_id must be a non-empty string")
@@ -905,9 +1026,21 @@ def compile_figma_app(
     library = build_component_library(document)
     manifest_assets = dict(assets or {})
 
-    base_plan = plan_figma_frame(root, assets=manifest_assets, component_library=library)
-    flips, codegen_warnings = _collect_flip_targets(root, library)
-    units = _build_units(root, library, manifest_assets, flips)
+    # Fallback bake list first (probe plan with manifest assets only),
+    # then compile against the enriched set: every warn+skip vector
+    # paints as an image draw instead of being skipped.
+    bake_assets = compute_bake_assets(document, frame_id=frame_id, assets=manifest_assets)
+    effective_assets = {**manifest_assets, **bake_assets}
+    codegen_warnings: list[str] = [
+        f"codegen: vector `{node_id}` has no manifest asset; baked fallback `{asset_id}` assigned"
+        for node_id, asset_id in bake_assets.items()
+    ]
+
+    base_plan = plan_figma_frame(root, assets=effective_assets, component_library=library)
+    flips, flip_warnings = _collect_flip_targets(root, library)
+    codegen_warnings.extend(flip_warnings)
+    units = _build_units(root, library, effective_assets, flips)
+    codegen_warnings.extend(_filter_unbuildable_flips(flips, units))
     segments = _segment_plan(list(base_plan.paints), units)
 
     tokens = _TokenTable()
@@ -925,7 +1058,7 @@ def compile_figma_app(
     files = (
         ("app.toml", _render_app_toml(app_id, root, base_plan.logical_size)),
         ("generated/__init__.py", _render_init(app_id, frame_id, base_plan.logical_size)),
-        ("generated/assets.py", _render_assets(manifest_assets)),
+        ("generated/assets.py", _render_assets(manifest_assets, bake_assets)),
         ("generated/bindings.py", _render_bindings(root, library)),
         ("generated/components.py", _render_components(units, tokens)),
         ("generated/interactions.py", _render_interactions(root, flips)),
