@@ -43,6 +43,7 @@ test_debug_replay
 test_debug_screenshot
 test_demo_app_protocol_example
 test_energy_safety
+test_figma_assets
 test_figma_binding
 test_figma_codegen
 test_figma_components

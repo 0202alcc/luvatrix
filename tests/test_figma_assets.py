@@ -105,7 +105,7 @@ def _png(
         row_filters = [0] * height
     if len(row_filters) != height or len(rows) != height:
         raise AssertionError("rows and filters must cover every scanline")
-    bpp = {2: 3, 6: 4}[color_type]
+    bpp = {2: 3, 6: 4}.get(color_type, 4)
     raw = bytearray()
     for index, row in enumerate(rows):
         prior = rows[index - 1] if index > 0 else bytes(len(row))
@@ -183,9 +183,9 @@ class PngDecoderTests(unittest.TestCase):
             color_type=2,
         )
         payload = decode(png)
-        self.assertEqual(payload.shape, (2, 1, 4))
+        self.assertEqual(payload.shape, (1, 2, 4))
         self.assertEqual(payload[0, 0].tolist(), [250, 250, 249, 255])
-        self.assertEqual(payload[1, 0].tolist(), [38, 43, 39, 255])
+        self.assertEqual(payload[0, 1].tolist(), [38, 43, 39, 255])
 
     def test_decode_reverses_all_row_filters(self) -> None:
         decode = _figma_assets().decode_png_rgba
@@ -198,14 +198,14 @@ class PngDecoderTests(unittest.TestCase):
         payload = decode(png)
         for y, row in enumerate(rows):
             for x in range(3):
-                self.assertEqual(payload[x, y].tolist(), list(row[x * 4 : x * 4 + 4]), f"pixel {x},{y}")
+                self.assertEqual(payload[y, x].tolist(), list(row[x * 4 : x * 4 + 4]), f"pixel {x},{y}")
         # The Paeth/Average pair exercises the predictors against real
         # left/up/up-left data on a second scanline.
         png = _png(3, 2, [rows[0], rows[2]], row_filters=[3, 4])
         payload = decode(png)
         for y, row in enumerate([rows[0], rows[2]]):
             for x in range(3):
-                self.assertEqual(payload[x, y].tolist(), list(row[x * 4 : x * 4 + 4]), f"pixel {x},{y}")
+                self.assertEqual(payload[y, x].tolist(), list(row[x * 4 : x * 4 + 4]), f"pixel {x},{y}")
 
     def test_multi_idat_chunks_concatenate(self) -> None:
         decode = _figma_assets().decode_png_rgba
@@ -297,7 +297,7 @@ class AssetPayloadLoaderTests(unittest.TestCase):
             payloads, notes = load(Path(tmp), [_BAKED_ASSET_ID])
         self.assertEqual(notes, ())
         self.assertEqual(sorted(payloads), [_BAKED_ASSET_ID])
-        self.assertEqual(payloads[_BAKED_ASSET_ID].shape, (2, 1, 4))
+        self.assertEqual(payloads[_BAKED_ASSET_ID].shape, (1, 2, 4))
         self.assertEqual(payloads[_BAKED_ASSET_ID][0, 0].tolist(), [250, 250, 249, 255])
 
     def test_load_asset_payloads_loads_native_png_ids_directly(self) -> None:
@@ -423,7 +423,7 @@ class BakedFallbackHandSeamTests(unittest.TestCase):
         baked = [node for node in _latest_image_nodes(ctx) if node.image_id == _BAKED_ASSET_ID]
         self.assertEqual(len(baked), 1)
         self.assertIsNotNone(baked[0].rgba, "the baked fallback vector must paint real pixels when its twin exists")
-        self.assertEqual(tuple(baked[0].rgba.shape), (2, 1, 4))
+        self.assertEqual(tuple(baked[0].rgba.shape), (1, 2, 4))
 
     def test_seam_without_assets_keeps_draws_geometry_only(self) -> None:
         module = self._load_app_main()

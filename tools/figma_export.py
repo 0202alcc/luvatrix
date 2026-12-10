@@ -33,6 +33,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from luvatrix_core.core.figma_assets import raster_twin_asset_id
 from luvatrix_core.core.figma_codegen import compute_bake_assets
 from luvatrix_core.core.figma_document import parse_figma_document
 
@@ -101,9 +102,9 @@ def _image_urls(
 
 
 def _raster_twin(asset_id: str) -> str:
-    if not asset_id.endswith(".svg"):
-        raise RuntimeError(f"baked asset id is not SVG-first: {asset_id}")
-    return asset_id[: -len(".svg")] + "@2x.png"
+    # Shared naming rule (luvatrix_core.core.figma_assets) keeps the
+    # exported twins and the emitted asset ids byte-compatible.
+    return raster_twin_asset_id(asset_id)
 
 
 def export_bake_assets(
