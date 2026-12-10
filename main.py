@@ -213,15 +213,6 @@ def main() -> None:
         default=None,
         help="Presentation fit mode. Default: pixel_preserve for macos, stretch for headless/web.",
     )
-    run.add_argument(
-        "--require-scene-frames",
-        action="store_true",
-        help=(
-            "Fail the run (nonzero exit) when the scene path presented no frames. "
-            "Used by GUI smoke runs to prove real rendering; off by default so other "
-            "render targets and headless use keep their exit semantics."
-        ),
-    )
     run.add_argument("--simulator", default="iPhone 16", help="Simulator device name for --render ios-simulator.")
     run.add_argument("--device", default=None, help="Physical device name for --render ios-device (default: first connected device).")
     run.add_argument("--team-id", default=None, help="Apple Development Team ID for --render ios-device (or set DEVELOPMENT_TEAM env var).")
