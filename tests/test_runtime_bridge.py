@@ -367,7 +367,10 @@ def test_text_without_font_library_is_actionable():
 
 
 def test_text_renders_after_configuring_fonts_from_env(monkeypatch):
-    monkeypatch.setenv("LUVATRIX_FONT_DIRS", "/usr/share/fonts/truetype/dejavu")
+    dejavu = Path("/usr/share/fonts/truetype/dejavu")
+    if not dejavu.is_dir():
+        pytest.skip("DejaVu fonts not available on this platform (covered on the linux lanes)")
+    monkeypatch.setenv("LUVATRIX_FONT_DIRS", str(dejavu))
     frame = _frame(
         [
             ClearNode(color_rgba=(0, 0, 0, 255)),
