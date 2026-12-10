@@ -1166,6 +1166,40 @@ class IOSPrimitiveRoundedRectTests(unittest.TestCase):
 
         self.assertEqual(fragment_indices, [0, 1], "the SDF fragment needs the quad size at buffer 1")
 
+    def test_every_primitive_draw_binds_the_quad_fragment_buffer(self) -> None:
+        """The fragment shader declares QuadUniforms at buffer 1 statically,
+        so every draw must bind it — Metal's debug validation checks
+        argument bindings per draw against the shader's static reflection,
+        not the executed branch, and a plain rect/circle draw with buffer 1
+        unbound would fail validation on device/simulator debug runs."""
+        ios, state = self._bare_ios_state()
+        frame = self._frame_for([
+            ClearNode((0, 0, 0, 255)),
+            RectNode(0, 0, 10, 10, (1, 2, 3, 255)),
+            CircleNode(20, 20, 5, (4, 5, 6, 255)),
+            RoundedRectNode(30, 30, 40, 20, 8, (7, 8, 9, 255)),
+        ])
+
+        draws: list[list[int]] = []
+        current: list[int] = []
+        enc = types.SimpleNamespace(
+            setRenderPipelineState_=lambda pipeline: None,
+            setVertexBytes_length_atIndex_=lambda payload, length, index: None,
+            setFragmentBytes_length_atIndex_=lambda payload, length, index: (
+                current.append(index),
+                None,
+            )[1],
+            drawPrimitives_vertexStart_vertexCount_=lambda prim, start, count: (
+                draws.append(current[:]),
+                current.clear(),
+            )[1],
+        )
+        ios._draw_gpu_primitives(enc, state, frame)
+
+        self.assertEqual(len(draws), 3)
+        for bound in draws:
+            self.assertEqual(bound, [0, 1], "every primitive draw must bind both fragment buffers")
+
     def test_degenerate_rounded_rect_routes_by_stroke(self) -> None:
         ios, state = self._bare_ios_state()
         frame = self._frame_for([
