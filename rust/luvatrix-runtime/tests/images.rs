@@ -198,6 +198,48 @@ fn asset_table_payload_is_bounded() {
 }
 
 #[test]
+fn asset_replacement_at_a_full_table_fits() {
+    let mut table = AssetTable::new();
+    // Fill the table to exactly the 64 MiB bound with 16 x 4 MiB assets.
+    let block = 1024u32;
+    let four_mib = vec![1u8; (block * block * 4) as usize];
+    for index in 0..16u64 {
+        let id = format!("asset-{index}");
+        table
+            .insert(&id, block, block, four_mib.clone())
+            .unwrap_or_else(|err| panic!("asset {index} must insert: {err}"));
+    }
+    assert_eq!(table.payload_bytes(), 64 * 1024 * 1024);
+
+    // Re-installing a byte-identical payload under an existing id is a
+    // no-op fit: the replaced entry's bytes credit back before the bound
+    // is checked, so a full table never spuriously rejects a refresh.
+    table
+        .insert("asset-0", block, block, four_mib.clone())
+        .expect("replacing an asset at a full table must not double-count");
+    assert_eq!(table.payload_bytes(), 64 * 1024 * 1024);
+
+    // A smaller replacement payload frees headroom.
+    let two_mib = vec![2u8; (512 * 1024 * 4) as usize];
+    table
+        .insert("asset-0", 512, 1024, two_mib)
+        .expect("smaller replacement must fit");
+    assert_eq!(table.payload_bytes(), 62 * 1024 * 1024);
+
+    // A larger replacement that would push the table over the bound still
+    // fails — crediting back the old payload must not loosen the cap.
+    let five_mib = vec![3u8; (1280 * 1024 * 4) as usize];
+    match table.insert("asset-0", 1280, 1024, five_mib) {
+        Err(RenderError::AssetTableBytesExceeded { bytes, max }) => {
+            // 62 MiB - 2 MiB + 5 MiB = 65 MiB over the 64 MiB bound.
+            assert_eq!(bytes, 65 * 1024 * 1024);
+            assert_eq!(max, 64 * 1024 * 1024);
+        }
+        other => panic!("expected AssetTableBytesExceeded, got {other:?}"),
+    }
+}
+
+#[test]
 fn scene_image_resolution_fails_closed() {
     let mut renderer = renderer();
     renderer.set_asset_table(fixture_assets());
