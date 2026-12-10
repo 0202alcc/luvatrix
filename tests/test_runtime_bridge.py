@@ -323,6 +323,23 @@ def test_missing_asset_errors_name_the_id():
         renderer.present_document(dumps_document(frame))
 
 
+def test_clear_assets_drops_ids_fail_closed():
+    """Bugbot pass 2: the target's churn path clears the table between
+    generations; a cleared id must fail closed (MissingAsset), never
+    render stale bytes."""
+    frame = _frame(
+        [
+            ClearNode(color_rgba=(0, 0, 0, 255)),
+            ImageNode(image_id="img", x=8.0, y=8.0, width=8.0, height=8.0, rgba=_image_payload()),
+        ]
+    )
+    renderer = bridge.SceneRenderer(SIZE, SIZE)
+    renderer.set_asset("img", 8, 8, _image_payload().tobytes())
+    renderer.clear_assets()
+    with pytest.raises(ValueError, match="img"):
+        renderer.present_document(dumps_document(frame))
+
+
 def test_unsupported_nodes_fail_actionably():
     from luvatrix_core.core.scene_graph import ShaderRectNode
 
@@ -443,6 +460,55 @@ def test_rust_scene_target_skips_payloadless_image_nodes():
         target.stop()
     reference = rasterize_scene_frame(frame)
     assert _mae(np.asarray(matrix_target.presented[-1].rgba), reference) <= BRIDGE_PARITY_MAE_MAX
+
+
+def test_rust_scene_target_prunes_retired_asset_ids():
+    """Bugbot pass 2 (medium, in-diff): image ids that drop out of the
+    scene must release their payloads — the Python mirror and the Rust
+    table never evict, so churning distinct ids accumulates dead payloads
+    and eventually wedges the present loop at the table byte bound."""
+    matrix_target = _RecordingMatrixTarget()
+    target = RustSceneTarget(matrix_target)
+    target.start()
+    try:
+        for index in range(4):
+            payload = np.full((8, 8, 4), 40 + index, dtype=np.uint8)
+            payload[:, :, 3] = 255
+            frame = _frame(
+                [
+                    ClearNode(color_rgba=(0, 0, 0, 255)),
+                    ImageNode(image_id=f"churn-{index}", x=0.0, y=0.0, width=8.0, height=8.0, rgba=payload),
+                ],
+                retained=True,
+            )
+            target.present_scene(frame)
+            assert target.asset_ids == {f"churn-{index}"}
+        assert len(matrix_target.presented) == 4
+    finally:
+        target.stop()
+
+
+def test_rust_scene_target_resyncs_only_changed_payloads():
+    """The per-frame sync must skip re-inserting unchanged payloads (the
+    insert path re-hashes and re-copies the whole payload), so a static
+    asset costs nothing after its first present."""
+    matrix_target = _RecordingMatrixTarget()
+    target = RustSceneTarget(matrix_target)
+    target.start()
+    try:
+        payload = _image_payload()
+        frame = _frame(
+            [
+                ClearNode(color_rgba=(0, 0, 0, 255)),
+                ImageNode(image_id="img", x=8.0, y=8.0, width=8.0, height=8.0, rgba=payload),
+            ],
+            retained=True,
+        )
+        target.present_scene(frame)
+        target.present_scene(frame)
+        assert target.asset_sync_inserts == 1
+    finally:
+        target.stop()
 
 
 def test_rust_scene_target_reports_build_hint_when_extension_missing(monkeypatch):
