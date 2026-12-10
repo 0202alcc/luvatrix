@@ -157,6 +157,82 @@ class MacOSMetalSceneTargetTests(unittest.TestCase):
 
         self.assertEqual(_collect_rounded_rect_instances(frame), [])
 
+    def test_collect_rounded_rect_instances_packs_stroke(self) -> None:
+        """NATIVE-05 candidate 2: the SDF pipeline must receive the stroke in
+        the same instance slots circles use (8-11 = stroke rgba, 13 =
+        stroke width), or stroked frames render unstroked on Metal."""
+        frame = SceneFrame(
+            logical_width=100,
+            logical_height=80,
+            display_width=100,
+            display_height=80,
+            revision=1,
+            ts_ns=1,
+            nodes=(
+                RoundedRectNode(
+                    5, 6, 40, 20, 8, (255, 255, 255, 255),
+                    stroke_rgba=(190, 192, 191, 255), stroke_width=0.5,
+                ),
+            ),
+        )
+
+        rounded = _collect_rounded_rect_instances(frame)
+
+        self.assertEqual(len(rounded), 1)
+        inst = rounded[0]
+        self.assertEqual(inst[8:12], (190 / 255.0, 192 / 255.0, 191 / 255.0, 1.0))
+        self.assertEqual(inst[12], 8.0)  # corner radius stays in params.x
+        self.assertEqual(inst[13], 0.5)  # stroke width rides params.y
+
+    def test_collect_rounded_rect_instances_keeps_zero_radius_with_stroke(self) -> None:
+        """The Figma mapping emits zero-radius rounded rects for stroked
+        square frames (the assistant sidebar: radius 0, stroke 0.5). Routing
+        those to the plain-rect path silently dropped the stroke; a
+        degenerate radius with an active stroke must stay on the SDF path,
+        where radius 0 is exact."""
+        frame = SceneFrame(
+            logical_width=100,
+            logical_height=80,
+            display_width=100,
+            display_height=80,
+            revision=1,
+            ts_ns=1,
+            nodes=(
+                RoundedRectNode(
+                    0, 0, 256, 1080, 0, (255, 255, 255, 255),
+                    stroke_rgba=(190, 192, 191, 255), stroke_width=0.5,
+                ),
+            ),
+        )
+
+        rounded = _collect_rounded_rect_instances(frame)
+        rects = _collect_rect_instances(frame)
+
+        self.assertEqual(len(rounded), 1)
+        self.assertEqual(rects, [])
+        self.assertEqual(mst._pass_kind_for_node(frame.nodes[0]), "rounded")
+
+    def test_rounded_rect_shader_source_renders_stroke_ring(self) -> None:
+        """The rounded-rect vertex/fragment pair must carry and composite the
+        stroke like circles do: RoundedRectOut passes the stroke color and
+        width, and the fragment gates on them and composites the ring over
+        the fill (otherwise packing the stroke values would be inert)."""
+        msl = mst._SCENE_MSL
+        struct_start = msl.index("struct RoundedRectOut {")
+        vertex_start = msl.index("vertex RoundedRectOut rounded_rect_vertex")
+        fragment_start = msl.index("fragment float4 rounded_rect_fragment")
+        fragment_end = msl.index("struct QuadUniforms {")
+        struct_and_vertex = msl[struct_start:fragment_start]
+        fragment_body = msl[fragment_start:fragment_end]
+
+        self.assertIn("float4 stroke_color;", struct_and_vertex)
+        self.assertIn("float stroke_width;", struct_and_vertex)
+        self.assertIn("out.stroke_color = inst.stroke_color;", struct_and_vertex)
+        self.assertIn("out.stroke_width = inst.params.y;", struct_and_vertex)
+        self.assertIn("in.stroke_width", fragment_body)
+        self.assertIn("in.stroke_color", fragment_body)
+        self.assertIn("mix(fill, stroke, stroke_alpha)", fragment_body)
+
     def test_collect_circle_instances_batches_circles_separately(self) -> None:
         frame = SceneFrame(
             logical_width=100,

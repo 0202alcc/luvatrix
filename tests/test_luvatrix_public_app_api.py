@@ -39,6 +39,7 @@ from luvatrix_core.core.hdi_thread import HDIEvent, HDIThread
 from luvatrix_core.core.scene_graph import (
     ImageNode,
     RectNode,
+    RoundedRectNode,
     SceneGraphBuffer,
     SceneFrame as SceneGraphFrame,
     ShadowNode,
@@ -764,6 +765,40 @@ class LuvatrixPublicAppApiTests(unittest.TestCase):
         texts = {node.text: node for node in latest.nodes if isinstance(node, TextNode)}
         self.assertEqual(texts["styled"].font_family, "Helvetica Neue")
         self.assertEqual(texts["plain"].font_family, "Comic Mono")
+
+    def test_scene_frame_rounded_rect_stroke_reaches_node(self) -> None:
+        """Web-shim parity for the core paint surface: `frame.rounded_rect`
+        must accept `stroke`/`stroke_width` (like `frame.circle` already
+        does) and carry them onto the emitted RoundedRectNode, so the Figma
+        mapping's stroked frames survive the native compile path. Omitting
+        them keeps the historical neutral defaults."""
+        scene_buffer = SceneGraphBuffer()
+        ctx = AppRuntime(
+            matrix=WindowMatrix(101, 101),
+            hdi=HDIThread(source=_NoopHDISource()),
+            sensor_manager=SensorManagerThread(providers={}),
+        ).build_context({"window.write"})
+        ctx.scene_buffer = scene_buffer
+        app = App()
+        app.init(ctx)
+
+        with app.scene_frame(clear=(0, 0, 0, 255)) as frame:
+            frame.rounded_rect(
+                x=0, y=0, width=40, height=20, radius=8, color=(255, 255, 255, 255),
+                stroke=(190, 192, 191, 255), stroke_width=0.5,
+            )
+            frame.rounded_rect(x=0, y=30, width=40, height=20, radius=4, color=(10, 20, 30, 255))
+
+        latest = scene_buffer.latest_frame()
+        assert latest is not None
+        rects = [node for node in latest.nodes if isinstance(node, RoundedRectNode)]
+        self.assertEqual(len(rects), 2)
+        stroked = next(node for node in rects if node.radius == 8.0)
+        self.assertEqual(stroked.stroke_rgba, (190, 192, 191, 255))
+        self.assertEqual(stroked.stroke_width, 0.5)
+        plain = next(node for node in rects if node.radius == 4.0)
+        self.assertEqual(plain.stroke_rgba, (0, 0, 0, 0))
+        self.assertEqual(plain.stroke_width, 0.0)
 
     def test_display_backing_scale_defaults_to_one_and_tracks_provider(self) -> None:
         ctx = AppRuntime(

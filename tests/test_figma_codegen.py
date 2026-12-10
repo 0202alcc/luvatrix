@@ -445,6 +445,8 @@ def _fixture_document() -> dict[str, object]:
                                     48,
                                     24,
                                     fills=[_solid("#ca8a04")],
+                                    strokes=[_solid("#262b27")],
+                                    strokeWeight=1.5,
                                     rectangleCornerRadii=[12, 12, 0, 0],
                                 ),
                                 _node("6492:42131", "dot", "ELLIPSE", 24, 130, 8, 8, fills=[_solid("#48816d")]),
@@ -623,10 +625,9 @@ class _RecordingScene:
     """Records draw calls with the core SceneFrame capability surface.
 
     Mirrors ``luvatrix.app.SceneFrame``'s method signatures exactly
-    (rounded_rect has no stroke params on the core target; circle and
-    text carry their full extensions) so ``draw_figma_scene``'s
-    feature-detection produces the same call set it produces for the
-    real core target.
+    (rounded_rect, circle and text all carry their stroke/typography
+    extensions) so ``draw_figma_scene``'s feature-detection produces the
+    same call set it produces for the real core target.
     """
 
     def __init__(self) -> None:
@@ -647,6 +648,8 @@ class _RecordingScene:
         height: float,
         radius: float,
         color: Any,
+        stroke: Any = (0, 0, 0, 0),
+        stroke_width: float = 0.0,
         z_index: int = 0,
     ) -> None:
         self._record(
@@ -657,6 +660,8 @@ class _RecordingScene:
             height=height,
             radius=radius,
             color=color,
+            stroke=stroke,
+            stroke_width=stroke_width,
             z_index=z_index,
         )
 
@@ -1105,6 +1110,40 @@ class FigmaCodegenEmissionTests(_GeneratedModuleTestCase):
         # The resolvable flips for the instance survive the skipped target.
         self.assertIn("'ON_HOVER': 'State=Hover'", interactions_source)
         self.assertIn("'ON_CLICK': 'State=Active'", interactions_source)
+
+
+# ── rounded-rect stroke emission (NATIVE-05 candidate 2) ────────────────────
+
+
+class FigmaCodegenStrokeEmissionTests(unittest.TestCase):
+    """The core SceneFrame rounded_rect target now carries stroke params
+    (web-shim parity), so the emitter must emit them exactly like it does
+    for circles: stroked nodes carry their stroke, strokeless nodes carry
+    the neutral defaults."""
+
+    @staticmethod
+    def _screens_source() -> str:
+        return dict(_compile_fixture().files)["generated/screens.py"]
+
+    def test_emitted_stroked_rounded_rect_carries_stroke(self) -> None:
+        source = self._screens_source()
+        start = source.index("# figma `6492:42130`")
+        end = source.index("# figma `6492:42131`")
+        badge_call = source[start:end]
+        self.assertIn("frame.rounded_rect(", badge_call)
+        self.assertIn("radius=12.0,", badge_call)
+        self.assertIn("color=tokens.COLOR_CA8A04,", badge_call)
+        self.assertIn("stroke=tokens.COLOR_262B27,", badge_call)
+        self.assertIn("stroke_width=1.5,", badge_call)
+
+    def test_emitted_strokeless_rounded_rect_carries_neutral_stroke(self) -> None:
+        source = self._screens_source()
+        start = source.index("# figma `6492:42121`")
+        end = source.index("# figma `6492:42122`")
+        composer_call = source[start:end]
+        self.assertIn("frame.rounded_rect(", composer_call)
+        self.assertIn("stroke=tokens.COLOR_00000000,", composer_call)
+        self.assertIn("stroke_width=0.0,", composer_call)
 
 
 # ── visit-order contract (the oracle is draw_figma_scene) ──────────────────
