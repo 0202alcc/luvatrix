@@ -410,9 +410,6 @@ class UnifiedRuntime:
                         active_target.stop()
                 if mcp_session is not None:
                     mcp_session.shutdown(app_path)
-        if scene_present_loop_started and self._scene_display_runtime is not None:
-            frames_presented = self._scene_display_runtime.frames_presented
-            self._frames_presented = frames_presented
         scene_frames_presented = (
             self._scene_display_runtime.frames_presented
             if scene_present_loop_started and self._scene_display_runtime is not None

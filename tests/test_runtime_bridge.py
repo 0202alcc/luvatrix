@@ -625,7 +625,8 @@ def test_app_retained_frame_renders_through_bridge_end_to_end(tmp_path: Path):
         )
         result = runtime.run_app(app_dir, max_ticks=2, target_fps=1000)
 
-    assert result.frames_presented >= 1
+    assert result.scene_frames_presented >= 1
+    assert result.frames_presented == 0
     assert matrix_target.started == 1
     assert len(matrix_target.presented) >= 1
 
