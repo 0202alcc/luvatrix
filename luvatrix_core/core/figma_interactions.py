@@ -44,6 +44,7 @@ from .figma_document import (
 )
 from .figma_scene import FigmaSceneMapping, map_figma_frame_to_scene
 from .figma_variables import FigmaVariableError
+from .scene_graph import ClearNode
 
 __all__ = [
     "InteractionEngine",
@@ -55,12 +56,19 @@ _ENTER_TRIGGERS = ("MOUSE_ENTER", "ON_HOVER")
 
 
 def _shift_node(node: Any, shift_x: float, shift_y: float, z_index: int) -> Any:
-    """Shift a scene node onto an overlay's canvas position."""
+    """Shift a scene node onto an overlay's canvas position.
+
+    Nodes without positional fields (e.g. ClearNode) are returned unchanged;
+    render() drops the overlay's ClearNode before shifting, since keeping it
+    would repaint the whole canvas and wipe the base screen underneath.
+    """
     if hasattr(node, "cx"):
         return replace(node, cx=node.cx + shift_x, cy=node.cy + shift_y, z_index=z_index)
     if hasattr(node, "x"):
         return replace(node, x=node.x + shift_x, y=node.y + shift_y, z_index=z_index)
-    return replace(node, z_index=z_index)
+    if hasattr(node, "z_index"):
+        return replace(node, z_index=z_index)
+    return node
 
 
 @dataclass(frozen=True)
@@ -175,9 +183,12 @@ class InteractionEngine:
             # origin-normalized overlay mapping onto its box origin.
             shift_x = overlay_frame.box.x
             shift_y = overlay_frame.box.y
+            # The overlay's ClearNode is dropped: compositing paints the
+            # overlay on top of the base screen, it does not re-clear it.
             shifted = tuple(
                 _shift_node(node, shift_x, shift_y, base_z + 1)
                 for node in overlay_mapping.frame.nodes
+                if not isinstance(node, ClearNode)
             )
             merged = replace(
                 merged,
