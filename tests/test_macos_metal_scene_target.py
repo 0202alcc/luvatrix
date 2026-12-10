@@ -1072,6 +1072,135 @@ class IOSSceneTargetNativePaintTests(unittest.TestCase):
         self.assertTrue(55 < 40.0 + cached.offset_y < 75)
 
 
+class IOSPrimitiveRoundedRectTests(unittest.TestCase):
+    """NATIVE-05 candidate 3: RoundedRectNode must reach the iOS GPU
+    primitive pass. Today the pass handles only RectNode and CircleNode, so
+    every rounded rect in a scene silently disappears on iOS (the assistant
+    composer, badge and plates). The primitive shader gains an SDF branch
+    (shape 2): point-space rounded-rect distance with the corner radius from
+    pad0, quad size bound at fragment index 1, and the same inner-stroke
+    ring circles already render. A degenerate radius without a stroke keeps
+    the cheap plain quad; with a stroke it stays on the SDF path."""
+
+    @staticmethod
+    def _bare_ios_state():
+        from luvatrix_core.platform.ios import scene_target as ios
+
+        return ios, ios._IOSMetalSceneState(
+            device=object(),
+            command_queue=None,
+            scene_pipeline_state=None,
+            overlay_pipeline_state=None,
+            primitive_pipeline_state=object(),
+            textured_quad_pipeline_state=None,
+            atlas_pipeline_state=None,
+            sampler_state=None,
+            window_handle=None,
+            window_system=None,
+        )
+
+    @staticmethod
+    def _frame_for(nodes):
+        return SceneFrame(
+            logical_width=390,
+            logical_height=844,
+            display_width=390,
+            display_height=844,
+            revision=1,
+            ts_ns=1,
+            nodes=tuple(nodes),
+        )
+
+    @staticmethod
+    def _snapshot_uni(uni):
+        return tuple(getattr(uni, field) for field, _ in uni._fields_)
+
+    def test_rounded_rect_reaches_gpu_primitives_as_sdf_shape(self) -> None:
+        ios, state = self._bare_ios_state()
+        frame = self._frame_for([
+            ClearNode((0, 0, 0, 255)),
+            RoundedRectNode(16, 736, 358, 64, 8, (255, 255, 255, 255)),
+        ])
+
+        draws = []
+        enc = types.SimpleNamespace(
+            setRenderPipelineState_=lambda pipeline: draws.append(("pipeline", pipeline)),
+            setVertexBytes_length_atIndex_=lambda payload, length, index: draws.append(
+                ("vertex", index, self._snapshot_uni(ios._QUAD_UNI))
+            ),
+            setFragmentBytes_length_atIndex_=lambda payload, length, index: draws.append(
+                ("fragment", index, self._snapshot_uni(ios._PRIM_UNI), self._snapshot_uni(ios._QUAD_UNI))
+            ),
+            drawPrimitives_vertexStart_vertexCount_=lambda prim, start, count: draws.append(("draw", count)),
+        )
+        ios._draw_gpu_primitives(enc, state, frame)
+
+        fragments = [d for d in draws if d[0] == "fragment"]
+        self.assertEqual(len(fragments), 1, "rounded rect must draw through the GPU primitive pass")
+        index, prim, quad = fragments[0][1], fragments[0][2], fragments[0][3]
+        self.assertEqual(index, 0)
+        self.assertEqual(quad, (16.0, 736.0, 358.0, 64.0, 390.0, 844.0))
+        r, g, b, a, sr, sg, sb, sa, stroke_width, shape, pad0, pad1 = prim
+        self.assertEqual((r, g, b, a), (1.0, 1.0, 1.0, 1.0))
+        self.assertEqual((sr, sg, sb, sa), (0.0, 0.0, 0.0, 0.0))
+        self.assertEqual(stroke_width, 0.0)
+        self.assertEqual(shape, 2.0)
+        self.assertEqual(pad0, 8.0)
+        self.assertEqual(draws[-1], ("draw", 4))
+
+    def test_stroked_rounded_rect_carries_stroke_and_quad_binding(self) -> None:
+        ios, state = self._bare_ios_state()
+        frame = self._frame_for([
+            RoundedRectNode(0, 0, 256, 1080, 0, (255, 255, 255, 255),
+                            stroke_rgba=(190, 192, 191, 255), stroke_width=0.5),
+        ])
+
+        fragment_indices = []
+        enc = types.SimpleNamespace(
+            setRenderPipelineState_=lambda pipeline: None,
+            setVertexBytes_length_atIndex_=lambda payload, length, index: None,
+            setFragmentBytes_length_atIndex_=lambda payload, length, index: fragment_indices.append(index),
+            drawPrimitives_vertexStart_vertexCount_=lambda prim, start, count: None,
+        )
+        ios._draw_gpu_primitives(enc, state, frame)
+
+        self.assertEqual(fragment_indices, [0, 1], "the SDF fragment needs the quad size at buffer 1")
+
+    def test_degenerate_rounded_rect_routes_by_stroke(self) -> None:
+        ios, state = self._bare_ios_state()
+        frame = self._frame_for([
+            RoundedRectNode(0, 0, 10, 10, 0, (1, 2, 3, 255)),
+            RoundedRectNode(0, 20, 10, 10, 0, (4, 5, 6, 255),
+                            stroke_rgba=(7, 8, 9, 255), stroke_width=2.0),
+        ])
+
+        shapes = []
+        enc = types.SimpleNamespace(
+            setRenderPipelineState_=lambda pipeline: None,
+            setVertexBytes_length_atIndex_=lambda payload, length, index: None,
+            setFragmentBytes_length_atIndex_=lambda payload, length, index: shapes.append(
+                self._snapshot_uni(ios._PRIM_UNI)[9]
+            ),
+            drawPrimitives_vertexStart_vertexCount_=lambda prim, start, count: None,
+        )
+        ios._draw_gpu_primitives(enc, state, frame)
+
+        self.assertEqual(shapes, [0.0, 2.0])
+
+    def test_primitive_shader_source_renders_rounded_rect_sdf(self) -> None:
+        from luvatrix_core.platform.ios import scene_target as ios
+
+        source = ios._PRIMITIVE_MSL_SOURCE
+        signature = source[source.index("fragment float4 primitive_fragment"):]
+        self.assertIn("constant QuadUniforms& q [[buffer(1)]]", signature)
+        body = signature[: signature.index("fragment float4 textured_fragment")]
+        self.assertIn("p.shape > 1.5", body)
+        self.assertIn("p.pad0", body)
+        self.assertIn("q.width", body)
+        self.assertIn("p.stroke_width", body)
+        self.assertIn("p.stroke_color", body)
+
+
 class DrawableChecksumTests(unittest.TestCase):
     """Alec's requirement 3 (Dec 9): a cheap one-shot GPU readback proof,
     env-gated to the macOS Metal path so Linux/headless stays green, and
