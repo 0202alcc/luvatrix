@@ -109,7 +109,33 @@ fn all_shapes_scene_matches_probe_pixels() {
     let rgba = renderer.frame_rgba().expect("frame readback");
     assert_pixel(&rgba, 60, 50, [255, 255, 255, 255], "plain rect interior");
     assert_pixel(&rgba, 200, 50, [0, 122, 255, 255], "rounded rect interior");
-    // Inside the rounded bounding box but outside the corner radius.
+    // The rounded rect is (150,20,100,60,r=20): full extent x 150..250,
+    // y 20..80 with 20px corner arcs (corner centers at (170,40) etc.).
+    // These three probes sit inside the true rounded shape but OUTSIDE the
+    // rect inset by the radius — they pin the -r term of the SDF and fail
+    // if the shape collapses to the inset square box.
+    assert_pixel(
+        &rgba,
+        159,
+        29,
+        [0, 122, 255, 255],
+        "rounded corner arc interior",
+    );
+    assert_pixel(
+        &rgba,
+        155,
+        50,
+        [0, 122, 255, 255],
+        "rounded left edge, extent not inset",
+    );
+    assert_pixel(
+        &rgba,
+        200,
+        25,
+        [0, 122, 255, 255],
+        "rounded top edge, extent not inset",
+    );
+    // Inside the rounded bounding box but outside the corner arc.
     assert_pixel(&rgba, 152, 22, [10, 12, 16, 255], "rounded corner cut-out");
     assert_pixel(&rgba, 80, 300, [255, 180, 0, 255], "circle center");
     // Inside the circle bounding box, outside the radius.
