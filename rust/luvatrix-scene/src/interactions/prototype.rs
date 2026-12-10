@@ -345,6 +345,7 @@ impl ScenePrototype {
             }
             for action in &entry.actions {
                 action.validate()?;
+                validate_destinations(action, &frame_ids)?;
             }
         }
 
@@ -363,6 +364,7 @@ impl ScenePrototype {
             }
             for action in rule.then_actions.iter().chain(rule.else_actions.iter()) {
                 action.validate()?;
+                validate_destinations(action, &frame_ids)?;
             }
         }
 
@@ -452,6 +454,31 @@ fn require_variant_group(
             return Err(validation_error(format!(
                 "frame `{}` lacks variant group `{}` for instance `{}`",
                 frame.id, variant_id, instance_id
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Navigation destinations the interpreter uses as frame ids must name an
+/// existing frame, or the first dispatch after the jump would panic the
+/// frame lookup — a crash reachable from untrusted prototype JSON.
+/// `scroll_to` stays a runtime no-op on a miss (engine parity, covered by
+/// a golden), and `back`/`close_overlay` ignore their destination, so
+/// neither is checked here.
+fn validate_destinations(
+    action: &PrototypeAction,
+    frame_ids: &BTreeSet<String>,
+) -> Result<(), SceneError> {
+    if let PrototypeAction::Node {
+        navigation: Navigation::Navigate | Navigation::Overlay | Navigation::Swap,
+        destination_id: Some(destination),
+        ..
+    } = action
+    {
+        if !frame_ids.contains(destination) {
+            return Err(validation_error(format!(
+                "node action destination `{destination}` does not match any frame"
             )));
         }
     }
@@ -588,11 +615,22 @@ mod tests {
         })
     }
 
+    fn detail_frame_json() -> serde_json::Value {
+        json!({
+            "id": "9000:9",
+            "name": "Detail",
+            "x": 0.0,
+            "y": 0.0,
+            "width": 480.0,
+            "height": 360.0,
+        })
+    }
+
     fn prototype_json() -> String {
         json!({
             "version": 0,
             "start_frame_id": "9000:1",
-            "frames": [home_frame_json()],
+            "frames": [home_frame_json(), detail_frame_json()],
             "entries": [
                 {
                     "node_id": "9000:3",
@@ -756,7 +794,7 @@ mod tests {
         let prototype = parse_ok(&prototype_json());
         assert_eq!(prototype.version, 0);
         assert_eq!(prototype.start_frame_id, "9000:1");
-        assert_eq!(prototype.frames.len(), 1);
+        assert_eq!(prototype.frames.len(), 2);
         assert_eq!(prototype.frames[0].hit_nodes.len(), 2);
         assert_eq!(prototype.frames[0].variants.len(), 2);
         assert_eq!(prototype.entries.len(), 2);
@@ -892,7 +930,7 @@ mod tests {
         let text = json!({
             "version": 0,
             "start_frame_id": "9000:1",
-            "frames": [home_frame_json()],
+            "frames": [home_frame_json(), detail_frame_json()],
             "entries": [
                 {"node_id": "9000:3", "trigger": "on_click", "actions": [
                     {"type": "node", "navigation": "navigate", "destination_id": "9000:9"},

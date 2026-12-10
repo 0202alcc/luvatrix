@@ -121,6 +121,8 @@ fn main_prototype_json() -> String {
       {"type": "node", "navigation": "change_to", "destination_id": "2:35793"}]},
     {"node_id": "9000:2", "trigger": "on_click", "actions": [
       {"type": "node", "navigation": "change_to", "destination_id": "2:35799"}]},
+    {"node_id": "9000:2;pill", "trigger": "on_hover", "actions": [
+      {"type": "node", "navigation": "change_to", "destination_id": "2:35793"}]},
     {"node_id": "9000:2;pill", "trigger": "on_click", "actions": [
       {"type": "node", "navigation": "change_to", "destination_id": "2:35799"}]},
     {"node_id": "9000:3", "trigger": "on_click", "actions": [
@@ -551,6 +553,41 @@ fn hover_beats_persistent_until_leave() {
         engine.instance_variants().get("9000:2"),
         Some(&"2:35799".to_string()),
         "leaving restores the persistent click variant"
+    );
+}
+
+#[test]
+fn hover_variant_revert_is_keyed_by_node_id_transcribed_quirk() {
+    // Transcribed quirk, pinned deliberately (Bugbot pass finding, medium,
+    // relayed to the engine's owner): the Python engine pops hover variants
+    // by the hovered NODE id (figma_interactions.py `_dispatch_move`) while
+    // CHANGE_TO writes them keyed by the containing INSTANCE id, so a hover
+    // flip fired from a child node inside an instance never reverts on
+    // leave. Parity with the engine is this row's gate, so the interpreter
+    // mirrors it exactly; hovering the instance node itself (node id ==
+    // instance id) still reverts normally.
+    let mut engine = interpreter();
+    move_to(&mut engine, 50.0, 40.0); // hover the pill, a child of instance 9000:2
+    assert_eq!(
+        engine.instance_variants().get("9000:2"),
+        Some(&"2:35793".to_string()),
+        "the pill's hover flip targets the containing instance"
+    );
+    // Leave: the revert is keyed by the pill's node id, so the
+    // instance-keyed hover variant persists — exactly like the engine.
+    move_to(&mut engine, 10.0, 200.0);
+    assert_eq!(
+        engine.instance_variants().get("9000:2"),
+        Some(&"2:35793".to_string()),
+        "transcribed quirk: leaving a child node never reverts the instance's hover variant"
+    );
+    // Hovering the instance node itself reverts normally (its node id is
+    // the instance id), which is why the Python suite never sees the quirk.
+    move_to(&mut engine, 100.0, 40.0);
+    move_to(&mut engine, 10.0, 200.0);
+    assert!(
+        !engine.instance_variants().contains_key("9000:2"),
+        "hovering the instance node itself still reverts"
     );
 }
 
