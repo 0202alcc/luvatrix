@@ -20,6 +20,16 @@ ignore = [
     # next()-based for loops only and never calls nth/nth_back (verified by
     # grep), so the vulnerable API is unreachable in this repo.
     { id = "RUSTSEC-2026-0176", reason = "nth/nth_back never called in luvatrix-matrix; pyo3 upgrade tracked as follow-up" },
+    # RUSTSEC-2026-0192 (ttf-parser archived by its maintainer,
+    # harfbuzz/ttf-parser#217): not a vulnerability, an unmaintained-crate
+    # notice. ttf-parser 0.20 is a hard requirement of fontdb 0.16.2, the
+    # font database cosmic-text 0.12.1 builds on (resolved decision D3, the
+    # RUST-04 text stack), and no safe upgrade exists inside that chain.
+    # The repo reads it only through its safe parse-only API (metrics,
+    # cmap coverage, name records) and the fonts it parses are app-embedded
+    # assets, not untrusted downloads. Revisit when cosmic-text moves to a
+    # fontdb release off ttf-parser.
+    { id = "RUSTSEC-2026-0192", reason = "unmaintained notice; forced transitive dep of cosmic-text 0.12.1 (D3 stack), safe parse-only use, upgrade tracked with the text stack" },
 ]
 
 [licenses]

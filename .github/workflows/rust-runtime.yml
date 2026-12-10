@@ -62,3 +62,16 @@ jobs:
       - name: Tests
         working-directory: rust
         run: cargo test -p luvatrix-runtime
+
+  rust-scene-schema-msrv:
+    name: rust-scene-schema-msrv
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain (MSRV 1.83)
+        run: |
+          rustup toolchain install 1.83.0 --profile minimal
+          rustup default 1.83.0
+      - name: Tests (MSRV)
+        working-directory: rust
+        run: cargo test -p luvatrix-scene

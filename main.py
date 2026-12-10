@@ -163,6 +163,7 @@ def main() -> None:
         "--render",
         choices=[
             "headless",
+            "rust",
             "macos",
             "macos-metal",
             "ios-simulator",
@@ -305,6 +306,7 @@ def main() -> None:
         "--render",
         choices=[
             "headless",
+            "rust",
             "macos",
             "macos-metal",
             "ios-simulator",
@@ -560,7 +562,7 @@ def main() -> None:
             sensors.start()
             on_targets_started = None
             scene_target = None
-            if args.render == "headless":
+            if args.render in ("headless", "rust"):
                 target: RenderTarget = _HeadlessTarget()
                 # Describe the virtual window so HDI position normalization
                 # (including MCP app_input injection) maps onto the matrix.
@@ -574,6 +576,18 @@ def main() -> None:
                     ),
                     target_extent_provider=lambda: (float(matrix_width), float(matrix_height)),
                 )
+                if args.render == "rust":
+                    # Opt-in Rust render path (RUST-07): the retained scene
+                    # renders through the PyO3 bridge on the headless
+                    # surface; existing targets are untouched and the
+                    # bridge extension failure is actionable (build hint).
+                    from luvatrix_core.targets.rust_scene_target import RustSceneTarget
+
+                    scene_target = RustSceneTarget(
+                        target,
+                        width=int(matrix_width),
+                        height=int(matrix_height),
+                    )
             elif args.render in ("macos", "macos-metal") and args.render_mode in ("auto", "scene"):
                 from luvatrix_core.platform.macos.metal_scene_target import MacOSMetalSceneBackend, MacOSMetalSceneTarget
 
@@ -693,12 +707,12 @@ def main() -> None:
                 logical_width_px=float(logical_width),
                 logical_height_px=float(logical_height),
                 scene_target=scene_target,
-                render_mode=args.render_mode,
+                render_mode="scene" if args.render == "rust" else args.render_mode,
                 host_os=validation.target_platform,
                 mcp_enabled=args.mcp,
             )
             max_ticks = args.ticks
-            if max_ticks is None and args.render == "headless" and not args.mcp:
+            if max_ticks is None and args.render in ("headless", "rust") and not args.mcp:
                 max_ticks = 600
             target_fps = _resolve_target_fps(args.fps)
             result = runtime.run_app(

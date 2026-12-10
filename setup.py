@@ -27,7 +27,12 @@ if _build_flag_enabled("LUVATRIX_BUILD_RUST"):
             "luvatrix_core._matrix_rs",
             path="rust/luvatrix-matrix/Cargo.toml",
             debug=False,
-        )
+        ),
+        RustExtension(
+            "luvatrix_core._runtime_bridge",
+            path="rust/luvatrix-bridge/Cargo.toml",
+            debug=False,
+        ),
     ]
 
 setup(ext_modules=extensions, **extra_options)
