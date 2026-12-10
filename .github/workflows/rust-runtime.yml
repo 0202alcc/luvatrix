@@ -24,10 +24,13 @@ jobs:
           rustup toolchain install 1.95.0 --profile minimal --component clippy,rustfmt
           rustup default 1.95.0
       - name: Format check
+        working-directory: rust
         run: cargo fmt -p luvatrix-scene -- --check
       - name: Clippy
+        working-directory: rust
         run: cargo clippy -p luvatrix-scene --all-targets -- -D warnings
       - name: Tests
+        working-directory: rust
         run: cargo test -p luvatrix-scene
       - name: Dependency checks (cargo-deny)
         run: |
