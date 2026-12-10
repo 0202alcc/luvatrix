@@ -130,9 +130,10 @@ GENERATED_PACKAGE_FILES = tuple(path for path in GENERATED_FILES if path.endswit
 # Regeneration hash golden for the fixture (byte-identical generated/).
 # Pinned when the implementation landed; update it only alongside an
 # intentional fixture or emitter change (the NATIVE-04 bake + fixture
-# extension re-pinned it; the NATIVE-05 rounded-rect stroke emission +
-# badge stroke fixture re-pinned it).
-GOLDEN_DIGEST = "SHA256:a3924b1d3eec3b0fdd9f1e77b2d7dba707f540abe64e2f98c51165e69ddcf3a4"
+# extension re-pinned it; the NATIVE-05 rounded-rect stroke emission and
+# badge stroke fixture, then the LAYER_BLUR bake + glass-blur fixture,
+# re-pinned it again).
+GOLDEN_DIGEST = "SHA256:df73f414734a2b66ae6730a072a4796859b3a20472bdc293cfd26620a0d8fd74"
 
 
 _BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".ttf", ".otf", ".woff", ".woff2", ".ttc"}

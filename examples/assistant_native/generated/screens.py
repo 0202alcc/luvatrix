@@ -148,6 +148,16 @@ def build_screen(frame, *, variant_choices=None):
         stroke_width=0.0,
     )
 
+    # figma `6492:42132` (glass blur)
+    frame.image(
+        assets.ASSET_FOR['6492:42132'],
+        x=16.0,
+        y=700.0,
+        width=358.0,
+        height=32.0,
+        opacity=1.0,
+    )
+
     # figma `6492:42140` (list-checks)
     frame.image(
         assets.ASSET_FOR['6492:42140'],

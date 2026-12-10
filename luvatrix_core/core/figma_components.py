@@ -164,6 +164,7 @@ class ComponentLibrary:
             stroke_weight=component.stroke_weight,
             stroke_align=component.stroke_align,
             effects=component.effects,
+            blur_effects=component.blur_effects,
             corner_radii=component.corner_radii,
             opacity=component.opacity,
         )
