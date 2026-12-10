@@ -260,6 +260,22 @@ impl HeadlessRenderer {
         self.assets = table;
     }
 
+    /// Insert or replace one asset in the live table (the bridge's
+    /// per-frame payload path): computes the FNV-1a content hash and
+    /// refreshes the texture key map so the new payload resolves on the
+    /// next present without a whole-table swap.
+    pub fn insert_asset(
+        &mut self,
+        image_id: &str,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Result<u64, RenderError> {
+        let hash = self.assets.insert(image_id, width, height, rgba)?;
+        self.asset_key_map = self.assets.texture_key_map();
+        Ok(hash)
+    }
+
     /// Present textured quads directly (clear + one draw pass), in the given
     /// order. The scene `image` node path and RUST-04's rotated glyph quads
     /// share this pipeline; the presented quad batch is retained so

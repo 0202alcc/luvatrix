@@ -11,21 +11,22 @@ construction fails with the build hint instead of silently falling back.
 Transform-only revisions (the ``App.set_scene_content_offset`` path, where
 the scene buffer reuses the previous nodes object) route through the
 renderer's ``set_content_offset`` and skip re-serialization entirely —
-the stage H hot-path rule for this row.
-
-Red stage: every method is a stub raising ``NotImplementedError`` so the
-stage A tests fail for the expected reason (RUST-07 test-first).
+the stage H hot-path rule for this row. Payload-backed image nodes sync
+into the bridge's asset table per present (bytes never leave the table);
+payload-less image nodes are geometry-only and are skipped, exactly like
+the CPU target. Text nodes resolve fonts through ``LUVATRIX_FONT_DIRS``
+(the ``font_fallback.py`` policy path).
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
-from luvatrix_core.core.scene_graph import SceneFrame
+from luvatrix_core.core.scene_format import document_to_dict
+from luvatrix_core.core.scene_graph import ImageNode, SceneFrame
 from luvatrix_core.targets.base import DisplayFrame, RenderTarget
 from luvatrix_core.targets.scene_target import SceneRenderTarget
-
-_STUB_MESSAGE = "rust scene target stub (RUST-07 red; implementation lands in the green commit)"
 
 BUILD_HINT = (
     "the rust render path requires the optional luvatrix_core._runtime_bridge extension; "
@@ -42,42 +43,213 @@ def _load_bridge() -> Any:
     return _bridge
 
 
+def _payload_view(payload: Any):
+    """Contiguous uint8 (H, W, 4) numpy view of an image payload, or None.
+
+    Mirrors the rasterizer's ``_layer_payload_for_rs``: torch cpu uint8
+    tensors convert through ``.numpy()``; everything else must already be
+    a uint8 (H, W, 4) ndarray. Uncoercible payloads are geometry-only.
+    """
+    import numpy as np
+
+    from luvatrix_core import accel
+
+    torch = getattr(accel, "_torch", None)
+    if torch is not None and torch.is_tensor(payload):
+        if payload.dtype != torch.uint8 or not payload.is_cpu:
+            return None
+        payload = payload.contiguous().numpy()
+    if not isinstance(payload, np.ndarray):
+        return None
+    if payload.dtype != np.uint8 or payload.ndim != 3 or int(payload.shape[2]) != 4:
+        return None
+    return np.ascontiguousarray(payload)
+
+
 class RustSceneTarget(SceneRenderTarget):
     """SceneRenderTarget rendering through the Rust runtime bridge."""
 
     def __init__(self, target: RenderTarget, *, width: int | None = None, height: int | None = None) -> None:
-        raise NotImplementedError(_STUB_MESSAGE)
+        try:
+            self._bridge = _load_bridge()
+        except ImportError as exc:
+            raise RuntimeError(BUILD_HINT) from exc
+        self.target = target
+        self._started = False
+        self._renderer: Any = None
+        self._renderer_size: tuple[int, int] | None = None
+        self._assets: dict[str, tuple[int, int, bytes]] = {}
+        self._last_frame: SceneFrame | None = None
+        self._last_nodes: tuple | None = None
+        self._last_key: tuple | None = None
+        self._serialized_presents = 0
+        self._offset_revisions = 0
+        self._last_backing_scale = 1.0
+        self._last_rgba: Any = None
+        if width is not None and height is not None:
+            self._renderer_for(int(width), int(height))
 
-    # -- SceneRenderTarget protocol (stubs for the red stage) --
+    # -- renderer lifecycle -------------------------------------------------
 
-    def start(self) -> None:
-        raise NotImplementedError(_STUB_MESSAGE)
+    def _renderer_for(self, width: int, height: int) -> Any:
+        if self._renderer is not None and self._renderer_size == (width, height):
+            return self._renderer
+        renderer = self._bridge.SceneRenderer(width, height)
+        for image_id, (asset_w, asset_h, payload) in self._assets.items():
+            renderer.set_asset(image_id, asset_w, asset_h, payload)
+        renderer.configure_fonts_from_env()
+        self._renderer = renderer
+        self._renderer_size = (width, height)
+        return renderer
 
-    def present_scene(self, frame: SceneFrame, target_present_time: float | None = None) -> None:
-        raise NotImplementedError(_STUB_MESSAGE)
-
-    def stop(self) -> None:
-        raise NotImplementedError(_STUB_MESSAGE)
-
-    def pump_events(self) -> None:
-        raise NotImplementedError(_STUB_MESSAGE)
-
-    def should_close(self) -> bool:
-        raise NotImplementedError(_STUB_MESSAGE)
+    # -- SceneRenderTarget protocol ------------------------------------------
 
     def backing_scale(self) -> float:
-        raise NotImplementedError(_STUB_MESSAGE)
+        """Display/logical pixel ratio of the last presented frame."""
+        return float(self._last_backing_scale)
 
-    # -- diagnostics for tests and telemetry --
+    def start(self) -> None:
+        if self._started:
+            return
+        self.target.start()
+        self._started = True
+
+    def present_scene(self, frame: SceneFrame, target_present_time: float | None = None) -> None:
+        _ = target_present_time
+        if not self._started:
+            raise RuntimeError("RustSceneTarget must be started before presenting scenes")
+
+        import numpy as np
+
+        display_width = max(1, int(frame.display_width))
+        display_height = max(1, int(frame.display_height))
+
+        # A repeat present of the identical frame object (the present
+        # loop's repeat-latest path) forwards the cached output without
+        # re-rendering.
+        if frame is self._last_frame and self._last_rgba is not None:
+            self.target.present_frame(
+                DisplayFrame(
+                    revision=frame.revision,
+                    width=display_width,
+                    height=display_height,
+                    rgba=self._last_rgba,
+                )
+            )
+            return
+
+        key = self._frame_key(frame)
+        renderer = self._renderer_for(display_width, display_height)
+
+        # Transform-only revision: the scene buffer reused the previous
+        # nodes object and only the offset moved. Route through the
+        # renderer's transform path — no serialization, no geometry
+        # rebuild (the retained-scroll contract).
+        if (
+            self._last_nodes is not None
+            and frame.nodes is self._last_nodes
+            and key == self._last_key
+        ):
+            renderer.set_content_offset(float(frame.content_offset_x), float(frame.content_offset_y))
+            self._offset_revisions += 1
+        else:
+            rendered_ids = self._sync_assets(frame, renderer)
+            renderer.present_document(self._emit_document(frame, rendered_ids))
+            self._serialized_presents += 1
+
+        buffer = bytearray(display_width * display_height * 4)
+        renderer.frame_rgba_into(buffer)
+        rgba = np.frombuffer(buffer, dtype=np.uint8).reshape(display_height, display_width, 4)
+
+        self._last_backing_scale = max(0.05, float(frame.display_width) / max(1, int(frame.logical_width)))
+        self._last_frame = frame
+        self._last_nodes = frame.nodes
+        self._last_key = key
+        self._last_rgba = rgba
+
+        self.target.present_frame(
+            DisplayFrame(
+                revision=frame.revision,
+                width=display_width,
+                height=display_height,
+                rgba=rgba,
+            )
+        )
+
+    def stop(self) -> None:
+        if not self._started:
+            return
+        self.target.stop()
+        self._started = False
+
+    def pump_events(self) -> None:
+        self.target.pump_events()
+
+    def should_close(self) -> bool:
+        return self.target.should_close()
+
+    # -- internals -----------------------------------------------------------
+
+    @staticmethod
+    def _frame_key(frame: SceneFrame) -> tuple:
+        return (
+            int(frame.logical_width),
+            int(frame.logical_height),
+            int(frame.display_width),
+            int(frame.display_height),
+            frame.presentation_mode,
+            bool(frame.retained),
+        )
+
+    def _sync_assets(self, frame: SceneFrame, renderer: Any) -> set[str]:
+        """Insert this frame's payload-backed image assets into the table.
+
+        Bytes never reach the filesystem: ids are opaque table keys and
+        the runtime validates them fail-closed. Returns the ids that
+        carry a payload this frame; payload-less image nodes stay
+        geometry-only and are filtered from the emitted document.
+        """
+        rendered_ids: set[str] = set()
+        for node in frame.nodes:
+            if not isinstance(node, ImageNode) or node.rgba is None:
+                continue
+            view = _payload_view(node.rgba)
+            if view is None:
+                continue
+            height, width = int(view.shape[0]), int(view.shape[1])
+            payload = view.tobytes()
+            renderer.set_asset(node.image_id, width, height, payload)
+            self._assets[node.image_id] = (width, height, payload)
+            rendered_ids.add(node.image_id)
+        return rendered_ids
+
+    @staticmethod
+    def _emit_document(frame: SceneFrame, rendered_ids: set[str]) -> str:
+        """Canonical scene v0 JSON, with geometry-only image nodes dropped."""
+        payload = document_to_dict(frame)
+        nodes = payload["frame"]["nodes"]
+        if any(node.get("type") == "image" for node in nodes):
+            payload["frame"]["nodes"] = [
+                node
+                for node in nodes
+                if node.get("type") != "image" or node.get("image_id") in rendered_ids
+            ]
+        return json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False)
+
+    # -- diagnostics for tests and telemetry ----------------------------------
 
     @property
     def serialized_presents(self) -> int:
-        raise NotImplementedError(_STUB_MESSAGE)
+        """Full serializations performed (the non-transform-only presents)."""
+        return self._serialized_presents
 
     @property
     def offset_revisions(self) -> int:
-        raise NotImplementedError(_STUB_MESSAGE)
+        """Transform-only revisions routed through the renderer's offset path."""
+        return self._offset_revisions
 
     @property
     def adapter_name(self) -> str:
-        raise NotImplementedError(_STUB_MESSAGE)
+        if self._renderer is None:
+            self._renderer_for(1, 1)
+        return str(self._renderer.adapter_name())

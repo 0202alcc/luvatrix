@@ -60,3 +60,4 @@ ios/Luvatrix.xcodeproj/project.xcworkspace/xcuserdata/
 # Rust build artifacts
 /rust/*/target/
 luvatrix_core/_matrix_rs*.so
+luvatrix_core/_runtime_bridge*.so
