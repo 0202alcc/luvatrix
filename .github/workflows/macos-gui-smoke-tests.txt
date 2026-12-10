@@ -43,6 +43,7 @@ test_debug_replay
 test_debug_screenshot
 test_demo_app_protocol_example
 test_energy_safety
+test_figma_assets
 test_figma_binding
 test_figma_codegen
 test_figma_components
@@ -77,6 +78,7 @@ test_luvatrix_ui_table
 test_luvatrix_ui_text_renderer
 test_luvatrix_ui_theme
 test_m008_perf_gate
+test_macos_gui_smoke_workflow
 test_macos_hdi_source
 test_macos_metal_scene_target
 test_macos_sensors

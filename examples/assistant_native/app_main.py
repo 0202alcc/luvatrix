@@ -29,10 +29,12 @@ Seams this app demonstrates:
   `InteractionEngine` construction is the doc-backed alternative.
 - Assets (NATIVE-04/05): `generated.assets.ASSET_FOR` resolves every
   image draw — #411 manifest refs plus the NATIVE-04 baked fallbacks
-  (`BAKE_ASSETS`) — to HxWx4 rgba payloads at runtime; image paints
-  stay geometry-only and targets skip them until a payload loader is
-  wired. Fonts may be embedded at runtime but are never committed
-  (decision D3).
+  (`BAKE_ASSETS`) — and the payload seam registers HxWx4 rgba buffers
+  decoded from the PNG@2x raster twins when an `assets/` directory
+  exists next to the app (store-side; never committed per D3 — without
+  it every image stays geometry-only and targets skip them, which is
+  exactly the committed-tree behavior). Fonts may be embedded at runtime
+  but are never committed (decision D3).
 """
 
 from __future__ import annotations
@@ -49,8 +51,22 @@ if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
 from luvatrix.app import App
+from luvatrix_core.core.figma_assets import load_asset_payloads
 
-from generated import screens
+from generated import assets, screens
+
+
+def _register_image_payloads(ctx, assets_dir: Path) -> None:
+    """Resolve baked/manifest PNG twins into registered rgba payloads.
+
+    Payloads live outside the repo (D3): without an assets directory every
+    image draw stays geometry-only and targets skip them, unchanged.
+    """
+    payloads, notes = load_asset_payloads(assets_dir, assets.ASSET_IDS)
+    for note in notes:
+        print(f"[assistant-native] {note}")
+    ctx.register_image_payloads(payloads)
+    print(f"[assistant-native] image payloads loaded={len(payloads)} skipped={len(notes)}")
 
 
 class AssistantNativeApp(App):
@@ -59,6 +75,7 @@ class AssistantNativeApp(App):
     def setup(self) -> None:
         self.set_continuous_render(False)
         self._variant_choices: dict[str, str] = {}
+        _register_image_payloads(self.ctx, APP_DIR / "assets")
 
     def render(self) -> None:
         with self.frame(clear=screens.CLEAR_COLOR, retained=True) as frame:
