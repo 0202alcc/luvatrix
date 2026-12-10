@@ -1250,29 +1250,31 @@ def _collect_rounded_rect_instances(frame: SceneFrame, *, nodes: tuple[object, .
             continue
         if float(node.radius) <= 0.0 and not _rr_stroke_active(node):
             continue
-        radius = min(float(node.radius), float(node.width) / 2.0, float(node.height) / 2.0)
-        stroke_active = _rr_stroke_active(node)
-        out.append(
-            (
-                float(node.x),
-                float(node.y),
-                float(node.width),
-                float(node.height),
-                node.color_rgba[0] / 255.0,
-                node.color_rgba[1] / 255.0,
-                node.color_rgba[2] / 255.0,
-                node.color_rgba[3] / 255.0,
-                node.stroke_rgba[0] / 255.0 if stroke_active else 0.0,
-                node.stroke_rgba[1] / 255.0 if stroke_active else 0.0,
-                node.stroke_rgba[2] / 255.0 if stroke_active else 0.0,
-                node.stroke_rgba[3] / 255.0 if stroke_active else 0.0,
-                radius,
-                float(node.stroke_width) if stroke_active else 0.0,
-                0.0,
-                0.0,
-            )
-        )
+        out.append(_rounded_rect_instance(node))
     return out
+
+
+def _rounded_rect_instance(node: RoundedRectNode) -> tuple[float, ...]:
+    radius = min(float(node.radius), float(node.width) / 2.0, float(node.height) / 2.0)
+    stroke_active = _rr_stroke_active(node)
+    return (
+        float(node.x),
+        float(node.y),
+        float(node.width),
+        float(node.height),
+        node.color_rgba[0] / 255.0,
+        node.color_rgba[1] / 255.0,
+        node.color_rgba[2] / 255.0,
+        node.color_rgba[3] / 255.0,
+        node.stroke_rgba[0] / 255.0 if stroke_active else 0.0,
+        node.stroke_rgba[1] / 255.0 if stroke_active else 0.0,
+        node.stroke_rgba[2] / 255.0 if stroke_active else 0.0,
+        node.stroke_rgba[3] / 255.0 if stroke_active else 0.0,
+        radius,
+        float(node.stroke_width) if stroke_active else 0.0,
+        0.0,
+        0.0,
+    )
 
 
 def _collect_circle_instances(frame: SceneFrame, *, nodes: tuple[object, ...] | None = None) -> list[tuple[float, ...]]:
