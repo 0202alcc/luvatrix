@@ -37,8 +37,11 @@ Compilation contract (plans/figma-native-compiler):
   per the #411 conventions) via :func:`compute_bake_assets`, a codegen
   warning naming the assignment, and an image draw in the emitted tree
   through the merged ``ASSET_FOR`` lookup. Hidden subtrees never bake.
-  Blur effects are a documented gap: the doc parser drops them at parse
-  time, so they are invisible to both the mapping and this emitter.
+  **Blurred layers (NATIVE-05)** join the same bake list: ``LAYER_BLUR``
+  parses onto ``PaintedNode.blur_effects``, the mapping warn+skips the
+  blurred node and its subtree as one ``blur-effect`` unit (the blur
+  covers the whole layer), and the emitter paints it as a baked image
+  draw instead of an unblurred rect.
 - **Regeneration safety**: same doc in, byte-identical ``generated/``
   out (sorted emission, no timestamps, no hash-order iteration); the
   writer only ever writes ``app.toml`` and ``generated/**`` — the output
@@ -198,13 +201,14 @@ def compute_bake_assets(
 
     Equals the shared mapping's warn+skip set by construction: probe
     plans (drawn with the manifest assets only) record structural skips,
-    and every ``unsupported-vector`` node gets a deterministic SVG-first
-    asset id, ``assets/baked/<name-slug>-<id-slug>.svg``, matching the
-    #411 export conventions. Vectors that live solely inside non-default
-    component variants are covered too: one probe per referenced
-    variant of every collapsed instance, deduplicated by node id (the
-    same component subtree nodes recur across expansions). Nodes the
-    manifest already carries never appear (the probes paint them);
+    and every bake-eligible skip node — ``unsupported-vector`` and, since
+    NATIVE-05, blurred layers (``LAYER_BLUR``) — gets a deterministic
+    SVG-first asset id, ``assets/baked/<name-slug>-<id-slug>.svg``,
+    matching the #411 export conventions. Vectors that live solely
+    inside non-default component variants are covered too: one probe per
+    referenced variant of every collapsed instance, deduplicated by node
+    id (the same component subtree nodes recur across expansions). Nodes
+    the manifest already carries never appear (the probes paint them);
     hidden subtrees never appear (invisible nodes are not part of the
     warn+skip set). The same scheme drives ``tools/figma_export.py`` so
     exported payloads resolve against the emitted references
@@ -215,22 +219,22 @@ def compute_bake_assets(
     manifest_assets = dict(assets or {})
     bake: dict[str, str] = {}
 
-    def record_vector_skips(plan: Any) -> None:
+    def record_bake_skips(plan: Any) -> None:
         for skip in plan.skipped:
-            if skip.reason != "unsupported-vector":
+            if skip.reason not in ("unsupported-vector", "blur-effect"):
                 continue
             node_id = skip.node_id.removesuffix(":expanded")
             if node_id not in bake:
                 bake[node_id] = f"{_BAKE_ASSET_DIR}/{_slug(skip.name)}-{_slug(node_id)}.svg"
 
-    record_vector_skips(plan_figma_frame(root, assets=manifest_assets, component_library=library))
+    record_bake_skips(plan_figma_frame(root, assets=manifest_assets, component_library=library))
     for node in root.walk():
         if not isinstance(node, InstanceNode) or node.children:
             continue
         if library.component_set_for(node) is None:
             continue
         for variant in library.variants_for(node):
-            record_vector_skips(
+            record_bake_skips(
                 plan_figma_frame(
                     root,
                     assets=manifest_assets,
@@ -378,10 +382,9 @@ def _emit_paint(paint: ScenePaint, tokens: _TokenTable, indent: str = "    ") ->
             f"{indent})",
         ]
     if isinstance(node, RoundedRectNode):
-        # The core SceneFrame rounded_rect target carries no stroke
-        # parameters (the web shim does); emission follows the core
-        # surface and draw_figma_scene's capability detection, so stroke
-        # fields stay in the mapping until the paint surface grows them.
+        # Core-surface parity with circle: stroke and stroke_width are
+        # always emitted (neutral tokens when absent), matching
+        # draw_figma_scene's capability detection on the core target.
         return [
             f"{indent}frame.rounded_rect(",
             f"{indent}    x={_fmt_float(node.x)},",
@@ -390,6 +393,8 @@ def _emit_paint(paint: ScenePaint, tokens: _TokenTable, indent: str = "    ") ->
             f"{indent}    height={_fmt_float(node.height)},",
             f"{indent}    radius={_fmt_float(node.radius)},",
             f"{indent}    color=tokens.{tokens.color(node.color_rgba)},",
+            f"{indent}    stroke=tokens.{tokens.color(node.stroke_rgba)},",
+            f"{indent}    stroke_width={_fmt_float(node.stroke_width)},",
             f"{indent})",
         ]
     if isinstance(node, CircleNode):

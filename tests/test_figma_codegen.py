@@ -93,9 +93,15 @@ FIXTURE_ASSETS = {"6492:42140": "assets/icons/list-checks.svg"}
 # The NATIVE-04 fallback bake list for the fixture: the unmanifested
 # vector (`6492:42190`) is the mapping's warn+skip set, so the codegen
 # must assign it a deterministic baked asset (SVG-first, matching the
-# #411 asset id conventions) and paint it as an image draw. Pinned as
-# the expected value; `compute_bake_assets` must return exactly this.
-FIXTURE_BAKE_ASSETS = {"6492:42190": "assets/baked/unmanifested_logo-6492_42190.svg"}
+# #411 asset id conventions) and paint it as an image draw. NATIVE-05
+# adds the blurred layer (`6492:42132`): LAYER_BLUR now parses into the
+# doc model, the plan warn+skips it as bake-eligible, and the same bake
+# list must carry it. Pinned as the expected value; `compute_bake_assets`
+# must return exactly this.
+FIXTURE_BAKE_ASSETS = {
+    "6492:42132": "assets/baked/glass_blur-6492_42132.svg",
+    "6492:42190": "assets/baked/unmanifested_logo-6492_42190.svg",
+}
 
 
 def _effective_assets() -> dict[str, str]:
@@ -124,8 +130,10 @@ GENERATED_PACKAGE_FILES = tuple(path for path in GENERATED_FILES if path.endswit
 # Regeneration hash golden for the fixture (byte-identical generated/).
 # Pinned when the implementation landed; update it only alongside an
 # intentional fixture or emitter change (the NATIVE-04 bake + fixture
-# extension re-pinned it).
-GOLDEN_DIGEST = "SHA256:97640992858f4ce43195672909259cfd43ba029d95898fb188bb49e5c8546d28"
+# extension re-pinned it; the NATIVE-05 rounded-rect stroke emission and
+# badge stroke fixture, then the LAYER_BLUR bake + glass-blur fixture,
+# re-pinned it again).
+GOLDEN_DIGEST = "SHA256:df73f414734a2b66ae6730a072a4796859b3a20472bdc293cfd26620a0d8fd74"
 
 
 _BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".ttf", ".otf", ".woff", ".woff2", ".ttc"}
@@ -445,9 +453,23 @@ def _fixture_document() -> dict[str, object]:
                                     48,
                                     24,
                                     fills=[_solid("#ca8a04")],
+                                    strokes=[_solid("#262b27")],
+                                    strokeWeight=1.5,
                                     rectangleCornerRadii=[12, 12, 0, 0],
                                 ),
                                 _node("6492:42131", "dot", "ELLIPSE", 24, 130, 8, 8, fills=[_solid("#48816d")]),
+                                _node(
+                                    "6492:42132",
+                                    "glass blur",
+                                    "RECTANGLE",
+                                    16,
+                                    700,
+                                    358,
+                                    32,
+                                    fills=[_solid("#3a3f3b")],
+                                    cornerRadius=16,
+                                    effects=[{"type": "LAYER_BLUR", "visible": True, "radius": 6}],
+                                ),
                                 _node("6492:42140", "list-checks", "VECTOR", 24, 160, 16, 16, fills=[_solid("#262b27")]),
                                 _node(
                                     "6492:42150",
@@ -623,10 +645,9 @@ class _RecordingScene:
     """Records draw calls with the core SceneFrame capability surface.
 
     Mirrors ``luvatrix.app.SceneFrame``'s method signatures exactly
-    (rounded_rect has no stroke params on the core target; circle and
-    text carry their full extensions) so ``draw_figma_scene``'s
-    feature-detection produces the same call set it produces for the
-    real core target.
+    (rounded_rect, circle and text all carry their stroke/typography
+    extensions) so ``draw_figma_scene``'s feature-detection produces the
+    same call set it produces for the real core target.
     """
 
     def __init__(self) -> None:
@@ -647,6 +668,8 @@ class _RecordingScene:
         height: float,
         radius: float,
         color: Any,
+        stroke: Any = (0, 0, 0, 0),
+        stroke_width: float = 0.0,
         z_index: int = 0,
     ) -> None:
         self._record(
@@ -657,6 +680,8 @@ class _RecordingScene:
             height=height,
             radius=radius,
             color=color,
+            stroke=stroke,
+            stroke_width=stroke_width,
             z_index=z_index,
         )
 
@@ -1035,7 +1060,7 @@ class FigmaCodegenEmissionTests(_GeneratedModuleTestCase):
                 "rounded_rects": 6,
                 "circles": 1,
                 "texts": 9,
-                "images": 2,
+                "images": 3,
                 "shadows": 2,
                 "skipped_hidden": 2,
                 "skipped_unsupported": 0,
@@ -1048,6 +1073,13 @@ class FigmaCodegenEmissionTests(_GeneratedModuleTestCase):
         self.assertTrue(
             any(
                 "6492:42190" in warning and FIXTURE_BAKE_ASSETS["6492:42190"] in warning
+                for warning in generated.warnings
+            ),
+            generated.warnings,
+        )
+        self.assertTrue(
+            any(
+                "6492:42132" in warning and FIXTURE_BAKE_ASSETS["6492:42132"] in warning
                 for warning in generated.warnings
             ),
             generated.warnings,
@@ -1105,6 +1137,41 @@ class FigmaCodegenEmissionTests(_GeneratedModuleTestCase):
         # The resolvable flips for the instance survive the skipped target.
         self.assertIn("'ON_HOVER': 'State=Hover'", interactions_source)
         self.assertIn("'ON_CLICK': 'State=Active'", interactions_source)
+
+
+# ── rounded-rect stroke emission (NATIVE-05 candidate 2) ────────────────────
+
+
+class FigmaCodegenStrokeEmissionTests(unittest.TestCase):
+    """The core SceneFrame rounded_rect target now carries stroke params
+    (web-shim parity), so the emitter must emit them exactly like it does
+    for circles: stroked nodes carry their stroke, strokeless nodes carry
+    the neutral defaults."""
+
+    @staticmethod
+    def _screens_source() -> str:
+        return dict(_compile_fixture().files)["generated/screens.py"]
+
+    def test_emitted_stroked_rounded_rect_carries_stroke(self) -> None:
+        source = self._screens_source()
+        start = source.index("# figma `6492:42130`")
+        end = source.index("# figma `6492:42131`")
+        badge_call = source[start:end]
+        self.assertIn("frame.rounded_rect(", badge_call)
+        self.assertIn("radius=12.0,", badge_call)
+        self.assertIn("color=tokens.COLOR_CA8A04,", badge_call)
+        self.assertIn("stroke=tokens.COLOR_262B27,", badge_call)
+        self.assertIn("stroke_width=1.5,", badge_call)
+
+    def test_emitted_strokeless_rounded_rect_carries_neutral_stroke(self) -> None:
+        source = self._screens_source()
+        start = source.index("frame.rounded_rect(")
+        end = source.index("# figma", start)
+        composer_call = source[start:end]
+        self.assertIn("radius=8.0,", composer_call)
+        self.assertIn("color=tokens.COLOR_FFFFFF,", composer_call)
+        self.assertIn("stroke=tokens.COLOR_00000000,", composer_call)
+        self.assertIn("stroke_width=0.0,", composer_call)
 
 
 # ── visit-order contract (the oracle is draw_figma_scene) ──────────────────
@@ -1257,6 +1324,25 @@ class FigmaCodegenFallbackBakeTests(_GeneratedModuleTestCase):
         )
         assets = self._load_generated("assets")
         self.assertEqual(assets.BAKE_ASSETS, FIXTURE_BAKE_ASSETS)
+
+    def test_blurred_layers_bake_and_paint_as_images(self) -> None:
+        """NATIVE-05 candidate 1: the fixture's LAYER_BLUR panel must reach
+        the native compiler path as a baked image draw, not as an unblurred
+        rect — the bake list carries it and the emitted screen paints it
+        through the merged ASSET_FOR lookup."""
+        from luvatrix_core.core.figma_codegen import compute_bake_assets
+
+        document, _ = _fixture_root()
+        bake = compute_bake_assets(document, frame_id=FIXTURE_FRAME_ID, assets=FIXTURE_ASSETS)
+        self.assertEqual(bake["6492:42132"], FIXTURE_BAKE_ASSETS["6492:42132"])
+        generated = _compile_fixture()
+        screens = dict(generated.files)["generated/screens.py"]
+        start = screens.index("# figma `6492:42132`")
+        end = screens.index("# figma `6492:42140`")
+        blur_draw = screens[start:end]
+        self.assertIn("frame.image(", blur_draw)
+        self.assertIn("assets.ASSET_FOR['6492:42132']", blur_draw)
+        self.assertNotIn("frame.rounded_rect(", blur_draw)
 
     def test_bake_list_covers_variant_only_vectors(self) -> None:
         # Local Bugbot finding (NATIVE-04 pass): the probe plan expands

@@ -17,7 +17,11 @@ engine:
 - Corner radii: uniform ``cornerRadius`` and per-corner
   ``rectangleCornerRadii`` (order: top-left, top-right, bottom-left,
   bottom-right, matching the Figma API).
-- Effects: single and multi-layer ``DROP_SHADOW``/``INNER_SHADOW``.
+- Effects: single and multi-layer ``DROP_SHADOW``/``INNER_SHADOW``;
+  ``LAYER_BLUR`` parses onto ``PaintedNode.blur_effects`` so the native
+  compiler path can bake blurred layers (NATIVE-05). ``BACKGROUND_BLUR``
+  stays outside the subset: it blurs whatever is behind the layer,
+  which no bake can reproduce, so it is skipped and reported.
 - Typography: the ``style`` object of TEXT nodes (family, weight, size,
   line height, letter spacing, case, alignment).
 - Document-level ``components`` and ``componentSets`` reference maps.
@@ -26,8 +30,8 @@ Malformed structure (missing ids, unknown node types, bad matrices,
 out-of-range colors, duplicate ids, broken parent/child kind rules)
 raises :class:`FigmaDocumentError` carrying the JSON path of the
 offending node. Content that is valid Figma but outside the reference
-subset (gradient/image paints, blur effects) is skipped and reported
-through ``FigmaDocument.warnings``.
+subset (gradient/image paints, background blur effects) is skipped and
+reported through ``FigmaDocument.warnings``.
 """
 
 from __future__ import annotations
@@ -39,6 +43,7 @@ from typing import Any, Iterator, Mapping
 
 __all__ = [
     "Box",
+    "BlurEffect",
     "CanvasNode",
     "ComponentNode",
     "ComponentRef",
@@ -243,6 +248,19 @@ class ShadowEffect:
 
 
 @dataclass(frozen=True)
+class BlurEffect:
+    """``LAYER_BLUR`` effect: gaussian blur over the layer's own content.
+
+    Figma applies layer blur to the whole rendered layer (paints and
+    subtree), so consumers treat a blurred node as one bake-eligible
+    unit rather than painting it unblurred (NATIVE-05).
+    """
+
+    radius: float
+    visible: bool = True
+
+
+@dataclass(frozen=True)
 class CornerRadii:
     """Per-corner radii in Figma order: top-left, top-right, bottom-left, bottom-right."""
 
@@ -393,13 +411,15 @@ class FigmaNode:
 
 @dataclass(frozen=True)
 class PaintedNode(FigmaNode):
-    """Node carrying paints: fills, strokes, effects, radii, opacity."""
+    """Node carrying paints: fills, strokes, shadow effects, layer blurs,
+    radii, opacity."""
 
     fills: tuple[SolidPaint, ...] = ()
     strokes: tuple[SolidPaint, ...] = ()
     stroke_weight: float | None = None
     stroke_align: str | None = None
     effects: tuple[ShadowEffect, ...] = ()
+    blur_effects: tuple[BlurEffect, ...] = ()
     corner_radii: CornerRadii | None = None
     opacity: float = 1.0
 
@@ -790,12 +810,14 @@ class _Parser:
         opacity = self._optional_number(node.get("opacity"), path, "opacity")
         if opacity is not None and not 0.0 <= opacity <= 1.0:
             raise FigmaDocumentError(path, "`opacity` must be in [0, 1]")
+        shadows, blurs = self._parse_effects(node.get("effects"), f"{path}.effects")
         return {
             "fills": self._parse_paints(node.get(paints_field), f"{path}.{paints_field}"),
             "strokes": self._parse_paints(node.get("strokes"), f"{path}.strokes"),
             "stroke_weight": stroke_weight,
             "stroke_align": stroke_align,
-            "effects": self._parse_effects(node.get("effects"), f"{path}.effects"),
+            "effects": shadows,
+            "blur_effects": blurs,
             "corner_radii": self._parse_corner_radii(node, path),
             "opacity": opacity if opacity is not None else 1.0,
         }
@@ -894,17 +916,21 @@ class _Parser:
             a=float(alpha_raw),
         )
 
-    def _parse_effects(self, value: Any, path: str) -> tuple[ShadowEffect, ...]:
+    def _parse_effects(self, value: Any, path: str) -> tuple[tuple[ShadowEffect, ...], tuple[BlurEffect, ...]]:
         if value is None:
-            return ()
+            return ((), ())
         if not isinstance(value, list):
             raise FigmaDocumentError(path, "effects must be an array")
-        effects: list[ShadowEffect] = []
+        shadows: list[ShadowEffect] = []
+        blurs: list[BlurEffect] = []
         for index, effect in enumerate(value):
             effect_path = f"{path}[{index}]"
             if not isinstance(effect, Mapping):
                 raise FigmaDocumentError(effect_path, "effect must be a JSON object")
             effect_type = effect.get("type")
+            if effect_type == "LAYER_BLUR":
+                blurs.append(self._parse_blur_effect(effect, effect_path))
+                continue
             if effect_type not in _SHADOW_KINDS:
                 if isinstance(effect_type, str):
                     self._warnings.append(
@@ -912,33 +938,43 @@ class _Parser:
                     )
                     continue
                 raise FigmaDocumentError(effect_path, "effect `type` must be a string")
-            offset = effect.get("offset")
-            if offset is None:
-                offset_x = offset_y = 0.0
-            elif isinstance(offset, Mapping):
-                offset_x = self._required_number(offset.get("x", 0), effect_path, "offset.x")
-                offset_y = self._required_number(offset.get("y", 0), effect_path, "offset.y")
-            else:
-                raise FigmaDocumentError(effect_path, "effect `offset` must be a JSON object")
-            radius = self._required_number(effect.get("radius", 0), effect_path, "radius")
-            if radius < 0:
-                raise FigmaDocumentError(effect_path, "effect `radius` must be non-negative")
-            spread = self._required_number(effect.get("spread", 0), effect_path, "spread")
-            visible = effect.get("visible", True)
-            if not isinstance(visible, bool):
-                raise FigmaDocumentError(effect_path, "effect `visible` must be a boolean")
-            effects.append(
-                ShadowEffect(
-                    kind=str(effect_type),
-                    color=self._parse_rgba(effect.get("color"), f"{effect_path}.color"),
-                    offset_x=offset_x,
-                    offset_y=offset_y,
-                    radius=radius,
-                    spread=spread,
-                    visible=visible,
-                )
-            )
-        return tuple(effects)
+            shadows.append(self._parse_shadow_effect(effect, effect_path, str(effect_type)))
+        return (tuple(shadows), tuple(blurs))
+
+    def _parse_blur_effect(self, effect: Mapping[str, Any], path: str) -> BlurEffect:
+        radius = self._required_number(effect.get("radius", 0), path, "radius")
+        if radius < 0:
+            raise FigmaDocumentError(path, "effect `radius` must be non-negative")
+        visible = effect.get("visible", True)
+        if not isinstance(visible, bool):
+            raise FigmaDocumentError(path, "effect `visible` must be a boolean")
+        return BlurEffect(radius=radius, visible=visible)
+
+    def _parse_shadow_effect(self, effect: Mapping[str, Any], path: str, kind: str) -> ShadowEffect:
+        offset = effect.get("offset")
+        if offset is None:
+            offset_x = offset_y = 0.0
+        elif isinstance(offset, Mapping):
+            offset_x = self._required_number(offset.get("x", 0), path, "offset.x")
+            offset_y = self._required_number(offset.get("y", 0), path, "offset.y")
+        else:
+            raise FigmaDocumentError(path, "effect `offset` must be a JSON object")
+        radius = self._required_number(effect.get("radius", 0), path, "radius")
+        if radius < 0:
+            raise FigmaDocumentError(path, "effect `radius` must be non-negative")
+        spread = self._required_number(effect.get("spread", 0), path, "spread")
+        visible = effect.get("visible", True)
+        if not isinstance(visible, bool):
+            raise FigmaDocumentError(path, "effect `visible` must be a boolean")
+        return ShadowEffect(
+            kind=kind,
+            color=self._parse_rgba(effect.get("color"), f"{path}.color"),
+            offset_x=offset_x,
+            offset_y=offset_y,
+            radius=radius,
+            spread=spread,
+            visible=visible,
+        )
 
     def _parse_corner_radii(self, node: Mapping[str, Any], path: str) -> CornerRadii | None:
         per_corner = node.get("rectangleCornerRadii")

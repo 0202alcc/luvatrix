@@ -23,7 +23,10 @@ construction, not re-implemented.
 
 Coordinates are normalized to the mapping root's ``absoluteBoundingBox``
 origin; hidden subtrees and unsupported vector shapes are skipped with
-warnings and counted in :class:`FigmaSceneStats`. Skip decisions are
+warnings and counted in :class:`FigmaSceneStats`. Blurred painted nodes
+(``LAYER_BLUR``) skip the same way — the blur covers the whole layer, so
+the node and its subtree bake into one image through the fallback bake
+list rather than painting unblurred. Skip decisions are
 also recorded structurally in the plan (``FigmaScenePlan.skipped``,
 :class:`SceneSkip`) so downstream consumers — the native codegen's
 fallback bake list — can mirror the warn+skip set without parsing
@@ -39,6 +42,7 @@ from typing import Any, Mapping
 
 from .figma_binding import bind_repeat_region
 from .figma_document import (
+    BlurEffect,
     FigmaNode,
     FrameNode,
     InstanceNode,
@@ -104,8 +108,8 @@ class SceneSkip:
 
     Recorded structurally (not parsed back from warning strings) so the
     codegen's fallback bake list can equal the mapping's warn+skip set
-    by construction. Reasons: ``unsupported-vector`` (bake-eligible),
-    ``missing-box``, ``ellipse-without-fill``.
+    by construction. Reasons: ``unsupported-vector`` and ``blur-effect``
+    (both bake-eligible), ``missing-box``, ``ellipse-without-fill``.
     """
 
     node_id: str
@@ -172,6 +176,10 @@ def _first_visible_paint(paints: tuple[SolidPaint, ...]) -> SolidPaint | None:
         if paint.visible:
             return paint
     return None
+
+
+def _has_visible_blur(node: PaintedNode) -> bool:
+    return any(effect.visible and effect.radius > 0.0 for effect in node.blur_effects)
 
 
 def _subtree_size(node: FigmaNode) -> int:
@@ -264,6 +272,17 @@ def plan_figma_frame(
                 visit(expanded, node.id if not origin_id else origin_id)
                 return
             # Unresolvable instance: fall through to its own paints below.
+
+        if isinstance(node, PaintedNode) and _has_visible_blur(node):
+            # Figma's layer blur covers the whole rendered layer (paints and
+            # subtree), which no scene primitive expresses: warn+skip the
+            # node and its subtree as one bake-eligible unit, exactly like
+            # unsupported vectors — with a baked asset assigned it paints as
+            # that image instead (the asset branch above).
+            warnings.append(f"skipped blurred `{node.id}` ({node.name}); add it to the asset manifest")
+            stats.skipped_unsupported += 1
+            skipped.append(SceneSkip(node.id, str(node.name), node.kind.value, "blur-effect"))
+            return
 
         if isinstance(node, FigmaDocumentTextNode):
             typography = node.typography or Typography()

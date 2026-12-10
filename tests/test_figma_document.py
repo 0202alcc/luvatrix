@@ -15,6 +15,7 @@ from __future__ import annotations
 import unittest
 
 from luvatrix_core.core.figma_document import (
+    BlurEffect,
     CanvasNode,
     ComponentNode,
     ComponentSetNode,
@@ -565,9 +566,124 @@ class FigmaDocumentParseTests(unittest.TestCase):
         self.assertIsInstance(legacy, FrameNode)
         self.assertEqual(legacy.fills, ())
         self.assertEqual(legacy.effects, ())
-        self.assertEqual(len(document.warnings), 2)
+        # Gradient paints stay unsupported and warned; LAYER_BLUR is now a
+        # parsed doc-model extension (NATIVE-05) so it no longer warns —
+        # the blur bakes through the native compiler path instead.
+        self.assertEqual(len(document.warnings), 1)
         self.assertTrue(any("GRADIENT_LINEAR" in warning for warning in document.warnings))
-        self.assertTrue(any("LAYER_BLUR" in warning for warning in document.warnings))
+        self.assertFalse(any("LAYER_BLUR" in warning for warning in document.warnings))
+        self.assertEqual(legacy.blur_effects, (BlurEffect(radius=4.0, visible=True),))
+
+    def test_background_blur_still_skipped_with_warning(self) -> None:
+        """BACKGROUND_BLUR stays out of scope: it blurs whatever is behind
+        the layer, which no bake can reproduce honestly, so it keeps the
+        unsupported-effect warning instead of parsing into blur_effects."""
+        document = parse_figma_document(
+            {
+                "name": "bg-blur probe",
+                "schemaVersion": 0,
+                "document": {
+                    "id": "0:0",
+                    "name": "Document",
+                    "type": "DOCUMENT",
+                    "children": [
+                        {
+                            "id": "0:1",
+                            "name": "Page",
+                            "type": "CANVAS",
+                            "background": [],
+                            "children": [
+                                _frame(
+                                    "1:1",
+                                    "blurred",
+                                    0,
+                                    0,
+                                    100,
+                                    50,
+                                    fills=[_solid("#ffffff")],
+                                    effects=[
+                                        {"type": "BACKGROUND_BLUR", "visible": True, "radius": 8},
+                                        {"type": "LAYER_BLUR", "visible": True, "radius": 5},
+                                    ],
+                                )
+                            ],
+                        }
+                    ],
+                },
+            }
+        )
+
+        frame = document.root.find_by_id("1:1")
+        assert frame is not None
+        self.assertEqual(frame.blur_effects, (BlurEffect(radius=5.0, visible=True),))
+        self.assertTrue(any("BACKGROUND_BLUR" in warning for warning in document.warnings))
+        self.assertFalse(any("LAYER_BLUR" in warning for warning in document.warnings))
+
+    def test_layer_blur_validates_radius_and_visibility(self) -> None:
+        with self.assertRaises(FigmaDocumentError):
+            parse_figma_document(
+                {
+                    "name": "bad radius",
+                    "schemaVersion": 0,
+                    "document": {
+                        "id": "0:0",
+                        "name": "Document",
+                        "type": "DOCUMENT",
+                        "children": [
+                            {
+                                "id": "0:1",
+                                "name": "Page",
+                                "type": "CANVAS",
+                                "background": [],
+                                "children": [
+                                    _frame(
+                                        "1:1",
+                                        "blurred",
+                                        0,
+                                        0,
+                                        10,
+                                        10,
+                                        fills=[],
+                                        effects=[{"type": "LAYER_BLUR", "visible": True, "radius": -2}],
+                                    )
+                                ],
+                            }
+                        ],
+                    },
+                }
+            )
+        with self.assertRaises(FigmaDocumentError):
+            parse_figma_document(
+                {
+                    "name": "bad visible",
+                    "schemaVersion": 0,
+                    "document": {
+                        "id": "0:0",
+                        "name": "Document",
+                        "type": "DOCUMENT",
+                        "children": [
+                            {
+                                "id": "0:1",
+                                "name": "Page",
+                                "type": "CANVAS",
+                                "background": [],
+                                "children": [
+                                    _frame(
+                                        "1:1",
+                                        "blurred",
+                                        0,
+                                        0,
+                                        10,
+                                        10,
+                                        fills=[],
+                                        effects=[{"type": "LAYER_BLUR", "visible": "yes", "radius": 2}],
+                                    )
+                                ],
+                            }
+                        ],
+                    },
+                }
+            )
 
 
 class FigmaPaintStyleTests(unittest.TestCase):

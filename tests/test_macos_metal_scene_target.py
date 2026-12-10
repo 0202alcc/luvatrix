@@ -157,6 +157,82 @@ class MacOSMetalSceneTargetTests(unittest.TestCase):
 
         self.assertEqual(_collect_rounded_rect_instances(frame), [])
 
+    def test_collect_rounded_rect_instances_packs_stroke(self) -> None:
+        """NATIVE-05 candidate 2: the SDF pipeline must receive the stroke in
+        the same instance slots circles use (8-11 = stroke rgba, 13 =
+        stroke width), or stroked frames render unstroked on Metal."""
+        frame = SceneFrame(
+            logical_width=100,
+            logical_height=80,
+            display_width=100,
+            display_height=80,
+            revision=1,
+            ts_ns=1,
+            nodes=(
+                RoundedRectNode(
+                    5, 6, 40, 20, 8, (255, 255, 255, 255),
+                    stroke_rgba=(190, 192, 191, 255), stroke_width=0.5,
+                ),
+            ),
+        )
+
+        rounded = _collect_rounded_rect_instances(frame)
+
+        self.assertEqual(len(rounded), 1)
+        inst = rounded[0]
+        self.assertEqual(inst[8:12], (190 / 255.0, 192 / 255.0, 191 / 255.0, 1.0))
+        self.assertEqual(inst[12], 8.0)  # corner radius stays in params.x
+        self.assertEqual(inst[13], 0.5)  # stroke width rides params.y
+
+    def test_collect_rounded_rect_instances_keeps_zero_radius_with_stroke(self) -> None:
+        """The Figma mapping emits zero-radius rounded rects for stroked
+        square frames (the assistant sidebar: radius 0, stroke 0.5). Routing
+        those to the plain-rect path silently dropped the stroke; a
+        degenerate radius with an active stroke must stay on the SDF path,
+        where radius 0 is exact."""
+        frame = SceneFrame(
+            logical_width=100,
+            logical_height=80,
+            display_width=100,
+            display_height=80,
+            revision=1,
+            ts_ns=1,
+            nodes=(
+                RoundedRectNode(
+                    0, 0, 256, 1080, 0, (255, 255, 255, 255),
+                    stroke_rgba=(190, 192, 191, 255), stroke_width=0.5,
+                ),
+            ),
+        )
+
+        rounded = _collect_rounded_rect_instances(frame)
+        rects = _collect_rect_instances(frame)
+
+        self.assertEqual(len(rounded), 1)
+        self.assertEqual(rects, [])
+        self.assertEqual(mst._pass_kind_for_node(frame.nodes[0]), "rounded")
+
+    def test_rounded_rect_shader_source_renders_stroke_ring(self) -> None:
+        """The rounded-rect vertex/fragment pair must carry and composite the
+        stroke like circles do: RoundedRectOut passes the stroke color and
+        width, and the fragment gates on them and composites the ring over
+        the fill (otherwise packing the stroke values would be inert)."""
+        msl = mst._SCENE_MSL
+        struct_start = msl.index("struct RoundedRectOut {")
+        vertex_start = msl.index("vertex RoundedRectOut rounded_rect_vertex")
+        fragment_start = msl.index("fragment float4 rounded_rect_fragment")
+        fragment_end = msl.index("struct QuadUniforms {")
+        struct_and_vertex = msl[struct_start:fragment_start]
+        fragment_body = msl[fragment_start:fragment_end]
+
+        self.assertIn("float4 stroke_color;", struct_and_vertex)
+        self.assertIn("float stroke_width;", struct_and_vertex)
+        self.assertIn("out.stroke_color = inst.stroke_color;", struct_and_vertex)
+        self.assertIn("out.stroke_width = inst.params.y;", struct_and_vertex)
+        self.assertIn("in.stroke_width", fragment_body)
+        self.assertIn("in.stroke_color", fragment_body)
+        self.assertIn("mix(fill, stroke, stroke_alpha)", fragment_body)
+
     def test_collect_circle_instances_batches_circles_separately(self) -> None:
         frame = SceneFrame(
             logical_width=100,
@@ -994,6 +1070,169 @@ class IOSSceneTargetNativePaintTests(unittest.TestCase):
         self.assertIsNotNone(cached)
         self.assertEqual((cached.offset_x, cached.offset_y), (paste_x - 20.0, paste_y - 40.0))
         self.assertTrue(55 < 40.0 + cached.offset_y < 75)
+
+
+class IOSPrimitiveRoundedRectTests(unittest.TestCase):
+    """NATIVE-05 candidate 3: RoundedRectNode must reach the iOS GPU
+    primitive pass. Today the pass handles only RectNode and CircleNode, so
+    every rounded rect in a scene silently disappears on iOS (the assistant
+    composer, badge and plates). The primitive shader gains an SDF branch
+    (shape 2): point-space rounded-rect distance with the corner radius from
+    pad0, quad size bound at fragment index 1, and the same inner-stroke
+    ring circles already render. A degenerate radius without a stroke keeps
+    the cheap plain quad; with a stroke it stays on the SDF path."""
+
+    @staticmethod
+    def _bare_ios_state():
+        from luvatrix_core.platform.ios import scene_target as ios
+
+        return ios, ios._IOSMetalSceneState(
+            device=object(),
+            command_queue=None,
+            scene_pipeline_state=None,
+            overlay_pipeline_state=None,
+            primitive_pipeline_state=object(),
+            textured_quad_pipeline_state=None,
+            atlas_pipeline_state=None,
+            sampler_state=None,
+            window_handle=None,
+            window_system=None,
+        )
+
+    @staticmethod
+    def _frame_for(nodes):
+        return SceneFrame(
+            logical_width=390,
+            logical_height=844,
+            display_width=390,
+            display_height=844,
+            revision=1,
+            ts_ns=1,
+            nodes=tuple(nodes),
+        )
+
+    @staticmethod
+    def _snapshot_uni(uni):
+        return tuple(getattr(uni, field) for field, _ in uni._fields_)
+
+    def test_rounded_rect_reaches_gpu_primitives_as_sdf_shape(self) -> None:
+        ios, state = self._bare_ios_state()
+        frame = self._frame_for([
+            ClearNode((0, 0, 0, 255)),
+            RoundedRectNode(16, 736, 358, 64, 8, (255, 255, 255, 255)),
+        ])
+
+        draws = []
+        enc = types.SimpleNamespace(
+            setRenderPipelineState_=lambda pipeline: draws.append(("pipeline", pipeline)),
+            setVertexBytes_length_atIndex_=lambda payload, length, index: draws.append(
+                ("vertex", index, self._snapshot_uni(ios._QUAD_UNI))
+            ),
+            setFragmentBytes_length_atIndex_=lambda payload, length, index: draws.append(
+                ("fragment", index, self._snapshot_uni(ios._PRIM_UNI), self._snapshot_uni(ios._QUAD_UNI))
+            ),
+            drawPrimitives_vertexStart_vertexCount_=lambda prim, start, count: draws.append(("draw", count)),
+        )
+        ios._draw_gpu_primitives(enc, state, frame)
+
+        fragments = [d for d in draws if d[0] == "fragment" and d[1] == 0]
+        self.assertEqual(len(fragments), 1, "rounded rect must draw through the GPU primitive pass")
+        index, prim, quad = fragments[0][1], fragments[0][2], fragments[0][3]
+        self.assertEqual(index, 0)
+        self.assertEqual(quad, (16.0, 736.0, 358.0, 64.0, 390.0, 844.0))
+        r, g, b, a, sr, sg, sb, sa, stroke_width, shape, pad0, pad1 = prim
+        self.assertEqual((r, g, b, a), (1.0, 1.0, 1.0, 1.0))
+        self.assertEqual((sr, sg, sb, sa), (0.0, 0.0, 0.0, 0.0))
+        self.assertEqual(stroke_width, 0.0)
+        self.assertEqual(shape, 2.0)
+        self.assertEqual(pad0, 8.0)
+        self.assertEqual(draws[-1], ("draw", 4))
+
+    def test_stroked_rounded_rect_carries_stroke_and_quad_binding(self) -> None:
+        ios, state = self._bare_ios_state()
+        frame = self._frame_for([
+            RoundedRectNode(0, 0, 256, 1080, 0, (255, 255, 255, 255),
+                            stroke_rgba=(190, 192, 191, 255), stroke_width=0.5),
+        ])
+
+        fragment_indices = []
+        enc = types.SimpleNamespace(
+            setRenderPipelineState_=lambda pipeline: None,
+            setVertexBytes_length_atIndex_=lambda payload, length, index: None,
+            setFragmentBytes_length_atIndex_=lambda payload, length, index: fragment_indices.append(index),
+            drawPrimitives_vertexStart_vertexCount_=lambda prim, start, count: None,
+        )
+        ios._draw_gpu_primitives(enc, state, frame)
+
+        self.assertEqual(fragment_indices, [0, 1], "the SDF fragment needs the quad size at buffer 1")
+
+    def test_every_primitive_draw_binds_the_quad_fragment_buffer(self) -> None:
+        """The fragment shader declares QuadUniforms at buffer 1 statically,
+        so every draw must bind it — Metal's debug validation checks
+        argument bindings per draw against the shader's static reflection,
+        not the executed branch, and a plain rect/circle draw with buffer 1
+        unbound would fail validation on device/simulator debug runs."""
+        ios, state = self._bare_ios_state()
+        frame = self._frame_for([
+            ClearNode((0, 0, 0, 255)),
+            RectNode(0, 0, 10, 10, (1, 2, 3, 255)),
+            CircleNode(20, 20, 5, (4, 5, 6, 255)),
+            RoundedRectNode(30, 30, 40, 20, 8, (7, 8, 9, 255)),
+        ])
+
+        draws: list[list[int]] = []
+        current: list[int] = []
+        enc = types.SimpleNamespace(
+            setRenderPipelineState_=lambda pipeline: None,
+            setVertexBytes_length_atIndex_=lambda payload, length, index: None,
+            setFragmentBytes_length_atIndex_=lambda payload, length, index: (
+                current.append(index),
+                None,
+            )[1],
+            drawPrimitives_vertexStart_vertexCount_=lambda prim, start, count: (
+                draws.append(current[:]),
+                current.clear(),
+            )[1],
+        )
+        ios._draw_gpu_primitives(enc, state, frame)
+
+        self.assertEqual(len(draws), 3)
+        for bound in draws:
+            self.assertEqual(bound, [0, 1], "every primitive draw must bind both fragment buffers")
+
+    def test_degenerate_rounded_rect_routes_by_stroke(self) -> None:
+        ios, state = self._bare_ios_state()
+        frame = self._frame_for([
+            RoundedRectNode(0, 0, 10, 10, 0, (1, 2, 3, 255)),
+            RoundedRectNode(0, 20, 10, 10, 0, (4, 5, 6, 255),
+                            stroke_rgba=(7, 8, 9, 255), stroke_width=2.0),
+        ])
+
+        shapes = []
+        enc = types.SimpleNamespace(
+            setRenderPipelineState_=lambda pipeline: None,
+            setVertexBytes_length_atIndex_=lambda payload, length, index: None,
+            setFragmentBytes_length_atIndex_=lambda payload, length, index: shapes.append(
+                self._snapshot_uni(ios._PRIM_UNI)[9] if index == 0 else None
+            ),
+            drawPrimitives_vertexStart_vertexCount_=lambda prim, start, count: None,
+        )
+        ios._draw_gpu_primitives(enc, state, frame)
+
+        self.assertEqual([s for s in shapes if s is not None], [0.0, 2.0])
+
+    def test_primitive_shader_source_renders_rounded_rect_sdf(self) -> None:
+        from luvatrix_core.platform.ios import scene_target as ios
+
+        source = ios._PRIMITIVE_MSL_SOURCE
+        signature = source[source.index("fragment float4 primitive_fragment"):]
+        self.assertIn("constant QuadUniforms& q [[buffer(1)]]", signature)
+        body = signature[: signature.index("fragment float4 textured_fragment")]
+        self.assertIn("p.shape > 1.5", body)
+        self.assertIn("p.pad0", body)
+        self.assertIn("q.width", body)
+        self.assertIn("p.stroke_width", body)
+        self.assertIn("p.stroke_color", body)
 
 
 class DrawableChecksumTests(unittest.TestCase):

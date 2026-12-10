@@ -16,12 +16,14 @@ ASSET_REFS = {
 }
 
 BAKE_ASSETS = {
+    '6492:42132': 'assets/baked/glass_blur-6492_42132.svg',
     '6492:42190': 'assets/baked/unmanifested_logo-6492_42190.svg',
 }
 
 ASSET_FOR = {
+    '6492:42132': 'assets/baked/glass_blur-6492_42132.svg',
     '6492:42140': 'assets/icons/list-checks.svg',
     '6492:42190': 'assets/baked/unmanifested_logo-6492_42190.svg',
 }
 
-ASSET_IDS = ('assets/baked/unmanifested_logo-6492_42190.svg', 'assets/icons/list-checks.svg')
+ASSET_IDS = ('assets/baked/glass_blur-6492_42132.svg', 'assets/baked/unmanifested_logo-6492_42190.svg', 'assets/icons/list-checks.svg')
