@@ -277,3 +277,159 @@ def draw_runs(image, x: float, y: float, runs: list[tuple[ChainFont, str]], *, f
         run_y = y + (ascent_max - font.getmetrics()[0])
         font.draw_text(image, pen, run_y, text, fill=fill)
         pen += font.getlength(text)
+
+
+# ---------------------------------------------------------------------------
+# NATIVE-02 (figma-native plan): the shared placement/weight model.
+#
+# Pure functions, importable on every platform (no PIL/numpy at module scope):
+# weight-hinted file selection rides get_font_chain's ``weight`` parameter,
+# and the half-leading placement math below is the #411 Figma model the CPU
+# rasterizer implements (scene_rasterizer._text_mask_for_node) and the Metal
+# scene targets must match. tests/test_font_fallback.py pins the goldens and
+# guards drift against the CPU reference.
+# ---------------------------------------------------------------------------
+
+_FONT_LINE_METRICS_CACHE: dict[str, tuple[float, float]] = {}
+
+
+def font_line_metrics(font_path: str) -> tuple[float, float]:
+    """(ascent_em, line_height_em) from the font's own hhea/head tables.
+
+    Figma positions baselines with half-leading over the font's natural
+    line height (ascent - descent + lineGap), which PIL's rounded
+    ascent/descent metrics cannot express. Parses the sfnt tables directly
+    (no extra dependency); falls back to conservative defaults.
+    """
+    cached = _FONT_LINE_METRICS_CACHE.get(font_path)
+    if cached is not None:
+        return cached
+    metrics = (1.0, 1.25)
+    try:
+        import struct
+
+        with open(font_path, "rb") as handle:
+            data = handle.read()
+        num_tables = struct.unpack(">H", data[4:6])[0]
+        tables: dict[str, tuple[int, int]] = {}
+        for index in range(num_tables):
+            entry = data[12 + 16 * index : 12 + 16 * index + 16]
+            tables[entry[:4].decode("latin-1")] = struct.unpack(">II", entry[8:16])
+        head_offset = tables["head"][0]
+        units_per_em = struct.unpack(">H", data[head_offset + 18 : head_offset + 20])[0]
+        hhea_offset = tables["hhea"][0]
+        ascent, descent, gap = struct.unpack(">hhh", data[hhea_offset + 4 : hhea_offset + 10])
+        metrics = (ascent / units_per_em, (ascent - descent + gap) / units_per_em)
+    except Exception:
+        metrics = (1.0, 1.25)
+    _FONT_LINE_METRICS_CACHE[font_path] = metrics
+    return metrics
+
+
+def resolve_line_height(line_height_px: float | None, font_size_px: float) -> float:
+    """Explicit line height, else the 1.2x font-size default."""
+    return float(line_height_px or 0.0) or float(font_size_px) * 1.2
+
+
+def _align_origin(x: float, align: str, box: float, size: float) -> float:
+    """Line-area x after horizontal alignment inside the box."""
+    if align == "CENTER" and box > 0:
+        return x + (box - size) / 2.0
+    if align == "RIGHT" and box > 0:
+        return x + box - size
+    return x
+
+
+def _align_area_top(y: float, align: str, box: float, line_count: int, line_height: float) -> float:
+    """Line-area top after vertical alignment inside the box."""
+    if align == "CENTER" and box > 0:
+        return y + (box - int(line_count) * float(line_height)) / 2.0
+    if align == "BOTTOM" and box > 0:
+        return y + box - int(line_count) * float(line_height)
+    return y
+
+
+def line_area_origin(
+    *,
+    x: float,
+    y: float,
+    align_horizontal: str,
+    align_vertical: str,
+    box_width_px: float | None,
+    box_height_px: float | None,
+    line_width: float,
+    line_height: float,
+    line_count: int,
+) -> tuple[float, float]:
+    """Top-left of the aligned line area inside the declared box.
+
+    LEFT/TOP (or no box) keeps the node position; CENTER/RIGHT and
+    CENTER/BOTTOM offset the whole line area inside the box.
+    """
+    return (
+        _align_origin(float(x), align_horizontal, float(box_width_px or 0.0), float(line_width)),
+        _align_area_top(float(y), align_vertical, float(box_height_px or 0.0), int(line_count), float(line_height)),
+    )
+
+
+def half_leading_baseline(
+    area_top: float,
+    *,
+    line_height: float,
+    font_line_height_em: float,
+    font_ascent_em: float,
+    font_size_px: float,
+) -> float:
+    """Figma half-leading baseline: area_top + (line_height - the font's own
+    line height)/2 + the font's ascent."""
+    font_h = float(font_line_height_em) * float(font_size_px)
+    return float(area_top) + (float(line_height) - font_h) / 2.0 + float(font_ascent_em) * float(font_size_px)
+
+
+def placed_ink_origin(
+    *,
+    x: float,
+    y: float,
+    align_horizontal: str,
+    align_vertical: str,
+    box_width_px: float | None,
+    box_height_px: float | None,
+    line_width: float,
+    line_height: float,
+    line_count: int,
+    ascent: float,
+    ink_left: float,
+    ink_top: float,
+    font_ascent_em: float,
+    font_line_height_em: float,
+    font_size_px: float,
+) -> tuple[float, float]:
+    """Top-left of the ink-cropped text mask (the #411 placement model).
+
+    Boxed text aligns the line area inside the box and sets the first
+    baseline with half-leading over the font's own line height; unboxed text
+    keeps the historical behavior of placing the ink's top-left at the node
+    position. All inputs and the result share one unit system (logical or
+    scaled px — the caller divides by its scale).
+    """
+    if box_width_px is None and box_height_px is None:
+        return (float(x), float(y))
+    origin_x, area_top = line_area_origin(
+        x=x,
+        y=y,
+        align_horizontal=align_horizontal,
+        align_vertical=align_vertical,
+        box_width_px=box_width_px,
+        box_height_px=box_height_px,
+        line_width=line_width,
+        line_height=line_height,
+        line_count=line_count,
+    )
+    baseline0 = half_leading_baseline(
+        area_top,
+        line_height=line_height,
+        font_line_height_em=font_line_height_em,
+        font_ascent_em=font_ascent_em,
+        font_size_px=font_size_px,
+    )
+    return (origin_x + float(ink_left), baseline0 - (float(ascent) - float(ink_top)))
