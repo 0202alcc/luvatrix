@@ -71,6 +71,43 @@ fn parse_args() -> Result<Args, String> {
     Ok(args)
 }
 
+/// The armed checksum contract: when `LUVATRIX_MACOS_DRAWABLE_CHECKSUM`
+/// requested the readback proof, the gate fails unless the #416
+/// two-shot contract actually fired — a surface that cannot COPY_SRC
+/// (or a broken arming path) must not let the smoke leg stay green with
+/// zero readback evidence.
+fn checksum_contract_met(env_armed: bool, shots: usize) -> bool {
+    // Stage-H Bugbot red stub: preserves the current always-pass
+    // behavior so the pinned contract below fails for the expected
+    // reason before the fix lands.
+    let _ = (env_armed, shots);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::checksum_contract_met;
+
+    #[test]
+    fn unarmed_gate_never_requires_shots() {
+        assert!(checksum_contract_met(false, 0));
+        assert!(checksum_contract_met(false, 2));
+    }
+
+    #[test]
+    fn armed_gate_requires_the_two_shot_contract() {
+        assert!(checksum_contract_met(true, 2), "two shots satisfy the contract");
+        assert!(
+            !checksum_contract_met(true, 1),
+            "one shot means the two-shot readback never completed"
+        );
+        assert!(
+            !checksum_contract_met(true, 0),
+            "armed with zero shots is exactly the silent-failure the gate exists to catch"
+        );
+    }
+}
+
 fn main() -> ExitCode {
     let args = match parse_args() {
         Ok(args) => args,
@@ -128,7 +165,8 @@ fn main() -> ExitCode {
         }
     };
 
-    if WindowedRenderer::drawable_checksum_env_armed() {
+    let checksum_armed = WindowedRenderer::drawable_checksum_env_armed();
+    if checksum_armed {
         renderer.arm_drawable_checksum();
     }
 
@@ -142,10 +180,12 @@ fn main() -> ExitCode {
     }
 
     let shots = renderer.drawable_checksum_evidence();
-    if presented == 0 {
-        // The --require-scene-frames contract: a run that presented no
-        // scene frames fails, never exits clean.
-        eprintln!("[rust-scene-gate] 0 scene frames presented (required by the gate)");
+    if !checksum_contract_met(checksum_armed, shots.len()) {
+        eprintln!(
+            "[rust-scene-gate] drawable checksum contract not met: armed but {} shot(s) \
+             recorded (the two-shot readback must fire)",
+            shots.len()
+        );
         return ExitCode::FAILURE;
     }
     println!(

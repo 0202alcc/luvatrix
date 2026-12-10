@@ -304,4 +304,27 @@ fn windowed_lane_gate_acceptance() {
             "adapter must be reported"
         );
     }
+
+    // ── the scene-gate binary proves the checksum contract end to end ────
+    // The smoke binary must exit success AND report the two-shot count
+    // when the env gate is armed — the CI leg's evidence is only as good
+    // as this being discriminating (the stage-H Bugbot finding).
+    {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_scene-gate"))
+            .arg("--presents")
+            .arg("3")
+            .env("LUVATRIX_MACOS_DRAWABLE_CHECKSUM", "1")
+            .output()
+            .expect("scene-gate binary must run");
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        assert!(
+            output.status.success(),
+            "scene-gate must exit success under the test display; stderr: {stderr}"
+        );
+        assert!(
+            stdout.contains("checksum_shots=2"),
+            "the armed run must report exactly the two-shot contract, got: {stdout}"
+        );
+    }
 }
