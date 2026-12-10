@@ -1258,6 +1258,47 @@ class FigmaCodegenFallbackBakeTests(_GeneratedModuleTestCase):
         assets = self._load_generated("assets")
         self.assertEqual(assets.BAKE_ASSETS, FIXTURE_BAKE_ASSETS)
 
+    def test_bake_list_covers_variant_only_vectors(self) -> None:
+        # Local Bugbot finding (NATIVE-04 pass): the probe plan expands
+        # collapsed instances with their default variant only, so a
+        # vector that exists solely in a non-default variant (here, an
+        # extra glyph added to State=Hover) never enters the skip
+        # records — it must still get a baked asset and paint as an
+        # image draw inside that variant's builder, without leaking
+        # into the default screen stream.
+        from luvatrix_core.core.figma_codegen import compute_bake_assets
+
+        document_data = _fixture_document()
+        canvas = document_data["document"]["children"][0]
+        composer_set = canvas["children"][0]
+        hover = next(child for child in composer_set["children"] if child["id"] == "6492:5011")
+        hover["children"].append(
+            _node("6492:5016", "hover glyph", "VECTOR", 1012, 52, 12, 12, fills=[_solid("#262b27")])
+        )
+        document = parse_figma_document(document_data)
+        bake = compute_bake_assets(document, frame_id=FIXTURE_FRAME_ID, assets=FIXTURE_ASSETS)
+        self.assertEqual(
+            bake,
+            {
+                **FIXTURE_BAKE_ASSETS,
+                "6492:5016": "assets/baked/hover_glyph-6492_5016.svg",
+            },
+        )
+        generated = compile_figma_app(
+            document,
+            frame_id=FIXTURE_FRAME_ID,
+            app_id=FIXTURE_APP_ID,
+            assets=FIXTURE_ASSETS,
+        )
+        components_source = dict(generated.files)["generated/components.py"]
+        self.assertIn("assets.ASSET_FOR['6492:5016']", components_source)
+        screens_source = dict(generated.files)["generated/screens.py"]
+        self.assertNotIn("6492:5016", screens_source)
+        self.assertTrue(
+            any("6492:5016" in warning for warning in generated.warnings),
+            generated.warnings,
+        )
+
     def test_baked_nodes_paint_as_image_draws(self) -> None:
         screens = self._load_generated("screens")
         emitted = _RecordingScene()
