@@ -196,25 +196,48 @@ def compute_bake_assets(
 ) -> dict[str, str]:
     """Baked fallback asset ids for every warn+skip vector of a frame.
 
-    Equals the shared mapping's warn+skip set by construction: a probe
-    plan (drawn with the manifest assets only) records structural skips,
-    and every ``unsupported-vector`` node gets a deterministic
-    SVG-first asset id, ``assets/baked/<name-slug>-<id-slug>.svg``,
-    matching the #411 export conventions. Nodes the manifest already
-    carries never appear (the probe paints them); hidden subtrees never
-    appear (invisible nodes are not part of the warn+skip set). The
-    same scheme drives ``tools/figma_export.py`` so exported payloads
-    resolve against the emitted references byte-for-byte.
+    Equals the shared mapping's warn+skip set by construction: probe
+    plans (drawn with the manifest assets only) record structural skips,
+    and every ``unsupported-vector`` node gets a deterministic SVG-first
+    asset id, ``assets/baked/<name-slug>-<id-slug>.svg``, matching the
+    #411 export conventions. Vectors that live solely inside non-default
+    component variants are covered too: one probe per referenced
+    variant of every collapsed instance, deduplicated by node id (the
+    same component subtree nodes recur across expansions). Nodes the
+    manifest already carries never appear (the probes paint them);
+    hidden subtrees never appear (invisible nodes are not part of the
+    warn+skip set). The same scheme drives ``tools/figma_export.py`` so
+    exported payloads resolve against the emitted references
+    byte-for-byte.
     """
     root = _require_root(document, frame_id)
     library = build_component_library(document)
-    probe = plan_figma_frame(root, assets=dict(assets or {}), component_library=library)
+    manifest_assets = dict(assets or {})
     bake: dict[str, str] = {}
-    for skip in probe.skipped:
-        if skip.reason != "unsupported-vector":
+
+    def record_vector_skips(plan: Any) -> None:
+        for skip in plan.skipped:
+            if skip.reason != "unsupported-vector":
+                continue
+            node_id = skip.node_id.removesuffix(":expanded")
+            if node_id not in bake:
+                bake[node_id] = f"{_BAKE_ASSET_DIR}/{_slug(skip.name)}-{_slug(node_id)}.svg"
+
+    record_vector_skips(plan_figma_frame(root, assets=manifest_assets, component_library=library))
+    for node in root.walk():
+        if not isinstance(node, InstanceNode) or node.children:
             continue
-        node_id = skip.node_id.removesuffix(":expanded")
-        bake[node_id] = f"{_BAKE_ASSET_DIR}/{_slug(skip.name)}-{_slug(node_id)}.svg"
+        if library.component_set_for(node) is None:
+            continue
+        for variant in library.variants_for(node):
+            record_vector_skips(
+                plan_figma_frame(
+                    root,
+                    assets=manifest_assets,
+                    component_library=library,
+                    variant_overrides={node.id: variant.properties},
+                )
+            )
     return dict(sorted(bake.items()))
 
 
