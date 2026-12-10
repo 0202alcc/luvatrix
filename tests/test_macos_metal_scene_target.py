@@ -1106,3 +1106,46 @@ class DrawableChecksumTests(unittest.TestCase):
             armed = mst.MacOSMetalSceneBackend(window_system=object())
             self.assertTrue(armed._drawable_checksum_pending)
         self.assertFalse(mst._drawable_checksum_enabled())
+
+
+class MetalAssistantWeightRangeTests(unittest.TestCase):
+    """Golden pin for the #418-bugbot scenario (Alec, Dec 9 6:03 PM): 500/600-
+    weight Assistant text must not fall back to the regular face on the Metal
+    text paths. Both paths pass the node weight into the font chain — the flat
+    path via the CPU reference mask (scene_rasterizer), the glyph atlas via its
+    weight-aware group key. These pins are green by design on this branch; the
+    stack sync carries these file versions to the codegen/layout branches where
+    the bugbot found the unweighted base calls."""
+
+    @_needs_dejavu
+    def test_flat_text_path_passes_assistant_weight_range(self) -> None:
+        from luvatrix_core.core import font_fallback as ff
+
+        for weight in (500, 600):
+            node = TextNode(
+                f"ww-{weight}", 0, 0, font_family="DejaVu Sans Mono",
+                font_size_px=26.0, font_weight=weight,
+            )
+            with unittest.mock.patch(
+                "luvatrix_core.core.font_fallback.get_font_chain",
+                wraps=ff.get_font_chain,
+            ) as spy:
+                mst._rasterize_text_node(node, scale=1.0)
+            spy.assert_any_call("DejaVu Sans Mono", 26.0, weight=weight)
+
+    @_needs_dejavu
+    def test_glyph_atlas_passes_assistant_weight_range(self) -> None:
+        from luvatrix_core.core import font_fallback as ff
+
+        for weight in (500, 600):
+            state = _bare_state()
+            made: list = []
+            with unittest.mock.patch.object(
+                mst, "_create_texture",
+                side_effect=lambda _d, w, h: made.append(_FakeTexture(w, h)) or made[-1],
+            ), unittest.mock.patch(
+                "luvatrix_core.core.font_fallback.get_font_chain",
+                wraps=ff.get_font_chain,
+            ) as spy:
+                mst._glyph_atlas(state, "DejaVu Sans Mono", 20.0, 1.0, weight=weight)
+            spy.assert_any_call("DejaVu Sans Mono", 20.0, weight=weight)

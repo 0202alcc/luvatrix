@@ -817,6 +817,58 @@ class LuvatrixPublicAppApiTests(unittest.TestCase):
         ctx.set_text_measure_provider(None)
         self.assertGreater(ctx.measure_text("WWWW", font_size_px=10.0), 0.0)
 
+    def test_measure_text_resolves_weight_hinted_fonts(self) -> None:
+        """NATIVE-02 follow-up (Alec, Dec 9 6:03 PM): text metrics must honor
+        font_weight like the render paths do. #418's bugbot pass found the
+        shared measure path resolving default weight-400 faces, so 500/600-
+        weight Assistant text measured (and so caret/underline placement
+        drifted) against the regular face while the render paths draw the
+        hinted face."""
+        import os
+        import shutil
+        from unittest import mock
+
+        from luvatrix_core.core import font_fallback as ff
+
+        ctx = AppRuntime(
+            matrix=WindowMatrix(101, 101),
+            hdi=HDIThread(source=_NoopHDISource()),
+            sensor_manager=SensorManagerThread(providers={}),
+        ).build_context({"window.write"})
+
+        with tempfile.TemporaryDirectory() as raw_dir:
+            font_dir = Path(raw_dir)
+            source = Path(__file__).resolve().parents[1] / "assets" / "fonts" / "Phosphor.ttf"
+            shutil.copyfile(source, font_dir / "ParityFamily-Regular.ttf")
+            shutil.copyfile(source, font_dir / "ParityFamily-SemiBold.ttf")
+
+            with mock.patch.dict(os.environ, {"LUVATRIX_FONT_DIRS": str(font_dir)}):
+                ff._CHAIN_CACHE.clear()
+                with mock.patch(
+                    "luvatrix_core.core.font_fallback.get_font_chain",
+                    wraps=ff.get_font_chain,
+                ) as spy:
+                    ctx.measure_text(
+                        "WW", font_size_px=24.0, font_family="ParityFamily", font_weight=600
+                    )
+                    ctx.measure_text("WW", font_size_px=24.0, font_family="ParityFamily")
+                semi_bold = ff.get_font_chain("ParityFamily", 24.0, weight=600)
+                regular = ff.get_font_chain("ParityFamily", 24.0, weight=400)
+                ff._CHAIN_CACHE.clear()
+
+        self.assertEqual(
+            Path(semi_bold.primary.pil.path).name,
+            "ParityFamily-SemiBold.ttf",
+            "weight 600 must resolve the hinted SemiBold face",
+        )
+        self.assertEqual(
+            Path(regular.primary.pil.path).name,
+            "ParityFamily-Regular.ttf",
+            "the default measure (no weight) stays on the regular face",
+        )
+        spy.assert_any_call("ParityFamily", 24.0, weight=600)
+        spy.assert_any_call("ParityFamily", 24.0, weight=400)
+
     def test_input_state_reduces_hdi_events(self) -> None:
         class _Event:
             def __init__(self, device, event_type, payload, status="OK") -> None:
