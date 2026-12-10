@@ -57,10 +57,14 @@ fn vs_main(
 
 fn rounded_rect_sdf(offset: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
     let clamped_radius = clamp(radius, 0.0, min(half_size.x, half_size.y));
+    // Exact rounded-box SDF: the Minkowski sum of the inner box
+    // (half-extents half_size - r) with a disk of radius r, so the inner-box
+    // SDF (outside + inside) subtracts r. Without the -r term the shape
+    // collapses to the inner box: square corners, extent inset by r.
     let q = abs(offset) - (half_size - vec2<f32>(clamped_radius, clamped_radius));
     let outside = length(max(q, vec2<f32>(0.0, 0.0)));
     let inside = min(max(q.x, q.y), 0.0);
-    return outside + inside;
+    return outside + inside - clamped_radius;
 }
 
 @fragment
