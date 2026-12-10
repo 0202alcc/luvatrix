@@ -14,8 +14,10 @@ in request headers and keeps every other surface token-free.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +33,19 @@ __all__ = [
 ]
 
 Transport = Callable[[str, dict[str, str], float], tuple[int, bytes]]
+
+_SCOPE_SLUG_SAFE = re.compile(r"[^A-Za-z0-9._-]+")
+_SCOPE_SLUG_MAX = 60
+
+
+def _scope_slug(node_ids: Sequence[str]) -> str:
+    """Deterministic filename slug for a scoped fetch's node ids."""
+    normalized = sorted({str(node_id) for node_id in node_ids})
+    joined = _SCOPE_SLUG_SAFE.sub("-", "-".join(normalized))
+    if len(joined) > _SCOPE_SLUG_MAX:
+        digest = hashlib.sha1(joined.encode("utf-8")).hexdigest()[:12]
+        joined = f"{joined[: _SCOPE_SLUG_MAX - 13]}-{digest}"
+    return joined
 
 
 class FigmaRefreshError(RuntimeError):
@@ -120,9 +135,11 @@ class FigmaRefreshClient:
 
         With ``node_ids`` the REST call scopes the payload to those node
         subtrees (``GET /v1/files/:key?ids=...``), keeping the response
-        small for per-frame refreshes.
+        small for per-frame refreshes. Scoped fetches cache to
+        scope-tagged files so a partial payload can never poison the
+        full-document snapshot cache.
         """
-        cache_path = self._document_cache_path()
+        cache_path = self._document_cache_path(node_ids)
         if not force and cache_path is not None and cache_path.exists():
             data = json.loads(cache_path.read_text(encoding="utf-8"))
             return FigmaRefreshResult(
@@ -183,10 +200,15 @@ class FigmaRefreshClient:
             raise FigmaRefreshError(f"asset download failed with HTTP {status}: {url}")
         return body
 
-    def _document_cache_path(self) -> Path | None:
+    def _document_cache_path(self, node_ids: Sequence[str] | None = None) -> Path | None:
         if self._cache_dir is None:
             return None
-        return self._cache_dir / f"{self._file_key}.document.json"
+        base = f"{self._file_key}.document"
+        if not node_ids:
+            # Full-document fetches keep the historical filename so
+            # existing caches stay valid.
+            return self._cache_dir / f"{base}.json"
+        return self._cache_dir / f"{base}.{_scope_slug(node_ids)}.json"
 
     def _get_json(self, path_and_query: str) -> Any:
         url = f"{self._api_base}{path_and_query}"
