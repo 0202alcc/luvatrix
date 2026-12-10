@@ -24,6 +24,8 @@ jobs:
           TESTS=$(grep -v '^[[:space:]]*#' .github/workflows/macos-gui-smoke-tests.txt | grep -v '^[[:space:]]*$')
           PYTHONPATH="$PWD/tests" uv run --python 3.14 python -m unittest $TESTS
       - name: Run macOS window smoke
+        env:
+          LUVATRIX_MACOS_DRAWABLE_CHECKSUM: "1"
         run: |
           uv run --python 3.14 python main.py run-app \
             examples/app_protocol/input_sensor_logger \
