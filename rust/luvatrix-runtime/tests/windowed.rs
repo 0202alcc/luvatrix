@@ -92,7 +92,9 @@ const CONTENT_DOC: &str = r#"{
     "retained": true,
     "nodes": [
       {"type": "clear", "color_rgba": [10, 12, 16, 255]},
-      {"type": "rect", "x": 20.0, "y": 20.0, "width": 100.0, "height": 60.0, "color_rgba": [255, 255, 255, 255], "z_index": 0}
+      {"type": "rect", "x": 20.0, "y": 20.0, "width": 100.0, "height": 60.0, "color_rgba": [255, 255, 255, 255], "z_index": 0},
+      {"type": "rounded_rect", "x": 150.0, "y": 20.0, "width": 100.0, "height": 60.0, "radius": 20.0, "color_rgba": [0, 122, 255, 255], "z_index": 1},
+      {"type": "circle", "cx": 70.0, "cy": 300.0, "radius": 40.0, "fill_rgba": [255, 180, 0, 255], "stroke_rgba": [0, 0, 0, 0], "stroke_width": 0.0, "z_index": 2}
     ]
   }
 }"#;
@@ -262,20 +264,26 @@ fn windowed_lane_gate_acceptance() {
             .set_content_offset(20.0, 10.0)
             .expect("offset revision");
         let after = renderer.frame_rgba().expect("capture after offset");
-        assert_pixel(&after, 25, 25, [10, 12, 16, 255], "old rect corner cleared");
         assert_pixel(
             &after,
-            35,
-            27,
-            [255, 255, 255, 255],
-            "rect shifted by the scaled offset",
+            115,
+            78,
+            [10, 12, 16, 255],
+            "old rect corner cleared",
         );
         assert_pixel(
             &after,
-            45,
-            88,
+            105,
+            40,
+            [255, 255, 255, 255],
+            "rect interior after the scaled shift",
+        );
+        assert_pixel(
+            &after,
+            5,
+            12,
             [10, 12, 16, 255],
-            "outside the shifted rect",
+            "outside the correctly shifted rect",
         );
         // Transform-only stability: re-applying the same offset keeps the
         // presented bytes identical (no geometry rebuild, no drift).

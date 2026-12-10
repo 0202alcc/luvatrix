@@ -1,4 +1,5 @@
 use crate::batch::{DrawSegment, SceneBatch, INSTANCE_STRIDE, MAX_INSTANCES};
+use crate::checksum::fnv1a64;
 use crate::error::RenderError;
 use crate::headless::{
     create_bind_group, create_bind_group_layout, create_pipeline, instance_descriptor,
@@ -31,9 +32,9 @@ pub struct DrawableChecksum {
 /// wgpu's primary backends. Shape fills, image quads, and shadow quads draw
 /// as z-ordered segments in one pass, identical to the headless contract.
 ///
-/// Compiled on every platform in this row; exercised on a real window from
-/// RUST-08 (the Mac gate) — the headless VM has no display, so this path is
-/// not covered by the stage A tests here.
+/// Exercised by `tests/windowed.rs` under Xvfb + lavapipe (the RUST-08
+/// gate lane; the test skips without a display) and by the `scene-gate`
+/// smoke binary on the M1 Metal lane.
 pub struct WindowedRenderer {
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
@@ -57,9 +58,12 @@ pub struct WindowedRenderer {
     pub(crate) text_groups: Vec<TextDrawGroup>,
     pub(crate) adapter_info: String,
     pub(crate) surface_supports_copy: bool,
+    pub(crate) surface_is_bgra: bool,
+    pub(crate) frame_logical: (f32, f32),
     pub(crate) capture_pending: bool,
     pub(crate) captured: Option<Vec<u8>>,
     pub(crate) checksum_pending: bool,
+    pub(crate) checksum_previous: Option<u64>,
     pub(crate) checksum_shots: Vec<DrawableChecksum>,
 }
 
@@ -80,13 +84,35 @@ impl WindowedRenderer {
             .map_err(|err| RenderError::SurfaceLost(err.to_string()))?;
 
         let capabilities = surface.get_capabilities(&adapter);
+        // Scene colors are already-encoded 8-bit sRGB values (the CPU
+        // rasterizer's contract): an Srgb surface variant would re-encode
+        // them on write (double gamma, washed-out colors). Prefer the plain
+        // Unorm variants — Rgba8Unorm first so gate readbacks need no
+        // channel swizzle, Bgra8Unorm (the common Metal layer format)
+        // second with the swizzle applied at readback.
         let surface_format = capabilities
             .formats
             .iter()
             .copied()
             .find(|format| *format == wgpu::TextureFormat::Rgba8Unorm)
+            .or_else(|| {
+                capabilities
+                    .formats
+                    .iter()
+                    .copied()
+                    .find(|format| *format == wgpu::TextureFormat::Bgra8Unorm)
+            })
+            .or_else(|| {
+                capabilities.formats.iter().copied().find(|format| {
+                    !matches!(
+                        format,
+                        wgpu::TextureFormat::Rgba8UnormSrgb | wgpu::TextureFormat::Bgra8UnormSrgb
+                    )
+                })
+            })
             .or_else(|| capabilities.formats.first().copied())
             .ok_or_else(|| RenderError::SurfaceLost("surface reports no formats".into()))?;
+        let surface_is_bgra = surface_format == wgpu::TextureFormat::Bgra8Unorm;
 
         let size = window.inner_size();
         let width = size.width.max(1);
@@ -145,9 +171,12 @@ impl WindowedRenderer {
             text_groups: Vec::new(),
             adapter_info,
             surface_supports_copy,
+            surface_is_bgra,
+            frame_logical: (width as f32, height as f32),
             capture_pending: false,
             captured: None,
             checksum_pending: false,
+            checksum_previous: None,
             checksum_shots: Vec::new(),
         };
         renderer.configure_surface(width, height);
@@ -169,6 +198,15 @@ impl WindowedRenderer {
         self.content_offset = (
             document.frame.content_offset_x,
             document.frame.content_offset_y,
+        );
+        // The shape/image/shadow passes draw in the frame's logical space
+        // (the shaders divide coordinates by the uniform's logical size),
+        // so the uniform must carry the document's logical dims, not the
+        // surface's display size — the two differ at any non-1:1 scale
+        // (the same fix the headless lane carries).
+        self.frame_logical = (
+            document.frame.logical_width.max(1) as f32,
+            document.frame.logical_height.max(1) as f32,
         );
 
         if !text_nodes.is_empty() {
@@ -200,10 +238,15 @@ impl WindowedRenderer {
                 .text_pipeline
                 .as_mut()
                 .ok_or_else(|| RenderError::Text("text pipeline missing".to_string()))?;
+            // Glyph quads are logical-space (layout_scene_node rasterizes
+            // at device scale then converts placement back to logical
+            // units), so the text uniform carries the same logical dims +
+            // logical content offset the shape pass uses — the text-parity
+            // contract shared with the headless lane.
             pipeline.write_frame_uniform(
                 &self.queue,
-                self.width as f32,
-                self.height as f32,
+                self.frame_logical.0,
+                self.frame_logical.1,
                 self.content_offset,
             );
             let groups =
@@ -272,7 +315,7 @@ impl WindowedRenderer {
     /// evidence for tests and smoke assertions; the same shots the
     /// present path logs).
     pub fn drawable_checksum_evidence(&self) -> Vec<DrawableChecksum> {
-        todo!("RUST-08 stage A: the drawable checksum contract lands with the green commit")
+        self.checksum_shots.clone()
     }
 
     /// Transform-only revision, same contract as the headless lane: updates
@@ -283,13 +326,17 @@ impl WindowedRenderer {
             return Err(RenderError::NotPresented);
         }
         self.content_offset = (x, y);
-        let uniform = uniform_bytes(self.width as f32, self.height as f32, self.content_offset);
+        let uniform = uniform_bytes(
+            self.frame_logical.0,
+            self.frame_logical.1,
+            self.content_offset,
+        );
         self.queue.write_buffer(&self.uniform_buffer, 0, &uniform);
         if let Some(pipeline) = self.text_pipeline.as_ref() {
             pipeline.write_frame_uniform(
                 &self.queue,
-                self.width as f32,
-                self.height as f32,
+                self.frame_logical.0,
+                self.frame_logical.1,
                 self.content_offset,
             );
         }
@@ -302,7 +349,11 @@ impl WindowedRenderer {
     }
 
     fn finish_present(&mut self, batch: SceneBatch) -> Result<(), RenderError> {
-        let uniform = uniform_bytes(self.width as f32, self.height as f32, self.content_offset);
+        let uniform = uniform_bytes(
+            self.frame_logical.0,
+            self.frame_logical.1,
+            self.content_offset,
+        );
         self.queue.write_buffer(&self.uniform_buffer, 0, &uniform);
         self.queue
             .write_buffer(&self.instance_buffer, 0, batch.shape_instance_bytes());
@@ -444,8 +495,11 @@ impl WindowedRenderer {
         }
         // The capture/copy path rides the present's own encoder: surface
         // textures cannot be read after present, so the drawable checksum
-        // and full-pixel captures must copy before the submit.
-        let wants_readback = self.capture_pending || self.checksum_pending;
+        // and full-pixel captures must copy before the submit. The two-shot
+        // checksum fires on the first two presents after arming (the second
+        // reports changed=yes/no against the first digest, mirroring #416).
+        let wants_readback =
+            self.capture_pending || self.checksum_pending || self.checksum_previous.is_some();
         let readback_buffer = if wants_readback {
             self.copy_surface_to_readback(&mut encoder, &frame.texture)
         } else {
@@ -459,7 +513,7 @@ impl WindowedRenderer {
                 self.captured = Some(bytes.clone());
                 self.capture_pending = false;
             }
-            if self.checksum_pending {
+            if self.checksum_pending || self.checksum_previous.is_some() {
                 self.record_checksum_shot(bytes);
             }
         }
@@ -535,13 +589,55 @@ impl WindowedRenderer {
             }
         }
         buffer.unmap();
+        if self.surface_is_bgra {
+            // The BGRA surface (the common Metal layer format) stores
+            // channels B,G,R,A in memory; gate evidence follows the RGBA
+            // byte contract of the headless lane, so swizzle in place.
+            for pixel_bytes in out.chunks_exact_mut(4) {
+                pixel_bytes.swap(0, 2);
+            }
+        }
         Ok(out)
     }
 
-    fn record_checksum_shot(&mut self, _bytes: Vec<u8>) {
-        // Stage-A stub: the two-shot digest/distinct-bytes collection and
-        // its log line land with the green commit (todo!() kept off the
-        // present path so a stub can never abort a real run).
+    /// Digest one readback as a checksum shot: FNV-1a over the (swizzled)
+    /// bytes, the distinct-byte count of the sampled window (a blank
+    /// drawable is provable), and the log-only contract line. Never fails
+    /// the run — the #416 semantics.
+    fn record_checksum_shot(&mut self, bytes: Vec<u8>) {
+        let digest = fnv1a64(&bytes);
+        let sample = &bytes[..bytes.len().min(64 * 1024)];
+        let mut seen = [false; 256];
+        for byte in sample {
+            seen[*byte as usize] = true;
+        }
+        let distinct_bytes = seen.iter().filter(|seen| **seen).count();
+        let changed = self.checksum_previous.map(|previous| digest != previous);
+        let changed_log = match changed {
+            Some(true) => " changed=yes",
+            Some(false) => " changed=no",
+            None => "",
+        };
+        eprintln!(
+            "[rust-scene] drawable checksum={digest:016x} {}x{} distinct_bytes={distinct_bytes}{changed_log}",
+            self.width, self.height
+        );
+        self.checksum_shots.push(DrawableChecksum {
+            digest,
+            width: self.width,
+            height: self.height,
+            distinct_bytes,
+            changed,
+        });
+        match self.checksum_previous {
+            None => self.checksum_previous = Some(digest),
+            Some(_) => {
+                // Two shots fired (first primed the comparison, second
+                // reported changed=yes/no): disarm.
+                self.checksum_previous = None;
+                self.checksum_pending = false;
+            }
+        }
     }
 
     fn configure_surface(&mut self, width: u32, height: u32) {

@@ -59,6 +59,7 @@ class MainCliTests(unittest.TestCase):
                 return types.SimpleNamespace(
                     ticks_run=1,
                     frames_presented=0,
+                    scene_frames_presented=0,
                     stopped_by_target_close=False,
                     stopped_by_energy_safety=False,
                 )
@@ -101,6 +102,7 @@ class MainCliTests(unittest.TestCase):
                 return types.SimpleNamespace(
                     ticks_run=1,
                     frames_presented=0,
+                    scene_frames_presented=0,
                     stopped_by_target_close=False,
                     stopped_by_energy_safety=False,
                 )

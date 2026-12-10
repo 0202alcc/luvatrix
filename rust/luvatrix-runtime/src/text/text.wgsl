@@ -1,9 +1,10 @@
 // Glyph pass shader: instanced quads sampling the R8 atlas.
 //
-// Instance attributes: logical-px rect (x, y, w, h), normalized atlas UV
-// rect (u0, v0, u1, v1), RGBA color (unorm8x4 -> f32 0..1).
-// Frame uniform: the same logical size + content-offset transform the
-// shape pass uses, so retained-scroll revisions translate text too.
+// Instance attributes: logical-px rect (x, y, w, h) — glyph rasters are
+// produced at device resolution but placed in logical units — normalized
+// atlas UV rect (u0, v0, u1, v1), RGBA color (unorm8x4 -> f32 0..1).
+// Frame uniform: the scene's logical dims plus the logical content
+// offset, the same transform the shape pass uses.
 //
 // Output is premultiplied alpha over the pass contents, blended
 // One / OneMinusSrcAlpha like the shape pass.

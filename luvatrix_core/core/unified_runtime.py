@@ -48,8 +48,9 @@ def _wire_scene_backing_scale(ctx, scene_target) -> None:
 class UnifiedRunResult:
     ticks_run: int
     frames_presented: int
-    stopped_by_target_close: bool
-    stopped_by_energy_safety: bool
+    scene_frames_presented: int = 0
+    stopped_by_target_close: bool = False
+    stopped_by_energy_safety: bool = False
 
 
 @dataclass
@@ -412,9 +413,15 @@ class UnifiedRuntime:
         if scene_present_loop_started and self._scene_display_runtime is not None:
             frames_presented = self._scene_display_runtime.frames_presented
             self._frames_presented = frames_presented
+        scene_frames_presented = (
+            self._scene_display_runtime.frames_presented
+            if scene_present_loop_started and self._scene_display_runtime is not None
+            else 0
+        )
         return UnifiedRunResult(
             ticks_run=ticks_run,
             frames_presented=frames_presented,
+            scene_frames_presented=scene_frames_presented,
             stopped_by_target_close=stopped_by_target_close,
             stopped_by_energy_safety=stopped_by_energy_safety,
         )

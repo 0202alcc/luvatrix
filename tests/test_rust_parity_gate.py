@@ -60,16 +60,21 @@ GATE_RUST_DIFFERENTIAL_MAE_MAX = 1.75
 # Frozen mobile-golden floor from PR #411 (numeric evidence, never images).
 MOBILE_FROZEN_MAE_MAX = 1.3094
 
-# Text-parity band (cosmic-text vs PIL placement at display scale): the
-# band absorbs glyph rasterization differences (FreeType grayscale vs
-# PIL antialiasing) but not placement drift — a mis-scaled content offset
-# displaces ink by whole pixels and blows the band.
-TEXT_PARITY_MAE_MAX = 3.0
+# Text-parity placement tolerances (cosmic-text vs PIL at display scale):
+# glyph rasters differ (FreeType grayscale vs PIL antialiasing) so raw
+# pixel MAE cannot gate placement — the gate pins the ink box (origin and
+# extent) and the content-offset shift, matching RUST-04's probe
+# tolerances. A mis-scaled content offset displaces ink by whole pixels
+# and blows these bounds.
+TEXT_ORIGIN_MAX_PX = 2.0
+TEXT_EXTENT_MAX_PX = 3.0
+TEXT_SHIFT_MAX_PX = 1.5
 
 
 def _load_gate():
     spec = importlib.util.spec_from_file_location("figma_parity_gate_for_rust", GATE_MODULE_PATH)
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -314,43 +319,75 @@ def test_require_scene_frames_passes_on_real_rust_run():
 # ── text-parity gate: cosmic-text vs PIL at display != logical ─────────────
 
 
+def _ink_box(rgba: np.ndarray, threshold: int = 40) -> tuple[float, float, float, float] | None:
+    """Bounding box of text ink (max channel above threshold)."""
+    mask = rgba[..., :3].max(axis=2) > threshold
+    ys, xs = np.nonzero(mask)
+    if len(xs) == 0:
+        return None
+    return (float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max()))
+
+
 @pytest.mark.parametrize("dejavu", ["/usr/share/fonts/truetype/dejavu"])
 def test_text_content_offset_parity_at_display_scale(monkeypatch, dejavu):
     """Retained-scroll text must shift by the *display-scaled* offset.
 
-    The glyph pipeline lays out at display scale and its uniform divides
-    display-space quads, but the content offset reaches it in logical
-    units (the RUST-07 relay): at display != logical, text under-shifts.
-    The CPU rasterizer (PIL) subtracts the offset in logical units before
-    scaling — the reference semantics this gate pins.
+    Glyph rasters differ between cosmic-text and the CPU rasterizer's PIL
+    path (FreeType grayscale vs PIL antialiasing), so this gate pins
+    placement, not pixels: the ink box origin/extent must match at
+    ``display != logical``, and the content-offset shift must equal the
+    CPU lane's subtract-in-logical-units-before-scaling semantics (the
+    RUST-07 relay's under-shift corner — a mis-scaled offset displaces
+    ink by whole pixels).
     """
     if not Path(dejavu).is_dir():
         pytest.skip("DejaVu fonts not available")
     monkeypatch.setenv("LUVATRIX_FONT_DIRS", dejavu)
-    frame = _frame(
-        [
-            ClearNode(color_rgba=(0, 0, 0, 255)),
-            TextNode(
-                text="Hg",
-                x=8.0,
-                y=8.0,
-                font_family="DejaVu Sans",
-                font_size_px=16.0,
-                color_rgba=(255, 255, 255, 255),
-            ),
-        ],
-        width=64,
-        height=64,
-        display=(128, 128),
-        offset=(4.0, 2.0),
-        retained=True,
-    )
-    reference = rasterize_scene_frame(frame)
-    result = gate.render_frame_rust(frame)
-    # Compare the text neighborhood (both possible placements stay inside).
-    box = result.rgba[0:48, 0:48]
-    box_ref = reference[0:48, 0:48]
-    assert _mae(box, box_ref) <= TEXT_PARITY_MAE_MAX
+
+    def make_frame(offset):
+        return _frame(
+            [
+                ClearNode(color_rgba=(0, 0, 0, 255)),
+                TextNode(
+                    text="Hg",
+                    x=8.0,
+                    y=8.0,
+                    font_family="DejaVu Sans",
+                    font_size_px=16.0,
+                    color_rgba=(255, 255, 255, 255),
+                ),
+            ],
+            width=64,
+            height=64,
+            display=(128, 128),
+            offset=offset,
+            retained=True,
+        )
+
+    scale = 2.0
+    boxes = {}
+    for offset in [(0.0, 0.0), (4.0, 2.0)]:
+        frame = make_frame(offset)
+        cpu_box = _ink_box(rasterize_scene_frame(frame))
+        rust_box = _ink_box(gate.render_frame_rust(frame).rgba)
+        assert cpu_box is not None and rust_box is not None, f"ink missing at offset={offset}"
+        assert abs(rust_box[0] - cpu_box[0]) <= TEXT_ORIGIN_MAX_PX, f"ink origin x at offset={offset}"
+        assert abs(rust_box[1] - cpu_box[1]) <= TEXT_ORIGIN_MAX_PX, f"ink origin y at offset={offset}"
+        assert (
+            abs((rust_box[2] - rust_box[0]) - (cpu_box[2] - cpu_box[0])) <= TEXT_EXTENT_MAX_PX
+        ), f"ink extent x at offset={offset}"
+        assert (
+            abs((rust_box[3] - rust_box[1]) - (cpu_box[3] - cpu_box[1])) <= TEXT_EXTENT_MAX_PX
+        ), f"ink extent y at offset={offset}"
+        boxes[offset] = (cpu_box, rust_box)
+
+    # The scale corner itself: both lanes shift by the logical offset
+    # times the display/logical scale (display px), within tolerance.
+    for lane_index, lane in enumerate(("cpu", "rust")):
+        zero_box, offset_box = boxes[(0.0, 0.0)][lane_index], boxes[(4.0, 2.0)][lane_index]
+        shift = (zero_box[0] - offset_box[0], zero_box[1] - offset_box[1])
+        assert abs(shift[0] - 4.0 * scale) <= TEXT_SHIFT_MAX_PX, f"{lane} shift x"
+        assert abs(shift[1] - 2.0 * scale) <= TEXT_SHIFT_MAX_PX, f"{lane} shift y"
 
 
 # ── frozen goldens (env-gated; the bundle lives outside the repo) ───────────
@@ -380,12 +417,18 @@ def test_frozen_golden_mobile_parity_when_goldens_dir_set(monkeypatch, tmp_path)
 
     reference = np.asarray(Image.open(bundle / "reference.png").convert("RGBA"))
 
+    def load_asset(asset: str):
+        candidate = bundle / asset
+        if not candidate.exists():
+            candidate = ROOT / asset
+        return gate.load_asset_rgba(candidate)
+
     result = gate.run_parity_gate(
         document,
         frame_id,
         reference,
         assets=manifest["raster"],
-        asset_loader=lambda asset: gate.load_asset_rgba(bundle / asset),
+        asset_loader=load_asset,
         engine="rust",
     )
     assert result["metrics"]["mae"] <= MOBILE_FROZEN_MAE_MAX, result["metrics"]
