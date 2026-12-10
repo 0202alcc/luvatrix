@@ -170,18 +170,20 @@ class InteractionEngineOverlayGeometryTests(unittest.TestCase):
         self.assertEqual(engine.overlays, ("9200:20",))
         mapping = engine.render()
 
-        # The modal paints at its position RELATIVE to the current frame
+        # The overlay paints at its position RELATIVE to the current frame
         # (1080,560) - (1000,500) = (80,60), not at raw canvas coordinates.
-        modal_rects = [
-            n
-            for n in mapping.frame.nodes
-            if isinstance(n, RectNode) and (n.x, n.y) == (80.0, 60.0) and n.width == 300.0
-        ]
-        self.assertEqual(len(modal_rects), 1)
+        # The modal's own fill is the overlay mapping's ClearNode, which the
+        # compositing drops by design (no whole-canvas re-clear), so the
+        # assertion target is the close button — canvas (1300,600) ->
+        # frame-relative (300,100).
         close_rects = [
             n for n in mapping.frame.nodes if isinstance(n, RectNode) and (n.x, n.y) == (300.0, 100.0)
         ]
         self.assertEqual(len(close_rects), 1)
+        raw_canvas_rects = [
+            n for n in mapping.frame.nodes if isinstance(n, RectNode) and (n.x, n.y) == (1300.0, 600.0)
+        ]
+        self.assertEqual(len(raw_canvas_rects), 0)
 
     def test_overlay_hit_tests_in_frame_relative_space(self) -> None:
         document = parse_figma_document(self._document())

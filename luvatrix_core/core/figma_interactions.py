@@ -179,10 +179,11 @@ class InteractionEngine:
                 (getattr(node, "z_index", 0) for node in merged.frame.nodes),
                 default=0,
             )
-            # Overlays paint at their canvas position: shift the
-            # origin-normalized overlay mapping onto its box origin.
-            shift_x = overlay_frame.box.x
-            shift_y = overlay_frame.box.y
+            # Overlays paint at their position RELATIVE to the current frame:
+            # the scene is frame-relative (the base screen is normalized to
+            # the frame origin), so the shift is overlay.canvas - frame.canvas.
+            shift_x = overlay_frame.box.x - frame.box.x
+            shift_y = overlay_frame.box.y - frame.box.y
             # The overlay's ClearNode is dropped: compositing paints the
             # overlay on top of the base screen, it does not re-clear it.
             shifted = tuple(
@@ -297,18 +298,22 @@ class InteractionEngine:
         """Deepest visible interactive node containing the point.
 
         Overlays intercept first (topmost last); with an overlay open, base
-        screen nodes are not hit-testable until it closes.
+        screen nodes are not hit-testable until it closes. Points arrive in
+        frame-relative scene space; overlay boxes are compared in raw canvas
+        space, so the point is translated back by the current frame's origin.
         """
+        frame = self._current_frame()
+        frame_x = frame.box.x if frame.box is not None else 0.0
+        frame_y = frame.box.y if frame.box is not None else 0.0
         for overlay_id in reversed(self.overlays):
             overlay = self._document.find_by_id(overlay_id)
             if overlay is not None and overlay.box is not None:
-                # Overlays paint at their canvas position, so overlay hit
-                # testing compares raw canvas coordinates.
-                hit = self._hit_frame(overlay, x, y, normalize=False)
+                # Overlay nodes paint at node.canvas - frame.canvas, so a
+                # scene point hits them at canvas point + frame origin.
+                hit = self._hit_frame(overlay, x + frame_x, y + frame_y, normalize=False)
                 if hit is not None:
                     return hit
                 return None
-        frame = self._current_frame()
         if frame.box is None:
             return None
         return self._hit_frame(frame, x, y, normalize=True)
@@ -370,7 +375,15 @@ class InteractionEngine:
             self.variables[variable_id] = action.value
             return action
         if isinstance(action, ConditionalAction):
-            truthy = bool(self.variables.get(action.expression_variable_id or "")) if action.expression_variable_id else True
+            expression_id = action.expression_variable_id
+            if expression_id and self._variable_store is not None:
+                try:
+                    # SET_VARIABLE writes under the store-normalized full id,
+                    # so the expression must be normalized to the same space.
+                    expression_id = self._variable_store.normalize_first(expression_id)
+                except Exception:
+                    pass
+            truthy = bool(self.variables.get(expression_id or "")) if expression_id else True
             branch = action.then_actions if truthy else action.else_actions
             executed: list[Any] = []
             for branch_action in branch:
