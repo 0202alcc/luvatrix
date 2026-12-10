@@ -36,3 +36,29 @@ jobs:
         run: |
           cargo install cargo-deny --locked --version 0.22.3
           cargo deny --manifest-path rust/Cargo.toml check licenses advisories bans
+
+  rust-renderer-core:
+    name: rust-renderer-core
+    # Pinned to match the local lane the checksum goldens were captured on:
+    # ubuntu-24.04 + noble's mesa-vulkan-drivers (lavapipe/llvmpipe).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component clippy,rustfmt
+          rustup default 1.95.0
+      - name: Install software Vulkan (lavapipe) for the headless lane
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q mesa-vulkan-drivers libvulkan1
+      - name: Format check
+        working-directory: rust
+        run: cargo fmt -p luvatrix-runtime -- --check
+      - name: Clippy
+        working-directory: rust
+        run: cargo clippy -p luvatrix-runtime --all-targets -- -D warnings
+      - name: Tests
+        working-directory: rust
+        run: cargo test -p luvatrix-runtime

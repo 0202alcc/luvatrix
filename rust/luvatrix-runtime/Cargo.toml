@@ -1,0 +1,14 @@
+[package]
+name = "luvatrix-runtime"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+description = "Luvatrix runtime renderer core: wgpu-based scene presentation for the scene format v0"
+license = "LicenseRef-Proprietary"
+
+[dependencies]
+luvatrix-scene = { path = "../luvatrix-scene" }
+# Pinned per RUST-03 stage B: renderer upgrades must be deliberate.
+wgpu = "=31.0.1"
+winit = "=0.30.11"
+pollster = "0.4"
