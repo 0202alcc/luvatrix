@@ -9,7 +9,7 @@
 //! only for resident atlas keys, and keys evicted from the registry drop
 //! their textures at the next prepare.
 
-use super::atlas::{AtlasRegistry, GlyphAtlasKey, ATLAS_SIZE};
+use super::atlas::{AtlasRegistry, GlyphAtlasKey, ATLAS_SIZE, MAX_TEXT_ATLASES};
 use super::font::TextError;
 use luvatrix_scene::Rgba;
 use std::collections::HashMap;
@@ -221,6 +221,31 @@ impl TextPipeline {
             )));
         }
 
+        // A single present must keep every atlas key it touches resident:
+        // place_glyph's LRU eviction must never drop a key this frame still
+        // draws (the Bugbot silent-drop finding), so frames needing more
+        // distinct font/size/weight atlases than the cap fail loudly —
+        // the same bounded-memory contract the per-key page cap enforces.
+        let mut frame_keys: std::collections::HashSet<GlyphAtlasKey> =
+            std::collections::HashSet::new();
+        for node in nodes {
+            for glyph in node.glyphs {
+                frame_keys.insert(GlyphAtlasKey {
+                    font: glyph.source.clone(),
+                    size_px: glyph.size_px,
+                    weight: glyph.weight,
+                });
+            }
+        }
+        if frame_keys.len() > MAX_TEXT_ATLASES {
+            return Err(TextError(format!(
+                "frame touches {} distinct font/size/weight atlases, over the \
+                 {MAX_TEXT_ATLASES} resident cap; reduce live font variants per frame or \
+                 raise MAX_TEXT_ATLASES",
+                frame_keys.len()
+            )));
+        }
+
         // Pass 1: place glyphs, grouping per (node, atlas key, page).
         struct GroupBuilder {
             node_index: usize,
@@ -233,7 +258,13 @@ impl TextPipeline {
             Vec::with_capacity(total_glyphs * GLYPH_INSTANCE_STRIDE as usize);
         let mut groups: Vec<GroupBuilder> = Vec::new();
         for (node_index, node) in nodes.iter().enumerate() {
-            let mut node_groups: Vec<usize> = Vec::new();
+            // Group this node's glyphs by (atlas key, page) first, then emit
+            // each group's instances as one contiguous range. Appending in
+            // glyph order would corrupt the per-group [first, first + count)
+            // draw ranges whenever a node interleaves keys — mixed-font
+            // nodes do exactly that (the Bugbot contiguity finding).
+            let mut node_groups: Vec<(GlyphAtlasKey, usize, Vec<&super::layout::LaidGlyph>)> =
+                Vec::new();
             for glyph in node.glyphs {
                 let key = GlyphAtlasKey {
                     font: glyph.source.clone(),
@@ -241,28 +272,30 @@ impl TextPipeline {
                     weight: glyph.weight,
                 };
                 let placement = registry.place_glyph(&key, glyph.glyph_id, &glyph.image)?;
-                let group_index = match node_groups
+                let existing = node_groups
                     .iter()
-                    .copied()
-                    .find(|&gi| groups[gi].key == key && groups[gi].page == placement.page)
-                {
-                    Some(gi) => gi,
-                    None => {
-                        groups.push(GroupBuilder {
-                            node_index,
-                            key,
-                            page: placement.page,
-                            first_instance: (instance_bytes.len() / GLYPH_INSTANCE_STRIDE as usize)
-                                as u32,
-                            count: 0,
-                        });
-                        let gi = groups.len() - 1;
-                        node_groups.push(gi);
-                        gi
-                    }
-                };
-                push_glyph_instance(&mut instance_bytes, glyph, &placement, node.color);
-                groups[group_index].count += 1;
+                    .position(|(k, p, _)| *k == key && *p == placement.page);
+                match existing {
+                    Some(index) => node_groups[index].2.push(glyph),
+                    None => node_groups.push((key, placement.page, vec![glyph])),
+                }
+            }
+            for (key, page, glyphs) in node_groups {
+                let first_instance = (instance_bytes.len() / GLYPH_INSTANCE_STRIDE as usize) as u32;
+                let mut count = 0u32;
+                for glyph in glyphs {
+                    // Re-place (cached placement) so each instance carries UVs.
+                    let placement = registry.place_glyph(&key, glyph.glyph_id, &glyph.image)?;
+                    push_glyph_instance(&mut instance_bytes, glyph, &placement, node.color);
+                    count += 1;
+                }
+                groups.push(GroupBuilder {
+                    node_index,
+                    key,
+                    page,
+                    first_instance,
+                    count,
+                });
             }
         }
 

@@ -474,13 +474,21 @@ impl FontLibrary {
         let mut fonts = vec![primary_spec];
 
         // The fallback cascade: platform basenames, first candidate per
-        // pattern, skipping the primary path (mirrors fallback_font_paths
-        // plus the exclusion in get_font_chain).
+        // pattern, skipping the primary itself (mirrors fallback_font_paths
+        // plus the exclusion in get_font_chain). The exclusion compares
+        // candidate identity, not path equality: app-embedded sources all
+        // have no path, so a path-only check would starve the cascade of
+        // every embedded fallback when the primary is embedded too.
         for pattern in fallback_basename_patterns() {
             let found = candidates.iter().find(|candidate| {
                 let name = norm(&candidate.source);
                 let stem = norm(&stem_of(&candidate.source));
-                (name.contains(pattern) || stem.contains(pattern)) && candidate.path != primary.path
+                let is_primary = match (candidate.embedded_index, primary.embedded_index) {
+                    (Some(a), Some(b)) => a == b,
+                    (None, None) => candidate.path == primary.path,
+                    _ => false,
+                };
+                (name.contains(pattern) || stem.contains(pattern)) && !is_primary
             });
             let Some(found) = found else { continue };
             // Unparseable fallback files are skipped, like _load_chain_font.
