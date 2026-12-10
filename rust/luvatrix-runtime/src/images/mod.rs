@@ -155,9 +155,16 @@ impl AssetTable {
                 actual,
             });
         }
-        if self.payload_bytes + expected > ASSET_TABLE_MAX_BYTES {
+        // A replacement credits back the old payload before the bound
+        // check, so refreshing an asset at a full table is a no-op fit
+        // and the cap still rejects a genuinely larger total.
+        let replaced_bytes = self
+            .assets
+            .get(image_id)
+            .map_or(0, |previous| previous.texture_bytes());
+        if self.payload_bytes - replaced_bytes + expected > ASSET_TABLE_MAX_BYTES {
             return Err(RenderError::AssetTableBytesExceeded {
-                bytes: self.payload_bytes + expected,
+                bytes: self.payload_bytes - replaced_bytes + expected,
                 max: ASSET_TABLE_MAX_BYTES,
             });
         }
