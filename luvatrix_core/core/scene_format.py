@@ -114,6 +114,14 @@ def _frame_from_dict(payload: dict[str, Any]) -> SceneFrame:
         raise SceneFormatError("frame nodes must be a JSON array")
     nodes = tuple(_node_from_dict(entry, index) for index, entry in enumerate(nodes_payload))
     try:
+        content_offset_x = float(payload.get("content_offset_x", 0.0))
+        content_offset_y = float(payload.get("content_offset_y", 0.0))
+        for label, value in (
+            ("content_offset_x", content_offset_x),
+            ("content_offset_y", content_offset_y),
+        ):
+            if not math.isfinite(value):
+                raise SceneFormatError(f"{label} must be finite")
         return SceneFrame(
             revision=payload["revision"],
             logical_width=payload["logical_width"],
@@ -122,15 +130,19 @@ def _frame_from_dict(payload: dict[str, Any]) -> SceneFrame:
             display_height=payload["display_height"],
             ts_ns=payload["ts_ns"],
             presentation_mode=presentation_mode,
-            content_offset_x=float(payload.get("content_offset_x", 0.0)),
-            content_offset_y=float(payload.get("content_offset_y", 0.0)),
+            content_offset_x=content_offset_x,
+            content_offset_y=content_offset_y,
             retained=bool(payload.get("retained", False)),
             nodes=nodes,
         )
+    except SceneFormatError:
+        raise
     except KeyError as err:
         raise SceneFormatError(f"frame is missing the {err.args[0]!r} field") from err
     except ValueError as err:
         raise SceneFormatError(f"frame header is invalid: {err}") from err
+    except (TypeError, OverflowError) as err:
+        raise SceneFormatError(f"frame header has an invalid value: {err}") from err
 
 
 def _check_presentation_mode(presentation_mode: Any) -> None:
@@ -144,9 +156,10 @@ def _check_presentation_mode(presentation_mode: Any) -> None:
 def _node_from_dict(entry: Any, index: int) -> Any:
     if not isinstance(entry, dict):
         raise SceneFormatError(f"node #{index} must be a JSON object")
-    loader = _LOADERS.get(entry.get("type"))
+    node_type = entry.get("type")
+    loader = _LOADERS.get(node_type) if isinstance(node_type, str) else None
     if loader is None:
-        raise SceneFormatError(f"unsupported scene v0 node type: {entry.get('type')!r}")
+        raise SceneFormatError(f"unsupported scene v0 node type: {node_type!r}")
     try:
         return loader(entry)
     except SceneFormatError:
@@ -154,6 +167,8 @@ def _node_from_dict(entry: Any, index: int) -> Any:
     except KeyError as err:
         raise SceneFormatError(f"node #{index} is missing the {err.args[0]!r} field") from err
     except ValueError as err:
+        raise SceneFormatError(f"node #{index}: {err}") from err
+    except (TypeError, OverflowError) as err:
         raise SceneFormatError(f"node #{index}: {err}") from err
 
 
@@ -429,4 +444,7 @@ def _rgba(entry: dict[str, Any], key: str) -> tuple[int, int, int, int]:
     channels = entry.get(key)
     if not isinstance(channels, list) or len(channels) != 4:
         raise SceneFormatError("RGBA color must have exactly 4 channels")
+    for channel in channels:
+        if not isinstance(channel, int) or isinstance(channel, bool):
+            raise SceneFormatError(f"RGBA channel must be an integer, got {channel!r}")
     return (channels[0], channels[1], channels[2], channels[3])
