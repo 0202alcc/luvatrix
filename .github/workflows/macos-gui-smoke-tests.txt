@@ -1,0 +1,98 @@
+# Deterministic test modules for the macOS GUI Smoke workflow (NATIVE-03 CI fix).
+# One unittest module per line, plain names, run from the repo root with
+# tests/ on PYTHONPATH (see the workflow's "Run deterministic tests" step).
+#
+# Derivation rule — derive empirically, do not hand-add:
+#   a module qualifies only when `PYTHONPATH=tests python -m unittest <module>`
+#   exits 0 under the base dependency sync (`uv sync --frozen`): the module and
+#   its transitive imports need none of the optional extras (no torch, no
+#   pytest, no PyObjC, no Vulkan bindings) and its tests run green without
+#   them. Re-derive the list when the suite changes; a module that starts
+#   needing an extra drops off the list, it does not get a workflow edit.
+#
+# pytest note: pytest stays uninstalled in this step. The pytest-importing
+# modules either also need torch or contain no unittest.TestCase (pytest-
+# style functions only, "NO TESTS RAN"), so `--with pytest` widens nothing
+# under `python -m unittest`.
+#
+# Merge-union note: branches may carry divergent lists (e.g. NATIVE-02 keeps
+# its Metal-side modules). When this file's changes merge, UNION the lists:
+# keep every module that satisfies the rule on either side, prune only
+# modules that no longer exist in the tree.
+test_accel_backends
+test_android_boot_config
+test_android_bootstrap
+test_android_hdi_source
+test_android_packaging
+test_android_runner
+test_android_scene_target
+test_android_sensors
+test_android_vulkan_target
+test_audit_sink
+test_coordinates
+test_debug_bundle
+test_debug_capabilities
+test_debug_frame_step
+test_debug_manifest_policy
+test_debug_menu_adapter
+test_debug_menu_dispatch
+test_debug_overlay
+test_debug_recording
+test_debug_replay
+test_debug_screenshot
+test_demo_app_protocol_example
+test_energy_safety
+test_figma_binding
+test_figma_components
+test_figma_document
+test_figma_import
+test_figma_interactions
+test_figma_refresh
+test_figma_scene
+test_figma_tokens
+test_figma_variables
+test_frame_rate_controller
+test_full_suite_interactive_example
+test_hdi_thread
+test_input_sensor_logger_app
+test_interaction_work_scheduler
+test_ios_hdi_source
+test_ios_high_refresh_config
+test_ios_lifecycle
+test_luvatrix_public_app_api
+test_luvatrix_ui_agile_renderer
+test_luvatrix_ui_button
+test_luvatrix_ui_component_schema
+test_luvatrix_ui_gantt_renderer
+test_luvatrix_ui_ir
+test_luvatrix_ui_planning_exporters
+test_luvatrix_ui_planning_interaction
+test_luvatrix_ui_planning_schema
+test_luvatrix_ui_planning_validation
+test_luvatrix_ui_svg_renderer
+test_luvatrix_ui_table
+test_luvatrix_ui_text_renderer
+test_luvatrix_ui_theme
+test_m008_perf_gate
+test_macos_hdi_source
+test_macos_metal_scene_target
+test_macos_sensors
+test_macos_window_system
+test_main_cli
+test_mcp_app_hooks
+test_mcp_input_control
+test_mcp_inspect_tools
+test_mcp_proxy
+test_mcp_runtime
+test_perf_tools
+test_planes_container
+test_planes_motion_runtime
+test_planes_protocol
+test_protocol_governance
+test_public_import_isolation
+test_r039_macos_menu_smoke
+test_scaffold
+test_scene_graph
+test_scene_runtime
+test_sensor_manager
+test_sensor_modernization_parity

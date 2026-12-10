@@ -18,13 +18,18 @@ jobs:
       - name: Set up Python
         run: uv python install 3.14
       - name: Sync deps
-        run: uv sync
+        run: uv sync --frozen --extra macos --extra vulkan
       - name: Run deterministic tests
-        run: uv run --python 3.14 python -m unittest discover -s tests -p 'test_*.py'
+        run: |
+          TESTS=$(grep -v '^[[:space:]]*#' .github/workflows/macos-gui-smoke-tests.txt | grep -v '^[[:space:]]*$')
+          PYTHONPATH="$PWD/tests" uv run --python 3.14 python -m unittest $TESTS
       - name: Run macOS window smoke
+        env:
+          LUVATRIX_MACOS_DRAWABLE_CHECKSUM: "1"
         run: |
           uv run --python 3.14 python main.py run-app \
             examples/app_protocol/input_sensor_logger \
             --render macos \
             --ticks 120 \
-            --fps 30
+            --fps 30 \
+            --require-scene-frames
