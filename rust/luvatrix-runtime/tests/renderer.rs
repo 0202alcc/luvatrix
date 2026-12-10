@@ -301,48 +301,29 @@ fn clear_must_be_first_node() {
 
 #[test]
 fn unsupported_nodes_are_rejected() {
-    for node in [
-        SceneNode::Text {
-            text: "not yet".to_string(),
-            x: 1.0,
-            y: 1.0,
-            font_family: "Comic Mono".to_string(),
-            font_size_px: 14.0,
-            color_rgba: Rgba(255, 255, 255, 255),
-            z_index: 0,
-            max_width_px: None,
-            rotation_deg: 0.0,
-            cache_key: None,
-            line_height_px: None,
-            letter_spacing_px: 0.0,
-            font_weight: 400,
-            align_horizontal: luvatrix_scene::AlignHorizontal::Left,
-            align_vertical: luvatrix_scene::AlignVertical::Top,
-            box_width_px: None,
-            box_height_px: None,
-        },
-        SceneNode::Image {
-            image_id: "icon".to_string(),
-            x: 1.0,
-            y: 1.0,
-            width: 8.0,
-            height: 8.0,
-            z_index: 0,
-        },
-        SceneNode::Shadow {
-            x: 1.0,
-            y: 1.0,
-            width: 8.0,
-            height: 8.0,
-            radius: 2.0,
-            color_rgba: Rgba(0, 0, 0, 128),
-            offset_x: 0.0,
-            offset_y: 2.0,
-            blur_radius: 4.0,
-            spread: 0.0,
-            z_index: 0,
-        },
-    ] {
+    // Image and Shadow nodes gained support in RUST-05 (see
+    // tests/images.rs and tests/shadows.rs); Text (RUST-04) and ShaderRect
+    // remain out of scope and must fail honestly rather than silently
+    // dropping nodes.
+    for node in [SceneNode::Text {
+        text: "not yet".to_string(),
+        x: 1.0,
+        y: 1.0,
+        font_family: "Comic Mono".to_string(),
+        font_size_px: 14.0,
+        color_rgba: Rgba(255, 255, 255, 255),
+        z_index: 0,
+        max_width_px: None,
+        rotation_deg: 0.0,
+        cache_key: None,
+        line_height_px: None,
+        letter_spacing_px: 0.0,
+        font_weight: 400,
+        align_horizontal: luvatrix_scene::AlignHorizontal::Left,
+        align_vertical: luvatrix_scene::AlignVertical::Top,
+        box_width_px: None,
+        box_height_px: None,
+    }] {
         let document = SceneDocument {
             version: 0,
             frame: SceneFrame {

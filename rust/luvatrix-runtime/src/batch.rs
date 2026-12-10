@@ -168,6 +168,81 @@ fn rgba_to_f32(color: luvatrix_scene::Rgba) -> [f32; 4] {
     ]
 }
 
+/// One z-ordered run of same-kind draws in a presented batch: consecutive
+/// nodes sharing a pipeline state (shape fill, one image texture, or one
+/// shadow silhouette) merge into a single draw, and the segment order is
+/// the frame's z-sorted emission order (the Metal target's z-ordered
+/// same-kind-run pattern).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawSegment {
+    /// Instanced shape fills referencing the shape instance buffer.
+    Shapes { first: u32, count: u32 },
+    /// Textured image quads referencing the image instance buffer; `asset`
+    /// indexes the batch's resolved asset keys.
+    Images {
+        first: u32,
+        count: u32,
+        asset: usize,
+    },
+    /// Shadow quads referencing the shadow instance buffer; `params`
+    /// indexes the batch's shadow parameter keys.
+    Shadows {
+        first: u32,
+        count: u32,
+        params: usize,
+    },
+}
+
+/// The full batch for one presented frame: the clear color, the three
+/// instance streams (shapes, image quads, shadow quads), their resolved
+/// texture keys, the z-ordered segments, and a geometry digest that changes
+/// only when geometry changes — content-offset revisions leave it
+/// untouched.
+///
+/// This is the RUST-05 stage A contract skeleton; `build` lands with the
+/// green commit.
+#[derive(Debug)]
+pub struct SceneBatch {
+    clear_color: [f32; 4],
+    shape_instance_bytes: Vec<u8>,
+    image_instance_bytes: Vec<u8>,
+    image_keys: Vec<crate::images::ImageAsset>,
+    shadow_instance_bytes: Vec<u8>,
+    shadow_params: Vec<crate::shadows::ShadowParams>,
+    segments: Vec<DrawSegment>,
+    geometry_digest: u64,
+}
+
+impl SceneBatch {
+    /// Build the whole batch for a frame against the asset table. Image
+    /// nodes resolve their ids here (fail-closed on traversal-shaped or
+    /// absent ids); shadow nodes collect their silhouette params; all
+    /// node kinds sort stably by z (the parser already normalized the
+    /// order) and merge into same-kind segments.
+    pub fn build(
+        frame: &luvatrix_scene::SceneFrame,
+        assets: &crate::images::AssetTable,
+    ) -> Result<SceneBatch, RenderError> {
+        let _ = (frame, assets);
+        todo!("RUST-05: scene batch build")
+    }
+
+    pub fn clear_color(&self) -> [f32; 4] {
+        self.clear_color
+    }
+
+    pub fn segments(&self) -> &[DrawSegment] {
+        &self.segments
+    }
+
+    /// FNV-1a over every packed instance stream plus the segment layout:
+    /// equal digests mean identical geometry, which is what the
+    /// retained-scroll contract asserts.
+    pub fn geometry_digest(&self) -> u64 {
+        self.geometry_digest
+    }
+}
+
 fn push_instance(
     bytes: &mut Vec<u8>,
     rect: (f32, f32, f32, f32),

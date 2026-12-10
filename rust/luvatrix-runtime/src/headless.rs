@@ -1,9 +1,21 @@
 use crate::batch::{QuadBatch, INSTANCE_STRIDE, MAX_INSTANCES};
 use crate::error::RenderError;
 use crate::fnv1a64;
+use crate::images::{AssetTable, TexturedQuad};
 use luvatrix_scene::SceneDocument;
 
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// Bounded-cache statistics reported for gate evidence: how many entries the
+/// cache holds, how many bytes of GPU texture memory it accounts for, and
+/// how many textures were built (uploaded for images, rendered for shadows)
+/// since renderer creation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheStats {
+    pub entries: usize,
+    pub bytes: u64,
+    pub builds: u64,
+}
 
 /// Headless scene renderer: renders scene v0 documents to an RGBA texture
 /// and reads the frame back for checksum goldens. The CI lane is lavapipe
@@ -214,6 +226,52 @@ impl HeadlessRenderer {
             .as_ref()
             .map(|batch| batch.geometry_digest())
             .ok_or(RenderError::NotPresented)
+    }
+
+    /// Install the asset table scene `image` nodes resolve against. The
+    /// bridge (RUST-07) sets this once per app (or replaces it when assets
+    /// change); scenes without image nodes need no table.
+    pub fn set_asset_table(&mut self, table: AssetTable) {
+        let _ = table;
+        todo!("RUST-05: asset table install")
+    }
+
+    /// Present textured quads directly (clear + one draw pass), in the given
+    /// order. The scene `image` node path and RUST-04's rotated glyph quads
+    /// share this pipeline; the presented quad batch is retained so
+    /// `set_content_offset` re-renders it as a transform-only revision.
+    pub fn present_textured_quads(
+        &mut self,
+        clear_rgba: luvatrix_scene::Rgba,
+        quads: &[TexturedQuad],
+    ) -> Result<(), RenderError> {
+        let _ = (clear_rgba, quads);
+        todo!("RUST-05: textured quad presentation")
+    }
+
+    /// Image texture cache statistics (bounded LRU: entries, bytes, builds).
+    pub fn image_cache_stats(&self) -> CacheStats {
+        todo!("RUST-05: image cache stats")
+    }
+
+    /// Shadow silhouette cache statistics (bounded LRU: entries, bytes,
+    /// builds).
+    pub fn shadow_cache_stats(&self) -> CacheStats {
+        todo!("RUST-05: shadow cache stats")
+    }
+
+    /// Adjust the image texture cache budget (bytes). The default is
+    /// `images::IMAGE_CACHE_DEFAULT_BUDGET_BYTES`.
+    pub fn set_image_cache_budget_bytes(&mut self, budget: u64) {
+        let _ = budget;
+        todo!("RUST-05: image cache budget")
+    }
+
+    /// Adjust the shadow silhouette cache budget (bytes). The default is
+    /// `shadows::SHADOW_CACHE_DEFAULT_BUDGET_BYTES`.
+    pub fn set_shadow_cache_budget_bytes(&mut self, budget: u64) {
+        let _ = budget;
+        todo!("RUST-05: shadow cache budget")
     }
 
     fn render(&self, batch: &QuadBatch) -> Result<(), RenderError> {
