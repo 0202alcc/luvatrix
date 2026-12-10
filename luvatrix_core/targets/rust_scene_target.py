@@ -84,6 +84,7 @@ class RustSceneTarget(SceneRenderTarget):
         self._last_key: tuple | None = None
         self._serialized_presents = 0
         self._offset_revisions = 0
+        self._asset_sync_inserts = 0
         self._last_backing_scale = 1.0
         self._last_rgba: Any = None
         if width is not None and height is not None:
@@ -202,14 +203,21 @@ class RustSceneTarget(SceneRenderTarget):
         )
 
     def _sync_assets(self, frame: SceneFrame, renderer: Any) -> set[str]:
-        """Insert this frame's payload-backed image assets into the table.
+        """Sync this frame's payload-backed image assets into the table.
 
         Bytes never reach the filesystem: ids are opaque table keys and
         the runtime validates them fail-closed. Returns the ids that
         carry a payload this frame; payload-less image nodes stay
         geometry-only and are filtered from the emitted document.
+
+        Churn bound (Bugbot pass 2): neither the Python mirror nor the
+        Rust table evicts, so ids that drop out of the scene are retired
+        here — a generation that loses ids swaps in a fresh table (the
+        GPU texture LRU keys by content hash, so re-inserted identical
+        payloads stay warm) and the mirror tracks only live ids.
+        Unchanged payloads skip the re-hash + re-copy insert path.
         """
-        rendered_ids: set[str] = set()
+        current: dict[str, tuple[int, int, bytes]] = {}
         for node in frame.nodes:
             if not isinstance(node, ImageNode) or node.rgba is None:
                 continue
@@ -217,11 +225,24 @@ class RustSceneTarget(SceneRenderTarget):
             if view is None:
                 continue
             height, width = int(view.shape[0]), int(view.shape[1])
-            payload = view.tobytes()
-            renderer.set_asset(node.image_id, width, height, payload)
-            self._assets[node.image_id] = (width, height, payload)
-            rendered_ids.add(node.image_id)
-        return rendered_ids
+            current[node.image_id] = (width, height, view.tobytes())
+
+        retired = set(self._assets) - set(current)
+        if retired:
+            renderer.clear_assets()
+            for image_id, (width, height, payload) in current.items():
+                renderer.set_asset(image_id, width, height, payload)
+                self._asset_sync_inserts += 1
+            self._assets = current
+            return set(current)
+
+        for image_id, (width, height, payload) in current.items():
+            if self._assets.get(image_id) == (width, height, payload):
+                continue
+            renderer.set_asset(image_id, width, height, payload)
+            self._asset_sync_inserts += 1
+            self._assets[image_id] = (width, height, payload)
+        return set(current)
 
     @staticmethod
     def _emit_document(frame: SceneFrame, rendered_ids: set[str]) -> str:
@@ -247,6 +268,16 @@ class RustSceneTarget(SceneRenderTarget):
     def offset_revisions(self) -> int:
         """Transform-only revisions routed through the renderer's offset path."""
         return self._offset_revisions
+
+    @property
+    def asset_ids(self) -> frozenset[str]:
+        """Ids the mirror currently holds payloads for (live generation)."""
+        return frozenset(self._assets)
+
+    @property
+    def asset_sync_inserts(self) -> int:
+        """Payload inserts pushed into the renderer's asset table."""
+        return self._asset_sync_inserts
 
     @property
     def adapter_name(self) -> str:

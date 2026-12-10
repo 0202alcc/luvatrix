@@ -26,6 +26,7 @@ use std::path::PathBuf;
 
 use luvatrix_runtime::error::RenderError;
 use luvatrix_runtime::headless::HeadlessRenderer;
+use luvatrix_runtime::images::AssetTable;
 use luvatrix_runtime::text::FontLibrary;
 use luvatrix_scene::error::SceneError;
 use luvatrix_scene::SceneDocument;
@@ -209,6 +210,15 @@ impl SceneRenderer {
         self.renderer
             .insert_asset(image_id, width, height, bytes)
             .map_err(scene_error)?;
+        Ok(())
+    }
+
+    /// Drop every asset from the live table (whole-table replacement with
+    /// an empty table — the table has no eviction, so the target's churn
+    /// path uses this between generations). The GPU texture LRU keys by
+    /// content hash, so a re-inserted identical payload stays warm.
+    fn clear_assets(&mut self) -> PyResult<()> {
+        self.renderer.set_asset_table(AssetTable::new());
         Ok(())
     }
 
