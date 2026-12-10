@@ -274,14 +274,18 @@ class AppContext:
         self._backing_scale_provider = provider
 
     def measure_text(self, text: str, *, font_size_px: float,
-                     font_family: str | None = None) -> float:
+                     font_family: str | None = None,
+                     font_weight: int = 400) -> float:
         """Rendered advance width of ``text`` at ``font_size_px`` in ``font_family``.
 
         Matches what the scene rasterizer draws on this host (same font
         resolution + fallback cascade), so apps can position carets, underlines,
         and trailing decorations at the true end of a proportional string.
-        Falls back to a mono-width heuristic when fonts are unavailable; never
-        raises into the app loop.
+        ``font_weight`` routes the measure through the same weight-hinted chain
+        the render paths use, so 500/600-weight text measures against the face
+        it actually renders with (the provider contract stays 3-arg; the
+        default path is what honors the weight). Falls back to a mono-width
+        heuristic when fonts are unavailable; never raises into the app loop.
         """
         if not text:
             return 0.0
@@ -294,7 +298,9 @@ class AppContext:
         try:
             from luvatrix_core.core import font_fallback as ff
 
-            chain = ff.get_font_chain(font_family or "Helvetica Neue", float(font_size_px))
+            chain = ff.get_font_chain(
+                font_family or "Helvetica Neue", float(font_size_px), weight=int(font_weight)
+            )
             return max(0.0, float(ff.measure_runs(ff.split_runs(chain, text))[0]))
         except Exception:  # noqa: BLE001 — fonts/PIL missing: degrade, don't crash
             return max(0.0, float(len(text)) * float(font_size_px) * 0.5)
