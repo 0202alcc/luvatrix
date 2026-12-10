@@ -1031,10 +1031,11 @@ class DrawableChecksumTests(unittest.TestCase):
 
         buf = io.StringIO()
         with contextlib.redirect_stderr(buf):
-            ok = mst._log_drawable_checksum(self._fake_drawable())
-        self.assertTrue(ok)
+            digest = mst._log_drawable_checksum(self._fake_drawable())
+        self.assertEqual(digest, expected)
         out = buf.getvalue()
         self.assertIn(f"[macos-metal-scene] drawable checksum={expected} 4x3", out)
+        self.assertIn("distinct_bytes=4", out, "a uniform frame must report its small distinct-byte count")
 
     def test_readback_failure_is_logged_not_raised(self):
         class _BrokenDrawable:
@@ -1043,10 +1044,59 @@ class DrawableChecksumTests(unittest.TestCase):
 
         buf = io.StringIO()
         with contextlib.redirect_stderr(buf):
-            ok = mst._log_drawable_checksum(_BrokenDrawable())
-        self.assertFalse(ok)
+            digest = mst._log_drawable_checksum(_BrokenDrawable())
+        self.assertIsNone(digest)
         self.assertIn("drawable checksum unavailable", buf.getvalue())
         self.assertIn("drawable gone", buf.getvalue())
+
+    def test_second_present_reports_checksum_variation(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            first = mst._log_drawable_checksum(self._fake_drawable(fill=(7, 8, 9)))
+        self.assertIsNotNone(first)
+        buf2 = io.StringIO()
+        with contextlib.redirect_stderr(buf2):
+            second = mst._log_drawable_checksum(
+                self._fake_drawable(fill=(99, 3, 200)), previous=first
+            )
+        self.assertIsNotNone(second)
+        self.assertNotEqual(second, first)
+        self.assertIn("changed=yes", buf2.getvalue(), "different content must be flagged as changed")
+        buf3 = io.StringIO()
+        with contextlib.redirect_stderr(buf3):
+            repeat = mst._log_drawable_checksum(self._fake_drawable(fill=(7, 8, 9)), previous=first)
+        self.assertEqual(repeat, first)
+        self.assertIn("changed=no", buf3.getvalue(), "identical content must be flagged as unchanged")
+
+    def test_distinct_bytes_exposes_blank_drawables(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            mst._log_drawable_checksum(self._fake_drawable(fill=(0, 0, 0)))
+        self.assertIn("distinct_bytes=4", buf.getvalue(), "clear-color frame: 4 distinct byte values")
+
+        np = __import__("numpy")
+
+        class _VariedDrawable:
+            class _Tex:
+                def width(self):
+                    return 4
+
+                def height(self):
+                    return 2
+
+                def getBytes_bytesPerRow_fromRegion_mipmapLevel_(self, buf, _row_bytes, _region, _level):
+                    rows = [bytes([r % 251, (r * 37) % 251, (r * 11) % 251, 255]) * 4 for r in range(2)]
+                    buf[:] = b"".join(rows)
+
+            def texture(self):
+                return self._Tex()
+
+        buf2 = io.StringIO()
+        with contextlib.redirect_stderr(buf2):
+            mst._log_drawable_checksum(_VariedDrawable())
+        _ = np
+        self.assertIn("distinct_bytes=", buf2.getvalue())
+        self.assertNotIn("distinct_bytes=4 ", buf2.getvalue(), "rendered content must show more distinct bytes than a blank frame")
 
     def test_checksum_gate_is_env_gated_and_one_shot(self):
         backend = mst.MacOSMetalSceneBackend(window_system=object())
