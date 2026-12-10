@@ -23,16 +23,14 @@ jobs:
         run: |
           TESTS=$(grep -v '^[[:space:]]*#' .github/workflows/macos-gui-smoke-tests.txt | grep -v '^[[:space:]]*$')
           PYTHONPATH="$PWD/tests" uv run --python 3.14 python -m unittest $TESTS
-      - name: Run macOS window smoke
-        env:
-          LUVATRIX_MACOS_DRAWABLE_CHECKSUM: "1"
-        run: |
-          uv run --python 3.14 python main.py run-app \
-            examples/app_protocol/input_sensor_logger \
-            --render macos \
-            --ticks 120 \
-            --fps 30 \
-            --require-scene-frames
+      # The rust legs run before the legacy macOS window smoke so a
+      # pre-existing failure in that legacy leg cannot mask this row's
+      # Metal evidence (the split the figma-chain verification report
+      # recommended). The legacy smoke stays last and unweakened: it is
+      # currently expected-red on this stack — the input_sensor_logger
+      # app is matrix-only by construction, so the scene lane presents
+      # zero frames and --require-scene-frames refuses the vacuous pass
+      # (relayed to the figma-chain owners, documented in PR #427).
       - name: Install Rust toolchain
         run: |
           rustup toolchain install 1.95.0 --profile minimal
@@ -58,3 +56,13 @@ jobs:
       - name: Rust parity + bridge suites
         run: |
           uv run --with pytest pytest tests/test_runtime_bridge.py tests/test_rust_parity_gate.py
+      - name: Run macOS window smoke
+        env:
+          LUVATRIX_MACOS_DRAWABLE_CHECKSUM: "1"
+        run: |
+          uv run --python 3.14 python main.py run-app \
+            examples/app_protocol/input_sensor_logger \
+            --render macos \
+            --ticks 120 \
+            --fps 30 \
+            --require-scene-frames
