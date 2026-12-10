@@ -1,0 +1,11 @@
+[package]
+name = "luvatrix-scene"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.83"
+description = "Luvatrix scene format v0 schema: one canonical serializable scene document shared by the Python authoring side and the Rust runtime"
+license-file = "../../LICENSE"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

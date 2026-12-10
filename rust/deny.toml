@@ -1,0 +1,26 @@
+[graph]
+# luvatrix-matrix is the pre-existing PyO3 crate with its own CI
+# (rust-matrix-core.yml); this workflow checks the scene/runtime crates.
+exclude = ["luvatrix-matrix:0.1.0"]
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+# Workspace members are LicenseRef-Proprietary; only third-party deps are
+# license-checked.
+private = { ignore = true }
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Unicode-3.0",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+]
+
+[bans]
+version = 2
+multiple-versions = "warn"

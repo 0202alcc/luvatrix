@@ -1,0 +1,4 @@
+[workspace]
+resolver = "2"
+members = ["luvatrix-matrix", "luvatrix-scene"]
+default-members = ["luvatrix-scene"]

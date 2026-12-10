@@ -23,6 +23,9 @@ wheels/
 artifacts/perf/.generated/
 artifacts/android_camera_quality/
 
+# Rust build artifacts
+rust/target/
+
 # Local transient runtime/test caches
 .font-cache/
 .mpl-cache/

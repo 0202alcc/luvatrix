@@ -1,0 +1,35 @@
+name: rust-runtime
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-runtime-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-scene-schema:
+    name: rust-scene-schema
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install 1.83.0 --profile minimal --component clippy,rustfmt
+          rustup default 1.83.0
+      - name: Format check
+        run: cargo fmt -p luvatrix-scene -- --check
+      - name: Clippy
+        run: cargo clippy -p luvatrix-scene --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test -p luvatrix-scene
+      - name: Dependency checks (cargo-deny)
+        run: |
+          cargo install cargo-deny --locked
+          cargo deny --manifest-path rust/Cargo.toml check licenses advisories bans
