@@ -19,8 +19,11 @@ const HEIGHT: usize = 844;
 
 // Captured from the lavapipe lane (see tests/fixtures); updated only when
 // shader geometry changes, with the change explained in the diff.
+// 9595733128870231885 recaptures the rounded rect with the exact rounded-box
+// SDF (the -r term restored); 8176855617433348397 encoded the inset
+// square-corner defect. The rect-scene golden is unchanged (radius 0).
 const RECT_SCENE_CHECKSUM: u64 = 8661115224757210277;
-const ALL_SHAPES_CHECKSUM: u64 = 8176855617433348397;
+const ALL_SHAPES_CHECKSUM: u64 = 9595733128870231885;
 
 fn load_fixture(name: &str) -> SceneDocument {
     let text = std::fs::read_to_string(format!("tests/fixtures/{name}"))
@@ -109,7 +112,33 @@ fn all_shapes_scene_matches_probe_pixels() {
     let rgba = renderer.frame_rgba().expect("frame readback");
     assert_pixel(&rgba, 60, 50, [255, 255, 255, 255], "plain rect interior");
     assert_pixel(&rgba, 200, 50, [0, 122, 255, 255], "rounded rect interior");
-    // Inside the rounded bounding box but outside the corner radius.
+    // The rounded rect is (150,20,100,60,r=20): full extent x 150..250,
+    // y 20..80 with 20px corner arcs (corner centers at (170,40) etc.).
+    // These three probes sit inside the true rounded shape but OUTSIDE the
+    // rect inset by the radius — they pin the -r term of the SDF and fail
+    // if the shape collapses to the inset square box.
+    assert_pixel(
+        &rgba,
+        159,
+        29,
+        [0, 122, 255, 255],
+        "rounded corner arc interior",
+    );
+    assert_pixel(
+        &rgba,
+        155,
+        50,
+        [0, 122, 255, 255],
+        "rounded left edge, extent not inset",
+    );
+    assert_pixel(
+        &rgba,
+        200,
+        25,
+        [0, 122, 255, 255],
+        "rounded top edge, extent not inset",
+    );
+    // Inside the rounded bounding box but outside the corner arc.
     assert_pixel(&rgba, 152, 22, [10, 12, 16, 255], "rounded corner cut-out");
     assert_pixel(&rgba, 80, 300, [255, 180, 0, 255], "circle center");
     // Inside the circle bounding box, outside the radius.
