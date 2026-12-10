@@ -30,6 +30,9 @@ from luvatrix_core.core.figma_interactions import (
     InteractionEvent,
 )
 from luvatrix_core.core.figma_scene import map_figma_frame_to_scene
+from luvatrix_core.core.figma_variables import VariableStore, parse_variable_snapshot
+from luvatrix_core.core.scene_graph import ClearNode
+from luvatrix_core.core.scene_graph import RectNode
 from luvatrix_core.core.scene_graph import RoundedRectNode
 from luvatrix_core.core.scene_graph import TextNode as SceneTextNode
 
@@ -80,6 +83,117 @@ def _variant(node_id: str, name: str, x: float, y: float, fill: str, text_name: 
             }
         ],
     }
+
+
+class InteractionEngineOverlayGeometryTests(unittest.TestCase):
+    """Overlay placement against a non-origin current frame (RUST-06 finding)."""
+
+    def _document(self) -> dict[str, object]:
+        return {
+            "name": "Overlay geometry fixture",
+            "document": {
+                "id": "0:0",
+                "name": "Document",
+                "type": "DOCUMENT",
+                "children": [
+                    {
+                        "id": "0:1",
+                        "name": "Page",
+                        "type": "CANVAS",
+                        "background": [],
+                        "prototypeStartNodeID": "9200:1",
+                        "children": [
+                            {
+                                "id": "9200:1",
+                                "name": "Home",
+                                "type": "FRAME",
+                                # Current frame NOT at the canvas origin.
+                                "absoluteBoundingBox": {"x": 1000, "y": 500, "width": 480, "height": 360},
+                                "relativeTransform": [[1, 0, 1000], [0, 1, 500]],
+                                "fills": [],
+                                "children": [
+                                    {
+                                        "id": "9200:2",
+                                        "name": "open modal",
+                                        "type": "FRAME",
+                                        "absoluteBoundingBox": {"x": 1020, "y": 520, "width": 100, "height": 40},
+                                        "relativeTransform": [[1, 0, 20], [0, 1, 20]],
+                                        "fills": [_solid("#699a89")],
+                                        "interactions": [
+                                            {
+                                                "trigger": {"type": "ON_CLICK"},
+                                                "actions": [_navigate("9200:20", "OVERLAY")],
+                                            }
+                                        ],
+                                    }
+                                ],
+                            },
+                            {
+                                "id": "9200:20",
+                                "name": "Modal",
+                                "type": "FRAME",
+                                # Canvas position: 80,60 relative to Home.
+                                "absoluteBoundingBox": {"x": 1080, "y": 560, "width": 300, "height": 100},
+                                "relativeTransform": [[1, 0, 1080], [0, 1, 560]],
+                                "fills": [_solid("#ffffff")],
+                                "children": [
+                                    {
+                                        "id": "9200:21",
+                                        "name": "close",
+                                        "type": "FRAME",
+                                        # Canvas 1300,600 -> 300,100 relative to Home.
+                                        "absoluteBoundingBox": {"x": 1300, "y": 600, "width": 30, "height": 30},
+                                        "relativeTransform": [[1, 0, 220], [0, 1, 40]],
+                                        "fills": [_solid("#b91c1c")],
+                                        "interactions": [
+                                            {
+                                                "trigger": {"type": "ON_CLICK"},
+                                                "actions": [_navigate("9200:20", "CLOSE_OVERLAY")],
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            },
+        }
+
+    def test_overlay_paints_relative_to_current_frame_origin(self) -> None:
+        document = parse_figma_document(self._document())
+        library = build_component_library(document)
+        engine = InteractionEngine(document, library=library)
+
+        _click(engine, 40, 40)  # the "open modal" button, Home-relative coords
+
+        self.assertEqual(engine.overlays, ("9200:20",))
+        mapping = engine.render()
+
+        # The overlay paints at its position RELATIVE to the current frame
+        # (1080,560) - (1000,500) = (80,60), not at raw canvas coordinates.
+        # The modal's own fill is the overlay mapping's ClearNode, which the
+        # compositing drops by design (no whole-canvas re-clear), so the
+        # assertion target is the close button — canvas (1300,600) ->
+        # frame-relative (300,100).
+        close_rects = [
+            n for n in mapping.frame.nodes if isinstance(n, RectNode) and (n.x, n.y) == (300.0, 100.0)
+        ]
+        self.assertEqual(len(close_rects), 1)
+        raw_canvas_rects = [
+            n for n in mapping.frame.nodes if isinstance(n, RectNode) and (n.x, n.y) == (1300.0, 600.0)
+        ]
+        self.assertEqual(len(raw_canvas_rects), 0)
+
+    def test_overlay_hit_tests_in_frame_relative_space(self) -> None:
+        document = parse_figma_document(self._document())
+        library = build_component_library(document)
+        engine = InteractionEngine(document, library=library)
+
+        _click(engine, 40, 40)  # open the overlay
+        _click(engine, 315, 115)  # the close button at Home-relative (300,100)+center
+
+        self.assertEqual(engine.overlays, ())
 
 
 def _navigate(destination: str, navigation: str = "NAVIGATE") -> dict:
@@ -430,6 +544,149 @@ class InteractionEngineNavigationTests(unittest.TestCase):
 
         self.assertEqual(engine.overlays, ())
         self.assertEqual(engine.current_frame_id, "9000:9")
+
+    def test_render_with_open_overlay_composites_without_crashing(self) -> None:
+        """Alec's 12:05p go: rendering with an overlay open crashed.
+
+        The overlay mapping's ClearNode reached _shift_node, whose fallback
+        branch passed z_index to replace() — ClearNode has no z_index field,
+        so engine.render() raised TypeError whenever any overlay was open.
+        """
+        _document_parsed, engine = make_engine()
+
+        _click(engine, 60, 110)  # navigate to Detail
+        _click(engine, 60, 100)  # "open modal" -> overlay
+        self.assertEqual(engine.overlays, ("9000:20",))
+
+        mapping = engine.render()
+
+        # Exactly one clear — the base frame's. The overlay's ClearNode must
+        # be dropped: keeping it would repaint the whole canvas and wipe the
+        # base screen underneath.
+        clears = [n for n in mapping.frame.nodes if isinstance(n, ClearNode)]
+        self.assertEqual(len(clears), 1)
+
+        # The overlay paints at its canvas position on top of the base.
+        close_rects = [
+            n
+            for n in mapping.frame.nodes
+            if isinstance(n, RectNode) and (n.x, n.y) == (350.0, 140.0) and n.color_rgba == (185, 28, 28, 255)
+        ]
+        self.assertEqual(len(close_rects), 1)
+        # The base screen is still painted underneath.
+        back_rects = [
+            n for n in mapping.frame.nodes if isinstance(n, RectNode) and (n.x, n.y) == (20.0, 20.0)
+        ]
+        self.assertEqual(len(back_rects), 1)
+        # Overlay nodes sit above the base layer.
+        self.assertGreater(close_rects[0].z_index, back_rects[0].z_index)
+    def test_conditional_expression_normalizes_short_refs(self) -> None:
+        """RUST-06-relayed finding: short-ref conditions always took else.
+
+        SET_VARIABLE writes the store-normalized (full) id, while the
+        CONDITIONAL expression read the raw id — so a conditional whose
+        expression referenced the same variable by short ref missed the
+        store and fell through to the else branch.
+        """
+        document_data: dict[str, object] = {
+            "name": "Conditional normalization fixture",
+            "conditionals": {
+                "c9": {
+                    "actionA": {
+                        "type": "SET_VARIABLE",
+                        "variableId": "VariableID:abc123/10064:2",
+                        "variableValue": "then",
+                    },
+                    "actionB": {
+                        "type": "SET_VARIABLE",
+                        "variableId": "VariableID:abc123/10064:2",
+                        "variableValue": "else",
+                    },
+                    "expression": {"type": "BOOLEAN", "variableId": "abc123/10064"},
+                }
+            },
+            "document": {
+                "id": "0:0",
+                "name": "Document",
+                "type": "DOCUMENT",
+                "children": [
+                    {
+                        "id": "0:1",
+                        "name": "Page",
+                        "type": "CANVAS",
+                        "background": [],
+                        "prototypeStartNodeID": "9100:1",
+                        "children": [
+                            {
+                                "id": "9100:1",
+                                "name": "Home",
+                                "type": "FRAME",
+                                "absoluteBoundingBox": {"x": 0, "y": 0, "width": 480, "height": 360},
+                                "relativeTransform": [[1, 0, 0], [0, 1, 0]],
+                                "fills": [],
+                                "children": [
+                                    {
+                                        "id": "9100:2",
+                                        "name": "setter",
+                                        "type": "FRAME",
+                                        "absoluteBoundingBox": {"x": 20, "y": 20, "width": 100, "height": 40},
+                                        "relativeTransform": [[1, 0, 20], [0, 1, 20]],
+                                        "fills": [],
+                                        "interactions": [
+                                            {
+                                                "trigger": {"type": "ON_CLICK"},
+                                                "actions": [
+                                                    {
+                                                        "type": "SET_VARIABLE",
+                                                        "variableId": "abc123/10064",
+                                                        "variableValue": True,
+                                                    },
+                                                    {"type": "CONDITIONAL", "conditionalId": "c9"},
+                                                ],
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            },
+        }
+        snapshot = parse_variable_snapshot(
+            {
+                "variables": {
+                    "VariableID:abc123/10064:1": {
+                        "id": "VariableID:abc123/10064:1",
+                        "refId": "abc123/10064",
+                        "name": "Test/toggle",
+                        "resolvedType": "FLOAT",
+                        "collection": {"id": "VariableCollectionId:def456/117:341", "name": "Typography"},
+                        "valuesByMode": {"7:3": {"modeName": "Value", "value": 0}},
+                    }
+                },
+                "collections": {
+                    "VariableCollectionId:def456/117:341": {
+                        "id": "VariableCollectionId:def456/117:341",
+                        "name": "Typography",
+                        "defaultModeId": "7:3",
+                        "modes": [{"modeId": "7:3", "name": "Value"}],
+                    }
+                },
+                "refIndex": {"abc123/10064": ["VariableID:abc123/10064:1"]},
+            }
+        )
+        document = parse_figma_document(document_data)
+        library = build_component_library(document)
+        store = VariableStore(snapshot)
+        engine = InteractionEngine(document, library=library, variable_store=store)
+
+        _click(engine, 60, 40)
+
+        # SET_VARIABLE wrote under the normalized full id...
+        self.assertIn("VariableID:abc123/10064:1", engine.variables)
+        # ...so the short-ref conditional expression must find it and run then.
+        self.assertEqual(engine.variables["VariableID:abc123/10064:2"], "then")
 
     def test_scroll_to_sets_content_offset(self) -> None:
         _document_parsed, engine = make_engine()
