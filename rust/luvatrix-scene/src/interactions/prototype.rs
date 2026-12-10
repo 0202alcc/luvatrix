@@ -1085,6 +1085,61 @@ mod tests {
     }
 
     #[test]
+    fn navigation_destinations_must_name_existing_frames() {
+        // Bugbot pass finding (high): navigate/overlay/swap destinations
+        // that name no frame would flow into interpreter state and panic
+        // the frame lookup on the next dispatch — reachable from untrusted
+        // prototype JSON. Validation must reject them outright. scroll_to
+        // stays a runtime no-op (engine parity, golden covers it).
+        for (navigation, destination) in [
+            ("navigate", "missing:1"),
+            ("overlay", "missing:2"),
+            ("swap", "missing:3"),
+        ] {
+            let text = json!({
+                "version": 0,
+                "start_frame_id": "9000:1",
+                "frames": [home_frame_json()],
+                "entries": [
+                    {"node_id": "9000:3", "trigger": "on_click", "actions": [
+                        {"type": "node", "navigation": navigation,
+                         "destination_id": destination},
+                    ]},
+                ],
+            })
+            .to_string();
+            assert_validation_message(
+                &parse_err(&text),
+                &format!("destination `{destination}` does not match any frame"),
+            );
+        }
+
+        // Destinations inside conditional branch actions are checked too.
+        let text = json!({
+            "version": 0,
+            "start_frame_id": "9000:1",
+            "frames": [home_frame_json()],
+            "entries": [
+                {"node_id": "9000:3", "trigger": "on_click", "actions": [
+                    {"type": "conditional", "conditional_id": "c1"},
+                ]},
+            ],
+            "conditionals": [
+                {"id": "c1", "expression_variable_id": null,
+                 "then_actions": [
+                    {"type": "node", "navigation": "navigate",
+                     "destination_id": "missing:4"}],
+                 "else_actions": []},
+            ],
+        })
+        .to_string();
+        assert_validation_message(
+            &parse_err(&text),
+            "destination `missing:4` does not match any frame",
+        );
+    }
+
+    #[test]
     fn non_finite_frame_geometry_is_rejected() {
         let text = json!({
             "version": 0,
