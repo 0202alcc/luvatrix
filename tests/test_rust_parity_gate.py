@@ -268,6 +268,99 @@ def test_run_result_reports_scene_frames_presented():
     assert "scene_frames_presented" in UnifiedRunResult.__dataclass_fields__
 
 
+def test_scene_mode_result_fields_keep_canonical_meaning(tmp_path):
+    """The #416 canonical result mapping, pinned on the rust lane: in
+    scene mode ``frames_presented`` keeps its matrix-count meaning (zero
+    there — the matrix present loop is disabled) and scene frames live on
+    ``scene_frames_presented``. The RUST-09 fold-back union found this
+    branch's ``run_app`` overwriting ``frames_presented`` with the scene
+    count whenever the scene present loop ran, silently redefining the
+    field; the rust-lane test fakes carried the two fields independently
+    so nothing caught it — this test would have.
+    """
+    import tempfile
+
+    from luvatrix_core.core.hdi_thread import HDIEvent, HDIThread
+    from luvatrix_core.core.sensor_manager import SensorManagerThread
+    from luvatrix_core.core.unified_runtime import UnifiedRuntime
+    from luvatrix_core.core.window_matrix import WindowMatrix
+    from luvatrix_core.targets.rust_scene_target import RustSceneTarget
+
+    class _NoopHDISource:
+        def poll(self, window_active: bool, ts_ns: int) -> list[HDIEvent]:
+            return []
+
+    class _RecordingMatrixTarget:
+        def __init__(self) -> None:
+            self.presented = []
+
+        def start(self) -> None:
+            pass
+
+        def present_frame(self, frame) -> None:
+            self.presented.append(frame)
+
+        def stop(self) -> None:
+            pass
+
+        def pump_events(self) -> None:
+            pass
+
+        def should_close(self) -> bool:
+            return False
+
+    with tempfile.TemporaryDirectory() as td:
+        app_dir = Path(td)
+        (app_dir / "app.toml").write_text(
+            "\n".join(
+                [
+                    'app_id = "test.gate.fieldmapping"',
+                    'protocol_version = "1"',
+                    'entrypoint = "app_main:create"',
+                    'required_capabilities = ["window.write"]',
+                    "optional_capabilities = []",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        (app_dir / "app_main.py").write_text(
+            "class _App:\n"
+            "    def loop(self, ctx, dt):\n"
+            "        ctx.begin_scene_frame(retained=True)\n"
+            "        ctx.clear_scene((10, 20, 30, 255))\n"
+            "        ctx.draw_rect(x=4, y=4, width=24, height=16, color_rgba=(255, 0, 0, 255))\n"
+            "        ctx.finalize_scene_frame()\n"
+            "    def init(self, ctx):\n"
+            "        pass\n"
+            "    def stop(self, ctx):\n"
+            "        pass\n"
+            "def create():\n"
+            "    return _App()\n",
+            encoding="utf-8",
+        )
+
+        matrix_target = _RecordingMatrixTarget()
+        scene_target = RustSceneTarget(matrix_target)
+        runtime = UnifiedRuntime(
+            matrix=WindowMatrix(height=SIZE, width=SIZE),
+            target=matrix_target,
+            scene_target=scene_target,
+            render_mode="scene",
+            hdi=HDIThread(source=_NoopHDISource()),
+            sensor_manager=SensorManagerThread(providers={}),
+            capability_decider=lambda _cap: True,
+            logical_width_px=float(SIZE),
+            logical_height_px=float(SIZE),
+        )
+        result = runtime.run_app(app_dir, max_ticks=2, target_fps=1000)
+
+    assert result.scene_frames_presented >= 1, "the scene lane presented"
+    assert result.frames_presented == 0, (
+        "frames_presented keeps its canonical matrix-count meaning; scene "
+        "frames live on scene_frames_presented"
+    )
+
+
 def test_require_scene_frames_flag_fails_when_scene_path_presented_nothing():
     class _FakeRuntime:
         def __init__(self, **kwargs) -> None:
