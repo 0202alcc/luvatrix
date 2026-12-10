@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import time
 import unittest
 
@@ -16,6 +17,40 @@ class _ScriptedHDISource(HDIEventSource):
         self._i = 0
 
     def poll(self, window_active: bool, ts_ns: int) -> list[HDIEvent]:
+        if self._i >= len(self._bursts):
+            return []
+        out = self._bursts[self._i]
+        self._i += 1
+        return out
+
+
+class _StarvedPollSource(HDIEventSource):
+    """Scripted source that starves chosen polls until released.
+
+    Models the CI failure shape (a loaded runner stretching the HDI
+    thread's collect cycle far past any fixed wall-clock window): the
+    listed poll indices block on ``release`` for up to ``starve_s``, so
+    the thread completes fewer collect cycles inside the window than the
+    timing constants alone imply.
+    """
+
+    def __init__(
+        self,
+        bursts: list[list[HDIEvent]],
+        *,
+        starve_polls: set[int],
+        release: threading.Event,
+        starve_s: float,
+    ) -> None:
+        self._bursts = bursts
+        self._starve_polls = starve_polls
+        self._release = release
+        self._starve_s = starve_s
+        self._i = 0
+
+    def poll(self, window_active: bool, ts_ns: int) -> list[HDIEvent]:
+        if self._i in self._starve_polls:
+            self._release.wait(timeout=self._starve_s)
         if self._i >= len(self._bursts):
             return []
         out = self._bursts[self._i]
@@ -474,6 +509,51 @@ class HDIThreadTests(unittest.TestCase):
         ]
         self.assertIn("hold_start", phases)
         self.assertIn("hold_tick", phases)
+
+    def test_hold_events_survive_starved_poll_scheduling(self) -> None:
+        """Regression pin for the CI hold_tick flake (run 48643656411 et al).
+
+        The macOS GUI smoke runner starved the HDI thread so badly that a
+        fixed 30ms window saw only two collect cycles: `hold_start` fired,
+        `hold_tick` never did. The starved-poll source below reproduces
+        that exact scheduling shape deterministically — the third poll is
+        blocked well past ``stop()``'s one-second join patience — so the
+        fixed-window structure fails with the live CI signature
+        ('hold_tick' missing from ['down', 'hold_start']).
+        """
+        release = threading.Event()
+        source = _StarvedPollSource(
+            [
+                [HDIEvent(1, 1, "w", "keyboard", "key_down", "OK", {"key": "a"})],
+                [],
+                [],
+                [],
+            ],
+            starve_polls={2},
+            release=release,
+            starve_s=1.5,
+        )
+        thread = HDIThread(
+            source=source,
+            poll_interval_s=0.005,
+            hold_threshold_s=0.005,
+            hold_tick_interval_s=0.005,
+        )
+        try:
+            thread.start()
+            time.sleep(0.03)
+            thread.stop()
+            events = thread.poll_events(max_events=50)
+            phases = [
+                e.payload.get("phase")
+                for e in events
+                if e.device == "keyboard" and e.event_type == "press" and isinstance(e.payload, dict)
+            ]
+            self.assertIn("hold_start", phases)
+            self.assertIn("hold_tick", phases)
+        finally:
+            release.set()
+            thread.stop()
 
     def test_multiple_keyboard_down_events_are_preserved(self) -> None:
         source = _ScriptedHDISource(
