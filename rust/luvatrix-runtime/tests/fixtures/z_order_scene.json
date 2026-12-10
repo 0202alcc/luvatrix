@@ -1,0 +1,56 @@
+{
+  "version": 0,
+  "frame": {
+    "revision": 3,
+    "logical_width": 390,
+    "logical_height": 844,
+    "display_width": 390,
+    "display_height": 844,
+    "ts_ns": 3000,
+    "content_offset_x": 0.0,
+    "content_offset_y": 0.0,
+    "retained": false,
+    "nodes": [
+      {
+        "type": "clear",
+        "color_rgba": [0, 0, 0, 255]
+      },
+      {
+        "type": "rect",
+        "x": 100.0,
+        "y": 10.0,
+        "width": 50.0,
+        "height": 50.0,
+        "color_rgba": [0, 0, 255, 255],
+        "z_index": 5
+      },
+      {
+        "type": "rect",
+        "x": 130.0,
+        "y": 10.0,
+        "width": 50.0,
+        "height": 50.0,
+        "color_rgba": [255, 255, 0, 255],
+        "z_index": 1
+      },
+      {
+        "type": "rect",
+        "x": 10.0,
+        "y": 10.0,
+        "width": 50.0,
+        "height": 50.0,
+        "color_rgba": [255, 0, 255, 255],
+        "z_index": 2
+      },
+      {
+        "type": "rect",
+        "x": 40.0,
+        "y": 40.0,
+        "width": 50.0,
+        "height": 50.0,
+        "color_rgba": [0, 255, 255, 255],
+        "z_index": 2
+      }
+    ]
+  }
+}

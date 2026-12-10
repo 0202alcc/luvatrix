@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = ["luvatrix-matrix", "luvatrix-scene", "luvatrix-runtime", "luvatrix-bridge"]
+default-members = ["luvatrix-scene", "luvatrix-runtime"]
+
+# Release profile moved here from luvatrix-matrix: workspace members ignore
+# their own [profile.*] sections, so this preserves the existing extension's
+# optimization settings for every member.
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

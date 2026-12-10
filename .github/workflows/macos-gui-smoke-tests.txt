@@ -1,24 +1,30 @@
-# Deterministic test modules for the macOS GUI Smoke workflow (NATIVE-03 CI fix).
+# Deterministic test modules for the macOS GUI Smoke workflow.
 # One unittest module per line, plain names, run from the repo root with
 # tests/ on PYTHONPATH (see the workflow's "Run deterministic tests" step).
 #
 # Derivation rule — derive empirically, do not hand-add:
 #   a module qualifies only when `PYTHONPATH=tests python -m unittest <module>`
-#   exits 0 under the base dependency sync (`uv sync --frozen`): the module and
-#   its transitive imports need none of the optional extras (no torch, no
-#   pytest, no PyObjC, no Vulkan bindings) and its tests run green without
-#   them. Re-derive the list when the suite changes; a module that starts
-#   needing an extra drops off the list, it does not get a workflow edit.
+#   exits 0 under the workflow's dependency sync (`uv sync --frozen
+#   --extra macos --extra vulkan`): the module and its transitive imports
+#   need none of the other optional extras (no torch beyond what `macos`
+#   itself installs, no pytest, no Vulkan binding imports at collection
+#   time) and its tests run green without them. Re-derive the list when
+#   the suite changes; a module that starts needing an extra drops off
+#   the list, it does not get a workflow edit.
 #
 # pytest note: pytest stays uninstalled in this step. The pytest-importing
 # modules either also need torch or contain no unittest.TestCase (pytest-
-# style functions only, "NO TESTS RAN"), so `--with pytest` widens nothing
-# under `python -m unittest`.
+#   style functions only, "NO TESTS RAN"), so `--with pytest` widens nothing
+# under `python -m unittest`. The rust-lane suites
+# (test_runtime_bridge, test_rust_parity_gate) are pytest-style and run
+# in the workflow's dedicated rust steps instead.
 #
-# Merge-union note: branches may carry divergent lists (e.g. NATIVE-02 keeps
-# its Metal-side modules). When this file's changes merge, UNION the lists:
-# keep every module that satisfies the rule on either side, prune only
-# modules that no longer exist in the tree.
+# Merge-union note: branches may carry divergent lists (e.g. the Metal
+# branch keeps its own Metal-side modules). When this file's changes
+# merge, UNION the lists: keep every module that satisfies the rule on
+# either side, prune only modules that no longer exist in the tree.
+# This list is the fold-back union of the NATIVE-03 CI-fix list and the
+# rust-lane list (test_input_sensor_logger_app returns at fold-back).
 test_accel_backends
 test_android_boot_config
 test_android_bootstrap

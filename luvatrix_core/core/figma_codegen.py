@@ -1032,6 +1032,7 @@ def compile_figma_app(
     frame_id: str,
     app_id: str,
     assets: Mapping[str, str] | None = None,
+    emit_scene: bool = False,
 ) -> GeneratedApp:
     """Compile one frame of a parsed Figma document into a native app tree.
 
@@ -1042,6 +1043,13 @@ def compile_figma_app(
     (:func:`compute_bake_assets`) and paint as image draws too, through
     the merged ``ASSET_FOR`` lookup. The output is deterministic: the
     same document in, byte-identical files out.
+
+    ``emit_scene=True`` (RUST-09) adds the scene-format bundle under
+    ``generated/`` — ``scene.json``, ``prototype.json``, and
+    ``scene-assets.json`` from :mod:`luvatrix_core.core.figma_scene_emit`
+    — so the emitted app carries both backends: the generated Python app
+    keeps working unchanged through the bridge path while the emitted
+    scene runs Python-free on the Rust runtime.
     """
     if not app_id:
         raise FigmaCodegenError("app_id must be a non-empty string")
@@ -1078,7 +1086,7 @@ def compile_figma_app(
                 tokens.register(paint.node)
 
     frame_name = " ".join(str(root.name).split())
-    files = (
+    files = [
         ("app.toml", _render_app_toml(app_id, root, base_plan.logical_size)),
         ("generated/__init__.py", _render_init(app_id, frame_id, base_plan.logical_size)),
         ("generated/assets.py", _render_assets(manifest_assets, bake_assets)),
@@ -1090,7 +1098,18 @@ def compile_figma_app(
             _render_screens(frame_id, frame_name, base_plan.logical_size, segments, tokens),
         ),
         ("generated/tokens.py", tokens.render(base_plan.clear_color)),
-    )
+    ]
+    if emit_scene:
+        from .figma_scene_emit import compile_figma_scene
+
+        bundle = compile_figma_scene(document, frame_id=frame_id, assets=assets)
+        files.extend(
+            (
+                ("generated/scene.json", bundle.scene_text),
+                ("generated/prototype.json", bundle.prototype_text),
+                ("generated/scene-assets.json", bundle.assets_text),
+            )
+        )
     return GeneratedApp(
         app_id=app_id,
         frame_id=frame_id,
