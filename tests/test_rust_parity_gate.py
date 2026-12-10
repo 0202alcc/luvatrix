@@ -432,3 +432,118 @@ def test_frozen_golden_mobile_parity_when_goldens_dir_set(monkeypatch, tmp_path)
         engine="rust",
     )
     assert result["metrics"]["mae"] <= MOBILE_FROZEN_MAE_MAX, result["metrics"]
+
+# ── RUST-09: the fold-back engine-pair differential (deferred from RUST-08) ──
+# The #416 Metal differential runs when both render paths share a tree;
+# the gate machinery is engine-pair-generic: rust-vs-cpu is the
+# CI-enforceable band on in-repo fixtures (Alec's Dec 10 call: no golden
+# bundle in-repo; CI keeps the gate machinery + the differential band on
+# in-repo fixtures), and the metal lane routes through the #416 backend
+# where a pixel-returning drawable readback exists (fail-closed with an
+# actionable hint otherwise).
+
+
+def _differential_document_and_reference(tmp_path):
+    document_path = tmp_path / "document.json"
+    document_path.write_text(json.dumps(_minimal_figma_document()), encoding="utf-8")
+    from PIL import Image
+
+    reference_path = tmp_path / "reference.png"
+    frame = _frame(_shapes_nodes())
+    Image.fromarray(rasterize_scene_frame(frame), mode="RGBA").save(reference_path)
+    return document_path, reference_path
+
+
+def test_differential_mode_reports_the_pairwise_band(tmp_path):
+    """rust-vs-cpu on the in-repo fixture: the band the CI lane enforces."""
+    document_path, _ = _differential_document_and_reference(tmp_path)
+    document = json.loads(document_path.read_text(encoding="utf-8"))
+    result = gate.run_differential_gate(document, "2:1", engines=("rust", "cpu"))
+    assert result["differential"] is True
+    assert result["engines"] == ["rust", "cpu"]
+    assert result["metrics"]["mae"] <= GATE_RUST_DIFFERENTIAL_MAE_MAX, result["metrics"]
+    evidence = result["per_engine"]
+    assert evidence["rust"]["adapter"], "the rust lane carries adapter evidence"
+    assert evidence["cpu"]["engine"] == "cpu"
+    assert result["skipped_nodes"] == []
+
+
+def test_differential_same_engine_pair_is_bit_exact():
+    document = _minimal_figma_document()
+    result = gate.run_differential_gate(document, "2:1", engines=("rust", "rust"))
+    assert result["metrics"]["mae"] == 0.0
+    assert result["metrics"]["max_abs_diff"] == 0
+
+
+def test_differential_rejects_unknown_engines():
+    document = _minimal_figma_document()
+    with pytest.raises(ValueError, match="teleport"):
+        gate.run_differential_gate(document, "2:1", engines=("rust", "teleport"))
+
+
+def test_metal_lane_fails_closed_with_an_actionable_hint():
+    """The #416 metal lane names exactly what it needs instead of skipping."""
+    import platform
+
+    document = _minimal_figma_document()
+    with pytest.raises(RuntimeError, match="macOS") as excinfo:
+        gate.run_differential_gate(document, "2:1", engines=("rust", "metal"))
+    assert "metal" in str(excinfo.value)
+    if platform.system() != "Darwin":
+        assert "readback" in str(excinfo.value)
+
+
+def test_differential_cli_enforces_the_band(tmp_path):
+    """`--differential rust,cpu` gates the pairwise MAE via --max-mae."""
+    document_path, _ = _differential_document_and_reference(tmp_path)
+    tight = subprocess_run(
+        [
+            sys.executable,
+            str(GATE_MODULE_PATH),
+            "--document",
+            str(document_path),
+            "--frame-id",
+            "2:1",
+            "--differential",
+            "rust,cpu",
+            "--max-mae",
+            "1.0",
+        ]
+    )
+    assert tight.returncode != 0, tight.stdout + tight.stderr
+    assert "mae" in tight.stdout + tight.stderr
+
+    loose = subprocess_run(
+        [
+            sys.executable,
+            str(GATE_MODULE_PATH),
+            "--document",
+            str(document_path),
+            "--frame-id",
+            "2:1",
+            "--differential",
+            "rust,cpu",
+            "--max-mae",
+            str(GATE_RUST_DIFFERENTIAL_MAE_MAX),
+        ]
+    )
+    assert loose.returncode == 0, loose.stdout + loose.stderr
+    assert '"differential": true' in loose.stdout.replace(" ", "")
+
+
+def test_differential_cli_rejects_unknown_engine(tmp_path):
+    document_path, _ = _differential_document_and_reference(tmp_path)
+    bad = subprocess_run(
+        [
+            sys.executable,
+            str(GATE_MODULE_PATH),
+            "--document",
+            str(document_path),
+            "--frame-id",
+            "2:1",
+            "--differential",
+            "rust,teleport",
+        ]
+    )
+    assert bad.returncode != 0, bad.stdout + bad.stderr
+    assert "teleport" in bad.stderr + bad.stdout
