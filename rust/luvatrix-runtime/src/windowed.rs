@@ -103,7 +103,29 @@ impl WindowedRenderer {
         self.queue.write_buffer(&self.uniform_buffer, 0, &uniform);
         self.queue
             .write_buffer(&self.instance_buffer, 0, batch.instance_bytes());
+        self.render_to_surface(&batch)?;
+        self.batch = Some(batch);
+        Ok(())
+    }
 
+    /// Handle window resize: reconfigures the surface at the new size.
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<(), RenderError> {
+        self.configure_surface(width.max(1), height.max(1));
+        Ok(())
+    }
+
+    /// Transform-only revision, same contract as the headless lane: updates
+    /// the offset uniform and re-presents the retained batch to the surface
+    /// without rebuilding any geometry. Requires a prior `present`.
+    pub fn set_content_offset(&mut self, x: f64, y: f64) -> Result<(), RenderError> {
+        let batch = self.batch.as_ref().ok_or(RenderError::NotPresented)?;
+        self.content_offset = (x, y);
+        let uniform = uniform_bytes(self.width as f32, self.height as f32, self.content_offset);
+        self.queue.write_buffer(&self.uniform_buffer, 0, &uniform);
+        self.render_to_surface(batch)
+    }
+
+    fn render_to_surface(&self, batch: &QuadBatch) -> Result<(), RenderError> {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(texture) => texture,
             wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
@@ -161,22 +183,6 @@ impl WindowedRenderer {
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
-        self.batch = Some(batch);
-        Ok(())
-    }
-
-    /// Handle window resize: reconfigures the surface at the new size.
-    pub fn resize(&mut self, width: u32, height: u32) -> Result<(), RenderError> {
-        self.configure_surface(width.max(1), height.max(1));
-        Ok(())
-    }
-
-    /// Transform-only revision, same contract as the headless lane: updates
-    /// the offset uniform; the next present reuses the same batch bytes.
-    pub fn set_content_offset(&mut self, x: f64, y: f64) -> Result<(), RenderError> {
-        self.content_offset = (x, y);
-        let uniform = uniform_bytes(self.width as f32, self.height as f32, self.content_offset);
-        self.queue.write_buffer(&self.uniform_buffer, 0, &uniform);
         Ok(())
     }
 
