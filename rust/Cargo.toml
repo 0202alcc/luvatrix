@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["luvatrix-matrix", "luvatrix-scene", "luvatrix-runtime"]
+members = ["luvatrix-matrix", "luvatrix-scene", "luvatrix-runtime", "luvatrix-bridge"]
 default-members = ["luvatrix-scene", "luvatrix-runtime"]
 
 # Release profile moved here from luvatrix-matrix: workspace members ignore
