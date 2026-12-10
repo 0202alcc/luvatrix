@@ -1072,7 +1072,7 @@ class DrawableChecksumTests(unittest.TestCase):
         buf = io.StringIO()
         with contextlib.redirect_stderr(buf):
             mst._log_drawable_checksum(self._fake_drawable(fill=(0, 0, 0)))
-        self.assertIn("distinct_bytes=4", buf.getvalue(), "clear-color frame: 4 distinct byte values")
+        self.assertIn("distinct_bytes=2\n", buf.getvalue(), "clear-color frame: only the clear color's distinct byte values")
 
         np = __import__("numpy")
 
@@ -1096,7 +1096,7 @@ class DrawableChecksumTests(unittest.TestCase):
             mst._log_drawable_checksum(_VariedDrawable())
         _ = np
         self.assertIn("distinct_bytes=", buf2.getvalue())
-        self.assertNotIn("distinct_bytes=4 ", buf2.getvalue(), "rendered content must show more distinct bytes than a blank frame")
+        self.assertNotIn("distinct_bytes=2\n", buf2.getvalue(), "rendered content must show more distinct bytes than a blank frame")
 
     def test_checksum_gate_is_env_gated_and_one_shot(self):
         backend = mst.MacOSMetalSceneBackend(window_system=object())

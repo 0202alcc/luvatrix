@@ -54,6 +54,7 @@ test_figma_variables
 test_frame_rate_controller
 test_full_suite_interactive_example
 test_hdi_thread
+test_input_sensor_logger_app
 test_interaction_work_scheduler
 test_ios_hdi_source
 test_ios_high_refresh_config

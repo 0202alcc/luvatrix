@@ -384,6 +384,7 @@ class MacOSMetalSceneBackend:
     _auto_capture_frame: int | None = field(default=None, init=False, repr=False)
     _auto_capture_done: bool = field(default=False, init=False, repr=False)
     _drawable_checksum_pending: bool = field(default=False, init=False, repr=False)
+    _drawable_checksum_previous: str | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.window_system is None:
@@ -528,12 +529,18 @@ class MacOSMetalSceneBackend:
         else:
             cmd.presentDrawable_(drawable)
         cmd.commit()
-        if self._drawable_checksum_pending:
-            # One-shot, log-only GPU readback proof (Alec's Dec 9 smoke
-            # requirement): armed by LUVATRIX_MACOS_DRAWABLE_CHECKSUM, fires at
-            # the first present, and can never change the run verdict.
-            self._drawable_checksum_pending = False
-            _log_drawable_checksum(drawable)
+        if self._drawable_checksum_pending or self._drawable_checksum_previous is not None:
+            # Two-shot, log-only GPU readback proof (Alec's Dec 9 smoke
+            # requirements): armed by LUVATRIX_MACOS_DRAWABLE_CHECKSUM, fires at
+            # the first two presents (the second reports changed=yes/no plus
+            # distinct byte counts so a blank drawable is provable), and can
+            # never change the run verdict.
+            digest = _log_drawable_checksum(drawable, previous=self._drawable_checksum_previous)
+            if self._drawable_checksum_pending:
+                self._drawable_checksum_pending = False
+                self._drawable_checksum_previous = digest
+            else:
+                self._drawable_checksum_previous = None
         state.stream_buffer_index = (state.stream_buffer_index + 1) % len(state.rect_stream_buffers)
 
         self._present_commits += 1
@@ -1878,13 +1885,19 @@ def _drawable_checksum_enabled() -> bool:
     return os.getenv("LUVATRIX_MACOS_DRAWABLE_CHECKSUM", "").strip() not in ("", "0")
 
 
-def _log_drawable_checksum(drawable) -> bool:
-    """Log a sha256 of the drawable's pixels as a one-shot GPU readback proof.
+def _log_drawable_checksum(drawable, previous: str | None = None) -> str | None:
+    """Log a sha256 of the drawable's pixels as a GPU readback proof.
 
-    Log-only by design: any readback failure (API coercion, missing texture)
-    is logged and swallowed, so the checksum can never fail a run. Reachable
-    only from the macOS Metal present path, armed by
+    Two readbacks ride the first two presents: the second logs
+    ``changed=yes/no`` against the first digest, and every line carries
+    ``distinct_bytes=N`` (sampled from the top of the frame — a uniform
+    clear-color drawable reports ~4 distinct byte values, so a blank frame
+    is demonstrably distinguishable from rendered content). Log-only by
+    design: any readback failure (API coercion, missing texture) is logged
+    and swallowed, so the checksum can never fail a run. Reachable only from
+    the macOS Metal present path, armed by
     LUVATRIX_MACOS_DRAWABLE_CHECKSUM — Linux/headless never see it.
+    Returns the hex digest, or None on failure, for the comparison.
     """
     try:
         texture = drawable.texture()
@@ -1895,19 +1908,24 @@ def _log_drawable_checksum(drawable) -> bool:
         region = ((0, 0, 0), (width, height, 1))
         texture.getBytes_bytesPerRow_fromRegion_mipmapLevel_(buf, row_bytes, region, 0)
         digest = hashlib.sha256(bytes(buf)).hexdigest()[:16]
+        distinct = len(set(buf[:65536]))
+        changed = ""
+        if previous is not None:
+            changed = f" changed={'yes' if digest != previous else 'no'}"
         print(
-            f"[macos-metal-scene] drawable checksum={digest} {width}x{height}",
+            f"[macos-metal-scene] drawable checksum={digest} {width}x{height} "
+            f"distinct_bytes={distinct}{changed}",
             file=sys.stderr,
             flush=True,
         )
-        return True
+        return digest
     except Exception as exc:
         print(
             f"[macos-metal-scene] drawable checksum unavailable: {type(exc).__name__}: {exc}",
             file=sys.stderr,
             flush=True,
         )
-        return False
+        return None
 
 
 def _frame_digest(rgba) -> str:
