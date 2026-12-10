@@ -15,10 +15,14 @@ pub mod batch;
 pub mod checksum;
 pub mod error;
 pub mod headless;
+pub mod interactions;
 pub mod windowed;
 
 pub use batch::{QuadBatch, MAX_INSTANCES};
 pub use checksum::fnv1a64;
 pub use error::RenderError;
 pub use headless::HeadlessRenderer;
+pub use interactions::{
+    AppliedAction, DispatchOutcome, InteractionEvent, InteractionInterpreter, InteractionsError,
+};
 pub use windowed::WindowedRenderer;
