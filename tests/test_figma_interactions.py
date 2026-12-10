@@ -30,6 +30,8 @@ from luvatrix_core.core.figma_interactions import (
     InteractionEvent,
 )
 from luvatrix_core.core.figma_scene import map_figma_frame_to_scene
+from luvatrix_core.core.scene_graph import ClearNode
+from luvatrix_core.core.scene_graph import RectNode
 from luvatrix_core.core.scene_graph import RoundedRectNode
 from luvatrix_core.core.scene_graph import TextNode as SceneTextNode
 
@@ -430,6 +432,42 @@ class InteractionEngineNavigationTests(unittest.TestCase):
 
         self.assertEqual(engine.overlays, ())
         self.assertEqual(engine.current_frame_id, "9000:9")
+
+    def test_render_with_open_overlay_composites_without_crashing(self) -> None:
+        """Alec's 12:05p go: rendering with an overlay open crashed.
+
+        The overlay mapping's ClearNode reached _shift_node, whose fallback
+        branch passed z_index to replace() — ClearNode has no z_index field,
+        so engine.render() raised TypeError whenever any overlay was open.
+        """
+        _document_parsed, engine = make_engine()
+
+        _click(engine, 60, 110)  # navigate to Detail
+        _click(engine, 60, 100)  # "open modal" -> overlay
+        self.assertEqual(engine.overlays, ("9000:20",))
+
+        mapping = engine.render()
+
+        # Exactly one clear — the base frame's. The overlay's ClearNode must
+        # be dropped: keeping it would repaint the whole canvas and wipe the
+        # base screen underneath.
+        clears = [n for n in mapping.frame.nodes if isinstance(n, ClearNode)]
+        self.assertEqual(len(clears), 1)
+
+        # The overlay paints at its canvas position on top of the base.
+        close_rects = [
+            n
+            for n in mapping.frame.nodes
+            if isinstance(n, RectNode) and (n.x, n.y) == (350.0, 140.0) and n.color_rgba == (185, 28, 28, 255)
+        ]
+        self.assertEqual(len(close_rects), 1)
+        # The base screen is still painted underneath.
+        back_rects = [
+            n for n in mapping.frame.nodes if isinstance(n, RectNode) and (n.x, n.y) == (20.0, 20.0)
+        ]
+        self.assertEqual(len(back_rects), 1)
+        # Overlay nodes sit above the base layer.
+        self.assertGreater(close_rects[0].z_index, back_rects[0].z_index)
 
     def test_scroll_to_sets_content_offset(self) -> None:
         _document_parsed, engine = make_engine()
