@@ -720,6 +720,183 @@ fn no_op_navigation_paths_stay_silent() {
     assert_eq!(engine.revision(), 1);
 }
 
+// ── figma fix-round parity (tip 0bd2888): frame-relative overlays ─────────
+//
+// Transcribed from tests/test_figma_interactions.py's
+// InteractionEngineOverlayGeometryTests: the current frame sits at a
+// NON-ORIGIN canvas position, so the raw-canvas overlay semantics the
+// first port transcribed are observable here. The engine now (1) composes
+// overlay content at overlay.canvas - frame.canvas, (2) translates
+// frame-relative event points back to canvas for overlay hit boxes, and
+// (3) drops the overlay's ClearNode at compose.
+
+fn overlay_geometry_prototype_json() -> String {
+    r#"{
+  "version": 0,
+  "start_frame_id": "9200:1",
+  "frames": [
+    {"id": "9200:1", "name": "Home",
+     "x": 1000.0, "y": 500.0, "width": 480.0, "height": 360.0,
+     "hit_nodes": [
+       {"node_id": "9200:2", "x": 1020.0, "y": 520.0, "width": 100.0,
+        "height": 40.0, "z_index": 0}
+     ],
+     "base_nodes": [
+       {"type": "clear", "color_rgba": [250, 250, 249, 255]}
+     ]},
+    {"id": "9200:20", "name": "Modal",
+     "x": 1080.0, "y": 560.0, "width": 300.0, "height": 100.0,
+     "hit_nodes": [
+       {"node_id": "9200:21", "x": 1300.0, "y": 600.0, "width": 30.0,
+        "height": 30.0, "z_index": 0}
+     ],
+     "base_nodes": [
+       {"type": "clear", "color_rgba": [255, 255, 255, 255]},
+       {"type": "rect", "x": 0.0, "y": 0.0, "width": 300.0, "height": 100.0,
+        "color_rgba": [255, 255, 255, 255], "z_index": 0},
+       {"type": "rect", "x": 220.0, "y": 40.0, "width": 30.0, "height": 30.0,
+        "color_rgba": [185, 28, 28, 255], "z_index": 1}
+     ]}
+  ],
+  "entries": [
+    {"node_id": "9200:2", "trigger": "on_click", "actions": [
+      {"type": "node", "navigation": "overlay", "destination_id": "9200:20"}]},
+    {"node_id": "9200:21", "trigger": "on_click", "actions": [
+      {"type": "node", "navigation": "close_overlay"}]}
+  ]
+}"#
+    .to_string()
+}
+
+#[test]
+fn overlay_paints_relative_to_current_frame_origin() {
+    let mut engine = small_prototype(&overlay_geometry_prototype_json());
+    // Home-relative click on the open-modal button (canvas 1020,520
+    // against the frame origin 1000,500).
+    click(&mut engine, 40.0, 40.0);
+    assert_eq!(engine.overlays(), &["9200:20".to_string()]);
+
+    let frame = engine.current_frame();
+    // The overlay composes at overlay.canvas - frame.canvas =
+    // (1080,560) - (1000,500) = (80,60), and its close button (canvas
+    // 1300,600) lands at frame-relative (300,100) — not at raw canvas
+    // coordinates.
+    let close_rects: Vec<(f64, f64)> = frame
+        .nodes
+        .iter()
+        .filter_map(|node| match node {
+            SceneNode::Rect {
+                x,
+                y,
+                color_rgba: Rgba(185, 28, 28, 255),
+                ..
+            } => Some((*x, *y)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        close_rects,
+        vec![(300.0, 100.0)],
+        "the overlay must paint relative to the current frame origin"
+    );
+    let modal_rects: Vec<(f64, f64)> = frame
+        .nodes
+        .iter()
+        .filter_map(|node| match node {
+            SceneNode::Rect {
+                x,
+                y,
+                color_rgba: Rgba(255, 255, 255, 255),
+                ..
+            } => Some((*x, *y)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(modal_rects, vec![(80.0, 60.0)]);
+}
+
+#[test]
+fn overlay_hit_tests_in_frame_relative_space() {
+    let mut engine = small_prototype(&overlay_geometry_prototype_json());
+    click(&mut engine, 40.0, 40.0); // open the overlay
+    // Home-relative click on the close button's center: canvas
+    // (1315,615) against the frame origin (1000,500).
+    click(&mut engine, 315.0, 115.0);
+    assert!(
+        engine.overlays().is_empty(),
+        "frame-relative points must hit overlay nodes"
+    );
+}
+
+#[test]
+fn overlay_clear_node_is_dropped_at_compose() {
+    let mut engine = small_prototype(&overlay_geometry_prototype_json());
+    click(&mut engine, 40.0, 40.0);
+    let frame = engine.current_frame();
+    // Exactly one Clear remains — the base screen's. The overlay's own
+    // Clear is dropped: compositing paints on top of the base screen, it
+    // does not re-clear it.
+    let clears = frame
+        .nodes
+        .iter()
+        .filter(|node| matches!(node, SceneNode::Clear { .. }))
+        .count();
+    assert_eq!(clears, 1, "the overlay's ClearNode must be dropped");
+    // The close button composes above the base content's z band.
+    let close_z = frame
+        .nodes
+        .iter()
+        .filter_map(|node| match node {
+            SceneNode::Rect {
+                z_index,
+                color_rgba: Rgba(185, 28, 28, 255),
+                ..
+            } => Some(*z_index),
+            _ => None,
+        })
+        .next_back();
+    assert_eq!(close_z, Some(1));
+}
+
+#[test]
+fn conditional_expression_reads_the_same_id_space_as_set_variable() {
+    // Post-fix-round parity: the engine normalizes short-ref conditional
+    // expressions through the variable store so the condition reads what
+    // SET_VARIABLE wrote. Scene v0 carries no runtime store — the contract
+    // is that expression ids and set_variable ids share one space (the
+    // authoring side normalizes through its store before emitting), so a
+    // short-ref pair behaves exactly like a full-id pair.
+    let text = r#"{
+  "version": 0,
+  "start_frame_id": "f",
+  "frames": [
+    {"id": "f", "name": "F", "x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0,
+     "hit_nodes": [{"node_id": "n", "x": 10.0, "y": 10.0, "width": 20.0,
+                    "height": 20.0, "z_index": 0}]}
+  ],
+  "entries": [
+    {"node_id": "n", "trigger": "on_click", "actions": [
+      {"type": "set_variable", "variable_id": "abc/1", "value": true},
+      {"type": "conditional", "conditional_id": "c2"}]}
+  ],
+  "conditionals": [
+    {"id": "c2", "expression_variable_id": "abc/1",
+     "then_actions": [
+       {"type": "set_variable", "variable_id": "abc/2", "value": "then"}],
+     "else_actions": [
+       {"type": "set_variable", "variable_id": "abc/2", "value": "else"}]}
+  ]
+}"#;
+    let mut engine = small_prototype(text);
+    click(&mut engine, 15.0, 15.0);
+    assert_eq!(engine.variable("abc/1"), Some(&VariableValue::Bool(true)));
+    assert_eq!(
+        engine.variable("abc/2"),
+        Some(&VariableValue::String("then".to_string())),
+        "the expression must read the just-set variable in the same id space"
+    );
+}
+
 // ── key triggers ────────────────────────────────────────────────────────────
 
 #[test]
