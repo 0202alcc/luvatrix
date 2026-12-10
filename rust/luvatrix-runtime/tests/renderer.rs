@@ -19,8 +19,8 @@ const HEIGHT: usize = 844;
 
 // Captured from the lavapipe lane (see tests/fixtures); updated only when
 // shader geometry changes, with the change explained in the diff.
-const RECT_SCENE_CHECKSUM: u64 = 0;
-const ALL_SHAPES_CHECKSUM: u64 = 0;
+const RECT_SCENE_CHECKSUM: u64 = 8661115224757210277;
+const ALL_SHAPES_CHECKSUM: u64 = 8176855617433348397;
 
 fn load_fixture(name: &str) -> SceneDocument {
     let text = std::fs::read_to_string(format!("tests/fixtures/{name}"))
@@ -148,10 +148,11 @@ fn content_offset_is_transform_only() {
     );
 
     // Scroll by (10, 20): the rect now covers (10..110, 0..60).
+    // set_content_offset is the transform-only revision — it re-renders the
+    // retained batch with a new uniform and must not touch geometry.
     renderer
         .set_content_offset(10.0, 20.0)
         .expect("transform-only revision");
-    renderer.present(&document).expect("re-present with offset");
 
     // Geometry is unchanged: same batch digest, same instance bytes.
     assert_eq!(

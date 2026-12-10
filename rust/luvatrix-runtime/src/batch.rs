@@ -1,4 +1,5 @@
 use crate::error::RenderError;
+use crate::fnv1a64;
 use luvatrix_scene::{SceneFrame, SceneNode};
 
 /// Bounded quad capacity per present (stage F): a frame over this limit is
@@ -34,7 +35,109 @@ impl QuadBatch {
     /// out of scope and errors rather than silently dropping the stroke);
     /// `Text`, `Image`, `Shadow`, and `ShaderRect` belong to RUST-04/05.
     pub fn build(frame: &SceneFrame) -> Result<QuadBatch, RenderError> {
-        todo!("RUST-03 green commit: map scene nodes into the packed instance stream")
+        let nodes = frame.nodes.as_slice();
+        let clear_rgba = match nodes.first() {
+            Some(SceneNode::Clear { color_rgba }) => *color_rgba,
+            _ => return Err(RenderError::ClearNotFirst),
+        };
+        let clear_color = rgba_to_f32(clear_rgba);
+
+        // Fail fast on the capacity bound before allocating instance bytes.
+        let quad_nodes = nodes.len() - 1;
+        if quad_nodes > MAX_INSTANCES {
+            return Err(RenderError::TooManyQuads {
+                count: quad_nodes,
+                max: MAX_INSTANCES,
+            });
+        }
+
+        let mut instance_bytes = Vec::with_capacity(quad_nodes * INSTANCE_STRIDE as usize);
+        for node in &nodes[1..] {
+            match node {
+                SceneNode::Clear { .. } => return Err(RenderError::ClearNotFirst),
+                SceneNode::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                    color_rgba,
+                    ..
+                } => push_instance(
+                    &mut instance_bytes,
+                    (*x as f32, *y as f32, *width as f32, *height as f32),
+                    KIND_RECT,
+                    0.0,
+                    *color_rgba,
+                ),
+                SceneNode::RoundedRect {
+                    x,
+                    y,
+                    width,
+                    height,
+                    radius,
+                    color_rgba,
+                    stroke_width,
+                    ..
+                } => {
+                    if *stroke_width > 0.0 {
+                        return Err(RenderError::UnsupportedNode(
+                            "rounded_rect stroke".to_string(),
+                        ));
+                    }
+                    push_instance(
+                        &mut instance_bytes,
+                        (*x as f32, *y as f32, *width as f32, *height as f32),
+                        KIND_ROUNDED,
+                        *radius as f32,
+                        *color_rgba,
+                    );
+                }
+                SceneNode::Circle {
+                    cx,
+                    cy,
+                    radius,
+                    fill_rgba,
+                    stroke_width,
+                    ..
+                } => {
+                    if *stroke_width > 0.0 {
+                        return Err(RenderError::UnsupportedNode("circle stroke".to_string()));
+                    }
+                    let radius = *radius as f32;
+                    push_instance(
+                        &mut instance_bytes,
+                        (
+                            *cx as f32 - radius,
+                            *cy as f32 - radius,
+                            radius * 2.0,
+                            radius * 2.0,
+                        ),
+                        KIND_CIRCLE,
+                        radius,
+                        *fill_rgba,
+                    );
+                }
+                SceneNode::ShaderRect { .. } => {
+                    return Err(RenderError::UnsupportedNode("shader_rect".to_string()));
+                }
+                SceneNode::Text { .. } => {
+                    return Err(RenderError::UnsupportedNode("text".to_string()));
+                }
+                SceneNode::Image { .. } => {
+                    return Err(RenderError::UnsupportedNode("image".to_string()));
+                }
+                SceneNode::Shadow { .. } => {
+                    return Err(RenderError::UnsupportedNode("shadow".to_string()));
+                }
+            }
+        }
+
+        let geometry_digest = fnv1a64(&instance_bytes);
+        Ok(QuadBatch {
+            clear_color,
+            instance_bytes,
+            geometry_digest,
+        })
     }
 
     pub fn clear_color(&self) -> [f32; 4] {
@@ -56,26 +159,28 @@ impl QuadBatch {
     }
 }
 
-fn push_instance(
-    bytes: &mut Vec<u8>,
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-    kind: u32,
-    radius: f32,
-    color: [u8; 4],
-) {
-    bytes.extend_from_slice(&x.to_le_bytes());
-    bytes.extend_from_slice(&y.to_le_bytes());
-    bytes.extend_from_slice(&width.to_le_bytes());
-    bytes.extend_from_slice(&height.to_le_bytes());
-    bytes.extend_from_slice(&kind.to_le_bytes());
-    bytes.extend_from_slice(&radius.to_le_bytes());
-    bytes.extend_from_slice(&color);
-    bytes.extend_from_slice(&[0u8; 4]);
+fn rgba_to_f32(color: luvatrix_scene::Rgba) -> [f32; 4] {
+    [
+        f32::from(color.0) / 255.0,
+        f32::from(color.1) / 255.0,
+        f32::from(color.2) / 255.0,
+        f32::from(color.3) / 255.0,
+    ]
 }
 
-fn is_clear_first(nodes: &[SceneNode]) -> Result<bool, RenderError> {
-    todo!("RUST-03 green commit: clear-node placement rule")
+fn push_instance(
+    bytes: &mut Vec<u8>,
+    rect: (f32, f32, f32, f32),
+    kind: u32,
+    radius: f32,
+    color: luvatrix_scene::Rgba,
+) {
+    bytes.extend_from_slice(&rect.0.to_le_bytes());
+    bytes.extend_from_slice(&rect.1.to_le_bytes());
+    bytes.extend_from_slice(&rect.2.to_le_bytes());
+    bytes.extend_from_slice(&rect.3.to_le_bytes());
+    bytes.extend_from_slice(&kind.to_le_bytes());
+    bytes.extend_from_slice(&radius.to_le_bytes());
+    bytes.extend_from_slice(&[color.0, color.1, color.2, color.3]);
+    bytes.extend_from_slice(&[0u8; 4]);
 }

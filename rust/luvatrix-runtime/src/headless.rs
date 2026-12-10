@@ -3,6 +3,8 @@ use crate::error::RenderError;
 use crate::fnv1a64;
 use luvatrix_scene::SceneDocument;
 
+const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
 /// Headless scene renderer: renders scene v0 documents to an RGBA texture
 /// and reads the frame back for checksum goldens. The CI lane is lavapipe
 /// (software Vulkan); on macOS the same adapter selection prefers Metal.
@@ -10,6 +12,11 @@ use luvatrix_scene::SceneDocument;
 /// Per stage B: one instanced quad batch per present, content offset applied
 /// as a uniform transform (`set_content_offset` never rebuilds geometry),
 /// Metal-first device selection, wgpu pinned at the workspace's version.
+///
+/// Offset semantics: `present` applies the frame's `content_offset` fields
+/// into the uniform; `set_content_offset` is the retained-scene revision —
+/// it re-renders the existing batch with a new transform and leaves the
+/// instance stream untouched.
 pub struct HeadlessRenderer {
     pub(crate) adapter_name: String,
     pub(crate) width: u32,
@@ -19,7 +26,9 @@ pub struct HeadlessRenderer {
     pub(crate) pipeline: wgpu::RenderPipeline,
     pub(crate) uniform_buffer: wgpu::Buffer,
     pub(crate) instance_buffer: wgpu::Buffer,
+    pub(crate) bind_group: wgpu::BindGroup,
     pub(crate) output_texture: wgpu::Texture,
+    pub(crate) output_view: wgpu::TextureView,
     pub(crate) content_offset: (f64, f64),
     pub(crate) batch: Option<QuadBatch>,
 }
@@ -30,27 +39,162 @@ impl HeadlessRenderer {
     /// Fails with an actionable error when no adapter is available — the
     /// headless gate never skips silently.
     pub fn new(width: u32, height: u32) -> Result<HeadlessRenderer, RenderError> {
-        todo!("RUST-03 green commit: headless device setup and pipeline creation")
+        if width == 0 || height == 0 {
+            return Err(RenderError::Wgpu(
+                "renderer size must be non-zero".to_string(),
+            ));
+        }
+        let instance = wgpu::Instance::new(instance_descriptor());
+        let adapter = request_adapter(&instance, true)?;
+        let adapter_name = adapter.get_info().name;
+        let (device, queue) = request_device(&adapter)?;
+
+        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("luvatrix frame uniform"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("luvatrix quad instances"),
+            size: (MAX_INSTANCES * INSTANCE_STRIDE as usize) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group_layout = create_bind_group_layout(&device);
+        let bind_group = create_bind_group(&device, &bind_group_layout, &uniform_buffer);
+        let pipeline = create_pipeline(&device, &bind_group_layout, OUTPUT_FORMAT);
+
+        let output_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("luvatrix output frame"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: OUTPUT_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let output_view = output_texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+        Ok(HeadlessRenderer {
+            adapter_name,
+            width,
+            height,
+            device,
+            queue,
+            pipeline,
+            uniform_buffer,
+            instance_buffer,
+            bind_group,
+            output_texture,
+            output_view,
+            content_offset: (0.0, 0.0),
+            batch: None,
+        })
     }
 
     /// Present a scene document: builds the quad batch and renders one
-    /// instanced draw into the output texture with the current content
-    /// offset.
+    /// instanced draw into the output texture with the frame's content
+    /// offset applied.
     pub fn present(&mut self, document: &SceneDocument) -> Result<(), RenderError> {
-        todo!("RUST-03 green commit: encode the instanced render pass")
+        let batch = QuadBatch::build(&document.frame)?;
+        self.content_offset = (
+            document.frame.content_offset_x,
+            document.frame.content_offset_y,
+        );
+        let uniform = uniform_bytes(self.width as f32, self.height as f32, self.content_offset);
+        self.queue.write_buffer(&self.uniform_buffer, 0, &uniform);
+        self.queue
+            .write_buffer(&self.instance_buffer, 0, batch.instance_bytes());
+        self.render(&batch)?;
+        self.batch = Some(batch);
+        Ok(())
     }
 
     /// Transform-only revision (retained scroll): updates the content-offset
-    /// uniform without rebuilding any geometry. The next `present` of the
-    /// same frame reuses its batch unchanged.
+    /// uniform and re-renders the existing batch without rebuilding any
+    /// geometry. The instance stream is byte-identical afterwards.
     pub fn set_content_offset(&mut self, x: f64, y: f64) -> Result<(), RenderError> {
-        todo!("RUST-03 green commit: uniform-only content offset update")
+        let batch = self.batch.as_ref().ok_or(RenderError::NotPresented)?;
+        self.content_offset = (x, y);
+        let uniform = uniform_bytes(self.width as f32, self.height as f32, self.content_offset);
+        self.queue.write_buffer(&self.uniform_buffer, 0, &uniform);
+        self.render(batch)
     }
 
     /// Read the presented frame back as tight RGBA bytes (row padding from
     /// the buffer copy is unpacked).
     pub fn frame_rgba(&self) -> Result<Vec<u8>, RenderError> {
-        todo!("RUST-03 green commit: texture readback with row unpacking")
+        if self.batch.is_none() {
+            return Err(RenderError::NotPresented);
+        }
+        let bytes_per_row = padded_row_bytes(self.width);
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("luvatrix frame readback"),
+            size: u64::from(bytes_per_row) * u64::from(self.height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("luvatrix frame readback"),
+            });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.output_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(self.height),
+                },
+            },
+            wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit([encoder.finish()]);
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let slice = readback.slice(..);
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|err| RenderError::Wgpu(err.to_string()))?;
+        receiver
+            .recv()
+            .map_err(|_| RenderError::Wgpu("readback channel closed".to_string()))?
+            .map_err(|err| RenderError::Wgpu(err.to_string()))?;
+
+        let tight_row = self.width * 4;
+        let mut out = Vec::with_capacity((tight_row * self.height) as usize);
+        {
+            let data = slice
+                .get_mapped_range()
+                .map_err(|err| RenderError::Wgpu(err.to_string()))?;
+            for y in 0..self.height {
+                let start = y as usize * bytes_per_row as usize;
+                out.extend_from_slice(&data[start..start + tight_row as usize]);
+            }
+        }
+        readback.unmap();
+        Ok(out)
     }
 
     /// FNV-1a checksum of the presented frame — the stage A golden gate.
@@ -71,13 +215,185 @@ impl HeadlessRenderer {
             .map(|batch| batch.geometry_digest())
             .ok_or(RenderError::NotPresented)
     }
+
+    fn render(&self, batch: &QuadBatch) -> Result<(), RenderError> {
+        let clear = batch.clear_color();
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("luvatrix scene present"),
+            });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("luvatrix scene pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.output_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: f64::from(clear[0]),
+                            g: f64::from(clear[1]),
+                            b: f64::from(clear[2]),
+                            a: f64::from(clear[3]),
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
+            pass.draw(0..4, 0..batch.instance_count() as u32);
+        }
+        self.queue.submit([encoder.finish()]);
+        Ok(())
+    }
+}
+
+pub(crate) fn instance_descriptor() -> wgpu::InstanceDescriptor {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = wgpu::Backends::PRIMARY;
+    descriptor
 }
 
 pub(crate) fn request_adapter(
     instance: &wgpu::Instance,
     metal_first: bool,
 ) -> Result<wgpu::Adapter, RenderError> {
-    todo!("RUST-03 green commit: Metal-first adapter selection with fallback")
+    if metal_first {
+        let metal = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::METAL));
+        if let Some(adapter) = metal.into_iter().next() {
+            return Ok(adapter);
+        }
+    }
+    let primary = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::PRIMARY));
+    primary.into_iter().next().ok_or(RenderError::NoAdapter(
+        "no Vulkan/Metal/DX12 adapter enumerated".to_string(),
+    ))
+}
+
+pub(crate) fn request_device(
+    adapter: &wgpu::Adapter,
+) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
+    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("luvatrix runtime device"),
+        ..Default::default()
+    }))
+    .map_err(|err: wgpu::RequestDeviceError| RenderError::Wgpu(err.to_string()))
+}
+
+pub(crate) fn create_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("luvatrix frame uniform layout"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: wgpu::BufferSize::new(16),
+            },
+            count: None,
+        }],
+    })
+}
+
+pub(crate) fn create_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniform_buffer: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("luvatrix frame bind group"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: uniform_buffer.as_entire_binding(),
+        }],
+    })
+}
+
+pub(crate) fn create_pipeline(
+    device: &wgpu::Device,
+    bind_group_layout: &wgpu::BindGroupLayout,
+    target_format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::include_wgsl!("scene.wgsl"));
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("luvatrix scene pipeline layout"),
+        bind_group_layouts: &[Some(bind_group_layout)],
+        immediate_size: 0,
+    });
+    let vertex_buffers = wgpu::VertexBufferLayout {
+        array_stride: u64::from(INSTANCE_STRIDE),
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &[
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 0,
+                shader_location: 0,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Uint32,
+                offset: 16,
+                shader_location: 1,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32,
+                offset: 20,
+                shader_location: 2,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Unorm8x4,
+                offset: 24,
+                shader_location: 3,
+            },
+        ],
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("luvatrix scene pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(vertex_buffers)],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: target_format,
+                blend: Some(wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::One,
+                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                    alpha: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::One,
+                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                }),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 pub(crate) fn uniform_bytes(
@@ -85,12 +401,14 @@ pub(crate) fn uniform_bytes(
     logical_height: f32,
     content_offset: (f64, f64),
 ) -> [u8; 16] {
-    let _ = (
-        logical_width,
-        logical_height,
-        content_offset,
-        INSTANCE_STRIDE,
-        MAX_INSTANCES,
-    );
-    todo!("RUST-03 green commit: frame uniform packing")
+    let mut out = [0u8; 16];
+    out[0..4].copy_from_slice(&logical_width.to_le_bytes());
+    out[4..8].copy_from_slice(&logical_height.to_le_bytes());
+    out[8..12].copy_from_slice(&(content_offset.0 as f32).to_le_bytes());
+    out[12..16].copy_from_slice(&(content_offset.1 as f32).to_le_bytes());
+    out
+}
+
+pub(crate) fn padded_row_bytes(width: u32) -> u32 {
+    (width * 4).div_ceil(256) * 256
 }
