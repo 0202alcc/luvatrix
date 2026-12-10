@@ -55,6 +55,11 @@ pub struct HeadlessRenderer {
     pub(crate) assets: AssetTable,
     pub(crate) asset_key_map: std::collections::HashMap<TextureKey, String>,
     pub(crate) content_offset: (f64, f64),
+    /// The presented frame's logical pixel space, written into the frame
+    /// uniform (the shaders divide logical-space coordinates by it). The
+    /// display size lives in `width`/`height`; the two differ whenever the
+    /// app renders at a non-1:1 scale (`--render-scale`, retina backing).
+    pub(crate) frame_logical: (f32, f32),
     pub(crate) batch: Option<SceneBatch>,
     pub(crate) fonts: Option<FontLibrary>,
     pub(crate) text_pipeline: Option<TextPipeline>,
@@ -141,6 +146,7 @@ impl HeadlessRenderer {
             assets: AssetTable::new(),
             asset_key_map: std::collections::HashMap::new(),
             content_offset: (0.0, 0.0),
+            frame_logical: (width as f32, height as f32),
             batch: None,
             fonts: None,
             text_pipeline: None,
@@ -175,6 +181,14 @@ impl HeadlessRenderer {
             document.frame.content_offset_x,
             document.frame.content_offset_y,
         );
+        // The shape/image/shadow passes draw in the frame's logical space
+        // (the shaders divide coordinates by the uniform's logical size),
+        // so the uniform must carry the document's logical dims, not this
+        // renderer's display size — the two differ at any non-1:1 scale.
+        self.frame_logical = (
+            document.frame.logical_width.max(1) as f32,
+            document.frame.logical_height.max(1) as f32,
+        );
 
         let mut text_stats = PresentTextStats::default();
         if !text_nodes.is_empty() {
@@ -207,6 +221,12 @@ impl HeadlessRenderer {
                 .text_pipeline
                 .as_mut()
                 .ok_or_else(|| RenderError::Text("text pipeline missing".to_string()))?;
+            // The glyph pipeline lays out at display scale (crisp hidpi
+            // rasterization), so its uniform keeps the display dims; the
+            // content offset it receives is in logical units, which
+            // shortchanges text scroll whenever display != logical
+            // (pre-existing text-lane behavior, relayed to the RUST-04/08
+            // owners — the shape passes above are fully scale-correct).
             pipeline.write_frame_uniform(
                 &self.queue,
                 self.width as f32,
@@ -238,7 +258,11 @@ impl HeadlessRenderer {
     pub fn set_content_offset(&mut self, x: f64, y: f64) -> Result<(), RenderError> {
         let batch = self.batch.as_ref().ok_or(RenderError::NotPresented)?;
         self.content_offset = (x, y);
-        let uniform = uniform_bytes(self.width as f32, self.height as f32, self.content_offset);
+        let uniform = uniform_bytes(
+            self.frame_logical.0,
+            self.frame_logical.1,
+            self.content_offset,
+        );
         self.queue.write_buffer(&self.uniform_buffer, 0, &uniform);
         if let Some(pipeline) = self.text_pipeline.as_ref() {
             pipeline.write_frame_uniform(
@@ -287,6 +311,9 @@ impl HeadlessRenderer {
     ) -> Result<(), RenderError> {
         let batch = SceneBatch::build_from_quads(clear_rgba, quads, &self.assets)?;
         self.content_offset = (0.0, 0.0);
+        // Direct quad presents are pixel-space: the quads' destination
+        // rects already address this renderer's output size.
+        self.frame_logical = (self.width as f32, self.height as f32);
         // Direct quad presents replace the whole scene: stale text groups
         // from a prior present must not ride along.
         self.text_groups.clear();
@@ -323,7 +350,11 @@ impl HeadlessRenderer {
     /// pass plus the text draw groups, and retain the batch. Returns the
     /// text draw-call count for `last_present_stats`.
     fn finish_present(&mut self, batch: SceneBatch) -> Result<usize, RenderError> {
-        let uniform = uniform_bytes(self.width as f32, self.height as f32, self.content_offset);
+        let uniform = uniform_bytes(
+            self.frame_logical.0,
+            self.frame_logical.1,
+            self.content_offset,
+        );
         self.queue.write_buffer(&self.uniform_buffer, 0, &uniform);
         self.queue
             .write_buffer(&self.instance_buffer, 0, batch.shape_instance_bytes());
