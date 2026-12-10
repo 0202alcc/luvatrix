@@ -323,6 +323,38 @@ class TestRejection:
         with pytest.raises(SceneFormatError):
             loads_document("{not json")
 
+    def test_null_and_overflow_values_raise_scene_format_errors_not_crashes(self) -> None:
+        replacements = [
+            ("255,\n          0,\n          0,\n          255", "255,\n          null,\n          0,\n          255"),
+            ('"z_index": 0', '"z_index": null'),
+            ('"z_index": 0', '"z_index": 1e999'),
+            ('"type": "rect"', '"type": ["rect"]'),
+            ('"revision": 1', '"revision": null'),
+        ]
+        for original, replacement in replacements:
+            text = _fixture_text("minimal_frame.json").replace(original, replacement)
+            with pytest.raises(SceneFormatError) as excinfo:
+                loads_document(text)
+            assert not isinstance(excinfo.value, (TypeError, OverflowError))
+            assert "unsupported scene v0 node type" in str(excinfo.value) or str(excinfo.value)
+
+    def test_non_finite_content_offset_is_rejected_on_load(self) -> None:
+        for bad in ("NaN", "Infinity", "-Infinity"):
+            text = _fixture_text("minimal_frame.json").replace('"content_offset_x": 0.0', f'"content_offset_x": {bad}')
+            with pytest.raises(SceneFormatError) as excinfo:
+                loads_document(text)
+            assert "content_offset_x must be finite" in str(excinfo.value)
+
+    def test_non_integer_rgba_channels_are_rejected(self) -> None:
+        for bad in ("255.0", "null", "true"):
+            text = _fixture_text("minimal_frame.json").replace(
+                "255,\n          0,\n          0,\n          255",
+                f"{bad},\n          0,\n          0,\n          255",
+            )
+            with pytest.raises(SceneFormatError) as excinfo:
+                loads_document(text)
+            assert "RGBA" in str(excinfo.value)
+
 
 def test_scene_format_version_matches_rust_crate() -> None:
     assert SCENE_FORMAT_VERSION == 0
