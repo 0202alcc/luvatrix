@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+
 import pytest
 
 from luvatrix_core.core.scene_format import (
@@ -232,9 +233,13 @@ class TestDeterminism:
 
     def test_emission_has_no_dict_ordering_leaks(self) -> None:
         # Two frames built with nodes supplied in different construction
-        # orders (z-sort normalizes both) must emit identically.
+        # orders (z-sort normalizes both) must emit identically. The
+        # reordering only moves nodes with distinct z values: tied z orders
+        # (clear and shader_rect both at 0) are part of the format's stable
+        # sort, so a swap there would legitimately change the output.
         frame_one = _all_nodes_frame()
-        reversed_nodes = tuple(reversed(frame_one.nodes))
+        nodes = list(frame_one.nodes)
+        nodes.insert(0, nodes.pop())  # move the z=6 rect to the front
         frame_two = SceneFrame(
             revision=frame_one.revision,
             logical_width=frame_one.logical_width,
@@ -246,7 +251,7 @@ class TestDeterminism:
             content_offset_x=frame_one.content_offset_x,
             content_offset_y=frame_one.content_offset_y,
             retained=frame_one.retained,
-            nodes=reversed_nodes,
+            nodes=tuple(nodes),
         )
         assert dumps_document(frame_one) == dumps_document(frame_two)
 
