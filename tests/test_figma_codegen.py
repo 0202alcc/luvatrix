@@ -1,0 +1,1192 @@
+"""Figma native codegen backend tests (NATIVE-03).
+
+The codegen backend deterministically compiles the #400 typed doc model
+into a native Luvatrix app module + component tree (decision D4: the
+generated app lives at ``examples/assistant_native``; layout is
+baked-absolute per D5; constraints are absolute per D8; interactions are
+hover/click variant flips per D7). The contracts pinned here:
+
+- **Visit-order contract**: the emitted builder calls replay exactly the
+  draw stream ``draw_figma_scene`` produces for the same frame — same
+  methods, same parameters, same order — through the core SceneFrame
+  paint surface (the NATIVE-01 targets: ``image``/``shadow``/extended
+  ``text``). ``z_index`` is normalized on both sides: the mapping assigns
+  the strictly increasing submission sequence and the scene graph's
+  stable sort preserves submission order for ties, so the generated code
+  submits paints in the identical order without carrying z literals.
+- **Regeneration safety**: compiling the fixture twice is byte-identical
+  (hash golden), the committed ``examples/assistant_native`` tree IS the
+  regeneration golden, and the writer's output allowlist lets the
+  compiler write only under ``generated/`` plus ``app.toml`` — hand files
+  (``app_main.py`` and siblings) are never touched, and stale files
+  under ``generated/`` are pruned.
+- **Anchors**: every generated builder is keyed to its Figma node id;
+  screens and components carry node-id anchor comments and registries.
+- **Seams**: variant flips (D7) compile to a literal flip table; repeat
+  regions compile to #409-shaped binding seam data; assets are
+  referenced, never inlined; fonts never enter the repo (D3).
+- **No runtime doc-model dependency**: the emitted app imports nothing
+  outside its own ``generated`` package — no figma modules, no
+  eval/exec/dynamic imports, no secrets.
+
+The fixture is hand-derived from the frozen Assistant mobile page
+inventory (REST-shaped slice of frame 6492:42089 @390x844), in the same
+style as the other figma chain fixtures.
+"""
+
+from __future__ import annotations
+
+import ast
+import dataclasses
+import importlib
+import importlib.util
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+from typing import Any
+
+from luvatrix.app import App, validate_app_install
+from luvatrix_core.core.app_runtime import AppRuntime
+from luvatrix_core.core.figma_codegen import (
+    FigmaCodegenError,
+    GeneratedApp,
+    compile_figma_app,
+    write_generated_app,
+)
+from luvatrix_core.core.figma_components import build_component_library
+from luvatrix_core.core.figma_document import parse_figma_document
+from luvatrix_core.core.figma_scene import (
+    FigmaSceneStats,
+    draw_figma_scene,
+    map_figma_frame_to_scene,
+    plan_figma_frame,
+)
+from luvatrix_core.core.hdi_thread import HDIThread
+from luvatrix_core.core.scene_graph import (
+    ClearNode,
+    SceneGraphBuffer,
+    TextNode as SceneTextNode,
+)
+from luvatrix_core.core.sensor_manager import SensorManagerThread
+from luvatrix_core.core.window_matrix import WindowMatrix
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLE_DIR = ROOT / "examples" / "assistant_native"
+
+FIXTURE_APP_ID = "examples.assistant_native"
+FIXTURE_FRAME_ID = "6492:42089"
+FIXTURE_TITLE = "Assistant (mobile)"
+FIXTURE_ASSETS = {"6492:42140": "assets/icons/list-checks.svg"}
+
+# The compiler's full file set: everything lives under generated/ plus the
+# app.toml manifest. This exact set is the committed regeneration golden.
+GENERATED_FILES = (
+    "app.toml",
+    "generated/__init__.py",
+    "generated/assets.py",
+    "generated/bindings.py",
+    "generated/components.py",
+    "generated/interactions.py",
+    "generated/screens.py",
+    "generated/tokens.py",
+)
+GENERATED_PACKAGE_FILES = tuple(path for path in GENERATED_FILES if path.endswith(".py"))
+
+# Regeneration hash golden for the fixture (byte-identical generated/).
+# Pinned when the implementation landed; update it only alongside an
+# intentional fixture or emitter change.
+GOLDEN_DIGEST = "SHA256:a4b3647544f06c27d0da447f15fd0ac8caf885802552576c6353c915af592118"
+
+_BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".ttf", ".otf", ".woff", ".woff2", ".ttc"}
+
+
+# ── fixture document (REST-shaped mobile slice, hand-derived) ─────────────
+
+
+def _rgba_from_hex(hex_color: str) -> dict[str, float]:
+    value = hex_color.lstrip("#")
+    alpha = int(value[6:8], 16) / 255.0 if len(value) == 8 else 1.0
+    return {
+        "r": int(value[0:2], 16) / 255.0,
+        "g": int(value[2:4], 16) / 255.0,
+        "b": int(value[4:6], 16) / 255.0,
+        "a": alpha,
+    }
+
+
+def _solid(hex_color: str) -> dict[str, object]:
+    return {"type": "SOLID", "visible": True, "opacity": 1.0, "color": _rgba_from_hex(hex_color)}
+
+
+def _drop_shadow(offset_y: float, radius: float, spread: float) -> dict[str, object]:
+    return {
+        "type": "DROP_SHADOW",
+        "visible": True,
+        "color": _rgba_from_hex("#0000000D"),
+        "offset": {"x": 0, "y": offset_y},
+        "radius": radius,
+        "spread": spread,
+    }
+
+
+def _text_style(
+    weight: int,
+    size: float,
+    line_height: float | None,
+    letter_spacing: float = 0.0,
+    align_horizontal: str = "LEFT",
+    align_vertical: str = "CENTER",
+    auto_resize: str | None = None,
+) -> dict[str, object]:
+    style: dict[str, object] = {
+        "fontFamily": "Switzer",
+        "fontWeight": weight,
+        "fontSize": size,
+        "letterSpacing": letter_spacing,
+        "textAlignHorizontal": align_horizontal,
+        "textAlignVertical": align_vertical,
+        "textCase": "ORIGINAL",
+    }
+    if line_height is not None:
+        style["lineHeightPx"] = line_height
+    if auto_resize is not None:
+        style["textAutoResize"] = auto_resize
+    return style
+
+
+def _box(x: float, y: float, width: float, height: float) -> dict[str, object]:
+    return {"x": x, "y": y, "width": width, "height": height}
+
+
+def _node(
+    node_id: str,
+    name: str,
+    kind: str,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    **extra: Any,
+) -> dict[str, object]:
+    node: dict[str, object] = {
+        "id": node_id,
+        "name": name,
+        "type": kind,
+        "absoluteBoundingBox": _box(x, y, w, h),
+        "relativeTransform": [[1, 0, x], [0, 1, y]],
+    }
+    node.update(extra)
+    return node
+
+
+def _change_to(destination: str) -> dict[str, object]:
+    return {"type": "NODE", "destinationId": destination, "navigation": "CHANGE_TO", "transition": None}
+
+
+def _interaction(trigger: str, *actions: dict[str, object]) -> dict[str, object]:
+    return {"trigger": {"type": trigger}, "actions": list(actions)}
+
+
+def _fixture_document() -> dict[str, object]:
+    """REST-shaped slice of the Assistant mobile frame 6492:42089 @390x844.
+
+    Exercises every emission surface: solid fills, rounded fills with
+    uniform and non-uniform radii, multi-layer drop shadows, Switzer
+    typography (auto-width and wrapped), ellipses, a manifest-referenced
+    vector icon, an unmanifested vector (warn+skip), a hidden subtree, a
+    collapsed instance with D7 hover/click variant flips, a three-row
+    repeat region, and out-of-scope interactions (ON_PRESS CHANGE_TO and
+    an ON_CLICK URL) that must stay outside the flip table.
+    """
+    composer_variants = [
+        _node(
+            "6492:5010",
+            "State=Default",
+            "COMPONENT",
+            1000,
+            0,
+            36,
+            36,
+            fills=[_solid("#ffffff")],
+            cornerRadius=18,
+            children=[
+                _node("6492:5013", "icon glyph", "RECTANGLE", 1012, 12, 12, 12, fills=[_solid("#262b27")]),
+            ],
+        ),
+        _node(
+            "6492:5011",
+            "State=Hover",
+            "COMPONENT",
+            1000,
+            40,
+            36,
+            36,
+            fills=[_solid("#f1f1ea")],
+            cornerRadius=18,
+            children=[
+                _node("6492:5014", "icon glyph", "RECTANGLE", 1012, 52, 12, 12, fills=[_solid("#262b27")]),
+            ],
+        ),
+        _node(
+            "6492:5012",
+            "State=Active",
+            "COMPONENT",
+            1000,
+            80,
+            36,
+            36,
+            fills=[_solid("#ebeceb")],
+            cornerRadius=18,
+            children=[
+                _node("6492:5015", "icon glyph", "RECTANGLE", 1012, 92, 12, 12, fills=[_solid("#262b27")]),
+            ],
+        ),
+    ]
+    row_variant = _node(
+        "6492:6010",
+        "Type=Message, State=Default",
+        "COMPONENT",
+        1000,
+        200,
+        366,
+        56,
+        fills=[_solid("#ffffff")],
+        cornerRadius=8,
+        children=[
+            _node(
+                "6492:6011",
+                "title",
+                "TEXT",
+                1012,
+                210,
+                320,
+                20,
+                characters="Design review notes",
+                style=_text_style(500, 12, 20),
+                fills=[_solid("#262b27")],
+            ),
+            _node(
+                "6492:6012",
+                "meta",
+                "TEXT",
+                1012,
+                230,
+                320,
+                16,
+                characters="2m ago",
+                style=_text_style(400, 10, 16),
+                fills=[_solid("#2e343099")],
+            ),
+        ],
+    )
+    return {
+        "name": "Nomic Platform v3 (codegen fixture)",
+        "document": {
+            "id": "0:0",
+            "name": "Document",
+            "type": "DOCUMENT",
+            "children": [
+                {
+                    "id": "6492:42085",
+                    "name": "- Assistant",
+                    "type": "CANVAS",
+                    "background": [_solid("#fafaf9")],
+                    "prototypeStartNodeID": FIXTURE_FRAME_ID,
+                    "children": [
+                        _node(
+                            "6492:5001",
+                            "composer action",
+                            "COMPONENT_SET",
+                            1000,
+                            0,
+                            700,
+                            120,
+                            children=composer_variants,
+                        ),
+                        _node(
+                            "6492:6001",
+                            "list row",
+                            "COMPONENT_SET",
+                            1000,
+                            200,
+                            700,
+                            60,
+                            children=[row_variant],
+                        ),
+                        _node(
+                            FIXTURE_FRAME_ID,
+                            FIXTURE_TITLE,
+                            "FRAME",
+                            0,
+                            0,
+                            390,
+                            844,
+                            fills=[_solid("#fafaf9")],
+                            children=[
+                                _node(
+                                    "6492:42100",
+                                    "top bar",
+                                    "FRAME",
+                                    0,
+                                    0,
+                                    390,
+                                    56,
+                                    fills=[_solid("#ffffff")],
+                                    children=[
+                                        _node(
+                                            "6492:42101",
+                                            "title",
+                                            "TEXT",
+                                            24,
+                                            16,
+                                            342,
+                                            24,
+                                            characters="Assistant",
+                                            style=_text_style(600, 16, 24, -0.32, auto_resize="WIDTH_AND_HEIGHT"),
+                                            fills=[_solid("#262b27")],
+                                        ),
+                                    ],
+                                ),
+                                _node(
+                                    "6492:42110",
+                                    "greeting",
+                                    "TEXT",
+                                    24,
+                                    84,
+                                    342,
+                                    24,
+                                    characters="Good evening, Alec",
+                                    style=_text_style(600, 18, 24, -0.36, "CENTER", "CENTER", "WIDTH_AND_HEIGHT"),
+                                    fills=[_solid("#262b27")],
+                                ),
+                                _node(
+                                    "6492:42120",
+                                    "AI form container",
+                                    "FRAME",
+                                    16,
+                                    736,
+                                    358,
+                                    64,
+                                    fills=[_solid("#ffffff")],
+                                    cornerRadius=8,
+                                    effects=[_drop_shadow(4, 6, -4), _drop_shadow(10, 15, -3)],
+                                    children=[
+                                        _node(
+                                            "6492:42121",
+                                            "Ask anything",
+                                            "TEXT",
+                                            32,
+                                            752,
+                                            300,
+                                            20,
+                                            characters="Ask anything, or type @ for tools",
+                                            style=_text_style(500, 12, 20),
+                                            fills=[_solid("#2e343099")],
+                                        ),
+                                        _node(
+                                            "6492:42122",
+                                            "composer action",
+                                            "INSTANCE",
+                                            326,
+                                            750,
+                                            36,
+                                            36,
+                                            componentId="6492:5010",
+                                            fills=[],
+                                            children=[],
+                                            interactions=[
+                                                _interaction("ON_HOVER", _change_to("6492:5011")),
+                                                _interaction("ON_CLICK", _change_to("6492:5012")),
+                                            ],
+                                        ),
+                                    ],
+                                ),
+                                _node(
+                                    "6492:42130",
+                                    "badge",
+                                    "RECTANGLE",
+                                    328,
+                                    20,
+                                    48,
+                                    24,
+                                    fills=[_solid("#ca8a04")],
+                                    rectangleCornerRadii=[12, 12, 0, 0],
+                                ),
+                                _node("6492:42131", "dot", "ELLIPSE", 24, 130, 8, 8, fills=[_solid("#48816d")]),
+                                _node("6492:42140", "list-checks", "VECTOR", 24, 160, 16, 16, fills=[_solid("#262b27")]),
+                                _node(
+                                    "6492:42150",
+                                    "hidden menu",
+                                    "FRAME",
+                                    0,
+                                    200,
+                                    200,
+                                    100,
+                                    visible=False,
+                                    children=[
+                                        _node(
+                                            "6492:42151",
+                                            "menu label",
+                                            "TEXT",
+                                            12,
+                                            212,
+                                            100,
+                                            16,
+                                            characters="Hidden",
+                                            style=_text_style(400, 10, 16),
+                                            fills=[_solid("#262b27")],
+                                        ),
+                                    ],
+                                ),
+                                _node(
+                                    "6492:42159",
+                                    "list",
+                                    "FRAME",
+                                    12,
+                                    300,
+                                    366,
+                                    200,
+                                    children=[
+                                        _node(
+                                            "6492:42160",
+                                            "row 1",
+                                            "INSTANCE",
+                                            12,
+                                            300,
+                                            366,
+                                            56,
+                                            componentId="6492:6010",
+                                            fills=[],
+                                            children=[],
+                                        ),
+                                        _node(
+                                            "6492:42161",
+                                            "row 2",
+                                            "INSTANCE",
+                                            12,
+                                            364,
+                                            366,
+                                            56,
+                                            componentId="6492:6010",
+                                            fills=[],
+                                            children=[],
+                                        ),
+                                        _node(
+                                            "6492:42162",
+                                            "row 3",
+                                            "INSTANCE",
+                                            12,
+                                            428,
+                                            366,
+                                            56,
+                                            componentId="6492:6010",
+                                            fills=[],
+                                            children=[],
+                                        ),
+                                    ],
+                                ),
+                                _node(
+                                    "6492:42170",
+                                    "press chip",
+                                    "FRAME",
+                                    24,
+                                    520,
+                                    100,
+                                    32,
+                                    fills=[_solid("#ebeceb")],
+                                    interactions=[_interaction("ON_PRESS", _change_to("6492:5012"))],
+                                ),
+                                _node(
+                                    "6492:42180",
+                                    "url chip",
+                                    "FRAME",
+                                    24,
+                                    568,
+                                    100,
+                                    32,
+                                    fills=[_solid("#bec0bf")],
+                                    interactions=[
+                                        _interaction("ON_CLICK", {"type": "OPEN_URL", "url": "https://example.test"})
+                                    ],
+                                ),
+                                _node(
+                                    "6492:42190",
+                                    "unmanifested logo",
+                                    "VECTOR",
+                                    300,
+                                    160,
+                                    40,
+                                    40,
+                                    fills=[_solid("#262b27")],
+                                ),
+                            ],
+                        ),
+                    ],
+                }
+            ],
+        },
+        "components": {
+            "6492:5010": {"key": "c5010", "name": "State=Default", "componentSetId": "6492:5001"},
+            "6492:5011": {"key": "c5011", "name": "State=Hover", "componentSetId": "6492:5001"},
+            "6492:5012": {"key": "c5012", "name": "State=Active", "componentSetId": "6492:5001"},
+            "6492:6010": {"key": "c6010", "name": "Type=Message, State=Default", "componentSetId": "6492:6001"},
+        },
+        "componentSets": {
+            "6492:5001": {"key": "s5001", "name": "composer action"},
+            "6492:6001": {"key": "s6001", "name": "list row"},
+        },
+    }
+
+
+# ── helpers ────────────────────────────────────────────────────────────────
+
+
+class _NoopHDISource:
+    def poll(self, window_active: bool, ts_ns: int) -> list[Any]:
+        return []
+
+
+class _RecordingScene:
+    """Records draw calls with the core SceneFrame capability surface.
+
+    Mirrors ``luvatrix.app.SceneFrame``'s method signatures exactly
+    (rounded_rect has no stroke params on the core target; circle and
+    text carry their full extensions) so ``draw_figma_scene``'s
+    feature-detection produces the same call set it produces for the
+    real core target.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def _record(self, name: str, **kwargs: Any) -> None:
+        self.calls.append((name, dict(kwargs)))
+
+    def rect(self, *, x: float, y: float, width: float, height: float, color: Any, z_index: int = 0) -> None:
+        self._record("rect", x=x, y=y, width=width, height=height, color=color, z_index=z_index)
+
+    def rounded_rect(
+        self,
+        *,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        radius: float,
+        color: Any,
+        z_index: int = 0,
+    ) -> None:
+        self._record(
+            "rounded_rect",
+            x=x,
+            y=y,
+            width=width,
+            height=height,
+            radius=radius,
+            color=color,
+            z_index=z_index,
+        )
+
+    def circle(
+        self,
+        *,
+        cx: float,
+        cy: float,
+        radius: float,
+        fill: Any,
+        stroke: Any = (0, 0, 0, 0),
+        stroke_width: float = 0.0,
+        z_index: int = 0,
+    ) -> None:
+        self._record(
+            "circle",
+            cx=cx,
+            cy=cy,
+            radius=radius,
+            fill=fill,
+            stroke=stroke,
+            stroke_width=stroke_width,
+            z_index=z_index,
+        )
+
+    def text(
+        self,
+        text: str,
+        *,
+        x: float,
+        y: float,
+        font_size_px: float = 14.0,
+        color: Any = (255, 255, 255, 255),
+        z_index: int = 0,
+        font_family: str | None = None,
+        max_width_px: float | None = None,
+        line_height_px: float | None = None,
+        letter_spacing_px: float = 0.0,
+        font_weight: int = 400,
+        align_horizontal: str = "LEFT",
+        align_vertical: str = "TOP",
+        box_width_px: float | None = None,
+        box_height_px: float | None = None,
+    ) -> None:
+        self._record(
+            "text",
+            text=text,
+            x=x,
+            y=y,
+            font_size_px=font_size_px,
+            color=color,
+            font_family=font_family,
+            max_width_px=max_width_px,
+            line_height_px=line_height_px,
+            letter_spacing_px=letter_spacing_px,
+            font_weight=font_weight,
+            align_horizontal=align_horizontal,
+            align_vertical=align_vertical,
+            box_width_px=box_width_px,
+            box_height_px=box_height_px,
+            z_index=z_index,
+        )
+
+    def image(
+        self,
+        asset: str,
+        *,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        opacity: float = 1.0,
+        z_index: int = 0,
+    ) -> None:
+        self._record(
+            "image",
+            asset=asset,
+            x=x,
+            y=y,
+            width=width,
+            height=height,
+            opacity=opacity,
+            z_index=z_index,
+        )
+
+    def shadow(
+        self,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        radius: float,
+        color: Any,
+        *,
+        offset_x: float = 0.0,
+        offset_y: float = 0.0,
+        blur_radius: float = 0.0,
+        spread: float = 0.0,
+        z_index: int = 0,
+    ) -> None:
+        self._record(
+            "shadow",
+            x=x,
+            y=y,
+            width=width,
+            height=height,
+            radius=radius,
+            color=color,
+            offset_x=offset_x,
+            offset_y=offset_y,
+            blur_radius=blur_radius,
+            spread=spread,
+            z_index=z_index,
+        )
+
+
+def _normalize_stream(calls: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
+    """Drop z_index: it is the submission sequence by construction."""
+    return [
+        (name, {key: value for key, value in kwargs.items() if key != "z_index"})
+        for name, kwargs in calls
+    ]
+
+
+def _fixture_root():
+    document = parse_figma_document(_fixture_document())
+    root = document.find_by_id(FIXTURE_FRAME_ID)
+    assert root is not None
+    return document, root
+
+
+def _compile_fixture() -> GeneratedApp:
+    document, _ = _fixture_root()
+    return compile_figma_app(
+        document,
+        frame_id=FIXTURE_FRAME_ID,
+        app_id=FIXTURE_APP_ID,
+        assets=FIXTURE_ASSETS,
+    )
+
+
+def _mapping(variant_overrides: dict[str, dict[str, str]] | None = None):
+    document, root = _fixture_root()
+    library = build_component_library(document)
+    return map_figma_frame_to_scene(
+        root,
+        assets=FIXTURE_ASSETS,
+        component_library=library,
+        variant_overrides=variant_overrides,
+    )
+
+
+def _plan():
+    document, root = _fixture_root()
+    library = build_component_library(document)
+    return plan_figma_frame(root, assets=FIXTURE_ASSETS, component_library=library)
+
+
+def _committed_files() -> set[Path]:
+    return {
+        path
+        for path in EXAMPLE_DIR.rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    }
+
+
+class _GeneratedModuleTestCase(unittest.TestCase):
+    """Base class that imports the committed generated package cleanly."""
+
+    def _load_generated(self, module_name: str):
+        path = str(EXAMPLE_DIR)
+        self.addCleanup(self._unload_generated)
+        if path not in sys.path:
+            sys.path.insert(0, path)
+        importlib.invalidate_caches()
+        try:
+            return importlib.import_module(f"generated.{module_name}")
+        except ImportError as exc:
+            self.fail(f"generated package missing or unloadable: {exc}")
+
+    def _unload_generated(self) -> None:
+        for name in [name for name in sys.modules if name == "generated" or name.startswith("generated.")]:
+            del sys.modules[name]
+        while str(EXAMPLE_DIR) in sys.path:
+            sys.path.remove(str(EXAMPLE_DIR))
+        importlib.invalidate_caches()
+
+
+# ── output allowlist and regeneration safety ───────────────────────────────
+
+
+class FigmaCodegenAllowlistTests(unittest.TestCase):
+    def test_compiler_emits_only_the_allowlisted_file_set(self) -> None:
+        generated = _compile_fixture()
+        paths = tuple(path for path, _ in generated.files)
+        self.assertEqual(paths, GENERATED_FILES)
+        for path in paths:
+            self.assertTrue(
+                path == "app.toml" or path.startswith("generated/"),
+                f"emitted path outside the codegen allowlist: {path}",
+            )
+
+    def test_writer_rejects_non_allowlisted_output(self) -> None:
+        for rogue in ("app_main.py", "secrets.py", "generated/../evil.py", "/etc/evil.py", "assets/icon.png"):
+            with tempfile.TemporaryDirectory() as tmp:
+                app = GeneratedApp(
+                    app_id="examples.bad",
+                    frame_id="6492:1",
+                    files=((rogue, "evil"),),
+                    stats=FigmaSceneStats(),
+                    warnings=(),
+                    logical_size=(1, 1),
+                )
+                with self.assertRaises(FigmaCodegenError, msg=rogue):
+                    write_generated_app(app, Path(tmp))
+                written = [str(path.relative_to(tmp)) for path in Path(tmp).rglob("*") if path.is_file()]
+                self.assertEqual(written, [], msg=rogue)
+
+    def test_regeneration_is_byte_identical(self) -> None:
+        first = _compile_fixture()
+        second = _compile_fixture()
+        self.assertEqual(first.files, second.files)
+        self.assertEqual(first.digest, second.digest)
+        self.assertEqual(first.digest, GOLDEN_DIGEST)
+        with tempfile.TemporaryDirectory() as tmp_a, tempfile.TemporaryDirectory() as tmp_b:
+            write_generated_app(first, Path(tmp_a))
+            write_generated_app(second, Path(tmp_b))
+            for relpath in GENERATED_FILES:
+                text_a = (Path(tmp_a) / relpath).read_text(encoding="utf-8")
+                text_b = (Path(tmp_b) / relpath).read_text(encoding="utf-8")
+                self.assertEqual(text_a, text_b, msg=relpath)
+
+    def test_committed_example_is_the_regeneration_golden(self) -> None:
+        generated = _compile_fixture()
+        expected = {EXAMPLE_DIR / "app_main.py"} | {EXAMPLE_DIR / relpath for relpath in GENERATED_FILES}
+        self.assertEqual(
+            _committed_files(),
+            expected,
+            "example tree must contain only hand + generated files",
+        )
+        for relpath, text in generated.files:
+            self.assertEqual((EXAMPLE_DIR / relpath).read_text(encoding="utf-8"), text, msg=relpath)
+
+    def test_write_preserves_hand_files_and_prunes_stale_generated_files(self) -> None:
+        generated = _compile_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "assistant_native"
+            work.mkdir()
+            (work / "app_main.py").write_text("HAND SEAM SENTINEL\n", encoding="utf-8")
+            (work / "hand_helpers.py").write_text("HAND HELPER SENTINEL\n", encoding="utf-8")
+            stale = work / "generated"
+            stale.mkdir()
+            (stale / "stale_screen.py").write_text("STALE\n", encoding="utf-8")
+            (work / "app.toml").write_text('app_id = "stale"\n', encoding="utf-8")
+
+            write_generated_app(generated, work)
+
+            self.assertEqual((work / "app_main.py").read_text(encoding="utf-8"), "HAND SEAM SENTINEL\n")
+            self.assertEqual((work / "hand_helpers.py").read_text(encoding="utf-8"), "HAND HELPER SENTINEL\n")
+            self.assertFalse((stale / "stale_screen.py").exists())
+            for relpath, text in generated.files:
+                self.assertEqual((work / relpath).read_text(encoding="utf-8"), text, msg=relpath)
+
+
+# ── anchors, seams, and emitted content ─────────────────────────────────────
+
+
+class FigmaCodegenEmissionTests(_GeneratedModuleTestCase):
+    def test_screen_and_component_registries_carry_node_id_anchors(self) -> None:
+        screens = self._load_generated("screens")
+        components = self._load_generated("components")
+        self.assertEqual(screens.SCREENS, {FIXTURE_FRAME_ID: screens.build_screen})
+        self.assertEqual(screens.SCREEN_NODE_IDS, {"build_screen": FIXTURE_FRAME_ID})
+        self.assertEqual(screens.LOGICAL_SIZE, (390, 844))
+        expected_builders = {
+            "build_composer_action__6492_42122": "6492:42122",
+            "build_composer_action__6492_42122__state_default": "6492:42122",
+            "build_composer_action__6492_42122__state_hover": "6492:42122",
+            "build_composer_action__6492_42122__state_active": "6492:42122",
+            "build_row_1__6492_42160": "6492:42160",
+            "build_row_2__6492_42161": "6492:42161",
+            "build_row_3__6492_42162": "6492:42162",
+        }
+        self.assertEqual(components.BUILDER_NODE_IDS, expected_builders)
+        document, _ = _fixture_root()
+        doc_ids = {node.id for node in document.root.walk()}
+        for node_id in components.BUILDER_NODE_IDS.values():
+            self.assertIn(node_id, doc_ids)
+
+    def test_every_painted_node_is_anchored_in_emitted_sources(self) -> None:
+        # The expected anchor set is every node painted by ANY compiled
+        # stream: the default mapping plus one mapping per D7 flip variant.
+        plan = _plan()
+        expected_ids = {paint.source.id.removesuffix(":expanded") for paint in plan.paints}
+        interactions = self._load_generated("interactions")
+        for instance_id, flips in interactions.VARIANT_FLIPS.items():
+            for variant_key in flips.values():
+                properties = dict(part.split("=", 1) for part in variant_key.split(", "))
+                document, root = _fixture_root()
+                override_plan = plan_figma_frame(
+                    root,
+                    assets=FIXTURE_ASSETS,
+                    component_library=build_component_library(document),
+                    variant_overrides={instance_id: properties},
+                )
+                expected_ids |= {
+                    paint.source.id.removesuffix(":expanded") for paint in override_plan.paints
+                }
+        self.assertTrue(expected_ids)
+        generated = _compile_fixture()
+        sources = "\n".join(
+            text
+            for path, text in generated.files
+            if path in ("generated/screens.py", "generated/components.py")
+        )
+        anchor_ids = {
+            line.split("`")[1]
+            for line in sources.splitlines()
+            if line.strip().startswith("# figma `")
+        }
+        self.assertEqual(expected_ids, anchor_ids)
+        document, _ = _fixture_root()
+        doc_ids = {node.id for node in document.root.walk()}
+        self.assertTrue(anchor_ids.issubset(doc_ids), f"anchors referencing unknown nodes: {anchor_ids - doc_ids}")
+
+    def test_variant_flip_table_is_d7_scoped(self) -> None:
+        interactions = self._load_generated("interactions")
+        self.assertEqual(
+            interactions.VARIANT_FLIPS,
+            {"6492:42122": {"ON_HOVER": "State=Hover", "ON_CLICK": "State=Active"}},
+        )
+        self.assertEqual(interactions.FLIP_TARGET_BOXES, {"6492:42122": (326.0, 750.0, 36.0, 36.0)})
+
+    def test_repeat_region_binding_seam_matches_binding_conventions(self) -> None:
+        bindings = self._load_generated("bindings")
+        self.assertEqual(
+            bindings.REPEAT_REGIONS,
+            {
+                "6492:42159": {
+                    "component_set_id": "6492:6001",
+                    "template_instance_id": "6492:42160",
+                    "row_width": 366.0,
+                    "row_height": 56.0,
+                    "pitch": 64.0,
+                    "fields": ("title", "meta"),
+                }
+            },
+        )
+
+    def test_assets_are_referenced_not_inlined(self) -> None:
+        assets = self._load_generated("assets")
+        self.assertEqual(assets.ASSET_REFS, FIXTURE_ASSETS)
+        self.assertEqual(assets.ASSET_IDS, ("assets/icons/list-checks.svg",))
+        generated = _compile_fixture()
+        for path, text in generated.files:
+            if path.endswith(".py"):
+                self.assertNotIn("rgba=", text, msg=path)
+                self.assertNotIn("base64", text.lower(), msg=path)
+        for path in _committed_files():
+            self.assertNotIn(path.suffix.lower(), _BINARY_SUFFIXES, msg=str(path))
+
+    def test_stats_and_warnings_match_the_scene_mapping(self) -> None:
+        generated = _compile_fixture()
+        mapping = _mapping()
+        self.assertEqual(dataclasses.asdict(generated.stats), dataclasses.asdict(mapping.stats))
+        self.assertEqual(generated.warnings, mapping.warnings)
+        self.assertEqual(
+            dataclasses.asdict(mapping.stats),
+            {
+                "rects": 4,
+                "rounded_rects": 6,
+                "circles": 1,
+                "texts": 9,
+                "images": 1,
+                "shadows": 2,
+                "skipped_hidden": 2,
+                "skipped_unsupported": 1,
+            },
+        )
+
+    def test_tokens_constants_match_mapping_paints(self) -> None:
+        tokens = self._load_generated("tokens")
+        mapping = _mapping()
+        color_values = {getattr(node, "color_rgba", None) for node in mapping.frame.nodes}
+        color_values |= {
+            fill
+            for node in mapping.frame.nodes
+            for fill in (getattr(node, "fill_rgba", None), getattr(node, "stroke_rgba", None))
+            if fill is not None
+        }
+        color_values.discard(None)
+        token_colors = {
+            value
+            for name, value in vars(tokens).items()
+            if name.startswith("COLOR_") and isinstance(value, tuple)
+        }
+        self.assertTrue(color_values.issubset(token_colors), color_values - token_colors)
+        self.assertEqual(tokens.CLEAR_COLOR, (250, 250, 249, 255))
+        font_values = {
+            value
+            for name, value in vars(tokens).items()
+            if name.startswith("FONT_") and isinstance(value, tuple)
+        }
+        expected_fonts = {
+            (node.font_family, node.font_weight, node.font_size_px, node.line_height_px, node.letter_spacing_px)
+            for node in mapping.frame.nodes
+            if isinstance(node, SceneTextNode)
+        }
+        self.assertEqual(expected_fonts, font_values)
+
+    def test_change_to_target_outside_the_instance_set_is_skipped_with_warning(self) -> None:
+        document_data = _fixture_document()
+        canvas = document_data["document"]["children"][0]
+        frame = canvas["children"][2]
+        composer = frame["children"][2]["children"][1]
+        composer["interactions"].append(_interaction("ON_CLICK", _change_to("6492:6010")))
+        document = parse_figma_document(document_data)
+        generated = compile_figma_app(
+            document,
+            frame_id=FIXTURE_FRAME_ID,
+            app_id=FIXTURE_APP_ID,
+            assets=FIXTURE_ASSETS,
+        )
+        interactions_source = dict(generated.files)["generated/interactions.py"]
+        self.assertNotIn('"6492:42170"', interactions_source)
+        self.assertTrue(
+            any("6492:6010" in warning for warning in generated.warnings),
+            generated.warnings,
+        )
+        # The resolvable flips for the instance survive the skipped target.
+        self.assertIn("'ON_HOVER': 'State=Hover'", interactions_source)
+        self.assertIn("'ON_CLICK': 'State=Active'", interactions_source)
+
+
+# ── visit-order contract (the oracle is draw_figma_scene) ──────────────────
+
+
+class FigmaCodegenVisitOrderTests(_GeneratedModuleTestCase):
+    def test_emitted_stream_matches_scene_mapping(self) -> None:
+        screens = self._load_generated("screens")
+        oracle = _RecordingScene()
+        draw_figma_scene(oracle, _mapping())
+        emitted = _RecordingScene()
+        screens.build_screen(emitted)
+        self.assertEqual(_normalize_stream(emitted.calls), _normalize_stream(oracle.calls))
+
+    def test_variant_choice_stream_matches_mapping_with_overrides(self) -> None:
+        screens = self._load_generated("screens")
+        for variant_key, props in (
+            ("State=Hover", {"State": "Hover"}),
+            ("State=Active", {"State": "Active"}),
+        ):
+            oracle = _RecordingScene()
+            draw_figma_scene(oracle, _mapping(variant_overrides={"6492:42122": props}))
+            emitted = _RecordingScene()
+            screens.build_screen(emitted, variant_choices={"6492:42122": variant_key})
+            self.assertEqual(
+                _normalize_stream(emitted.calls),
+                _normalize_stream(oracle.calls),
+                msg=variant_key,
+            )
+
+    def test_unknown_variant_choice_is_rejected(self) -> None:
+        screens = self._load_generated("screens")
+        with self.assertRaises(ValueError):
+            screens.build_screen(_RecordingScene(), variant_choices={"6492:42122": "State=Nope"})
+
+    def test_scene_end_to_end_nodes_match_mapping(self) -> None:
+        screens = self._load_generated("screens")
+        ctx = AppRuntime(
+            matrix=WindowMatrix(390, 844),
+            hdi=HDIThread(source=_NoopHDISource()),
+            sensor_manager=SensorManagerThread(providers={}),
+        ).build_context({"window.write"})
+        ctx.scene_buffer = SceneGraphBuffer()
+        app = App()
+        app.init(ctx)
+        with app.frame(clear=screens.CLEAR_COLOR, retained=True) as frame:
+            screens.build_screen(frame)
+        latest = ctx.scene_buffer.latest_frame()
+        assert latest is not None
+
+        mapping = _mapping()
+        self.assertEqual(screens.CLEAR_COLOR, mapping.frame.nodes[0].color_rgba)
+        clear_node = next(node for node in latest.nodes if isinstance(node, ClearNode))
+        self.assertEqual(clear_node.color_rgba, mapping.frame.nodes[0].color_rgba)
+        expected = tuple(
+            dataclasses.replace(node, z_index=0)
+            for node in mapping.frame.nodes
+            if not isinstance(node, ClearNode)
+        )
+        actual = tuple(
+            dataclasses.replace(node, z_index=0)
+            for node in latest.nodes
+            if not isinstance(node, ClearNode)
+        )
+        self.assertEqual(actual, expected)
+
+
+# ── emitted-code safety and the committed example app ─────────────────────
+
+
+class FigmaCodegenSafetyTests(_GeneratedModuleTestCase):
+    def test_emitted_sources_have_no_runtime_doc_model_dependency(self) -> None:
+        allowed_modules = {"assets", "bindings", "components", "interactions", "screens", "tokens"}
+        for relpath in GENERATED_PACKAGE_FILES:
+            source = (EXAMPLE_DIR / relpath).read_text(encoding="utf-8")
+            for node in ast.walk(ast.parse(source)):
+                if isinstance(node, ast.Import):
+                    self.fail(f"{relpath}: absolute import in generated code: {ast.dump(node)}")
+                if isinstance(node, ast.ImportFrom):
+                    self.assertEqual(node.level, 1, f"{relpath}: only package-relative imports allowed")
+                    if node.module is None:
+                        self.assertLessEqual({alias.name for alias in node.names}, allowed_modules, relpath)
+                    else:
+                        self.assertIn(node.module, allowed_modules, relpath)
+
+    def test_emitted_sources_contain_no_dynamic_code_or_secret_access(self) -> None:
+        forbidden_calls = {"eval", "exec", "compile", "__import__", "open", "system", "popen"}
+        for relpath in GENERATED_PACKAGE_FILES:
+            source = (EXAMPLE_DIR / relpath).read_text(encoding="utf-8")
+            for node in ast.walk(ast.parse(source)):
+                if isinstance(node, ast.Call):
+                    func = node.func
+                    name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+                    self.assertNotIn(name, forbidden_calls, f"{relpath}: forbidden call {name}")
+                if isinstance(node, ast.Attribute) and node.attr == "environ":
+                    self.fail(f"{relpath}: environment access in generated code")
+
+    def test_generated_app_passes_headless_validation(self) -> None:
+        validation = validate_app_install(EXAMPLE_DIR, render="headless")
+        self.assertTrue(validation.ok)
+
+    def test_generated_app_manifest_declares_native_scene_surface(self) -> None:
+        manifest = tomllib.loads((EXAMPLE_DIR / "app.toml").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["app_id"], FIXTURE_APP_ID)
+        self.assertEqual(manifest["protocol_version"], "3")
+        self.assertEqual(manifest["entrypoint"], "app_main:create")
+        self.assertEqual(manifest["required_capabilities"], ["window.write"])
+        self.assertEqual(manifest["display"]["native_width"], 390)
+        self.assertEqual(manifest["display"]["native_height"], 844)
+        self.assertEqual(manifest["display"]["title"], FIXTURE_TITLE)
+        self.assertEqual(manifest["render"]["preferred"], "scene")
+
+    def test_hand_seam_entrypoint_loads_and_renders_one_frame(self) -> None:
+        spec = importlib.util.spec_from_file_location(
+            "assistant_native_app_main_test", EXAMPLE_DIR / "app_main.py"
+        )
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.addCleanup(self._unload_generated)
+        try:
+            app_object = module.create()
+        except ImportError as exc:
+            self.fail(f"hand seam entrypoint failed to load: {exc}")
+        ctx = AppRuntime(
+            matrix=WindowMatrix(390, 844),
+            hdi=HDIThread(source=_NoopHDISource()),
+            sensor_manager=SensorManagerThread(providers={}),
+        ).build_context({"window.write"})
+        ctx.scene_buffer = SceneGraphBuffer()
+        app_object.init(ctx)
+        app_object.loop(ctx, 1.0 / 60.0)
+        latest = ctx.scene_buffer.latest_frame()
+        assert latest is not None
+        self.assertTrue(latest.nodes)
+        app_object.loop(ctx, 1.0 / 60.0)  # retained revision tick
+        app_object.stop(ctx)
+
+    def test_cli_validate_app_headless_passes(self) -> None:
+        result = subprocess.run(
+            [sys.executable, "main.py", "validate-app", str(EXAMPLE_DIR), "--render", "headless"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+
+
+# ── compiler input boundaries ───────────────────────────────────────────────
+
+
+class FigmaCodegenBoundaryTests(unittest.TestCase):
+    def test_unknown_frame_id_is_rejected(self) -> None:
+        document, _ = _fixture_root()
+        with self.assertRaises(FigmaCodegenError):
+            compile_figma_app(document, frame_id="nope:1", app_id=FIXTURE_APP_ID)
+
+    def test_non_frame_root_is_rejected(self) -> None:
+        document, _ = _fixture_root()
+        with self.assertRaises(FigmaCodegenError):
+            compile_figma_app(document, frame_id="6492:42110", app_id=FIXTURE_APP_ID)
+
+    def test_empty_app_id_is_rejected(self) -> None:
+        document, _ = _fixture_root()
+        with self.assertRaises(FigmaCodegenError):
+            compile_figma_app(document, frame_id=FIXTURE_FRAME_ID, app_id="")
+
+
+if __name__ == "__main__":
+    unittest.main()

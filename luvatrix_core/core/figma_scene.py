@@ -11,6 +11,16 @@ asset manifest as :class:`ImageNode` (no vector re-implementation).
 target, feature-detecting image/shadow/spacing support like the web
 shim's ``SceneFrame.image`` convention.
 
+The walk itself lives in :func:`plan_figma_frame` (the shared visit-order
+contract): it returns a :class:`FigmaScenePlan` of anchored paints —
+each typed scene node paired with the doc-model node that produced it
+(``ScenePaint.source``) and the outermost expanded instance owning it
+(``ScenePaint.origin_id``, empty for root-level paints). The runtime
+mapping consumes the plan to build a :class:`SceneFrame`; the native
+codegen backend (``figma_codegen``) consumes the same plan to emit the
+identical draw calls as Python source, so visit order is shared by
+construction, not re-implemented.
+
 Coordinates are normalized to the mapping root's ``absoluteBoundingBox``
 origin; hidden subtrees and unsupported vector shapes are skipped with
 warnings and counted in :class:`FigmaSceneStats`. ``text_boxes`` carries
@@ -48,9 +58,12 @@ from .scene_graph import (
 
 __all__ = [
     "FigmaSceneMapping",
+    "FigmaScenePlan",
     "FigmaSceneStats",
+    "ScenePaint",
     "draw_figma_scene",
     "map_figma_frame_to_scene",
+    "plan_figma_frame",
 ]
 
 RgbBytes = tuple[int, int, int, int]
@@ -78,6 +91,34 @@ class FigmaSceneStats:
     shadows: int = 0
     skipped_hidden: int = 0
     skipped_unsupported: int = 0
+
+
+@dataclass(frozen=True)
+class ScenePaint:
+    """One typed scene draw with its doc-model anchor.
+
+    ``source`` is the Figma node whose paint produced ``node`` (synthetic
+    expanded/row frames carry their derived ids, e.g. ``6492:1:expanded``).
+    ``origin_id`` names the outermost collapsed-instance expansion that
+    owns the paint — empty when the paint comes from the frame itself —
+    so consumers can group paints per component unit. ``kind_key`` is the
+    :class:`FigmaSceneStats` bucket the paint counted under.
+    """
+
+    source: FigmaNode
+    node: Any
+    kind_key: str
+    origin_id: str = ""
+
+
+@dataclass(frozen=True)
+class FigmaScenePlan:
+    clear_color: RgbBytes
+    logical_size: tuple[int, int]
+    paints: tuple[ScenePaint, ...] = ()
+    stats: FigmaSceneStats = field(default_factory=FigmaSceneStats)
+    warnings: tuple[str, ...] = ()
+    text_boxes: tuple[tuple[float, float, float, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -114,7 +155,7 @@ def _subtree_size(node: FigmaNode) -> int:
     return 1 + sum(_subtree_size(child) for child in node.children)
 
 
-def map_figma_frame_to_scene(
+def plan_figma_frame(
     root: FrameNode | InstanceNode,
     *,
     width: int | None = None,
@@ -123,20 +164,14 @@ def map_figma_frame_to_scene(
     assets: Mapping[str, str] | None = None,
     component_library: Any | None = None,
     variant_overrides: Mapping[str, Mapping[str, str]] | None = None,
-    repeat_bindings: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
-) -> FigmaSceneMapping:
-    """Map a Figma frame (or instance) subtree into a SceneFrame of primitives.
+    repeat_bindings: "Mapping[str, Any]" | None = None,
+) -> FigmaScenePlan:
+    """Walk a frame subtree in paint order and return its anchored paints.
 
-    ``component_library`` (from ``figma_components.build_component_library``)
-    expands collapsed instances — instances whose dump provides no
-    children — into their selected component variant subtree; instances
-    that already carry children keep them. ``variant_overrides`` maps an
-    instance node id to render-time variant properties (e.g.
-    ``{"State": "Hover"}``) for state switching at draw time.
-    ``repeat_bindings`` maps a region node id (frame or slot) to bound
-    records; the region's template instance sequence is replaced by one
-    expanded, text-bound row per record (see
-    ``docs/figma_binding_conventions.md``).
+    Shared visit-order contract for the runtime mapping
+    (:func:`map_figma_frame_to_scene`) and the native codegen backend:
+    both consume this plan, so the emitted draw sequence is identical by
+    construction. Parameters mirror :func:`map_figma_frame_to_scene`.
     """
     if not isinstance(root, (FrameNode, InstanceNode)):
         raise ValueError("mapping root must be a FRAME or INSTANCE node")
@@ -159,19 +194,19 @@ def map_figma_frame_to_scene(
     if clear is not None:
         clear_color = tuple(int(channel) for channel in clear)  # type: ignore[assignment]
 
-    nodes: list[Any] = [ClearNode(color_rgba=clear_color)]
     stats = FigmaSceneStats()
     warnings: list[str] = []
     text_boxes: list[tuple[float, float, float, float]] = []
+    paints: list[ScenePaint] = []
     next_z = 1
 
-    def emit(node: Any, kind_key: str) -> None:
+    def emit(node: Any, kind_key: str, source: FigmaNode, origin_id: str) -> None:
         nonlocal next_z
-        nodes.append(node)
+        paints.append(ScenePaint(source=source, node=node, kind_key=kind_key, origin_id=origin_id))
         setattr(stats, kind_key, getattr(stats, kind_key) + 1)
         next_z += 1
 
-    def visit(node: FigmaNode) -> None:
+    def visit(node: FigmaNode, origin_id: str = "") -> None:
         nonlocal next_z
         if not node.visible:
             stats.skipped_hidden += _subtree_size(node)
@@ -191,6 +226,8 @@ def map_figma_frame_to_scene(
             emit(
                 ImageNode(image_id=asset, x=x, y=y, width=width_px, height=height_px, z_index=next_z),
                 "images",
+                node,
+                origin_id,
             )
             return
 
@@ -198,7 +235,7 @@ def map_figma_frame_to_scene(
             requested = (variant_overrides or {}).get(node.id) if variant_overrides else None
             expanded = component_library.expand_instance(node, requested)
             if expanded is not None:
-                visit(expanded)
+                visit(expanded, node.id if not origin_id else origin_id)
                 return
             # Unresolvable instance: fall through to its own paints below.
 
@@ -227,10 +264,12 @@ def map_figma_frame_to_scene(
                     box_height_px=height_px if height_px > 0 else None,
                 ),
                 "texts",
+                node,
+                origin_id,
             )
             text_boxes.append((x, y, width_px, height_px))
             for child in node.children:
-                visit(child)
+                visit(child, origin_id)
             return
 
         if node.kind in _VECTOR_ONLY_KINDS:
@@ -254,16 +293,18 @@ def map_figma_frame_to_scene(
                     z_index=next_z,
                 ),
                 "circles",
+                node,
+                origin_id,
             )
             return
 
         if not isinstance(node, PaintedNode):
             # Slots, sections, component sets, and canvases are pure
             # containers in this mapping; recurse into children only.
-            if render_repeat_rows(node):
+            if render_repeat_rows(node, origin_id):
                 return
             for child in node.children:
-                visit(child)
+                visit(child, origin_id)
             return
 
         # Rect-like painted nodes: FRAME, GROUP, INSTANCE, COMPONENT, RECTANGLE.
@@ -301,6 +342,8 @@ def map_figma_frame_to_scene(
                     z_index=next_z,
                 ),
                 "shadows",
+                node,
+                origin_id,
             )
 
         if fill is not None:
@@ -323,45 +366,95 @@ def map_figma_frame_to_scene(
                         stroke_width=stroke_width if stroke is not None else 0.0,
                     ),
                     "rounded_rects",
+                    node,
+                    origin_id,
                 )
             else:
                 emit(
                     RectNode(x=x, y=y, width=width_px, height=height_px, color_rgba=color, z_index=next_z),
                     "rects",
+                    node,
+                    origin_id,
                 )
 
-        if render_repeat_rows(node):
+        if render_repeat_rows(node, origin_id):
             return
         for child in node.children:
-            visit(child)
+            visit(child, origin_id)
 
-    def render_repeat_rows(node: FigmaNode) -> bool:
+    def render_repeat_rows(node: FigmaNode, origin_id: str) -> bool:
         if not repeat_bindings or node.id not in repeat_bindings or component_library is None:
             return False
         bound_rows = bind_repeat_region(node, repeat_bindings[node.id], component_library)
         if bound_rows is None:
             return False
         for row in bound_rows:
-            visit(row)
+            visit(row, origin_id)
         return True
 
     for child in root.children:
         visit(child)
 
+    return FigmaScenePlan(
+        clear_color=clear_color,
+        logical_size=(logical_width, logical_height),
+        paints=tuple(paints),
+        stats=stats,
+        warnings=tuple(warnings),
+        text_boxes=tuple(text_boxes),
+    )
+
+
+def map_figma_frame_to_scene(
+    root: FrameNode | InstanceNode,
+    *,
+    width: int | None = None,
+    height: int | None = None,
+    clear: RgbBytes | None = None,
+    assets: Mapping[str, str] | None = None,
+    component_library: Any | None = None,
+    variant_overrides: Mapping[str, Mapping[str, str]] | None = None,
+    repeat_bindings: "Mapping[str, Any]" | None = None,
+) -> FigmaSceneMapping:
+    """Map a Figma frame (or instance) subtree into a SceneFrame of primitives.
+
+    ``component_library`` (from ``figma_components.build_component_library``)
+    expands collapsed instances — instances whose dump provides no
+    children — into their selected component variant subtree; instances
+    that already carry children keep them. ``variant_overrides`` maps an
+    instance node id to render-time variant properties (e.g.
+    ``{"State": "Hover"}``) for state switching at draw time.
+    ``repeat_bindings`` maps a region node id (frame or slot) to bound
+    records; the region's template instance sequence is replaced by one
+    expanded, text-bound row per record (see
+    ``docs/figma_binding_conventions.md``).
+    """
+    plan = plan_figma_frame(
+        root,
+        width=width,
+        height=height,
+        clear=clear,
+        assets=assets,
+        component_library=component_library,
+        variant_overrides=variant_overrides,
+        repeat_bindings=repeat_bindings,
+    )
+    nodes: list[Any] = [ClearNode(color_rgba=plan.clear_color)]
+    nodes.extend(paint.node for paint in plan.paints)
     frame = SceneFrame(
         revision=1,
-        logical_width=logical_width,
-        logical_height=logical_height,
-        display_width=logical_width,
-        display_height=logical_height,
+        logical_width=plan.logical_size[0],
+        logical_height=plan.logical_size[1],
+        display_width=plan.logical_size[0],
+        display_height=plan.logical_size[1],
         ts_ns=0,
         nodes=tuple(nodes),
     )
     return FigmaSceneMapping(
         frame=frame,
-        stats=stats,
-        warnings=tuple(warnings),
-        text_boxes=tuple(text_boxes),
+        stats=plan.stats,
+        warnings=plan.warnings,
+        text_boxes=plan.text_boxes,
     )
 
 
