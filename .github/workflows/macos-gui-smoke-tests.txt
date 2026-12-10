@@ -15,14 +15,16 @@
 # pytest note: pytest stays uninstalled in this step. The pytest-importing
 # modules either also need torch or contain no unittest.TestCase (pytest-
 #   style functions only, "NO TESTS RAN"), so `--with pytest` widens nothing
-#   under `python -m unittest`. The rust-lane suites
-#   (test_runtime_bridge, test_rust_parity_gate) are pytest-style and run
-#   in the workflow's dedicated rust steps instead.
+# under `python -m unittest`. The rust-lane suites
+# (test_runtime_bridge, test_rust_parity_gate) are pytest-style and run
+# in the workflow's dedicated rust steps instead.
 #
 # Merge-union note: branches may carry divergent lists (e.g. the Metal
 # branch keeps its own Metal-side modules). When this file's changes
 # merge, UNION the lists: keep every module that satisfies the rule on
 # either side, prune only modules that no longer exist in the tree.
+# This list is the fold-back union of the NATIVE-03 CI-fix list and the
+# rust-lane list (test_input_sensor_logger_app returns at fold-back).
 test_accel_backends
 test_android_boot_config
 test_android_bootstrap
@@ -32,6 +34,7 @@ test_android_runner
 test_android_scene_target
 test_android_sensors
 test_android_vulkan_target
+test_assistant_native_app
 test_audit_sink
 test_coordinates
 test_debug_bundle
@@ -46,9 +49,12 @@ test_debug_replay
 test_debug_screenshot
 test_demo_app_protocol_example
 test_energy_safety
+test_figma_assets
 test_figma_binding
+test_figma_codegen
 test_figma_components
 test_figma_document
+test_figma_export_tool
 test_figma_import
 test_figma_interactions
 test_figma_refresh
@@ -58,6 +64,7 @@ test_figma_variables
 test_frame_rate_controller
 test_full_suite_interactive_example
 test_hdi_thread
+test_input_sensor_logger_app
 test_interaction_work_scheduler
 test_ios_hdi_source
 test_ios_high_refresh_config
@@ -77,6 +84,7 @@ test_luvatrix_ui_table
 test_luvatrix_ui_text_renderer
 test_luvatrix_ui_theme
 test_m008_perf_gate
+test_macos_gui_smoke_workflow
 test_macos_hdi_source
 test_macos_metal_scene_target
 test_macos_sensors

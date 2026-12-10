@@ -4,14 +4,17 @@
 # or rule explicitly, and must document why each is a false positive with
 # an owner and follow-up.
 #
-# Finding: gitleaks `generic-api-key` matched
-# `file_key="m1yknwVYuQ3ICs0PPxIdRt"` in tests/test_figma_refresh.py
-# (commit af38e33, lines 121 and 253). The value is the *public Figma
-# file key* of the Nomic Platform v3 design file — an identifier that
-# appears in ordinary Figma URLs, not a credential. The read-only
-# personal access token used by the live refresh path is only ever read
-# at runtime from the FIGMA_TOKEN environment variable and never
-# appears in this repository.
+# Finding: gitleaks `generic-api-key` matched the `file_key=` fixture
+# assignment in tests/test_figma_refresh.py (commit af38e33, lines 121
+# and 253). The value is the *public Figma file key* of the Nomic
+# Platform v3 design file — an identifier that appears in ordinary
+# Figma URLs, not a credential. (The literal value is deliberately not
+# re-embedded here: every CI head since the allowlist landed has
+# passed the scan with the fingerprints below, and repeating the exact
+# string could raise a fresh finding the pinned fingerprints do not
+# cover.) The read-only personal access token used by the live refresh
+# path is only ever read at runtime from the FIGMA_TOKEN environment
+# variable and never appears in this repository.
 #
 # These two fingerprints are historical: the flagged commit is already
 # pushed and the repository's history is append-only, so the lines

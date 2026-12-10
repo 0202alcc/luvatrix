@@ -210,6 +210,7 @@ class AppContext:
     _backing_scale_provider: Callable[[], float] | None = field(default=None, init=False, repr=False)
     _text_measure_provider: Callable[[str, float, str | None], float] | None = field(
         default=None, init=False, repr=False)
+    _image_payloads: dict[str, object] = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.logical_width_px is None:
@@ -274,14 +275,18 @@ class AppContext:
         self._backing_scale_provider = provider
 
     def measure_text(self, text: str, *, font_size_px: float,
-                     font_family: str | None = None) -> float:
+                     font_family: str | None = None,
+                     font_weight: int = 400) -> float:
         """Rendered advance width of ``text`` at ``font_size_px`` in ``font_family``.
 
         Matches what the scene rasterizer draws on this host (same font
         resolution + fallback cascade), so apps can position carets, underlines,
         and trailing decorations at the true end of a proportional string.
-        Falls back to a mono-width heuristic when fonts are unavailable; never
-        raises into the app loop.
+        ``font_weight`` routes the measure through the same weight-hinted chain
+        the render paths use, so 500/600-weight text measures against the face
+        it actually renders with (the provider contract stays 3-arg; the
+        default path is what honors the weight). Falls back to a mono-width
+        heuristic when fonts are unavailable; never raises into the app loop.
         """
         if not text:
             return 0.0
@@ -294,7 +299,9 @@ class AppContext:
         try:
             from luvatrix_core.core import font_fallback as ff
 
-            chain = ff.get_font_chain(font_family or "Helvetica Neue", float(font_size_px))
+            chain = ff.get_font_chain(
+                font_family or "Helvetica Neue", float(font_size_px), weight=int(font_weight)
+            )
             return max(0.0, float(ff.measure_runs(ff.split_runs(chain, text))[0]))
         except Exception:  # noqa: BLE001 — fonts/PIL missing: degrade, don't crash
             return max(0.0, float(len(text)) * float(font_size_px) * 0.5)
@@ -699,6 +706,28 @@ class AppContext:
             )
         )
 
+    def register_image_payloads(self, payloads: Mapping[str, object]) -> None:
+        """Register rgba payloads for asset ids; ``draw_image`` resolves them.
+
+        Payloads are HxWx4 uint8 arrays (torch/numpy/accel) held for the
+        app lifetime; image draws without an explicit ``rgba`` resolve the
+        registered buffer, and opacity 1.0 aliases it (no clone — the
+        registry owns stable buffers). Registration enforces the HxWx4
+        shape guarantee at the automation entry point so a mis-shaped
+        payload fails here, loud and actionable, instead of inside a
+        target's paint path.
+        """
+        for asset_id, rgba in dict(payloads).items():
+            if not asset_id:
+                raise ValueError("asset id must be non-empty")
+            shape = getattr(rgba, "shape", None)
+            if shape is not None and (len(shape) != 3 or int(shape[-1]) != 4):
+                raise ValueError(
+                    f"image payload for `{asset_id}` must be HxWx4 (got shape {tuple(shape)}); "
+                    f"re-export the asset as an 8-bit RGBA PNG"
+                )
+            self._image_payloads[str(asset_id)] = rgba
+
     def draw_image(
         self,
         asset: str,
@@ -715,14 +744,18 @@ class AppContext:
 
         ``rgba`` is the HxWx4 uint8 pixel payload (torch/numpy/accel array);
         the CPU raster paints it and the Metal scene target uploads it as a
-        texture. A node without a payload is geometry-only and targets skip
-        it, so callers can feature-detect payload-backed painting. The web
-        target resolves ``asset`` ids browser-side instead.
+        texture. When ``rgba`` is None the registered payload for ``asset``
+        resolves instead (see :meth:`register_image_payloads`); a node with
+        no payload anywhere is geometry-only and targets skip it, so callers
+        can feature-detect payload-backed painting. The web target resolves
+        ``asset`` ids browser-side instead.
         """
         if not asset:
             raise ValueError("asset must be non-empty")
         if opacity < 0.0 or opacity > 1.0:
             raise ValueError("opacity must be in [0, 1]")
+        if rgba is None:
+            rgba = self._image_payloads.get(asset)
         self.add_scene_node(
             ImageNode(
                 image_id=asset,

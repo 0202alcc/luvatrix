@@ -12,10 +12,15 @@ pub mod color;
 pub mod document;
 pub mod error;
 pub mod frame;
+pub mod interactions;
 pub mod node;
 
 pub use color::Rgba;
 pub use document::{SceneDocument, SCENE_FORMAT_VERSION};
 pub use error::SceneError;
 pub use frame::{PresentationMode, SceneFrame};
+pub use interactions::{
+    ConditionalRule, FrameVariant, HitNode, InteractionEntry, Navigation, PrototypeAction,
+    PrototypeFrame, ScenePrototype, Transition, TriggerKind, VariableValue, VariantSelection,
+};
 pub use node::{AlignHorizontal, AlignVertical, SceneNode, ShaderKind};

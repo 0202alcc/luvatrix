@@ -190,6 +190,15 @@ def main() -> None:
         help="Rendering contract to use. scene enables the retained SceneFrame path when supported.",
     )
     run.add_argument(
+        "--require-scene-frames",
+        action="store_true",
+        help=(
+            "Fail the run (nonzero exit) when the scene path presented no frames. "
+            "Used by GUI smoke runs to prove real rendering; off by default so other "
+            "render targets and headless use keep their exit semantics."
+        ),
+    )
+    run.add_argument(
         "--mcp",
         action="store_true",
         help=(
