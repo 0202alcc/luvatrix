@@ -77,35 +77,7 @@ fn parse_args() -> Result<Args, String> {
 /// (or a broken arming path) must not let the smoke leg stay green with
 /// zero readback evidence.
 fn checksum_contract_met(env_armed: bool, shots: usize) -> bool {
-    // Stage-H Bugbot red stub: preserves the current always-pass
-    // behavior so the pinned contract below fails for the expected
-    // reason before the fix lands.
-    let _ = (env_armed, shots);
-    true
-}
-
-#[cfg(test)]
-mod tests {
-    use super::checksum_contract_met;
-
-    #[test]
-    fn unarmed_gate_never_requires_shots() {
-        assert!(checksum_contract_met(false, 0));
-        assert!(checksum_contract_met(false, 2));
-    }
-
-    #[test]
-    fn armed_gate_requires_the_two_shot_contract() {
-        assert!(checksum_contract_met(true, 2), "two shots satisfy the contract");
-        assert!(
-            !checksum_contract_met(true, 1),
-            "one shot means the two-shot readback never completed"
-        );
-        assert!(
-            !checksum_contract_met(true, 0),
-            "armed with zero shots is exactly the silent-failure the gate exists to catch"
-        );
-    }
+    !env_armed || shots >= 2
 }
 
 fn main() -> ExitCode {
@@ -211,5 +183,32 @@ fn build_event_loop() -> Result<winit::event_loop::EventLoop<()>, winit::error::
     #[cfg(not(target_os = "linux"))]
     {
         winit::event_loop::EventLoop::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::checksum_contract_met;
+
+    #[test]
+    fn unarmed_gate_never_requires_shots() {
+        assert!(checksum_contract_met(false, 0));
+        assert!(checksum_contract_met(false, 2));
+    }
+
+    #[test]
+    fn armed_gate_requires_the_two_shot_contract() {
+        assert!(
+            checksum_contract_met(true, 2),
+            "two shots satisfy the contract"
+        );
+        assert!(
+            !checksum_contract_met(true, 1),
+            "one shot means the two-shot readback never completed"
+        );
+        assert!(
+            !checksum_contract_met(true, 0),
+            "armed with zero shots is exactly the silent-failure the gate exists to catch"
+        );
     }
 }
