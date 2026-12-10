@@ -15,6 +15,7 @@ pub mod batch;
 pub mod checksum;
 pub mod error;
 pub mod headless;
+pub mod text;
 pub mod windowed;
 
 pub use batch::{QuadBatch, MAX_INSTANCES};

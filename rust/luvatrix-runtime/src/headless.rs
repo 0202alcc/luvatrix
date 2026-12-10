@@ -216,6 +216,19 @@ impl HeadlessRenderer {
             .ok_or(RenderError::NotPresented)
     }
 
+    /// Configure the font sources for text nodes. Per the FFL boundary the
+    /// app hands the runtime its embedded font assets (plus optional
+    /// `LUVATRIX_FONT_DIRS` entries); nothing is scanned implicitly.
+    pub fn set_font_library(&mut self, library: crate::text::FontLibrary) {
+        todo!("green (RUST-04): font sources for the text pass")
+    }
+
+    /// Text-side stats from the last present: draw calls (one per text
+    /// node per atlas page), glyph quads, and distinct atlas keys.
+    pub fn last_present_stats(&self) -> crate::text::PresentTextStats {
+        todo!("green (RUST-04): text pass stats")
+    }
+
     fn render(&self, batch: &QuadBatch) -> Result<(), RenderError> {
         let clear = batch.clear_color();
         let mut encoder = self

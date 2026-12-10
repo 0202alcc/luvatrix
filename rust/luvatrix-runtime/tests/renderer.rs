@@ -301,26 +301,9 @@ fn clear_must_be_first_node() {
 
 #[test]
 fn unsupported_nodes_are_rejected() {
+    // Text moved out of this list in RUST-04: text nodes render through
+    // the glyph atlas pass (see tests/text_render.rs).
     for node in [
-        SceneNode::Text {
-            text: "not yet".to_string(),
-            x: 1.0,
-            y: 1.0,
-            font_family: "Comic Mono".to_string(),
-            font_size_px: 14.0,
-            color_rgba: Rgba(255, 255, 255, 255),
-            z_index: 0,
-            max_width_px: None,
-            rotation_deg: 0.0,
-            cache_key: None,
-            line_height_px: None,
-            letter_spacing_px: 0.0,
-            font_weight: 400,
-            align_horizontal: luvatrix_scene::AlignHorizontal::Left,
-            align_vertical: luvatrix_scene::AlignVertical::Top,
-            box_width_px: None,
-            box_height_px: None,
-        },
         SceneNode::Image {
             image_id: "icon".to_string(),
             x: 1.0,
