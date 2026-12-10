@@ -564,15 +564,17 @@ impl InteractionInterpreter {
     }
 
     /// Deepest-visible-interactive-node hit-testing, one O(n) pass over the
-    /// baked z-ordered hit list. With an overlay open only the topmost
-    /// overlay frame is hit-testable (raw canvas coordinates); the base
-    /// screen stays shielded until it closes.
+    /// baked z-ordered hit list. Event points arrive in frame-relative
+    /// scene space. With an overlay open, overlay hit boxes stay in canvas
+    /// space, so the point is translated back by the current frame's origin
+    /// (the engine's post-fix-round contract); only the topmost overlay is
+    /// hit-testable and the base screen stays shielded until it closes.
     fn hit_test(&self, x: f64, y: f64) -> Option<String> {
-        if let Some(topmost) = self.overlays.last() {
-            let frame = &self.prototype.frames[self.frame_index[topmost]];
-            return self.hit_frame(frame, x, y, false);
-        }
         let frame = &self.prototype.frames[self.current_frame_index()];
+        if let Some(topmost) = self.overlays.last() {
+            let overlay = &self.prototype.frames[self.frame_index[topmost]];
+            return self.hit_frame(overlay, x + frame.x, y + frame.y, false);
+        }
         self.hit_frame(frame, x, y, true)
     }
 

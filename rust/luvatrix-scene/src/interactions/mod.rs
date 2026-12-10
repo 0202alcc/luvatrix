@@ -21,15 +21,20 @@
 //! ever executes; the runtime interpreter (RUST-06, `luvatrix-runtime`) only
 //! mutates tables.
 //!
-//! Coordinate contract (transcribed from the Python engine):
+//! Coordinate contract (transcribed from the Python engine, fix round
+//! `0bd2888`):
 //! - `HitNode` boxes are canvas coordinates, exactly like Figma
 //!   `absoluteBoundingBox`.
 //! - `PrototypeFrame.base_nodes` and variant-group nodes are frame-local
 //!   scene content (the same space `SceneFrame` nodes live in).
-//! - Hit-test events for the current frame are frame-local; overlay frames
-//!   hit-test in raw canvas coordinates. The engine normalizes the node, not
-//!   the event; this module carries the same data so the interpreter keeps
-//!   the same observable behavior.
+//! - Hit-test event points arrive in frame-relative scene space; the
+//!   engine normalizes the node, not the event. With an overlay open, the
+//!   overlay's hit boxes stay in canvas space and the interpreter
+//!   translates the frame-relative point back by the current frame's
+//!   origin.
+//! - Overlay content composes at its position relative to the current
+//!   frame (`overlay.canvas - frame.canvas`), and each overlay's own
+//!   clear node is dropped — compositing paints on top of the base screen.
 
 pub mod entry;
 pub mod prototype;

@@ -1,6 +1,8 @@
 //! Input events for the interaction interpreter, in the engine's scene
-//! coordinate contract: frame-local for the current frame, raw canvas for
-//! open overlays (see the `luvatrix-scene` interactions module docs).
+//! coordinate contract: frame-relative for the current frame; with an
+//! overlay open, the interpreter translates the point back to canvas
+//! space for the overlay's hit boxes (see the `luvatrix-scene`
+//! interactions module docs for the full contract).
 
 /// One input event, mirroring the Python `InteractionEvent`.
 #[derive(Debug, Clone, PartialEq)]

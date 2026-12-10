@@ -9,10 +9,11 @@ use std::collections::BTreeMap;
 impl InteractionInterpreter {
     /// Compose the current frame: base nodes plus the variant groups for
     /// each instance's effective selection (initial, overridden by
-    /// persistent, overridden by hover), overlay frames shifted onto their
-    /// canvas positions one z-band above the composed content, and the
-    /// retained content offset — mirroring the engine's `render()` node for
-    /// node. The frame header carries the interpreter's revision.
+    /// persistent, overridden by hover), overlay frames painted at their
+    /// positions relative to the current frame origin (one z-band per
+    /// overlay, each overlay's Clear dropped), and the retained content
+    /// offset — mirroring the engine's `render()` node for node. The frame
+    /// header carries the interpreter's revision.
     pub fn current_frame(&self) -> SceneFrame {
         let frame = &self.prototype.frames[self.current_frame_index()];
         let selections = self.effective_variants();
@@ -20,15 +21,23 @@ impl InteractionInterpreter {
         append_variant_nodes(&mut nodes, frame, &selections);
 
         // Each overlay composes in its own z-band above everything so far
-        // (the engine's max-composed-z + 1 rule, so later overlays stack).
+        // (the engine's max-composed-z + 1 rule, so later overlays stack),
+        // painted at its position RELATIVE to the current frame
+        // (overlay.canvas - frame.canvas). The overlay's own Clear is
+        // dropped: compositing paints on top of the base screen, it does
+        // not re-clear it.
         let mut band = nodes.iter().map(SceneNode::z_index).max().unwrap_or(0);
         for overlay_id in self.overlays() {
             let overlay = &self.prototype.frames[self.frame_index[overlay_id]];
             let mut overlay_nodes = overlay.base_nodes.clone();
             append_variant_nodes(&mut overlay_nodes, overlay, &selections);
             band += 1;
+            let (shift_x, shift_y) = (overlay.x - frame.x, overlay.y - frame.y);
             for mut node in overlay_nodes {
-                shift_node(&mut node, overlay.x, overlay.y, band);
+                if matches!(node, SceneNode::Clear { .. }) {
+                    continue;
+                }
+                shift_node(&mut node, shift_x, shift_y, band);
                 nodes.push(node);
             }
         }
@@ -85,9 +94,10 @@ fn append_variant_nodes(
     }
 }
 
-/// Shift one scene node by an overlay's canvas origin and re-band its
-/// z-index, the engine's `_shift_node`. Clear nodes carry neither position
-/// nor z and pass through untouched.
+/// Shift one scene node by the overlay's frame-relative position and
+/// re-band its z-index, the engine's `_shift_node`. Clear nodes carry
+/// neither position nor z and are dropped by the caller before shifting —
+/// compositing never re-clears the base screen.
 fn shift_node(node: &mut SceneNode, shift_x: f64, shift_y: f64, z_index: i64) {
     match node {
         SceneNode::Clear { .. } => {}

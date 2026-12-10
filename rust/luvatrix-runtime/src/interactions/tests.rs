@@ -399,7 +399,9 @@ fn overlay_open_close_and_base_shielding() {
     assert_eq!(engine.content_offset(), (0.0, 0.0));
     assert_eq!(engine.overlays(), &["9000:20".to_string()]);
 
-    // The overlay's close button hit-tests in raw canvas coordinates.
+    // The overlay's close button: Detail sits at the canvas origin, so the
+    // frame-relative click equals the canvas point (the interpreter
+    // translates by the frame origin for canvas-space overlay hit boxes).
     click(&mut engine, 365.0, 155.0);
     assert!(engine.overlays().is_empty());
     assert_eq!(engine.current_frame_id(), "9000:9");
@@ -411,8 +413,10 @@ fn overlay_nodes_compose_shifted_onto_the_canvas_box() {
     click(&mut engine, 60.0, 110.0);
     click(&mut engine, 60.0, 100.0);
     let frame = engine.current_frame();
-    // Detail's base rect, then the modal's white rect shifted by (90, 130)
-    // in one z-band above the max base z.
+    // Detail's base rect, then the modal's white rect at its position
+    // relative to Detail (Detail sits at the canvas origin, so the
+    // frame-relative shift equals the modal's canvas box) in one z-band
+    // above the max base z.
     assert_eq!(frame.nodes.len(), 2);
     let SceneNode::Rect {
         x,
@@ -478,7 +482,8 @@ fn stacked_overlays_hit_test_topmost_only() {
     click(&mut engine, 40.0, 15.0);
     assert_eq!(engine.overlays(), &["o1".to_string(), "o2".to_string()]);
 
-    // o2's close button (raw canvas 25..35, 25..35) pops back to o1.
+    // o2's close button (canvas 25..35, 25..35; the edge frame sits at the
+    // canvas origin so the frame-relative click equals it) pops back to o1.
     click(&mut engine, 30.0, 30.0);
     assert_eq!(engine.overlays(), &["o1".to_string()]);
     // And now o1's close button works again.
@@ -819,8 +824,8 @@ fn overlay_paints_relative_to_current_frame_origin() {
 fn overlay_hit_tests_in_frame_relative_space() {
     let mut engine = small_prototype(&overlay_geometry_prototype_json());
     click(&mut engine, 40.0, 40.0); // open the overlay
-    // Home-relative click on the close button's center: canvas
-    // (1315,615) against the frame origin (1000,500).
+                                    // Home-relative click on the close button's center: canvas
+                                    // (1315,615) against the frame origin (1000,500).
     click(&mut engine, 315.0, 115.0);
     assert!(
         engine.overlays().is_empty(),

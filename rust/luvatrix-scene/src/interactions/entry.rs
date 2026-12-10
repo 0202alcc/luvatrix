@@ -253,7 +253,11 @@ pub struct InteractionEntry {
 /// The expression id is optional; a rule without one always takes the then
 /// branch (the engine's `truthy = True` path). An entry referencing a
 /// conditional id missing from the table is a no-op at dispatch, mirroring
-/// the engine's unresolved-conditional behavior.
+/// the engine's unresolved-conditional behavior. Expression ids share the
+/// same id space as `set_variable` writes: the engine normalizes short
+/// refs through its variable store, and scene v0 — which carries no
+/// runtime store — expects the authoring side to normalize before
+/// emitting.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConditionalRule {
     pub id: String,
