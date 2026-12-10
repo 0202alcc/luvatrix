@@ -6,19 +6,34 @@
 //! Metal target draws today), content offset applied as a uniform transform
 //! so retained scroll revisions never rebuild geometry.
 //!
-//! This row (RUST-03) covers clear, rect, rounded_rect, and circle fills on
-//! the headless lane (lavapipe in CI, Metal on macOS); text, images, and
-//! shadows land in RUST-04/RUST-05. No unsafe code outside wgpu's own safe
-//! API, no networking, bounded instance counts per present.
+//! RUST-03 covered clear, rect, rounded_rect, and circle fills on the
+//! headless lane (lavapipe in CI, Metal on macOS). This row (RUST-05) adds:
+//! - `images`: scene image nodes sampling from the `id -> hash -> bytes`
+//!   asset table with opacity, textures uploaded once and retained in a
+//!   bounded LRU cache;
+//! - `shadows`: shadow nodes as render-to-texture gaussians with CSS/Figma
+//!   blur/spread/offset semantics and a retained bounded silhouette cache;
+//! - `transform`: per-node rotation matching the CPU rasterizer's rotated
+//!   mask placement exactly (shared Pillow-measured fixtures).
+//!
+//! Text glyphs land in RUST-04 on top of the same textured-quad pipeline.
+//! No unsafe code outside wgpu's own safe API, no networking, bounded
+//! instance counts and texture memory per present.
 
 pub mod batch;
 pub mod checksum;
 pub mod error;
 pub mod headless;
+pub mod images;
+pub mod shadows;
+pub mod transform;
 pub mod windowed;
 
-pub use batch::{QuadBatch, MAX_INSTANCES};
+pub use batch::{DrawSegment, SceneBatch, MAX_INSTANCES};
 pub use checksum::fnv1a64;
 pub use error::RenderError;
-pub use headless::HeadlessRenderer;
+pub use headless::{CacheStats, HeadlessRenderer};
+pub use images::{AssetTable, ImageAsset, TexturedQuad};
+pub use shadows::ShadowParams;
+pub use transform::Rotation;
 pub use windowed::WindowedRenderer;

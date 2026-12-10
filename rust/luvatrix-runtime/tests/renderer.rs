@@ -330,76 +330,55 @@ fn clear_must_be_first_node() {
 
 #[test]
 fn unsupported_nodes_are_rejected() {
-    for node in [
-        SceneNode::Text {
-            text: "not yet".to_string(),
-            x: 1.0,
-            y: 1.0,
-            font_family: "Comic Mono".to_string(),
-            font_size_px: 14.0,
-            color_rgba: Rgba(255, 255, 255, 255),
-            z_index: 0,
-            max_width_px: None,
-            rotation_deg: 0.0,
-            cache_key: None,
-            line_height_px: None,
-            letter_spacing_px: 0.0,
-            font_weight: 400,
-            align_horizontal: luvatrix_scene::AlignHorizontal::Left,
-            align_vertical: luvatrix_scene::AlignVertical::Top,
-            box_width_px: None,
-            box_height_px: None,
+    // Image and Shadow nodes gained support in RUST-05 (see
+    // tests/images.rs and tests/shadows.rs); Text (RUST-04) and ShaderRect
+    // remain out of scope and must fail honestly rather than silently
+    // dropping nodes. ShaderRect coverage lives with the shape paths.
+    let document = SceneDocument {
+        version: 0,
+        frame: SceneFrame {
+            revision: 1,
+            logical_width: WIDTH as i64,
+            logical_height: HEIGHT as i64,
+            display_width: WIDTH as i64,
+            display_height: HEIGHT as i64,
+            ts_ns: 1,
+            presentation_mode: None,
+            content_offset_x: 0.0,
+            content_offset_y: 0.0,
+            retained: false,
+            nodes: vec![
+                SceneNode::Clear {
+                    color_rgba: Rgba(0, 0, 0, 255),
+                },
+                SceneNode::Text {
+                    text: "not yet".to_string(),
+                    x: 1.0,
+                    y: 1.0,
+                    font_family: "Comic Mono".to_string(),
+                    font_size_px: 14.0,
+                    color_rgba: Rgba(255, 255, 255, 255),
+                    z_index: 0,
+                    max_width_px: None,
+                    rotation_deg: 0.0,
+                    cache_key: None,
+                    line_height_px: None,
+                    letter_spacing_px: 0.0,
+                    font_weight: 400,
+                    align_horizontal: luvatrix_scene::AlignHorizontal::Left,
+                    align_vertical: luvatrix_scene::AlignVertical::Top,
+                    box_width_px: None,
+                    box_height_px: None,
+                },
+            ],
         },
-        SceneNode::Image {
-            image_id: "icon".to_string(),
-            x: 1.0,
-            y: 1.0,
-            width: 8.0,
-            height: 8.0,
-            z_index: 0,
-        },
-        SceneNode::Shadow {
-            x: 1.0,
-            y: 1.0,
-            width: 8.0,
-            height: 8.0,
-            radius: 2.0,
-            color_rgba: Rgba(0, 0, 0, 128),
-            offset_x: 0.0,
-            offset_y: 2.0,
-            blur_radius: 4.0,
-            spread: 0.0,
-            z_index: 0,
-        },
-    ] {
-        let document = SceneDocument {
-            version: 0,
-            frame: SceneFrame {
-                revision: 1,
-                logical_width: WIDTH as i64,
-                logical_height: HEIGHT as i64,
-                display_width: WIDTH as i64,
-                display_height: HEIGHT as i64,
-                ts_ns: 1,
-                presentation_mode: None,
-                content_offset_x: 0.0,
-                content_offset_y: 0.0,
-                retained: false,
-                nodes: vec![
-                    SceneNode::Clear {
-                        color_rgba: Rgba(0, 0, 0, 255),
-                    },
-                    node,
-                ],
-            },
-        };
-        let mut renderer = HeadlessRenderer::new(64, 64).expect("headless renderer");
-        match renderer.present(&document) {
-            Err(RenderError::UnsupportedNode(kind)) => {
-                assert!(!kind.is_empty());
-            }
-            other => panic!("expected UnsupportedNode, got {other:?}"),
+    };
+    let mut renderer = HeadlessRenderer::new(64, 64).expect("headless renderer");
+    match renderer.present(&document) {
+        Err(RenderError::UnsupportedNode(kind)) => {
+            assert_eq!(kind, "text");
         }
+        other => panic!("expected UnsupportedNode, got {other:?}"),
     }
 }
 

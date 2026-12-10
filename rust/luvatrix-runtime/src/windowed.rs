@@ -1,15 +1,18 @@
-use crate::batch::{QuadBatch, INSTANCE_STRIDE, MAX_INSTANCES};
+use crate::batch::{DrawSegment, SceneBatch, INSTANCE_STRIDE, MAX_INSTANCES};
 use crate::error::RenderError;
 use crate::headless::{
     create_bind_group, create_bind_group_layout, create_pipeline, instance_descriptor,
     request_adapter, request_device, uniform_bytes,
 };
+use crate::images::{AssetTable, ImageRenderer, TextureKey};
+use crate::shadows::ShadowRenderer;
 use luvatrix_scene::SceneDocument;
 
-/// Windowed scene renderer over a winit window: same batched pipeline as the
-/// headless lane, presented to a surface with resize handling. Metal is
-/// preferred when present (the M1 lane); other platforms fall back to
-/// wgpu's primary backends.
+/// Windowed scene renderer over a winit window: the same batched pipelines
+/// as the headless lane, presented to a surface with resize handling. Metal
+/// is preferred when present (the M1 lane); other platforms fall back to
+/// wgpu's primary backends. Shape fills, image quads, and shadow quads draw
+/// as z-ordered segments in one pass, identical to the headless contract.
 ///
 /// Compiled on every platform in this row; exercised on a real window from
 /// RUST-08 (the Mac gate) — the headless VM has no display, so this path is
@@ -23,10 +26,14 @@ pub struct WindowedRenderer {
     pub(crate) uniform_buffer: wgpu::Buffer,
     pub(crate) instance_buffer: wgpu::Buffer,
     pub(crate) bind_group: wgpu::BindGroup,
+    pub(crate) images: ImageRenderer,
+    pub(crate) shadows: ShadowRenderer,
+    pub(crate) assets: AssetTable,
+    pub(crate) asset_key_map: std::collections::HashMap<TextureKey, String>,
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) content_offset: (f64, f64),
-    pub(crate) batch: Option<QuadBatch>,
+    pub(crate) batch: Option<SceneBatch>,
 }
 
 impl WindowedRenderer {
@@ -73,6 +80,18 @@ impl WindowedRenderer {
         let bind_group_layout = create_bind_group_layout(&device);
         let bind_group = create_bind_group(&device, &bind_group_layout, &uniform_buffer);
         let pipeline = create_pipeline(&device, &bind_group_layout, surface_format);
+        let images = ImageRenderer::new(
+            device.clone(),
+            queue.clone(),
+            &bind_group_layout,
+            surface_format,
+        );
+        let shadows = ShadowRenderer::new(
+            device.clone(),
+            queue.clone(),
+            &bind_group_layout,
+            surface_format,
+        );
 
         let mut renderer = WindowedRenderer {
             device,
@@ -83,6 +102,10 @@ impl WindowedRenderer {
             uniform_buffer,
             instance_buffer,
             bind_group,
+            images,
+            shadows,
+            assets: AssetTable::new(),
+            asset_key_map: std::collections::HashMap::new(),
             width,
             height,
             content_offset: (0.0, 0.0),
@@ -94,18 +117,19 @@ impl WindowedRenderer {
 
     /// Present a scene document to the surface's current texture.
     pub fn present(&mut self, document: &SceneDocument) -> Result<(), RenderError> {
-        let batch = QuadBatch::build(&document.frame)?;
+        let batch = SceneBatch::build(&document.frame, &self.assets)?;
         self.content_offset = (
             document.frame.content_offset_x,
             document.frame.content_offset_y,
         );
-        let uniform = uniform_bytes(self.width as f32, self.height as f32, self.content_offset);
-        self.queue.write_buffer(&self.uniform_buffer, 0, &uniform);
-        self.queue
-            .write_buffer(&self.instance_buffer, 0, batch.instance_bytes());
-        self.render_to_surface(&batch)?;
-        self.batch = Some(batch);
-        Ok(())
+        self.finish_present(batch)
+    }
+
+    /// Install the asset table scene `image` nodes resolve against (the
+    /// same contract as the headless lane).
+    pub fn set_asset_table(&mut self, table: AssetTable) {
+        self.asset_key_map = table.texture_key_map();
+        self.assets = table;
     }
 
     /// Handle window resize: reconfigures the surface at the new size.
@@ -125,7 +149,30 @@ impl WindowedRenderer {
         self.render_to_surface(batch)
     }
 
-    fn render_to_surface(&self, batch: &QuadBatch) -> Result<(), RenderError> {
+    fn finish_present(&mut self, batch: SceneBatch) -> Result<(), RenderError> {
+        let uniform = uniform_bytes(self.width as f32, self.height as f32, self.content_offset);
+        self.queue.write_buffer(&self.uniform_buffer, 0, &uniform);
+        self.queue
+            .write_buffer(&self.instance_buffer, 0, batch.shape_instance_bytes());
+        self.images.write_instances(batch.image_instance_bytes());
+        self.shadows.write_instances(batch.shadow_instance_bytes());
+        {
+            let WindowedRenderer {
+                images,
+                shadows,
+                asset_key_map,
+                assets,
+                ..
+            } = self;
+            images.ensure_textures(batch.image_keys(), asset_key_map, assets)?;
+            shadows.ensure_textures(batch.shadow_params())?;
+        }
+        self.render_to_surface(&batch)?;
+        self.batch = Some(batch);
+        Ok(())
+    }
+
+    fn render_to_surface(&self, batch: &SceneBatch) -> Result<(), RenderError> {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(texture) => texture,
             wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
@@ -148,6 +195,27 @@ impl WindowedRenderer {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+
+        // Resolve every segment's texture bind group before opening the
+        // pass (ensured before render; checked up front).
+        let mut image_groups = Vec::new();
+        let mut shadow_groups = Vec::new();
+        for segment in batch.segments() {
+            match segment {
+                DrawSegment::Images { asset, .. } => {
+                    let key = &batch.image_keys()[*asset];
+                    image_groups.push(self.images.texture_bind_group(key)?);
+                }
+                DrawSegment::Shadows { params, .. } => {
+                    shadow_groups.push(
+                        self.shadows
+                            .texture_bind_group(&batch.shadow_params()[*params])?,
+                    );
+                }
+                DrawSegment::Shapes { .. } => {}
+            }
+        }
+
         let clear = batch.clear_color();
         let mut encoder = self
             .device
@@ -176,10 +244,46 @@ impl WindowedRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
-            pass.draw(0..4, 0..batch.instance_count() as u32);
+            let mut image_index = 0;
+            let mut shadow_index = 0;
+            for segment in batch.segments() {
+                match segment {
+                    DrawSegment::Shapes { first, count } => {
+                        pass.set_pipeline(&self.pipeline);
+                        pass.set_vertex_buffer(
+                            0,
+                            self.instance_buffer
+                                .slice(u64::from(first * INSTANCE_STRIDE)..),
+                        );
+                        pass.draw(0..4, 0..*count);
+                    }
+                    DrawSegment::Images { first, count, .. } => {
+                        pass.set_pipeline(&self.images.pipeline);
+                        pass.set_vertex_buffer(
+                            0,
+                            self.images
+                                .instance_buffer()
+                                .slice(u64::from(first * crate::images::IMAGE_INSTANCE_STRIDE)..),
+                        );
+                        pass.set_bind_group(1, image_groups[image_index], &[]);
+                        image_index += 1;
+                        pass.draw(0..4, 0..*count);
+                    }
+                    DrawSegment::Shadows { first, count, .. } => {
+                        pass.set_pipeline(&self.shadows.draw_pipeline);
+                        pass.set_vertex_buffer(
+                            0,
+                            self.shadows
+                                .instance_buffer
+                                .slice(u64::from(first * crate::shadows::SHADOW_INSTANCE_STRIDE)..),
+                        );
+                        pass.set_bind_group(1, shadow_groups[shadow_index], &[]);
+                        shadow_index += 1;
+                        pass.draw(0..4, 0..*count);
+                    }
+                }
+            }
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);

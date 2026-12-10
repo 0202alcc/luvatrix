@@ -1,0 +1,87 @@
+{
+  "version": 0,
+  "frame": {
+    "revision": 7,
+    "logical_width": 390,
+    "logical_height": 844,
+    "display_width": 390,
+    "display_height": 844,
+    "ts_ns": 7001,
+    "content_offset_x": 0.0,
+    "content_offset_y": 0.0,
+    "retained": true,
+    "nodes": [
+      {
+        "type": "clear",
+        "color_rgba": [
+          16,
+          20,
+          28,
+          255
+        ]
+      },
+      {
+        "type": "shadow",
+        "x": 30.0,
+        "y": 500.0,
+        "width": 300.0,
+        "height": 160.0,
+        "radius": 20.0,
+        "color_rgba": [
+          0,
+          0,
+          0,
+          90
+        ],
+        "offset_x": 10.0,
+        "offset_y": 20.0,
+        "blur_radius": 24.0,
+        "spread": 6.0,
+        "z_index": 0
+      },
+      {
+        "type": "rect",
+        "x": 60.0,
+        "y": 60.0,
+        "width": 200.0,
+        "height": 90.0,
+        "color_rgba": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "z_index": 1
+      },
+      {
+        "type": "image",
+        "image_id": "solid-red",
+        "x": 150.0,
+        "y": 200.0,
+        "width": 80.0,
+        "height": 80.0,
+        "z_index": 2
+      },
+      {
+        "type": "circle",
+        "cx": 200.0,
+        "cy": 400.0,
+        "radius": 50.0,
+        "fill_rgba": [
+          0,
+          122,
+          255,
+          255
+        ],
+        "stroke_rgba": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "stroke_width": 0.0,
+        "z_index": 3
+      }
+    ]
+  }
+}
