@@ -10,7 +10,8 @@
 mod common;
 
 use common::{probe_library, TextSpec};
-use luvatrix_runtime::HeadlessRenderer;
+use luvatrix_runtime::text::layout_scene_node;
+use luvatrix_runtime::{HeadlessRenderer, RenderError};
 use luvatrix_scene::{Rgba, SceneDocument, SceneFrame, SceneNode};
 
 const WIDTH: i64 = 128;
@@ -181,4 +182,122 @@ fn retained_scroll_transforms_text() {
     );
     let moved = pixel(&after, 26, 26);
     assert!(moved[0] < 32, "glyph moved with the content offset");
+}
+
+// ---------------------------------------------------------------------------
+// Bugbot pass findings (the fallback chain is the row's point — mixed-font
+// nodes must render every glyph, and the bounded-memory caps must fail
+// loudly, never drop text silently).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn mixed_fallback_node_draws_all_glyphs() {
+    let node = TextSpec::new("WあW", 10.0, 10.0)
+        .color(Rgba(0, 0, 0, 255))
+        .build();
+    // Expected per-glyph rects from the placement model (same fixtures).
+    let mut layout_library = probe_library();
+    let layout = layout_scene_node(&node, (1.0, 1.0), &mut layout_library)
+        .expect("layout")
+        .expect("text");
+    let glyphs = layout.glyphs();
+    assert_eq!(glyphs.len(), 3, "W + あ + W");
+    let centers: Vec<(usize, usize)> = glyphs
+        .iter()
+        .map(|glyph| {
+            (
+                (glyph.x + glyph.width / 2.0) as usize,
+                (glyph.y + glyph.height / 2.0) as usize,
+            )
+        })
+        .collect();
+
+    let mut renderer = renderer_with_fonts();
+    let mixed_document = document(vec![node]);
+    renderer.present(&mixed_document).expect("present");
+    let stats = renderer.last_present_stats();
+    assert_eq!(stats.text_glyphs, 3, "every glyph is submitted");
+    assert_eq!(
+        stats.text_draw_calls, 2,
+        "one node, two atlas keys (primary + fallback)"
+    );
+    let rgba = renderer.frame_rgba().expect("readback");
+    for (index, (cx, cy)) in centers.iter().enumerate() {
+        let inside = pixel(&rgba, *cx, *cy);
+        assert!(
+            inside[0] < 32 && inside[1] < 32 && inside[2] < 32,
+            "glyph {index} must render at ({cx}, {cy}), got {inside:?}"
+        );
+    }
+    // Clean background well below and right of the ink.
+    assert_eq!(
+        pixel(&rgba, 100, 100),
+        [255, 255, 255, 255],
+        "background stays clean"
+    );
+}
+
+#[test]
+fn atlas_key_cap_fails_loudly() {
+    let mut renderer = renderer_with_fonts();
+    // 17 distinct font/size/weight keys in one present — over the LRU cap.
+    let nodes: Vec<SceneNode> = (0..17)
+        .map(|i| {
+            TextSpec::new("W", 4.0, 4.0 + f64::from(i) * 7.0)
+                .size(24.0 + f64::from(i))
+                .color(Rgba(0, 0, 0, 255))
+                .build()
+        })
+        .collect();
+    let over_cap = document(nodes);
+    match renderer.present(&over_cap) {
+        Err(RenderError::Text(detail)) => {
+            let lower = detail.to_lowercase();
+            assert!(
+                lower.contains("atlas") && lower.contains("17") && lower.contains("16"),
+                "actionable cap error naming the count and the cap, got: {detail}"
+            );
+        }
+        Err(other) => panic!("expected the atlas cap Text error, got {other:?}"),
+        Ok(()) => panic!(
+            "present over the atlas key cap must fail loudly, not silently \
+             drop glyphs mid-frame"
+        ),
+    }
+}
+
+#[test]
+fn embedded_fallbacks_render_through_the_gpu_pipeline() {
+    let bytes = [
+        (
+            "assets/fonts/ProbeFamily-Regular.ttf",
+            common::build_probe_ttf(&common::primary_spec()),
+        ),
+        (
+            "assets/fonts/ProbeDejaVuSans.ttf",
+            common::build_probe_ttf(&common::fallback_spec()),
+        ),
+    ];
+    let mut library = luvatrix_runtime::text::FontLibrary::empty();
+    for (name, bytes) in bytes {
+        library.add_font_bytes(name, bytes);
+    }
+    let mut renderer =
+        HeadlessRenderer::new(WIDTH as u32, HEIGHT as u32).expect("headless renderer");
+    renderer.set_font_library(library);
+
+    let node = TextSpec::new("WあW", 10.0, 10.0)
+        .color(Rgba(0, 0, 0, 255))
+        .build();
+    let embedded_document = document(vec![node]);
+    renderer.present(&embedded_document).expect("present");
+    let rgba = renderer.frame_rgba().expect("readback");
+    // The あ glyph only exists in the embedded fallback and its ink spans
+    // roughly x 25.6..48.8 — the point (30, 20) is covered by あ alone
+    // (the first W ends at ~24.4, the trailing W starts at ~39.6).
+    let inside_cjk = pixel(&rgba, 30, 20);
+    assert!(
+        inside_cjk[0] < 32 && inside_cjk[1] < 32 && inside_cjk[2] < 32,
+        "the embedded fallback's CJK glyph must render, got {inside_cjk:?}"
+    );
 }

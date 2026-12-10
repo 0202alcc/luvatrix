@@ -674,6 +674,43 @@ fn embedded_font_bytes_resolve_without_files() {
 }
 
 #[test]
+fn embedded_fallbacks_join_the_chain() {
+    // An app embedding a Latin primary plus a CJK fallback (the FFL
+    // runtime path) must get the full cascade — the primary-exclusion
+    // check must not starve embedded candidates of the fallback slot.
+    let mut library = FontLibrary::empty();
+    library.add_font_bytes(
+        "assets/fonts/ProbeFamily-Regular.ttf",
+        common::build_probe_ttf(&common::primary_spec()),
+    );
+    library.add_font_bytes(
+        "assets/fonts/ProbeDejaVuSans.ttf",
+        common::build_probe_ttf(&common::fallback_spec()),
+    );
+    let chain = library
+        .chain(PRIMARY_FAMILY, 400)
+        .expect("chain with an embedded primary");
+    let sources: Vec<&str> = chain.fonts.iter().map(|f| f.source()).collect();
+    assert!(
+        sources.contains(&"assets/fonts/ProbeDejaVuSans.ttf"),
+        "the embedded fallback must join the cascade, got {sources:?}"
+    );
+    let node = text_spec("WあW", 20.0, 40.0).build();
+    let layout = luvatrix_runtime::text::layout_scene_node(&node, (1.0, 1.0), &mut library)
+        .expect("layout")
+        .expect("text");
+    let runs = layout.runs();
+    assert!(
+        runs[0]
+            .iter()
+            .any(|run| run.source == "assets/fonts/ProbeDejaVuSans.ttf" && run.text == "あ"),
+        "あ must run on the embedded fallback, got {:?}",
+        runs[0]
+    );
+    assert_paste(&layout, GOLD_MIXED_PASTE, "embedded fallback mixed");
+}
+
+#[test]
 fn color_and_weight_flow_through_the_layout() {
     let mut library = probe_library();
     let node = text_spec("W", 20.0, 40.0).size(24.0).weight(700).build();
