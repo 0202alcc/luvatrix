@@ -59,6 +59,36 @@ class _StarvedPollSource(HDIEventSource):
 
 
 class HDIThreadTests(unittest.TestCase):
+    @staticmethod
+    def _drain_press_phases(
+        thread: HDIThread, wanted: set[str], *, deadline_s: float = 5.0
+    ) -> list[object]:
+        """Drain press phases until ``wanted`` is satisfied, bounded by a deadline.
+
+        Timing-robust replacement for fixed wall-clock sleeps: the HDI
+        thread's collect cycle stretches arbitrarily on a loaded runner
+        (the run-48643656411 hold_tick flake), so the test waits for the
+        state machine to actually produce the phases instead of assuming
+        they fit inside a fixed window. A missed deadline surfaces as the
+        normal assertion failure on the observed phases.
+        """
+        phases: list[object] = []
+        deadline = time.monotonic() + deadline_s
+        while time.monotonic() < deadline:
+            for event in thread.poll_events(max_events=50):
+                if (
+                    event.device == "keyboard"
+                    and event.event_type == "press"
+                    and isinstance(event.payload, dict)
+                ):
+                    phases.append(event.payload.get("phase"))
+            if wanted.issubset({phase for phase in phases if phase is not None}):
+                break
+            if thread.last_error is not None:
+                break
+            time.sleep(0.002)
+        return phases
+
     def test_manual_collection_runs_only_when_pumped(self) -> None:
         source = _ScriptedHDISource(
             [[HDIEvent(1, 1, "w", "keyboard", "key_down", "OK", {"key": "a"})]]
@@ -499,14 +529,8 @@ class HDIThreadTests(unittest.TestCase):
             hold_tick_interval_s=0.005,
         )
         thread.start()
-        time.sleep(0.03)
+        phases = self._drain_press_phases(thread, {"hold_start", "hold_tick"})
         thread.stop()
-        events = thread.poll_events(max_events=50)
-        phases = [
-            e.payload.get("phase")
-            for e in events
-            if e.device == "keyboard" and e.event_type == "press" and isinstance(e.payload, dict)
-        ]
         self.assertIn("hold_start", phases)
         self.assertIn("hold_tick", phases)
 
@@ -515,11 +539,11 @@ class HDIThreadTests(unittest.TestCase):
 
         The macOS GUI smoke runner starved the HDI thread so badly that a
         fixed 30ms window saw only two collect cycles: `hold_start` fired,
-        `hold_tick` never did. The starved-poll source below reproduces
-        that exact scheduling shape deterministically — the third poll is
-        blocked well past ``stop()``'s one-second join patience — so the
-        fixed-window structure fails with the live CI signature
-        ('hold_tick' missing from ['down', 'hold_start']).
+        `hold_tick` never did. The starved-poll source below blocks the
+        third poll past ``stop()``'s one-second join patience — strictly
+        worse than the live CI scheduling — and the condition-based wait
+        still observes the full hold sequence once the poll unblocks, so
+        the test no longer depends on the runner's scheduling at all.
         """
         release = threading.Event()
         source = _StarvedPollSource(
@@ -541,14 +565,8 @@ class HDIThreadTests(unittest.TestCase):
         )
         try:
             thread.start()
-            time.sleep(0.03)
+            phases = self._drain_press_phases(thread, {"hold_start", "hold_tick"})
             thread.stop()
-            events = thread.poll_events(max_events=50)
-            phases = [
-                e.payload.get("phase")
-                for e in events
-                if e.device == "keyboard" and e.event_type == "press" and isinstance(e.payload, dict)
-            ]
             self.assertIn("hold_start", phases)
             self.assertIn("hold_tick", phases)
         finally:
