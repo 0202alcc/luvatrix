@@ -146,7 +146,12 @@ impl VariableValue {
     /// are falsy, zero numbers are falsy, empty strings are falsy, NaN is
     /// truthy.
     pub fn is_truthy(&self) -> bool {
-        todo!("RUST-06 green commit: Python bool() truthiness for scalars")
+        match self {
+            VariableValue::Null => false,
+            VariableValue::Bool(value) => *value,
+            VariableValue::Number(value) => *value != 0.0,
+            VariableValue::String(value) => !value.is_empty(),
+        }
     }
 }
 
@@ -173,9 +178,7 @@ pub enum PrototypeAction {
     },
     /// CONDITIONAL: dispatches a rule from the prototype's conditionals
     /// table by id; the interpreter resolves the rule at dispatch time.
-    Conditional {
-        conditional_id: String,
-    },
+    Conditional { conditional_id: String },
     /// The URL action: parsed, warned once at dispatch, never executed.
     #[serde(rename = "url", alias = "open_url")]
     Url { url: String },
@@ -219,7 +222,9 @@ impl PrototypeAction {
             }
             PrototypeAction::Url { url } => {
                 if url.is_empty() {
-                    return Err(validation_error("url action requires a non-empty url string"));
+                    return Err(validation_error(
+                        "url action requires a non-empty url string",
+                    ));
                 }
                 Ok(())
             }

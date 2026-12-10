@@ -2,10 +2,11 @@
 //! node groups, and the state-machine tables the runtime interpreter
 //! replays.
 
+use crate::document::SCENE_FORMAT_VERSION;
 use crate::error::{validation_error, SceneError};
-use crate::node::SceneNode;
+use crate::node::{finite, SceneNode};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::entry::{ConditionalRule, InteractionEntry, Navigation, PrototypeAction, TriggerKind};
 
@@ -152,26 +153,374 @@ impl ScenePrototype {
     /// warning recorded on `warnings` (the engine parses them tolerantly but
     /// can never fire them); malformed structure is rejected.
     pub fn from_json_str(text: &str) -> Result<ScenePrototype, SceneError> {
-        todo!("RUST-06 green commit: tolerant parse plus validation")
+        let raw: RawPrototype = serde_json::from_str(text)?;
+        let mut warnings: Vec<String> = Vec::new();
+
+        let mut entries: Vec<InteractionEntry> = Vec::new();
+        for raw_entry in raw.entries {
+            match trigger_kind_from_wire(&raw_entry.trigger) {
+                Some(trigger) => {
+                    let actions = convert_actions(&raw_entry.actions, &mut warnings)?;
+                    entries.push(InteractionEntry {
+                        node_id: raw_entry.node_id,
+                        trigger,
+                        key_codes: raw_entry.key_codes,
+                        actions,
+                    });
+                }
+                None => warnings.push(format!(
+                    "unsupported interaction trigger type `{}` (dropped; runtime no-op)",
+                    raw_entry.trigger
+                )),
+            }
+        }
+
+        let mut conditionals: Vec<ConditionalRule> = Vec::new();
+        for raw_rule in raw.conditionals {
+            let then_actions = convert_actions(&raw_rule.then_actions, &mut warnings)?;
+            let else_actions = convert_actions(&raw_rule.else_actions, &mut warnings)?;
+            conditionals.push(ConditionalRule {
+                id: raw_rule.id,
+                expression_variable_id: raw_rule.expression_variable_id,
+                then_actions,
+                else_actions,
+            });
+        }
+
+        // Mirror the engine's parse-time unresolved-conditional warning:
+        // the action stays, dispatch resolves it to empty branches.
+        let known: BTreeSet<String> = conditionals.iter().map(|rule| rule.id.clone()).collect();
+        for entry in &entries {
+            warn_unresolved_conditionals(&entry.actions, &known, &mut warnings);
+        }
+        for rule in &conditionals {
+            warn_unresolved_conditionals(&rule.then_actions, &known, &mut warnings);
+            warn_unresolved_conditionals(&rule.else_actions, &known, &mut warnings);
+        }
+
+        let mut prototype = ScenePrototype {
+            version: raw.version,
+            start_frame_id: raw.start_frame_id,
+            frames: raw.frames,
+            entries,
+            conditionals,
+            variant_selections: raw.variant_selections,
+            warnings,
+        };
+        prototype.validate()?;
+        Ok(prototype)
     }
 
     /// Validate in place: version gate, frame graph integrity, unique ids,
     /// cross-references, and per-frame hit-node canonical ordering.
     pub fn validate(&mut self) -> Result<(), SceneError> {
-        todo!("RUST-06 green commit: prototype validation")
+        if self.version != SCENE_FORMAT_VERSION {
+            return Err(validation_error(format!(
+                "unsupported scene prototype format version: {} (expected {})",
+                self.version, SCENE_FORMAT_VERSION
+            )));
+        }
+        if self.start_frame_id.is_empty() {
+            return Err(validation_error(
+                "start_frame_id must be a non-empty string",
+            ));
+        }
+
+        let mut frame_ids: BTreeSet<String> = BTreeSet::new();
+        let mut node_ids: BTreeSet<String> = BTreeSet::new();
+        let mut node_instance: BTreeMap<String, String> = BTreeMap::new();
+        for frame in &mut self.frames {
+            if frame.id.is_empty() {
+                return Err(validation_error("frame id must be a non-empty string"));
+            }
+            if !frame_ids.insert(frame.id.clone()) {
+                return Err(validation_error(format!(
+                    "duplicate frame id `{}`",
+                    frame.id
+                )));
+            }
+            finite(frame.x, "frame x")?;
+            finite(frame.y, "frame y")?;
+            let width = finite(frame.width, "frame width")?;
+            let height = finite(frame.height, "frame height")?;
+            if width <= 0.0 {
+                return Err(validation_error(format!(
+                    "frame `{}` width must be > 0",
+                    frame.id
+                )));
+            }
+            if height <= 0.0 {
+                return Err(validation_error(format!(
+                    "frame `{}` height must be > 0",
+                    frame.id
+                )));
+            }
+            if width.round() < 1.0 || height.round() < 1.0 {
+                return Err(validation_error(format!(
+                    "frame `{}` size rounds below the 1px SceneFrame minimum",
+                    frame.id
+                )));
+            }
+
+            for node in &mut frame.hit_nodes {
+                if node.node_id.is_empty() {
+                    return Err(validation_error("hit node id must be a non-empty string"));
+                }
+                finite(node.x, "hit node x")?;
+                finite(node.y, "hit node y")?;
+                let node_width = finite(node.width, "hit node width")?;
+                let node_height = finite(node.height, "hit node height")?;
+                if node_width < 0.0 || node_height < 0.0 {
+                    return Err(validation_error(format!(
+                        "hit node `{}` width and height must be >= 0",
+                        node.node_id
+                    )));
+                }
+                if let Some(instance) = &node.instance_id {
+                    if instance.is_empty() {
+                        return Err(validation_error(format!(
+                            "hit node `{}` instance_id must be a non-empty string when present",
+                            node.node_id
+                        )));
+                    }
+                    node_instance.insert(node.node_id.clone(), instance.clone());
+                }
+                if !node_ids.insert(node.node_id.clone()) {
+                    return Err(validation_error(format!(
+                        "duplicate hit node id `{}`",
+                        node.node_id
+                    )));
+                }
+            }
+            // Canonical paint order: stable z sort (the interpreter picks
+            // the last containing node, matching the engine's deepest rule
+            // for paint-ordered bakes).
+            frame.hit_nodes.sort_by_key(|node| node.z_index);
+
+            for node in &mut frame.base_nodes {
+                node.validate()?;
+            }
+            let mut variant_pairs: BTreeSet<(String, String)> = BTreeSet::new();
+            for variant in &mut frame.variants {
+                if variant.instance_id.is_empty() {
+                    return Err(validation_error(
+                        "variant instance_id must be a non-empty string",
+                    ));
+                }
+                if variant.variant_id.is_empty() {
+                    return Err(validation_error(
+                        "variant variant_id must be a non-empty string",
+                    ));
+                }
+                if !variant_pairs.insert((variant.instance_id.clone(), variant.variant_id.clone()))
+                {
+                    return Err(validation_error(format!(
+                        "duplicate variant group `{}` for instance `{}`",
+                        variant.variant_id, variant.instance_id
+                    )));
+                }
+                for node in &mut variant.nodes {
+                    node.validate()?;
+                }
+            }
+        }
+        if !frame_ids.contains(&self.start_frame_id) {
+            return Err(validation_error(format!(
+                "start_frame_id `{}` does not match any frame",
+                self.start_frame_id
+            )));
+        }
+
+        for entry in &self.entries {
+            if entry.node_id.is_empty() {
+                return Err(validation_error(
+                    "interaction entry node_id must be a non-empty string",
+                ));
+            }
+            if !node_ids.contains(&entry.node_id) {
+                return Err(validation_error(format!(
+                    "interaction entry references unknown node_id `{}`",
+                    entry.node_id
+                )));
+            }
+            for action in &entry.actions {
+                action.validate()?;
+            }
+        }
+
+        let mut conditional_ids: BTreeSet<String> = BTreeSet::new();
+        for rule in &self.conditionals {
+            if rule.id.is_empty() {
+                return Err(validation_error(
+                    "conditional id must be a non-empty string",
+                ));
+            }
+            if !conditional_ids.insert(rule.id.clone()) {
+                return Err(validation_error(format!(
+                    "duplicate conditional id `{}`",
+                    rule.id
+                )));
+            }
+            for action in rule.then_actions.iter().chain(rule.else_actions.iter()) {
+                action.validate()?;
+            }
+        }
+
+        // Initial variant selections: one per instance, and every frame
+        // referencing the instance must carry the selected group (the
+        // runtime paints groups only).
+        let mut selected_instances: BTreeSet<String> = BTreeSet::new();
+        for selection in &self.variant_selections {
+            if selection.instance_id.is_empty() {
+                return Err(validation_error(
+                    "variant selection instance_id must be a non-empty string",
+                ));
+            }
+            if selection.variant_id.is_empty() {
+                return Err(validation_error(
+                    "variant selection variant_id must be a non-empty string",
+                ));
+            }
+            if !selected_instances.insert(selection.instance_id.clone()) {
+                return Err(validation_error(format!(
+                    "duplicate variant selection for instance `{}`",
+                    selection.instance_id
+                )));
+            }
+            require_variant_group(self, &selection.instance_id, &selection.variant_id)?;
+        }
+
+        // Change-to destinations: every frame containing the source node's
+        // instance must carry the target group, or the flip would blank the
+        // instance there. Entries whose node carries no instance stay
+        // runtime warnings (the engine's CHANGE_TO_WITHOUT_INSTANCE path).
+        for entry in &self.entries {
+            let Some(instance) = node_instance.get(&entry.node_id) else {
+                continue;
+            };
+            for action in &entry.actions {
+                if let PrototypeAction::Node {
+                    navigation: Navigation::ChangeTo,
+                    destination_id: Some(destination),
+                    ..
+                } = action
+                {
+                    require_variant_group(self, instance, destination)?;
+                }
+            }
+        }
+
+        Ok(())
     }
 
     /// Serialize to the canonical pretty JSON (field order fixed by the
     /// struct declarations; parsing is idempotent under it).
     pub fn to_json_pretty(&self) -> String {
-        todo!("RUST-06 green commit: canonical serialization")
+        serde_json::to_string_pretty(self).expect("scene prototype serialization is infallible")
+    }
+}
+
+/// Does any hit node or variant group in this frame reference the instance?
+fn frame_references_instance(frame: &PrototypeFrame, instance_id: &str) -> bool {
+    frame
+        .hit_nodes
+        .iter()
+        .any(|node| node.instance_id.as_deref() == Some(instance_id))
+        || frame
+            .variants
+            .iter()
+            .any(|variant| variant.instance_id == instance_id)
+}
+
+/// Is the (instance, variant) group baked into this frame?
+fn frame_has_variant_group(frame: &PrototypeFrame, instance_id: &str, variant_id: &str) -> bool {
+    frame
+        .variants
+        .iter()
+        .any(|variant| variant.instance_id == instance_id && variant.variant_id == variant_id)
+}
+
+fn require_variant_group(
+    prototype: &ScenePrototype,
+    instance_id: &str,
+    variant_id: &str,
+) -> Result<(), SceneError> {
+    for frame in &prototype.frames {
+        if frame_references_instance(frame, instance_id)
+            && !frame_has_variant_group(frame, instance_id, variant_id)
+        {
+            return Err(validation_error(format!(
+                "frame `{}` lacks variant group `{}` for instance `{}`",
+                frame.id, variant_id, instance_id
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn trigger_kind_from_wire(value: &str) -> Option<TriggerKind> {
+    match value {
+        "on_click" => Some(TriggerKind::OnClick),
+        "on_hover" => Some(TriggerKind::OnHover),
+        "on_press" => Some(TriggerKind::OnPress),
+        "on_drag" => Some(TriggerKind::OnDrag),
+        "mouse_enter" => Some(TriggerKind::MouseEnter),
+        "mouse_leave" => Some(TriggerKind::MouseLeave),
+        "key_down" => Some(TriggerKind::KeyDown),
+        "after_timeout" => Some(TriggerKind::AfterTimeout),
+        _ => None,
+    }
+}
+
+/// Convert raw action JSON into typed actions, dropping unknown action
+/// types with a warning (the engine's parser drops them too; its runtime
+/// never executes anything unknown).
+fn convert_actions(
+    values: &[serde_json::Value],
+    warnings: &mut Vec<String>,
+) -> Result<Vec<PrototypeAction>, SceneError> {
+    let mut actions: Vec<PrototypeAction> = Vec::new();
+    for value in values {
+        let action_type = value.get("type").and_then(|tag| tag.as_str()).unwrap_or("");
+        if action_type == "open_url" {
+            warnings.push("legacy `open_url` action parsed as `url`".to_string());
+        }
+        match action_type {
+            "node" | "set_variable" | "conditional" | "url" | "open_url" => {
+                let action: PrototypeAction =
+                    serde_json::from_value(value.clone()).map_err(SceneError::from)?;
+                actions.push(action);
+            }
+            other => warnings.push(format!(
+                "unsupported interaction action type `{other}` (dropped)"
+            )),
+        }
+    }
+    Ok(actions)
+}
+
+fn warn_unresolved_conditionals(
+    actions: &[PrototypeAction],
+    known: &BTreeSet<String>,
+    warnings: &mut Vec<String>,
+) {
+    for action in actions {
+        if let PrototypeAction::Conditional { conditional_id } = action {
+            if !known.contains(conditional_id) {
+                warnings.push(format!(
+                    "unresolved conditional `{conditional_id}` (dispatch no-ops)"
+                ));
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::entry::{Navigation, PrototypeAction, Transition, VariableValue};
-    use super::super::prototype::{ScenePrototype, VariantSelection};
+    use super::super::entry::{
+        InteractionEntry, Navigation, PrototypeAction, Transition, TriggerKind, VariableValue,
+    };
+    use super::super::prototype::{HitNode, PrototypeFrame, ScenePrototype, VariantSelection};
     use crate::error::SceneError;
     use serde_json::json;
 
@@ -230,6 +579,10 @@ mod tests {
                 {"instance_id": "9000:2", "variant_id": "2:35787",
                  "nodes": [{"type": "rounded_rect", "x": 20.0, "y": 20.0, "width": 662.0,
                             "height": 56.0, "radius": 8.0, "color_rgba": [255, 255, 255, 255],
+                            "z_index": 1}]},
+                {"instance_id": "9000:2", "variant_id": "2:35793",
+                 "nodes": [{"type": "rounded_rect", "x": 20.0, "y": 20.0, "width": 662.0,
+                            "height": 56.0, "radius": 8.0, "color_rgba": [241, 241, 234, 255],
                             "z_index": 1}]},
             ],
         })
@@ -405,7 +758,7 @@ mod tests {
         assert_eq!(prototype.start_frame_id, "9000:1");
         assert_eq!(prototype.frames.len(), 1);
         assert_eq!(prototype.frames[0].hit_nodes.len(), 2);
-        assert_eq!(prototype.frames[0].variants.len(), 1);
+        assert_eq!(prototype.frames[0].variants.len(), 2);
         assert_eq!(prototype.entries.len(), 2);
         assert_eq!(prototype.conditionals.len(), 1);
         assert_eq!(
@@ -470,8 +823,10 @@ mod tests {
         assert_eq!(variable_id, "VariableID:abc123/10064:1");
         assert_eq!(value, &VariableValue::Bool(true));
         let conditional = &prototype.conditionals[0];
-        assert_eq!(conditional.expression_variable_id.as_deref(),
-                   Some("VariableID:abc123/10064:1"));
+        assert_eq!(
+            conditional.expression_variable_id.as_deref(),
+            Some("VariableID:abc123/10064:1")
+        );
         assert_eq!(
             conditional.then_actions[0],
             PrototypeAction::SetVariable {
@@ -715,10 +1070,7 @@ mod tests {
             "frames": [home_frame_json()],
         });
         zero_width["frames"][0]["width"] = json!(0.0);
-        assert_validation_message(
-            &parse_err(&zero_width.to_string()),
-            "width must be > 0",
-        );
+        assert_validation_message(&parse_err(&zero_width.to_string()), "width must be > 0");
 
         let mut subpixel = json!({
             "version": 0,
@@ -734,17 +1086,46 @@ mod tests {
 
     #[test]
     fn non_finite_frame_geometry_is_rejected() {
-        let mut text = json!({
+        let text = json!({
             "version": 0,
             "start_frame_id": "9000:1",
             "frames": [home_frame_json()],
         })
-        .to_string();
-        // 1e999 parses as infinity; the validator must catch it. The
-        // literal cannot live in `json!` (non-finite f64 is not a JSON
-        // number), so splice it into the wire text.
-        text = text.replace("\"x\":0.0", "\"x\":1e999");
-        assert_validation_message(&parse_err(&text), "must be finite");
+        .to_string()
+        // Overflowing JSON numbers are rejected by the parser itself
+        // ("number out of range"), before validation ever runs.
+        .replace("\"x\":0.0", "\"x\":1e999");
+        let err = ScenePrototype::from_json_str(&text)
+            .expect_err("overflowing geometry must be rejected");
+        assert!(
+            matches!(err, SceneError::Parse(_)),
+            "expected a parse rejection, got {err}"
+        );
+
+        // Programmatic non-finite geometry still fails validation.
+        let mut prototype = ScenePrototype {
+            version: 0,
+            start_frame_id: "f".to_string(),
+            frames: vec![PrototypeFrame {
+                id: "f".to_string(),
+                name: "F".to_string(),
+                x: f64::INFINITY,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                hit_nodes: Vec::new(),
+                base_nodes: Vec::new(),
+                variants: Vec::new(),
+            }],
+            entries: Vec::new(),
+            conditionals: Vec::new(),
+            variant_selections: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let err = prototype
+            .validate()
+            .expect_err("non-finite geometry must fail validation");
+        assert_validation_message(&err, "must be finite");
     }
 
     #[test]
@@ -777,7 +1158,59 @@ mod tests {
         })
         .to_string()
         .replace("\"duration_ms\":100.0", "\"duration_ms\":1e999");
-        assert_validation_message(&parse_err(&non_finite), "duration_ms must be finite");
+        // Overflowing durations are rejected by the parser itself.
+        let err = ScenePrototype::from_json_str(&non_finite)
+            .expect_err("overflowing duration must be rejected");
+        assert!(
+            matches!(err, SceneError::Parse(_)),
+            "expected a parse rejection, got {err}"
+        );
+
+        // Programmatic non-finite durations still fail validation.
+        let mut prototype = ScenePrototype {
+            version: 0,
+            start_frame_id: "f".to_string(),
+            frames: vec![PrototypeFrame {
+                id: "f".to_string(),
+                name: "F".to_string(),
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                hit_nodes: vec![HitNode {
+                    node_id: "n".to_string(),
+                    x: 1.0,
+                    y: 1.0,
+                    width: 2.0,
+                    height: 2.0,
+                    visible: true,
+                    instance_id: None,
+                    z_index: 0,
+                }],
+                base_nodes: Vec::new(),
+                variants: Vec::new(),
+            }],
+            entries: vec![InteractionEntry {
+                node_id: "n".to_string(),
+                trigger: TriggerKind::OnClick,
+                key_codes: Vec::new(),
+                actions: vec![PrototypeAction::Node {
+                    navigation: Navigation::Navigate,
+                    destination_id: Some("f".to_string()),
+                    transition: Some(Transition {
+                        easing: "smart_animate".to_string(),
+                        duration_ms: f64::INFINITY,
+                    }),
+                }],
+            }],
+            conditionals: Vec::new(),
+            variant_selections: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let err = prototype
+            .validate()
+            .expect_err("non-finite duration must fail validation");
+        assert_validation_message(&err, "duration_ms must be finite");
 
         let blank_easing = json!({
             "version": 0,
@@ -832,19 +1265,17 @@ mod tests {
         // Wrong types, missing required fields, and truncated JSON are hard
         // parse errors (never panics).
         let cases = [
-            r#"{"version": 0, "start_frame_id": 3}"#,              // wrong type
-            r#"{"version": "0", "start_frame_id": "f"}"#,          // version not a number
-            r#"{"frames": []}"#,                                    // missing fields
+            r#"{"version": 0, "start_frame_id": 3}"#,     // wrong type
+            r#"{"version": "0", "start_frame_id": "f"}"#, // version not a number
+            r#"{"frames": []}"#,                          // missing fields
             r#"{"version": 0, "start_frame_id": "f", "entries": [{"node_id": "n", "trigger": 7}]}"#,
             r#"{"version": 0, "start_frame_id": "f", "frames": [{"id": "f", "name": "F", "x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0, "base_nodes": [{"type": "rect", "x": 1.0, "y": 1.0, "width": -2.0, "height": 4.0, "color_rgba": [1,2,3,4]}]}]}"#, // invalid scene node
-            r#"{"version": 0, "start_frame_id"#,                    // truncated
-            r#"not json at all"#,                                   // garbage
-            r#"[]"#,                                                // wrong top-level shape
+            r#"{"version": 0, "start_frame_id"#, // truncated
+            r#"not json at all"#,                // garbage
+            r#"[]"#,                             // wrong top-level shape
         ];
         for case in cases {
-            let err = ScenePrototype::from_json_str(case)
-                .err()
-                .unwrap_or_else(|| panic!("expected rejection for {case:?}"));
+            let err = ScenePrototype::from_json_str(case).expect_err("expected rejection");
             assert!(
                 matches!(err, SceneError::Parse(_) | SceneError::Validation(_)),
                 "expected a typed rejection, got {err}"
@@ -871,5 +1302,25 @@ mod tests {
             ScenePrototype::from_json_str(&text),
             Err(SceneError::Parse(_))
         ));
+    }
+
+    #[test]
+    fn truncation_and_corruption_sweep_never_panics() {
+        // Stage F robustness: untrusted scene JSON must never panic the
+        // parser — every truncation of a valid document and a strided
+        // single-byte corruption sweep land in Result, not a panic. Lossy
+        // UTF-8 keeps byte-level slicing sound.
+        let text = prototype_json();
+        for end in 0..text.len() {
+            let prefix = String::from_utf8_lossy(&text.as_bytes()[..end]);
+            let _ = ScenePrototype::from_json_str(&prefix);
+        }
+        let bytes = text.as_bytes();
+        for position in (0..bytes.len()).step_by(37) {
+            let mut corrupted = bytes.to_vec();
+            corrupted[position] = 0xff;
+            let corrupted = String::from_utf8_lossy(&corrupted);
+            let _ = ScenePrototype::from_json_str(&corrupted);
+        }
     }
 }

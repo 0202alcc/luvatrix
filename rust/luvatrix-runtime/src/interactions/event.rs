@@ -5,12 +5,23 @@
 /// One input event, mirroring the Python `InteractionEvent`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InteractionEvent {
-    PointerDown { x: f64, y: f64 },
-    PointerUp { x: f64, y: f64 },
-    PointerMove { x: f64, y: f64 },
+    PointerDown {
+        x: f64,
+        y: f64,
+    },
+    PointerUp {
+        x: f64,
+        y: f64,
+    },
+    PointerMove {
+        x: f64,
+        y: f64,
+    },
     /// `key` mirrors the engine's optional key string: entries with empty
     /// key codes fire on any key, including none.
-    KeyDown { key: Option<String> },
+    KeyDown {
+        key: Option<String>,
+    },
     /// The timer tick that fires `after_timeout` entries.
     Timeout,
 }

@@ -743,13 +743,17 @@ fn key_triggers_only_fire_for_the_current_frame() {
     );
 
     // On Detail the same key navigates — and NAVIGATE pushes onto the back
-    // stack (unlike BACK, which pops it).
+    // stack (unlike BACK, which pops it): first the go-click's Home entry,
+    // then Detail itself.
     click(&mut engine, 60.0, 110.0);
     engine.dispatch(InteractionEvent::KeyDown {
         key: Some("b".to_string()),
     });
     assert_eq!(engine.current_frame_id(), "9000:1");
-    assert_eq!(engine.back_stack(), &["9000:9".to_string()]);
+    assert_eq!(
+        engine.back_stack(),
+        &["9000:1".to_string(), "9000:9".to_string()]
+    );
 }
 
 // ── hit-testing ─────────────────────────────────────────────────────────────
@@ -841,7 +845,11 @@ fn revision_bumps_once_per_applied_action() {
     let mut engine = interpreter();
     assert_eq!(engine.revision(), 1);
     click(&mut engine, 60.0, 110.0);
-    assert_eq!(engine.revision(), 4, "navigate + set + conditional = 3 bumps");
+    assert_eq!(
+        engine.revision(),
+        4,
+        "navigate + set + conditional = 3 bumps"
+    );
     assert_eq!(engine.current_frame().revision, 4);
     click(&mut engine, 50.0, 36.0);
     assert_eq!(engine.revision(), 5);
@@ -858,14 +866,12 @@ fn parse_warnings_flow_through_to_the_interpreter() {
         "  \"entries\": [",
         &format!("  \"entries\": [\n    {teleport_entry}"),
     );
-    let prototype = ScenePrototype::from_json_str(&text)
-        .expect("unknown triggers parse tolerantly");
-    assert!(
-        prototype
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("teleport"))
-    );
+    let prototype =
+        ScenePrototype::from_json_str(&text).expect("unknown triggers parse tolerantly");
+    assert!(prototype
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("teleport")));
     let mut engine = InteractionInterpreter::new(prototype).expect("valid prototype");
     click(&mut engine, 60.0, 110.0);
     assert_eq!(engine.current_frame_id(), "9000:9", "the click navigates");
