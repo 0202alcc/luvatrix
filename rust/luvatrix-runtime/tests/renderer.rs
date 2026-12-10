@@ -19,8 +19,11 @@ const HEIGHT: usize = 844;
 
 // Captured from the lavapipe lane (see tests/fixtures); updated only when
 // shader geometry changes, with the change explained in the diff.
+// 9595733128870231885 recaptures the rounded rect with the exact rounded-box
+// SDF (the -r term restored); 8176855617433348397 encoded the inset
+// square-corner defect. The rect-scene golden is unchanged (radius 0).
 const RECT_SCENE_CHECKSUM: u64 = 8661115224757210277;
-const ALL_SHAPES_CHECKSUM: u64 = 8176855617433348397;
+const ALL_SHAPES_CHECKSUM: u64 = 9595733128870231885;
 
 fn load_fixture(name: &str) -> SceneDocument {
     let text = std::fs::read_to_string(format!("tests/fixtures/{name}"))
