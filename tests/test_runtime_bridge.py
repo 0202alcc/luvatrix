@@ -65,13 +65,13 @@ SIZE = 64
 BRIDGE_PARITY_MAE_MAX = 1.75
 
 
-def _frame(nodes, *, width: int = SIZE, height: int = SIZE, offset=(0.0, 0.0), retained: bool = False) -> SceneFrame:
+def _frame(nodes, *, width: int = SIZE, height: int = SIZE, offset=(0.0, 0.0), retained: bool = False, display=(None, None)) -> SceneFrame:
     return SceneFrame(
         1,
         width,
         height,
-        width,
-        height,
+        int(display[0]) if display[0] is not None else width,
+        int(display[1]) if display[1] is not None else height,
         1,
         tuple(nodes),
         content_offset_x=float(offset[0]),
@@ -101,9 +101,9 @@ def _mae(left: np.ndarray, right: np.ndarray) -> float:
     return float(np.abs(left.astype(np.int32) - right.astype(np.int32)).mean())
 
 
-def _bridge_bytes(renderer) -> np.ndarray:
+def _bridge_bytes(renderer, size: int = SIZE) -> np.ndarray:
     raw = renderer.frame_rgba()
-    return np.frombuffer(raw, dtype=np.uint8).reshape(SIZE, SIZE, 4)
+    return np.frombuffer(raw, dtype=np.uint8).reshape(size, size, 4)
 
 
 class _RecordingMatrixTarget:
@@ -221,6 +221,27 @@ def test_bridge_render_matches_cpu_rasterizer_with_content_offset():
     renderer = bridge.SceneRenderer(SIZE, SIZE)
     renderer.present_document(dumps_document(frame))
     assert _mae(_bridge_bytes(renderer), reference) <= BRIDGE_PARITY_MAE_MAX
+
+
+def test_bridge_parity_holds_when_display_scale_differs():
+    """Frames whose display dims differ from logical (``--render-scale``
+    != 1) must scale like the CPU rasterizer. Bugbot pass finding: the
+    shape pass wrote the renderer's display dims into the uniform's
+    logical space, so shapes drew 1:1 at output pixels — occupying only a
+    fraction of the frame (or overflowing it) — and diverged from the
+    CPU reference. Transform-only revisions must keep honoring the
+    retained frame's logical space at scale too."""
+    scaled = _frame(_shapes_nodes(), offset=(6.0, 4.0), display=(32, 32))
+    reference = rasterize_scene_frame(scaled)
+    renderer = bridge.SceneRenderer(32, 32)
+    renderer.present_document(dumps_document(scaled))
+    assert _mae(_bridge_bytes(renderer, 32), reference) <= BRIDGE_PARITY_MAE_MAX
+
+    renderer.set_content_offset(10.0, 8.0)
+    baked = _frame(_shapes_nodes(), offset=(10.0, 8.0), display=(32, 32))
+    fresh = bridge.SceneRenderer(32, 32)
+    fresh.present_document(dumps_document(baked))
+    assert bytes(renderer.frame_rgba()) == bytes(fresh.frame_rgba())
 
 
 # ── transform-only revisions ───────────────────────────────────────────────
