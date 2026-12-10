@@ -17,7 +17,11 @@ use luvatrix_scene::{Rgba, SceneDocument, SceneFrame, SceneNode};
 const WIDTH: usize = 390;
 const HEIGHT: usize = 844;
 
-const SHADOW_SCENE_CHECKSUM: u64 = 0; // TODO(RUST-05): capture on first green run
+// Captured on the lavapipe lane (see tests/fixtures): ubuntu-24.04 with
+// mesa-vulkan-drivers 25.2.8 (llvmpipe), the same image the rust-renderer-core
+// CI job pins. Updated only when the shadow pipeline's rendered output
+// changes, with the change explained in the diff.
+const SHADOW_SCENE_CHECKSUM: u64 = 14_075_073_287_012_702_709;
 
 fn load_fixture(name: &str) -> SceneDocument {
     let text = std::fs::read_to_string(format!("tests/fixtures/{name}"))
@@ -49,6 +53,7 @@ fn assert_pixel(rgba: &[u8], x: usize, y: usize, expected: [u8; 4], what: &str) 
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn shadow_node(
     x: f64,
     y: f64,
@@ -149,10 +154,10 @@ fn shadow_blur_falls_off_monotonically() {
     let document = shadow_document(vec![
         clear(LIGHT_BG),
         shadow_node(
-            50.0,
-            50.0,
-            100.0,
-            60.0,
+            40.0,
+            40.0,
+            300.0,
+            160.0,
             0.0,
             Rgba(0, 0, 0, 255),
             0.0,
@@ -166,13 +171,14 @@ fn shadow_blur_falls_off_monotonically() {
         .expect("blur shadow must present");
     let rgba = renderer.frame_rgba().expect("frame readback");
 
-    // Probes along the right edge (x = 150): interior is fully shadowed,
-    // alpha decays with distance, and the backdrop returns beyond the
-    // gaussian reach.
-    let interior = pixel(&rgba, 148, 80)[0];
-    let just_outside = pixel(&rgba, 152, 80)[0];
-    let further_out = pixel(&rgba, 162, 80)[0];
-    let backdrop = pixel(&rgba, 180, 80)[0];
+    // Probes along the right edge (x = 340) with kernel reach 12: deep
+    // interior is fully shadowed, alpha decays with distance outside, and
+    // the backdrop returns exactly at the gaussian reach (the tail beyond
+    // 11px outside quantizes to zero alpha).
+    let interior = pixel(&rgba, 200, 100)[0];
+    let just_outside = pixel(&rgba, 342, 100)[0];
+    let further_out = pixel(&rgba, 348, 100)[0];
+    let backdrop = pixel(&rgba, 368, 100)[0];
     assert_eq!(interior, 0, "deep interior is fully shadowed");
     assert!(
         just_outside > interior && just_outside < LIGHT_BG.0,
@@ -432,15 +438,17 @@ fn shadow_silhouettes_cache_by_params_not_by_position() {
 #[test]
 fn shadow_cache_is_bounded_under_churn() {
     let mut renderer = renderer();
-    // 1056-byte silhouettes (44x24 R8) under a 4 KiB budget: three fit.
+    // ~1 KiB silhouettes under a 4 KiB budget: three fit. Each frame uses a
+    // distinct width — position is not part of the cache key, so varying
+    // only the position would hit the cache instead of churning it.
     renderer.set_shadow_cache_budget_bytes(4 * 1024);
     for index in 0..8u32 {
         let document = shadow_document(vec![
             clear(LIGHT_BG),
             shadow_node(
-                20.0 + f64::from(index) * 40.0,
                 20.0,
-                40.0,
+                20.0,
+                40.0 + f64::from(index),
                 20.0,
                 0.0,
                 Rgba(0, 0, 0, 255),
@@ -599,12 +607,14 @@ fn shadow_content_offset_is_transform_only() {
     let rgba = renderer.frame_rgba().expect("frame readback");
     // The body probe moves from (70, 100) to (60, 80).
     assert_pixel(&rgba, 60, 80, [3, 4, 5, 255], "shadow body after scroll");
+    // The old body position now shows what was at (80, 120) — inside the
+    // fixture's white rect, which covers the shadow there (z 1 over z 0).
     assert_pixel(
         &rgba,
         70,
         100,
-        [10, 12, 16, 255],
-        "old body position now backdrop",
+        [255, 255, 255, 255],
+        "old body position now shows the scrolled-in rect",
     );
 }
 

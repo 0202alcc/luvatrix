@@ -1,7 +1,8 @@
-use crate::batch::{QuadBatch, INSTANCE_STRIDE, MAX_INSTANCES};
+use crate::batch::{DrawSegment, SceneBatch, INSTANCE_STRIDE, MAX_INSTANCES};
 use crate::error::RenderError;
 use crate::fnv1a64;
-use crate::images::{AssetTable, TexturedQuad};
+use crate::images::{AssetTable, ImageRenderer, TextureKey};
+use crate::shadows::ShadowRenderer;
 use luvatrix_scene::SceneDocument;
 
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -21,13 +22,17 @@ pub struct CacheStats {
 /// and reads the frame back for checksum goldens. The CI lane is lavapipe
 /// (software Vulkan); on macOS the same adapter selection prefers Metal.
 ///
-/// Per stage B: one instanced quad batch per present, content offset applied
-/// as a uniform transform (`set_content_offset` never rebuilds geometry),
+/// Per stage B: one instanced batch per present, content offset applied as
+/// a uniform transform (`set_content_offset` never rebuilds geometry),
 /// Metal-first device selection, wgpu pinned at the workspace's version.
+/// RUST-05 adds the image pipeline (asset-table textures with a bounded
+/// LRU cache) and the shadow pipeline (render-to-texture gaussians with a
+/// retained bounded silhouette cache); both draw as z-ordered segments in
+/// the same pass as the shape fills.
 ///
 /// Offset semantics: `present` applies the frame's `content_offset` fields
 /// into the uniform; `set_content_offset` is the retained-scene revision —
-/// it re-renders the existing batch with a new transform and leaves the
+/// it re-renders the existing batch with a new transform and leaves every
 /// instance stream untouched.
 pub struct HeadlessRenderer {
     pub(crate) adapter_name: String,
@@ -41,8 +46,12 @@ pub struct HeadlessRenderer {
     pub(crate) bind_group: wgpu::BindGroup,
     pub(crate) output_texture: wgpu::Texture,
     pub(crate) output_view: wgpu::TextureView,
+    pub(crate) images: ImageRenderer,
+    pub(crate) shadows: ShadowRenderer,
+    pub(crate) assets: AssetTable,
+    pub(crate) asset_key_map: std::collections::HashMap<TextureKey, String>,
     pub(crate) content_offset: (f64, f64),
-    pub(crate) batch: Option<QuadBatch>,
+    pub(crate) batch: Option<SceneBatch>,
 }
 
 impl HeadlessRenderer {
@@ -76,6 +85,18 @@ impl HeadlessRenderer {
         let bind_group_layout = create_bind_group_layout(&device);
         let bind_group = create_bind_group(&device, &bind_group_layout, &uniform_buffer);
         let pipeline = create_pipeline(&device, &bind_group_layout, OUTPUT_FORMAT);
+        let images = ImageRenderer::new(
+            device.clone(),
+            queue.clone(),
+            &bind_group_layout,
+            OUTPUT_FORMAT,
+        );
+        let shadows = ShadowRenderer::new(
+            device.clone(),
+            queue.clone(),
+            &bind_group_layout,
+            OUTPUT_FORMAT,
+        );
 
         let output_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("luvatrix output frame"),
@@ -106,38 +127,108 @@ impl HeadlessRenderer {
             bind_group,
             output_texture,
             output_view,
+            images,
+            shadows,
+            assets: AssetTable::new(),
+            asset_key_map: std::collections::HashMap::new(),
             content_offset: (0.0, 0.0),
             batch: None,
         })
     }
 
-    /// Present a scene document: builds the quad batch and renders one
-    /// instanced draw into the output texture with the frame's content
-    /// offset applied.
+    /// Present a scene document: builds the batch and renders one instanced
+    /// pass into the output texture with the frame's content offset
+    /// applied.
     pub fn present(&mut self, document: &SceneDocument) -> Result<(), RenderError> {
-        let batch = QuadBatch::build(&document.frame)?;
+        let batch = SceneBatch::build(&document.frame, &self.assets)?;
         self.content_offset = (
             document.frame.content_offset_x,
             document.frame.content_offset_y,
         );
-        let uniform = uniform_bytes(self.width as f32, self.height as f32, self.content_offset);
-        self.queue.write_buffer(&self.uniform_buffer, 0, &uniform);
-        self.queue
-            .write_buffer(&self.instance_buffer, 0, batch.instance_bytes());
-        self.render(&batch)?;
-        self.batch = Some(batch);
-        Ok(())
+        self.finish_present(batch)
     }
 
     /// Transform-only revision (retained scroll): updates the content-offset
     /// uniform and re-renders the existing batch without rebuilding any
-    /// geometry. The instance stream is byte-identical afterwards.
+    /// geometry. The instance streams are byte-identical afterwards.
     pub fn set_content_offset(&mut self, x: f64, y: f64) -> Result<(), RenderError> {
         let batch = self.batch.as_ref().ok_or(RenderError::NotPresented)?;
         self.content_offset = (x, y);
         let uniform = uniform_bytes(self.width as f32, self.height as f32, self.content_offset);
         self.queue.write_buffer(&self.uniform_buffer, 0, &uniform);
         self.render(batch)
+    }
+
+    /// Install the asset table scene `image` nodes resolve against. The
+    /// bridge (RUST-07) sets this once per app (or replaces it when assets
+    /// change); scenes without image nodes need no table.
+    pub fn set_asset_table(&mut self, table: AssetTable) {
+        self.asset_key_map = table.texture_key_map();
+        self.assets = table;
+    }
+
+    /// Present textured quads directly (clear + one draw pass), in the given
+    /// order. The scene `image` node path and RUST-04's rotated glyph quads
+    /// share this pipeline; the presented quad batch is retained so
+    /// `set_content_offset` re-renders it as a transform-only revision.
+    pub fn present_textured_quads(
+        &mut self,
+        clear_rgba: luvatrix_scene::Rgba,
+        quads: &[crate::images::TexturedQuad],
+    ) -> Result<(), RenderError> {
+        let batch = SceneBatch::build_from_quads(clear_rgba, quads, &self.assets)?;
+        self.content_offset = (0.0, 0.0);
+        self.finish_present(batch)
+    }
+
+    /// Image texture cache statistics (bounded LRU: entries, bytes, builds).
+    pub fn image_cache_stats(&self) -> CacheStats {
+        self.images.stats()
+    }
+
+    /// Shadow silhouette cache statistics (bounded LRU: entries, bytes,
+    /// builds).
+    pub fn shadow_cache_stats(&self) -> CacheStats {
+        self.shadows.stats()
+    }
+
+    /// Adjust the image texture cache budget (bytes). The default is
+    /// `images::IMAGE_CACHE_DEFAULT_BUDGET_BYTES`.
+    pub fn set_image_cache_budget_bytes(&mut self, budget: u64) {
+        self.images.set_budget(budget);
+    }
+
+    /// Adjust the shadow silhouette cache budget (bytes). The default is
+    /// `shadows::SHADOW_CACHE_DEFAULT_BUDGET_BYTES`.
+    pub fn set_shadow_cache_budget_bytes(&mut self, budget: u64) {
+        self.shadows.set_budget(budget);
+    }
+
+    /// Shared present tail: write the instance streams, make every
+    /// referenced texture resident (uploads on miss, silhouette renders on
+    /// miss, LRU eviction as needed), then record the single z-ordered
+    /// pass and retain the batch.
+    fn finish_present(&mut self, batch: SceneBatch) -> Result<(), RenderError> {
+        let uniform = uniform_bytes(self.width as f32, self.height as f32, self.content_offset);
+        self.queue.write_buffer(&self.uniform_buffer, 0, &uniform);
+        self.queue
+            .write_buffer(&self.instance_buffer, 0, batch.shape_instance_bytes());
+        self.images.write_instances(batch.image_instance_bytes());
+        self.shadows.write_instances(batch.shadow_instance_bytes());
+        {
+            let HeadlessRenderer {
+                images,
+                shadows,
+                asset_key_map,
+                assets,
+                ..
+            } = self;
+            images.ensure_textures(batch.image_keys(), asset_key_map, assets)?;
+            shadows.ensure_textures(batch.shadow_params())?;
+        }
+        self.render(&batch)?;
+        self.batch = Some(batch);
+        Ok(())
     }
 
     /// Read the presented frame back as tight RGBA bytes (row padding from
@@ -228,53 +319,31 @@ impl HeadlessRenderer {
             .ok_or(RenderError::NotPresented)
     }
 
-    /// Install the asset table scene `image` nodes resolve against. The
-    /// bridge (RUST-07) sets this once per app (or replaces it when assets
-    /// change); scenes without image nodes need no table.
-    pub fn set_asset_table(&mut self, table: AssetTable) {
-        let _ = table;
-        todo!("RUST-05: asset table install")
-    }
+    /// Record the z-ordered draw pass: shape fills, image quads, and shadow
+    /// quads in the batch's segment order, all under the shared frame
+    /// uniform.
+    fn render(&self, batch: &SceneBatch) -> Result<(), RenderError> {
+        // Resolve every segment's texture bind group before opening the
+        // pass so the ensured-before-render invariant is checked up front
+        // and the pass records pure draw commands.
+        let mut image_groups = Vec::new();
+        let mut shadow_groups = Vec::new();
+        for segment in batch.segments() {
+            match segment {
+                DrawSegment::Images { asset, .. } => {
+                    let key = &batch.image_keys()[*asset];
+                    image_groups.push(self.images.texture_bind_group(key)?);
+                }
+                DrawSegment::Shadows { params, .. } => {
+                    shadow_groups.push(
+                        self.shadows
+                            .texture_bind_group(&batch.shadow_params()[*params])?,
+                    );
+                }
+                DrawSegment::Shapes { .. } => {}
+            }
+        }
 
-    /// Present textured quads directly (clear + one draw pass), in the given
-    /// order. The scene `image` node path and RUST-04's rotated glyph quads
-    /// share this pipeline; the presented quad batch is retained so
-    /// `set_content_offset` re-renders it as a transform-only revision.
-    pub fn present_textured_quads(
-        &mut self,
-        clear_rgba: luvatrix_scene::Rgba,
-        quads: &[TexturedQuad],
-    ) -> Result<(), RenderError> {
-        let _ = (clear_rgba, quads);
-        todo!("RUST-05: textured quad presentation")
-    }
-
-    /// Image texture cache statistics (bounded LRU: entries, bytes, builds).
-    pub fn image_cache_stats(&self) -> CacheStats {
-        todo!("RUST-05: image cache stats")
-    }
-
-    /// Shadow silhouette cache statistics (bounded LRU: entries, bytes,
-    /// builds).
-    pub fn shadow_cache_stats(&self) -> CacheStats {
-        todo!("RUST-05: shadow cache stats")
-    }
-
-    /// Adjust the image texture cache budget (bytes). The default is
-    /// `images::IMAGE_CACHE_DEFAULT_BUDGET_BYTES`.
-    pub fn set_image_cache_budget_bytes(&mut self, budget: u64) {
-        let _ = budget;
-        todo!("RUST-05: image cache budget")
-    }
-
-    /// Adjust the shadow silhouette cache budget (bytes). The default is
-    /// `shadows::SHADOW_CACHE_DEFAULT_BUDGET_BYTES`.
-    pub fn set_shadow_cache_budget_bytes(&mut self, budget: u64) {
-        let _ = budget;
-        todo!("RUST-05: shadow cache budget")
-    }
-
-    fn render(&self, batch: &QuadBatch) -> Result<(), RenderError> {
         let clear = batch.clear_color();
         let mut encoder = self
             .device
@@ -303,10 +372,46 @@ impl HeadlessRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
-            pass.draw(0..4, 0..batch.instance_count() as u32);
+            let mut image_index = 0;
+            let mut shadow_index = 0;
+            for segment in batch.segments() {
+                match segment {
+                    DrawSegment::Shapes { first, count } => {
+                        pass.set_pipeline(&self.pipeline);
+                        pass.set_vertex_buffer(
+                            0,
+                            self.instance_buffer
+                                .slice(u64::from(first * INSTANCE_STRIDE)..),
+                        );
+                        pass.draw(0..4, 0..*count);
+                    }
+                    DrawSegment::Images { first, count, .. } => {
+                        pass.set_pipeline(&self.images.pipeline);
+                        pass.set_vertex_buffer(
+                            0,
+                            self.images
+                                .instance_buffer()
+                                .slice(u64::from(first * crate::images::IMAGE_INSTANCE_STRIDE)..),
+                        );
+                        pass.set_bind_group(1, image_groups[image_index], &[]);
+                        image_index += 1;
+                        pass.draw(0..4, 0..*count);
+                    }
+                    DrawSegment::Shadows { first, count, .. } => {
+                        pass.set_pipeline(&self.shadows.draw_pipeline);
+                        pass.set_vertex_buffer(
+                            0,
+                            self.shadows
+                                .instance_buffer
+                                .slice(u64::from(first * crate::shadows::SHADOW_INSTANCE_STRIDE)..),
+                        );
+                        pass.set_bind_group(1, shadow_groups[shadow_index], &[]);
+                        shadow_index += 1;
+                        pass.draw(0..4, 0..*count);
+                    }
+                }
+            }
         }
         self.queue.submit([encoder.finish()]);
         Ok(())

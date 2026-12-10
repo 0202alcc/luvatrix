@@ -17,11 +17,12 @@ use luvatrix_scene::{Rgba, SceneDocument, SceneFrame, SceneNode};
 const WIDTH: usize = 390;
 const HEIGHT: usize = 844;
 
-// Captured on the lavapipe lane (see tests/fixtures); updated only when the
-// image pipeline's rendered output changes, with the change explained in
-// the diff.
-const IMAGE_SCENE_CHECKSUM: u64 = 0; // TODO(RUST-05): capture on first green run
-const MIXED_SCENE_CHECKSUM: u64 = 0; // TODO(RUST-05): capture on first green run
+// Captured on the lavapipe lane (see tests/fixtures): ubuntu-24.04 with
+// mesa-vulkan-drivers 25.2.8 (llvmpipe), the same image the rust-renderer-core
+// CI job pins. Updated only when the image pipeline's rendered output
+// changes, with the change explained in the diff.
+const IMAGE_SCENE_CHECKSUM: u64 = 16_184_787_893_743_668_449;
+const MIXED_SCENE_CHECKSUM: u64 = 5_935_107_005_300_596_661;
 
 fn load_fixture(name: &str) -> SceneDocument {
     let text = std::fs::read_to_string(format!("tests/fixtures/{name}"))

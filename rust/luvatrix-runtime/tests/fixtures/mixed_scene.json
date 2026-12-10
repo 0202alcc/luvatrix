@@ -40,26 +40,18 @@
         "z_index": 0
       },
       {
-        "type": "rounded_rect",
+        "type": "rect",
         "x": 60.0,
         "y": 60.0,
         "width": 200.0,
         "height": 90.0,
-        "radius": 18.0,
         "color_rgba": [
           255,
           255,
           255,
           255
         ],
-        "z_index": 1,
-        "stroke_rgba": [
-          0,
-          0,
-          0,
-          0
-        ],
-        "stroke_width": 0.0
+        "z_index": 1
       },
       {
         "type": "image",

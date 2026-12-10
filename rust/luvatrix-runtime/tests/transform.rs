@@ -28,22 +28,39 @@ fn quantize(point: (f64, f64)) -> (i64, i64) {
 /// Where Pillow's rotate(expand=True) lands each source corner pixel of the
 /// 100x40 shared fixture, measured per angle (single-pixel markers,
 /// `rotate(angle, NEAREST, expand=True)`; the affine geometry is
-/// resample-independent).
-fn measured_corner_placements(angle: f64) -> Option<[(i64, i64); 4]> {
-    // [src (0,0), src (99,0), src (99,39), src (0,39)] -> dest pixel index.
-    Some(match angle as i64 {
-        0 => [(0, 0), (99, 0), (99, 39), (0, 39)],
-        15 => [(1, 26), (96, 1), (106, 39), (11, 64)],
-        30 => [(1, 50), (87, 1), (106, 35), (20, 84)],
-        45 => [(1, 71), (71, 1), (98, 28), (28, 98)],
-        90 => [(0, 99), (0, 0), (39, 0), (39, 99)],
-        180 => [(99, 39), (0, 39), (0, 0), (99, 0)],
-        270 => [(39, 0), (39, 99), (0, 99), (0, 0)],
-        -25 => [(17, 1), (106, 43), (90, 78), (0, 36)],
-        359 => [(1, 0), (100, 2), (100, 41), (1, 39)],
-        400 => [(1, 64), (77, 1), (102, 30), (26, 94)],
+/// resample-independent). A NEAREST rotation can light more than one output
+/// pixel at fractional boundaries, so each golden is the full set of lit
+/// pixels and the predicted placement must be a member.
+fn measured_corner_placements(angle: f64) -> Option<[Vec<(i64, i64)>; 4]> {
+    let sets: [&[(i64, i64)]; 4] = match angle as i64 {
+        0 => [&[(0, 0)], &[(99, 0)], &[(99, 39)], &[(0, 39)]],
+        15 => [&[(1, 26)], &[(96, 1)], &[(106, 39)], &[(11, 64)]],
+        30 => [&[(1, 50)], &[(87, 1)], &[(106, 35)], &[(20, 84)]],
+        45 => [&[(1, 71)], &[(71, 1)], &[(98, 28)], &[(28, 98)]],
+        90 => [&[(0, 99)], &[(0, 0)], &[(39, 0)], &[(39, 99)]],
+        180 => [&[(99, 39)], &[(0, 39)], &[(0, 0)], &[(99, 0)]],
+        270 => [&[(39, 0)], &[(39, 99)], &[(0, 99)], &[(0, 0)]],
+        -25 => [
+            &[(17, 1)],
+            &[(106, 43), (107, 43)],
+            &[(90, 78)],
+            &[(0, 36), (1, 36)],
+        ],
+        359 => [&[(1, 0)], &[(100, 2)], &[(100, 41)], &[(1, 39)]],
+        400 => [
+            &[(1, 64), (1, 65)],
+            &[(77, 1)],
+            &[(102, 30), (102, 31)],
+            &[(26, 94)],
+        ],
         _ => return None,
-    })
+    };
+    Some([
+        sets[0].to_vec(),
+        sets[1].to_vec(),
+        sets[2].to_vec(),
+        sets[3].to_vec(),
+    ])
 }
 
 #[test]
@@ -83,10 +100,12 @@ fn corner_pixel_placements_match_cpu_rasterizer_goldens() {
             .enumerate()
         {
             let dest = rotation.dest_pixel_center(*px, *py, WIDTH as f64, HEIGHT as f64);
-            assert_eq!(
-                quantize(dest),
-                measured[index],
-                "source pixel ({px}, {py}) at {angle} degrees"
+            let predicted = quantize(dest);
+            assert!(
+                measured[index].contains(&predicted),
+                "source pixel ({px}, {py}) at {angle} degrees: predicted \
+                 {predicted:?}, measured lit pixels {:?}",
+                measured[index]
             );
         }
     }
@@ -375,13 +394,16 @@ fn textured_quad_opacity_multiplies_over_the_backplate() {
         .present_textured_quads(Rgba(255, 255, 255, 255), &[half])
         .expect("half-opacity quad must present");
     let rgba = frame_rgba(&renderer);
-    // Straight-alpha source over opaque white: 255 * 0.5 + 255 * 0.5.
+    // Straight-alpha source over opaque white: 255 * 0.5 + 255 * 0.5 = 255
+    // for the red channel, 0 * 0.5 + 255 * 0.5 = 127.5 for the others —
+    // stored truncated, matching the CPU rasterizer's
+    // `np.clip(...).astype(np.uint8)` truncation.
     assert_pixel(
         &rgba,
         64,
         20,
         20,
-        [255, 128, 128, 255],
+        [255, 127, 127, 255],
         "50% red over white",
     );
 
