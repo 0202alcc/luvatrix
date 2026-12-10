@@ -23,6 +23,7 @@ from luvatrix_core.core.figma_scene import (
     FigmaSceneStats,
     draw_figma_scene,
     map_figma_frame_to_scene,
+    plan_figma_frame,
 )
 from luvatrix_core.core.font_fallback import fallback_font_paths
 from luvatrix_core.core.scene_graph import (
@@ -460,6 +461,127 @@ class FigmaSceneMappingTests(unittest.TestCase):
         canvas = document.canvases()[0]
         with self.assertRaises(ValueError):
             map_figma_frame_to_scene(canvas)
+
+
+class FigmaSceneBlurBakeTests(unittest.TestCase):
+    """NATIVE-05 candidate 1: blurred layers must not paint unblurred.
+
+    Figma's LAYER_BLUR applies to the whole layer content, so the shared
+    plan warn+skips the blurred painted node (and its subtree) with a
+    structural ``blur-effect`` skip that the codegen's fallback bake list
+    consumes — the blurred node bakes into one image asset, exactly like
+    the unsupported-vector bake. With a baked asset already present the
+    node paints as that image and nothing skips."""
+
+    @staticmethod
+    def _blur_document() -> dict[str, object]:
+        return {
+            "name": "blur bake probe",
+            "schemaVersion": 0,
+            "document": {
+                "id": "0:0",
+                "name": "Document",
+                "type": "DOCUMENT",
+                "children": [
+                    {
+                        "id": "0:1",
+                        "name": "Page",
+                        "type": "CANVAS",
+                        "background": [],
+                        "children": [
+                            {
+                                "id": "1:1",
+                                "name": "Main",
+                                "type": "FRAME",
+                                "absoluteBoundingBox": {"x": 0, "y": 0, "width": 200, "height": 100},
+                                "relativeTransform": [[1, 0, 0], [0, 1, 0]],
+                                "fills": [_solid("#fafaf9")],
+                                "children": [
+                                    {
+                                        "id": "1:2",
+                                        "name": "blurred panel",
+                                        "type": "FRAME",
+                                        "absoluteBoundingBox": {"x": 10, "y": 10, "width": 80, "height": 40},
+                                        "relativeTransform": [[1, 0, 10], [0, 1, 10]],
+                                        "fills": [_solid("#ffffff")],
+                                        "effects": [{"type": "LAYER_BLUR", "visible": True, "radius": 6}],
+                                        "children": [
+                                            {
+                                                "id": "1:3",
+                                                "name": "inner plate",
+                                                "type": "RECTANGLE",
+                                                "absoluteBoundingBox": {"x": 12, "y": 12, "width": 20, "height": 8},
+                                                "relativeTransform": [[1, 0, 12], [0, 1, 12]],
+                                                "fills": [_solid("#262b27")],
+                                            },
+                                        ],
+                                    },
+                                    {
+                                        "id": "1:4",
+                                        "name": "plain plate",
+                                        "type": "RECTANGLE",
+                                        "absoluteBoundingBox": {"x": 100, "y": 10, "width": 20, "height": 8},
+                                        "relativeTransform": [[1, 0, 100], [0, 1, 10]],
+                                        "fills": [_solid("#262b27")],
+                                    },
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            },
+        }
+
+    @staticmethod
+    def _root(document_dict: dict[str, object]):
+        document = parse_figma_document(document_dict)
+        root = document.find_by_id("1:1")
+        assert root is not None
+        return root
+
+    def test_blurred_layer_warns_skips_subtree_and_records_bake_skip(self) -> None:
+        plan = plan_figma_frame(self._root(self._blur_document()))
+
+        self.assertEqual(
+            plan.warnings,
+            ("skipped blurred `1:2` (blurred panel); add it to the asset manifest",),
+        )
+        self.assertEqual(plan.stats.skipped_unsupported, 1)
+        self.assertEqual(len(plan.skipped), 1)
+        self.assertEqual(plan.skipped[0].node_id, "1:2")
+        self.assertEqual(plan.skipped[0].reason, "blur-effect")
+        # The subtree bakes with the blurred node, so the child never paints.
+        self.assertEqual([paint.source.id for paint in plan.paints], ["1:4"])
+
+    def test_blurred_layer_with_baked_asset_paints_as_image(self) -> None:
+        plan = plan_figma_frame(
+            self._root(self._blur_document()),
+            assets={"1:2": "assets/baked/blurred_panel-1_2.svg"},
+        )
+
+        self.assertEqual(plan.stats.skipped_unsupported, 0)
+        self.assertEqual(plan.skipped, ())
+        images = [paint for paint in plan.paints if isinstance(paint.node, ImageNode)]
+        self.assertEqual(len(images), 1)
+        self.assertEqual(images[0].node.image_id, "assets/baked/blurred_panel-1_2.svg")
+        self.assertEqual(images[0].source.id, "1:2")
+
+    def test_invisible_or_zero_radius_blur_paints_normally(self) -> None:
+        document = self._blur_document()
+        canvas = document["document"]["children"][0]["children"][0]["children"]
+        blurred = canvas[0]
+        assert isinstance(blurred, dict)
+        blurred["effects"] = [
+            {"type": "LAYER_BLUR", "visible": False, "radius": 6},
+            {"type": "LAYER_BLUR", "visible": True, "radius": 0},
+        ]
+        plan = plan_figma_frame(self._root(document))
+
+        self.assertEqual(plan.stats.skipped_unsupported, 0)
+        self.assertEqual(plan.skipped, ())
+        # The blurred panel's own fill paints first, then its child (the
+        # rect-like branch emits the fill before recursing into children).
+        self.assertEqual([paint.source.id for paint in plan.paints], ["1:2", "1:3", "1:4"])
 
 
 class ScenePrimitiveValidationTests(unittest.TestCase):

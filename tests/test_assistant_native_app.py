@@ -36,6 +36,7 @@ APP_DIR = Path(__file__).resolve().parents[1] / "examples" / "assistant_native"
 FIXTURE_CLEAR_COLOR = (250, 250, 249, 255)
 MANIFEST_ASSET = "assets/icons/list-checks.svg"
 BAKED_ASSET = "assets/baked/unmanifested_logo-6492_42190.svg"
+BLUR_BAKED_ASSET = "assets/baked/glass_blur-6492_42132.svg"
 
 
 class _NoopHDISource:
@@ -157,7 +158,7 @@ class AssistantNativeSceneTests(unittest.TestCase):
         self.assertIn("Assistant", texts)
 
         image_ids = {node.image_id for node in by_kind[ImageNode]}
-        self.assertEqual(image_ids, {MANIFEST_ASSET, BAKED_ASSET})
+        self.assertEqual(image_ids, {MANIFEST_ASSET, BAKED_ASSET, BLUR_BAKED_ASSET})
 
         # Geometry coverage: the painted surfaces must cover real area,
         # not degenerate zero-size boxes (a blank-frame guard).

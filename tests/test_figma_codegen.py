@@ -93,9 +93,15 @@ FIXTURE_ASSETS = {"6492:42140": "assets/icons/list-checks.svg"}
 # The NATIVE-04 fallback bake list for the fixture: the unmanifested
 # vector (`6492:42190`) is the mapping's warn+skip set, so the codegen
 # must assign it a deterministic baked asset (SVG-first, matching the
-# #411 asset id conventions) and paint it as an image draw. Pinned as
-# the expected value; `compute_bake_assets` must return exactly this.
-FIXTURE_BAKE_ASSETS = {"6492:42190": "assets/baked/unmanifested_logo-6492_42190.svg"}
+# #411 asset id conventions) and paint it as an image draw. NATIVE-05
+# adds the blurred layer (`6492:42132`): LAYER_BLUR now parses into the
+# doc model, the plan warn+skips it as bake-eligible, and the same bake
+# list must carry it. Pinned as the expected value; `compute_bake_assets`
+# must return exactly this.
+FIXTURE_BAKE_ASSETS = {
+    "6492:42132": "assets/baked/glass_blur-6492_42132.svg",
+    "6492:42190": "assets/baked/unmanifested_logo-6492_42190.svg",
+}
 
 
 def _effective_assets() -> dict[str, str]:
@@ -451,6 +457,18 @@ def _fixture_document() -> dict[str, object]:
                                     rectangleCornerRadii=[12, 12, 0, 0],
                                 ),
                                 _node("6492:42131", "dot", "ELLIPSE", 24, 130, 8, 8, fills=[_solid("#48816d")]),
+                                _node(
+                                    "6492:42132",
+                                    "glass blur",
+                                    "RECTANGLE",
+                                    16,
+                                    700,
+                                    358,
+                                    32,
+                                    fills=[_solid("#3a3f3b")],
+                                    cornerRadius=16,
+                                    effects=[{"type": "LAYER_BLUR", "visible": True, "radius": 6}],
+                                ),
                                 _node("6492:42140", "list-checks", "VECTOR", 24, 160, 16, 16, fills=[_solid("#262b27")]),
                                 _node(
                                     "6492:42150",
@@ -1041,7 +1059,7 @@ class FigmaCodegenEmissionTests(_GeneratedModuleTestCase):
                 "rounded_rects": 6,
                 "circles": 1,
                 "texts": 9,
-                "images": 2,
+                "images": 3,
                 "shadows": 2,
                 "skipped_hidden": 2,
                 "skipped_unsupported": 0,
@@ -1054,6 +1072,13 @@ class FigmaCodegenEmissionTests(_GeneratedModuleTestCase):
         self.assertTrue(
             any(
                 "6492:42190" in warning and FIXTURE_BAKE_ASSETS["6492:42190"] in warning
+                for warning in generated.warnings
+            ),
+            generated.warnings,
+        )
+        self.assertTrue(
+            any(
+                "6492:42132" in warning and FIXTURE_BAKE_ASSETS["6492:42132"] in warning
                 for warning in generated.warnings
             ),
             generated.warnings,
@@ -1298,6 +1323,25 @@ class FigmaCodegenFallbackBakeTests(_GeneratedModuleTestCase):
         )
         assets = self._load_generated("assets")
         self.assertEqual(assets.BAKE_ASSETS, FIXTURE_BAKE_ASSETS)
+
+    def test_blurred_layers_bake_and_paint_as_images(self) -> None:
+        """NATIVE-05 candidate 1: the fixture's LAYER_BLUR panel must reach
+        the native compiler path as a baked image draw, not as an unblurred
+        rect — the bake list carries it and the emitted screen paints it
+        through the merged ASSET_FOR lookup."""
+        from luvatrix_core.core.figma_codegen import compute_bake_assets
+
+        document, _ = _fixture_root()
+        bake = compute_bake_assets(document, frame_id=FIXTURE_FRAME_ID, assets=FIXTURE_ASSETS)
+        self.assertEqual(bake["6492:42132"], FIXTURE_BAKE_ASSETS["6492:42132"])
+        generated = _compile_fixture()
+        screens = dict(generated.files)["generated/screens.py"]
+        start = screens.index("# figma `6492:42132`")
+        end = screens.index("# figma `6492:42140`")
+        blur_draw = screens[start:end]
+        self.assertIn("frame.image(", blur_draw)
+        self.assertIn("assets.ASSET_FOR['6492:42132']", blur_draw)
+        self.assertNotIn("frame.rounded_rect(", blur_draw)
 
     def test_bake_list_covers_variant_only_vectors(self) -> None:
         # Local Bugbot finding (NATIVE-04 pass): the probe plan expands
