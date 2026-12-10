@@ -378,10 +378,9 @@ def _emit_paint(paint: ScenePaint, tokens: _TokenTable, indent: str = "    ") ->
             f"{indent})",
         ]
     if isinstance(node, RoundedRectNode):
-        # The core SceneFrame rounded_rect target carries no stroke
-        # parameters (the web shim does); emission follows the core
-        # surface and draw_figma_scene's capability detection, so stroke
-        # fields stay in the mapping until the paint surface grows them.
+        # Core-surface parity with circle: stroke and stroke_width are
+        # always emitted (neutral tokens when absent), matching
+        # draw_figma_scene's capability detection on the core target.
         return [
             f"{indent}frame.rounded_rect(",
             f"{indent}    x={_fmt_float(node.x)},",
@@ -390,6 +389,8 @@ def _emit_paint(paint: ScenePaint, tokens: _TokenTable, indent: str = "    ") ->
             f"{indent}    height={_fmt_float(node.height)},",
             f"{indent}    radius={_fmt_float(node.radius)},",
             f"{indent}    color=tokens.{tokens.color(node.color_rgba)},",
+            f"{indent}    stroke=tokens.{tokens.color(node.stroke_rgba)},",
+            f"{indent}    stroke_width={_fmt_float(node.stroke_width)},",
             f"{indent})",
         ]
     if isinstance(node, CircleNode):

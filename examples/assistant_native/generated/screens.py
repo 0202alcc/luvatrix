@@ -100,6 +100,8 @@ def build_screen(frame, *, variant_choices=None):
         height=64.0,
         radius=8.0,
         color=tokens.COLOR_FFFFFF,
+        stroke=tokens.COLOR_00000000,
+        stroke_width=0.0,
     )
 
     # figma `6492:42121` (Ask anything)
@@ -132,6 +134,8 @@ def build_screen(frame, *, variant_choices=None):
         height=24.0,
         radius=12.0,
         color=tokens.COLOR_CA8A04,
+        stroke=tokens.COLOR_262B27,
+        stroke_width=1.5,
     )
 
     # figma `6492:42131` (dot)

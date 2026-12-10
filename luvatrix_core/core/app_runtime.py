@@ -634,10 +634,22 @@ class AppContext:
         height: float,
         radius: float,
         color_rgba: tuple[int, int, int, int],
+        stroke_rgba: tuple[int, int, int, int] = (0, 0, 0, 0),
+        stroke_width: float = 0.0,
         z_index: int = 0,
     ) -> None:
         self.add_scene_node(
-            RoundedRectNode(x=x, y=y, width=width, height=height, radius=radius, color_rgba=color_rgba, z_index=z_index)
+            RoundedRectNode(
+                x=x,
+                y=y,
+                width=width,
+                height=height,
+                radius=radius,
+                color_rgba=color_rgba,
+                stroke_rgba=stroke_rgba,
+                stroke_width=stroke_width,
+                z_index=z_index,
+            )
         )
 
     def draw_circle(

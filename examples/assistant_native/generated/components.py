@@ -39,6 +39,8 @@ def build_composer_action__6492_42122__state_default(frame):
         height=36.0,
         radius=18.0,
         color=tokens.COLOR_FFFFFF,
+        stroke=tokens.COLOR_00000000,
+        stroke_width=0.0,
     )
 
     # figma `6492:5013` (icon glyph)
@@ -62,6 +64,8 @@ def build_composer_action__6492_42122__state_active(frame):
         height=36.0,
         radius=18.0,
         color=tokens.COLOR_EBECEB,
+        stroke=tokens.COLOR_00000000,
+        stroke_width=0.0,
     )
 
     # figma `6492:5015` (icon glyph)
@@ -85,6 +89,8 @@ def build_composer_action__6492_42122__state_hover(frame):
         height=36.0,
         radius=18.0,
         color=tokens.COLOR_F1F1EA,
+        stroke=tokens.COLOR_00000000,
+        stroke_width=0.0,
     )
 
     # figma `6492:5014` (icon glyph)
@@ -108,6 +114,8 @@ def build_row_1__6492_42160(frame):
         height=56.0,
         radius=8.0,
         color=tokens.COLOR_FFFFFF,
+        stroke=tokens.COLOR_00000000,
+        stroke_width=0.0,
     )
 
     # figma `6492:6011` (title)
@@ -160,6 +168,8 @@ def build_row_2__6492_42161(frame):
         height=56.0,
         radius=8.0,
         color=tokens.COLOR_FFFFFF,
+        stroke=tokens.COLOR_00000000,
+        stroke_width=0.0,
     )
 
     # figma `6492:6011` (title)
@@ -212,6 +222,8 @@ def build_row_3__6492_42162(frame):
         height=56.0,
         radius=8.0,
         color=tokens.COLOR_FFFFFF,
+        stroke=tokens.COLOR_00000000,
+        stroke_width=0.0,
     )
 
     # figma `6492:6011` (title)

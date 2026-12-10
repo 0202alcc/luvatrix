@@ -124,8 +124,9 @@ GENERATED_PACKAGE_FILES = tuple(path for path in GENERATED_FILES if path.endswit
 # Regeneration hash golden for the fixture (byte-identical generated/).
 # Pinned when the implementation landed; update it only alongside an
 # intentional fixture or emitter change (the NATIVE-04 bake + fixture
-# extension re-pinned it).
-GOLDEN_DIGEST = "SHA256:97640992858f4ce43195672909259cfd43ba029d95898fb188bb49e5c8546d28"
+# extension re-pinned it; the NATIVE-05 rounded-rect stroke emission +
+# badge stroke fixture re-pinned it).
+GOLDEN_DIGEST = "SHA256:a3924b1d3eec3b0fdd9f1e77b2d7dba707f540abe64e2f98c51165e69ddcf3a4"
 
 
 _BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".ttf", ".otf", ".woff", ".woff2", ".ttc"}
@@ -1138,10 +1139,11 @@ class FigmaCodegenStrokeEmissionTests(unittest.TestCase):
 
     def test_emitted_strokeless_rounded_rect_carries_neutral_stroke(self) -> None:
         source = self._screens_source()
-        start = source.index("# figma `6492:42121`")
-        end = source.index("# figma `6492:42122`")
+        start = source.index("frame.rounded_rect(")
+        end = source.index("# figma", start)
         composer_call = source[start:end]
-        self.assertIn("frame.rounded_rect(", composer_call)
+        self.assertIn("radius=8.0,", composer_call)
+        self.assertIn("color=tokens.COLOR_FFFFFF,", composer_call)
         self.assertIn("stroke=tokens.COLOR_00000000,", composer_call)
         self.assertIn("stroke_width=0.0,", composer_call)
 

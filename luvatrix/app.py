@@ -693,6 +693,8 @@ class SceneFrame(AbstractContextManager["SceneFrame"]):
         color: tuple[int, int, int, int] | str,
         z_index: int = 0,
         frame: str | None = None,
+        stroke: tuple[int, int, int, int] | str = (0, 0, 0, 0),
+        stroke_width: float = 0.0,
     ) -> None:
         rx, ry, rw, rh = self._rect(x, y, width, height, frame=frame)
         self._ctx.draw_rounded_rect(
@@ -702,6 +704,8 @@ class SceneFrame(AbstractContextManager["SceneFrame"]):
             height=rh,
             radius=radius,
             color_rgba=_rgba(color),
+            stroke_rgba=_rgba(stroke),
+            stroke_width=stroke_width,
             z_index=z_index,
         )
 

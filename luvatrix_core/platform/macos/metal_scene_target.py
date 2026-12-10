@@ -156,15 +156,18 @@ struct RoundedRectOut {
     float4 position [[position]];
     float2 uv;
     float4 fill_color;
+    float4 stroke_color;
     float2 size;
     float corner_radius;
+    float stroke_width;
 };
 
 vertex RoundedRectOut rounded_rect_vertex(uint vid [[vertex_id]],
                                           uint iid [[instance_id]],
                                           const device CircleInstance* instances [[buffer(0)]],
                                           constant float4& scene_view [[buffer(1)]]) {
-    // Same instance packing as circles; params.x carries the radius in points.
+    // Same instance packing as circles; params.x carries the radius in
+    // points, params.y the stroke width.
     constexpr float2 local[6] = {
         float2(0.0, 0.0), float2(1.0, 0.0), float2(0.0, 1.0),
         float2(1.0, 0.0), float2(1.0, 1.0), float2(0.0, 1.0),
@@ -180,8 +183,10 @@ vertex RoundedRectOut rounded_rect_vertex(uint vid [[vertex_id]],
                           1.0);
     out.uv = uv;
     out.fill_color = inst.fill_color;
+    out.stroke_color = inst.stroke_color;
     out.size = inst.rect.zw;
     out.corner_radius = inst.params.x;
+    out.stroke_width = inst.params.y;
     return out;
 }
 
@@ -191,8 +196,16 @@ fragment float4 rounded_rect_fragment(RoundedRectOut in [[stage_in]]) {
     float2 q = abs(p) - (0.5 * in.size - float2(in.corner_radius));
     float dist = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - in.corner_radius;
     float aa = max(fwidth(dist), 0.001);
-    float alpha = 1.0 - smoothstep(-aa, aa, dist);
-    return float4(in.fill_color.rgb, in.fill_color.a * alpha);
+    float outer = 1.0 - smoothstep(-aa, aa, dist);
+    if (in.stroke_width <= 0.0 || in.stroke_color.a <= 0.0) {
+        return float4(in.fill_color.rgb, in.fill_color.a * outer);
+    }
+    // Inner stroke ring, same composition as circle_fragment.
+    float inner = 1.0 - smoothstep(-in.stroke_width - aa, -in.stroke_width + aa, dist);
+    float stroke_alpha = outer * (1.0 - inner);
+    float4 fill = float4(in.fill_color.rgb, in.fill_color.a * inner);
+    float4 stroke = float4(in.stroke_color.rgb, in.stroke_color.a * stroke_alpha);
+    return mix(fill, stroke, stroke_alpha);
 }
 
 struct QuadUniforms {
@@ -1136,7 +1149,9 @@ def _pass_kind_for_node(node: object) -> str | None:
     if isinstance(node, RectNode):
         return "rect"
     if isinstance(node, RoundedRectNode):
-        return "rounded" if float(node.radius) > 0.0 else "rect"
+        # Degenerate rounded rects without a stroke ride the cheap plain-rect
+        # pipeline; a stroked one must keep the SDF path (stroke support).
+        return "rounded" if float(node.radius) > 0.0 or _rr_stroke_active(node) else "rect"
     if isinstance(node, ShaderRectNode) and node.shader == "solid":
         return "rect"
     if isinstance(node, CircleNode):
@@ -1200,13 +1215,21 @@ def _plan_z_ordered_batches(
     return batches, deferred
 
 
+def _rr_stroke_active(node: RoundedRectNode) -> bool:
+    """Whether a rounded-rect node paints an inner stroke ring."""
+    return float(node.stroke_width) > 0.0 and int(node.stroke_rgba[3]) > 0
+
+
 def _collect_rect_instances(frame: SceneFrame, *, nodes: tuple[object, ...] | None = None) -> list[tuple[float, float, float, float, float, float, float, float]]:
     out: list[tuple[float, float, float, float, float, float, float, float]] = []
     for node in (frame.nodes if nodes is None else nodes):
         if isinstance(node, RectNode):
             out.append(_rect_instance(node.x, node.y, node.width, node.height, node.color_rgba))
-        elif isinstance(node, RoundedRectNode) and float(node.radius) <= 0.0:
-            # Degenerate radius: the plain-rect path is exact and cheaper.
+        elif isinstance(node, RoundedRectNode) and float(node.radius) <= 0.0 and not _rr_stroke_active(node):
+            # Degenerate radius without a stroke: the plain-rect path is
+            # exact and cheaper. A stroked degenerate rounded rect (the
+            # Figma mapping's square stroked frames) must keep the SDF
+            # path or the stroke would be dropped silently.
             out.append(_rect_instance(node.x, node.y, node.width, node.height, node.color_rgba))
         elif isinstance(node, ShaderRectNode) and node.shader == "solid":
             out.append(_rect_instance(node.x, node.y, node.width, node.height, node.color_rgba))
@@ -1215,16 +1238,20 @@ def _collect_rect_instances(frame: SceneFrame, *, nodes: tuple[object, ...] | No
 
 def _collect_rounded_rect_instances(frame: SceneFrame, *, nodes: tuple[object, ...] | None = None) -> list[tuple[float, ...]]:
     """Rounded-rect batch for the SDF pipeline: same 16-float packing as
-    circle instances, with params.x carrying the corner radius in points.
+    circle instances, with params.x carrying the corner radius in points
+    and params.y the stroke width (slots 8-11 carry the stroke color).
 
     Dropping the radius here is what made the login wall's glass-tint
     underlay rasterize square behind the (correctly rounded) native glass.
     """
     out: list[tuple[float, ...]] = []
     for node in (frame.nodes if nodes is None else nodes):
-        if not isinstance(node, RoundedRectNode) or float(node.radius) <= 0.0:
+        if not isinstance(node, RoundedRectNode):
+            continue
+        if float(node.radius) <= 0.0 and not _rr_stroke_active(node):
             continue
         radius = min(float(node.radius), float(node.width) / 2.0, float(node.height) / 2.0)
+        stroke_active = _rr_stroke_active(node)
         out.append(
             (
                 float(node.x),
@@ -1235,12 +1262,12 @@ def _collect_rounded_rect_instances(frame: SceneFrame, *, nodes: tuple[object, .
                 node.color_rgba[1] / 255.0,
                 node.color_rgba[2] / 255.0,
                 node.color_rgba[3] / 255.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
+                node.stroke_rgba[0] / 255.0 if stroke_active else 0.0,
+                node.stroke_rgba[1] / 255.0 if stroke_active else 0.0,
+                node.stroke_rgba[2] / 255.0 if stroke_active else 0.0,
+                node.stroke_rgba[3] / 255.0 if stroke_active else 0.0,
                 radius,
-                0.0,
+                float(node.stroke_width) if stroke_active else 0.0,
                 0.0,
                 0.0,
             )
