@@ -12,3 +12,6 @@ luvatrix-scene = { path = "../luvatrix-scene" }
 wgpu = "=31.0.1"
 winit = "=0.30.11"
 pollster = "0.4"
+cosmic-text = "0.12.1"
+ttf-parser = "0.20.0"
+fontdb = "0.16.2"
