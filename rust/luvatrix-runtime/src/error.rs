@@ -15,6 +15,8 @@ pub enum RenderError {
     NotPresented,
     /// The window surface is gone or cannot be configured.
     SurfaceLost(String),
+    /// A text-pipeline failure (font resolution, shaping, atlas bounds).
+    Text(String),
     /// A wgpu-level failure with its message.
     Wgpu(String),
     /// An image id that is not a valid opaque key: path separators, `..`
@@ -83,6 +85,7 @@ impl fmt::Display for RenderError {
             }
             RenderError::NotPresented => write!(f, "no frame presented yet"),
             RenderError::SurfaceLost(detail) => write!(f, "window surface unavailable: {detail}"),
+            RenderError::Text(detail) => write!(f, "text pipeline error: {detail}"),
             RenderError::Wgpu(detail) => write!(f, "wgpu error: {detail}"),
             RenderError::InvalidAssetId { image_id } => write!(
                 f,
@@ -159,5 +162,11 @@ impl std::error::Error for RenderError {}
 impl From<wgpu::RequestAdapterError> for RenderError {
     fn from(err: wgpu::RequestAdapterError) -> Self {
         RenderError::NoAdapter(err.to_string())
+    }
+}
+
+impl From<crate::text::TextError> for RenderError {
+    fn from(err: crate::text::TextError) -> Self {
+        RenderError::Text(err.0)
     }
 }

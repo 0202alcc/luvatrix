@@ -26,6 +26,7 @@ pub mod error;
 pub mod headless;
 pub mod images;
 pub mod shadows;
+pub mod text;
 pub mod transform;
 pub mod windowed;
 
