@@ -1,0 +1,391 @@
+"""RUST-08: the M1 Mac parity gate row — stage A acceptance tests.
+
+The parity gate (``tools/figma_parity_gate.py``) gains a rust engine mode:
+the mapped scene renders through the PyO3 bridge (headless wgpu — Metal on
+the M1 lane, lavapipe on the CI lane) instead of the CPU rasterizer, with
+the same numeric ``compare_frames`` metrics and numeric/text evidence only.
+
+Acceptance (ledger row RUST-08, stage A):
+- the gate's rust engine matches the CPU rasterizer within the
+  differential band fixed in stage A (tolerance-based, never bit-equality);
+- the CLI enforces a numeric MAE threshold (``--max-mae``) so CI can gate;
+- the #416 run contract carries to the rust path: ``--require-scene-frames``
+  fails a run that presented no scene frames, and the run result reports
+  ``scene_frames_presented`` telemetry;
+- the text-parity gate: cosmic-text placement matches the CPU rasterizer's
+  PIL placement at ``display != logical`` with a content offset (the
+  retained-scroll scale corner relayed by RUST-07) — any change to the
+  text lane's offset scaling must pass this gate;
+- the frozen Figma goldens enforce the mobile MAE floor (≤ 1.3094) when a
+  goldens bundle dir is provided via ``LUVATRIX_PARITY_GOLDENS_DIR`` (the
+  bundle carries no credentials; fonts load through ``LUVATRIX_FONT_DIRS``
+  per the FFL boundary, never from the repo).
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import sys
+import types
+import unittest.mock as mock
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from luvatrix_core.core.scene_graph import (
+    ClearNode,
+    RectNode,
+    SceneFrame,
+    TextNode,
+)
+from luvatrix_core.core.scene_rasterizer import rasterize_scene_frame
+
+bridge = pytest.importorskip("luvatrix_core._runtime_bridge")
+
+ROOT = Path(__file__).resolve().parent.parent
+GATE_MODULE_PATH = ROOT / "tools" / "figma_parity_gate.py"
+HELLO_WORLD = ROOT / "examples" / "hello_world"
+
+SIZE = 64
+
+# Differential band, rust engine vs CPU rasterizer, on the local lane
+# (lavapipe; the M1 Metal lane pins with the same margin per RUST-07's
+# bridge band). Axis-aligned fills are bit-exact; the band absorbs SDF
+# edge antialiasing on curved shapes.
+GATE_RUST_DIFFERENTIAL_MAE_MAX = 1.75
+
+# Frozen mobile-golden floor from PR #411 (numeric evidence, never images).
+MOBILE_FROZEN_MAE_MAX = 1.3094
+
+# Text-parity band (cosmic-text vs PIL placement at display scale): the
+# band absorbs glyph rasterization differences (FreeType grayscale vs
+# PIL antialiasing) but not placement drift — a mis-scaled content offset
+# displaces ink by whole pixels and blows the band.
+TEXT_PARITY_MAE_MAX = 3.0
+
+
+def _load_gate():
+    spec = importlib.util.spec_from_file_location("figma_parity_gate_for_rust", GATE_MODULE_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+gate = _load_gate()
+
+
+def _frame(
+    nodes,
+    *,
+    width: int = SIZE,
+    height: int = SIZE,
+    display=(None, None),
+    offset=(0.0, 0.0),
+    retained: bool = False,
+) -> SceneFrame:
+    return SceneFrame(
+        1,
+        width,
+        height,
+        int(display[0]) if display[0] is not None else width,
+        int(display[1]) if display[1] is not None else height,
+        1,
+        tuple(nodes),
+        content_offset_x=float(offset[0]),
+        content_offset_y=float(offset[1]),
+        retained=retained,
+    )
+
+
+def _shapes_nodes():
+    return [
+        ClearNode(color_rgba=(10, 20, 30, 255)),
+        RectNode(x=4.0, y=4.0, width=24.0, height=16.0, color_rgba=(255, 0, 0, 255)),
+    ]
+
+
+def _mae(left: np.ndarray, right: np.ndarray) -> float:
+    return float(np.abs(left.astype(np.int32) - right.astype(np.int32)).mean())
+
+
+def _solid(hex_color: str) -> dict[str, object]:
+    value = int(hex_color.lstrip("#"), 16)
+    return {
+        "type": "SOLID",
+        "visible": True,
+        "opacity": 1.0,
+        "color": {
+            "r": ((value >> 16) & 0xFF) / 255.0,
+            "g": ((value >> 8) & 0xFF) / 255.0,
+            "b": (value & 0xFF) / 255.0,
+            "a": 1.0,
+        },
+    }
+
+
+def _minimal_figma_document() -> dict[str, object]:
+    """A one-frame Figma REST slice (red frame on a dark canvas fill)."""
+    return {
+        "name": "Gate fixture",
+        "document": {
+            "id": "0:0",
+            "name": "Document",
+            "type": "DOCUMENT",
+            "children": [
+                {
+                    "id": "1:1",
+                    "name": "Fixture canvas",
+                    "type": "CANVAS",
+                    "background": [_solid("#101418")],
+                    "children": [
+                        {
+                            "id": "2:1",
+                            "name": "Gate frame",
+                            "type": "FRAME",
+                            "absoluteBoundingBox": {"x": 0, "y": 0, "width": 64, "height": 64},
+                            "relativeTransform": [[1, 0, 0], [0, 1, 0]],
+                            "fills": [_solid("#101418")],
+                            "children": [
+                                {
+                                    "id": "2:2",
+                                    "name": "Red box",
+                                    "type": "FRAME",
+                                    "absoluteBoundingBox": {"x": 8, "y": 8, "width": 32, "height": 24},
+                                    "relativeTransform": [[1, 0, 8], [0, 1, 8]],
+                                    "fills": [_solid("#ff0000")],
+                                    "children": [],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        },
+    }
+
+
+# ── gate rust engine: differential band + evidence ──────────────────────────
+
+
+def test_gate_rust_engine_matches_cpu_within_differential_band():
+    """The gate's rust engine renders the same frame within the band."""
+    frame = _frame(_shapes_nodes())
+    reference = rasterize_scene_frame(frame)
+    result = gate.render_frame_rust(frame)
+    assert _mae(result.rgba, reference) <= GATE_RUST_DIFFERENTIAL_MAE_MAX
+
+
+def test_gate_rust_engine_evidence_is_numeric_text():
+    """Evidence fields are numeric/text: adapter name, checksum, dims."""
+    frame = _frame(_shapes_nodes())
+    result = gate.render_frame_rust(frame)
+    assert isinstance(result.adapter, str) and result.adapter
+    assert isinstance(result.checksum, int)
+    assert result.rgba.shape == (SIZE, SIZE, 4)
+    # Stable under an identical re-present: same input, same checksum.
+    again = gate.render_frame_rust(frame)
+    assert again.checksum == result.checksum
+
+
+def _mapped_frame(document, frame_id):
+    from luvatrix_core.core.figma_document import parse_figma_document
+    from luvatrix_core.core.figma_scene import map_figma_frame_to_scene
+
+    parsed = parse_figma_document(document)
+    root = parsed.find_by_id(frame_id)
+    assert root is not None
+    return map_figma_frame_to_scene(root).frame
+
+
+def test_run_parity_gate_rust_engine_uses_compare_frames():
+    """End to end through the figma mapping with engine='rust'."""
+    document = _minimal_figma_document()
+    reference = rasterize_scene_frame(_mapped_frame(document, "2:1"))
+    result = gate.run_parity_gate(document, "2:1", reference, engine="rust")
+    assert result["metrics"]["mae"] <= GATE_RUST_DIFFERENTIAL_MAE_MAX
+
+
+def test_gate_cli_enforces_max_mae_threshold(tmp_path):
+    """The gate CLI exits nonzero when MAE exceeds --max-mae."""
+    from PIL import Image
+
+    document = _minimal_figma_document()
+    document_path = tmp_path / "document.json"
+    document_path.write_text(json.dumps(document), encoding="utf-8")
+    reference = rasterize_scene_frame(_mapped_frame(document, "2:1"))
+    reference_path = tmp_path / "reference.png"
+    Image.fromarray(reference, mode="RGBA").save(reference_path)
+
+    def run_cli(*extra):
+        return subprocess_run(
+            [
+                sys.executable,
+                str(GATE_MODULE_PATH),
+                "--document",
+                str(document_path),
+                "--frame-id",
+                "2:1",
+                "--reference",
+                str(reference_path),
+                *extra,
+            ]
+        )
+
+    # A drifted (inverted) reference breaches any tight threshold; the
+    # failure prints the numeric metrics it gated on.
+    drifted = np.asarray(reference).copy()
+    drifted[..., :3] = 255 - drifted[..., :3]
+    Image.fromarray(drifted, mode="RGBA").save(reference_path)
+    tight = run_cli("--engine", "rust", "--max-mae", "1.0")
+    assert tight.returncode != 0, tight.stdout + tight.stderr
+    assert "mae" in tight.stdout
+    # The intact reference with the stage-A band threshold passes.
+    Image.fromarray(reference, mode="RGBA").save(reference_path)
+    loose = run_cli("--engine", "rust", "--max-mae", str(GATE_RUST_DIFFERENTIAL_MAE_MAX))
+    assert loose.returncode == 0, loose.stdout + loose.stderr
+
+
+def subprocess_run(argv, **kwargs):
+    import subprocess
+
+    return subprocess.run(argv, capture_output=True, text=True, timeout=300, **kwargs)
+
+
+# ── #416 run contract: --require-scene-frames + scene_frames telemetry ──────
+
+
+def test_run_result_reports_scene_frames_presented():
+    from luvatrix_core.core.unified_runtime import UnifiedRunResult
+
+    assert "scene_frames_presented" in UnifiedRunResult.__dataclass_fields__
+
+
+def test_require_scene_frames_flag_fails_when_scene_path_presented_nothing():
+    class _FakeRuntime:
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        def run_app(self, app_dir, **kwargs):
+            return types.SimpleNamespace(
+                ticks_run=3,
+                frames_presented=0,
+                scene_frames_presented=0,
+                stopped_by_target_close=False,
+                stopped_by_energy_safety=False,
+            )
+
+    with mock.patch.object(sys, "argv", ["luvatrix", "run-app", str(HELLO_WORLD), "--render", "rust", "--require-scene-frames"]), \
+         mock.patch("main.validate_app_install"), \
+         mock.patch("main.UnifiedRuntime", _FakeRuntime):
+        import main
+
+        with pytest.raises(SystemExit) as exit_info:
+            main.main()
+    assert "0 scene frames presented" in str(exit_info.value)
+
+
+def test_require_scene_frames_passes_on_real_rust_run():
+    """Real run-app through the rust path: scene frames presented and the
+    run-complete line reports them."""
+    result = subprocess_run(
+        [
+            sys.executable,
+            str(ROOT / "main.py"),
+            "run-app",
+            str(HELLO_WORLD),
+            "--render",
+            "rust",
+            "--ticks",
+            "1",
+            "--energy-safety",
+            "off",
+            "--require-scene-frames",
+        ]
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "scene_frames=" in result.stdout
+    reported = int(result.stdout.split("scene_frames=")[1].split()[0])
+    assert reported > 0
+
+
+# ── text-parity gate: cosmic-text vs PIL at display != logical ─────────────
+
+
+@pytest.mark.parametrize("dejavu", ["/usr/share/fonts/truetype/dejavu"])
+def test_text_content_offset_parity_at_display_scale(monkeypatch, dejavu):
+    """Retained-scroll text must shift by the *display-scaled* offset.
+
+    The glyph pipeline lays out at display scale and its uniform divides
+    display-space quads, but the content offset reaches it in logical
+    units (the RUST-07 relay): at display != logical, text under-shifts.
+    The CPU rasterizer (PIL) subtracts the offset in logical units before
+    scaling — the reference semantics this gate pins.
+    """
+    if not Path(dejavu).is_dir():
+        pytest.skip("DejaVu fonts not available")
+    monkeypatch.setenv("LUVATRIX_FONT_DIRS", dejavu)
+    frame = _frame(
+        [
+            ClearNode(color_rgba=(0, 0, 0, 255)),
+            TextNode(
+                text="Hg",
+                x=8.0,
+                y=8.0,
+                font_family="DejaVu Sans",
+                font_size_px=16.0,
+                color_rgba=(255, 255, 255, 255),
+            ),
+        ],
+        width=64,
+        height=64,
+        display=(128, 128),
+        offset=(4.0, 2.0),
+        retained=True,
+    )
+    reference = rasterize_scene_frame(frame)
+    result = gate.render_frame_rust(frame)
+    # Compare the text neighborhood (both possible placements stay inside).
+    box = result.rgba[0:48, 0:48]
+    box_ref = reference[0:48, 0:48]
+    assert _mae(box, box_ref) <= TEXT_PARITY_MAE_MAX
+
+
+# ── frozen goldens (env-gated; the bundle lives outside the repo) ───────────
+
+
+def test_frozen_golden_mobile_parity_when_goldens_dir_set(monkeypatch, tmp_path):
+    """The frozen mobile golden enforces the M1 MAE floor through the rust
+    engine when ``LUVATRIX_PARITY_GOLDENS_DIR`` names a goldens bundle:
+
+        document.json, reference.png, manifest.json (raster asset map),
+        optional ``frame_id`` file (default ``6492:42089``).
+
+    Skipped when the dir is unset (CI lanes without the bundle); numbers
+    are the evidence, never images.
+    """
+    goldens = os.environ.get("LUVATRIX_PARITY_GOLDENS_DIR", "")
+    if not goldens:
+        pytest.skip("LUVATRIX_PARITY_GOLDENS_DIR not set")
+    bundle = Path(goldens)
+    frame_id_path = bundle / "frame_id"
+    frame_id = (
+        frame_id_path.read_text(encoding="utf-8").strip() if frame_id_path.exists() else "6492:42089"
+    )
+    document = json.loads((bundle / "document.json").read_text(encoding="utf-8"))
+    manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+    from PIL import Image
+
+    reference = np.asarray(Image.open(bundle / "reference.png").convert("RGBA"))
+
+    result = gate.run_parity_gate(
+        document,
+        frame_id,
+        reference,
+        assets=manifest["raster"],
+        asset_loader=lambda asset: gate.load_asset_rgba(bundle / asset),
+        engine="rust",
+    )
+    assert result["metrics"]["mae"] <= MOBILE_FROZEN_MAE_MAX, result["metrics"]
