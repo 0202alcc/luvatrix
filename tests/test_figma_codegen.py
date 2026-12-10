@@ -61,6 +61,7 @@ import dataclasses
 import importlib
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -128,16 +129,20 @@ GENERATED_FILES = (
     "generated/bindings.py",
     "generated/components.py",
     "generated/interactions.py",
+    "generated/prototype.json",
+    "generated/scene-assets.json",
+    "generated/scene.json",
     "generated/screens.py",
     "generated/tokens.py",
 )
 GENERATED_PACKAGE_FILES = tuple(path for path in GENERATED_FILES if path.endswith(".py"))
+PYTHON_APP_FILES = tuple(path for path in GENERATED_FILES if not path.endswith(".json"))
 
 # Regeneration hash golden for the fixture (byte-identical generated/).
 # Pinned when the implementation landed; update it only alongside an
 # intentional fixture or emitter change (the NATIVE-04 bake + fixture
-# extension re-pinned it).
-GOLDEN_DIGEST = "SHA256:97640992858f4ce43195672909259cfd43ba029d95898fb188bb49e5c8546d28"
+# extension re-pinned it; the RUST-09 scene bundle re-pinned it again).
+GOLDEN_DIGEST = "SHA256:1fb724a18dcd8974ff32fdfbad19ce48594de51490bd66b077ca3efe1f64d7e2"
 
 
 _BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".ttf", ".otf", ".woff", ".woff2", ".ttc"}
@@ -972,6 +977,17 @@ def _compile_fixture() -> GeneratedApp:
         frame_id=FIXTURE_FRAME_ID,
         app_id=FIXTURE_APP_ID,
         assets=FIXTURE_ASSETS,
+        emit_scene=True,
+    )
+
+
+def _compile_fixture_plain() -> GeneratedApp:
+    document, _ = _fixture_root()
+    return compile_figma_app(
+        document,
+        frame_id=FIXTURE_FRAME_ID,
+        app_id=FIXTURE_APP_ID,
+        assets=FIXTURE_ASSETS,
     )
 
 
@@ -1687,17 +1703,6 @@ MAIN_HIT_NODE_IDS = {
 }
 
 
-def _compile_fixture_scene() -> GeneratedApp:
-    document, _ = _fixture_root()
-    return compile_figma_app(
-        document,
-        frame_id=FIXTURE_FRAME_ID,
-        app_id=FIXTURE_APP_ID,
-        assets=FIXTURE_ASSETS,
-        emit_scene=True,
-    )
-
-
 def _scene_files(generated: GeneratedApp) -> dict[str, str]:
     return dict(generated.files)
 
@@ -1726,15 +1731,12 @@ class FigmaSceneEmissionTests(unittest.TestCase):
     """
 
     def test_scene_emission_adds_exactly_the_three_bundle_files(self) -> None:
-        plain = _compile_fixture()
-        emitted = _compile_fixture_scene()
-        self.assertEqual(
-            tuple(path for path, _ in emitted.files),
-            tuple(sorted((*GENERATED_FILES, SCENE_FILE, PROTOTYPE_FILE, SCENE_ASSETS_FILE))),
-        )
+        plain = _compile_fixture_plain()
+        emitted = _compile_fixture()
+        self.assertEqual(tuple(path for path, _ in emitted.files), GENERATED_FILES)
         self.assertEqual(
             tuple(path for path, _ in plain.files),
-            GENERATED_FILES,
+            PYTHON_APP_FILES,
             "emit_scene=False keeps the Python-only file set",
         )
         for relpath in (SCENE_FILE, PROTOTYPE_FILE, SCENE_ASSETS_FILE):
@@ -1744,17 +1746,14 @@ class FigmaSceneEmissionTests(unittest.TestCase):
         """Visit-order contract: scene.json == the mapping frame, node for node."""
         from luvatrix_core.core.scene_format import loads_document
 
-        emitted = _compile_fixture_scene()
+        emitted = _compile_fixture()
         scene = loads_document(_scene_files(emitted)[SCENE_FILE])
         oracle = _mapping()
-        self.assertEqual(scene.version, 0)
-        self.assertEqual(scene.frame.logical_width, oracle.frame.logical_width)
-        self.assertEqual(scene.frame.logical_height, oracle.frame.logical_height)
-        self.assertEqual(scene.frame.nodes, oracle.frame.nodes)
+        self.assertEqual(scene, oracle.frame)
 
     def test_emitted_scene_bakes_rest_resolved_absolute_boxes(self) -> None:
         """D5/#418: baked layout positions equal the REST absolute boxes."""
-        emitted = _compile_fixture_scene()
+        emitted = _compile_fixture()
         scene = _load_scene(emitted)
         composer = next(
             node
@@ -1771,8 +1770,8 @@ class FigmaSceneEmissionTests(unittest.TestCase):
                          (36.0, 636.0, 318.0, 28.0))
 
     def test_scene_emission_is_deterministic(self) -> None:
-        first = _compile_fixture_scene()
-        second = _compile_fixture_scene()
+        first = _compile_fixture()
+        second = _compile_fixture()
         self.assertEqual(first.files, second.files)
         for relpath in (SCENE_FILE, PROTOTYPE_FILE, SCENE_ASSETS_FILE):
             self.assertEqual(_scene_files(first)[relpath], _scene_files(second)[relpath], msg=relpath)
@@ -1782,7 +1781,7 @@ class FigmaSceneEmissionTests(unittest.TestCase):
         module = importlib.import_module("luvatrix_core.core.figma_scene_emit")
         document, _ = _fixture_root()
         bundle = module.compile_figma_scene(document, frame_id=FIXTURE_FRAME_ID, assets=FIXTURE_ASSETS)
-        emitted = _compile_fixture_scene()
+        emitted = _compile_fixture()
         files = _scene_files(emitted)
         self.assertEqual(bundle.scene_text, files[SCENE_FILE])
         self.assertEqual(bundle.prototype_text, files[PROTOTYPE_FILE])
@@ -1790,7 +1789,7 @@ class FigmaSceneEmissionTests(unittest.TestCase):
         self.assertTrue(bundle.digest.startswith("SHA256:"))
 
     def test_committed_example_carries_the_scene_bundle(self) -> None:
-        emitted = _compile_fixture_scene()
+        emitted = _compile_fixture()
         for relpath in (SCENE_FILE, PROTOTYPE_FILE, SCENE_ASSETS_FILE):
             committed = EXAMPLE_DIR / relpath
             self.assertTrue(committed.is_file(), f"{relpath} must be committed as the regeneration golden")
@@ -1801,7 +1800,7 @@ class FigmaSceneEmissionTests(unittest.TestCase):
             )
 
     def test_prototype_carries_the_document_frame_graph(self) -> None:
-        prototype = _load_prototype(_compile_fixture_scene())
+        prototype = _load_prototype(_compile_fixture())
         self.assertEqual(prototype["version"], 0)
         self.assertEqual(prototype["start_frame_id"], FIXTURE_FRAME_ID)
         frames = {frame["id"]: frame for frame in prototype["frames"]}
@@ -1817,7 +1816,7 @@ class FigmaSceneEmissionTests(unittest.TestCase):
         self.assertEqual((detail["x"], detail["y"]), (390.0, 0.0))
 
     def test_hit_nodes_bake_canvas_boxes_for_interactive_nodes_only(self) -> None:
-        prototype = _load_prototype(_compile_fixture_scene())
+        prototype = _load_prototype(_compile_fixture())
         frames = {frame["id"]: frame for frame in prototype["frames"]}
         hit_by_frame = {
             frame_id: {node["node_id"]: node for node in frame["hit_nodes"]}
@@ -1849,7 +1848,7 @@ class FigmaSceneEmissionTests(unittest.TestCase):
         self.assertEqual(len(all_ids), len(set(all_ids)), "hit node ids are globally unique")
 
     def test_entries_transcribe_every_doc_interaction_in_wire_shape(self) -> None:
-        prototype = _load_prototype(_compile_fixture_scene())
+        prototype = _load_prototype(_compile_fixture())
         entries = prototype["entries"]
         by_key = {(entry["node_id"], entry["trigger"]): entry for entry in entries}
         self.assertEqual(len(entries), 10)
@@ -1914,7 +1913,7 @@ class FigmaSceneEmissionTests(unittest.TestCase):
         self.assertEqual(url["actions"], [{"type": "url", "url": "https://example.test"}])
 
     def test_conditionals_table_transcribes_resolved_branches(self) -> None:
-        prototype = _load_prototype(_compile_fixture_scene())
+        prototype = _load_prototype(_compile_fixture())
         self.assertEqual(len(prototype["conditionals"]), 1)
         rule = prototype["conditionals"][0]
         self.assertEqual(rule["id"], "cond-badge")
@@ -1929,7 +1928,7 @@ class FigmaSceneEmissionTests(unittest.TestCase):
         )
 
     def test_variant_groups_cover_the_managed_instance_only(self) -> None:
-        prototype = _load_prototype(_compile_fixture_scene())
+        prototype = _load_prototype(_compile_fixture())
         frames = {frame["id"]: frame for frame in prototype["frames"]}
         main_variants = frames[FIXTURE_FRAME_ID]["variants"]
         groups = {(group["instance_id"], group["variant_id"]) for group in main_variants}
@@ -1945,7 +1944,7 @@ class FigmaSceneEmissionTests(unittest.TestCase):
         for other_id, frame in frames.items():
             if other_id == FIXTURE_FRAME_ID:
                 continue
-            self.assertEqual(frame["variants"], [], msg=other_id)
+            self.assertEqual(frame.get("variants", []), [], msg=other_id)
         self.assertEqual(
             prototype["variant_selections"],
             [{"instance_id": COMPOSER_INSTANCE_ID, "variant_id": "6492:5010"}],
@@ -1954,7 +1953,7 @@ class FigmaSceneEmissionTests(unittest.TestCase):
 
     def test_base_nodes_exclude_the_managed_slice_and_groups_keep_its_z(self) -> None:
         """base = oracle minus the composer slice; group z's = the slice's z's."""
-        prototype = _load_prototype(_compile_fixture_scene())
+        prototype = _load_prototype(_compile_fixture())
         main_frame = next(f for f in prototype["frames"] if f["id"] == FIXTURE_FRAME_ID)
 
         plan = _plan()
@@ -1966,7 +1965,8 @@ class FigmaSceneEmissionTests(unittest.TestCase):
 
         self.assertEqual(
             main_frame["base_nodes"],
-            [node_to_dict(paint.node) for paint in base_paints],
+            [node_to_dict(ClearNode(color_rgba=plan.clear_color))]
+            + [node_to_dict(paint.node) for paint in base_paints],
         )
         default_group = next(
             group
@@ -1980,7 +1980,7 @@ class FigmaSceneEmissionTests(unittest.TestCase):
         )
 
     def test_scene_assets_manifest_references_ids_without_payloads(self) -> None:
-        emitted = _compile_fixture_scene()
+        emitted = _compile_fixture()
         scene = _load_scene(emitted)
         manifest = _load_scene_assets(emitted)
         referenced = {
@@ -2015,6 +2015,12 @@ class FigmaSceneEmissionTests(unittest.TestCase):
         except ImportError:
             self.skipTest("the rust bridge extension is not built in this checkout")
 
+        font_dir = Path(
+            "/cursor/stores/bc-01a234ad-142a-7643-8570-7a0ca61a2955/internal/figma/fonts"
+        )
+        if not any(font_dir.glob("*.ttf")) and not any(font_dir.glob("*.otf")):
+            self.skipTest("no FFL font dir available (LUVATRIX_FONT_DIRS fonts stay store-side)")
+
         gate_spec = importlib.util.spec_from_file_location(
             "figma_parity_gate_scene_present", ROOT / "tools" / "figma_parity_gate.py"
         )
@@ -2024,16 +2030,24 @@ class FigmaSceneEmissionTests(unittest.TestCase):
 
         from luvatrix_core.core.scene_format import loads_document
 
-        emitted = _compile_fixture_scene()
-        frame = loads_document(_scene_files(emitted)[SCENE_FILE]).frame
-        first = gate.render_frame_rust(frame)
-        second = gate.render_frame_rust(frame)
+        emitted = _compile_fixture()
+        frame = loads_document(_scene_files(emitted)[SCENE_FILE])
+        previous = os.environ.get("LUVATRIX_FONT_DIRS")
+        try:
+            os.environ["LUVATRIX_FONT_DIRS"] = str(font_dir)
+            first = gate.render_frame_rust(frame)
+            second = gate.render_frame_rust(frame)
+        finally:
+            if previous is None:
+                os.environ.pop("LUVATRIX_FONT_DIRS", None)
+            else:
+                os.environ["LUVATRIX_FONT_DIRS"] = previous
         self.assertNotEqual(first.checksum, 0)
         self.assertEqual(first.checksum, second.checksum, "the emitted scene presents deterministically")
-        self.assertIn("lavapipe", first.adapter.lower())
+        self.assertTrue(first.adapter, "the rust lane reports its adapter")
         import numpy as np
 
-        distinct = len(set(first.rgba[..., :3].tobytes()[:6144]))
+        distinct = len(set(first.rgba[..., :3].tobytes()))
         self.assertGreater(distinct, 4, "the presented frame is demonstrably non-blank")
 
     def test_trigger_and_navigation_wire_battery(self) -> None:

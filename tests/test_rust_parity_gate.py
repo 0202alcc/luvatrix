@@ -454,14 +454,81 @@ def _differential_document_and_reference(tmp_path):
     return document_path, reference_path
 
 
+def _differential_aa_document() -> dict[str, object]:
+    """A one-frame slice with SDF edges: the rust-vs-cpu pairwise MAE is
+    nonzero (the band absorbs the AA difference) but inside the 1.75 band."""
+    return {
+        "name": "Differential AA fixture",
+        "document": {
+            "id": "0:0",
+            "name": "Document",
+            "type": "DOCUMENT",
+            "children": [
+                {
+                    "id": "1:1",
+                    "name": "Fixture canvas",
+                    "type": "CANVAS",
+                    "background": [_solid("#101418")],
+                    "children": [
+                        {
+                            "id": "2:1",
+                            "name": "Gate frame",
+                            "type": "FRAME",
+                            "absoluteBoundingBox": {"x": 0, "y": 0, "width": 64, "height": 64},
+                            "relativeTransform": [[1, 0, 0], [0, 1, 0]],
+                            "fills": [_solid("#101418")],
+                            "children": [
+                                {
+                                    "id": "2:2",
+                                    "name": "Rounded card",
+                                    "type": "FRAME",
+                                    "absoluteBoundingBox": {
+                                        "x": 8, "y": 8, "width": 32, "height": 24,
+                                    },
+                                    "relativeTransform": [[1, 0, 8], [0, 1, 8]],
+                                    "fills": [_solid("#ff0000")],
+                                    "cornerRadius": 6,
+                                    "effects": [
+                                        {
+                                            "type": "DROP_SHADOW",
+                                            "visible": True,
+                                            "color": {
+                                                "r": 0.0, "g": 0.0, "b": 0.0, "a": 0.35,
+                                            },
+                                            "offset": {"x": 0, "y": 4},
+                                            "radius": 8,
+                                            "spread": -4,
+                                        }
+                                    ],
+                                    "children": [],
+                                },
+                                {
+                                    "id": "2:3",
+                                    "name": "Dot",
+                                    "type": "ELLIPSE",
+                                    "absoluteBoundingBox": {
+                                        "x": 44, "y": 40, "width": 12, "height": 12,
+                                    },
+                                    "relativeTransform": [[1, 0, 44], [0, 1, 40]],
+                                    "fills": [_solid("#48816d")],
+                                },
+                            ],
+                        }
+                    ],
+                }
+            ],
+        },
+    }
+
+
 def test_differential_mode_reports_the_pairwise_band(tmp_path):
     """rust-vs-cpu on the in-repo fixture: the band the CI lane enforces."""
-    document_path, _ = _differential_document_and_reference(tmp_path)
-    document = json.loads(document_path.read_text(encoding="utf-8"))
+    document = _differential_aa_document()
     result = gate.run_differential_gate(document, "2:1", engines=("rust", "cpu"))
     assert result["differential"] is True
     assert result["engines"] == ["rust", "cpu"]
     assert result["metrics"]["mae"] <= GATE_RUST_DIFFERENTIAL_MAE_MAX, result["metrics"]
+    assert result["metrics"]["mae"] > 0.0, "the AA fixture must exercise the band"
     evidence = result["per_engine"]
     assert evidence["rust"]["adapter"], "the rust lane carries adapter evidence"
     assert evidence["cpu"]["engine"] == "cpu"
@@ -495,40 +562,36 @@ def test_metal_lane_fails_closed_with_an_actionable_hint():
 
 def test_differential_cli_enforces_the_band(tmp_path):
     """`--differential rust,cpu` gates the pairwise MAE via --max-mae."""
-    document_path, _ = _differential_document_and_reference(tmp_path)
-    tight = subprocess_run(
-        [
-            sys.executable,
-            str(GATE_MODULE_PATH),
-            "--document",
-            str(document_path),
-            "--frame-id",
-            "2:1",
-            "--differential",
-            "rust,cpu",
-            "--max-mae",
-            "1.0",
-        ]
-    )
+    document_path = tmp_path / "document.json"
+    document_path.write_text(json.dumps(_differential_aa_document()), encoding="utf-8")
+
+    def run(*extra):
+        return subprocess_run(
+            [
+                sys.executable,
+                str(GATE_MODULE_PATH),
+                "--document",
+                str(document_path),
+                "--frame-id",
+                "2:1",
+                "--differential",
+                "rust,cpu",
+                *extra,
+            ]
+        )
+
+    measured = run("--max-mae", "1.0e9")
+    assert measured.returncode == 0, measured.stdout + measured.stderr
+    pairwise = json.loads(measured.stdout)["metrics"]["mae"]
+    assert 0.0 < pairwise <= GATE_RUST_DIFFERENTIAL_MAE_MAX, pairwise
+
+    tight = run("--max-mae", repr(pairwise / 2.0))
     assert tight.returncode != 0, tight.stdout + tight.stderr
     assert "mae" in tight.stdout + tight.stderr
 
-    loose = subprocess_run(
-        [
-            sys.executable,
-            str(GATE_MODULE_PATH),
-            "--document",
-            str(document_path),
-            "--frame-id",
-            "2:1",
-            "--differential",
-            "rust,cpu",
-            "--max-mae",
-            str(GATE_RUST_DIFFERENTIAL_MAE_MAX),
-        ]
-    )
+    loose = run("--max-mae", str(GATE_RUST_DIFFERENTIAL_MAE_MAX))
     assert loose.returncode == 0, loose.stdout + loose.stderr
-    assert '"differential": true' in loose.stdout.replace(" ", "")
+    assert '"differential": true' in loose.stdout
 
 
 def test_differential_cli_rejects_unknown_engine(tmp_path):

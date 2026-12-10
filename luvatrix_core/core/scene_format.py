@@ -172,6 +172,16 @@ def _node_from_dict(entry: Any, index: int) -> Any:
         raise SceneFormatError(f"node #{index}: {err}") from err
 
 
+def node_to_dict(node: Any) -> dict[str, Any]:
+    """Serialize one scene node to its canonical scene v0 wire dict.
+
+    The same dumper the document emitter uses, exposed for scene-bundle
+    emitters that write node arrays outside a full frame envelope (the
+    RUST-09 prototype's base nodes and variant groups).
+    """
+    return _node_to_dict(node)
+
+
 def _node_to_dict(node: Any) -> dict[str, Any]:
     dumper = _DUMPERS.get(type(node))
     if dumper is None:

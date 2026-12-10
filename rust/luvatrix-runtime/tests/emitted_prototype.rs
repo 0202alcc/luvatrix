@@ -15,10 +15,14 @@
 use luvatrix_runtime::{AppliedAction, InteractionEvent, InteractionInterpreter};
 use luvatrix_scene::{Navigation, SceneDocument, ScenePrototype, Transition, VariableValue};
 
-const PROTOTYPE_PATH: &str =
-    concat!(env!("CARGO_MANIFEST_DIR"), "/../../../examples/assistant_native/generated/prototype.json");
-const SCENE_PATH: &str =
-    concat!(env!("CARGO_MANIFEST_DIR"), "/../../../examples/assistant_native/generated/scene.json");
+const PROTOTYPE_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../examples/assistant_native/generated/prototype.json"
+);
+const SCENE_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../examples/assistant_native/generated/scene.json"
+);
 
 const MAIN: &str = "6492:42089";
 const COMPOSER: &str = "6492:42122";
@@ -30,8 +34,8 @@ fn load_committed(name: &str, path: &str) -> String {
 
 fn emitted_prototype() -> ScenePrototype {
     let text = load_committed("prototype.json", PROTOTYPE_PATH);
-    let prototype =
-        ScenePrototype::from_json_str(&text).expect("the emitted prototype must parse and validate");
+    let prototype = ScenePrototype::from_json_str(&text)
+        .expect("the emitted prototype must parse and validate");
     assert!(
         prototype.warnings.is_empty(),
         "the emitted prototype carries no tolerated drops: {:?}",
@@ -67,7 +71,7 @@ fn emitted_prototype_replays_the_engine_goldens() {
     );
     assert_eq!(
         engine.instance_variants(),
-        [("6492:42122".to_string(), "6492:5011".to_string())]
+        [(COMPOSER.to_string(), "6492:5011".to_string())]
             .into_iter()
             .collect()
     );
@@ -75,7 +79,10 @@ fn emitted_prototype_replays_the_engine_goldens() {
     // Leave: the hover override reverts with the leave (no entry fires).
     let outcome = engine.dispatch(InteractionEvent::PointerMove { x: 10.0, y: 10.0 });
     assert_eq!(outcome.executed, Vec::<AppliedAction>::new());
-    assert!(engine.instance_variants().is_empty(), "hover flips are transient");
+    assert!(
+        engine.instance_variants().is_empty(),
+        "hover flips are transient"
+    );
 
     // Click the composer: persistent flip to the Active variant.
     engine.dispatch(InteractionEvent::PointerDown { x: 344.0, y: 768.0 });
@@ -87,15 +94,19 @@ fn emitted_prototype_replays_the_engine_goldens() {
     );
     assert_eq!(
         engine.instance_variants(),
-        [("6492:42122".to_string(), "6492:5012".to_string())]
+        [(COMPOSER.to_string(), "6492:5012".to_string())]
             .into_iter()
             .collect()
     );
 
     // The key trigger fires only on the transcribed key code.
-    let outcome = engine.dispatch(InteractionEvent::KeyDown { key: Some("escape".into()) });
+    let outcome = engine.dispatch(InteractionEvent::KeyDown {
+        key: Some("escape".into()),
+    });
     assert_eq!(outcome.executed, Vec::<AppliedAction>::new());
-    let outcome = engine.dispatch(InteractionEvent::KeyDown { key: Some("space".into()) });
+    let outcome = engine.dispatch(InteractionEvent::KeyDown {
+        key: Some("space".into()),
+    });
     assert_eq!(outcome.executed, vec![node_change_to("6492:5012")]);
 
     // Navigate to the detail frame; the transition rides verbatim.
@@ -182,7 +193,9 @@ fn emitted_prototype_replays_the_engine_goldens() {
     // once and no-op (the engine's CHANGE_TO_WITHOUT_INSTANCE path).
     let outcome = engine.dispatch(InteractionEvent::PointerDown { x: 74.0, y: 536.0 });
     assert_eq!(outcome.executed, Vec::<AppliedAction>::new());
-    assert!(engine.warnings().contains(&"CHANGE_TO_WITHOUT_INSTANCE".to_string()));
+    assert!(engine
+        .warnings()
+        .contains(&"CHANGE_TO_WITHOUT_INSTANCE".to_string()));
 
     // The url action warns once and never executes.
     engine.dispatch(InteractionEvent::PointerDown { x: 74.0, y: 584.0 });
@@ -201,7 +214,7 @@ fn composed_initial_frame_equals_the_emitted_scene_document() {
     // default variant group at its baked z slice) must equal the emitted
     // scene.json node stream: the Python-mapped screen and the
     // Python-free composed screen are the same frame.
-    let mut engine = InteractionInterpreter::new(emitted_prototype())
+    let engine = InteractionInterpreter::new(emitted_prototype())
         .expect("the emitted prototype must build an interpreter");
     let scene_text = load_committed("scene.json", SCENE_PATH);
     let document = SceneDocument::from_json_str(&scene_text)
@@ -230,7 +243,10 @@ fn composed_frame_reflects_the_hover_flip() {
     // so this holds for any fixture paint order.
     assert_eq!(default.nodes.len(), hovered.nodes.len());
     assert_ne!(default.nodes, hovered.nodes);
-    assert_eq!(default.nodes[0], hovered.nodes[0], "the clear node never flips");
+    assert_eq!(
+        default.nodes[0], hovered.nodes[0],
+        "the clear node never flips"
+    );
     let changed: Vec<i64> = default
         .nodes
         .iter()
@@ -238,13 +254,22 @@ fn composed_frame_reflects_the_hover_flip() {
         .filter(|(left, right)| left != right)
         .map(|(left, _)| left.z_index())
         .collect();
+    assert!(
+        !changed.is_empty(),
+        "the hover flip must change the variant group"
+    );
     assert_eq!(
         changed,
-        vec![changed[0], changed[0] + 1],
-        "exactly the composer's two-paint z slice changes on the hover flip"
+        (changed[0]..changed[0] + changed.len() as i64).collect::<Vec<_>>(),
+        "the changed z's form a contiguous run inside the composer's slice"
     );
+    // The composer's slice is two paints (the rounded rect + its glyph);
+    // variants that keep a paint identical (the glyph) legitimately leave
+    // it unchanged, so the untouched window is the full slice.
+    let slice_start = changed[0];
+    let slice_end = changed[0] + 1;
     for (left, right) in default.nodes.iter().zip(hovered.nodes.iter()) {
-        if !changed.contains(&left.z_index()) {
+        if !(slice_start..=slice_end).contains(&left.z_index()) {
             assert_eq!(left, right, "base nodes never flip with a variant swap");
         }
     }
