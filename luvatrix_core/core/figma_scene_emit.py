@@ -549,7 +549,23 @@ def compile_figma_scene(
     root = _require_root(document, frame_id)
     library = build_component_library(document)
     manifest_assets = dict(assets or {})
-    bake_assets = compute_bake_assets(document, frame_id=frame_id, assets=manifest_assets)
+    # The NATIVE-04 fallback bake list covers every emitted frame, not just
+    # the compiled one: the prototype plans every canvas child frame, so a
+    # secondary frame's unmanifested vector must bake into a referenced
+    # image draw exactly like the primary's (Bugbot pass 2 — otherwise the
+    # vector warn+skips in the emitted prototype with no diagnostic).
+    # Frames bake in canvas order, accumulating: a vector already baked
+    # for an earlier frame never re-bakes.
+    _start_canvas, frames = _canvas_frames(document)
+    bake_assets: dict[str, str] = {}
+    for frame in frames:
+        bake_assets.update(
+            compute_bake_assets(
+                document,
+                frame_id=frame.id,
+                assets={**manifest_assets, **bake_assets},
+            )
+        )
     effective_assets = {**manifest_assets, **bake_assets}
 
     mapping = map_figma_frame_to_scene(
@@ -557,7 +573,6 @@ def compile_figma_scene(
     )
     scene_text = dumps_document(mapping.frame)
     prototype_text = _emit_prototype(document, library, effective_assets)
-    _start_canvas, frames = _canvas_frames(document)
     assets_text = _emit_assets(
         frames, library, effective_assets, manifest_assets, bake_assets
     )
