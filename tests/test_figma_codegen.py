@@ -1,4 +1,4 @@
-"""Figma native codegen backend tests (NATIVE-03).
+"""Figma native codegen backend tests (NATIVE-03, extended by NATIVE-04).
 
 The codegen backend deterministically compiles the #400 typed doc model
 into a native Luvatrix app module + component tree (decision D4: the
@@ -25,6 +25,15 @@ hover/click variant flips per D7). The contracts pinned here:
 - **Seams**: variant flips (D7) compile to a literal flip table; repeat
   regions compile to #409-shaped binding seam data; assets are
   referenced, never inlined; fonts never enter the repo (D3).
+- **Layout baking (NATIVE-04)**: auto-layout frames bake the
+  REST-resolved ``absoluteBoundingBox`` values verbatim (D5 — Figma
+  resolves auto-layout server-side, the emitter does not re-derive it);
+  constraint-carrying frames bake absolute per D8; auto-width text
+  carries its measured box (the #411 ``textAutoResize`` rule).
+- **Fallback bake list (NATIVE-04)**: every vector the mapping would
+  warn+skip and the icon manifest does not carry gets a deterministic
+  baked-asset assignment (``BAKE_ASSETS``) and paints as an image draw;
+  hidden subtrees never get bake assets.
 - **No runtime doc-model dependency**: the emitted app imports nothing
   outside its own ``generated`` package — no figma modules, no
   eval/exec/dynamic imports, no secrets.
@@ -81,6 +90,23 @@ FIXTURE_FRAME_ID = "6492:42089"
 FIXTURE_TITLE = "Assistant (mobile)"
 FIXTURE_ASSETS = {"6492:42140": "assets/icons/list-checks.svg"}
 
+# The NATIVE-04 fallback bake list for the fixture: the unmanifested
+# vector (`6492:42190`) is the mapping's warn+skip set, so the codegen
+# must assign it a deterministic baked asset (SVG-first, matching the
+# #411 asset id conventions) and paint it as an image draw. Pinned as
+# the expected value; `compute_bake_assets` must return exactly this.
+FIXTURE_BAKE_ASSETS = {"6492:42190": "assets/baked/unmanifested_logo-6492_42190.svg"}
+
+
+def _effective_assets() -> dict[str, str]:
+    """Manifest + baked fallback assets: what the emitted app may draw.
+
+    The runtime mapping oracle must draw with the same enriched set the
+    codegen plans with, so the visit-order contract stays an equality.
+    """
+    return {**FIXTURE_ASSETS, **FIXTURE_BAKE_ASSETS}
+
+
 # The compiler's full file set: everything lives under generated/ plus the
 # app.toml manifest. This exact set is the committed regeneration golden.
 GENERATED_FILES = (
@@ -97,8 +123,11 @@ GENERATED_PACKAGE_FILES = tuple(path for path in GENERATED_FILES if path.endswit
 
 # Regeneration hash golden for the fixture (byte-identical generated/).
 # Pinned when the implementation landed; update it only alongside an
-# intentional fixture or emitter change.
-GOLDEN_DIGEST = "SHA256:a4b3647544f06c27d0da447f15fd0ac8caf885802552576c6353c915af592118"
+# intentional fixture or emitter change. Placeholder while the NATIVE-04
+# emitter change is in flight (red phase) — the green commit pins the
+# real digest alongside the regenerated committed tree.
+GOLDEN_DIGEST = "SHA256:pinned-when-the-implementation-lands"
+
 
 _BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".ttf", ".otf", ".woff", ".woff2", ".ttc"}
 
@@ -196,11 +225,15 @@ def _fixture_document() -> dict[str, object]:
     Exercises every emission surface: solid fills, rounded fills with
     uniform and non-uniform radii, multi-layer drop shadows, Switzer
     typography (auto-width and wrapped), ellipses, a manifest-referenced
-    vector icon, an unmanifested vector (warn+skip), a hidden subtree, a
-    collapsed instance with D7 hover/click variant flips, a three-row
-    repeat region, and out-of-scope interactions (ON_PRESS CHANGE_TO and
-    an ON_CLICK URL) that must stay outside the flip table.
+    vector icon, an unmanifested vector (warn+skip → the NATIVE-04 baked
+    fallback), a hidden subtree, a collapsed instance with D7 hover/click
+    variant flips, a three-row repeat region, an auto-layout frame whose
+    children carry REST-resolved absolute boxes (D5: baked verbatim),
+    a constraint-carrying child (D8: baked absolute), and out-of-scope
+    interactions (ON_PRESS CHANGE_TO and an ON_CLICK URL) that must stay
+    outside the flip table.
     """
+
     composer_variants = [
         _node(
             "6492:5010",
@@ -513,6 +546,44 @@ def _fixture_document() -> dict[str, object]:
                                     ],
                                 ),
                                 _node(
+                                    "6492:42195",
+                                    "quick actions",
+                                    "FRAME",
+                                    24,
+                                    620,
+                                    342,
+                                    96,
+                                    layoutMode="VERTICAL",
+                                    itemSpacing=8,
+                                    paddingLeft=12,
+                                    paddingRight=12,
+                                    paddingTop=16,
+                                    paddingBottom=16,
+                                    children=[
+                                        _node(
+                                            "6492:42196",
+                                            "action one",
+                                            "RECTANGLE",
+                                            36,
+                                            636,
+                                            318,
+                                            28,
+                                            fills=[_solid("#f1f1ea")],
+                                        ),
+                                        _node(
+                                            "6492:42197",
+                                            "action two",
+                                            "RECTANGLE",
+                                            36,
+                                            672,
+                                            318,
+                                            28,
+                                            fills=[_solid("#ebeceb")],
+                                            constraints={"vertical": "TOP", "horizontal": "SCALE"},
+                                        ),
+                                    ],
+                                ),
+                                _node(
                                     "6492:42190",
                                     "unmanifested logo",
                                     "VECTOR",
@@ -733,7 +804,7 @@ def _mapping(variant_overrides: dict[str, dict[str, str]] | None = None):
     library = build_component_library(document)
     return map_figma_frame_to_scene(
         root,
-        assets=FIXTURE_ASSETS,
+        assets=_effective_assets(),
         component_library=library,
         variant_overrides=variant_overrides,
     )
@@ -742,7 +813,7 @@ def _mapping(variant_overrides: dict[str, dict[str, str]] | None = None):
 def _plan():
     document, root = _fixture_root()
     library = build_component_library(document)
-    return plan_figma_frame(root, assets=FIXTURE_ASSETS, component_library=library)
+    return plan_figma_frame(root, assets=_effective_assets(), component_library=library)
 
 
 def _committed_files() -> set[Path]:
@@ -939,7 +1010,9 @@ class FigmaCodegenEmissionTests(_GeneratedModuleTestCase):
     def test_assets_are_referenced_not_inlined(self) -> None:
         assets = self._load_generated("assets")
         self.assertEqual(assets.ASSET_REFS, FIXTURE_ASSETS)
-        self.assertEqual(assets.ASSET_IDS, ("assets/icons/list-checks.svg",))
+        self.assertEqual(assets.BAKE_ASSETS, FIXTURE_BAKE_ASSETS)
+        self.assertEqual(assets.ASSET_FOR, _effective_assets())
+        self.assertEqual(assets.ASSET_IDS, tuple(sorted(_effective_assets().values())))
         generated = _compile_fixture()
         for path, text in generated.files:
             if path.endswith(".py"):
@@ -952,19 +1025,33 @@ class FigmaCodegenEmissionTests(_GeneratedModuleTestCase):
         generated = _compile_fixture()
         mapping = _mapping()
         self.assertEqual(dataclasses.asdict(generated.stats), dataclasses.asdict(mapping.stats))
-        self.assertEqual(generated.warnings, mapping.warnings)
+        # The mapping is drawn with the enriched asset set (manifest plus
+        # baked fallbacks) — the same set the emitted plans use — so the
+        # census agreement below is the NATIVE-04 bake contract: the
+        # unmanifested vector paints as an image instead of warn+skip.
         self.assertEqual(
             dataclasses.asdict(mapping.stats),
             {
-                "rects": 4,
+                "rects": 6,
                 "rounded_rects": 6,
                 "circles": 1,
                 "texts": 9,
-                "images": 1,
+                "images": 2,
                 "shadows": 2,
                 "skipped_hidden": 2,
-                "skipped_unsupported": 1,
+                "skipped_unsupported": 0,
             },
+        )
+        # Plan warnings survive verbatim; codegen adds its own (bake
+        # assignment, flip-table drops, multi-CHANGE_TO notices).
+        for warning in mapping.warnings:
+            self.assertIn(warning, generated.warnings)
+        self.assertTrue(
+            any(
+                "6492:42190" in warning and FIXTURE_BAKE_ASSETS["6492:42190"] in warning
+                for warning in generated.warnings
+            ),
+            generated.warnings,
         )
 
     def test_tokens_constants_match_mapping_paints(self) -> None:
@@ -1086,7 +1173,177 @@ class FigmaCodegenVisitOrderTests(_GeneratedModuleTestCase):
         self.assertEqual(actual, expected)
 
 
+# ── layout baking goldens (NATIVE-04) ───────────────────────────────────────
+
+
+class FigmaCodegenLayoutBakingTests(_GeneratedModuleTestCase):
+    """Baked layout: emitted geometry equals the REST-resolved boxes.
+
+    D5: Figma resolves auto-layout into absolute boxes server-side; the
+    emitter bakes those verbatim and never re-derives layout. D8:
+    constraint-carrying frames bake absolute. The #411 textAutoResize
+    rule: auto-width text carries the measured box, wrapped text keeps
+    the wrap constraint.
+    """
+
+    def _emitted_calls(self) -> list[tuple[str, dict[str, Any]]]:
+        screens = self._load_generated("screens")
+        emitted = _RecordingScene()
+        screens.build_screen(emitted)
+        return _normalize_stream(emitted.calls)
+
+    def test_auto_layout_children_bake_rest_resolved_absolute_boxes(self) -> None:
+        calls = self._emitted_calls()
+        by_color = {kwargs["color"]: kwargs for name, kwargs in calls if name == "rect"}
+        # Golden positions: the auto-layout frame's REST-resolved child
+        # boxes (padding 12/16, item spacing 8) baked verbatim.
+        self.assertEqual(
+            by_color[(241, 241, 234, 255)],
+            {"x": 36.0, "y": 636.0, "width": 318.0, "height": 28.0, "color": (241, 241, 234, 255)},
+        )
+        self.assertEqual(
+            by_color[(235, 236, 235, 255)],
+            {"x": 36.0, "y": 672.0, "width": 318.0, "height": 28.0, "color": (235, 236, 235, 255)},
+        )
+
+    def test_constraint_frames_bake_absolute_per_d8(self) -> None:
+        calls = self._emitted_calls()
+        constrained = [kwargs for name, kwargs in calls if name == "rect" and kwargs["color"] == (235, 236, 235, 255)]
+        self.assertEqual(len(constrained), 1)
+        # The TOP/SCALE constraint is ignored (D8): the child bakes at its
+        # absoluteBoundingBox, exactly where the web mapping renders it.
+        self.assertEqual(constrained[0]["x"], 36.0)
+        self.assertEqual(constrained[0]["y"], 672.0)
+
+    def test_auto_width_text_carries_measured_boxes(self) -> None:
+        calls = self._emitted_calls()
+        texts = {kwargs["text"]: kwargs for name, kwargs in calls if name == "text"}
+        # textAutoResize: WIDTH_AND_HEIGHT — no wrap constraint, but the
+        # measured box travels (box_width/box_height) for placement parity.
+        title = texts["Assistant"]
+        self.assertIsNone(title["max_width_px"])
+        self.assertEqual(title["box_width_px"], 342.0)
+        self.assertEqual(title["box_height_px"], 24.0)
+        greeting = texts["Good evening, Alec"]
+        self.assertIsNone(greeting["max_width_px"])
+        self.assertEqual(greeting["box_width_px"], 342.0)
+        # Wrapped text keeps the box width as the wrap constraint.
+        ask = texts["Ask anything, or type @ for tools"]
+        self.assertEqual(ask["max_width_px"], 300.0)
+
+
+# ── fallback bake list (NATIVE-04) ─────────────────────────────────────────
+
+
+class FigmaCodegenFallbackBakeTests(_GeneratedModuleTestCase):
+    """Every vector the mapping would warn+skip gets a baked asset."""
+
+    def test_bake_list_matches_mapping_warn_skip_set(self) -> None:
+        from luvatrix_core.core.figma_codegen import compute_bake_assets
+
+        document, _ = _fixture_root()
+        self.assertEqual(
+            compute_bake_assets(document, frame_id=FIXTURE_FRAME_ID, assets=FIXTURE_ASSETS),
+            FIXTURE_BAKE_ASSETS,
+        )
+        generated = _compile_fixture()
+        self.assertTrue(
+            any(
+                "6492:42190" in warning and FIXTURE_BAKE_ASSETS["6492:42190"] in warning
+                for warning in generated.warnings
+            ),
+            generated.warnings,
+        )
+        assets = self._load_generated("assets")
+        self.assertEqual(assets.BAKE_ASSETS, FIXTURE_BAKE_ASSETS)
+
+    def test_baked_nodes_paint_as_image_draws(self) -> None:
+        screens = self._load_generated("screens")
+        emitted = _RecordingScene()
+        screens.build_screen(emitted)
+        image_assets = [kwargs["asset"] for name, kwargs in _normalize_stream(emitted.calls) if name == "image"]
+        self.assertEqual(sorted(image_assets), sorted(_effective_assets().values()))
+
+    def test_hidden_subtrees_do_not_get_bake_assets(self) -> None:
+        assets = self._load_generated("assets")
+        for node_id in ("6492:42150", "6492:42151"):
+            self.assertNotIn(node_id, assets.BAKE_ASSETS)
+            self.assertNotIn(node_id, assets.ASSET_FOR)
+
+
+# ── deferred lows folded from the NATIVE-03 review (trivial tier) ──────────
+
+
+class FigmaCodegenDeferredLowTests(unittest.TestCase):
+    """Flip-table hygiene and TOML emission hardening."""
+
+    def _compile_document(self, document_data) -> GeneratedApp:
+        document = parse_figma_document(document_data)
+        return compile_figma_app(
+            document,
+            frame_id=FIXTURE_FRAME_ID,
+            app_id=FIXTURE_APP_ID,
+            assets=FIXTURE_ASSETS,
+        )
+
+    def test_flip_entries_for_unbuildable_instances_are_filtered_with_warning(self) -> None:
+        document_data = _fixture_document()
+        canvas = document_data["document"]["children"][0]
+        frame = canvas["children"][2]
+        # The composer instance gains children, so it no longer compiles
+        # into a component builder — its flip table entry must drop with
+        # a warning instead of dangling in VARIANT_FLIPS.
+        composer = frame["children"][2]["children"][1]
+        composer["children"] = [
+            _node("6492:42123", "child rect", "RECTANGLE", 330, 752, 8, 8, fills=[_solid("#262b27")])
+        ]
+        generated = self._compile_document(document_data)
+        interactions_source = dict(generated.files)["generated/interactions.py"]
+        self.assertNotIn("6492:42122", interactions_source)
+        self.assertTrue(
+            any("6492:42122" in warning and "flip" in warning for warning in generated.warnings),
+            generated.warnings,
+        )
+
+    def test_multiple_change_to_actions_last_write_wins_with_warning(self) -> None:
+        document_data = _fixture_document()
+        canvas = document_data["document"]["children"][0]
+        frame = canvas["children"][2]
+        composer = frame["children"][2]["children"][1]
+        click = next(i for i in composer["interactions"] if i["trigger"]["type"] == "ON_CLICK")
+        click["actions"].append(_change_to("6492:5011"))
+        generated = self._compile_document(document_data)
+        interactions_source = dict(generated.files)["generated/interactions.py"]
+        # Last write wins: the appended State=Hover action overwrites the
+        # original State=Active target for ON_CLICK.
+        self.assertIn("'ON_CLICK': 'State=Hover'", interactions_source)
+        self.assertIn("'ON_HOVER': 'State=Hover'", interactions_source)
+        self.assertTrue(
+            any(
+                "multiple CHANGE_TO actions" in warning and "ON_CLICK" in warning
+                for warning in generated.warnings
+            ),
+            generated.warnings,
+        )
+
+    def test_app_toml_escapes_basic_strings(self) -> None:
+        document_data = _fixture_document()
+        canvas = document_data["document"]["children"][0]
+        frame = canvas["children"][2]
+        frame["name"] = 'He said "hi" \\ bye\ttab'
+        document = parse_figma_document(document_data)
+        generated = compile_figma_app(
+            document,
+            frame_id=FIXTURE_FRAME_ID,
+            app_id=FIXTURE_APP_ID,
+            assets=FIXTURE_ASSETS,
+        )
+        manifest = tomllib.loads(dict(generated.files)["app.toml"])
+        self.assertEqual(manifest["display"]["title"], 'He said "hi" \\ bye\ttab')
+
+
 # ── emitted-code safety and the committed example app ─────────────────────
+
 
 
 class FigmaCodegenSafetyTests(_GeneratedModuleTestCase):
