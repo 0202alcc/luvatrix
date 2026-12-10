@@ -2015,11 +2015,11 @@ class FigmaSceneEmissionTests(unittest.TestCase):
         except ImportError:
             self.skipTest("the rust bridge extension is not built in this checkout")
 
-        font_dir = Path(
-            "/cursor/stores/bc-01a234ad-142a-7643-8570-7a0ca61a2955/internal/figma/fonts"
-        )
-        if not any(font_dir.glob("*.ttf")) and not any(font_dir.glob("*.otf")):
-            self.skipTest("no FFL font dir available (LUVATRIX_FONT_DIRS fonts stay store-side)")
+        if not os.environ.get("LUVATRIX_FONT_DIRS", "").strip():
+            self.skipTest(
+                "LUVATRIX_FONT_DIRS not set (FFL fonts stay store-side per D3; "
+                "the present contract runs wherever fonts are configured)"
+            )
 
         gate_spec = importlib.util.spec_from_file_location(
             "figma_parity_gate_scene_present", ROOT / "tools" / "figma_parity_gate.py"
@@ -2032,16 +2032,8 @@ class FigmaSceneEmissionTests(unittest.TestCase):
 
         emitted = _compile_fixture()
         frame = loads_document(_scene_files(emitted)[SCENE_FILE])
-        previous = os.environ.get("LUVATRIX_FONT_DIRS")
-        try:
-            os.environ["LUVATRIX_FONT_DIRS"] = str(font_dir)
-            first = gate.render_frame_rust(frame)
-            second = gate.render_frame_rust(frame)
-        finally:
-            if previous is None:
-                os.environ.pop("LUVATRIX_FONT_DIRS", None)
-            else:
-                os.environ["LUVATRIX_FONT_DIRS"] = previous
+        first = gate.render_frame_rust(frame)
+        second = gate.render_frame_rust(frame)
         self.assertNotEqual(first.checksum, 0)
         self.assertEqual(first.checksum, second.checksum, "the emitted scene presents deterministically")
         self.assertTrue(first.adapter, "the rust lane reports its adapter")
@@ -2049,6 +2041,75 @@ class FigmaSceneEmissionTests(unittest.TestCase):
 
         distinct = len(set(first.rgba[..., :3].tobytes()))
         self.assertGreater(distinct, 4, "the presented frame is demonstrably non-blank")
+
+    def test_secondary_frame_vectors_bake_into_image_draws(self) -> None:
+        """Every emitted frame's unmanifested vectors bake, not just the primary's.
+
+        The prototype plans every canvas child frame; a secondary frame's
+        warn+skip vector must become a deterministic baked image draw and
+        flow through the asset manifest exactly like the primary's, or the
+        emitted bundle would silently drop content with no diagnostic.
+        """
+        document_data = {
+            "name": "Secondary bake",
+            "document": {
+                "id": "0:0",
+                "name": "Document",
+                "type": "DOCUMENT",
+                "children": [
+                    {
+                        "id": "1:1",
+                        "name": "Canvas",
+                        "type": "CANVAS",
+                        "background": [_solid("#fafaf9")],
+                        "prototypeStartNodeID": "f:1",
+                        "children": [
+                            _node(
+                                "f:1", "Home", "FRAME", 0, 0, 200, 200,
+                                fills=[_solid("#fafaf9")],
+                                children=[
+                                    _node("n:1", "card", "FRAME", 8, 8, 100, 40,
+                                          fills=[_solid("#ffffff")], cornerRadius=6),
+                                ],
+                            ),
+                            _node(
+                                "f:2", "Away", "FRAME", 200, 0, 200, 200,
+                                fills=[_solid("#fafaf9")],
+                                children=[
+                                    _node("n:vec", "sparkle", "VECTOR", 216, 16, 24, 24,
+                                          fills=[_solid("#262b27")]),
+                                ],
+                            ),
+                        ],
+                    }
+                ],
+            },
+        }
+        document = parse_figma_document(document_data)
+        module = importlib.import_module("luvatrix_core.core.figma_scene_emit")
+        bundle = module.compile_figma_scene(document, frame_id="f:1")
+        prototype = json.loads(bundle.prototype_text)
+        frames = {frame["id"]: frame for frame in prototype["frames"]}
+        self.assertIn("f:2", frames)
+        image_ids = [
+            node["image_id"]
+            for node in frames["f:2"]["base_nodes"]
+            if node["type"] == "image"
+        ]
+        self.assertEqual(
+            image_ids,
+            ["assets/baked/sparkle-n_vec.svg"],
+            "a secondary frame's unmanifested vector must paint as its baked image draw",
+        )
+        manifest = json.loads(bundle.assets_text)
+        by_asset = {entry["asset_id"]: entry for entry in manifest["assets"]}
+        self.assertEqual(by_asset["assets/baked/sparkle-n_vec.svg"]["source"], "baked")
+        self.assertEqual(by_asset["assets/baked/sparkle-n_vec.svg"]["node_ids"], ["n:vec"])
+        # The primary frame stays untouched by the secondary frame's bake.
+        self.assertEqual(
+            [node for node in frames["f:1"]["base_nodes"] if node["type"] == "image"],
+            [],
+        )
 
     def test_trigger_and_navigation_wire_battery(self) -> None:
         """One synthetic doc exercising the full trigger + action vocabulary."""
