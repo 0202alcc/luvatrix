@@ -1,7 +1,11 @@
 use crate::batch::{QuadBatch, INSTANCE_STRIDE, MAX_INSTANCES};
 use crate::error::RenderError;
 use crate::fnv1a64;
-use luvatrix_scene::SceneDocument;
+use crate::text::{
+    layout_scene_node, AtlasRegistry, FontLibrary, NodeGlyphs, PresentTextStats, TextDrawGroup,
+    TextLayout, TextPipeline,
+};
+use luvatrix_scene::{Rgba, SceneDocument, SceneFrame, SceneNode};
 
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
@@ -31,6 +35,11 @@ pub struct HeadlessRenderer {
     pub(crate) output_view: wgpu::TextureView,
     pub(crate) content_offset: (f64, f64),
     pub(crate) batch: Option<QuadBatch>,
+    pub(crate) fonts: Option<FontLibrary>,
+    pub(crate) text_pipeline: Option<TextPipeline>,
+    pub(crate) atlas: AtlasRegistry,
+    pub(crate) text_groups: Vec<TextDrawGroup>,
+    pub(crate) last_text_stats: PresentTextStats,
 }
 
 impl HeadlessRenderer {
@@ -96,14 +105,35 @@ impl HeadlessRenderer {
             output_view,
             content_offset: (0.0, 0.0),
             batch: None,
+            fonts: None,
+            text_pipeline: None,
+            atlas: AtlasRegistry::new(),
+            text_groups: Vec::new(),
+            last_text_stats: PresentTextStats::default(),
         })
+    }
+
+    /// Configure the font sources for text nodes. Per the FFL boundary the
+    /// app hands the runtime its embedded font assets (plus optional
+    /// `LUVATRIX_FONT_DIRS` entries); nothing is scanned implicitly.
+    pub fn set_font_library(&mut self, library: FontLibrary) {
+        self.fonts = Some(library);
+        self.text_pipeline = Some(TextPipeline::new(&self.device, OUTPUT_FORMAT));
+        self.atlas = AtlasRegistry::new();
+    }
+
+    /// Text-side stats from the last present: draw calls (one per text
+    /// node per atlas page), glyph quads, and distinct atlas keys.
+    pub fn last_present_stats(&self) -> PresentTextStats {
+        self.last_text_stats
     }
 
     /// Present a scene document: builds the quad batch and renders one
     /// instanced draw into the output texture with the frame's content
-    /// offset applied.
+    /// offset applied, then the text pass over the scene's text nodes.
     pub fn present(&mut self, document: &SceneDocument) -> Result<(), RenderError> {
-        let batch = QuadBatch::build(&document.frame)?;
+        let (shapes_frame, text_nodes) = split_text_nodes(&document.frame);
+        let batch = QuadBatch::build(&shapes_frame)?;
         self.content_offset = (
             document.frame.content_offset_x,
             document.frame.content_offset_y,
@@ -112,20 +142,82 @@ impl HeadlessRenderer {
         self.queue.write_buffer(&self.uniform_buffer, 0, &uniform);
         self.queue
             .write_buffer(&self.instance_buffer, 0, batch.instance_bytes());
-        self.render(&batch)?;
+
+        let mut text_stats = PresentTextStats::default();
+        if !text_nodes.is_empty() {
+            let scale = (
+                f64::from(self.width) / document.frame.logical_width.max(1) as f64,
+                f64::from(self.height) / document.frame.logical_height.max(1) as f64,
+            );
+            let library = self.fonts.as_mut().ok_or_else(|| {
+                RenderError::Text(
+                    "text nodes need font sources; call set_font_library before \
+                     presenting text nodes"
+                        .to_string(),
+                )
+            })?;
+            let mut layouts: Vec<(TextLayout, Rgba)> = Vec::new();
+            for (node, color) in &text_nodes {
+                if let Some(layout) = layout_scene_node(node, scale, library)? {
+                    layouts.push((layout, *color));
+                }
+            }
+            let node_glyphs: Vec<NodeGlyphs<'_>> = layouts
+                .iter()
+                .map(|(layout, color)| NodeGlyphs {
+                    glyphs: layout.glyphs(),
+                    color: *color,
+                })
+                .collect();
+            text_stats.text_glyphs = node_glyphs.iter().map(|node| node.glyphs.len()).sum();
+            let pipeline = self
+                .text_pipeline
+                .as_mut()
+                .ok_or_else(|| RenderError::Text("text pipeline missing".to_string()))?;
+            pipeline.write_frame_uniform(
+                &self.queue,
+                self.width as f32,
+                self.height as f32,
+                self.content_offset,
+            );
+            let groups =
+                pipeline.prepare(&self.device, &self.queue, &mut self.atlas, &node_glyphs)?;
+            text_stats.text_atlas_keys = groups
+                .iter()
+                .map(|group| group.key.clone())
+                .collect::<std::collections::HashSet<_>>()
+                .len();
+            self.text_groups = groups;
+        } else {
+            self.text_groups.clear();
+        }
+
+        let text_draw_calls = self.render(&batch)?;
+        text_stats.text_draw_calls = text_draw_calls;
+        self.last_text_stats = text_stats;
         self.batch = Some(batch);
         Ok(())
     }
 
     /// Transform-only revision (retained scroll): updates the content-offset
     /// uniform and re-renders the existing batch without rebuilding any
-    /// geometry. The instance stream is byte-identical afterwards.
+    /// geometry. The instance stream is byte-identical afterwards; text
+    /// re-renders through the same uniform transform.
     pub fn set_content_offset(&mut self, x: f64, y: f64) -> Result<(), RenderError> {
         let batch = self.batch.as_ref().ok_or(RenderError::NotPresented)?;
         self.content_offset = (x, y);
         let uniform = uniform_bytes(self.width as f32, self.height as f32, self.content_offset);
         self.queue.write_buffer(&self.uniform_buffer, 0, &uniform);
-        self.render(batch)
+        if let Some(pipeline) = self.text_pipeline.as_ref() {
+            pipeline.write_frame_uniform(
+                &self.queue,
+                self.width as f32,
+                self.height as f32,
+                self.content_offset,
+            );
+        }
+        self.render(batch)?;
+        Ok(())
     }
 
     /// Read the presented frame back as tight RGBA bytes (row padding from
@@ -216,26 +308,14 @@ impl HeadlessRenderer {
             .ok_or(RenderError::NotPresented)
     }
 
-    /// Configure the font sources for text nodes. Per the FFL boundary the
-    /// app hands the runtime its embedded font assets (plus optional
-    /// `LUVATRIX_FONT_DIRS` entries); nothing is scanned implicitly.
-    pub fn set_font_library(&mut self, library: crate::text::FontLibrary) {
-        todo!("green (RUST-04): font sources for the text pass")
-    }
-
-    /// Text-side stats from the last present: draw calls (one per text
-    /// node per atlas page), glyph quads, and distinct atlas keys.
-    pub fn last_present_stats(&self) -> crate::text::PresentTextStats {
-        todo!("green (RUST-04): text pass stats")
-    }
-
-    fn render(&self, batch: &QuadBatch) -> Result<(), RenderError> {
+    fn render(&self, batch: &QuadBatch) -> Result<usize, RenderError> {
         let clear = batch.clear_color();
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("luvatrix scene present"),
             });
+        let mut text_draw_calls = 0;
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("luvatrix scene pass"),
@@ -262,10 +342,33 @@ impl HeadlessRenderer {
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
             pass.draw(0..4, 0..batch.instance_count() as u32);
+            if let Some(pipeline) = self.text_pipeline.as_ref() {
+                if !self.text_groups.is_empty() {
+                    text_draw_calls = pipeline.draw(&mut pass, &self.text_groups);
+                }
+            }
         }
         self.queue.submit([encoder.finish()]);
-        Ok(())
+        Ok(text_draw_calls)
     }
+}
+
+/// Split a frame into its shape-only frame (Clear + non-text nodes, order
+/// preserved) and its text nodes with their colors. Text routing lives in
+/// the text module per the row's scope; the shape batch never sees text
+/// nodes (RUST-03's unsupported-node contract stays intact for them).
+pub(crate) fn split_text_nodes(frame: &SceneFrame) -> (SceneFrame, Vec<(&SceneNode, Rgba)>) {
+    let mut text_nodes = Vec::new();
+    let mut nodes = Vec::with_capacity(frame.nodes.len());
+    for node in &frame.nodes {
+        match node {
+            SceneNode::Text { color_rgba, .. } => text_nodes.push((node, *color_rgba)),
+            _ => nodes.push(node.clone()),
+        }
+    }
+    let mut shapes = frame.clone();
+    shapes.nodes = nodes;
+    (shapes, text_nodes)
 }
 
 pub(crate) fn instance_descriptor() -> wgpu::InstanceDescriptor {

@@ -30,4 +30,4 @@ pub use font::{
     is_default_ignorable, FontChainSpec, FontLibrary, FontSpec, GlyphImage, ShapedGlyph, TextError,
 };
 pub use layout::{layout_scene_node, LaidGlyph, LineLayout, TextLayout, TextRun};
-pub use pipeline::{PresentTextStats, TextPipeline};
+pub use pipeline::{NodeGlyphs, PresentTextStats, TextDrawGroup, TextPipeline};

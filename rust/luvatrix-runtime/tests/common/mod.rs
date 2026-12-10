@@ -12,7 +12,7 @@
 
 #![allow(dead_code)]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub const PRIMARY_FAMILY: &str = "ProbeFamily";
 pub const FALLBACK_FAMILY: &str = "ProbeDejaVuSans";
@@ -129,32 +129,33 @@ pub fn build_probe_ttf(spec: &ProbeFontSpec) -> Vec<u8> {
     for glyph in &glyphs {
         loca.push(glyf.len() as u32);
         match glyph.outline {
-            None => put_i16(&mut glyf, -1), // numberOfContours = -1 (empty)
+            // Empty glyphs are zero-length loca entries (spec-conformant).
+            None => {}
             Some((x0, x1, y0, y1)) => {
                 put_i16(&mut glyf, 1); // one contour
                 put_i16(&mut glyf, x0); // xMin
                 put_i16(&mut glyf, y0); // yMin
                 put_i16(&mut glyf, x1); // xMax
                 put_i16(&mut glyf, y1); // yMax
+                                        // Simple glyph flags/points: 4 on-curve points, int16 deltas.
                 put_u16(&mut glyf, 3); // endPtsOfContours: last point index
                 put_u16(&mut glyf, 0); // instructionLength
-                for _ in 0..4 {
-                    glyf.push(0x01); // on-curve, int16 deltas
-                }
+                glyf.extend_from_slice(&[0x01; 4]);
+                // All x deltas first, then all y deltas (the glyf layout).
                 let pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
-                let mut px = 0i32;
-                let mut py = 0i32;
-                for (x, y) in pts {
-                    put_i16(&mut glyf, (i32::from(x) - px) as i16);
-                    put_i16(&mut glyf, (i32::from(y) - py) as i16);
-                    px = i32::from(x);
-                    py = i32::from(y);
+                let mut prev = 0i32;
+                for (x, _y) in pts {
+                    put_i16(&mut glyf, (i32::from(x) - prev) as i16);
+                    prev = i32::from(x);
+                }
+                let mut prev = 0i32;
+                for (_x, y) in pts {
+                    put_i16(&mut glyf, (i32::from(y) - prev) as i16);
+                    prev = i32::from(y);
                 }
             }
         }
-        while glyf.len() % 4 != 0 {
-            glyf.push(0);
-        }
+        glyf.resize(glyf.len().div_ceil(4) * 4, 0);
     }
     loca.push(glyf.len() as u32);
     let mut loca_bytes = Vec::with_capacity(loca.len() * 4);
@@ -190,7 +191,8 @@ pub fn build_probe_ttf(spec: &ProbeFontSpec) -> Vec<u8> {
     put_u16(&mut cmap, 0); // language
     put_u16(&mut cmap, seg_count as u16 * 2); // segCountX2
     let entry_selector = usize::BITS - seg_count.leading_zeros() - 1; // floor(log2(n))
-    let search_range = 16u16 * (1u16 << entry_selector);
+                                                                      // Format 4 search fields are in u16 units: 2^floor(log2(segCount)) pairs.
+    let search_range = 2u16 * (1u16 << entry_selector);
     put_u16(&mut cmap, search_range);
     put_u16(&mut cmap, entry_selector as u16);
     put_u16(&mut cmap, seg_count as u16 * 2 - search_range);
@@ -425,7 +427,7 @@ pub fn build_probe_ttf(spec: &ProbeFontSpec) -> Vec<u8> {
     for (_tag, data) in &tables {
         font.extend_from_slice(data);
         let pad = (4 - data.len() % 4) % 4;
-        font.extend(std::iter::repeat(0u8).take(pad));
+        font.resize(font.len() + pad, 0);
     }
 
     // checkSumAdjustment = 0xB1B0AFBA - checksum(entire font with 0 here)

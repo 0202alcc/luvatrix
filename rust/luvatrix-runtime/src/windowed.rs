@@ -4,7 +4,11 @@ use crate::headless::{
     create_bind_group, create_bind_group_layout, create_pipeline, instance_descriptor,
     request_adapter, request_device, uniform_bytes,
 };
-use luvatrix_scene::SceneDocument;
+use crate::text::{
+    layout_scene_node, AtlasRegistry, FontLibrary, NodeGlyphs, TextDrawGroup, TextLayout,
+    TextPipeline,
+};
+use luvatrix_scene::{Rgba, SceneDocument};
 
 /// Windowed scene renderer over a winit window: same batched pipeline as the
 /// headless lane, presented to a surface with resize handling. Metal is
@@ -27,6 +31,10 @@ pub struct WindowedRenderer {
     pub(crate) height: u32,
     pub(crate) content_offset: (f64, f64),
     pub(crate) batch: Option<QuadBatch>,
+    pub(crate) fonts: Option<FontLibrary>,
+    pub(crate) text_pipeline: Option<TextPipeline>,
+    pub(crate) atlas: AtlasRegistry,
+    pub(crate) text_groups: Vec<TextDrawGroup>,
 }
 
 impl WindowedRenderer {
@@ -87,14 +95,27 @@ impl WindowedRenderer {
             height,
             content_offset: (0.0, 0.0),
             batch: None,
+            fonts: None,
+            text_pipeline: None,
+            atlas: AtlasRegistry::new(),
+            text_groups: Vec::new(),
         };
         renderer.configure_surface(width, height);
         Ok(renderer)
     }
 
+    /// Configure the font sources for text nodes (same FFL contract as the
+    /// headless lane: explicit app-embedded assets only).
+    pub fn set_font_library(&mut self, library: FontLibrary) {
+        self.fonts = Some(library);
+        self.text_pipeline = Some(TextPipeline::new(&self.device, self.surface_format));
+        self.atlas = AtlasRegistry::new();
+    }
+
     /// Present a scene document to the surface's current texture.
     pub fn present(&mut self, document: &SceneDocument) -> Result<(), RenderError> {
-        let batch = QuadBatch::build(&document.frame)?;
+        let (shapes_frame, text_nodes) = crate::headless::split_text_nodes(&document.frame);
+        let batch = QuadBatch::build(&shapes_frame)?;
         self.content_offset = (
             document.frame.content_offset_x,
             document.frame.content_offset_y,
@@ -103,6 +124,49 @@ impl WindowedRenderer {
         self.queue.write_buffer(&self.uniform_buffer, 0, &uniform);
         self.queue
             .write_buffer(&self.instance_buffer, 0, batch.instance_bytes());
+
+        if !text_nodes.is_empty() {
+            let scale = (
+                f64::from(self.width) / document.frame.logical_width.max(1) as f64,
+                f64::from(self.height) / document.frame.logical_height.max(1) as f64,
+            );
+            let library = self.fonts.as_mut().ok_or_else(|| {
+                RenderError::Text(
+                    "text nodes need font sources; call set_font_library before \
+                     presenting text nodes"
+                        .to_string(),
+                )
+            })?;
+            let mut layouts: Vec<(TextLayout, Rgba)> = Vec::new();
+            for (node, color) in &text_nodes {
+                if let Some(layout) = layout_scene_node(node, scale, library)? {
+                    layouts.push((layout, *color));
+                }
+            }
+            let node_glyphs: Vec<NodeGlyphs<'_>> = layouts
+                .iter()
+                .map(|(layout, color)| NodeGlyphs {
+                    glyphs: layout.glyphs(),
+                    color: *color,
+                })
+                .collect();
+            let pipeline = self
+                .text_pipeline
+                .as_mut()
+                .ok_or_else(|| RenderError::Text("text pipeline missing".to_string()))?;
+            pipeline.write_frame_uniform(
+                &self.queue,
+                self.width as f32,
+                self.height as f32,
+                self.content_offset,
+            );
+            let groups =
+                pipeline.prepare(&self.device, &self.queue, &mut self.atlas, &node_glyphs)?;
+            self.text_groups = groups;
+        } else {
+            self.text_groups.clear();
+        }
+
         self.render_to_surface(&batch)?;
         self.batch = Some(batch);
         Ok(())
@@ -122,6 +186,14 @@ impl WindowedRenderer {
         self.content_offset = (x, y);
         let uniform = uniform_bytes(self.width as f32, self.height as f32, self.content_offset);
         self.queue.write_buffer(&self.uniform_buffer, 0, &uniform);
+        if let Some(pipeline) = self.text_pipeline.as_ref() {
+            pipeline.write_frame_uniform(
+                &self.queue,
+                self.width as f32,
+                self.height as f32,
+                self.content_offset,
+            );
+        }
         self.render_to_surface(batch)
     }
 
@@ -180,6 +252,11 @@ impl WindowedRenderer {
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
             pass.draw(0..4, 0..batch.instance_count() as u32);
+            if let Some(pipeline) = self.text_pipeline.as_ref() {
+                if !self.text_groups.is_empty() {
+                    pipeline.draw(&mut pass, &self.text_groups);
+                }
+            }
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
