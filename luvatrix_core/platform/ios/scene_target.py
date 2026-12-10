@@ -13,6 +13,7 @@ from luvatrix_core.core.scene_graph import (
     CpuLayerNode,
     ImageNode,
     RectNode,
+    RoundedRectNode,
     SceneFrame,
     ShaderRectNode,
     ShadowNode,
@@ -246,6 +247,10 @@ struct PrimitiveUniforms {
     float pad1;
 };
 
+// shape: 0 = plain quad, 1 = circle (uv-space SDF, stroke_width
+// normalized by radius), 2 = rounded rect (point-space SDF; pad0
+// carries the corner radius in points, stroke_width in points).
+
 vertex VertexOut primitive_vertex(uint vid [[vertex_id]],
                                   constant QuadUniforms& q [[buffer(0)]]) {
     constexpr float2 local[4] = {
@@ -267,7 +272,28 @@ vertex VertexOut primitive_vertex(uint vid [[vertex_id]],
 }
 
 fragment float4 primitive_fragment(VertexOut in [[stage_in]],
-                                   constant PrimitiveUniforms& p [[buffer(0)]]) {
+                                   constant PrimitiveUniforms& p [[buffer(0)]],
+                                   constant QuadUniforms& q [[buffer(1)]]) {
+    if (p.shape > 1.5) {
+        // Rounded rect: point-space SDF so corners stay circular on
+        // non-square quads; p.pad0 carries the corner radius in points.
+        float2 size = float2(q.width, q.height);
+        float radius = clamp(p.pad0, 0.0, min(size.x, size.y) * 0.5);
+        float2 pnt = (in.uv - 0.5) * size;
+        float2 q2 = abs(pnt) - (0.5 * size - float2(radius));
+        float dist = length(max(q2, float2(0.0))) + min(max(q2.x, q2.y), 0.0) - radius;
+        float aa = fwidth(dist);
+        float fill_alpha = 1.0 - smoothstep(-aa, aa, dist);
+        float4 out_color = p.color;
+        out_color.a *= fill_alpha;
+        if (p.stroke_width > 0.0 && p.stroke_color.a > 0.0) {
+            // Inner stroke ring, same composition as the circle branch.
+            float inner = 1.0 - smoothstep(-p.stroke_width - aa, -p.stroke_width + aa, dist);
+            float stroke_alpha = fill_alpha * (1.0 - inner);
+            out_color = mix(out_color, p.stroke_color, stroke_alpha * p.stroke_color.a);
+        }
+        return out_color;
+    }
     if (p.shape < 0.5) {
         return p.color;
     }
@@ -922,7 +948,7 @@ def _first_background_shader(frame: SceneFrame) -> ShaderRectNode | None:
 
 
 def _draw_gpu_primitives(enc, state: _IOSMetalSceneState, frame: SceneFrame) -> None:
-    primitives = [node for node in frame.nodes if isinstance(node, (RectNode, CircleNode))]
+    primitives = [node for node in frame.nodes if isinstance(node, (RectNode, CircleNode, RoundedRectNode))]
     if not primitives:
         return
     enc.setRenderPipelineState_(state.primitive_pipeline_state)
@@ -940,7 +966,7 @@ def _draw_gpu_primitives(enc, state: _IOSMetalSceneState, frame: SceneFrame) -> 
             _PRIM_UNI.r, _PRIM_UNI.g, _PRIM_UNI.b, _PRIM_UNI.a = color
             _PRIM_UNI.sr = _PRIM_UNI.sg = _PRIM_UNI.sb = _PRIM_UNI.sa = 0.0
             _PRIM_UNI.stroke_width = _PRIM_UNI.shape = _PRIM_UNI.pad0 = _PRIM_UNI.pad1 = 0.0
-        else:
+        elif isinstance(node, CircleNode):
             radius = float(node.radius)
             _QUAD_UNI.x = float(node.cx) - radius
             _QUAD_UNI.y = float(node.cy) - radius
@@ -955,6 +981,27 @@ def _draw_gpu_primitives(enc, state: _IOSMetalSceneState, frame: SceneFrame) -> 
             _PRIM_UNI.stroke_width = float(node.stroke_width) / max(1.0, radius)
             _PRIM_UNI.shape = 1.0
             _PRIM_UNI.pad0 = _PRIM_UNI.pad1 = 0.0
+        else:
+            # Rounded rect: shape 2 drives the point-space SDF; the corner
+            # radius rides pad0 and the quad size reaches the fragment at
+            # buffer 1. A degenerate radius without a stroke keeps the cheap
+            # plain quad (shape 0); with a stroke it stays on the SDF path.
+            _QUAD_UNI.x = float(node.x)
+            _QUAD_UNI.y = float(node.y)
+            _QUAD_UNI.width = float(node.width)
+            _QUAD_UNI.height = float(node.height)
+            _QUAD_UNI.logical_width = lw
+            _QUAD_UNI.logical_height = lh
+            radius = min(float(node.radius), float(node.width) * 0.5, float(node.height) * 0.5)
+            stroke_active = float(node.stroke_width) > 0.0 and int(node.stroke_rgba[3]) > 0
+            color = _rgba_floats(node.color_rgba)
+            stroke = _rgba_floats(node.stroke_rgba) if stroke_active else (0.0, 0.0, 0.0, 0.0)
+            _PRIM_UNI.r, _PRIM_UNI.g, _PRIM_UNI.b, _PRIM_UNI.a = color
+            _PRIM_UNI.sr, _PRIM_UNI.sg, _PRIM_UNI.sb, _PRIM_UNI.sa = stroke
+            _PRIM_UNI.stroke_width = float(node.stroke_width) if stroke_active else 0.0
+            _PRIM_UNI.shape = 2.0 if radius > 0.0 or stroke_active else 0.0
+            _PRIM_UNI.pad0 = radius
+            _PRIM_UNI.pad1 = 0.0
         enc.setVertexBytes_length_atIndex_(
             _QUAD_UNI_BYREF,
             _QUAD_UNI_SIZE,
@@ -965,6 +1012,13 @@ def _draw_gpu_primitives(enc, state: _IOSMetalSceneState, frame: SceneFrame) -> 
             _PRIM_UNI_SIZE,
             0,
         )
+        # The rounded-rect SDF branch reads the quad size in points.
+        if _PRIM_UNI.shape == 2.0:
+            enc.setFragmentBytes_length_atIndex_(
+                _QUAD_UNI_BYREF,
+                _QUAD_UNI_SIZE,
+                1,
+            )
         enc.drawPrimitives_vertexStart_vertexCount_(
             _MTL_PRIMITIVE_TYPE_TRIANGLE_STRIP,
             0,

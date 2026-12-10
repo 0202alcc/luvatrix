@@ -1135,7 +1135,7 @@ class IOSPrimitiveRoundedRectTests(unittest.TestCase):
         )
         ios._draw_gpu_primitives(enc, state, frame)
 
-        fragments = [d for d in draws if d[0] == "fragment"]
+        fragments = [d for d in draws if d[0] == "fragment" and d[1] == 0]
         self.assertEqual(len(fragments), 1, "rounded rect must draw through the GPU primitive pass")
         index, prim, quad = fragments[0][1], fragments[0][2], fragments[0][3]
         self.assertEqual(index, 0)
@@ -1179,13 +1179,13 @@ class IOSPrimitiveRoundedRectTests(unittest.TestCase):
             setRenderPipelineState_=lambda pipeline: None,
             setVertexBytes_length_atIndex_=lambda payload, length, index: None,
             setFragmentBytes_length_atIndex_=lambda payload, length, index: shapes.append(
-                self._snapshot_uni(ios._PRIM_UNI)[9]
+                self._snapshot_uni(ios._PRIM_UNI)[9] if index == 0 else None
             ),
             drawPrimitives_vertexStart_vertexCount_=lambda prim, start, count: None,
         )
         ios._draw_gpu_primitives(enc, state, frame)
 
-        self.assertEqual(shapes, [0.0, 2.0])
+        self.assertEqual([s for s in shapes if s is not None], [0.0, 2.0])
 
     def test_primitive_shader_source_renders_rounded_rect_sdf(self) -> None:
         from luvatrix_core.platform.ios import scene_target as ios
