@@ -1,4 +1,4 @@
-use crate::error::SceneError;
+use crate::error::{validation_error, SceneError};
 use crate::frame::SceneFrame;
 use serde::{Deserialize, Serialize};
 
@@ -19,13 +19,20 @@ pub struct SceneDocument {
 impl SceneDocument {
     /// Parse and validate a scene document from JSON.
     pub fn from_json_str(text: &str) -> Result<SceneDocument, SceneError> {
-        let _ = text;
-        todo!("RUST-01 green commit: scene document parsing and validation")
+        let mut document: SceneDocument = serde_json::from_str(text)?;
+        document.validate()?;
+        Ok(document)
     }
 
     /// Validate in place: version gate first, then the frame.
     pub fn validate(&mut self) -> Result<(), SceneError> {
-        todo!("RUST-01 green commit: version gate and frame validation")
+        if self.version != SCENE_FORMAT_VERSION {
+            return Err(validation_error(format!(
+                "unsupported scene format version: {} (expected {})",
+                self.version, SCENE_FORMAT_VERSION
+            )));
+        }
+        self.frame.validate()
     }
 
     /// Serialize to the canonical pretty JSON used by the fixture goldens.

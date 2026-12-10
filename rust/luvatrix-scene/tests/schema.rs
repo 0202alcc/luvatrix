@@ -305,28 +305,28 @@ fn shadow_validation_mirrors_python() {
 
 #[test]
 fn text_validation_mirrors_python() {
-    let base_text = r#"{"type":"text","text":"hi","x":1.0,"y":1.0}"#;
-    for (mutation, message) in [
-        ("{\"font_size_px\":0.0}", "font_size_px must be > 0"),
+    let base_text = r#"{"type":"text","text":"hi","x":1.0,"y":1.0"#;
+    for (fields, message) in [
+        ("\"font_size_px\":0.0", "font_size_px must be > 0"),
         (
-            "{\"max_width_px\":0.0}",
+            "\"max_width_px\":0.0",
             "max_width_px must be > 0 when provided",
         ),
         (
-            "{\"line_height_px\":0.0}",
+            "\"line_height_px\":0.0",
             "line_height_px must be > 0 when provided",
         ),
-        ("{\"font_weight\":0}", "font_weight must be > 0"),
+        ("\"font_weight\":0", "font_weight must be > 0"),
         (
-            "{\"box_width_px\":0.0}",
+            "\"box_width_px\":0.0",
             "box_width_px must be > 0 when provided",
         ),
         (
-            "{\"box_height_px\":0.0}",
+            "\"box_height_px\":0.0",
             "box_height_px must be > 0 when provided",
         ),
     ] {
-        let json = format!("{base_text},{mutation}");
+        let json = format!("{base_text},{fields}}}");
         let text = node_in_frame(&json);
         assert_validation_message(&parse_err(&text), message);
     }
@@ -372,8 +372,9 @@ fn rgba_channels_clamp_to_0_255() {
         r#"{"type":"rect","x":1.0,"y":1.0,"width":4.0,"height":4.0,"color_rgba":[300,-5,128,999]}"#,
     );
     let document = parse_ok(&text);
+    // The clear node sorts first (z_index 0, stable order), so the rect is last.
     assert!(matches!(
-        document.frame.nodes.first(),
+        document.frame.nodes.last(),
         Some(SceneNode::Rect {
             color_rgba: Rgba(255, 0, 128, 255),
             ..

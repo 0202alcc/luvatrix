@@ -1,4 +1,4 @@
-use crate::error::SceneError;
+use crate::error::{validation_error, SceneError};
 use crate::node::SceneNode;
 use serde::{Deserialize, Serialize};
 
@@ -41,7 +41,34 @@ pub struct SceneFrame {
 impl SceneFrame {
     /// Range checks in the Python `SceneFrame.__post_init__` order, then
     /// per-node validation, then the stable z-index normalization.
+    ///
+    /// Node checks run first to mirror Python, where node constructors
+    /// validate before the frame is ever constructed.
     pub(crate) fn validate(&mut self) -> Result<(), SceneError> {
-        todo!("RUST-01 green commit: frame range checks and z-order normalization")
+        for node in &self.nodes {
+            node.validate()?;
+        }
+        for (label, value, minimum) in [
+            ("revision", self.revision, 0),
+            ("logical_width", self.logical_width, 1),
+            ("logical_height", self.logical_height, 1),
+            ("display_width", self.display_width, 1),
+            ("display_height", self.display_height, 1),
+            ("ts_ns", self.ts_ns, 0),
+        ] {
+            if value < minimum {
+                return Err(validation_error(format!(
+                    "{label} is out of range: {value}"
+                )));
+            }
+        }
+        if self
+            .nodes
+            .windows(2)
+            .any(|pair| pair[0].z_index() > pair[1].z_index())
+        {
+            self.nodes.sort_by_key(SceneNode::z_index);
+        }
+        Ok(())
     }
 }
