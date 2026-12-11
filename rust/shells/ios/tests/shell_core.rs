@@ -291,6 +291,133 @@ fn shell_asset_table() -> luvatrix_runtime::AssetTable {
 }
 
 #[test]
+fn replay_driver_replays_the_engine_goldens_with_evidence() {
+    // The option-G shell-only smoke contract: the driver replays the
+    // engine-transcribed sequence through the shell's dispatch path and
+    // reports numeric evidence (the same counts the simulator lane's
+    // shell-only step asserts on-device).
+    let mut shell = assistant_shell();
+    let geometry = SurfaceGeometry::new(1170, 2532, 390.0, 844.0);
+    let evidence = luvatrix_ios_shell::replay::drive_replay(
+        &mut shell,
+        &geometry,
+        &luvatrix_ios_shell::replay::assistant_golden_sequence(),
+        3.0,
+    )
+    .expect("the assistant golden sequence must replay without divergence");
+    assert_eq!(evidence.executed, 9);
+    assert_eq!(evidence.revisions, 10);
+    assert_eq!(shell.substitutions().len(), 2);
+}
+
+#[test]
+fn replay_driver_drives_a_custom_sequence_through_the_mapping() {
+    let mut shell = fixture_shell();
+    let geometry = SurfaceGeometry::new(780, 1688, 390.0, 844.0);
+    let steps = vec![luvatrix_ios_shell::ReplayStep {
+        phase: luvatrix_ios_shell::replay::ReplayPhase::Down,
+        x: 48.0,
+        y: 180.0,
+        expected: Vec::new(),
+    }];
+    let first = luvatrix_ios_shell::replay::drive_replay(
+        &mut shell,
+        &geometry,
+        &steps,
+        2.0,
+    )
+    .expect("the press step is a legal no-op turn");
+    assert_eq!(first.executed, 0);
+
+    let flip = vec![
+        luvatrix_ios_shell::ReplayStep {
+            phase: luvatrix_ios_shell::replay::ReplayPhase::Down,
+            x: 48.0,
+            y: 180.0,
+            expected: Vec::new(),
+        },
+        luvatrix_ios_shell::ReplayStep {
+            phase: luvatrix_ios_shell::replay::ReplayPhase::Up,
+            x: 48.0,
+            y: 180.0,
+            expected: vec![AppliedAction::Node {
+                navigation: Navigation::ChangeTo,
+                destination_id: Some("fixture:chip-active".to_string()),
+                transition: None,
+            }],
+        },
+    ];
+    let evidence = luvatrix_ios_shell::replay::drive_replay(
+        &mut shell,
+        &geometry,
+        &flip,
+        2.0,
+    )
+    .expect("the chip click must replay through the driver");
+    assert_eq!(evidence.executed, 1);
+    assert_eq!(evidence.revisions, 2);
+}
+
+#[test]
+fn replay_driver_reports_divergence_with_the_step_and_both_sides() {
+    // A golden that demands the wrong outcome fails loudly with the
+    // step index, the executed actions, and the expectation — the smoke
+    // lanes never pass a diverging replay.
+    let mut shell = fixture_shell();
+    let geometry = SurfaceGeometry::new(390, 844, 390.0, 844.0);
+    let lying = vec![luvatrix_ios_shell::ReplayStep {
+        phase: luvatrix_ios_shell::replay::ReplayPhase::Up,
+        x: 96.0,
+        y: 180.0,
+        expected: vec![AppliedAction::Node {
+            navigation: Navigation::ChangeTo,
+            destination_id: Some("fixture:chip-wrong-variant".to_string()),
+            transition: None,
+        }],
+    }];
+    let divergence = luvatrix_ios_shell::replay::drive_replay(
+        &mut shell,
+        &geometry,
+        &lying,
+        1.0,
+    )
+    .expect_err("the golden demands a different variant than the engine executes");
+    assert_eq!(divergence.index, 0);
+    assert_eq!(
+        divergence.executed,
+        vec![AppliedAction::Node {
+            navigation: Navigation::ChangeTo,
+            destination_id: Some("fixture:chip-active".to_string()),
+            transition: None,
+        }]
+    );
+    assert_eq!(divergence.expected.len(), 1);
+
+    // And a golden demanding execution from a no-op step diverges too.
+    let mut shell = fixture_shell();
+    let noop_demanding = vec![luvatrix_ios_shell::ReplayStep {
+        phase: luvatrix_ios_shell::replay::ReplayPhase::Up,
+        x: 10.0,
+        y: 700.0,
+        expected: vec![AppliedAction::Node {
+            navigation: Navigation::Back,
+            destination_id: None,
+            transition: None,
+        }],
+    }];
+    let divergence = luvatrix_ios_shell::replay::drive_replay(
+        &mut shell,
+        &geometry,
+        &noop_demanding,
+        1.0,
+    )
+    .expect_err("an empty tap that the golden claims executed must diverge");
+    assert_eq!(divergence.index, 0);
+    assert!(divergence.executed.is_empty());
+    assert_eq!(divergence.expected.len(), 1);
+}
+
+#[test]
 fn the_assistant_conditional_sets_the_transcribed_variables() {
     let mut shell = assistant_shell();
     let geo = SurfaceGeometry::new(1170, 2532, 390.0, 844.0);

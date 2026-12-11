@@ -37,6 +37,39 @@ fn change_to(destination: &str) -> AppliedAction {
     }
 }
 
+/// The observable evidence a completed replay pass reports (numeric/text
+/// only — the smoke lanes' evidence lines carry these fields).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplayEvidence {
+    pub executed: usize,
+    pub revisions: i64,
+}
+
+/// One replay step diverged from the golden it demanded: the step index,
+/// what executed, and what the golden expected.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReplayDivergence {
+    pub index: usize,
+    pub executed: Vec<AppliedAction>,
+    pub expected: Vec<AppliedAction>,
+}
+
+/// Drive a step list through the shell's dispatch path, asserting every
+/// step's executed actions equal the golden's expectation. Physical
+/// coordinates come from multiplying each step's logical coordinates by
+/// `scale` and feeding them through `geometry` — the same mapping the
+/// real surface uses. Returns the pass's evidence, or the first
+/// divergence (the smoke lanes fail loudly on it, never on a mismatched
+/// count alone).
+pub fn drive_replay(
+    shell: &mut crate::shell::SceneShell,
+    geometry: &crate::SurfaceGeometry,
+    steps: &[ReplayStep],
+    scale: f64,
+) -> Result<ReplayEvidence, ReplayDivergence> {
+    todo!("RUST-10 option-G red: the shell-only replay driver is not implemented")
+}
+
 /// The assistant prototype golden sequence (engine-transcribed, the same
 /// sequence `emitted_prototype.rs` replays against the raw interpreter):
 /// hover flip + leave, click flip, filtered key, navigate, back, overlay
