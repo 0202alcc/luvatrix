@@ -1,0 +1,32 @@
+[package]
+name = "luvatrix-android"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+description = "Luvatrix Android + Linux Vulkan shell: the JNI binding to libluvatrix_runtime.so (cargo-ndk, aarch64) and the desktop Linux Vulkan conformance lane"
+license = "LicenseRef-Proprietary"
+
+[lib]
+# cargo-ndk must produce libluvatrix_runtime.so — the ledger's stage B
+# contract for the Kotlin shell's System.loadLibrary("luvatrix_runtime").
+name = "luvatrix_runtime"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+luvatrix-scene = { path = "../../luvatrix-scene" }
+# The dependency crate's lib is also named `luvatrix_runtime` (RUST-03), so
+# it is imported under a rename — the shell's own cdylib/rlib target must
+# keep the lib name `luvatrix_runtime` for `System.loadLibrary`.
+luvatrix-rt = { package = "luvatrix-runtime", path = "../../luvatrix-runtime" }
+# The JNI surface is minimal and validated (stage F): the jni crate's safe
+# wrappers only; no JVM embedding, no reflective lookups beyond the
+# caller-passed arguments. MIT OR Apache-2.0 — inside deny.toml's allow list.
+jni = "0.21"
+# Pinned to the runtime's exact wgpu so the forced-Vulkan backend selection
+# and the Backend enum the shell asserts on can never diverge.
+wgpu = "=31.0.1"
+# Same pin as the runtime's winit, plus the Android backend feature: the
+# transitive android-activity crate needs one selected to compile for
+# aarch64-linux-android (the feature is target-gated inside winit, so host
+# builds are unchanged). Feature unification applies it to the whole graph.
+winit = { version = "=0.30.11", features = ["android-native-activity"] }

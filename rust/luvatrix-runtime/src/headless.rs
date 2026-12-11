@@ -40,6 +40,7 @@ pub struct CacheStats {
 /// instance stream untouched.
 pub struct HeadlessRenderer {
     pub(crate) adapter_name: String,
+    pub(crate) adapter_backend: wgpu::Backend,
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) device: wgpu::Device,
@@ -81,7 +82,19 @@ impl HeadlessRenderer {
         }
         let instance = wgpu::Instance::new(instance_descriptor());
         let adapter = request_adapter(&instance, true)?;
-        let adapter_name = adapter.get_info().name;
+        HeadlessRenderer::from_parts(width, height, adapter)
+    }
+
+    /// Shared construction from a chosen adapter: device, buffers,
+    /// pipelines, output texture, and the retained state fields.
+    fn from_parts(
+        width: u32,
+        height: u32,
+        adapter: wgpu::Adapter,
+    ) -> Result<HeadlessRenderer, RenderError> {
+        let adapter_info = adapter.get_info();
+        let adapter_name = adapter_info.name;
+        let adapter_backend = adapter_info.backend;
         let (device, queue) = request_device(&adapter)?;
 
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -131,6 +144,7 @@ impl HeadlessRenderer {
 
         Ok(HeadlessRenderer {
             adapter_name,
+            adapter_backend,
             width,
             height,
             device,
@@ -154,6 +168,35 @@ impl HeadlessRenderer {
             text_groups: Vec::new(),
             last_text_stats: PresentTextStats::default(),
         })
+    }
+
+    /// The backend family the active adapter was enumerated from — the
+    /// Android/Linux Vulkan lanes assert it (RUST-11): forced-backend
+    /// selection must never silently land on another API.
+    pub fn adapter_backend(&self) -> wgpu::Backend {
+        self.adapter_backend
+    }
+
+    /// Create a renderer restricted to one backend set (RUST-11): the
+    /// Android shell and the desktop Linux Vulkan conformance lane force
+    /// `Backends::VULKAN`; unlike `new` this never falls back to another
+    /// backend family and fails closed when the requested one has no
+    /// adapter.
+    pub fn new_for_backends(
+        width: u32,
+        height: u32,
+        backends: wgpu::Backends,
+    ) -> Result<HeadlessRenderer, RenderError> {
+        if width == 0 || height == 0 {
+            return Err(RenderError::Wgpu(
+                "renderer size must be non-zero".to_string(),
+            ));
+        }
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = backends;
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = request_adapter_for(&instance, backends)?;
+        HeadlessRenderer::from_parts(width, height, adapter)
     }
 
     /// Configure the font sources for text nodes. Per the FFL boundary the
@@ -607,6 +650,21 @@ pub(crate) fn request_adapter(
     primary.into_iter().next().ok_or(RenderError::NoAdapter(
         "no Vulkan/Metal/DX12 adapter enumerated".to_string(),
     ))
+}
+
+/// Enumerate adapters from exactly the requested backend set (RUST-11's
+/// forced-backend lanes): no fallback, no silent re-selection.
+pub(crate) fn request_adapter_for(
+    instance: &wgpu::Instance,
+    backends: wgpu::Backends,
+) -> Result<wgpu::Adapter, RenderError> {
+    let adapters = pollster::block_on(instance.enumerate_adapters(backends));
+    adapters
+        .into_iter()
+        .next()
+        .ok_or(RenderError::NoAdapter(format!(
+            "no adapter enumerated for {backends:?}"
+        )))
 }
 
 pub(crate) fn request_device(

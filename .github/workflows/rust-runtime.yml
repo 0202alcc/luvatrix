@@ -124,3 +124,68 @@ jobs:
       - name: Tests (MSRV)
         working-directory: rust
         run: cargo test -p luvatrix-scene
+
+  rust-android-linux:
+    # RUST-11: the Android + Linux Vulkan shell lane.
+    # Host conformance runs on lavapipe (the same software-Vulkan driver
+    # the RUST-03..08 checksum goldens are pinned on), then cargo-ndk
+    # cross-builds libluvatrix_runtime.so for aarch64 and the job proves
+    # the JNI surface + the Kotlin shell compile. Self-contained by
+    # design: own job id, own steps, no edits to the other lanes.
+    name: rust-android-linux (vulkan conformance + cargo-ndk aarch64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component clippy,rustfmt
+          rustup default 1.95.0
+      - name: Install software Vulkan (lavapipe) + Xvfb libs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q mesa-vulkan-drivers libvulkan1 xvfb libxkbcommon-x11-0
+      - name: Format check
+        working-directory: rust
+        run: cargo fmt -p luvatrix-scene -p luvatrix-android -- --check
+      - name: Clippy
+        working-directory: rust
+        run: cargo clippy -p luvatrix-scene -p luvatrix-android --all-targets -- -D warnings
+      - name: Binary encoding v1 + Vulkan conformance suites (lavapipe)
+        working-directory: rust
+        run: |
+          cargo test -p luvatrix-scene
+          cargo test -p luvatrix-android
+      - name: Install Android NDK + cargo-ndk
+        run: |
+          cargo install cargo-ndk --version 4.1.2 --locked
+          rustup target add aarch64-linux-android
+          yes | sudo /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
+          sudo /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --install "ndk;27.2.12479018" > /dev/null
+      - name: Cross-build libluvatrix_runtime.so (aarch64, cargo-ndk)
+        working-directory: rust
+        env:
+          ANDROID_NDK_HOME: /usr/local/lib/android/sdk/ndk/27.2.12479018
+        run: cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs build --release -p luvatrix-android
+      - name: Validate the JNI symbol surface
+        run: |
+          SO=android/app/src/main/jniLibs/arm64-v8a/libluvatrix_runtime.so
+          NM=/usr/local/lib/android/sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm
+          EXPORTED=$($NM --dynamic --defined-only "$SO" | grep -c " T Java_com_luvatrix_app_LuvatrixRuntimeLib_")
+          echo "JNI symbols exported: $EXPORTED (expected 10)"
+          test "$EXPORTED" -eq 10
+          for symbol in \
+            nativeCreate nativeDestroy nativePresentDocument nativeSetContentOffset \
+            nativeSetAsset nativeAddFontBytes nativeChecksum nativeFrameRgba \
+            nativeAdapterName nativeLastError
+          do
+            $NM --dynamic --defined-only "$SO" | grep -q " T Java_com_luvatrix_app_LuvatrixRuntimeLib_${symbol}$" \
+              || { echo "missing JNI export: $symbol"; exit 1; }
+          done
+      - name: Compile the Kotlin shell (JNI signature check)
+        working-directory: android
+        # installDebugPythonRequirements (chaquopy) needs a standard
+        # python3.14 buildPython; the Kotlin compile itself does not, and
+        # the legacy embedded-Python lane builds it in its own packaging
+        # job — so the task is excluded here, not weakened.
+        run: ./gradlew :app:compileDebugKotlin -x installDebugPythonRequirements --console=plain --no-daemon

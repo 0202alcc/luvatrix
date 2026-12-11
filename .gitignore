@@ -61,3 +61,6 @@ ios/Luvatrix.xcodeproj/project.xcworkspace/xcuserdata/
 /rust/*/target/
 luvatrix_core/_matrix_rs*.so
 luvatrix_core/_runtime_bridge*.so
+# RUST-11: cargo-ndk's output dir for libluvatrix_runtime.so — built
+# artifacts, never committed (the Kotlin shell loads it from the APK).
+android/app/src/main/jniLibs/
