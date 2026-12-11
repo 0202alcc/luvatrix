@@ -21,6 +21,7 @@ from luvatrix_core.core.scene_graph import (
     RoundedRectNode,
     SceneFrame,
     ShaderRectNode,
+    ShadowNode,
     SvgNode,
     Text3DNode,
     TextNode,
@@ -449,7 +450,19 @@ def _rasterize_scene_frame_python(frame: SceneFrame, out=None):
         elif isinstance(node, RectNode):
             _draw_rect(out, (node.x - offsets.x) * sx, (node.y - offsets.y) * sy, node.width * sx, node.height * sy, node.color_rgba)
         elif isinstance(node, RoundedRectNode):
-            _draw_rounded_rect(out, (node.x - offsets.x) * sx, (node.y - offsets.y) * sy, node.width * sx, node.height * sy, node.radius * min(sx, sy), node.color_rgba)
+            _draw_rounded_rect(
+                out,
+                (node.x - offsets.x) * sx,
+                (node.y - offsets.y) * sy,
+                node.width * sx,
+                node.height * sy,
+                node.radius * min(sx, sy),
+                node.color_rgba,
+                stroke_rgba=node.stroke_rgba,
+                stroke_width=node.stroke_width * min(sx, sy),
+            )
+        elif isinstance(node, ShadowNode):
+            _draw_shadow(out, node, sx=sx, sy=sy, offsets=offsets)
         elif isinstance(node, CircleNode):
             _draw_circle(out, node, sx=sx, sy=sy, offsets=offsets)
         elif isinstance(node, TextNode):
@@ -711,7 +724,33 @@ def _draw_rect(out, x: float, y: float, width: float, height: float, color: tupl
     out[y0:y1, x0:x1, 3] = 255
 
 
-def _draw_rounded_rect(out, x: float, y: float, width: float, height: float, radius: float, color: tuple[int, int, int, int]) -> None:
+def _rounded_rect_mask(np, x0, y0, x1, y1, x: float, y: float, width: float, height: float, radius: float) -> object:
+    """Boolean coverage mask for a rounded rect over the patch [y0:y1, x0:x1]."""
+    r = max(0.0, min(float(radius), float(width) * 0.5, float(height) * 0.5))
+    yy, xx = np.ogrid[y0:y1, x0:x1]
+    if r <= 0.0:
+        return np.ones((y1 - y0, x1 - x0), dtype=bool)
+    left = x + r
+    right = x + width - r
+    top = y + r
+    bottom = y + height - r
+    nearest_x = np.clip(xx.astype(np.float32), left, right)
+    nearest_y = np.clip(yy.astype(np.float32), top, bottom)
+    return (xx - nearest_x) ** 2 + (yy - nearest_y) ** 2 <= r * r
+
+
+def _draw_rounded_rect(
+    out,
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+    radius: float,
+    color: tuple[int, int, int, int],
+    *,
+    stroke_rgba: tuple[int, int, int, int] = (0, 0, 0, 0),
+    stroke_width: float = 0.0,
+) -> None:
     np = _numpy()
     if np is None:
         _draw_rect(out, x, y, width, height, color)
@@ -723,17 +762,19 @@ def _draw_rounded_rect(out, x: float, y: float, width: float, height: float, rad
     y1 = min(h, int(math.ceil(y + height)))
     if x1 <= x0 or y1 <= y0:
         return
-    r = max(0.0, min(float(radius), float(width) * 0.5, float(height) * 0.5))
-    yy, xx = np.ogrid[y0:y1, x0:x1]
-    left = x + r
-    right = x + width - r
-    top = y + r
-    bottom = y + height - r
-    nearest_x = np.clip(xx.astype(np.float32), left, right)
-    nearest_y = np.clip(yy.astype(np.float32), top, bottom)
-    mask = (xx - nearest_x) ** 2 + (yy - nearest_y) ** 2 <= r * r
-    if r <= 0.0:
-        mask = np.ones((y1 - y0, x1 - x0), dtype=bool)
+    mask = _rounded_rect_mask(np, x0, y0, x1, y1, x, y, width, height, radius)
+    _blend_region_mask(out, x0, y0, x1, y1, mask, color)
+    if stroke_width > 0 and stroke_rgba[3] > 0:
+        inset = min(float(stroke_width), float(width) * 0.5, float(height) * 0.5)
+        inset_mask = _rounded_rect_mask(
+            np, x0, y0, x1, y1, x + inset, y + inset, width - 2 * inset, height - 2 * inset, radius - inset
+        )
+        stroke_mask = mask & ~inset_mask
+        _blend_region_mask(out, x0, y0, x1, y1, stroke_mask, stroke_rgba)
+
+
+def _blend_region_mask(out, x0, y0, x1, y1, mask, color) -> None:
+    np = _numpy()
     patch = out[y0:y1, x0:x1]
     alpha = color[3] / 255.0
     if alpha >= 0.999:
@@ -744,6 +785,58 @@ def _draw_rounded_rect(out, x: float, y: float, width: float, height: float, rad
     blended = np.clip(src * alpha + dst * (1.0 - alpha), 0, 255).astype(np.uint8)
     patch[:, :, :3] = np.where(mask[:, :, None], blended, patch[:, :, :3])
     patch[:, :, 3] = np.where(mask, 255, patch[:, :, 3])
+
+
+def _gaussian_blur_mask(np, mask: object, sigma: float) -> object:
+    if sigma <= 0.05:
+        return mask
+    radius = max(1, int(math.ceil(3.0 * sigma)))
+    offsets = np.arange(-radius, radius + 1, dtype=np.float32)
+    kernel = np.exp(-(offsets**2) / (2.0 * sigma * sigma))
+    kernel = kernel / kernel.sum()
+    field = mask.astype(np.float32)
+    field = np.apply_along_axis(lambda row: np.convolve(row, kernel, mode="same"), 1, field)
+    field = np.apply_along_axis(lambda col: np.convolve(col, kernel, mode="same"), 0, field)
+    return field
+
+
+def _draw_shadow(out, node: ShadowNode, *, sx: float, sy: float, offsets: _Offsets) -> None:
+    np = _numpy()
+    if np is None:
+        return
+    h, w, _ = out.shape
+    x = (float(node.x) - offsets.x) * sx + float(node.offset_x) * sx
+    y = (float(node.y) - offsets.y) * sy + float(node.offset_y) * sy
+    width = float(node.width) * sx
+    height = float(node.height) * sy
+    spread = float(node.spread) * min(sx, sy)
+    blur = max(0.0, float(node.blur_radius) * min(sx, sy))
+    sigma = blur / 3.0
+    margin = int(math.ceil(blur + 2 + abs(spread)))
+    shape_x = x - spread
+    shape_y = y - spread
+    shape_w = width + 2 * spread
+    shape_h = height + 2 * spread
+    x0 = max(0, int(math.floor(shape_x)) - margin)
+    y0 = max(0, int(math.floor(shape_y)) - margin)
+    x1 = min(w, int(math.ceil(shape_x + shape_w)) + margin)
+    y1 = min(h, int(math.ceil(shape_y + shape_h)) + margin)
+    if x1 <= x0 or y1 <= y0:
+        return
+    mask = _rounded_rect_mask(
+        np, x0, y0, x1, y1, shape_x, shape_y, shape_w, shape_h, node.radius * min(sx, sy) + spread
+    )
+    field = _gaussian_blur_mask(np, mask, sigma)
+    alpha = (node.color_rgba[3] / 255.0) * field
+    if not alpha.any():
+        return
+    patch = out[y0:y1, x0:x1]
+    dst = patch[:, :, :3].astype(np.float32)
+    src = np.asarray(node.color_rgba[:3], dtype=np.float32).reshape(1, 1, 3)
+    blended = np.clip(src * alpha[:, :, None] + dst * (1.0 - alpha[:, :, None]), 0, 255).astype(np.uint8)
+    active = alpha > 0.0
+    patch[:, :, :3] = np.where(active[:, :, None], blended, patch[:, :, :3])
+    patch[:, :, 3] = np.where(active, 255, patch[:, :, 3])
 
 
 def _draw_line(out, x0: float, y0: float, x1: float, y1: float, color: tuple[int, int, int, int]) -> None:
@@ -782,12 +875,63 @@ def _draw_circle(out, node: CircleNode, *, sx: float, sy: float, offsets: _Offse
 _TEXT_MASK_CACHE: dict[tuple[str, str, float], object] = {}
 
 
+def _wrap_text_lines(chain, text: str, max_width: float) -> list[str]:
+    """Greedy word wrap measured through the font chain (explicit newlines kept)."""
+    lines: list[str] = []
+    for hard_line in text.split("\n"):
+        words = hard_line.split(" ")
+        current = ""
+        for word in words:
+            candidate = word if not current else current + " " + word
+            if not current or _measure_chain_text(chain, candidate) <= max_width:
+                current = candidate
+            else:
+                lines.append(current)
+                current = word
+        lines.append(current)
+    return lines
+
+
+def _measure_chain_text(chain, text: str) -> float:
+    from luvatrix_core.core import font_fallback as ff
+
+    width, _ascent, _descent = ff.measure_runs(ff.split_runs(chain, text))
+    return width
+
+
+def _measure_chain_metrics(chain, text: str) -> tuple[float, float, float]:
+    from luvatrix_core.core import font_fallback as ff
+
+    return ff.measure_runs(ff.split_runs(chain, text))
+
+
+def _draw_line_with_spacing(image, x: float, y: float, runs, spacing: float) -> None:
+    """Per-character run drawing with explicit letter spacing (px units)."""
+    ascent_max = max((font.getmetrics()[0] for font, _ in runs), default=0.0)
+    pen = x
+    for font, text in runs:
+        run_y = y + (ascent_max - font.getmetrics()[0])
+        for ch in text:
+            font.draw_text(image, pen, run_y, ch, fill=255)
+            pen += font.getlength(ch) + spacing
+    return pen - (spacing if runs else 0.0)
+
+
+def _measure_line_with_spacing(runs, spacing: float) -> float:
+    width = sum(font.getlength(text) for font, text in runs)
+    count = sum(len(text) for _font, text in runs)
+    return width + spacing * max(0, count - 1)
+
+
 def _text_mask_for_node(node: TextNode, sx: float, sy: float, offset_x: float = 0.0, offset_y: float = 0.0) -> tuple[str, object, int, int]:
     """Resolve the glyph mask for a text node.
 
     Returns ``(mode, mask, x, y)``: ``"blend"`` pastes the mask at the rounded
     position, ``"debug"`` means the caller must draw the blocky fallback (with
-    the truncated position), and ``"none"`` is a no-op.
+    the truncated position), and ``"none"`` is a no-op. When ``max_width_px``
+    is set the text wraps greedily at that width with ``line_height_px``
+    (default 1.2x size) between lines; ``letter_spacing_px`` is applied
+    per character.
     """
     try:
         from PIL import Image
@@ -797,16 +941,43 @@ def _text_mask_for_node(node: TextNode, sx: float, sy: float, offset_x: float = 
 
     font_size = max(1.0, node.font_size_px * sy)
     rotation_deg = float(node.rotation_deg)
-    cache_key = (node.text, node.font_family, font_size, rotation_deg)
+    letter_spacing = float(node.letter_spacing_px) * sy
+    line_height = float(node.line_height_px or 0.0) * sy or font_size * 1.2
+    cache_key = (
+        node.text,
+        node.font_family,
+        font_size,
+        rotation_deg,
+        float(node.max_width_px or 0.0) * sx,
+        line_height,
+        letter_spacing,
+    )
     mask = _TEXT_MASK_CACHE.get(cache_key)
 
     if mask is None:
         try:
             chain = ff.get_font_chain(node.font_family, font_size)
-            runs = ff.split_runs(chain, node.text)
-            width_f, ascent, descent = ff.measure_runs(runs)
-            image = Image.new("L", (max(1, int(math.ceil(width_f))), max(1, int(math.ceil(ascent + descent)))), 0)
-            ff.draw_runs(image, 0, 0, runs, fill=255)
+            if node.max_width_px is not None and node.max_width_px > 0:
+                lines = _wrap_text_lines(chain, node.text, float(node.max_width_px) * sx)
+            else:
+                lines = [node.text]
+            per_line_runs = [ff.split_runs(chain, line) for line in lines]
+            _width, ascent, descent = _measure_chain_metrics(chain, node.text)
+            if letter_spacing != 0.0:
+                widths = [_measure_line_with_spacing(runs, letter_spacing) for runs in per_line_runs]
+            else:
+                widths = [ff.measure_runs(runs)[0] for runs in per_line_runs]
+            total_width = max(widths) if widths else 1.0
+            total_height = (len(lines) - 1) * line_height + ascent + descent
+            image = Image.new("L", (max(1, int(math.ceil(total_width))), max(1, int(math.ceil(total_height)))), 0)
+            for index, runs in enumerate(per_line_runs):
+                if not runs:
+                    continue
+                baseline_y = index * line_height
+                if letter_spacing != 0.0:
+                    _draw_line_with_spacing(image, 0, baseline_y, runs, letter_spacing)
+                else:
+                    ff.draw_runs(image, 0, baseline_y, runs, fill=255)
             ink = image.getbbox()
             if ink is not None:
                 image = image.crop(ink)

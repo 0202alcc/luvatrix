@@ -65,6 +65,199 @@ test("webgpu support reports false without navigator gpu", () => {
   assert.equal(WebGpuRenderer.isSupported({ gpu: {} }), true);
 });
 
+test("canvas renderer wraps text at max width", () => {
+  const calls = [];
+  const ctx = {
+    fillStyle: "",
+    font: "",
+    textBaseline: "",
+    measureText: (text) => ({ width: text.length * 10 }),
+    fillRect: () => {},
+    fillText: (...args) => calls.push([...args]),
+    beginPath: () => {},
+    arc: () => {},
+    fill: () => {},
+  };
+  const canvas = { width: 1, height: 1, getContext: () => ctx };
+  const renderer = new CanvasRenderer(canvas);
+
+  renderer.render({
+    width: 64,
+    height: 64,
+    headers: new Uint32Array([OPCODES.TEXT, 0, 9, 0, 1]),
+    floats: new Float32Array([5, 7, 10, 1, 1, 1, 1, 70, 0]),
+    strings: ["aaa bb ccc dddd", "system"],
+  });
+
+  assert.deepEqual(calls, [
+    ["aaa bb", 5, 7],
+    ["ccc", 5, 19],
+    ["dddd", 5, 31],
+  ]);
+});
+
+test("canvas renderer preserves explicit line breaks when wrapping", () => {
+  const calls = [];
+  const ctx = {
+    fillStyle: "",
+    font: "",
+    textBaseline: "",
+    measureText: (text) => ({ width: text.length * 10 }),
+    fillRect: () => {},
+    fillText: (...args) => calls.push([...args]),
+    beginPath: () => {},
+    arc: () => {},
+    fill: () => {},
+  };
+  const canvas = { width: 1, height: 1, getContext: () => ctx };
+  const renderer = new CanvasRenderer(canvas);
+
+  renderer.render({
+    width: 64,
+    height: 64,
+    headers: new Uint32Array([OPCODES.TEXT, 0, 9, 0, 1]),
+    floats: new Float32Array([0, 0, 10, 1, 1, 1, 1, 500, 0]),
+    strings: ["aa bb\ncc", "system"],
+  });
+
+  assert.deepEqual(calls, [
+    ["aa bb", 0, 0],
+    ["cc", 0, 12],
+  ]);
+});
+
+test("canvas renderer draws single-line text without max width", () => {  const calls = [];
+  const ctx = {
+    fillStyle: "",
+    font: "",
+    textBaseline: "",
+    measureText: () => ({ width: 0 }),
+    fillRect: () => {},
+    fillText: (...args) => calls.push([...args]),
+    beginPath: () => {},
+    arc: () => {},
+    fill: () => {},
+  };
+  const canvas = { width: 1, height: 1, getContext: () => ctx };
+  const renderer = new CanvasRenderer(canvas);
+
+  renderer.render({
+    width: 64,
+    height: 64,
+    headers: new Uint32Array([OPCODES.TEXT, 0, 9, 0, 1]),
+    floats: new Float32Array([4, 5, 12, 1, 1, 1, 1, 0, 0]),
+    strings: ["hello", "system"],
+  });
+
+  assert.deepEqual(calls, [["hello", 4, 5]]);
+});
+
+test("decoder exposes image asset string", () => {
+  const decoded = decodeCommandBuffer({
+    headers: new Uint32Array([OPCODES.IMAGE, 0, 5, 0]),
+    floats: new Float32Array([10, 20, 100, 50, 0.5]),
+    strings: ["assets/wordmark.png"],
+  });
+
+  assert.equal(decoded.length, 1);
+  assert.equal(decoded[0].opcode, OPCODES.IMAGE);
+  assert.equal(decoded[0].asset, "assets/wordmark.png");
+});
+
+test("canvas renderer skips image until loaded, then draws it at the rect", async () => {
+  globalThis.Image = class {
+    constructor() {
+      this._src = "";
+    }
+    set src(value) {
+      this._src = value;
+      queueMicrotask(() => this.onload?.());
+    }
+    get src() {
+      return this._src;
+    }
+  };
+  const calls = [];
+  const ctx = {
+    fillStyle: "",
+    font: "",
+    textBaseline: "",
+    globalAlpha: 1,
+    measureText: () => ({ width: 0 }),
+    fillRect: (...args) => calls.push(["fillRect", ...args]),
+    fillText: (...args) => calls.push(["fillText", ...args]),
+    drawImage: (image, ...args) => calls.push(["drawImage", image, ...args, ctx.globalAlpha]),
+    beginPath: () => {},
+    arc: () => {},
+    fill: () => {},
+  };
+  const canvas = { width: 1, height: 1, getContext: () => ctx };
+  const renderer = new CanvasRenderer(canvas);
+  const buffer = {
+    width: 64,
+    height: 64,
+    headers: new Uint32Array([OPCODES.IMAGE, 0, 5, 0]),
+    floats: new Float32Array([10, 20, 100, 50, 0.5]),
+    strings: ["assets/wordmark.png"],
+  };
+
+  renderer.render(buffer);
+  assert.equal(calls.filter((call) => call[0] === "drawImage").length, 0);
+
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  renderer.render(buffer);
+
+  const drawCalls = calls.filter((call) => call[0] === "drawImage");
+  assert.equal(drawCalls.length, 1);
+  assert.deepEqual(drawCalls[0].slice(2), [10, 20, 100, 50, 0.5]);
+  assert.equal(drawCalls[0][1]._src, "assets/wordmark.png");
+});
+
+test("canvas renderer restores alpha after drawing an image", async () => {
+  globalThis.Image = class {
+    constructor() {
+      this._src = "";
+    }
+    set src(value) {
+      this._src = value;
+      queueMicrotask(() => this.onload?.());
+    }
+    get src() {
+      return this._src;
+    }
+  };
+  const alphas = [];
+  const ctx = {
+    fillStyle: "",
+    font: "",
+    textBaseline: "",
+    globalAlpha: 1,
+    measureText: () => ({ width: 0 }),
+    fillRect: () => {},
+    fillText: () => {},
+    drawImage: () => alphas.push(ctx.globalAlpha),
+    beginPath: () => {},
+    arc: () => {},
+    fill: () => {},
+  };
+  const canvas = { width: 1, height: 1, getContext: () => ctx };
+  const renderer = new CanvasRenderer(canvas);
+  const buffer = {
+    width: 64,
+    height: 64,
+    headers: new Uint32Array([OPCODES.IMAGE, 0, 5, 0]),
+    floats: new Float32Array([0, 0, 10, 10, 0.25]),
+    strings: ["assets/wordmark.png"],
+  };
+
+  renderer.render(buffer);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  renderer.render(buffer);
+
+  assert.deepEqual(alphas, [0.25]);
+  assert.equal(ctx.globalAlpha, 1);
+});
+
 test("layered renderer routes 3d commands to webgl and overlay commands to 2d", () => {
   const calls = [];
   const ctx2d = {
@@ -168,3 +361,111 @@ function fakeGl(calls) {
     depthMask: () => {},
   };
 }
+
+test("shadow opcode decodes and renders as offset blurred rounded rect", () => {
+  const events = [];
+  const ctx = {
+    fillStyle: "",
+    filter: "",
+    save: () => events.push(["save"]),
+    restore: () => events.push(["restore"]),
+    beginPath: () => {},
+    roundRect: (...args) => events.push(["roundRect", ...args]),
+    fill: () => events.push(["fill", ctx.filter, ctx.fillStyle]),
+    fillRect: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    quadraticCurveTo: () => {},
+    closePath: () => {},
+  };
+  const canvas = { width: 1, height: 1, getContext: () => ctx };
+  const renderer = new CanvasRenderer(canvas);
+
+  const decoded = decodeCommandBuffer({
+    headers: new Uint32Array([OPCODES.SHADOW, 0, 13, 0]),
+    floats: new Float32Array([10, 20, 100, 40, 8, 0, 0, 0, 0.1, 0, 4, 6, -4]),
+    strings: [],
+  });
+  assert.equal(decoded[0].opcode, OPCODES.SHADOW);
+
+  renderer.render({
+    width: 64,
+    height: 64,
+    headers: new Uint32Array([OPCODES.SHADOW, 0, 13, 0]),
+    floats: new Float32Array([10, 20, 100, 40, 8, 0, 0, 0, 0.1, 0, 4, 6, -4]),
+    strings: [],
+  });
+
+  assert.equal(OPCODES.SHADOW, 24);
+  assert.deepEqual(events.find((e) => e[0] === "roundRect"), ["roundRect", 10, 24, 100, 40, 8]);
+  const fill = events.find((e) => e[0] === "fill");
+  assert.equal(fill[1], "blur(6px)");
+  assert.equal(events[events.length - 1][0], "restore");
+});
+
+test("canvas renderer strokes rounded rect when stroke floats present", () => {
+  const calls = [];
+  const ctx = {
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 0,
+    beginPath: () => {},
+    roundRect: () => {},
+    fill: () => calls.push(["fill"]),
+    stroke: () => calls.push(["stroke", ctx.strokeStyle, ctx.lineWidth]),
+    fillRect: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    quadraticCurveTo: () => {},
+    closePath: () => {},
+  };
+  const canvas = { width: 1, height: 1, getContext: () => ctx };
+  const renderer = new CanvasRenderer(canvas);
+
+  renderer.render({
+    width: 64,
+    height: 64,
+    headers: new Uint32Array([OPCODES.ROUNDED_RECT, 0, 14, 0]),
+    floats: new Float32Array([
+      0, 0, 100, 40, 8,
+      1, 1, 1, 1,
+      190 / 255, 192 / 255, 191 / 255, 1,
+      2,
+    ]),
+    strings: [],
+  });
+
+  assert.deepEqual(calls, [["fill"], ["stroke", "rgba(190, 192, 191, 1)", 2]]);
+});
+
+test("canvas renderer honors explicit line height and letter spacing", () => {
+  const calls = [];
+  const ctx = {
+    fillStyle: "",
+    font: "",
+    textBaseline: "",
+    letterSpacing: "",
+    measureText: (text) => ({ width: text.length * 10 }),
+    fillText: (...args) => calls.push([...args, ctx.letterSpacing]),
+    fillRect: () => {},
+    beginPath: () => {},
+    arc: () => {},
+    fill: () => {},
+  };
+  const canvas = { width: 1, height: 1, getContext: () => ctx };
+  const renderer = new CanvasRenderer(canvas);
+
+  renderer.render({
+    width: 64,
+    height: 64,
+    headers: new Uint32Array([OPCODES.TEXT, 0, 11, 0, 1]),
+    floats: new Float32Array([5, 7, 10, 1, 1, 1, 1, 70, 0, 24, -2]),
+    strings: ["aaa bb ccc dddd", "system"],
+  });
+
+  assert.deepEqual(calls, [
+    ["aaa bb", 5, 7, "-2px"],
+    ["ccc", 5, 31, "-2px"],
+    ["dddd", 5, 55, "-2px"],
+  ]);
+});

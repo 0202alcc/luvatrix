@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 import shutil
 import subprocess
@@ -198,7 +199,12 @@ def test_node_runtime_assets_when_node_available() -> None:
     if node is None:
         pytest.skip("node is not installed")
     completed = subprocess.run(
-        [node, "--test", str(ROOT / "tests" / "web_runtime" / "command_buffer_test.mjs")],
+        [
+            node,
+            "--test",
+            str(ROOT / "tests" / "web_runtime" / "command_buffer_test.mjs"),
+            str(ROOT / "tests" / "web_runtime" / "input_test.mjs"),
+        ],
         check=False,
         text=True,
         capture_output=True,
@@ -208,7 +214,342 @@ def test_node_runtime_assets_when_node_available() -> None:
     assert completed.returncode == 0, completed.stderr + completed.stdout
 
 
+def _load_python_shim(module_name: str):
+    shim_path = ROOT / "luvatrix_core" / "platform" / "web" / "python_shim" / "luvatrix" / "app.py"
+    spec = importlib.util.spec_from_file_location(module_name, shim_path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_python_shim_scene_frame_text_forwards_font_family_and_max_width() -> None:
+    module = _load_python_shim("luvatrix_web_text_shim_for_test")
+
+    class Demo(module.App):
+        def render(self):
+            with self.frame(clear=(0, 0, 0, 255)) as frame:
+                frame.text("hello", x=4, y=8, font_family="Switzer", max_width_px=120.0)
+
+    app = Demo()
+    app.init_browser(width=100, height=100, input_provider=lambda: {}, manifest={})
+    encoded = app.loop_browser(1 / 60)
+
+    text_header_offset = 4
+    assert encoded["headers"][text_header_offset] == module.OP_TEXT
+    float_start = encoded["headers"][text_header_offset + 1]
+    floats = encoded["floats"][float_start : float_start + 9]
+    assert floats[7] == 120.0
+    text_id = encoded["headers"][text_header_offset + 3]
+    font_id = encoded["headers"][text_header_offset + 4]
+    assert encoded["strings"][text_id] == "hello"
+    assert encoded["strings"][font_id] == "Switzer"
+
+
+def test_python_shim_scene_frame_text_rejects_non_positive_max_width() -> None:
+    module = _load_python_shim("luvatrix_web_text_max_width_shim_for_test")
+    app = module.App()
+    app.init_browser(width=100, height=100, input_provider=lambda: {}, manifest={})
+
+    with pytest.raises(ValueError):
+        with app.frame(clear=(0, 0, 0, 255)) as frame:
+            frame.text("hello", x=0, y=0, max_width_px=0.0)
+
+
+def test_python_shim_input_manager_drains_key_event_queue() -> None:
+    module = _load_python_shim("luvatrix_web_input_events_shim_for_test")
+    payload = {
+        "mouse_x": 1.0,
+        "mouse_y": 2.0,
+        "mouse_in_window": True,
+        "keys_down": ["b"],
+        "key_events": [
+            {"key": "a", "state": "down", "repeat": False},
+            {"key": "b", "state": "down", "repeat": False},
+            {"key": "a", "state": "up", "repeat": False},
+        ],
+    }
+    ctx = module.BrowserAppContext(width=100, height=100, input_provider=lambda: payload, manifest={})
+    manager = module.InputManager(ctx)
+
+    state = manager.snapshot()
+
+    assert state.key_events == [
+        {"key": "a", "state": "down", "repeat": False},
+        {"key": "b", "state": "down", "repeat": False},
+        {"key": "a", "state": "up", "repeat": False},
+    ]
+    assert state.key_last == "a"
+    assert state.key_state == "up"
+    assert state.keys_down == ["b"]
+    assert state.mouse_x == 1.0
+
+    state = manager.snapshot(max_events=2)
+    assert len(state.key_events) == 2
+    assert state.key_state == "down"
+
+    with pytest.raises(ValueError):
+        manager.snapshot(max_events=0)
+
+
+def test_python_shim_input_manager_keeps_legacy_state_payload_support() -> None:
+    module = _load_python_shim("luvatrix_web_legacy_input_shim_for_test")
+    payload = {"mouse_x": 3.0, "mouse_y": 4.0, "mouse_in_window": True, "key_last": "z", "key_state": "down"}
+    ctx = module.BrowserAppContext(width=100, height=100, input_provider=lambda: payload, manifest={})
+    manager = module.InputManager(ctx)
+
+    state = manager.snapshot()
+
+    assert state.key_events == []
+    assert state.key_last == "z"
+    assert state.key_state == "down"
+    assert state.mouse_x == 3.0
+
+
+def test_python_shim_scene_frame_image_emits_image_command() -> None:
+    module = _load_python_shim("luvatrix_web_image_shim_for_test")
+
+    class Demo(module.App):
+        def render(self):
+            with self.frame(clear=(0, 0, 0, 255)) as frame:
+                frame.image("assets/wordmark.png", x=10, y=20, width=100, height=50, opacity=0.5)
+
+    app = Demo()
+    app.init_browser(width=200, height=200, input_provider=lambda: {}, manifest={})
+    encoded = app.loop_browser(1 / 60)
+
+    image_header_offset = 4
+    assert encoded["headers"][image_header_offset] == module.OP_IMAGE
+    float_start = encoded["headers"][image_header_offset + 1]
+    floats = encoded["floats"][float_start : float_start + 5]
+    assert floats == [10.0, 20.0, 100.0, 50.0, 0.5]
+    asset_id = encoded["headers"][image_header_offset + 3]
+    assert encoded["strings"][asset_id] == "assets/wordmark.png"
+
+
+def test_python_shim_scene_frame_image_honors_coordinate_frames() -> None:
+    module = _load_python_shim("luvatrix_web_image_coords_shim_for_test")
+
+    class Demo(module.App):
+        def render(self):
+            with self.frame(clear=(0, 0, 0, 255)) as frame:
+                frame.image("assets/wordmark.png", x=0, y=0, width=10, height=10)
+
+    app = Demo()
+    manifest = {"display": {"default_coordinate_frame": "cartesian_center"}}
+    app.init_browser(width=100, height=100, input_provider=lambda: {}, manifest=manifest)
+    encoded = app.loop_browser(1 / 60)
+
+    image_header_offset = 4
+    float_start = encoded["headers"][image_header_offset + 1]
+    floats = encoded["floats"][float_start : float_start + 5]
+    assert floats[0:4] == [50.0, 40.0, 10.0, 10.0]
+    assert floats[4] == 1.0
+
+
+def test_python_shim_scene_frame_image_validates_arguments() -> None:
+    module = _load_python_shim("luvatrix_web_image_invalid_shim_for_test")
+    app = module.App()
+    app.init_browser(width=100, height=100, input_provider=lambda: {}, manifest={})
+
+    with pytest.raises(ValueError):
+        with app.frame(clear=(0, 0, 0, 255)) as frame:
+            frame.image("", x=0, y=0, width=10, height=10)
+
+    with pytest.raises(ValueError):
+        with app.frame(clear=(0, 0, 0, 255)) as frame:
+            frame.image("assets/wordmark.png", x=0, y=0, width=0, height=10)
+
+    with pytest.raises(ValueError):
+        with app.frame(clear=(0, 0, 0, 255)) as frame:
+            frame.image("assets/wordmark.png", x=0, y=0, width=10, height=10, opacity=1.5)
+
+
+def test_serve_web_app_sends_cross_origin_isolation_headers(tmp_path: Path) -> None:
+    import http.client
+    import threading
+
+    from luvatrix_core.platform.web.server import web_request_handler
+
+    (tmp_path / "index.html").write_text("<html><body>ok</body></html>", encoding="utf-8")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), web_request_handler(tmp_path))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+        conn.request("GET", "/index.html")
+        response = conn.getresponse()
+        body = response.read().decode(encoding="utf-8")
+        conn.close()
+        assert response.status == 200
+        assert response.getheader("Cross-Origin-Opener-Policy") == "same-origin"
+        assert response.getheader("Cross-Origin-Embedder-Policy") == "require-corp"
+        assert response.getheader("Cross-Origin-Resource-Policy") == "same-origin"
+        assert "ok" in body
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def shutil_which(binary: str) -> str | None:
     from shutil import which
 
     return which(binary)
+
+
+def test_python_shim_scene_frame_text_forwards_line_height_and_letter_spacing() -> None:
+    module = _load_python_shim("luvatrix_web_text_spacing_shim_for_test")
+
+    class Demo(module.App):
+        def render(self):
+            with self.frame(clear=(0, 0, 0, 255)) as frame:
+                frame.text(
+                    "heading",
+                    x=4,
+                    y=8,
+                    font_family="Switzer",
+                    max_width_px=120.0,
+                    line_height_px=32.0,
+                    letter_spacing_px=-2.0,
+                )
+
+    app = Demo()
+    app.init_browser(width=100, height=100, input_provider=lambda: {}, manifest={})
+    encoded = app.loop_browser(1 / 60)
+
+    text_header_offset = 4
+    assert encoded["headers"][text_header_offset] == module.OP_TEXT
+    float_start = encoded["headers"][text_header_offset + 1]
+    float_count = encoded["headers"][text_header_offset + 2]
+    assert float_count == 11
+    floats = encoded["floats"][float_start : float_start + float_count]
+    assert floats[9] == 32.0
+    assert floats[10] == -2.0
+
+
+def test_python_shim_scene_frame_rounded_rect_forwards_stroke() -> None:
+    module = _load_python_shim("luvatrix_web_rounded_stroke_shim_for_test")
+
+    class Demo(module.App):
+        def render(self):
+            with self.frame(clear=(0, 0, 0, 255)) as frame:
+                frame.rounded_rect(
+                    x=10,
+                    y=20,
+                    width=100,
+                    height=40,
+                    radius=8,
+                    color=(255, 255, 255, 255),
+                    stroke=(190, 192, 191, 255),
+                    stroke_width=0.5,
+                )
+
+    app = Demo()
+    app.init_browser(width=100, height=100, input_provider=lambda: {}, manifest={})
+    encoded = app.loop_browser(1 / 60)
+
+    assert encoded["headers"][4] == module.OP_ROUNDED_RECT
+    float_start = encoded["headers"][5]
+    float_count = encoded["headers"][6]
+    assert float_count == 14
+    floats = encoded["floats"][float_start : float_start + float_count]
+    assert abs(floats[9] - 190 / 255) < 1e-6
+    assert abs(floats[10] - 192 / 255) < 1e-6
+    assert abs(floats[13] - 0.5) < 1e-6
+
+
+def test_python_shim_scene_frame_shadow_command() -> None:
+    module = _load_python_shim("luvatrix_web_shadow_shim_for_test")
+
+    class Demo(module.App):
+        def render(self):
+            with self.frame(clear=(0, 0, 0, 255)) as frame:
+                frame.shadow(
+                    x=10,
+                    y=20,
+                    width=100,
+                    height=40,
+                    radius=8,
+                    color=(0, 0, 0, 26),
+                    offset_x=0.0,
+                    offset_y=4.0,
+                    blur_radius=6.0,
+                    spread=-4.0,
+                )
+
+    app = Demo()
+    app.init_browser(width=100, height=100, input_provider=lambda: {}, manifest={})
+    encoded = app.loop_browser(1 / 60)
+
+    assert module.OP_SHADOW == 24
+    assert encoded["headers"][4] == module.OP_SHADOW
+    float_start = encoded["headers"][5]
+    float_count = encoded["headers"][6]
+    assert float_count == 13
+    floats = encoded["floats"][float_start : float_start + float_count]
+    assert floats[:5] == [10.0, 20.0, 100.0, 40.0, 8.0]
+    assert abs(floats[8] - 26 / 255) < 1e-6
+    assert floats[9:] == [0.0, 4.0, 6.0, -4.0]
+
+
+def test_python_shim_scene_frame_shadow_validates_geometry() -> None:
+    module = _load_python_shim("luvatrix_web_shadow_validation_shim_for_test")
+    app = module.App()
+    app.init_browser(width=100, height=100, input_provider=lambda: {}, manifest={})
+
+    with pytest.raises(ValueError):
+        with app.frame(clear=(0, 0, 0, 255)) as frame:
+            frame.shadow(x=0, y=0, width=0, height=40, radius=8, color=(0, 0, 0, 26))
+
+
+def test_encode_scene_frame_covers_figma_primitives() -> None:
+    from luvatrix_core.core.scene_graph import ImageNode, RoundedRectNode, SceneFrame, ShadowNode, TextNode
+    from luvatrix_core.platform.web.command_buffer import OP_IMAGE, OP_ROUNDED_RECT, OP_SHADOW, OP_TEXT
+
+    frame = SceneFrame(
+        revision=1,
+        logical_width=100,
+        logical_height=100,
+        display_width=100,
+        display_height=100,
+        ts_ns=1,
+        nodes=(
+            ShadowNode(
+                x=0,
+                y=0,
+                width=10,
+                height=10,
+                radius=4.0,
+                color_rgba=(0, 0, 0, 13),
+                offset_x=0.0,
+                offset_y=4.0,
+                blur_radius=6.0,
+            ),
+            RoundedRectNode(x=0, y=0, width=10, height=10, radius=4.0, color_rgba=(255, 255, 255, 255)),
+            ImageNode(image_id="assets/icon.svg", x=1, y=1, width=8, height=8),
+            TextNode(
+                "hi",
+                x=2,
+                y=2,
+                font_family="Switzer",
+                font_size_px=12,
+                color_rgba=(0, 0, 0, 255),
+                line_height_px=20.0,
+                letter_spacing_px=-2.0,
+            ),
+        ),
+    )
+
+    encoded = encode_scene_frame(frame)
+    assert encoded.headers[0] == OP_SHADOW
+    assert encoded.headers[4] == OP_ROUNDED_RECT
+    assert encoded.headers[8] == OP_IMAGE
+    assert encoded.headers[12] == OP_TEXT
+    assert encoded.headers[8 + 2] == 5
+    assert encoded.strings == ["assets/icon.svg", "hi", "Switzer"]
+    text_float_count = encoded.headers[12 + 2]
+    assert text_float_count == 11
+    text_floats = encoded.floats[encoded.headers[12 + 1] : encoded.headers[12 + 1] + text_float_count]
+    assert text_floats[9] == 20.0
+    assert text_floats[10] == -2.0

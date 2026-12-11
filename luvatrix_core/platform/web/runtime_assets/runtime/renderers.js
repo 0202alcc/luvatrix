@@ -14,6 +14,7 @@ export class CanvasRenderer {
   constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
+    this.imageCache = new Map();
   }
 
   static isSupported(canvas) {
@@ -49,6 +50,25 @@ export class CanvasRenderer {
         roundedRectPath(this.ctx, a[0], a[1], a[2], a[3], a[4]);
         this.ctx.fillStyle = cssRgba(a, 5);
         this.ctx.fill();
+        const strokeWidth = a.length > 13 ? Number(a[13] || 0) : 0;
+        if (strokeWidth > 0 && a.length > 12 && a[12] > 0) {
+          this.ctx.strokeStyle = cssRgba(a, 9);
+          this.ctx.lineWidth = strokeWidth;
+          this.ctx.stroke();
+        }
+      } else if (command.opcode === OPCODES.SHADOW) {
+        const offsetX = a.length > 9 ? Number(a[9] || 0) : 0;
+        const offsetY = a.length > 10 ? Number(a[10] || 0) : 0;
+        const blur = a.length > 11 ? Number(a[11] || 0) : 0;
+        this.ctx.save();
+        if (typeof this.ctx.filter === "string") {
+          this.ctx.filter = `blur(${blur}px)`;
+        }
+        this.ctx.beginPath();
+        roundedRectPath(this.ctx, a[0] + offsetX, a[1] + offsetY, a[2], a[3], a[4]);
+        this.ctx.fillStyle = cssRgba(a, 5);
+        this.ctx.fill();
+        this.ctx.restore();
       } else if (command.opcode === OPCODES.CIRCLE) {
         this.ctx.beginPath();
         this.ctx.arc(a[0], a[1], a[2], 0, Math.PI * 2);
@@ -63,16 +83,37 @@ export class CanvasRenderer {
         this.ctx.font = `${a[2]}px ${command.font}, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
         this.ctx.textBaseline = "top";
         this.ctx.fillStyle = cssRgba(a, 3);
+        const maxWidth = Number(a[7] || 0);
         const rotationDeg = Number(a[8] || 0);
+        const explicitLineHeight = a.length > 9 ? Number(a[9] || 0) : 0;
+        const lineHeight = explicitLineHeight > 0 ? explicitLineHeight : Number(a[2]) * 1.2;
+        const letterSpacing = a.length > 10 ? Number(a[10] || 0) : 0;
+        if (letterSpacing !== 0 && typeof this.ctx.letterSpacing === "string") {
+          this.ctx.letterSpacing = `${letterSpacing}px`;
+        }
+        const lines = maxWidth > 0 ? wrapTextLines(this.ctx, command.text, maxWidth) : [command.text];
         if (rotationDeg) {
           this.ctx.save();
           this.ctx.translate(a[0], a[1]);
           this.ctx.rotate((rotationDeg * Math.PI) / 180);
-          this.ctx.fillText(command.text, 0, 0, a[7] || undefined);
+          lines.forEach((line, index) => this.ctx.fillText(line, 0, index * lineHeight));
           this.ctx.restore();
         } else {
-          this.ctx.fillText(command.text, a[0], a[1], a[7] || undefined);
+          lines.forEach((line, index) => this.ctx.fillText(line, a[0], a[1] + index * lineHeight));
         }
+        if (letterSpacing !== 0 && typeof this.ctx.letterSpacing === "string") {
+          this.ctx.letterSpacing = "0px";
+        }
+      } else if (command.opcode === OPCODES.IMAGE) {
+        const entry = this.imageEntry(command.asset);
+        if (!entry.ready) {
+          continue;
+        }
+        const opacity = Math.max(0, Math.min(1, Number(a[4] ?? 1)));
+        const previousAlpha = this.ctx.globalAlpha;
+        this.ctx.globalAlpha = previousAlpha * opacity;
+        this.ctx.drawImage(entry.image, a[0], a[1], a[2], a[3]);
+        this.ctx.globalAlpha = previousAlpha;
       }
     }
   }
@@ -84,6 +125,30 @@ export class CanvasRenderer {
       this.canvas.width = w;
       this.canvas.height = h;
     }
+  }
+
+  imageEntry(asset) {
+    const cached = this.imageCache.get(asset);
+    if (cached) {
+      this.imageCache.delete(asset);
+      this.imageCache.set(asset, cached);
+      return cached;
+    }
+    const entry = { ready: false, image: null };
+    this.imageCache.set(asset, entry);
+    if (this.imageCache.size > 64) {
+      this.imageCache.delete(this.imageCache.keys().next().value);
+    }
+    loadImageAsset(asset)
+      .then((image) => {
+        entry.image = image;
+        entry.ready = true;
+      })
+      .catch((error) => {
+        console.warn(error);
+        this.imageCache.delete(asset);
+      });
+    return entry;
   }
 }
 
@@ -2061,6 +2126,25 @@ function cssRgba(values, offset) {
   const b = Math.round(255 * Number(values[offset + 2] || 0));
   const a = Number(values[offset + 3] ?? 1);
   return `rgba(${r}, ${g}, ${b}, ${a})`;
+}
+
+function wrapTextLines(ctx, text, maxWidth) {
+  const lines = [];
+  for (const rawLine of String(text).split("\n")) {
+    const words = rawLine.split(" ");
+    let current = words[0];
+    for (const word of words.slice(1)) {
+      const candidate = `${current} ${word}`;
+      if (ctx.measureText(candidate).width <= maxWidth) {
+        current = candidate;
+      } else {
+        lines.push(current);
+        current = word;
+      }
+    }
+    lines.push(current);
+  }
+  return lines.length ? lines : [""];
 }
 
 function drawFullSuiteBackground(ctx, a) {
