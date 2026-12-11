@@ -73,6 +73,116 @@ class MatrixUIFrameRendererTests(unittest.TestCase):
         self.assertGreaterEqual(int(stats.get("hits", 0)), 2)
         self.assertEqual(int(stats.get("misses", 0)), 0)
 
+    def test_text_bitmap_cache_weight_matches_uncached_pixels(self) -> None:
+        from luvatrix_ui.component_schema import DisplayableArea
+
+        # The cached path rasterizes into a uint8 bitmap intermediate, so glyph
+        # coverage is quantized one extra time; cached frames may differ from
+        # uncached frames by at most 1 LSB. Dropping the weight instead costs
+        # whole synthetic-bold strokes (diffs of tens-to-hundreds of LSBs).
+        area = DisplayableArea(content_width_px=80, content_height_px=50)
+        for weight in (400, 500, 700, 900):
+            with self.subTest(weight=weight):
+                uncached = MatrixUIFrameRenderer()
+                uncached.set_bitmap_cache_enabled(False)
+                cached = MatrixUIFrameRenderer()
+                cached.set_bitmap_cache_enabled(True)
+                text = TextComponent(
+                    component_id="txt",
+                    text="bold",
+                    position=CoordinatePoint(4.0, 6.0, "screen_tl"),
+                    appearance=TextAppearance(color_hex="#ffffff"),
+                    size=TextSizeSpec(unit="px", value=14.0),
+                    font=FontSpec(weight=weight),
+                )
+                uncached.begin_frame(area, clear_color=(0, 0, 0, 255))
+                text.render(uncached, area)
+                frame_uncached = uncached.end_frame()
+                cached.begin_frame(area, clear_color=(0, 0, 0, 255))
+                text.render(cached, area)
+                frame_cached = cached.end_frame()
+                stats = cached.consume_bitmap_cache_stats()
+                self.assertGreaterEqual(int(stats.get("misses", 0)), 1)
+                max_diff = int((frame_cached.int() - frame_uncached.int()).abs().max().item())
+                self.assertLessEqual(max_diff, 1)
+
+    def test_text_bitmap_cache_weights_coexist_as_distinct_entries(self) -> None:
+        from luvatrix_ui.component_schema import DisplayableArea
+
+        # One renderer, one cache: both weights must coexist as distinct
+        # entries. Guards _text_bitmap_key's weight component — a regression
+        # dropping it would serve the weight-400 bitmap to the weight-700
+        # command (a cache hit instead of a fresh miss) and the frames would
+        # come out identical.
+        area = DisplayableArea(content_width_px=80, content_height_px=50)
+        renderer = MatrixUIFrameRenderer()
+        renderer.set_bitmap_cache_enabled(True)
+        frames = []
+        for weight in (400, 700):
+            text = TextComponent(
+                component_id="txt",
+                text="bold",
+                position=CoordinatePoint(4.0, 6.0, "screen_tl"),
+                appearance=TextAppearance(color_hex="#ffffff"),
+                size=TextSizeSpec(unit="px", value=14.0),
+                font=FontSpec(weight=weight),
+            )
+            renderer.begin_frame(area, clear_color=(0, 0, 0, 255))
+            text.render(renderer, area)
+            frames.append(renderer.end_frame())
+            # begin_frame resets the counters, so these are per-draw: each
+            # weight must rasterize fresh (a miss) rather than serve the other
+            # weight's cached bitmap (a hit).
+            stats = renderer.consume_bitmap_cache_stats()
+            self.assertEqual(int(stats.get("misses", 0)), 1)
+            self.assertEqual(int(stats.get("hits", 0)), 0)
+        self.assertFalse(torch.equal(frames[0], frames[1]))
+
+    def test_text_bitmap_cache_bold_ink_survives_bitmap_edge(self) -> None:
+        from luvatrix_ui.component_schema import DisplayableArea
+
+        # Synthetic bold shifts glyph masks up to 1px right/down, so a trailing
+        # glyph whose ink extends past its advance boundary paints its +1px bold
+        # copy beyond the cached bitmap's edge-sized canvas while the uncached
+        # path paints it onto the frame. Probing the renderer's resolved atlas
+        # keeps this golden zero-font-bytes: any glyph inking past its advance
+        # works, and environments whose font has none skip with that reason.
+        probe_renderer = MatrixUIFrameRenderer()
+        atlas = probe_renderer._ensure_atlas(FontSpec(), 14.0)
+        trailing = None
+        for ch in "#%&@AKRTVWXYZ_kw":
+            glyph = probe_renderer._ensure_glyph(atlas, ch)
+            ink_right = float(glyph.x_offset) + int(glyph.alpha_mask.shape[1])
+            if ink_right > float(glyph.advance) + 1e-9:
+                trailing = ch
+                break
+        if trailing is None:
+            self.skipTest("no glyph in the environment font inks past its advance")
+
+        area = DisplayableArea(content_width_px=80, content_height_px=50)
+        text = TextComponent(
+            component_id="txt",
+            text=f"edge {trailing}",
+            position=CoordinatePoint(4.0, 6.0, "screen_tl"),
+            appearance=TextAppearance(color_hex="#ffffff"),
+            size=TextSizeSpec(unit="px", value=14.0),
+            font=FontSpec(weight=700),
+        )
+        uncached = MatrixUIFrameRenderer()
+        uncached.set_bitmap_cache_enabled(False)
+        uncached.begin_frame(area, clear_color=(0, 0, 0, 255))
+        text.render(uncached, area)
+        frame_uncached = uncached.end_frame()
+        cached = MatrixUIFrameRenderer()
+        cached.set_bitmap_cache_enabled(True)
+        cached.begin_frame(area, clear_color=(0, 0, 0, 255))
+        text.render(cached, area)
+        frame_cached = cached.end_frame()
+        stats = cached.consume_bitmap_cache_stats()
+        self.assertGreaterEqual(int(stats.get("misses", 0)), 1)
+        max_diff = int((frame_cached.int() - frame_uncached.int()).abs().max().item())
+        self.assertLessEqual(max_diff, 1)
+
     def test_svg_renders_to_explicit_target_size(self) -> None:
         renderer = MatrixUIFrameRenderer()
         from luvatrix_ui.component_schema import DisplayableArea

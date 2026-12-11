@@ -450,8 +450,13 @@ class MatrixUIFrameRenderer:
         )
         widths = [self._line_advance(line, atlas, command.appearance.letter_spacing_px) for line in lines]
         line_h = max(atlas.line_height, command.font_size_px * command.appearance.line_height_multiplier)
-        width = max(1, int(math.ceil(max(widths) if widths else 1.0)))
-        height = max(1, int(math.ceil(max(command.font_size_px, float(len(lines)) * line_h))))
+        # Synthetic bold shifts glyph masks up to 1px right/down (the bold_offsets
+        # in _draw_line), so the canvas needs that padding or a trailing glyph
+        # inking past its advance gets its bold copy clipped at the bitmap edge.
+        bold_steps = max(0, min(3, int(round((int(command.font.weight) - 400) / 160.0))))
+        bold_pad = 1 if bold_steps > 0 else 0
+        width = max(1, int(math.ceil(max(widths) if widths else 1.0))) + bold_pad
+        height = max(1, int(math.ceil(max(command.font_size_px, float(len(lines)) * line_h)))) + bold_pad
         frame = accel.zeros((height, width, 4))
         saved_frame = self._frame
         self._frame = frame
@@ -465,6 +470,7 @@ class MatrixUIFrameRenderer:
                     top_y=float(i) * float(line_h),
                     color=color,
                     letter_spacing_px=command.appearance.letter_spacing_px,
+                    font_weight=int(command.font.weight),
                 )
             return frame
         finally:
