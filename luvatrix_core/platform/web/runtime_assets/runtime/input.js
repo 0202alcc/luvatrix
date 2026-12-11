@@ -64,6 +64,17 @@ export function createInputAdapter(canvas) {
     state.mouse_in_window = false;
   });
   canvas.addEventListener("pointerdown", (event) => {
+    // Touch gestures are owned by the touchstart/touchend handlers: iOS fires
+    // BOTH pointer and touch events for one tap, and registering the click
+    // here too made every tap land twice.
+    if (event.pointerType === "touch") {
+      canvas.focus();
+      canvas.setPointerCapture?.(event.pointerId);
+      const pt = point(event);
+      touches.set(event.pointerId, [pt.x, pt.y]);
+      updateTouchGesture();
+      return;
+    }
     canvas.focus();
     canvas.setPointerCapture?.(event.pointerId);
     const pt = point(event);
@@ -75,16 +86,15 @@ export function createInputAdapter(canvas) {
     state.left_clicked = (event.button || 0) === 0 ? true : state.left_clicked;
     state.right_clicked = (event.button || 0) === 2 ? true : state.right_clicked;
     state.pressure = Number(event.pressure || 0);
-    if (event.pointerType === "touch") {
-      touches.set(event.pointerId, [pt.x, pt.y]);
-      updateTouchGesture();
-    }
   });
   canvas.addEventListener("pointerup", (event) => {
+    if (event.pointerType === "touch") {
+      touches.delete(event.pointerId);
+      updateTouchGesture();
+      return;
+    }
     state.left_down = (event.button || 0) === 0 ? false : state.left_down;
     state.right_down = (event.button || 0) === 2 ? false : state.right_down;
-    touches.delete(event.pointerId);
-    updateTouchGesture();
     state.pressure = 0;
   });
   canvas.addEventListener("touchstart", (event) => {
@@ -140,6 +150,13 @@ export function createInputAdapter(canvas) {
   }, { passive: false });
 
   return {
+    // Screen (client) coordinates -> scene coordinates, the same transform
+    // the pointer/touch handlers use. The thin client reuses it to hit-test
+    // taps against server-shipped rects (e.g. the composer) synchronously.
+    toScene(clientX, clientY) {
+      const pt = point({ clientX, clientY });
+      return [pt.x, pt.y];
+    },
     snapshot() {
       return {
         ...state,
@@ -187,9 +204,18 @@ export function createKeyboardProxy({ parent = null } = {}) {
   el.style.height = "1px";
   el.style.opacity = "0";
   el.style.fontSize = "16px"; // iOS zooms the viewport below 16px on focus.
+  // The proxy is a focus anchor, never a tap target: taps belong to the
+  // canvas (scene hit-testing), so keep pointer events flowing past it.
+  el.style.pointerEvents = "none";
   (parent || document.body || document.documentElement).appendChild(el);
   return {
     el,
+    value() {
+      return el.value;
+    },
+    setValue(next) {
+      el.value = next;
+    },
     focus() {
       el.focus({ preventScroll: true });
     },
