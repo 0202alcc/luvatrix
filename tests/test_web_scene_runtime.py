@@ -420,6 +420,141 @@ def test_gate_input_carries_asset_payloads_out_of_band():
         assert entry["bin"].endswith(".bin")
 
 
+def _interleaved_images_document() -> dict[str, object]:
+    """A frame with images INTERLEAVED between shapes (their global node
+    indices diverge from their image ordinals — the shape the RUST-12
+    Bugbot finding is made of) plus one payload-less image."""
+    return {
+        "name": "Interleaved images fixture",
+        "document": {
+            "id": "0:0",
+            "name": "Document",
+            "type": "DOCUMENT",
+            "children": [
+                {
+                    "id": "1:1",
+                    "name": "Fixture canvas",
+                    "type": "CANVAS",
+                    "background": [_solid("#101418")],
+                    "children": [
+                        {
+                            "id": "2:1",
+                            "name": "Gate frame",
+                            "type": "FRAME",
+                            "absoluteBoundingBox": {"x": 0, "y": 0, "width": 64, "height": 64},
+                            "relativeTransform": [[1, 0, 0], [0, 1, 0]],
+                            "fills": [_solid("#101418")],
+                            "children": [
+                                {
+                                    "id": "2:2",
+                                    "name": "Blocker rect",
+                                    "type": "RECTANGLE",
+                                    "absoluteBoundingBox": {"x": 0, "y": 0, "width": 8, "height": 8},
+                                    "relativeTransform": [[1, 0, 0], [0, 1, 0]],
+                                    "fills": [_solid("#334455")],
+                                },
+                                {
+                                    "id": "2:3",
+                                    "name": "Icon A",
+                                    "type": "RECTANGLE",
+                                    "absoluteBoundingBox": {"x": 8, "y": 0, "width": 4, "height": 4},
+                                    "relativeTransform": [[1, 0, 8], [0, 1, 0]],
+                                    "fills": [],
+                                },
+                                {
+                                    "id": "2:4",
+                                    "name": "Blocker rect 2",
+                                    "type": "RECTANGLE",
+                                    "absoluteBoundingBox": {"x": 12, "y": 0, "width": 8, "height": 8},
+                                    "relativeTransform": [[1, 0, 12], [0, 1, 0]],
+                                    "fills": [_solid("#554433")],
+                                },
+                                {
+                                    "id": "2:5",
+                                    "name": "Icon B",
+                                    "type": "RECTANGLE",
+                                    "absoluteBoundingBox": {"x": 20, "y": 0, "width": 6, "height": 2},
+                                    "relativeTransform": [[1, 0, 20], [0, 1, 0]],
+                                    "fills": [],
+                                },
+                                {
+                                    "id": "2:6",
+                                    "name": "Blocker rect 3",
+                                    "type": "RECTANGLE",
+                                    "absoluteBoundingBox": {"x": 26, "y": 0, "width": 8, "height": 8},
+                                    "relativeTransform": [[1, 0, 26], [0, 1, 0]],
+                                    "fills": [_solid("#445566")],
+                                },
+                                {
+                                    "id": "2:7",
+                                    "name": "Icon with no payload",
+                                    "type": "RECTANGLE",
+                                    "absoluteBoundingBox": {"x": 34, "y": 0, "width": 4, "height": 4},
+                                    "relativeTransform": [[1, 0, 34], [0, 1, 0]],
+                                    "fills": [],
+                                },
+                            ],
+                        }
+                    ],
+                }
+            ],
+        },
+    }
+
+
+_INTERLEAVED_ASSETS = {"2:3": "icon-a.png", "2:5": "icon-b.png", "2:7": "icon-c.png"}
+
+
+def _interleaved_asset_loader(asset: str):
+    import numpy as np
+
+    if asset == "icon-a.png":
+        return np.full((4, 4, 4), [255, 0, 0, 255], dtype=np.uint8)
+    if asset == "icon-b.png":
+        return np.full((2, 6, 4), [0, 255, 0, 255], dtype=np.uint8)
+    return None  # icon-c.png: unresolvable payload -> payload-less (drops)
+
+
+def test_wire_scene_keeps_every_payload_image_with_its_own_id():
+    """The Bugbot RUST-12 HIGH pin: every payload-backed image node
+    SURVIVES the wire rewrite with the synthetic id carrying ITS OWN
+    payload — no silent drops, no cross-wiring — and payload-less image
+    nodes drop per the bridge contract. Interleaved shapes guarantee the
+    global node index and the image ordinal diverge, so a scale mismatch
+    cannot hide."""
+    prepared = _gate().prepare_gate_input(
+        _interleaved_images_document(),
+        "2:1",
+        backend="webgl2",
+        assets=_INTERLEAVED_ASSETS,
+        asset_loader=_interleaved_asset_loader,
+    )
+    wire = json.loads(prepared.scene_document_json)
+    wire_images = [n for n in wire["frame"]["nodes"] if n.get("type") == "image"]
+    manifest = {entry["id"]: entry for entry in prepared.assets}
+
+    # Both payload-backed images survive (the payload-less one drops).
+    assert len(wire_images) == 2, f"payload images must all survive, got {len(wire_images)}"
+    assert len(manifest) == 2, f"manifest holds the payload entries, got {len(manifest)}"
+
+    # Each surviving id wires to a real manifest entry with the dims of
+    # ITS OWN payload: icon-a is 4x4, icon-b is 6x2 (width x height).
+    wired = {node["image_id"]: manifest.get(node["image_id"]) for node in wire_images}
+    assert all(wired.values()), f"every wire id must resolve in the manifest: {wired}"
+    dims = {(entry["width"], entry["height"]) for entry in wired.values()}
+    assert dims == {(4, 4), (6, 2)}, f"no cross-wiring: expected icon-a 4x4 + icon-b 6x2, got {dims}"
+
+    # No cross-wiring in order either: the first wire image is icon-a's.
+    assert wire_images[0]["image_id"] == manifest_id_for_dims(manifest, 4, 4)
+
+
+def manifest_id_for_dims(manifest: dict[str, dict[str, object]], width: int, height: int) -> str:
+    for entry_id, entry in manifest.items():
+        if entry["width"] == width and entry["height"] == height:
+            return entry_id
+    raise AssertionError(f"no manifest entry {width}x{height} in {manifest}")
+
+
 def test_gate_rejects_unknown_backend():
     """An unknown lane name is refused fail-closed — whether at input
     preparation (the validation surface) or at the run itself."""
@@ -628,9 +763,13 @@ def _assert_wasm_matches_native_lane(result, frame, mapping):
 # ── the CLI gate ────────────────────────────────────────────────────────────
 
 
+@pytest.mark.skipif(not _chrome_available(), reason="headless Chrome not installed")
+@pytest.mark.skipif(not _wasm_toolchain_available(), reason="wasm-bindgen-cli not installed")
 def test_gate_cli_gates_on_max_mae(tmp_path: Path):
     """``--max-mae`` fails the run when the measured MAE exceeds it (same
-    contract as the figma parity gate's CLI)."""
+    contract as the figma parity gate's CLI). Guards match the
+    browser-lane tests so a missing tool skips instead of surfacing as a
+    misleading "mae" assertion failure (the RUST-12 Bugbot LOW finding)."""
     document_path = tmp_path / "document.json"
     document_path.write_text(json.dumps(_differential_aa_document()), encoding="utf-8")
     completed = subprocess.run(
