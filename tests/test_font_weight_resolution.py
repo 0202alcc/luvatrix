@@ -43,9 +43,14 @@ _GRID_CUTS = {
 }
 
 
-def _make_family(tmp_path: Path, cuts: list[str], *, family: str = _FAMILY) -> Path:
-    dir_ = tmp_path / ("fonts-" + "-".join(cuts).lower())
+def _make_family(tmp_path: Path, cuts: list[str], *, family: str = _FAMILY, plain: bool = False) -> Path:
+    dir_ = tmp_path / ("fonts-" + "-".join(cuts).lower() + ("-plain" if plain else ""))
     dir_.mkdir()
+    if plain:
+        # The real-world layout (DejaVu, Arial): the regular cut is the bare
+        # family file, and style twins hang off a hyphen — which sorts BEFORE
+        # the bare name, so name order alone would pick the twin.
+        (dir_ / f"{family}.ttf").touch()
     for cut in cuts:
         (dir_ / f"{family}-{cut}.ttf").touch()
     return dir_
@@ -173,6 +178,47 @@ class TestDeterministicRegularFace:
         # still prefers the upright SemiBold file.
         font_dir = _make_family(tmp_path, ["SemiBoldItalic", "SemiBold"])
         assert _resolve(font_dir, 600) == f"{_FAMILY}-SemiBold.ttf"
+
+
+class TestUprightPreferenceWithinNearest:
+    """The nearest-weight policy must still prefer upright faces: an italic
+    or oblique twin of the same declared weight never wins (the name
+    tie-break alone ranks '-oblique' before the plain file)."""
+
+    def test_oblique_sibling_never_wins_the_regular_weight(self, tmp_path):
+        font_dir = _make_family(tmp_path, ["Oblique"], plain=True)
+        assert _resolve(font_dir, 400) == f"{_FAMILY}.ttf"
+
+    def test_italic_sibling_never_wins_the_regular_weight(self, tmp_path):
+        font_dir = _make_family(tmp_path, ["Italic"], plain=True)
+        assert _resolve(font_dir, 400) == f"{_FAMILY}.ttf"
+
+    def test_bold_twin_pair_prefers_upright_by_flag_not_name(self, tmp_path):
+        # Bare-file layout at weight 700: the Bold twin must beat its italic
+        # sibling even though the bare-ish upright name sorts first anyway —
+        # pinned through the resolver, which only ever sees one winner.
+        font_dir = _make_family(tmp_path, ["BoldItalic", "Bold"])
+        assert _resolve(font_dir, 700) == f"{_FAMILY}-Bold.ttf"
+
+
+class TestBareFamilyFacePreference:
+    """The bare family file (stem == family, no style token) is the regular
+    face: it wins over same-weight stylistic siblings such as a -Fill twin
+    (the bundled Phosphor layout — name order alone ranks the twin first)."""
+
+    def test_bare_family_file_wins_over_stylistic_sibling(self, tmp_path):
+        font_dir = tmp_path / "fonts-bare-sibling"
+        font_dir.mkdir()
+        (font_dir / f"{_FAMILY}.ttf").touch()
+        (font_dir / f"{_FAMILY}-Fill.ttf").touch()
+        assert _resolve(font_dir, 400) == f"{_FAMILY}.ttf"
+
+    def test_bare_family_file_wins_regardless_of_creation_order(self, tmp_path):
+        font_dir = tmp_path / "fonts-bare-sibling-rev"
+        font_dir.mkdir()
+        (font_dir / f"{_FAMILY}-Fill.ttf").touch()
+        (font_dir / f"{_FAMILY}.ttf").touch()
+        assert _resolve(font_dir, 400) == f"{_FAMILY}.ttf"
 
 
 class TestJoinedItalicCompounds:
