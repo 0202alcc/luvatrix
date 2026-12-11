@@ -1539,6 +1539,11 @@ def _pick_nearest_weight_face(matches: list[Path], weight: int, *, family_stem: 
 
 def _resolve_system_font_path(family: str, weight: int = 400) -> str:
     wanted = (family.strip() or "Comic Mono").lower().replace(" ", "")
+    # The pickers bare-match against `_normalized_stem` (spaces, hyphens,
+    # and underscores stripped), so the family stem they receive must be
+    # normalized the same way — otherwise a "Weight-Fixture"-style request
+    # can never bare-match its plain family file.
+    bare_stem = wanted.replace("-", "").replace("_", "")
     is_mono_request = any(hint in wanted for hint in _MONO_FAMILY_HINTS)
     family_fallbacks = (
         _MONO_FALLBACK_PATTERNS if is_mono_request
@@ -1593,8 +1598,8 @@ def _resolve_system_font_path(family: str, weight: int = 400) -> str:
                     if any(_token_has_stem(token, hint) for token in _stem_tokens(path))
                 ]
                 if hinted:
-                    return str(_pick_regular_face(hinted, family_stem=wanted))
-            return str(_pick_nearest_weight_face(matches, weight, family_stem=wanted))
+                    return str(_pick_regular_face(hinted, family_stem=bare_stem))
+            return str(_pick_nearest_weight_face(matches, weight, family_stem=bare_stem))
     if candidates:
         return str(candidates[0])
     return ""
