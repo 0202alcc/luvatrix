@@ -6,6 +6,7 @@ from functools import lru_cache
 import hashlib
 import math
 import os
+import re
 from pathlib import Path
 import sys
 from typing import Any
@@ -1419,15 +1420,9 @@ _SANS_FALLBACK_PATTERNS = (
 )
 _DISPLAY_FACE_MARKERS = ("bold", "italic", "oblique", "thin", "light", "black", "narrow", "condensed")
 
-
-def _pick_regular_face(matches: list[Path]) -> Path:
-    """Prefer the regular upright face over Bold/Italic/Oblique/display cuts."""
-    for path in matches:
-        stem = path.stem.lower().replace(" ", "").replace("-", "")
-        if not any(marker in stem for marker in _DISPLAY_FACE_MARKERS):
-            return path
-    return matches[0]
-
+# Joined compound stems such as BoldItalic/BoldIt/SemiBoldOblique carry the
+# weight stem as a prefix plus one of these suffixes, all in a single token.
+_ITALIC_COMPOUND_SUFFIXES = ("italic", "oblique", "it")
 
 _WEIGHT_FILE_HINTS = {
     100: "thin",
@@ -1442,8 +1437,113 @@ _WEIGHT_FILE_HINTS = {
 }
 
 
+def _stem_tokens(path: Path) -> tuple[str, ...]:
+    """Stem split into lowercase tokens on non-alphanumeric separators.
+
+    Weight/style matching is anchored to these tokens, never to raw
+    substrings: 'bold' must not match SemiBold or ExtraBold, and 'light'
+    must not match ExtraLight.
+    """
+    return tuple(token for token in re.split(r"[^0-9a-z]+", path.stem.lower()) if token)
+
+
+def _token_has_stem(token: str, stem: str) -> bool:
+    """The token IS the stem ('bold'), or the stem plus an italic compound
+    suffix ('bolditalic', 'boldit'). Prefix-anchored, so 'semibold' never
+    matches a 'bold' stem."""
+    if token == stem:
+        return True
+    return token.startswith(stem) and token[len(stem):] in _ITALIC_COMPOUND_SUFFIXES
+
+
+def _face_weight(path: Path) -> int:
+    """The 100-900 weight a file name declares; unlabeled faces count as
+    Regular (400)."""
+    tokens = _stem_tokens(path)
+    for face_weight, stem in _WEIGHT_FILE_HINTS.items():
+        if any(_token_has_stem(token, stem) for token in tokens):
+            return face_weight
+    return 400
+
+
+def _italic_cut(tokens: tuple[str, ...]) -> bool:
+    """Italic/oblique axis: style twins must lose to the upright face before
+    the name tie-break ever runs (DejaVuSansMono-Oblique.ttf sorts before
+    DejaVuSansMono.ttf)."""
+    return any(token.endswith(_ITALIC_COMPOUND_SUFFIXES) for token in tokens)
+
+
+def _display_cut(tokens: tuple[str, ...]) -> bool:
+    """Display-cut axis (Bold/Thin/Black/Condensed stems) for the regular-face
+    preference."""
+    return any(
+        _token_has_stem(token, marker)
+        for token in tokens
+        for marker in _DISPLAY_FACE_MARKERS
+    )
+
+
+def _normalized_stem(path: Path) -> str:
+    return path.stem.lower().replace(" ", "").replace("-", "").replace("_", "")
+
+
+def _pick_regular_face(matches: list[Path], *, family_stem: str = "") -> Path:
+    """Prefer the regular upright face over Bold/Italic/Oblique/display cuts.
+
+    Deterministic: the pick is a min() over an (italic, display, not-bare,
+    name) key, so the result never depends on the caller's candidate (rglob)
+    order. ``family_stem`` (the normalized requested family) ranks the bare
+    family file — the face with no style token at all — ahead of same-weight
+    stylistic siblings such as a -Fill twin.
+    """
+    def plainness(path: Path):
+        tokens = _stem_tokens(path)
+        bare = bool(family_stem) and _normalized_stem(path) == family_stem
+        return (
+            _italic_cut(tokens),
+            _display_cut(tokens),
+            not bare,
+            path.name.lower(),
+            str(path),
+        )
+
+    return min(matches, key=plainness)
+
+
+def _pick_nearest_weight_face(matches: list[Path], weight: int, *, family_stem: str = "") -> Path:
+    """Nearest available weight when the requested one has no face.
+
+    Explicit policy: closest by absolute weight distance, exact ties resolve
+    to the lighter face, then to the upright (non-italic) face, then to the
+    bare family file, and the lower-cased file name is the final order —
+    never a silent Regular fallback and never rglob order.
+    """
+    target = int(weight) if weight else 400
+
+    def distance(path: Path):
+        tokens = _stem_tokens(path)
+        face_weight = _face_weight(path)
+        bare = bool(family_stem) and _normalized_stem(path) == family_stem
+        return (
+            abs(face_weight - target),
+            face_weight,
+            _italic_cut(tokens),
+            _display_cut(tokens),
+            not bare,
+            path.name.lower(),
+            str(path),
+        )
+
+    return min(matches, key=distance)
+
+
 def _resolve_system_font_path(family: str, weight: int = 400) -> str:
     wanted = (family.strip() or "Comic Mono").lower().replace(" ", "")
+    # The pickers bare-match against `_normalized_stem` (spaces, hyphens,
+    # and underscores stripped), so the family stem they receive must be
+    # normalized the same way — otherwise a "Weight-Fixture"-style request
+    # can never bare-match its plain family file.
+    bare_stem = wanted.replace("-", "").replace("_", "")
     is_mono_request = any(hint in wanted for hint in _MONO_FAMILY_HINTS)
     family_fallbacks = (
         _MONO_FALLBACK_PATTERNS if is_mono_request
@@ -1495,11 +1595,11 @@ def _resolve_system_font_path(family: str, weight: int = 400) -> str:
                 hinted = [
                     path
                     for path in matches
-                    if hint in path.stem.lower().replace(" ", "").replace("-", "").replace("_", "")
+                    if any(_token_has_stem(token, hint) for token in _stem_tokens(path))
                 ]
                 if hinted:
-                    return str(_pick_regular_face(hinted))
-            return str(_pick_regular_face(matches))
+                    return str(_pick_regular_face(hinted, family_stem=bare_stem))
+            return str(_pick_nearest_weight_face(matches, weight, family_stem=bare_stem))
     if candidates:
         return str(candidates[0])
     return ""
