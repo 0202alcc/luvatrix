@@ -590,6 +590,18 @@ pub(crate) fn split_text_nodes(frame: &SceneFrame) -> (SceneFrame, Vec<(&SceneNo
 pub(crate) fn instance_descriptor() -> wgpu::InstanceDescriptor {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = wgpu::Backends::PRIMARY;
+    #[cfg(target_os = "ios")]
+    {
+        // The iOS simulator's MTLSimDevice *aborts the process* on wgpu 31's
+        // render-ICB capability probe (newIndirectCommandBuffer asserts
+        // 'not supported in the simulator'); wgpu's own probe exclusion is
+        // name-based ('virtual') and the simulator's device name does not
+        // carry it. STRICT_WEBGPU_COMPLIANCE is wgpu's documented knob that
+        // skips the probe entirely. The ICB lowering only affects
+        // multi-draw, which the scene pass never uses, so no lane's
+        // rendering changes; real devices are unaffected.
+        descriptor.flags |= wgpu::InstanceFlags::STRICT_WEBGPU_COMPLIANCE;
+    }
     descriptor
 }
 
