@@ -589,6 +589,60 @@ class Rust11ShellContractTests(unittest.TestCase):
             "FFL boundary: font bytes are app-embedded at build time, never committed",
         )
 
+    def _runtime_view_source(self) -> str:
+        return (
+            ROOT
+            / "android"
+            / "app"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "luvatrix"
+            / "app"
+            / "LuvatrixRuntimeView.kt"
+        ).read_text(encoding="utf-8")
+
+    def test_kotlin_runtime_view_replays_presentation_state_across_recreation(self) -> None:
+        source = self._runtime_view_source()
+        # The replay contract (the Bugbot finding-1 fix, blocking in
+        # substance): a runtime recreation on a surface-size change —
+        # rotation, split-screen, multi-window resize — must restore every
+        # presentation source instead of blanking the view.
+        # - The latest scene document is durable: queued while no runtime is
+        #   ready (never dropped with a bare log) and replayed after every
+        #   recreation.
+        self.assertIn("lastDocument", source)
+        self.assertIn("scene document queued", source)
+        self.assertIn("nativePresentDocument(handle, replay", source)
+        # - Assets registered through the view survive recreation: they are
+        #   recorded durably and re-registered on every fresh handle (the
+        #   runtime fails closed on missing assets, so losing them wedges
+        #   image-bearing documents).
+        self.assertIn("registeredAssets", source)
+        self.assertIn("nativeSetAsset(handle, imageId", source)
+        # - Fonts live in a durable queue that re-applies to every handle;
+        #   the queue is never cleared (the old pending list vanished on
+        #   recreation).
+        self.assertIn("fontQueue", source)
+        self.assertNotIn("pendingFonts", source)
+        # - The retained content-offset revision rides along with the
+        #   replay, so a scrolled view restores its scroll.
+        self.assertIn("lastTransform", source)
+        self.assertIn("nativeSetContentOffset(handle, x, y", source)
+
+    def test_kotlin_runtime_view_refreshes_checksum_on_transform_revisions(self) -> None:
+        source = self._runtime_view_source()
+        # The Bugbot finding-2 fix: after a retained content-offset
+        # revision, lastChecksum must describe the presented frame — the
+        # transform path refreshes it like the document path does.
+        transform_body = source.split("fun presentSceneTransform(", 1)[1].split("\n    }", 1)[0]
+        self.assertIn(
+            "lastChecksum = LuvatrixRuntimeLib.nativeChecksum(runtimeHandle)",
+            transform_body,
+            "presentSceneTransform must refresh the parity-evidence checksum",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
