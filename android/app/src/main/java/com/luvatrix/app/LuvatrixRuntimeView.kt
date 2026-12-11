@@ -22,6 +22,13 @@ import android.view.SurfaceView
  * app embeds in its own assets (the FFL boundary — never a download, so
  * this view has no network surface at all).
  *
+ * Presentation state is durable across runtime recreation: a surface-size
+ * change (rotation, split-screen, multi-window) destroys and rebuilds the
+ * runtime handle, and every source — the latest scene document, its
+ * retained content-offset revision, registered assets, and the font
+ * queue — re-applies to the fresh handle, so a lifecycle change never
+ * blanks the view or wedges asset-bearing documents.
+ *
  * The legacy LuvatrixVulkanView (the C++ renderer path) is untouched; it
  * retires in this row's follow-up removal PR, never silently here.
  */
@@ -40,7 +47,20 @@ class LuvatrixRuntimeView @JvmOverloads constructor(
     private var runtimeHeight: Int = 0
     private var frameBitmap: Bitmap? = null
     private var frameBuffer: ByteArray? = null
-    private var pendingFonts: MutableList<Pair<String, ByteArray>> = mutableListOf()
+
+    // Durable presentation state — the replay contract (survives runtime
+    // recreation; applied to every fresh handle):
+    // - the latest scene document (queued while no runtime is ready,
+    //   replayed after every recreation);
+    // - the retained content-offset revision that followed it;
+    // - registered asset payloads (the runtime fails closed on missing
+    //   assets, so these must outlive the handle);
+    // - the font queue (the durable source of truth — never cleared).
+    private var lastDocument: ByteArray? = null
+    private var lastTransform: Triple<Int, Double, Double>? = null
+    private val registeredAssets = LinkedHashMap<String, AssetPayload>()
+    private val fontQueue = mutableListOf<Pair<String, ByteArray>>()
+    private var assetFontsLoaded: Boolean = false
     private val blitPaint = Paint()
 
     init {
@@ -63,6 +83,8 @@ class LuvatrixRuntimeView @JvmOverloads constructor(
      * The presenter contract the Python scene target duck-types on
      * (presentSceneDocument): one full scene v0 document, binary encoding
      * v1. Presenters exposing this API supersede the legacy packet path.
+     * The document is durable: queued while no runtime is ready (never
+     * dropped), and replayed whenever the runtime is recreated.
      */
     fun presentSceneDocument(
         payload: ByteArray,
@@ -72,8 +94,9 @@ class LuvatrixRuntimeView @JvmOverloads constructor(
         presentationMode: String = ""
     ) {
         synchronized(renderLock) {
+            lastDocument = payload
             if (runtimeHandle == 0L) {
-                Log.w(TAG, "scene document dropped: runtime not ready (revision=$revision)")
+                Log.i(TAG, "scene document queued; runtime not ready yet (revision=$revision)")
                 return
             }
             if (!LuvatrixRuntimeLib.nativePresentDocument(runtimeHandle, payload)) {
@@ -88,7 +111,10 @@ class LuvatrixRuntimeView @JvmOverloads constructor(
 
     /**
      * The retained content-offset revision: transform-only, the runtime
-     * re-renders the retained batch without rebuilding geometry.
+     * re-renders the retained batch without rebuilding geometry. The
+     * revision is durable and re-applies after runtime recreation, and the
+     * parity-evidence checksum refreshes so it always describes the
+     * presented frame.
      */
     fun presentSceneTransform(revision: Int, contentOffsetX: Double, contentOffsetY: Double) {
         synchronized(renderLock) {
@@ -97,15 +123,22 @@ class LuvatrixRuntimeView @JvmOverloads constructor(
                 Log.w(TAG, "scene transform failed (revision=$revision): ${LuvatrixRuntimeLib.nativeLastError()}")
                 return
             }
+            lastTransform = Triple(revision, contentOffsetX, contentOffsetY)
+            lastChecksum = LuvatrixRuntimeLib.nativeChecksum(runtimeHandle)
             framesPresented += 1
             blitFrameLocked()
         }
     }
 
-    /** Insert or replace one asset payload (bytes stay in the runtime's table). */
+    /**
+     * Insert or replace one asset payload (bytes stay in the runtime's
+     * table). The registration is durable: it re-applies to every fresh
+     * runtime handle, so recreation never wedges image-bearing documents.
+     */
     fun setSceneAsset(imageId: String, width: Int, height: Int, rgba: ByteArray): Boolean {
         synchronized(renderLock) {
-            if (runtimeHandle == 0L) return false
+            registeredAssets[imageId] = AssetPayload(width, height, rgba)
+            if (runtimeHandle == 0L) return true
             return LuvatrixRuntimeLib.nativeSetAsset(runtimeHandle, imageId, width, height, rgba)
         }
     }
@@ -118,7 +151,9 @@ class LuvatrixRuntimeView @JvmOverloads constructor(
         }
     }
 
-    /** Stop the runtime; presenting again requires a new surface. */
+    /** Stop the runtime; presenting again requires a new surface. The
+     * durable presentation state (document, offset, assets, fonts) stays
+     * and re-applies to the next runtime. */
     fun stopRuntime() {
         synchronized(renderLock) {
             destroyRuntimeLocked()
@@ -140,13 +175,34 @@ class LuvatrixRuntimeView @JvmOverloads constructor(
             runtimeHeight = height
             frameBuffer = ByteArray(width * height * 4)
             frameBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            // App-embedded fonts (FFL): register the pending set now that a
-            // handle exists, then the app's assets at first use.
-            loadFontsFromAssets()
-            for ((name, bytes) in pendingFonts) {
+            // App-embedded fonts (FFL) enqueue once; the queue is the
+            // durable source that re-applies to every handle.
+            if (!assetFontsLoaded) {
+                loadFontsFromAssets()
+                assetFontsLoaded = true
+            }
+            // Re-apply the durable presentation state to the fresh runtime:
+            // fonts, assets, the retained offset revision, and the latest
+            // scene document — a surface-size change (rotation,
+            // split-screen, multi-window) never blanks the view.
+            for ((name, bytes) in fontQueue) {
                 LuvatrixRuntimeLib.nativeAddFontBytes(handle, name, bytes)
             }
-            pendingFonts.clear()
+            for ((imageId, asset) in registeredAssets) {
+                LuvatrixRuntimeLib.nativeSetAsset(handle, imageId, asset.width, asset.height, asset.rgba)
+            }
+            val replay = lastDocument
+            if (replay != null) {
+                if (LuvatrixRuntimeLib.nativePresentDocument(handle, replay)) {
+                    lastTransform?.let { (_, x, y) ->
+                        LuvatrixRuntimeLib.nativeSetContentOffset(handle, x, y)
+                    }
+                    lastChecksum = LuvatrixRuntimeLib.nativeChecksum(handle)
+                    blitFrameLocked()
+                } else {
+                    Log.w(TAG, "scene replay after runtime recreation failed: ${LuvatrixRuntimeLib.nativeLastError()}")
+                }
+            }
             Log.i(TAG, "rust runtime ready on ${LuvatrixRuntimeLib.nativeAdapterName(handle)} (w=$width h=$height)")
         }
     }
@@ -168,30 +224,27 @@ class LuvatrixRuntimeView @JvmOverloads constructor(
     }
 
     /**
-     * Register one app-embedded font by bytes. If the runtime is not up
-     * yet, the bytes queue and apply on creation (the FFL path is the
-     * only font source — never paths, never downloads).
+     * Register one app-embedded font by bytes (the FFL path — the only
+     * font source: never paths, never downloads). The registration joins
+     * the durable font queue, so it re-applies to every runtime handle.
      */
     fun addFontBytes(name: String, bytes: ByteArray) {
         synchronized(renderLock) {
-            if (runtimeHandle == 0L) {
-                pendingFonts.add(name to bytes)
-            } else {
+            fontQueue.add(name to bytes)
+            if (runtimeHandle != 0L) {
                 LuvatrixRuntimeLib.nativeAddFontBytes(runtimeHandle, name, bytes)
             }
         }
     }
 
     private fun loadFontsFromAssets() {
-        val handle = runtimeHandle
-        if (handle == 0L) return
         try {
             val entries = context.assets.list("") ?: return
             for (entry in entries) {
                 val lower = entry.lowercase()
                 if (!lower.endsWith(".ttf") && !lower.endsWith(".otf")) continue
                 val bytes = context.assets.open(entry).use { it.readBytes() }
-                LuvatrixRuntimeLib.nativeAddFontBytes(handle, entry, bytes)
+                addFontBytes(entry, bytes)
                 Log.i(TAG, "embedded font registered from app assets: $entry")
             }
         } catch (exc: Throwable) {
@@ -230,6 +283,8 @@ class LuvatrixRuntimeView @JvmOverloads constructor(
             holder.unlockCanvasAndPost(canvas)
         }
     }
+
+    private class AssetPayload(val width: Int, val height: Int, val rgba: ByteArray)
 
     companion object {
         private const val TAG = "LuvatrixRuntime"
