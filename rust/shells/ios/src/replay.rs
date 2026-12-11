@@ -56,24 +56,27 @@ pub struct ReplayDivergence {
 
 /// Drive a step list through the shell's dispatch path, asserting every
 /// step's executed actions equal the golden's expectation. Physical
-/// coordinates come from multiplying each step's logical coordinates by
-/// `scale` and feeding them through `geometry` — the same mapping the
-/// real surface uses. Returns the pass's evidence, or the first
+/// coordinates come from the geometry's own per-axis logical→physical
+/// mapping — the same mapping the real surface's rendered content uses.
+/// Returns the pass's evidence, or the first
 /// divergence (the smoke lanes fail loudly on it, never on a mismatched
 /// count alone).
 pub fn drive_replay(
     shell: &mut crate::shell::SceneShell,
     geometry: &crate::SurfaceGeometry,
     steps: &[ReplayStep],
-    scale: f64,
 ) -> Result<ReplayEvidence, ReplayDivergence> {
     let mut executed = 0usize;
     let mut revisions = 1i64;
     for (index, step) in steps.iter().enumerate() {
+        // Per-axis logical→physical through the geometry itself: scripted
+        // taps land where the rendered content sits on ANY surface,
+        // including screens whose aspect differs from the frame's.
+        let (x, y) = geometry.logical_to_physical(step.x, step.y);
         let event = match &step.phase {
-            ReplayPhase::Down => geometry.pointer_down(step.x * scale, step.y * scale),
-            ReplayPhase::Up => geometry.pointer_up(step.x * scale, step.y * scale),
-            ReplayPhase::Move => geometry.pointer_move(step.x * scale, step.y * scale),
+            ReplayPhase::Down => geometry.pointer_down(x, y),
+            ReplayPhase::Up => geometry.pointer_up(x, y),
+            ReplayPhase::Move => geometry.pointer_move(x, y),
             ReplayPhase::Key(key) => {
                 luvatrix_runtime::InteractionEvent::KeyDown { key: key.clone() }
             }

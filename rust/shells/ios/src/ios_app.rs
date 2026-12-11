@@ -231,13 +231,11 @@ impl ShellApp {
             frame.logical_width.max(1) as f64,
             frame.logical_height.max(1) as f64,
         );
-        let scale = f64::from(geometry.physical.0) / geometry.logical.0;
         let (replay_state, executed, revisions) = if self.args.replay {
             match crate::replay::drive_replay(
                 &mut shell,
                 &geometry,
                 &crate::replay::assistant_golden_sequence(),
-                scale,
             ) {
                 Ok(evidence) => ("ok", evidence.executed, evidence.revisions),
                 Err(divergence) => {
@@ -285,15 +283,16 @@ impl ShellApp {
     fn replay_event(&self, index: usize) -> Option<luvatrix_runtime::InteractionEvent> {
         let geometry = self.geometry.as_ref()?;
         let step = assistant_golden_sequence().get(index)?.clone();
-        // The golden coordinates are logical; feed them at the surface's
-        // real scale so the mapping is exercised (a real iPhone surface is
-        // ~3x — and the CI parity reference renders at the same window
-        // size to make digests comparable).
-        let scale = geometry.physical.0 as f64 / geometry.logical.0;
+        // The golden coordinates are logical; the geometry's per-axis
+        // logical→physical mapping puts them where the rendered content
+        // sits on any surface (a real iPhone screen's aspect can differ
+        // from the scene frame's — the full-render and shell-only lanes
+        // share this contract).
+        let (x, y) = geometry.logical_to_physical(step.x, step.y);
         Some(match &step.phase {
-            ReplayPhase::Down => geometry.pointer_down(step.x * scale, step.y * scale),
-            ReplayPhase::Up => geometry.pointer_up(step.x * scale, step.y * scale),
-            ReplayPhase::Move => geometry.pointer_move(step.x * scale, step.y * scale),
+            ReplayPhase::Down => geometry.pointer_down(x, y),
+            ReplayPhase::Up => geometry.pointer_up(x, y),
+            ReplayPhase::Move => geometry.pointer_move(x, y),
             ReplayPhase::Key(key) => {
                 luvatrix_runtime::InteractionEvent::KeyDown { key: key.clone() }
             }

@@ -40,6 +40,20 @@ impl SurfaceGeometry {
         )
     }
 
+    /// Map a logical-space point into the surface's physical space
+    /// (per-axis, the exact inverse of `to_logical`) — replay drivers
+    /// feed scripted logical taps through this so they land where the
+    /// rendered content sits on any surface, including screens whose
+    /// aspect ratio differs from the scene frame's (a real iPhone's
+    /// 1206x2334 screen against a 390x844 frame).
+    pub fn logical_to_physical(&self, x: f64, y: f64) -> (f64, f64) {
+        let (pw, ph) = self.physical;
+        (
+            x * f64::from(pw) / self.logical.0,
+            y * f64::from(ph) / self.logical.1,
+        )
+    }
+
     /// A pointer-down event for a physical-space point.
     pub fn pointer_down(&self, x: f64, y: f64) -> InteractionEvent {
         let (x, y) = self.to_logical(x, y);

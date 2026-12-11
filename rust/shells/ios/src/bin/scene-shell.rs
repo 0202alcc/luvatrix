@@ -199,12 +199,12 @@ fn main() -> ExitCode {
             frame.logical_width.max(1) as f64,
             frame.logical_height.max(1) as f64,
         );
-        let scale = f64::from(args.width) / frame.logical_width.max(1) as f64;
         for (index, step) in assistant_golden_sequence().iter().enumerate() {
+            let (x, y) = geometry.logical_to_physical(step.x, step.y);
             let event = match &step.phase {
-                ReplayPhase::Down => geometry.pointer_down(step.x * scale, step.y * scale),
-                ReplayPhase::Up => geometry.pointer_up(step.x * scale, step.y * scale),
-                ReplayPhase::Move => geometry.pointer_move(step.x * scale, step.y * scale),
+                ReplayPhase::Down => geometry.pointer_down(x, y),
+                ReplayPhase::Up => geometry.pointer_up(x, y),
+                ReplayPhase::Move => geometry.pointer_move(x, y),
                 ReplayPhase::Key(key) => {
                     luvatrix_runtime::InteractionEvent::KeyDown { key: key.clone() }
                 }
