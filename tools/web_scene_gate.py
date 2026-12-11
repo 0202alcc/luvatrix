@@ -347,14 +347,22 @@ def prepare_gate_input(
             )
             payloads.append((safe, width, height, rgba_array.tobytes()))
     surviving_nodes = []
-    position = 0
-    for wire_node in scene_payload["frame"]["nodes"]:
-        if wire_node.get("type") == "image":
-            if position in payload_keys:
-                wire_node["image_id"] = payload_keys[position]
+    # One loop, one position scale: the wire nodes serialize from the
+    # same node list (stroke substitution preserves order and count), so
+    # each wire node pairs with its own frame node — payload-backed
+    # images keep the synthetic id carrying THEIR payload, payload-less
+    # image nodes drop (the bridge contract), and the two scales can
+    # never diverge (the RUST-12 Bugbot HIGH finding: keying payloads by
+    # global node index while counting image ordinals silently dropped
+    # and cross-wired assets).
+    for global_index, (wire_node, source_node) in enumerate(
+        zip(scene_payload["frame"]["nodes"], frame.nodes, strict=True)
+    ):
+        if isinstance(source_node, ImageNode):
+            synthetic = payload_keys.get(global_index)
+            if synthetic is not None:
+                wire_node["image_id"] = synthetic
                 surviving_nodes.append(wire_node)
-            # payload-less image nodes drop (the bridge contract)
-            position += 1
         else:
             surviving_nodes.append(wire_node)
     scene_payload["frame"]["nodes"] = surviving_nodes
