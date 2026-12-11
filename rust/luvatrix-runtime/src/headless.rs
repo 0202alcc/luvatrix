@@ -619,6 +619,43 @@ pub(crate) fn request_device(
     .map_err(|err: wgpu::RequestDeviceError| RenderError::Wgpu(err.to_string()))
 }
 
+/// The device limits the runtime requests: the wgpu defaults, clamped to
+/// the adapter's supported limits where the defaults exceed them. The
+/// known case is the iOS simulator's Metal adapter capping inter-stage
+/// shader variables at 15 against the default 16 (the RUST-10/M2 platform
+/// quirk the row's stage B anticipated); the scene and text shaders use
+/// at most 5 inter-stage locations, so the clamp changes nothing on any
+/// adapter that supports the defaults.
+#[allow(dead_code)] // wired into request_device in the green commit (red pins the contract first)
+pub(crate) fn requestable_limits(supported: &wgpu::Limits) -> wgpu::Limits {
+    todo!("RUST-10 CI-fix red: adapter-clamped requestable limits")
+}
+
+#[cfg(test)]
+mod limits_tests {
+    use super::requestable_limits;
+
+    #[test]
+    fn clamps_to_the_adapter_support_on_the_inter_stage_cap() {
+        let mut supported = wgpu::Limits::default();
+        supported.max_inter_stage_shader_variables = 15;
+        assert_eq!(
+            requestable_limits(&supported).max_inter_stage_shader_variables,
+            15,
+            "the iOS simulator's Metal adapter caps inter-stage variables at 15"
+        );
+    }
+
+    #[test]
+    fn keeps_the_defaults_where_the_adapter_supports_them() {
+        let supported = wgpu::Limits::default();
+        assert_eq!(
+            requestable_limits(&supported).max_inter_stage_shader_variables,
+            supported.max_inter_stage_shader_variables
+        );
+    }
+}
+
 pub(crate) fn create_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("luvatrix frame uniform layout"),
