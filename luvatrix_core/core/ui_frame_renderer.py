@@ -465,6 +465,7 @@ class MatrixUIFrameRenderer:
                     top_y=float(i) * float(line_h),
                     color=color,
                     letter_spacing_px=command.appearance.letter_spacing_px,
+                    font_weight=int(command.font.weight),
                 )
             return frame
         finally:
