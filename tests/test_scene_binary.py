@@ -89,16 +89,23 @@ class SceneBinaryTests(unittest.TestCase):
         self.assertEqual(decoded, frame)
 
     def test_roundtrip_covers_all_presentation_modes_and_defaults(self) -> None:
+        import dataclasses
+
         for mode in (None, "crop_fit", "preserve_aspect", "stretch"):
             with self.subTest(mode=mode):
-                frame = _full_node_frame()
-                frame.presentation_mode = mode
-                frame.retained = False
-                frame.content_offset_x = 0.0
-                frame.content_offset_y = 0.0
-                frame.nodes = tuple(
-                    node if index != 5 else TextNode("plain", x=1, y=2, color_rgba=(0, 0, 0, 255))
-                    for index, node in enumerate(frame.nodes)
+                base = _full_node_frame()
+                frame = dataclasses.replace(
+                    base,
+                    presentation_mode=mode,
+                    retained=False,
+                    content_offset_x=0.0,
+                    content_offset_y=0.0,
+                    nodes=(
+                        *base.nodes[:5],
+                        TextNode("plain", x=1, y=2, color_rgba=(0, 0, 0, 255)),
+                        base.nodes[6],
+                        base.nodes[7],
+                    ),
                 )
                 payload = dumps_document_binary(frame)
                 self.assertEqual(loads_document_binary(payload), frame)
@@ -172,14 +179,14 @@ class SceneBinaryTests(unittest.TestCase):
             loads_document_binary(bytes(payload))
 
     def test_decode_validates_semantics_like_the_json_path(self) -> None:
-        frame = _full_node_frame()
-        frame.nodes = (
-            ClearNode((0, 0, 0, 255)),
-            TextNode("bad", x=1, y=2, font_size_px=0, color_rgba=(0, 0, 0, 255)),
-        )
-        payload = dumps_document_binary(frame)
+        # The Python constructors reject invalid documents up front, so the
+        # binary-only smuggling vector is a tampered payload: patch the
+        # header's revision (fixed offset 8) to a negative value — the
+        # JSON-path validators must refuse it on decode just the same.
+        payload = bytearray(dumps_document_binary(_full_node_frame()))
+        struct.pack_into("<q", payload, 8, -1)
         with self.assertRaises(ValueError):
-            loads_document_binary(payload)
+            loads_document_binary(bytes(payload))
 
 
 if __name__ == "__main__":

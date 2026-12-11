@@ -37,6 +37,12 @@
 
 pub mod jni;
 
+// The runtime's text module, re-exported: the shell's consumers (and the
+// path-included RUST-04 probe-font test module) resolve
+// `luvatrix_runtime::text::...` through the shell crate, whose lib target
+// owns that name.
+pub use luvatrix_rt::text;
+
 use std::sync::Mutex;
 
 use luvatrix_rt::error::RenderError;

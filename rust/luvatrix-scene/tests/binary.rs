@@ -15,7 +15,9 @@
 use luvatrix_scene::binary::{
     decode_document, encode_document, BINARY_ENCODING_VERSION, HEADER_LEN, MAGIC,
 };
-use luvatrix_scene::{AlignHorizontal, AlignVertical, Rgba, SceneDocument, SceneFrame, SceneNode, ShaderKind};
+use luvatrix_scene::{
+    AlignHorizontal, AlignVertical, Rgba, SceneDocument, SceneFrame, SceneNode, ShaderKind,
+};
 
 fn frame(nodes: Vec<SceneNode>) -> SceneFrame {
     SceneFrame {
@@ -255,24 +257,19 @@ fn decode_rejects_node_count_mismatch() {
             .try_into()
             .expect("slice"),
     );
-    payload[count_offset..count_offset + 4]
-        .copy_from_slice(&(declared + 1).to_le_bytes());
+    payload[count_offset..count_offset + 4].copy_from_slice(&(declared + 1).to_le_bytes());
     assert!(decode_document(&payload).is_err());
 }
 
 #[test]
 fn decode_validates_semantics_like_the_json_path() {
     let mut document = all_node_types_document();
-    if let SceneNode::Text {
-        font_size_px, ..
-    } = &mut document.frame.nodes[5]
-    {
+    if let SceneNode::Text { font_size_px, .. } = &mut document.frame.nodes[5] {
         *font_size_px = 0.0;
     }
     let payload = encode_document(&document);
     let error = decode_document(&payload)
-        .err()
-        .expect("invalid font_size_px must be rejected on decode");
+        .expect_err("invalid font_size_px must be rejected on decode");
     assert!(error.to_string().contains("font_size_px"));
 }
 
@@ -302,8 +299,7 @@ fn encode_rejects_non_v0_documents() {
     let mut document = all_node_types_document();
     document.version = 9;
     let error = std::panic::catch_unwind(|| encode_document(&document))
-        .err()
-        .expect("encode must refuse non-v0 documents");
+        .expect_err("encode must refuse non-v0 documents");
     let message = panic_message(&error);
     assert!(
         message.contains("version") || message.contains("RUST-11"),
@@ -320,4 +316,3 @@ fn panic_message(error: &Box<dyn std::any::Any + Send>) -> String {
         "unknown panic".to_string()
     }
 }
-

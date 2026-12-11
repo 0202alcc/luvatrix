@@ -25,3 +25,8 @@ jni = "0.21"
 # Pinned to the runtime's exact wgpu so the forced-Vulkan backend selection
 # and the Backend enum the shell asserts on can never diverge.
 wgpu = "=31.0.1"
+# Same pin as the runtime's winit, plus the Android backend feature: the
+# transitive android-activity crate needs one selected to compile for
+# aarch64-linux-android (the feature is target-gated inside winit, so host
+# builds are unchanged). Feature unification applies it to the whole graph.
+winit = { version = "=0.30.11", features = ["android-native-activity"] }

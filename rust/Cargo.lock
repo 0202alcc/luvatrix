@@ -862,6 +862,7 @@ dependencies = [
  "luvatrix-runtime",
  "luvatrix-scene",
  "wgpu",
+ "winit",
 ]
 
 [[package]]

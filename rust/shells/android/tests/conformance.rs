@@ -13,24 +13,57 @@
 //!   the binary v1 wire (the Android JNI route) and must produce
 //!   byte-identical output to the M1 JSON-path lane on the same device.
 //! - **text renders through cosmic-text**: real shaping with app-embedded
-//!   font bytes (the synthetic probe font) — the 5×7 bitmap font is gone
-//!   on this path; glyph stats are the evidence.
+//!   font bytes (the proven RUST-04 probe fonts — project-authored
+//!   synthetic test data, no third-party typeface bytes, so the FFL
+//!   boundary holds) — the 5×7 bitmap font is gone on this path; glyph
+//!   stats are the evidence.
 
-mod font_probe;
+// The runtime's proven probe-font test-support module is included by path
+// so this lane shapes text with the exact fonts the RUST-04 goldens were
+// built on; its `luvatrix_runtime::text` references resolve through the
+// shell crate's public re-export (the shell's lib target owns the name).
+#[path = "../../../luvatrix-runtime/tests/common/mod.rs"]
+mod common;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use luvatrix_runtime::AndroidRuntime;
 use luvatrix_rt::HeadlessRenderer;
+use luvatrix_runtime::AndroidRuntime;
 use luvatrix_scene::binary::encode_document;
-use luvatrix_scene::{Rgba, SceneDocument, SceneFrame, SceneNode, ShaderKind};
+use luvatrix_scene::{Rgba, SceneDocument, SceneFrame, SceneNode};
 
 const WIDTH: u32 = 390;
 const HEIGHT: u32 = 844;
 
+/// The app-embedded font set (bytes + the registration names the chain
+/// policy resolves), identical on both lanes so parity is bit-exact.
+fn probe_font_sources() -> Vec<(&'static str, Vec<u8>)> {
+    let primary = common::build_probe_ttf(&common::primary_spec());
+    vec![
+        ("ProbeFamily-Regular.ttf", primary.clone()),
+        ("ProbeFamily-Bold.ttf", primary),
+        (
+            "ProbeDejaVuSans.ttf",
+            common::build_probe_ttf(&common::fallback_spec()),
+        ),
+    ]
+}
+
+fn probe_font_library() -> luvatrix_rt::text::FontLibrary {
+    let mut library = luvatrix_rt::text::FontLibrary::from_dirs(&[]);
+    for (name, bytes) in probe_font_sources() {
+        library.add_font_bytes(name, bytes);
+    }
+    library
+}
+
 fn repo_path(relative: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../").join(relative)
+    // CARGO_MANIFEST_DIR = rust/shells/android — three levels below the
+    // repository root.
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .join(relative)
 }
 
 fn bundled_scene_document() -> SceneDocument {
@@ -96,6 +129,14 @@ fn insert_assets_into_android(runtime: &AndroidRuntime, ids: &[String]) {
     }
 }
 
+fn register_probe_fonts(runtime: &AndroidRuntime) {
+    for (name, bytes) in probe_font_sources() {
+        runtime
+            .add_font_bytes(name, bytes)
+            .expect("probe font bytes must register");
+    }
+}
+
 fn distinct_colors(rgba: &[u8]) -> usize {
     rgba.chunks_exact(4)
         .map(|pixel| [pixel[0], pixel[1], pixel[2], pixel[3]])
@@ -117,14 +158,16 @@ fn bundled_scene_checksum_parity_vs_m1_json_path() {
 
     // The M1 lane: canonical JSON in through the default headless target.
     let mut m1 = HeadlessRenderer::new(WIDTH, HEIGHT).expect("headless adapter");
+    m1.set_font_library(probe_font_library());
     insert_assets_into_headless(&mut m1, &asset_ids);
     m1.present(&document).expect("M1 JSON-path present");
     let m1_checksum = m1.checksum().expect("M1 checksum");
     let m1_frame = m1.frame_rgba().expect("M1 frame readback");
 
     // The Android/Linux Vulkan lane: binary encoding v1 in through the
-    // forced-Vulkan shell runtime.
+    // forced-Vulkan shell runtime, with the same font sources registered.
     let runtime = AndroidRuntime::new(WIDTH, HEIGHT).expect("Vulkan runtime");
+    register_probe_fonts(&runtime);
     insert_assets_into_android(&runtime, &asset_ids);
     let payload = encode_document(&document);
     runtime
@@ -159,11 +202,12 @@ fn bundled_scene_checksum_parity_vs_m1_json_path() {
 
 #[test]
 fn text_renders_through_cosmic_text_with_app_font_bytes() {
+    // The probe font's glyph set: W, A, space (the RUST-04 spec).
     let text = SceneNode::Text {
-        text: "Luvatrix".to_string(),
+        text: "WA W".to_string(),
         x: 20.0,
         y: 60.0,
-        font_family: font_probe::FAMILY.to_string(),
+        font_family: common::PRIMARY_FAMILY.to_string(),
         font_size_px: 24.0,
         color_rgba: Rgba(255, 255, 255, 255),
         z_index: 0,
@@ -208,12 +252,7 @@ fn text_renders_through_cosmic_text_with_app_font_bytes() {
         .expect_err("text nodes without font sources must fail");
 
     // The app-embedded FFL path: font bytes in, cosmic-text shaping out.
-    runtime
-        .add_font_bytes(
-            &format!("{}-Regular.ttf", font_probe::FAMILY),
-            font_probe::probe_ttf(),
-        )
-        .expect("font bytes must register");
+    register_probe_fonts(&runtime);
     runtime
         .present_document_binary(&payload)
         .expect("text present");
@@ -272,14 +311,12 @@ fn retained_offset_transform_is_geometry_preserving() {
                     stroke_rgba: Rgba(0, 0, 0, 0),
                     stroke_width: 0.0,
                 },
-                SceneNode::ShaderRect {
+                SceneNode::Rect {
                     x: 5.0,
                     y: 500.0,
                     width: 380.0,
                     height: 80.0,
-                    shader: ShaderKind::FullSuiteBackground,
                     color_rgba: Rgba(10, 12, 16, 255),
-                    uniforms: vec![0.25, 1.0, 40.0],
                     z_index: 1,
                 },
             ],
@@ -328,6 +365,7 @@ fn retained_offset_transform_is_geometry_preserving() {
 #[test]
 fn frame_readback_validates_buffer_bounds() {
     let runtime = AndroidRuntime::new(WIDTH, HEIGHT).expect("Vulkan runtime");
+    register_probe_fonts(&runtime);
     let mut document = bundled_scene_document();
     let asset_ids = remap_asset_ids(&mut document);
     insert_assets_into_android(&runtime, &asset_ids);
@@ -359,7 +397,9 @@ fn malformed_document_payloads_fail_closed() {
     insert_assets_into_android(&runtime, &asset_ids);
     let payload = encode_document(&document);
     assert!(
-        runtime.present_document_binary(&payload[..payload.len() / 2]).is_err(),
+        runtime
+            .present_document_binary(&payload[..payload.len() / 2])
+            .is_err(),
         "truncated payloads must be rejected"
     );
 }

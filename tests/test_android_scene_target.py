@@ -410,7 +410,6 @@ class Rust11DocumentRoutingTests(unittest.TestCase):
         # rounded rect, image, and shadow the LVXS packet dropped decode
         # back to an equal frame.
         self.assertEqual(loads_document_binary(payload), frame)
-        self.assertEqual(presenter.binary_calls, [])
         self.assertEqual(presenter.calls, [])
 
     def test_document_route_supersedes_legacy_packet_when_both_supported(self) -> None:

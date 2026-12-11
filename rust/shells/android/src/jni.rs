@@ -260,14 +260,16 @@ pub extern "system" fn Java_com_luvatrix_app_LuvatrixRuntimeLib_nativeChecksum(
     handle: jlong,
 ) -> jlong {
     let registry = handles().lock().expect("handle registry lock");
-    with_runtime(&registry, handle, "nativeChecksum", |runtime| runtime.checksum())
-        .map(|checksum| checksum as jlong)
-        .unwrap_or(-1)
+    with_runtime(&registry, handle, "nativeChecksum", |runtime| {
+        runtime.checksum()
+    })
+    .map(|checksum| checksum as jlong)
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
 pub extern "system" fn Java_com_luvatrix_app_LuvatrixRuntimeLib_nativeFrameRgba(
-    mut env: JNIEnv,
+    env: JNIEnv,
     _class: JClass,
     handle: jlong,
     out: JByteArray,
@@ -285,10 +287,10 @@ pub extern "system" fn Java_com_luvatrix_app_LuvatrixRuntimeLib_nativeFrameRgba(
     }
     let mut destination = vec![0u8; length as usize];
     let registry = handles().lock().expect("handle registry lock");
-    if !with_runtime(&registry, handle, "nativeFrameRgba", |runtime| {
+    if with_runtime(&registry, handle, "nativeFrameRgba", |runtime| {
         runtime.frame_rgba_into(&mut destination)
     })
-    .is_some()
+    .is_none()
     {
         return 0;
     }
