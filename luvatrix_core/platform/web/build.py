@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import json
+import os
 from pathlib import Path
 import shutil
 
@@ -21,9 +22,28 @@ class WebBuildResult:
     manifest: AppManifest
     index_path: Path
     manifest_json_path: Path
+    scene_runtime_mode: str | None = None
+    scene_json_path: Path | None = None
 
 
-def build_web_app(app_dir: str | Path, out_dir: str | Path) -> WebBuildResult:
+def build_web_app(
+    app_dir: str | Path,
+    out_dir: str | Path,
+    *,
+    scene_runtime: str | Path | None = None,
+) -> WebBuildResult:
+    """Build the static browser app.
+
+    The default build ships the Pyodide browser runtime (the op-code
+    command-buffer path — the D6 last resort stays the default and the
+    fallback). With ``scene_runtime`` naming the app's scene v0 bundle
+    (the RUST-09 emitted artifact, e.g. ``generated/scene.json``), the
+    Rust-runtime mode additionally ships the wasm runtime + the D6
+    fallback glue so the client renders the scene Python-free on WebGPU
+    or WebGL2, falling back to the existing Canvas2D JS renderer when
+    neither backend exists (plan D6; the op-code buffer retires
+    eventually, never silently).
+    """
     app_path = Path(app_dir).resolve()
     out_path = Path(out_dir).resolve()
     manifest = _load_web_manifest(app_path)
@@ -44,15 +64,87 @@ def build_web_app(app_dir: str | Path, out_dir: str | Path) -> WebBuildResult:
     _write_file_manifest(out_path / "py", out_path / "py_manifest.json", url_prefix="./py")
     _write_file_manifest(out_path / "app", out_path / "app_files.json", url_prefix="./app")
 
+    scene_runtime_mode = None
+    scene_json_path = None
+    if scene_runtime is not None:
+        scene_json_path = _ship_scene_runtime(app_path, out_path, scene_runtime)
+
     manifest_json_path = out_path / "app_manifest.json"
-    manifest_json_path.write_text(json.dumps(_web_manifest_payload(manifest), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    manifest_json_path.write_text(json.dumps(_web_manifest_payload(manifest, scene_runtime=scene_json_path), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    if scene_json_path is not None:
+        scene_runtime_mode = "rust"
     return WebBuildResult(
         app_dir=app_path,
         out_dir=out_path,
         manifest=manifest,
         index_path=out_path / "index.html",
         manifest_json_path=manifest_json_path,
+        scene_runtime_mode=scene_runtime_mode,
+        scene_json_path=scene_json_path,
     )
+
+
+def _ship_scene_runtime(app_path: Path, out_path: Path, scene_runtime: str | Path) -> Path:
+    """Ship the wasm runtime + the D6 fallback glue + the scene bundle.
+
+    Fail closed with an actionable hint when the scene bundle is missing
+    — a rust-mode page without a scene is never silently built. Fonts ride
+    the FFL boundary: bytes copy only from explicit ``LUVATRIX_FONT_DIRS``
+    (app-embedded at build time, never repo-vendored); no font ships when
+    the source is unset.
+    """
+    scene_source = Path(scene_runtime)
+    if not scene_source.is_absolute():
+        scene_source = app_path / scene_source
+    if not scene_source.exists():
+        raise FileNotFoundError(
+            f"scene bundle not found: {scene_source} (the rust-runtime mode ships a "
+            "scene v0 document — point --rust-runtime at the app's emitted scene.json)"
+        )
+    wasm_source = _web_wasm_bundle_dir()
+    for part in ("luvatrix_web.js", "luvatrix_web_bg.wasm"):
+        if not (wasm_source / part).exists():
+            raise FileNotFoundError(
+                f"the wasm runtime bundle is missing {wasm_source / part}; build it with: "
+                "cargo +1.95.0 build -p luvatrix-web --target wasm32-unknown-unknown "
+                "--features webgl --release && wasm-bindgen --target web --out-dir "
+                f"{wasm_source} rust/target/wasm32-unknown-unknown/release/luvatrix_web.wasm"
+            )
+    wasm_dir = out_path / "wasm"
+    wasm_dir.mkdir(exist_ok=True)
+    for part in ("luvatrix_web.js", "luvatrix_web_bg.wasm"):
+        shutil.copy2(wasm_source / part, wasm_dir / part)
+    glue_source = Path(__file__).resolve().parents[3] / "rust" / "shells" / "web" / "js" / "luvatrix-scene-runtime.js"
+    shutil.copy2(glue_source, out_path / "runtime" / "luvatrix-scene-runtime.js")
+    scene_dir = out_path / "scene"
+    scene_dir.mkdir(exist_ok=True)
+    shutil.copy2(scene_source, scene_dir / "scene.json")
+    _ship_scene_fonts(out_path)
+    return scene_dir / "scene.json"
+
+
+def _web_wasm_bundle_dir() -> Path:
+    return Path(__file__).resolve().parents[3] / "rust" / "target" / "wasm-bundle"
+
+
+def _ship_scene_fonts(out_path: Path) -> None:
+    raw = os.environ.get("LUVATRIX_FONT_DIRS", "")
+    font_dirs = [Path(part) for part in raw.split(os.pathsep) if part]
+    if not font_dirs:
+        return
+    entries = []
+    fonts_dir = out_path / "fonts"
+    for font_dir in font_dirs:
+        if not font_dir.is_dir():
+            continue
+        for font_file in sorted(font_dir.iterdir()):
+            if font_file.suffix.lower() not in {".ttf", ".otf"}:
+                continue
+            fonts_dir.mkdir(exist_ok=True)
+            shutil.copy2(font_file, fonts_dir / font_file.name)
+            entries.append({"name": font_file.name, "url": f"./fonts/{font_file.name}"})
+    if entries:
+        (fonts_dir / "fonts.json").write_text(json.dumps(entries, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def _load_web_manifest(app_path: Path) -> AppManifest:
@@ -145,8 +237,8 @@ def _write_file_manifest(root: Path, manifest_path: Path, *, url_prefix: str) ->
     manifest_path.write_text(json.dumps(entries, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def _web_manifest_payload(manifest: AppManifest) -> dict[str, object]:
-    return {
+def _web_manifest_payload(manifest: AppManifest, *, scene_runtime: Path | None = None) -> dict[str, object]:
+    payload = {
         "schema_version": WEB_BUILD_SCHEMA_VERSION,
         "app_id": manifest.app_id,
         "protocol_version": manifest.protocol_version,
@@ -166,3 +258,14 @@ def _web_manifest_payload(manifest: AppManifest) -> dict[str, object]:
         },
         "web": asdict(manifest.web),
     }
+    if scene_runtime is not None:
+        # The Rust-runtime mode: the client's renderer swaps in behind the
+        # D6 fallback chain (WebGPU -> WebGL2 -> the existing Canvas2D JS
+        # renderer, which stays the default below and the last resort).
+        payload["scene_runtime"] = {
+            "mode": "rust",
+            "scene_url": "./scene/scene.json",
+            "wasm": "./wasm/luvatrix_web.js",
+            "fonts_url": "./fonts/fonts.json",
+        }
+    return payload

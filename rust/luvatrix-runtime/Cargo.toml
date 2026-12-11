@@ -6,6 +6,12 @@ rust-version = "1.95"
 description = "Luvatrix runtime renderer core: wgpu-based scene presentation for the scene format v0"
 license = "LicenseRef-Proprietary"
 
+[features]
+# D6 fallback lane 2: the WebGL2 backend on wasm32. Target-scoped inside
+# wgpu (wgpu-core-deps-wasm), inert on native builds; enabled by the web
+# shell's wasm builds, never by the native lanes.
+webgl = ["wgpu/webgl"]
+
 [dependencies]
 luvatrix-scene = { path = "../luvatrix-scene" }
 # Pinned per RUST-03 stage B: renderer upgrades must be deliberate.
@@ -15,3 +21,10 @@ pollster = "0.4"
 cosmic-text = "0.12.1"
 ttf-parser = "0.20.0"
 fontdb = "0.16.2"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# Browser event-loop bridges for the wasm32 lane (RUST-12). All three are
+# already in the lock via wgpu's own wasm target deps — no new packages.
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
