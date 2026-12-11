@@ -349,6 +349,27 @@ fn replay_driver_drives_a_custom_sequence_through_the_mapping() {
 }
 
 #[test]
+fn replay_driver_maps_through_non_uniform_surfaces() {
+    // The real iPhone 16 Pro simulator screen (1206x2334 physical, a
+    // 402x778 logical screen) against the 390x844 scene frame: the
+    // aspect ratios differ, exactly like the on-device lane (proven on
+    // CI run 48694083866, where the scalar-scale driver diverged at
+    // step 0). The driver must map each axis through the geometry so
+    // golden taps land where the rendered content sits.
+    let mut shell = assistant_shell();
+    let geometry = SurfaceGeometry::new(1206, 2334, 390.0, 844.0);
+    let evidence = luvatrix_ios_shell::replay::drive_replay(
+        &mut shell,
+        &geometry,
+        &luvatrix_ios_shell::replay::assistant_golden_sequence(),
+        1206.0 / 390.0,
+    )
+    .expect("the goldens must replay through the mismatched-aspect surface");
+    assert_eq!(evidence.executed, 9);
+    assert_eq!(evidence.revisions, 10);
+}
+
+#[test]
 fn replay_driver_reports_divergence_with_the_step_and_both_sides() {
     // A golden that demands the wrong outcome fails loudly with the
     // step index, the executed actions, and the expectation — the smoke
