@@ -90,9 +90,13 @@ pub fn encode_document(document: &SceneDocument) -> Vec<u8> {
         document.version
     );
     // Deterministic emission order: z-sorted like the JSON path's
-    // validate step, without re-running semantic validation.
+    // validate step, without re-running semantic validation. Frames
+    // arrive pre-sorted in practice (SceneFrame construction sorts), so
+    // the already-sorted case stays O(n).
     let mut nodes = document.frame.nodes.clone();
-    nodes.sort_by_key(SceneNode::z_index);
+    if !nodes.is_sorted_by_key(SceneNode::z_index) {
+        nodes.sort_by_key(SceneNode::z_index);
+    }
 
     let mut out = Vec::with_capacity(HEADER_LEN + nodes.len() * 64);
     out.extend_from_slice(&MAGIC);
@@ -165,8 +169,12 @@ pub fn decode_document(payload: &[u8]) -> Result<SceneDocument, SceneError> {
     let content_offset_x = reader.f64("content_offset_x")?;
     let content_offset_y = reader.f64("content_offset_y")?;
     let node_count = reader.u32("node count")? as usize;
-
-    let mut nodes = Vec::with_capacity(node_count);
+    // Allocation bound (stage H): node_count is untrusted, but every node
+    // record needs at least its tag byte, so a count beyond the payload
+    // length is a lying header — the capacity is bounded by the payload
+    // size and the truncated reads below turn the lie into an error
+    // instead of an allocation amplification.
+    let mut nodes = Vec::with_capacity(node_count.min(reader.remaining()));
     for _ in 0..node_count {
         nodes.push(decode_node(&mut reader)?);
     }

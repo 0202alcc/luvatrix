@@ -268,8 +268,8 @@ fn decode_validates_semantics_like_the_json_path() {
         *font_size_px = 0.0;
     }
     let payload = encode_document(&document);
-    let error = decode_document(&payload)
-        .expect_err("invalid font_size_px must be rejected on decode");
+    let error =
+        decode_document(&payload).expect_err("invalid font_size_px must be rejected on decode");
     assert!(error.to_string().contains("font_size_px"));
 }
 
