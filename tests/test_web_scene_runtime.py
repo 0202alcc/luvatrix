@@ -1,0 +1,807 @@
+"""RUST-12: the web WASM runtime row — stage A acceptance tests.
+
+A wasm32 build of the Rust runtime (``luvatrix-runtime`` via the
+``rust/shells/web`` wasm-bindgen shell) renders scene v0 frames inside a
+real headless Chrome, gated numerically against the CPU rasterizer
+(the ``#411 compare_frames`` metric, one implementation):
+
+- the differential band (wasm lane vs CPU rasterizer on the in-repo
+  AA+shadow fixture) is the CI-enforceable gate — the frozen golden
+  bundles stay store-based via ``LUVATRIX_PARITY_GOLDENS_DIR`` (Alec's
+  Dec 10 call, recorded in RUST-09), so CI enforces gate machinery +
+  the differential band on in-repo fixtures, and the frozen-frame
+  floors run wherever the goldens dir points;
+- the D6 fallback chain is the contract: WebGPU first, then WebGL2,
+  and the existing Canvas2D JS renderer stays as the last resort —
+  never deleted, never weakened. The parity gate is fail-closed per
+  requested backend (a lane that cannot run reports itself, it never
+  silently passes), and the Canvas2D path is the production fallback,
+  not a parity lane;
+- scene + assets fetch bounded and cached: the glue enforces
+  same-origin fetches with explicit byte caps and a bounded cache;
+- stage F: the wasm bundle is scanned for secrets, asset fetch is
+  same-origin only, and no eval lives in the glue JS.
+
+The serve integration (``serve-web`` Rust-runtime mode) ships the
+app's scene bundle + assets + the wasm runtime instead of (eventually)
+the op-code buffer; the thin client's renderer swaps in behind the D6
+fallback.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+GATE_MODULE_PATH = ROOT / "tools" / "web_scene_gate.py"
+FULL_SUITE = ROOT / "examples" / "full_suite_interactive"
+GLUE_PATH = ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-scene-runtime.js"
+
+# The wasm-vs-CPU differential band on the in-repo AA+shadow fixture — the
+# same band RUST-09's rust-vs-cpu differential pins (the wasm build is the
+# same wgpu renderer; the band absorbs SDF edge antialiasing, never
+# bit-equality).
+GATE_WASM_DIFFERENTIAL_MAE_MAX = 1.75
+
+# Frozen golden bands (PR #411 frames), pinned by lane measurement on the
+# current tree (Dec 10, linux lane). The M1 reference floors
+# (mobile MAE 1.3094 / desktop 1.9095) were pinned on the METAL lane; on
+# the linux lane the NATIVE rust engine itself measures 2.11 vs the
+# mobile reference on the current tree (the figma fix-round moved the
+# frame), so the reference floors cannot gate this lane — the honest
+# wasm-lane contracts are (a) the wasm render matches the native rust
+# lane tightly and (b) the wasm-vs-cpu differential rides within the
+# native class. Measured: wasm-vs-native 0.188 (mobile) / 0.147
+# (desktop); wasm-vs-cpu 1.89 / 2.18.
+GATE_WASM_VS_NATIVE_MAE_MAX = 0.75
+GATE_WASM_GOLDENS_DIFFERENTIAL_MAE_MAX = 2.75
+
+# Fetch bounding contract (bytes) the glue enforces.
+SCENE_MAX_BYTES = 8 * 1024 * 1024
+ASSET_MAX_BYTES = 32 * 1024 * 1024
+CACHE_MAX_BYTES = 128 * 1024 * 1024
+
+
+_GATE_CACHE = None
+
+
+def _load_gate():
+    spec = importlib.util.spec_from_file_location("web_scene_gate_for_wasm", GATE_MODULE_PATH)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _gate():
+    """Lazy cached gate-module access so each missing surface fails in its
+    own test (stage A red evidence per surface, not one collection error)."""
+    global _GATE_CACHE
+    if _GATE_CACHE is None:
+        _GATE_CACHE = _load_gate()
+    return _GATE_CACHE
+
+# ── stage A fixtures ────────────────────────────────────────────────────────
+
+
+def _solid(hex_color: str, alpha: float = 1.0) -> dict[str, object]:
+    h = hex_color.lstrip("#")
+    return {
+        "type": "SOLID",
+        "visible": True,
+        "opacity": alpha,
+        "color": {
+            "r": int(h[0:2], 16) / 255.0,
+            "g": int(h[2:4], 16) / 255.0,
+            "b": int(h[4:6], 16) / 255.0,
+            "a": 1.0,
+        },
+    }
+
+
+def _differential_aa_document() -> dict[str, object]:
+    """A one-frame slice with SDF edges (the RUST-09 differential fixture
+    shape): the wasm-vs-cpu pairwise MAE is nonzero (the band absorbs the
+    AA difference) but inside the band."""
+    return {
+        "name": "Differential AA fixture",
+        "document": {
+            "id": "0:0",
+            "name": "Document",
+            "type": "DOCUMENT",
+            "children": [
+                {
+                    "id": "1:1",
+                    "name": "Fixture canvas",
+                    "type": "CANVAS",
+                    "background": [_solid("#101418")],
+                    "children": [
+                        {
+                            "id": "2:1",
+                            "name": "Gate frame",
+                            "type": "FRAME",
+                            "absoluteBoundingBox": {"x": 0, "y": 0, "width": 64, "height": 64},
+                            "relativeTransform": [[1, 0, 0], [0, 1, 0]],
+                            "fills": [_solid("#101418")],
+                            "children": [
+                                {
+                                    "id": "2:2",
+                                    "name": "Rounded card",
+                                    "type": "FRAME",
+                                    "absoluteBoundingBox": {
+                                        "x": 8, "y": 8, "width": 32, "height": 24,
+                                    },
+                                    "relativeTransform": [[1, 0, 8], [0, 1, 8]],
+                                    "fills": [_solid("#ff0000")],
+                                    "cornerRadius": 6,
+                                    "effects": [
+                                        {
+                                            "type": "DROP_SHADOW",
+                                            "visible": True,
+                                            "color": {
+                                                "r": 0.0, "g": 0.0, "b": 0.0, "a": 0.35,
+                                            },
+                                            "offset": {"x": 0, "y": 4},
+                                            "radius": 8,
+                                            "spread": -4,
+                                        }
+                                    ],
+                                    "children": [],
+                                },
+                                {
+                                    "id": "2:3",
+                                    "name": "Dot",
+                                    "type": "ELLIPSE",
+                                    "absoluteBoundingBox": {
+                                        "x": 44, "y": 40, "width": 12, "height": 12,
+                                    },
+                                    "relativeTransform": [[1, 0, 44], [0, 1, 40]],
+                                    "fills": [_solid("#48816d")],
+                                },
+                            ],
+                        }
+                    ],
+                }
+            ],
+        },
+    }
+
+
+def _minimal_scene_document() -> dict[str, object]:
+    """A minimal valid scene v0 document for build/serve integration
+    fixtures (no text, no images — no font/asset sources needed)."""
+    return {
+        "version": 0,
+        "frame": {
+            "revision": 1,
+            "logical_width": 32,
+            "logical_height": 32,
+            "display_width": 32,
+            "display_height": 32,
+            "ts_ns": 1,
+            "content_offset_x": 0.0,
+            "content_offset_y": 0.0,
+            "retained": False,
+            "nodes": [
+                {"type": "clear", "rgba": [16, 20, 24, 255]},
+                {"type": "rect", "x": 4, "y": 4, "width": 24, "height": 16, "rgba": [255, 0, 0, 255]},
+            ],
+        },
+    }
+
+
+# ── the D6 fallback chain contract ──────────────────────────────────────────
+
+
+def test_glue_declares_the_d6_fallback_chain_order():
+    """The glue's backend detection order is the D6 contract: WebGPU first,
+    then WebGL2, with the existing Canvas2D JS renderer as the last resort
+    (which stays in renderers.js — this glue only names the marker)."""
+    source = GLUE_PATH.read_text(encoding="utf-8")
+    assert "webgpu" in source
+    assert "webgl2" in source
+    assert "canvas2d" in source
+    webgpu_index = source.index("webgpu")
+    webgl2_index = source.index("webgl2")
+    assert webgpu_index < webgl2_index, "WebGPU is tried before WebGL2 (D6)"
+    assert source.count('"canvas2d"') >= 1, "the D6 last-resort marker is explicit"
+
+
+def test_glue_has_no_eval_or_function_constructor():
+    """Stage F: no eval in glue JS — neither direct eval nor the Function
+    constructor."""
+    source = GLUE_PATH.read_text(encoding="utf-8")
+    assert "eval(" not in source, "no eval( in the glue"
+    assert "new Function" not in source, "no Function constructor in the glue"
+
+
+def test_glue_enforces_same_origin_fetches():
+    """Stage F: asset/scene fetch is same-origin only — the bounded fetch
+    helper refuses cross-origin and non-http(s) URLs before any request."""
+    source = GLUE_PATH.read_text(encoding="utf-8")
+    assert "location.origin" in source, "the origin guard compares against location.origin"
+    assert "URL" in source, "the guard parses the URL (no string-prefix hacks)"
+
+
+def test_glue_declares_bounded_fetch_caps():
+    """Scene + assets fetch bounded: explicit byte caps and a bounded cache
+    live in the glue, not in page conventions."""
+    source = GLUE_PATH.read_text(encoding="utf-8")
+    assert f"{SCENE_MAX_BYTES // (1024 * 1024)} * 1024 * 1024" in source, "scene cap constant"
+    assert f"{ASSET_MAX_BYTES // (1024 * 1024)} * 1024 * 1024" in source, "asset cap constant"
+    assert f"{CACHE_MAX_BYTES // (1024 * 1024)} * 1024 * 1024" in source, "cache cap constant"
+
+
+# ── stage F: the wasm bundle secret scan ────────────────────────────────────
+
+
+def test_secret_scan_flags_planted_tokens():
+    """The scanner detects real secret shapes in wasm/JS bytes (fail on a
+    planted token, not on the scan machinery)."""
+    planted = b"const t = 'ghp_0123456789abcdefghijklmnopqrstuvwxyz12';"
+    findings = _gate().scan_bytes_for_secrets(planted)
+    assert findings, "a planted GitHub token pattern must be flagged"
+    assert any("ghp_" in finding for finding in findings)
+
+
+def test_secret_scan_flags_planted_key_material():
+    planted = b"-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----"
+    findings = _gate().scan_bytes_for_secrets(planted)
+    assert findings, "planted private-key material must be flagged"
+
+
+def test_secret_scan_passes_clean_bytes():
+    clean = b"luvatrix wasm runtime\x00scene v0 renderer\x00wgpu backend"
+    assert _gate().scan_bytes_for_secrets(clean) == []
+
+
+def test_secret_scan_ignores_env_var_names():
+    """Env variable *names* are configuration surface, not credentials."""
+    names = b"LUVATRIX_FONT_DIRS\x00LUVATRIX_PARITY_GOLDENS_DIR\x00RUST_BACKTRACE"
+    assert _gate().scan_bytes_for_secrets(names) == []
+
+
+# ── serve integration: the Rust-runtime mode ────────────────────────────────
+
+
+def test_build_web_rust_mode_ships_scene_wasm_and_glue(tmp_path: Path):
+    """The Rust-runtime mode ships the app tree plus the wasm runtime, the
+    glue, and the scene bundle — and the manifest names the mode so the
+    client renderer swaps in behind the D6 fallback."""
+    from luvatrix_core.platform.web.build import build_web_app
+
+    scene_path = tmp_path / "scene.json"
+    scene_path.write_text(json.dumps(_minimal_scene_document()), encoding="utf-8")
+    out = tmp_path / "dist"
+    result = build_web_app(FULL_SUITE, out, scene_runtime=scene_path)
+
+    assert (out / "wasm" / "luvatrix_web.js").exists(), "the wasm-bindgen glue module"
+    assert (out / "wasm" / "luvatrix_web_bg.wasm").exists(), "the wasm binary"
+    assert (out / "scene" / "scene.json").exists(), "the scene bundle"
+    assert (out / "runtime" / "luvatrix-scene-runtime.js").exists(), "the scene runtime glue"
+    payload = json.loads((out / "app_manifest.json").read_text(encoding="utf-8"))
+    assert payload["scene_runtime"]["mode"] == "rust"
+    assert payload["scene_runtime"]["scene_url"] == "./scene/scene.json"
+    assert result.scene_runtime_mode == "rust"
+
+
+def test_build_web_default_mode_is_unchanged(tmp_path: Path):
+    """Without the Rust-runtime opt-in the build ships exactly what it
+    always shipped — the op-code buffer path stays the default and the
+    D6 last resort stays intact."""
+    from luvatrix_core.platform.web.build import build_web_app
+
+    out = tmp_path / "dist"
+    result = build_web_app(FULL_SUITE, out)
+    assert not (out / "wasm").exists(), "no wasm payload in the default mode"
+    assert not (out / "scene").exists(), "no scene bundle in the default mode"
+    assert (out / "runtime" / "renderers.js").exists(), "the Canvas2D JS renderer stays"
+    assert result.scene_runtime_mode is None
+    payload = json.loads((out / "app_manifest.json").read_text(encoding="utf-8"))
+    assert "scene_runtime" not in payload
+
+
+def test_build_web_rust_mode_requires_a_scene_bundle(tmp_path: Path):
+    """Fail closed with an actionable hint when the declared scene bundle
+    is missing — never an empty rust-mode page."""
+    from luvatrix_core.platform.web.build import build_web_app
+
+    with pytest.raises(FileNotFoundError, match="scene bundle"):
+        build_web_app(FULL_SUITE, tmp_path / "dist", scene_runtime=tmp_path / "nope.json")
+
+
+def test_build_web_rust_mode_ships_fonts_from_explicit_dirs(tmp_path: Path, monkeypatch):
+    """Fonts ride the FFL boundary: the Rust mode copies fonts from the
+    explicit ``LUVATRIX_FONT_DIRS`` (app-embedded at build time, never
+    repo-vendored) and nothing when the dir is unset."""
+    from luvatrix_core.platform.web.build import build_web_app
+
+    font_dir = tmp_path / "fonts"
+    font_dir.mkdir()
+    (font_dir / "FixtureSans.ttf").write_bytes(b"\x00\x01\x00\x00fixture-font-bytes")
+    scene_path = tmp_path / "scene.json"
+    scene_path.write_text(json.dumps(_minimal_scene_document()), encoding="utf-8")
+
+    monkeypatch.setenv("LUVATRIX_FONT_DIRS", str(font_dir))
+    out = tmp_path / "dist"
+    build_web_app(FULL_SUITE, out, scene_runtime=scene_path)
+    assert (out / "fonts" / "FixtureSans.ttf").exists()
+    fonts_manifest = json.loads((out / "fonts" / "fonts.json").read_text(encoding="utf-8"))
+    assert fonts_manifest == [
+        {"name": "FixtureSans.ttf", "url": "./fonts/FixtureSans.ttf"}
+    ]
+
+    monkeypatch.setenv("LUVATRIX_FONT_DIRS", "")
+    out2 = tmp_path / "dist2"
+    build_web_app(FULL_SUITE, out2, scene_runtime=scene_path)
+    assert not (out2 / "fonts").exists(), "no font embedding without an explicit source"
+
+
+def test_serve_web_accepts_the_rust_runtime_mode():
+    """``serve-web --rust-runtime`` routes the mode through to the build
+    (the server signature carries the opt-in)."""
+    import inspect
+
+    from luvatrix_core.platform.web.server import serve_web_app
+
+    signature = inspect.signature(serve_web_app)
+    assert "scene_runtime" in signature.parameters, "the serve surface carries the mode"
+
+
+def test_serve_web_disposition_recorded():
+    """Plan section 4: serve-web-remote stays for Python-loop apps; the
+    retire decision is recorded as post-M4-parity, not taken here."""
+    source = (ROOT / "luvatrix_core" / "platform" / "web" / "server.py").read_text(
+        encoding="utf-8"
+    )
+    assert "serve-web-remote" in source
+    assert "M4" in source
+
+
+# ── gate machinery: scene preparation (no browser needed) ──────────────────
+
+
+def test_gate_prepares_the_same_document_the_cpu_lane_rasterizes():
+    """The served scene v0 JSON is exactly the document the CPU reference
+    renders — one mapped frame, two lanes, no drift."""
+    from luvatrix_core.core.figma_document import parse_figma_document
+    from luvatrix_core.core.figma_scene import map_figma_frame_to_scene
+    from luvatrix_core.core.scene_rasterizer import rasterize_scene_frame
+
+    prepared = _gate().prepare_gate_input(
+        _differential_aa_document(), "2:1", backend="webgl2"
+    )
+    parsed = parse_figma_document(_differential_aa_document())
+    frame = map_figma_frame_to_scene(parsed.find_by_id("2:1")).frame
+    reference = rasterize_scene_frame(frame)
+
+    served = json.loads(prepared.scene_document_json)
+    assert served["version"] == 0
+    assert served["frame"]["logical_width"] == 64
+    assert served["frame"]["logical_height"] == 64
+    assert reference.shape[0] == 64 and reference.shape[1] == 64
+
+
+def test_gate_input_declares_backend_and_bounding():
+    """The gate page input pins the requested backend (D6 lane evidence)
+    and the glue's byte caps so the page and the glue cannot disagree."""
+    prepared = _gate().prepare_gate_input(
+        _differential_aa_document(), "2:1", backend="webgl2"
+    )
+    assert prepared.backend == "webgl2"
+    assert prepared.width == 64
+    assert prepared.height == 64
+    assert prepared.scene_max_bytes == SCENE_MAX_BYTES
+    assert prepared.asset_max_bytes == ASSET_MAX_BYTES
+
+
+def test_gate_input_carries_asset_payloads_out_of_band():
+    """Asset payload bytes travel in .bin files referenced from the input
+    manifest — never inlined into the scene JSON (the RUST-09 contract).
+    (Shape color fields are legitimately named `rgba`; only image-node
+    payloads would violate the contract.)"""
+    document = _differential_aa_document()
+    prepared = _gate().prepare_gate_input(document, "2:1", backend="webgl2")
+    scene_json = json.loads(prepared.scene_document_json)
+    for node in scene_json["frame"]["nodes"]:
+        if node.get("type") == "image":
+            assert "rgba" not in json.dumps(node), "no payload bytes inline in image nodes"
+            assert "payload" not in json.dumps(node)
+    # The manifest wires ids -> bin files only.
+    for entry in prepared.assets:
+        assert entry["bin"].endswith(".bin")
+
+
+def _interleaved_images_document() -> dict[str, object]:
+    """A frame with images INTERLEAVED between shapes (their global node
+    indices diverge from their image ordinals — the shape the RUST-12
+    Bugbot finding is made of) plus one payload-less image."""
+    return {
+        "name": "Interleaved images fixture",
+        "document": {
+            "id": "0:0",
+            "name": "Document",
+            "type": "DOCUMENT",
+            "children": [
+                {
+                    "id": "1:1",
+                    "name": "Fixture canvas",
+                    "type": "CANVAS",
+                    "background": [_solid("#101418")],
+                    "children": [
+                        {
+                            "id": "2:1",
+                            "name": "Gate frame",
+                            "type": "FRAME",
+                            "absoluteBoundingBox": {"x": 0, "y": 0, "width": 64, "height": 64},
+                            "relativeTransform": [[1, 0, 0], [0, 1, 0]],
+                            "fills": [_solid("#101418")],
+                            "children": [
+                                {
+                                    "id": "2:2",
+                                    "name": "Blocker rect",
+                                    "type": "RECTANGLE",
+                                    "absoluteBoundingBox": {"x": 0, "y": 0, "width": 8, "height": 8},
+                                    "relativeTransform": [[1, 0, 0], [0, 1, 0]],
+                                    "fills": [_solid("#334455")],
+                                },
+                                {
+                                    "id": "2:3",
+                                    "name": "Icon A",
+                                    "type": "RECTANGLE",
+                                    "absoluteBoundingBox": {"x": 8, "y": 0, "width": 4, "height": 4},
+                                    "relativeTransform": [[1, 0, 8], [0, 1, 0]],
+                                    "fills": [],
+                                },
+                                {
+                                    "id": "2:4",
+                                    "name": "Blocker rect 2",
+                                    "type": "RECTANGLE",
+                                    "absoluteBoundingBox": {"x": 12, "y": 0, "width": 8, "height": 8},
+                                    "relativeTransform": [[1, 0, 12], [0, 1, 0]],
+                                    "fills": [_solid("#554433")],
+                                },
+                                {
+                                    "id": "2:5",
+                                    "name": "Icon B",
+                                    "type": "RECTANGLE",
+                                    "absoluteBoundingBox": {"x": 20, "y": 0, "width": 6, "height": 2},
+                                    "relativeTransform": [[1, 0, 20], [0, 1, 0]],
+                                    "fills": [],
+                                },
+                                {
+                                    "id": "2:6",
+                                    "name": "Blocker rect 3",
+                                    "type": "RECTANGLE",
+                                    "absoluteBoundingBox": {"x": 26, "y": 0, "width": 8, "height": 8},
+                                    "relativeTransform": [[1, 0, 26], [0, 1, 0]],
+                                    "fills": [_solid("#445566")],
+                                },
+                                {
+                                    "id": "2:7",
+                                    "name": "Icon with no payload",
+                                    "type": "RECTANGLE",
+                                    "absoluteBoundingBox": {"x": 34, "y": 0, "width": 4, "height": 4},
+                                    "relativeTransform": [[1, 0, 34], [0, 1, 0]],
+                                    "fills": [],
+                                },
+                            ],
+                        }
+                    ],
+                }
+            ],
+        },
+    }
+
+
+_INTERLEAVED_ASSETS = {"2:3": "icon-a.png", "2:5": "icon-b.png", "2:7": "icon-c.png"}
+
+
+def _interleaved_asset_loader(asset: str):
+    import numpy as np
+
+    if asset == "icon-a.png":
+        return np.full((4, 4, 4), [255, 0, 0, 255], dtype=np.uint8)
+    if asset == "icon-b.png":
+        return np.full((2, 6, 4), [0, 255, 0, 255], dtype=np.uint8)
+    return None  # icon-c.png: unresolvable payload -> payload-less (drops)
+
+
+def test_wire_scene_keeps_every_payload_image_with_its_own_id():
+    """The Bugbot RUST-12 HIGH pin: every payload-backed image node
+    SURVIVES the wire rewrite with the synthetic id carrying ITS OWN
+    payload — no silent drops, no cross-wiring — and payload-less image
+    nodes drop per the bridge contract. Interleaved shapes guarantee the
+    global node index and the image ordinal diverge, so a scale mismatch
+    cannot hide."""
+    prepared = _gate().prepare_gate_input(
+        _interleaved_images_document(),
+        "2:1",
+        backend="webgl2",
+        assets=_INTERLEAVED_ASSETS,
+        asset_loader=_interleaved_asset_loader,
+    )
+    wire = json.loads(prepared.scene_document_json)
+    wire_images = [n for n in wire["frame"]["nodes"] if n.get("type") == "image"]
+    manifest = {entry["id"]: entry for entry in prepared.assets}
+
+    # Both payload-backed images survive (the payload-less one drops).
+    assert len(wire_images) == 2, f"payload images must all survive, got {len(wire_images)}"
+    assert len(manifest) == 2, f"manifest holds the payload entries, got {len(manifest)}"
+
+    # Each surviving id wires to a real manifest entry with the dims of
+    # ITS OWN payload: icon-a is 4x4, icon-b is 6x2 (width x height).
+    wired = {node["image_id"]: manifest.get(node["image_id"]) for node in wire_images}
+    assert all(wired.values()), f"every wire id must resolve in the manifest: {wired}"
+    dims = {(entry["width"], entry["height"]) for entry in wired.values()}
+    assert dims == {(4, 4), (6, 2)}, f"no cross-wiring: expected icon-a 4x4 + icon-b 6x2, got {dims}"
+
+    # No cross-wiring in order either: the first wire image is icon-a's.
+    assert wire_images[0]["image_id"] == manifest_id_for_dims(manifest, 4, 4)
+
+
+def manifest_id_for_dims(manifest: dict[str, dict[str, object]], width: int, height: int) -> str:
+    for entry_id, entry in manifest.items():
+        if entry["width"] == width and entry["height"] == height:
+            return entry_id
+    raise AssertionError(f"no manifest entry {width}x{height} in {manifest}")
+
+
+def test_gate_rejects_unknown_backend():
+    """An unknown lane name is refused fail-closed — whether at input
+    preparation (the validation surface) or at the run itself."""
+    with pytest.raises(ValueError, match="teleport"):
+        _gate().prepare_gate_input(
+            _differential_aa_document(), "2:1", backend="teleport"
+        )
+    with pytest.raises(ValueError, match="teleport"):
+        _gate().run_web_scene_gate(
+            _differential_aa_document(), "2:1", backend="teleport"
+        )
+
+
+# ── the numeric gate, headless Chrome (evidence lanes) ─────────────────────
+
+
+def _chrome_available() -> bool:
+    return shutil.which("google-chrome") is not None or shutil.which("chromium") is not None
+
+
+def _wasm_toolchain_available() -> bool:
+    return shutil.which("wasm-bindgen") is not None
+
+
+@pytest.mark.skipif(not _chrome_available(), reason="headless Chrome not installed")
+@pytest.mark.skipif(not _wasm_toolchain_available(), reason="wasm-bindgen-cli not installed")
+def test_wasm_webgl2_lane_meets_the_differential_band():
+    """The wasm32 runtime renders the AA fixture inside headless Chrome on
+    the WebGL2 backend within the band vs the CPU rasterizer."""
+    result = _gate().run_web_scene_gate(
+        _differential_aa_document(), "2:1", backend="webgl2",
+        max_mae=GATE_WASM_DIFFERENTIAL_MAE_MAX,
+    )
+    assert result["differential"] is True
+    assert result["engines"] == ["wasm-webgl2", "cpu"]
+    assert 0.0 < result["metrics"]["mae"] <= GATE_WASM_DIFFERENTIAL_MAE_MAX, result["metrics"]
+    evidence = result["per_engine"]["wasm-webgl2"]
+    assert evidence["backend"] == "webgl2"
+    assert evidence["adapter"], "the wasm lane carries adapter evidence"
+    assert evidence["checksum"] > 0
+
+
+@pytest.mark.skipif(not _chrome_available(), reason="headless Chrome not installed")
+@pytest.mark.skipif(not _wasm_toolchain_available(), reason="wasm-bindgen-cli not installed")
+def test_wasm_webgpu_lane_meets_the_differential_band():
+    """The same numeric gate on the WebGPU backend (D6's first choice)."""
+    result = _gate().run_web_scene_gate(
+        _differential_aa_document(), "2:1", backend="webgpu",
+        max_mae=GATE_WASM_DIFFERENTIAL_MAE_MAX,
+    )
+    assert result["differential"] is True
+    assert result["engines"] == ["wasm-webgpu", "cpu"]
+    assert 0.0 < result["metrics"]["mae"] <= GATE_WASM_DIFFERENTIAL_MAE_MAX, result["metrics"]
+    assert result["per_engine"]["wasm-webgpu"]["backend"] == "webgpu"
+
+
+@pytest.mark.skipif(not _chrome_available(), reason="headless Chrome not installed")
+@pytest.mark.skipif(not _wasm_toolchain_available(), reason="wasm-bindgen-cli not installed")
+def test_wasm_lane_fetch_guards_are_live_in_the_browser():
+    """The same-origin and byte-cap guards are behavior, not comments: the
+    gate page runs negative probes and the run fails if they do not hold."""
+    result = _gate().run_web_scene_gate(
+        _differential_aa_document(), "2:1", backend="webgl2",
+        max_mae=GATE_WASM_DIFFERENTIAL_MAE_MAX,
+    )
+    probes = result["probes"]
+    assert probes["cross_origin_refused"] is True
+    assert probes["oversize_refused"] is True
+
+
+@pytest.mark.skipif(not _chrome_available(), reason="headless Chrome not installed")
+@pytest.mark.skipif(not _wasm_toolchain_available(), reason="wasm-bindgen-cli not installed")
+def test_wasm_lane_fails_closed_when_backend_unavailable():
+    """A requested lane that cannot run reports itself — the gate never
+    vacuously passes, and the error names the D6 fallback."""
+    document = _differential_aa_document()
+    with pytest.raises(RuntimeError, match="webgpu"):
+        _gate().run_web_scene_gate(document, "2:1", backend="webgpu", force_backend_unavailable=True)
+
+
+def test_the_committed_wasm_bundle_scans_clean():
+    """Stage F on the real artifact: the built wasm + glue carry no secret
+    shapes (env-var names and wgpu strings are fine; credentials are not)."""
+    if not _wasm_toolchain_available():
+        pytest.skip("wasm-bindgen-cli not installed")
+    bundle = _gate().build_wasm_bundle(ROOT / "rust" / "target" / "wasm-bundle-check")
+    findings = _gate().scan_wasm_bundle_for_secrets(bundle)
+    assert findings == [], findings
+
+
+# ── frozen goldens floors (env-gated; the bundle lives outside the repo) ──
+
+
+def _goldens_dir() -> Path | None:
+    raw = os.environ.get("LUVATRIX_PARITY_GOLDENS_DIR", "")
+    return Path(raw) if raw else None
+
+
+def _desktop_goldens_dir() -> Path | None:
+    """The desktop bundle lives beside the mobile bundle
+    (``goldens-desktop``); fall back to the env dir itself."""
+    bundle = _goldens_dir()
+    if bundle is None:
+        return None
+    sibling = bundle.parent / "goldens-desktop"
+    if sibling.is_dir():
+        return sibling
+    return bundle
+
+
+def _font_dirs() -> list[Path]:
+    raw = os.environ.get("LUVATRIX_FONT_DIRS", "")
+    return [Path(part) for part in raw.split(os.pathsep) if part]
+
+
+@pytest.mark.skipif(not _chrome_available(), reason="headless Chrome not installed")
+@pytest.mark.skipif(not _wasm_toolchain_available(), reason="wasm-bindgen-cli not installed")
+@pytest.mark.skipif(_goldens_dir() is None, reason="LUVATRIX_PARITY_GOLDENS_DIR not set")
+def test_frozen_golden_mobile_frame_through_the_wasm_lane():
+    """The frozen mobile golden renders through the wasm32 runtime inside
+    headless Chrome (fonts via LUVATRIX_FONT_DIRS, the FFL path — never
+    repo-vendored). The wasm-vs-cpu differential rides within the
+    goldens band; when the native bridge is built, the wasm render must
+    additionally match the native rust lane tightly (the strongest
+    parity statement — the reference floors are M1 Metal-lane pins, see
+    the band constants above)."""
+    result, frame, mapping = _run_goldens_wasm_lane("6492:42089")
+    assert 0.0 < result["metrics"]["mae"] <= GATE_WASM_GOLDENS_DIFFERENTIAL_MAE_MAX, result["metrics"]
+    _assert_wasm_matches_native_lane(result, frame, mapping)
+
+
+@pytest.mark.skipif(not _chrome_available(), reason="headless Chrome not installed")
+@pytest.mark.skipif(not _wasm_toolchain_available(), reason="wasm-bindgen-cli not installed")
+@pytest.mark.skipif(_goldens_dir() is None, reason="LUVATRIX_PARITY_GOLDENS_DIR not set")
+def test_frozen_golden_desktop_frame_through_the_wasm_lane():
+    result, frame, mapping = _run_goldens_wasm_lane("2388:41817")
+    assert 0.0 < result["metrics"]["mae"] <= GATE_WASM_GOLDENS_DIFFERENTIAL_MAE_MAX, result["metrics"]
+    _assert_wasm_matches_native_lane(result, frame, mapping)
+
+
+def _run_goldens_wasm_lane(frame_id: str):
+    bundle = _goldens_dir()
+    if frame_id == "2388:41817":
+        bundle = _desktop_goldens_dir()
+    document = json.loads((bundle / "document.json").read_text(encoding="utf-8"))
+    manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+
+    def load_asset(asset: str):
+        candidate = bundle / asset
+        if not candidate.exists():
+            candidate = ROOT / asset
+        return _gate().load_asset_rgba(candidate)
+
+    result = _gate().run_web_scene_gate(
+        document,
+        frame_id,
+        backend="webgl2",
+        assets=manifest["raster"],
+        asset_loader=load_asset,
+        font_dirs=_font_dirs(),
+        max_mae=GATE_WASM_GOLDENS_DIFFERENTIAL_MAE_MAX,
+    )
+    gate_input = _gate().prepare_gate_input(
+        document,
+        frame_id,
+        backend="webgl2",
+        assets=manifest["raster"],
+        asset_loader=load_asset,
+        font_dirs=_font_dirs(),
+    )
+    return result, gate_input.frame, None
+
+
+def _assert_wasm_matches_native_lane(result, frame, mapping):
+    """When the PyO3 bridge is built, the wasm render must match the
+    native rust lane within the pinned wasm-vs-native band — skipped
+    where the bridge is absent (CI's web job has no bridge; the goldens
+    lanes run where the store lives)."""
+    try:
+        import luvatrix_core._runtime_bridge  # noqa: F401
+    except ImportError:
+        pytest.skip("the native bridge is not built on this lane")
+    import base64
+    import importlib.util as _importlib_util
+
+    import numpy as np
+
+    spec = _importlib_util.spec_from_file_location(
+        "figma_parity_gate_for_wasm_native", ROOT / "tools" / "figma_parity_gate.py"
+    )
+    native_gate = _importlib_util.module_from_spec(spec)
+    sys.modules[spec.name] = native_gate
+    spec.loader.exec_module(native_gate)
+
+    native = native_gate.render_frame_rust(frame)
+    width, height = result["_frame_dims"]
+    wasm = np.frombuffer(base64.b64decode(result["_rgba_base64"]), dtype=np.uint8).reshape(
+        height, width, 4
+    )
+    metrics = native_gate.compare_frames(np.asarray(native.rgba), wasm)
+    assert metrics["mae"] <= GATE_WASM_VS_NATIVE_MAE_MAX, (
+        f"wasm-vs-native {metrics['mae']:.4f} > {GATE_WASM_VS_NATIVE_MAE_MAX}"
+    )
+
+
+# ── the CLI gate ────────────────────────────────────────────────────────────
+
+
+@pytest.mark.skipif(not _chrome_available(), reason="headless Chrome not installed")
+@pytest.mark.skipif(not _wasm_toolchain_available(), reason="wasm-bindgen-cli not installed")
+def test_gate_cli_gates_on_max_mae(tmp_path: Path):
+    """``--max-mae`` fails the run when the measured MAE exceeds it (same
+    contract as the figma parity gate's CLI). Guards match the
+    browser-lane tests so a missing tool skips instead of surfacing as a
+    misleading "mae" assertion failure (the RUST-12 Bugbot LOW finding)."""
+    document_path = tmp_path / "document.json"
+    document_path.write_text(json.dumps(_differential_aa_document()), encoding="utf-8")
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(GATE_MODULE_PATH),
+            "--document",
+            str(document_path),
+            "--frame-id",
+            "2:1",
+            "--backend",
+            "webgl2",
+            "--max-mae",
+            "0.0001",
+        ],
+        check=False,
+        text=True,
+        capture_output=True,
+        cwd=str(ROOT),
+    )
+    assert completed.returncode != 0, "the measured MAE (band-sized) must exceed 0.0001"
+    assert "mae" in (completed.stdout + completed.stderr).lower()
+
+
+def test_gate_cli_reports_backend_lanes_in_help():
+    completed = subprocess.run(
+        [sys.executable, str(GATE_MODULE_PATH), "--help"],
+        check=False,
+        text=True,
+        capture_output=True,
+        cwd=str(ROOT),
+    )
+    assert completed.returncode == 0
+    assert "webgpu" in completed.stdout
+    assert "webgl2" in completed.stdout

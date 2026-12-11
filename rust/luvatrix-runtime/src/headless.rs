@@ -68,92 +68,111 @@ pub struct HeadlessRenderer {
     pub(crate) last_text_stats: PresentTextStats,
 }
 
+// The browser lane replaces wgpu's panic-on-uncaptured-error default
+// with fail-closed recording: the shell surfaces the recorded error to
+// JS after each wasm operation, so a GL-device error arrives as an
+// actionable message instead of a dead wasm trap (the async promise
+// never settles after an abort).
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static WASM_UNCAPTURED_ERROR: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Take the first uncaptured wgpu device error recorded on this lane
+/// (wasm32 only). `None` means no error was recorded.
+#[cfg(target_arch = "wasm32")]
+pub fn take_wasm_uncaptured_error() -> Option<String> {
+    WASM_UNCAPTURED_ERROR.take()
+}
+
 impl HeadlessRenderer {
     /// Create a renderer for a fixed pixel size, headless (no surface).
     ///
     /// Fails with an actionable error when no adapter is available — the
-    /// headless gate never skips silently.
+    /// headless gate never skips silently. Native only in practice: the
+    /// blocking adapter/device request parks the thread, which cannot
+    /// happen on wasm32 (no blocking on the browser's single thread) —
+    /// there `connect_wasm` drives the same construction asynchronously.
     pub fn new(width: u32, height: u32) -> Result<HeadlessRenderer, RenderError> {
         if width == 0 || height == 0 {
             return Err(RenderError::Wgpu(
                 "renderer size must be non-zero".to_string(),
             ));
         }
-        let instance = wgpu::Instance::new(instance_descriptor());
-        let adapter = request_adapter(&instance, true)?;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (width, height);
+            Err(RenderError::Wgpu(
+                "HeadlessRenderer::new blocks on the native event loop; on \
+                 wasm32 use HeadlessRenderer::connect_wasm (the browser drives \
+                 the event loop)"
+                    .to_string(),
+            ))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let instance = wgpu::Instance::new(instance_descriptor());
+            let adapter = request_adapter(&instance, true)?;
+            let adapter_name = adapter.get_info().name;
+            let (device, queue) = request_device(&adapter)?;
+            Ok(build_renderer(width, height, adapter_name, device, queue))
+        }
+    }
+
+    /// The browser-lane constructor (RUST-12): the adapter/device requests
+    /// resolve through the JS event loop, then the same renderer is built
+    /// `new` builds natively. The caller owns the `instance` (its
+    /// descriptor names the D6 lane) and, for WebGL2, the canvas-backed
+    /// `compatible_surface` created from that same instance (the wgpu GL
+    /// adapter on the web enumerates against the surface's webgl2
+    /// context) — `wgpu::Backends::BROWSER_WEBGPU` needs no surface.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn connect_wasm(
+        width: u32,
+        height: u32,
+        instance: &wgpu::Instance,
+        compatible_surface: Option<&wgpu::Surface<'_>>,
+    ) -> Result<HeadlessRenderer, RenderError> {
+        if width == 0 || height == 0 {
+            return Err(RenderError::Wgpu(
+                "renderer size must be non-zero".to_string(),
+            ));
+        }
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                compatible_surface,
+                ..Default::default()
+            })
+            .await
+            .map_err(|err| RenderError::Wgpu(err.to_string()))?;
         let adapter_name = adapter.get_info().name;
-        let (device, queue) = request_device(&adapter)?;
-
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("luvatrix frame uniform"),
-            size: 16,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("luvatrix quad instances"),
-            size: (MAX_INSTANCES * INSTANCE_STRIDE as usize) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let bind_group_layout = create_bind_group_layout(&device);
-        let bind_group = create_bind_group(&device, &bind_group_layout, &uniform_buffer);
-        let pipeline = create_pipeline(&device, &bind_group_layout, OUTPUT_FORMAT);
-        let images = ImageRenderer::new(
-            device.clone(),
-            queue.clone(),
-            &bind_group_layout,
-            OUTPUT_FORMAT,
-        );
-        let shadows = ShadowRenderer::new(
-            device.clone(),
-            queue.clone(),
-            &bind_group_layout,
-            OUTPUT_FORMAT,
-        );
-
-        let output_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("luvatrix output frame"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: OUTPUT_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let output_view = output_texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-        Ok(HeadlessRenderer {
-            adapter_name,
-            width,
-            height,
-            device,
-            queue,
-            pipeline,
-            uniform_buffer,
-            instance_buffer,
-            bind_group,
-            output_texture,
-            output_view,
-            images,
-            shadows,
-            assets: AssetTable::new(),
-            asset_key_map: std::collections::HashMap::new(),
-            content_offset: (0.0, 0.0),
-            frame_logical: (width as f32, height as f32),
-            batch: None,
-            fonts: None,
-            text_pipeline: None,
-            atlas: AtlasRegistry::new(),
-            text_groups: Vec::new(),
-            last_text_stats: PresentTextStats::default(),
-        })
+        // The browser lanes request the adapter's own limits: the WebGL2
+        // adapter reports its real (lower) caps — e.g. no compute
+        // workgroups — and wgpu's default device limits would exceed them.
+        // The runtime draws with vertex/fragment passes only, so the
+        // adapter's limits are the honest ceiling (a scene that needs
+        // more fails closed with the specific limit named).
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("luvatrix runtime device"),
+                required_limits: adapter.limits(),
+                ..Default::default()
+            })
+            .await
+            .map_err(|err: wgpu::RequestDeviceError| RenderError::Wgpu(err.to_string()))?;
+        #[cfg(target_arch = "wasm32")]
+        {
+            // Fail closed, never trap: record uncaptured device errors so
+            // the shell can surface them as actionable JS errors.
+            device.on_uncaptured_error(std::sync::Arc::new(|error| {
+                WASM_UNCAPTURED_ERROR.with(|slot| {
+                    slot.borrow_mut().get_or_insert_with(|| format!("{error}"));
+                });
+            }));
+        }
+        let renderer = build_renderer(width, height, adapter_name, device, queue);
+        Ok(renderer)
     }
 
     /// Configure the font sources for text nodes. Per the FFL boundary the
@@ -378,10 +397,104 @@ impl HeadlessRenderer {
 
     /// Read the presented frame back as tight RGBA bytes (row padding from
     /// the buffer copy is unpacked).
+    ///
+    /// Native lane: the map callback is delivered by the blocking
+    /// `device.poll`. On wasm32 use `frame_rgba_wasm` — the browser event
+    /// loop drives the callback there; this method would hang, so it
+    /// fails closed there instead.
     pub fn frame_rgba(&self) -> Result<Vec<u8>, RenderError> {
         if self.batch.is_none() {
             return Err(RenderError::NotPresented);
         }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Err(RenderError::Wgpu(
+                "frame_rgba blocks on the native event loop; on wasm32 use \
+                 frame_rgba_wasm"
+                    .to_string(),
+            ))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let readback = self.copy_frame_to_readback()?;
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let slice = readback.slice(..);
+            slice.map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+            self.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .map_err(|err| RenderError::Wgpu(err.to_string()))?;
+            receiver
+                .recv()
+                .map_err(|_| RenderError::Wgpu("readback channel closed".to_string()))?
+                .map_err(|err| RenderError::Wgpu(err.to_string()))?;
+
+            let out = self.unpack_readback(&readback);
+            readback.unmap();
+            Ok(out)
+        }
+    }
+
+    /// The wasm32 readback twin (RUST-12): copy → map with a JS promise
+    /// bridge → await on the browser event loop, with a bounded
+    /// poll-driven delivery pass before the await (the WebGL2 lane's map
+    /// callback only fires from `Device::poll`; the WebGPU backend
+    /// delivers automatically from the event loop).
+    #[cfg(target_arch = "wasm32")]
+    pub async fn frame_rgba_wasm(&self) -> Result<Vec<u8>, RenderError> {
+        if self.batch.is_none() {
+            return Err(RenderError::NotPresented);
+        }
+        let readback = self.copy_frame_to_readback()?;
+        let slice = readback.slice(..);
+        let promise = js_sys::Promise::new(&mut |resolve, reject| {
+            let resolve: js_sys::Function = resolve;
+            let reject: js_sys::Function = reject;
+            slice.map_async(wgpu::MapMode::Read, move |result| {
+                let context = &wasm_bindgen::JsValue::UNDEFINED;
+                let outcome = match result {
+                    Ok(()) => resolve.call0(context),
+                    Err(ref err) => {
+                        reject.call1(context, &wasm_bindgen::JsValue::from_str(&err.to_string()))
+                    }
+                };
+                if let Err(js_error) = outcome {
+                    wasm_bindgen::throw_val(js_error);
+                }
+            });
+        });
+        // Deliver the map callback before awaiting: on the WebGL2 lane
+        // (wgpu-core) the copy submission executes synchronously under GL
+        // and one `Device::poll` fires the registered map callback; a few
+        // extra polls with microtask yields absorb slow-GPU turns. A
+        // queue-empty-gated loop would never exit here — the GL lane's
+        // poll status does not report an empty queue — so the loop is
+        // bounded and the promise is the completion signal. The WebGPU
+        // backend treats poll as a no-op (callbacks arrive automatically
+        // from the event loop) and the promise resolves while awaited.
+        for _ in 0..8 {
+            let _ = self
+                .device
+                .poll(wgpu::PollType::Poll)
+                .map_err(|err| RenderError::Wgpu(err.to_string()))?;
+            wasm_bindgen_futures::JsFuture::from(js_sys::Promise::resolve(
+                &wasm_bindgen::JsValue::UNDEFINED,
+            ))
+            .await
+            .map_err(|_| RenderError::Wgpu("event-loop yield failed".to_string()))?;
+        }
+        wasm_bindgen_futures::JsFuture::from(promise)
+            .await
+            .map_err(|_| RenderError::Wgpu("wasm frame readback map failed".to_string()))?;
+        let out = self.unpack_readback(&readback);
+        readback.unmap();
+        Ok(out)
+    }
+
+    /// Copy the presented frame into a fresh MAP_READ buffer and submit —
+    /// the shared head of both readback lanes.
+    fn copy_frame_to_readback(&self) -> Result<wgpu::Buffer, RenderError> {
         let bytes_per_row = padded_row_bytes(self.width);
         let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("luvatrix frame readback"),
@@ -416,33 +529,26 @@ impl HeadlessRenderer {
             },
         );
         self.queue.submit([encoder.finish()]);
+        Ok(readback)
+    }
 
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let slice = readback.slice(..);
-        slice.map_async(wgpu::MapMode::Read, move |result| {
-            let _ = sender.send(result);
-        });
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|err| RenderError::Wgpu(err.to_string()))?;
-        receiver
-            .recv()
-            .map_err(|_| RenderError::Wgpu("readback channel closed".to_string()))?
-            .map_err(|err| RenderError::Wgpu(err.to_string()))?;
-
+    /// Unpack the padded readback rows into tight RGBA bytes — the shared
+    /// tail of both readback lanes. Requires the buffer mapped.
+    fn unpack_readback(&self, readback: &wgpu::Buffer) -> Vec<u8> {
+        let bytes_per_row = padded_row_bytes(self.width);
         let tight_row = self.width * 4;
         let mut out = Vec::with_capacity((tight_row * self.height) as usize);
         {
-            let data = slice
+            let data = readback
+                .slice(..)
                 .get_mapped_range()
-                .map_err(|err| RenderError::Wgpu(err.to_string()))?;
+                .expect("readback buffer mapped before unpack");
             for y in 0..self.height {
                 let start = y as usize * bytes_per_row as usize;
                 out.extend_from_slice(&data[start..start + tight_row as usize]);
             }
         }
-        readback.unmap();
-        Ok(out)
+        out
     }
 
     /// FNV-1a checksum of the presented frame — the stage A golden gate.
@@ -566,6 +672,88 @@ impl HeadlessRenderer {
         }
         self.queue.submit([encoder.finish()]);
         Ok(text_draw_calls)
+    }
+}
+
+/// Shared renderer construction (native `new` and wasm `connect_wasm`
+/// build the identical GPU state — one construction path, two adapter
+/// resolution strategies).
+fn build_renderer(
+    width: u32,
+    height: u32,
+    adapter_name: String,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+) -> HeadlessRenderer {
+    let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("luvatrix frame uniform"),
+        size: 16,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("luvatrix quad instances"),
+        size: (MAX_INSTANCES * INSTANCE_STRIDE as usize) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let bind_group_layout = create_bind_group_layout(&device);
+    let bind_group = create_bind_group(&device, &bind_group_layout, &uniform_buffer);
+    let pipeline = create_pipeline(&device, &bind_group_layout, OUTPUT_FORMAT);
+    let images = ImageRenderer::new(
+        device.clone(),
+        queue.clone(),
+        &bind_group_layout,
+        OUTPUT_FORMAT,
+    );
+    let shadows = ShadowRenderer::new(
+        device.clone(),
+        queue.clone(),
+        &bind_group_layout,
+        OUTPUT_FORMAT,
+    );
+
+    let output_texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("luvatrix output frame"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: OUTPUT_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let output_view = output_texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+    HeadlessRenderer {
+        adapter_name,
+        width,
+        height,
+        device,
+        queue,
+        pipeline,
+        uniform_buffer,
+        instance_buffer,
+        bind_group,
+        output_texture,
+        output_view,
+        images,
+        shadows,
+        assets: AssetTable::new(),
+        asset_key_map: std::collections::HashMap::new(),
+        content_offset: (0.0, 0.0),
+        frame_logical: (width as f32, height as f32),
+        batch: None,
+        fonts: None,
+        text_pipeline: None,
+        atlas: AtlasRegistry::new(),
+        text_groups: Vec::new(),
+        last_text_stats: PresentTextStats::default(),
     }
 }
 

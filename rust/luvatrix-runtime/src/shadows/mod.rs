@@ -256,8 +256,16 @@ pub(crate) struct ShadowRenderer {
     cache: ShadowCache,
 }
 
-/// Blur pass parameters: two 24-byte sets padded to 256-byte alignment for
-/// the dynamic-offset bind group (horizontal at 0, vertical at 256).
+/// Blur pass parameters: sigma, taps, dir, texel, plus padding to 32
+/// bytes. WebGL2 (the D6 fallback lane) rejects uniform bindings whose
+/// size is not a multiple of 16 bytes — the downlevel
+/// `BUFFER_BINDINGS_NOT_16_BYTE_ALIGNED` flag is absent on the GL
+/// backend — so the struct pads to the multiple of 16 the wasm lane
+/// requires. Native lanes read the same fields at the same offsets.
+const BLUR_PARAMS_BYTES: u64 = 32;
+
+/// Blur pass parameter sets padded to 256-byte alignment for the
+/// dynamic-offset bind group (horizontal at 0, vertical at 256).
 const BLUR_PARAM_SET_BYTES: u64 = 256;
 
 impl ShadowRenderer {
@@ -300,7 +308,7 @@ impl ShadowRenderer {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: true,
-                        min_binding_size: wgpu::BufferSize::new(24),
+                        min_binding_size: wgpu::BufferSize::new(BLUR_PARAMS_BYTES),
                     },
                     count: None,
                 },
@@ -474,7 +482,9 @@ impl ShadowRenderer {
         self.queue
             .write_buffer(&self.silhouette_instance_buffer, 0, &instance);
 
-        // Blur params: horizontal set at 0, vertical set at 256.
+        // Blur params: horizontal set at 0, vertical set at 256. The
+        // trailing padding keeps the binding 16-byte aligned (the wasm
+        // WebGL2 lane's contract).
         let sigma = params.sigma();
         let taps = if sigma > BLUR_EPSILON {
             (3.0 * sigma).ceil().max(1.0)
@@ -483,14 +493,14 @@ impl ShadowRenderer {
         };
         let mut blur_params = vec![0u8; (BLUR_PARAM_SET_BYTES * 2) as usize];
         pack_blur_params(
-            &mut blur_params[0..24],
+            &mut blur_params[..BLUR_PARAMS_BYTES as usize],
             sigma,
             taps,
             (1.0, 0.0),
             (1.0 / f64::from(tex_width), 0.0),
         );
         pack_blur_params(
-            &mut blur_params[BLUR_PARAM_SET_BYTES as usize..][..24],
+            &mut blur_params[BLUR_PARAM_SET_BYTES as usize..][..BLUR_PARAMS_BYTES as usize],
             sigma,
             taps,
             (0.0, 1.0),
@@ -519,7 +529,7 @@ impl ShadowRenderer {
                         resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                             buffer: &self.blur_params_buffer,
                             offset: 0,
-                            size: wgpu::BufferSize::new(24),
+                            size: wgpu::BufferSize::new(BLUR_PARAMS_BYTES),
                         }),
                     },
                 ],
@@ -841,4 +851,32 @@ fn create_shadow_draw_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+#[cfg(test)]
+mod web_uniform_alignment_tests {
+    //! The wasm32 WebGL2 lane (D6 fallback lane 2) rejects uniform
+    //! bindings whose size is not a multiple of 16 bytes — found live by
+    //! the RUST-12 headless-Chrome gate: the shadow blur pipeline's
+    //! 24-byte params trapped the whole renderer (wgpu's default
+    //! uncaptured-error handler panics on the GL lane). Pinned here so
+    //! the layout contract is explicit, not incidental.
+
+    use super::BLUR_PARAMS_BYTES;
+
+    #[test]
+    fn blur_params_bytes_is_a_16_byte_multiple() {
+        assert_eq!(BLUR_PARAMS_BYTES % 16, 0);
+    }
+
+    #[test]
+    fn blur_params_pack_fits_the_binding() {
+        let mut packed = [0u8; BLUR_PARAMS_BYTES as usize];
+        super::pack_blur_params(&mut packed, 4.0, 12.0, (1.0, 0.0), (0.5, 0.0));
+        // sigma at 0, taps at 4 (little-endian f32 round-trip).
+        let sigma = f32::from_le_bytes(packed[0..4].try_into().unwrap());
+        let taps = f32::from_le_bytes(packed[4..8].try_into().unwrap());
+        assert_eq!(sigma, 4.0);
+        assert_eq!(taps, 12.0);
+    }
 }

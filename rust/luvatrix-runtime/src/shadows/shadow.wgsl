@@ -75,6 +75,10 @@ struct BlurParams {
     taps: f32,
     dir: vec2<f32>,
     texel: vec2<f32>,
+    // 16-byte alignment padding: the GL/WebGL2 lane requires uniform
+    // binding sizes to be a multiple of 16 (24 -> 32). Field offsets and
+    // the blur math are unchanged.
+    padding: vec2<f32>,
 }
 
 @group(0) @binding(0) var blur_src: texture_2d<f32>;
@@ -112,9 +116,14 @@ fn blur_fs_main(in: BlurOut) -> @location(0) vec4<f32> {
         total += weight;
         let uv = in.uv + params.dir * params.texel * f32(i);
         // Zero-padding beyond the patch edges, like np.convolve "same".
-        if (uv.x >= 0.0 && uv.x < 1.0 && uv.y >= 0.0 && uv.y < 1.0) {
-            sum += textureSample(blur_src, blur_samp, uv).r * weight;
-        }
+        // Uniform control flow only: WebGPU validation rejects
+        // textureSample inside data-dependent branches, so the sample is
+        // unconditional and out-of-bounds taps are zeroed arithmetically
+        // (identical output to the guarded form — the address mode clamps
+        // the sample, the select discards it).
+        let inside = uv.x >= 0.0 && uv.x < 1.0 && uv.y >= 0.0 && uv.y < 1.0;
+        let sample = textureSample(blur_src, blur_samp, uv).r;
+        sum += select(0.0, sample, inside) * weight;
     }
     return vec4<f32>(sum / total, 0.0, 0.0, 0.0);
 }

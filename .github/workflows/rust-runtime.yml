@@ -124,3 +124,41 @@ jobs:
       - name: Tests (MSRV)
         working-directory: rust
         run: cargo test -p luvatrix-scene
+
+  rust-web-wasm:
+    name: rust-web-wasm (wasm32 + headless Chrome gate)
+    # RUST-12: the wasm32 build of the runtime + the D6-lane numeric gate
+    # inside real headless Chrome (WebGPU and WebGL2 on SwiftShader). The
+    # frozen goldens stay store-based (Alec's Dec 10 call); this lane
+    # enforces gate machinery + the differential band on in-repo fixtures.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain + wasm32 target
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component clippy,rustfmt
+          rustup default 1.95.0
+          rustup target add wasm32-unknown-unknown --toolchain 1.95.0
+      - name: Install wasm-bindgen-cli (pinned to the crate lock)
+        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - name: Install headless Chrome (preinstalled on the image, verify + hint)
+        run: |
+          which google-chrome || which chromium || (echo "::error::headless Chrome required for the wasm lane gate" && exit 1)
+          node --version
+      - name: Format check
+        working-directory: rust
+        run: cargo fmt -p luvatrix-web -- --check
+      - name: Clippy (wasm32, the webgl feature of the D6 lane 2)
+        working-directory: rust
+        run: cargo clippy -p luvatrix-web --target wasm32-unknown-unknown --features webgl --all-targets -- -D warnings
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+      - name: Build the wasm bundle (release)
+        working-directory: rust
+        run: cargo build -p luvatrix-web --target wasm32-unknown-unknown --features webgl --release
+      - name: Wasm-bindgen --target web
+        working-directory: rust
+        run: wasm-bindgen --target web --out-dir target/wasm-bundle target/wasm32-unknown-unknown/release/luvatrix_web.wasm
+      - name: Stage A suite (differential band on both D6 lanes + security probes)
+        run: uv run --extra desktop --with pytest pytest tests/test_web_scene_runtime.py
