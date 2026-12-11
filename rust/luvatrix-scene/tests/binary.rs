@@ -307,6 +307,25 @@ fn encode_rejects_non_v0_documents() {
     );
 }
 
+#[test]
+fn decode_bounds_its_initial_allocation_to_the_payload_size() {
+    // A lying node_count on an untrusted payload must fail as an error,
+    // never as an allocation amplification: the declared count cannot
+    // exceed the payload's byte length (every node record needs at least
+    // its tag byte), and the initial capacity is bounded by that.
+    let mut payload = encode_document(&all_node_types_document());
+    let count_offset = HEADER_LEN - 4;
+    payload[count_offset..count_offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    // Header only, no node records: the declared 4-billion-node payload
+    // must come back as a truncation error.
+    let error = decode_document(&payload[..HEADER_LEN])
+        .expect_err("a lying node count must be a truncation error, not an allocation");
+    assert!(
+        error.to_string().contains("truncated"),
+        "the failure must name the truncation: {error}"
+    );
+}
+
 fn panic_message(error: &Box<dyn std::any::Any + Send>) -> String {
     if let Some(text) = error.downcast_ref::<&str>() {
         (*text).to_string()
