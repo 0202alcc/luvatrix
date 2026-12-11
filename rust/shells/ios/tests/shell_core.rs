@@ -320,13 +320,8 @@ fn replay_driver_drives_a_custom_sequence_through_the_mapping() {
         y: 180.0,
         expected: Vec::new(),
     }];
-    let first = luvatrix_ios_shell::replay::drive_replay(
-        &mut shell,
-        &geometry,
-        &steps,
-        2.0,
-    )
-    .expect("the press step is a legal no-op turn");
+    let first = luvatrix_ios_shell::replay::drive_replay(&mut shell, &geometry, &steps, 2.0)
+        .expect("the press step is a legal no-op turn");
     assert_eq!(first.executed, 0);
 
     let flip = vec![
@@ -347,13 +342,8 @@ fn replay_driver_drives_a_custom_sequence_through_the_mapping() {
             }],
         },
     ];
-    let evidence = luvatrix_ios_shell::replay::drive_replay(
-        &mut shell,
-        &geometry,
-        &flip,
-        2.0,
-    )
-    .expect("the chip click must replay through the driver");
+    let evidence = luvatrix_ios_shell::replay::drive_replay(&mut shell, &geometry, &flip, 2.0)
+        .expect("the chip click must replay through the driver");
     assert_eq!(evidence.executed, 1);
     assert_eq!(evidence.revisions, 2);
 }
@@ -365,24 +355,27 @@ fn replay_driver_reports_divergence_with_the_step_and_both_sides() {
     // lanes never pass a diverging replay.
     let mut shell = fixture_shell();
     let geometry = SurfaceGeometry::new(390, 844, 390.0, 844.0);
-    let lying = vec![luvatrix_ios_shell::ReplayStep {
-        phase: luvatrix_ios_shell::replay::ReplayPhase::Up,
-        x: 96.0,
-        y: 180.0,
-        expected: vec![AppliedAction::Node {
-            navigation: Navigation::ChangeTo,
-            destination_id: Some("fixture:chip-wrong-variant".to_string()),
-            transition: None,
-        }],
-    }];
-    let divergence = luvatrix_ios_shell::replay::drive_replay(
-        &mut shell,
-        &geometry,
-        &lying,
-        1.0,
-    )
-    .expect_err("the golden demands a different variant than the engine executes");
-    assert_eq!(divergence.index, 0);
+    let lying = vec![
+        luvatrix_ios_shell::ReplayStep {
+            phase: luvatrix_ios_shell::replay::ReplayPhase::Down,
+            x: 96.0,
+            y: 180.0,
+            expected: Vec::new(),
+        },
+        luvatrix_ios_shell::ReplayStep {
+            phase: luvatrix_ios_shell::replay::ReplayPhase::Up,
+            x: 96.0,
+            y: 180.0,
+            expected: vec![AppliedAction::Node {
+                navigation: Navigation::ChangeTo,
+                destination_id: Some("fixture:chip-wrong-variant".to_string()),
+                transition: None,
+            }],
+        },
+    ];
+    let divergence = luvatrix_ios_shell::replay::drive_replay(&mut shell, &geometry, &lying, 1.0)
+        .expect_err("the golden demands a different variant than the engine executes");
+    assert_eq!(divergence.index, 1, "the divergence names the lying step");
     assert_eq!(
         divergence.executed,
         vec![AppliedAction::Node {
@@ -405,13 +398,9 @@ fn replay_driver_reports_divergence_with_the_step_and_both_sides() {
             transition: None,
         }],
     }];
-    let divergence = luvatrix_ios_shell::replay::drive_replay(
-        &mut shell,
-        &geometry,
-        &noop_demanding,
-        1.0,
-    )
-    .expect_err("an empty tap that the golden claims executed must diverge");
+    let divergence =
+        luvatrix_ios_shell::replay::drive_replay(&mut shell, &geometry, &noop_demanding, 1.0)
+            .expect_err("an empty tap that the golden claims executed must diverge");
     assert_eq!(divergence.index, 0);
     assert!(divergence.executed.is_empty());
     assert_eq!(divergence.expected.len(), 1);

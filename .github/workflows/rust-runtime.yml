@@ -269,6 +269,26 @@ jobs:
           ")
           echo "udid=$UDID" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$UDID" -b
+      - name: Run the shell-only smoke on the simulator (option G, Alec's approval)
+        run: |
+          # The renderer-free simulator pass: the app's real UIKit entry,
+          # window, app-bundle resolution, and the RUST-06 engine goldens
+          # replaying on-device — with NO wgpu device request (the
+          # upstream wgpu #7057 blocker makes that impossible on the
+          # simulator today). The evidence line is labeled so nothing here
+          # reads as a render pass; the full-render step below stays
+          # expected-red and unweakened.
+          APP=$(ls -d ios/scene-shell/build/Build/Products/Debug-iphonesimulator/*.app | head -1)
+          xcrun simctl install "$udid" "$APP"
+          xcrun simctl launch --console-pty "$udid" com.luvatrix.scene-shell \
+            --smoke --shell-only --bundle fixture | tee /tmp/ios-shell-only-fixture.log
+          grep -q "shell replay, render pending wgpu #7057" /tmp/ios-shell-only-fixture.log
+          grep -q "smoke=ok" /tmp/ios-shell-only-fixture.log
+          xcrun simctl launch --console-pty "$udid" com.luvatrix.scene-shell \
+            --smoke --shell-only --replay --bundle assistant \
+            --allow-asset-substitution | tee /tmp/ios-shell-only-assistant.log
+          grep -q "shell replay, render pending wgpu #7057" /tmp/ios-shell-only-assistant.log
+          grep -q "replay=ok executed=9 revisions=10 substitutions=2" /tmp/ios-shell-only-assistant.log
       - name: Run the fixture bundle smoke on the simulator (expected-red, wgpu #7057)
         run: |
           # The iOS simulator leg is PLATFORM-BLOCKED upstream: wgpu 31.0.1
@@ -303,26 +323,41 @@ jobs:
           exit 1
       - name: Run the assistant bundle smoke (replay on-device + substitution)
         run: |
-          # Runs when the #7057 blocker resolves (the previous step is
-          # expected-red until then and stops this one).
+          # Runs when the #7057 blocker resolves (the expected-red step is
+          # red until then and stops this one).
           SIMCTL_CHILD_LUVATRIX_MACOS_DRAWABLE_CHECKSUM=1 \
             xcrun simctl launch --console-pty "$udid" com.luvatrix.scene-shell \
             --smoke --replay --bundle assistant --allow-asset-substitution \
             | tee /tmp/ios-assistant.log
           grep -q "smoke=ok" /tmp/ios-assistant.log
           grep -q "replay=ok executed=9 revisions=10 substitutions=2" /tmp/ios-assistant.log
-      - name: M1 parity reference — same fixture document, same window size, Metal
+      - name: M1 parity reference — scene-shell bundle path on the mac host, Metal
+        if: always()
         env:
           LUVATRIX_MACOS_DRAWABLE_CHECKSUM: "1"
         run: |
-          # The mac-host reference digest at the simulator's surface size
-          # (the comparison against the sim digest completes when the
-          # #7057 blocker resolves; this reference runs regardless and is
-          # real Metal evidence for the fixture document at 3x).
-          cargo build --manifest-path rust/Cargo.toml -p luvatrix-runtime --bin scene-gate
-          rust/target/debug/scene-gate \
-            --document ios/scene-shell/Resources/scenes/fixture/scene.json \
+          # The reference rides the same scene-shell bundle path the
+          # simulator app paints (payload table + synthetic-key remap +
+          # staged fonts), at the simulator's surface size. The original
+          # scene-gate instrument could never work here (the stage-H
+          # Bugbot finding, fixed per the coordinator's disposition):
+          # scene-gate installs no asset table, the fixture document's
+          # path-shaped image ids fail the runtime's opaque-key
+          # validation at lookup, and a payload-less render could never
+          # match the simulator's digest anyway. The ubuntu lane's smoke
+          # step proves this exact invocation green on every PR; here it
+          # produces the real Metal reference digest. The comparison
+          # against the simulator digest completes when #7057 resolves
+          # (the expected-red step stays above, unweakened). `if:
+          # always()` keeps this reference producing evidence despite the
+          # expected-red step — the job's verdict still rides the
+          # expected-red step, exactly as documented.
+          cargo build --manifest-path rust/Cargo.toml -p luvatrix-ios-shell --bin scene-shell
+          rust/target/debug/scene-shell \
+            --bundle ios/scene-shell/Resources/scenes/fixture \
             --window 1170x2532 \
             --presents 2 2>&1 | tee /tmp/m1-reference.log
+          grep -q "checksum_shots=2" /tmp/m1-reference.log
+          grep -q "changed=no" /tmp/m1-reference.log
           M1_DIGEST=$(grep -o 'checksum=[0-9a-f]*' /tmp/m1-reference.log | head -1 | cut -d= -f2)
           echo "parity_surface=1170x2532 m1_digest=$M1_DIGEST parity_digest_match=pending-simulator-unblock"

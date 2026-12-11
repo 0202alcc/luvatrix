@@ -48,6 +48,7 @@ struct IosArgs {
     presents: u32,
     replay: bool,
     smoke: bool,
+    shell_only: bool,
     allow_substitution: bool,
 }
 
@@ -57,6 +58,7 @@ fn parse_ios_args() -> IosArgs {
         presents: 2,
         replay: false,
         smoke: false,
+        shell_only: false,
         allow_substitution: false,
     };
     let mut raw = std::env::args().skip(1);
@@ -76,6 +78,7 @@ fn parse_ios_args() -> IosArgs {
             }
             "--replay" => args.replay = true,
             "--smoke" => args.smoke = true,
+            "--shell-only" => args.shell_only = true,
             "--allow-asset-substitution" => args.allow_substitution = true,
             _ => {}
         }
@@ -171,6 +174,92 @@ impl ShellApp {
                 frame.logical_height.max(1) as f64,
             ));
         }
+    }
+
+    /// The option-G renderer-free smoke path (Alec's approval, Dec 10):
+    /// prove the UIKit entry, the window, the app-bundle resolution, the
+    /// FFL font sources, and the RUST-06 engine goldens replaying
+    /// on-device — everything except the GPU present, which the upstream
+    /// wgpu iOS-Simulator blocker (gfx-rs/wgpu#7057) makes impossible to
+    /// request today. Never creates a wgpu device; the full-render path
+    /// below this branch is untouched and the lane's full-render step
+    /// stays expected-red, so nothing here can read as a render pass.
+    fn run_shell_only(&mut self, event_loop: &ActiveEventLoop) -> ! {
+        let attrs = Window::default_attributes().with_title("luvatrix scene shell");
+        let window = match event_loop.create_window(attrs) {
+            Ok(window) => Arc::new(window),
+            Err(err) => {
+                eprintln!("[ios-scene-shell] shell-only window creation failed: {err}");
+                std::process::exit(1);
+            }
+        };
+        let bundle_dir = match resolve_bundle_dir(self.args.bundle.as_deref()) {
+            Ok(dir) => dir,
+            Err(err) => {
+                eprintln!("[ios-scene-shell] shell-only bundle resolution failed: {err}");
+                std::process::exit(1);
+            }
+        };
+        let policy = if self.args.allow_substitution {
+            PayloadPolicy::Substitute
+        } else {
+            PayloadPolicy::Strict
+        };
+        let bundle = match SceneAppBundle::load(&bundle_dir, policy, &env_font_dirs()) {
+            Ok(bundle) => bundle,
+            Err(err) => {
+                eprintln!(
+                    "[ios-scene-shell] shell-only bundle load failed: {err} (dir: {})",
+                    bundle_dir.display()
+                );
+                std::process::exit(1);
+            }
+        };
+        let substitutions = bundle.substitutions.len();
+        let mut shell = match SceneShell::from_bundle(bundle) {
+            Ok(shell) => shell,
+            Err(err) => {
+                eprintln!("[ios-scene-shell] shell-only shell build failed: {err}");
+                std::process::exit(1);
+            }
+        };
+        let size = window.inner_size();
+        let frame = shell.initial_frame();
+        let geometry = SurfaceGeometry::new(
+            size.width,
+            size.height,
+            frame.logical_width.max(1) as f64,
+            frame.logical_height.max(1) as f64,
+        );
+        let scale = f64::from(geometry.physical.0) / geometry.logical.0;
+        let (replay_state, executed, revisions) = if self.args.replay {
+            match crate::replay::drive_replay(
+                &mut shell,
+                &geometry,
+                &crate::replay::assistant_golden_sequence(),
+                scale,
+            ) {
+                Ok(evidence) => ("ok", evidence.executed, evidence.revisions),
+                Err(divergence) => {
+                    eprintln!(
+                        "[ios-scene-shell] shell-only replay diverged at step {}: executed \
+                         {:?} expected {:?}",
+                        divergence.index, divergence.executed, divergence.expected
+                    );
+                    std::process::exit(1);
+                }
+            }
+        } else {
+            ("off", 0, 1)
+        };
+        println!(
+            "[ios-scene-shell] shell replay, render pending wgpu #7057: mode=shell-only \
+             replay={replay_state} executed={executed} revisions={revisions} \
+             substitutions={substitutions} surface={}x{}",
+            geometry.physical.0, geometry.physical.1
+        );
+        println!("[ios-scene-shell] smoke=ok shell-only pass complete");
+        std::process::exit(0);
     }
 
     /// Enter the fill phase: arm the #416 checksum fresh (the run's
@@ -271,6 +360,9 @@ impl ApplicationHandler for ShellApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return; // redundant resumed (the winit iOS lifecycle repeats these)
+        }
+        if self.args.shell_only {
+            self.run_shell_only(event_loop);
         }
         let attrs = Window::default_attributes().with_title("luvatrix scene shell");
         let window = match event_loop.create_window(attrs) {

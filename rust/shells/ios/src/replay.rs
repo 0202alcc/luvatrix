@@ -67,7 +67,44 @@ pub fn drive_replay(
     steps: &[ReplayStep],
     scale: f64,
 ) -> Result<ReplayEvidence, ReplayDivergence> {
-    todo!("RUST-10 option-G red: the shell-only replay driver is not implemented")
+    let mut executed = 0usize;
+    let mut revisions = 1i64;
+    for (index, step) in steps.iter().enumerate() {
+        let event = match &step.phase {
+            ReplayPhase::Down => geometry.pointer_down(step.x * scale, step.y * scale),
+            ReplayPhase::Up => geometry.pointer_up(step.x * scale, step.y * scale),
+            ReplayPhase::Move => geometry.pointer_move(step.x * scale, step.y * scale),
+            ReplayPhase::Key(key) => {
+                luvatrix_runtime::InteractionEvent::KeyDown { key: key.clone() }
+            }
+        };
+        match shell.dispatch(event) {
+            Some(action) => {
+                if action.executed != step.expected {
+                    return Err(ReplayDivergence {
+                        index,
+                        executed: action.executed,
+                        expected: step.expected.clone(),
+                    });
+                }
+                executed += action.executed.len();
+                revisions = action.frame.revision;
+            }
+            None => {
+                if !step.expected.is_empty() {
+                    return Err(ReplayDivergence {
+                        index,
+                        executed: Vec::new(),
+                        expected: step.expected.clone(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(ReplayEvidence {
+        executed,
+        revisions,
+    })
 }
 
 /// The assistant prototype golden sequence (engine-transcribed, the same
