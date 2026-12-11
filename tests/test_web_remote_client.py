@@ -142,3 +142,124 @@ def test_remote_client_injects_app_fonts() -> None:
     assert "build_remote_client(client_dir, app_dir=app_dir)" in source, (
         "the server must hand its app dir to the client build"
     )
+
+
+def test_remote_client_reports_device_metrics_and_sizes_the_canvas() -> None:
+    """RED: the client hello-reports its metrics and never stretches the canvas.
+
+    One endpoint serves every device: on connect the client must report
+    visualViewport size, devicePixelRatio, touch capability, and safe-area
+    insets so the server can size that session; ongoing snapshots carry the
+    viewport for re-layout on resize/rotation/URL-bar collapse. The canvas
+    is sized in exact scene px (never CSS-stretched), and the stage uses
+    touch-action: manipulation so iOS taps stay gesture-owned without the
+    double-tap zoom delay.
+    """
+    from luvatrix_core.platform.web.remote_server import build_remote_client
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "client"
+        build_remote_client(out)
+        glue = (out / "client.js").read_text(encoding="utf-8")
+        assert 'type: "hello"' in glue, "client must hello-report device metrics on connect"
+        assert "visualViewport" in glue, "viewport metrics come from visualViewport"
+        assert "safe-area-inset-top" in glue, "safe-area insets must be probed and reported"
+        assert "maxTouchPoints" in glue, "touch capability must be reported"
+        assert "snapshot.viewport" in glue, "snapshots must carry the viewport for re-layout"
+        assert "style.width" in glue, "canvas CSS must be sized in exact scene px"
+        html = (out / "index.html").read_text(encoding="utf-8")
+        assert "touch-action: manipulation" in html, "stage must allow gesture-owned taps"
+
+
+def test_remote_client_anchors_the_stage_to_the_visual_viewport() -> None:
+    """RED: keyboard-open viewports must not leave a body-background void.
+
+    iOS Safari shrinks visualViewport.height and grows offsetTop without a
+    window resize; the stage must re-anchor to the visual viewport (offsets
+    applied to the fixed-position canvas, updated on visualViewport resize
+    AND scroll) and the page background must track the frame's clear color
+    so no dark void shows between the stage and the keyboard.
+    """
+    from luvatrix_core.platform.web.remote_server import build_remote_client
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "client"
+        build_remote_client(out)
+        glue = (out / "client.js").read_text(encoding="utf-8")
+        assert "anchorStage" in glue, "the stage must be anchored to the visual viewport"
+        assert "visualViewport" in glue
+        assert glue.count('addEventListener("scroll"') + glue.count("addEventListener('scroll'") >= 1, (
+            "visual viewport pans (keyboard open) must re-anchor via the scroll event"
+        )
+        assert "position: fixed" in (out / "index.html").read_text(encoding="utf-8"), (
+            "the stage must be fixed-positioned to follow the visual viewport"
+        )
+        assert "document.body.style.background" in glue, (
+            "the page background must track the frame clear color so no dark void shows"
+        )
+
+
+def test_remote_client_settles_viewport_reports_and_pins_scroll() -> None:
+    """RED: keyboard-cycle determinism client-side.
+
+    iOS visualViewport resize bursts fire intermediate heights during the
+    keyboard animation and may miss the final settled state; the client must
+    re-report on a trailing settle timer so the settled metrics always win.
+    iOS scroll-into-view on focus scrolls the document; the client pins the
+    page scroll (window.scrollTo(0, 0)) so the layout viewport cannot drift.
+    Snapshots must carry the devicePixelRatio alongside the viewport.
+    """
+    from luvatrix_core.platform.web.remote_server import build_remote_client
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "client"
+        build_remote_client(out)
+        glue = (out / "client.js").read_text(encoding="utf-8")
+        assert "viewportSettleTimer" in glue, "viewport reports need a trailing settle timer"
+        assert glue.count("sendInput") >= 6, "settle path must re-send input"
+        assert "scrollTo(0, 0)" in glue, "iOS scroll-into-view must be pinned"
+        assert "devicePixelRatio: deviceDpr()" in glue, "snapshots must carry the dpr"
+        html = (out / "index.html").read_text(encoding="utf-8")
+        assert "image-rendering: pixelated" in html, (
+            "the canvas must not be CSS-smoothed when a frame lags the viewport"
+        )
+
+
+def test_remote_client_edge_triggers_the_keyboard_hint() -> None:
+    """RED: the focusInput hint must not refocus the keyboard every frame.
+
+    While the app holds the composer focused, every frame carried
+    focusInput=true and the client re-focused the proxy on each one — on a
+    real iPhone any tap anywhere re-opened the keyboard. The client must
+    focus only on the hint's false->true transition and never blur from
+    frames (the app drops the hint when the composer blurs).
+    """
+    from luvatrix_core.platform.web.remote_server import build_remote_client
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "client"
+        build_remote_client(out)
+        glue = (out / "client.js").read_text(encoding="utf-8")
+        assert "focusHintSeen" in glue, "the hint must be edge-triggered"
+        assert glue.count("msg.focusInput") <= 1, "the raw hint may only feed the edge detector"
+        assert "focusInput && keyboard" not in glue, "per-frame refocus is the bug"
+
+
+def test_remote_client_pins_visual_viewport_scroll() -> None:
+    """RED: visualViewport pans must not strand the stage mid-keyboard-cycle.
+
+    iOS pans the visual viewport (not the window) during keyboard
+    show/hide, leaving offsetTop residue that shifts the anchored stage to
+    different heights after each cycle. The pin must cover the visual
+    viewport's own scroll event too.
+    """
+    from luvatrix_core.platform.web.remote_server import build_remote_client
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "client"
+        build_remote_client(out)
+        glue = (out / "client.js").read_text(encoding="utf-8")
+        assert glue.count("scrollTo(0, 0)") >= 2, "the scroll pin must also run on visualViewport scroll"
+        assert 'visualViewportObject.addEventListener("scroll"' in glue, (
+            "visualViewport scroll must be wired"
+        )

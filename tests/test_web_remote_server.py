@@ -47,8 +47,14 @@ class CounterApp(App):
 
     def init_browser(self, *, width, height, input_provider, manifest):
         self._input_provider = input_provider
-        self._w = width
-        self._h = height
+        # Mirror the shim context: RemoteTarget.resize() updates these in
+        # place, and the app's frames must echo them.
+        class _Ctx:
+            pass
+
+        self.ctx = _Ctx()
+        self.ctx.width = width
+        self.ctx.height = height
 
     def loop_browser(self, dt):
         payload = self._input_provider()
@@ -59,10 +65,11 @@ class CounterApp(App):
             self.clicks += 1
         return {
             "headers": [1, 0, 4, 0],
-            "floats": [0.0, 0.0, self._w, self._h, 1.0, 1.0, 1.0, 1.0],
+            "floats": [0.0, 0.0, self.ctx.width, self.ctx.height, 1.0, 1.0, 1.0, 1.0],
             "strings": [f"typed={self.typed} clicks={self.clicks}"],
-            "width": self._w,
-            "height": self._h,
+            "width": self.ctx.width,
+            "height": self.ctx.height,
+            "dpr": getattr(self.ctx, "device_pixel_ratio", None) or 1,
         }
 
     def teardown_browser(self):
@@ -501,3 +508,194 @@ def test_serve_web_remote_serves_app_assets_under_app_prefix(tmp_path: Path) -> 
     traversal.read()
     assert traversal.status == 404, traversal.status
     conn.close()
+
+
+def test_resolve_scene_size_is_pure_and_clamped() -> None:
+    """RED: scene size is a pure function of the reported device metrics.
+
+    Identical metrics must always resolve identically (no clocks, counters,
+    or hidden state); junk metrics clamp to sane sizes; devicePixelRatio and
+    safe-area insets never change the scene (the scene is CSS px; DPR scales
+    only the client's canvas backing store).
+    """
+    from luvatrix_core.platform.web.remote_server import resolve_scene_size
+
+    metrics = {
+        "viewport": {"width": 390.4, "height": 664.2},
+        "devicePixelRatio": 3,
+        "touch": True,
+        "safeArea": {"top": 59, "bottom": 34, "left": 0, "right": 0},
+    }
+    first = resolve_scene_size(metrics)
+    second = resolve_scene_size(metrics)
+    assert first == (390, 664), first
+    assert first == second, "identical metrics must resolve identically"
+    # DPR never changes the scene; only the client's backing store scales.
+    assert resolve_scene_size({**metrics, "devicePixelRatio": 1}) == first
+    assert resolve_scene_size({**metrics, "devicePixelRatio": 3}) == first
+    # Junk metrics clamp instead of crashing.
+    assert resolve_scene_size({"viewport": {"width": -5, "height": 0}}) == (1, 1)
+    assert resolve_scene_size({"viewport": {"width": 99999, "height": 99999}})[0] <= 16384
+    assert resolve_scene_size({}) == (402, 874), "no metrics falls back to the CLI default"
+
+
+def test_hello_metrics_size_the_session_scene(tmp_path: Path) -> None:
+    """RED: a hello with device metrics sizes that connection's app instance."""
+    port = _start_remote_server(_write_fixture_app(tmp_path))
+    client = _RawWsClient("127.0.0.1", port)
+    try:
+        client.send_text(json.dumps({
+            "type": "hello",
+            "metrics": {
+                "viewport": {"width": 390, "height": 664},
+                "devicePixelRatio": 3,
+                "touch": True,
+                "safeArea": {"top": 59, "bottom": 34, "left": 0, "right": 0},
+            },
+        }))
+        frames = client.recv_frames(1.2)
+        sized = [(json.loads(text).get("frame") or {}) for _, _, text in frames]
+        sizes = {(f.get("width"), f.get("height")) for f in sized}
+        assert (390, 664) in sizes, f"hello-sized frames missing; got sizes {sizes}"
+    finally:
+        client.close()
+
+
+def test_two_clients_get_independent_metric_sized_sessions(tmp_path: Path) -> None:
+    """RED: each connection owns its app instance — no cross-session state."""
+    port = _start_remote_server(_write_fixture_app(tmp_path))
+    phone = _RawWsClient("127.0.0.1", port)
+    desktop = _RawWsClient("127.0.0.1", port)
+    try:
+        phone.send_text(json.dumps({"type": "hello", "metrics": {"viewport": {"width": 390, "height": 844}}}))
+        desktop.send_text(json.dumps({"type": "hello", "metrics": {"viewport": {"width": 1920, "height": 1080}}}))
+        phone_frames = [(json.loads(text).get("frame") or {}) for _, _, text in phone.recv_frames(1.2)]
+        desktop_frames = [(json.loads(text).get("frame") or {}) for _, _, text in desktop.recv_frames(0.6)]
+        phone_sizes = {(f.get("width"), f.get("height")) for f in phone_frames}
+        desktop_sizes = {(f.get("width"), f.get("height")) for f in desktop_frames}
+        assert (390, 844) in phone_sizes, f"phone session not sized; got {phone_sizes}"
+        assert (1920, 1080) in desktop_sizes, f"desktop session not sized; got {desktop_sizes}"
+        # Typing in the desktop session must not leak into the phone session.
+        desktop.send_text(json.dumps({"type": "input", "snapshot": {"key_last": "z", "key_state": "down"}}))
+        phone.recv_frames(0.4)
+        leaked = [text for _, _, text in phone.recv_frames(0.6)]
+        assert not any("typed=z" in text for text in leaked), "session state leaked across clients"
+    finally:
+        phone.close()
+        desktop.close()
+
+
+def test_viewport_snapshot_resizes_the_session_scene(tmp_path: Path) -> None:
+    """RED: an input snapshot's viewport re-layouts the same session."""
+    port = _start_remote_server(_write_fixture_app(tmp_path))
+    client = _RawWsClient("127.0.0.1", port)
+    try:
+        client.send_text(json.dumps({"type": "hello", "metrics": {"viewport": {"width": 390, "height": 844}}}))
+        client.recv_frames(0.8)
+        client.send_text(json.dumps({
+            "type": "input",
+            "snapshot": {"viewport": {"width": 390, "height": 664}},
+        }))
+        frames = [(json.loads(text).get("frame") or {}) for _, _, text in client.recv_frames(1.2)]
+        sizes = {(f.get("width"), f.get("height")) for f in frames}
+        assert (390, 664) in sizes, f"viewport resize missing from frames; got {sizes}"
+    finally:
+        client.close()
+
+
+def test_websocket_handshake_is_http_1_1_for_webkit(tmp_path: Path) -> None:
+    """RED: WebKit/Safari rejects WebSocket upgrades answered over HTTP/1.0.
+
+    BaseHTTPRequestHandler defaults to protocol_version HTTP/1.0, and the
+    upgrade status line then reads "HTTP/1.0 101" — Chrome tolerates it but
+    WebKit (real Safari) fails the handshake with "Server ignored WebSocket
+    handshake". RFC 6455 requires HTTP/1.1.
+    """
+    port = _start_remote_server(_write_fixture_app(tmp_path))
+    sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+    try:
+        key = base64.b64encode(os.urandom(16)).decode()
+        sock.sendall(
+            (
+                "GET /ws HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {key}\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n"
+            ).encode()
+        )
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            head += chunk
+        status_line = head.split(b"\r\n", 1)[0].decode()
+        assert status_line.startswith("HTTP/1.1 101"), (
+            f"upgrade must be answered over HTTP/1.1, got {status_line!r}"
+        )
+    finally:
+        sock.close()
+
+
+def test_viewport_snapshot_carries_dpr_to_the_session_ctx(tmp_path: Path) -> None:
+    """RED: the app's layout needs the client's devicePixelRatio.
+
+    The crispness fix (device-pixel-grid snapped fits) lives app-side; the
+    runtime must deliver the reported DPR to the session's app context at
+    hello time and on every viewport resize, so the fit can quantize to the
+    real device grid (dpr 3 on iPhone) instead of a default of 1.
+    """
+    port = _start_remote_server(_write_fixture_app(tmp_path))
+    client = _RawWsClient("127.0.0.1", port)
+    try:
+        client.send_text(json.dumps({
+            "type": "hello",
+            "metrics": {"viewport": {"width": 390, "height": 844}, "devicePixelRatio": 3, "touch": True, "safeArea": {}},
+        }))
+        frames = [(json.loads(text).get("frame") or {}) for _, _, text in client.recv_frames(1.2)]
+        assert any(f.get("dpr") == 3 for f in frames), "hello dpr must reach the app ctx"
+        client.send_text(json.dumps({
+            "type": "input",
+            "snapshot": {"viewport": {"width": 390, "height": 350, "devicePixelRatio": 3}},
+        }))
+        frames = [(json.loads(text).get("frame") or {}) for _, _, text in client.recv_frames(1.2)]
+        assert any(f.get("dpr") == 3 and f.get("height") == 350 for f in frames), (
+            "viewport snapshots must carry the dpr through the resize"
+        )
+    finally:
+        client.close()
+
+
+def test_frames_are_lossless_json_command_buffers(tmp_path: Path) -> None:
+    """RED: nothing in the frame path is lossy-compressed.
+
+    The blur complaint suspected lossy frames; the wire format must be raw
+    JSON command buffers (text opcodes, exact IEEE-754 doubles) with no
+    binary/image payloads — every float must round-trip exactly.
+    """
+    port = _start_remote_server(_write_fixture_app(tmp_path))
+    client = _RawWsClient("127.0.0.1", port)
+    try:
+        client.send_text(json.dumps({
+            "type": "hello",
+            "metrics": {"viewport": {"width": 390, "height": 844}, "devicePixelRatio": 3, "touch": True, "safeArea": {}},
+        }))
+        raw_frames = [payload for _, _, payload in client.recv_frames(1.2)]
+        assert raw_frames, "server sent no frames"
+        for payload in raw_frames:
+            for chunk in (payload[:4000], payload[-4000:]):
+                assert "base64" not in chunk, "frames must not embed compressed payloads"
+        parsed = [json.loads(p) for p in raw_frames]
+        for message in parsed:
+            frame = message.get("frame") or {}
+            floats = frame.get("floats") or []
+            assert all(isinstance(v, (int, float)) for v in floats), (
+                "frame floats must be exact JSON numbers, not encoded images"
+            )
+            # Exact-double round-trip: the literal re-serializes bit-identically.
+            for value in floats:
+                assert float(json.dumps(value)) == value
+    finally:
+        client.close()

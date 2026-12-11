@@ -355,3 +355,46 @@ export function createTapIndicator({ parent = null, getCanvas = null, getSceneSi
     },
   };
 }
+
+/**
+ * Visual viewport geometry, offsets included. iOS Safari shrinks
+ * visualViewport.height and grows offsetTop when the software keyboard
+ * opens — without firing a window resize — so offsets are first-class
+ * metrics: the client anchors its stage to them and reports the size to
+ * the server through the same deterministic layout path.
+ */
+export function viewportMetrics(vv = null) {
+  if (vv) {
+    return {
+      width: Math.round(vv.width),
+      height: Math.round(vv.height),
+      offsetLeft: vv.offsetLeft || 0,
+      offsetTop: vv.offsetTop || 0,
+      scale: vv.scale || 1,
+    };
+  }
+  if (typeof window !== "undefined") {
+    return {
+      width: window.innerWidth,
+      height: window.innerHeight,
+      offsetLeft: 0,
+      offsetTop: 0,
+      scale: (window.devicePixelRatio && 1) || 1,
+    };
+  }
+  return { width: 0, height: 0, offsetLeft: 0, offsetTop: 0, scale: 1 };
+}
+
+/**
+ * Pin the stage to the visual viewport: fixed-position left/top from the
+ * visual viewport offsets, so keyboard pans never leave a body-background
+ * void between the stage and the keyboard. Pure: the anchor is a function
+ * of the current visual viewport geometry only.
+ */
+export function anchorStage(stage, vv = null) {
+  const anchor = viewportMetrics(vv);
+  if (!stage || !stage.style) return { left: 0, top: 0 };
+  stage.style.left = `${anchor.offsetLeft}px`;
+  stage.style.top = `${anchor.offsetTop}px`;
+  return { left: anchor.offsetLeft, top: anchor.offsetTop };
+}
