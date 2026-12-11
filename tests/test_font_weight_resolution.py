@@ -220,6 +220,24 @@ class TestBareFamilyFacePreference:
         (font_dir / f"{_FAMILY}.ttf").touch()
         assert _resolve(font_dir, 400) == f"{_FAMILY}.ttf"
 
+    def test_hyphenated_family_request_bare_face_wins(self, tmp_path):
+        # A hyphenated family request must still rank its bare family file
+        # ahead of a style twin: `wanted` keeps the hyphen while
+        # `_normalized_stem` strips it, so the family stem handed to the
+        # pickers must be normalized the same way.
+        font_dir = tmp_path / "fonts-hyphen-family"
+        font_dir.mkdir()
+        (font_dir / "Weight-Fixture.ttf").touch()
+        (font_dir / "Weight-Fixture-Fill.ttf").touch()
+        assert _resolve(font_dir, 400, family="Weight-Fixture") == "Weight-Fixture.ttf"
+
+    def test_underscore_family_request_bare_face_wins(self, tmp_path):
+        font_dir = tmp_path / "fonts-underscore-family"
+        font_dir.mkdir()
+        (font_dir / "Weight_Fixture.ttf").touch()
+        (font_dir / "Weight_Fixture-Fill.ttf").touch()
+        assert _resolve(font_dir, 400, family="Weight_Fixture") == "Weight_Fixture.ttf"
+
 
 class TestJoinedItalicCompounds:
     """Anchored matching keeps working for joined compound stems such as
