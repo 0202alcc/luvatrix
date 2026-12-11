@@ -124,3 +124,240 @@ jobs:
       - name: Tests (MSRV)
         working-directory: rust
         run: cargo test -p luvatrix-scene
+
+  # RUST-10 (M2): the iOS scene-app shell's Linux-runnable surface —
+  # bundle loading, shell core, mapping, the smoke binary, the wiring
+  # config tests, and the aarch64-apple-ios-sim cross-check that keeps the
+  # UIKit entry (winit run_app, staticlib export) compiling on every PR.
+  # The Apple-only legs (staticlib build, Xcode wrapper, simulator run)
+  # live in rust-ios-simulator below on the macos runners.
+  rust-ios-shell:
+    name: rust-ios-shell
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component clippy,rustfmt
+          rustup default 1.95.0
+          rustup target add aarch64-apple-ios-sim
+      - name: Install software Vulkan (lavapipe) + Xvfb for the windowed lane
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q mesa-vulkan-drivers libvulkan1 xvfb libxkbcommon-x11-0
+      - name: Format check
+        working-directory: rust
+        run: cargo fmt -p luvatrix-ios-shell -- --check
+      - name: Clippy
+        working-directory: rust
+        run: cargo clippy -p luvatrix-ios-shell --all-targets -- -D warnings
+      - name: Tests (bundle, shell core, config; headless GPU on lavapipe)
+        working-directory: rust
+        env:
+          LUVATRIX_FONT_DIRS: /usr/share/fonts/truetype/dejavu
+        run: cargo test -p luvatrix-ios-shell
+      - name: Windowed shell lane tests (Xvfb + lavapipe)
+        working-directory: rust
+        env:
+          LUVATRIX_FONT_DIRS: /usr/share/fonts/truetype/dejavu
+        run: xvfb-run -a -s "-screen 0 1024x1024x24" cargo test -p luvatrix-ios-shell --test windowed_shell
+      - name: Smoke binary — fixture bundle (checksum two-shot contract)
+        working-directory: rust
+        env:
+          LUVATRIX_FONT_DIRS: /usr/share/fonts/truetype/dejavu
+          LUVATRIX_MACOS_DRAWABLE_CHECKSUM: "1"
+        run: |
+          cargo build -p luvatrix-ios-shell --bin scene-shell
+          xvfb-run -a -s "-screen 0 1024x1024x24" \
+            target/debug/scene-shell \
+            --bundle shells/ios/tests/fixtures/scene-bundle \
+            --window 1170x2532 \
+            --presents 2
+      - name: Smoke binary — emitted assistant bundle (replay + substitution)
+        working-directory: rust
+        env:
+          LUVATRIX_FONT_DIRS: /usr/share/fonts/truetype/dejavu
+          LUVATRIX_MACOS_DRAWABLE_CHECKSUM: "1"
+        run: |
+          xvfb-run -a -s "-screen 0 1024x1024x24" \
+            target/debug/scene-shell \
+            --bundle ../examples/assistant_native/generated \
+            --window 1170x2532 \
+            --presents 2 \
+            --replay \
+            --allow-asset-substitution \
+            | tee /tmp/scene-shell-assistant.log
+          grep -q "replay=ok executed=9 revisions=10 substitutions=2" /tmp/scene-shell-assistant.log
+      - name: iOS sim target cross-check (UIKit entry compiles)
+        working-directory: rust
+        run: cargo check -p luvatrix-ios-shell --target aarch64-apple-ios-sim --all-targets
+
+  # RUST-10 (M2): the Apple-only legs. Builds the Rust staticlib for the
+  # simulator, builds the thin Xcode wrapper (XcodeGen), installs the app
+  # on a booted iPhone simulator, and launches it — all real, green
+  # evidence. The on-device smoke leg is EXPECTED-RED and unweakened: the
+  # iOS Simulator is not supported by wgpu 31.0.1 (gfx-rs/wgpu#7057, open)
+  # — the app's wgpu device-open aborts in wgpu's render-ICB capability
+  # probe on MTLSimDevice. Gated by the same repo variable as the macOS
+  # GUI smoke (macos runner minutes). Do not weaken the smoke leg; the
+  # disposition (upstream simulator support, or a deliberate
+  # renderer-stack accommodation) is Alec's call.
+  rust-ios-simulator:
+    name: rust-ios-simulator
+    runs-on: macos-latest
+    if: ${{ vars.LUVATRIX_ENABLE_MACOS_GUI_SMOKE == '1' }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain + iOS sim target
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component clippy,rustfmt
+          rustup default 1.95.0
+          rustup target add aarch64-apple-ios-sim
+      - name: Build the Rust staticlib for the iOS simulator
+        working-directory: rust
+        run: cargo build -p luvatrix-ios-shell --lib --release --target aarch64-apple-ios-sim
+      - name: Stage scene bundles + app-embedded fonts (FFL, never repo-vendored)
+        run: |
+          mkdir -p ios/scene-shell/Resources/scenes/fixture/fonts \
+                   ios/scene-shell/Resources/scenes/assistant/fonts
+          cp -R rust/shells/ios/tests/fixtures/scene-bundle/. ios/scene-shell/Resources/scenes/fixture/
+          cp -R examples/assistant_native/generated/. ios/scene-shell/Resources/scenes/assistant/
+          for font in "/System/Library/Fonts/Supplemental/Arial.ttf" \
+                      "/System/Library/Fonts/Supplemental/Arial Bold.ttf" \
+                      "/System/Library/Fonts/Helvetica.ttc"; do
+            if [ -f "$font" ]; then
+              cp "$font" ios/scene-shell/Resources/scenes/fixture/fonts/
+              cp "$font" ios/scene-shell/Resources/scenes/assistant/fonts/
+            fi
+          done
+          ls -R ios/scene-shell/Resources/scenes | head -20
+      - name: Generate the Xcode wrapper (XcodeGen)
+        run: |
+          brew install xcodegen
+          cd ios/scene-shell && xcodegen generate
+      - name: Build the wrapper for the simulator SDK
+        run: |
+          cd ios/scene-shell
+          set -o pipefail
+          # The Rust staticlib is the aarch64-apple-ios-sim slice; the
+          # simulator runtime on the arm64 macos runners is arm64, so the
+          # app links arm64 only (a bare -sdk build can resolve x86_64 and
+          # reject the staticlib's arm64 members).
+          xcodebuild -project LuvatrixSceneShell.xcodeproj \
+            -scheme LuvatrixSceneShell \
+            -destination 'generic/platform=iOS Simulator' \
+            -configuration Debug \
+            -derivedDataPath build \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tail -40
+          ls build/Build/Products/Debug-iphonesimulator/
+      - name: Boot an iPhone simulator
+        run: |
+          UDID=$(xcrun simctl list -j devices available | python3 -c "
+          import json, sys
+          devices = json.load(sys.stdin)['devices']
+          for os_runtime, entries in devices.items():
+              for entry in entries:
+                  if 'iPhone' in entry['name']:
+                      print(entry['udid'])
+                      raise SystemExit(0)
+          raise SystemExit(1)
+          ")
+          echo "udid=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$UDID" -b
+      - name: Run the shell-only smoke on the simulator (option G, Alec's approval)
+        run: |
+          # The renderer-free simulator pass: the app's real UIKit entry,
+          # window, app-bundle resolution, and the RUST-06 engine goldens
+          # replaying on-device — with NO wgpu device request (the
+          # upstream wgpu #7057 blocker makes that impossible on the
+          # simulator today). The evidence line is labeled so nothing here
+          # reads as a render pass; the full-render step below stays
+          # expected-red and unweakened.
+          APP=$(ls -d ios/scene-shell/build/Build/Products/Debug-iphonesimulator/*.app | head -1)
+          xcrun simctl install "$udid" "$APP"
+          xcrun simctl launch --console-pty "$udid" com.luvatrix.scene-shell \
+            --smoke --shell-only --bundle fixture | tee /tmp/ios-shell-only-fixture.log
+          grep -q "shell replay, render pending wgpu #7057" /tmp/ios-shell-only-fixture.log
+          grep -q "smoke=ok" /tmp/ios-shell-only-fixture.log
+          xcrun simctl launch --console-pty "$udid" com.luvatrix.scene-shell \
+            --smoke --shell-only --replay --bundle assistant \
+            --allow-asset-substitution | tee /tmp/ios-shell-only-assistant.log
+          grep -q "shell replay, render pending wgpu #7057" /tmp/ios-shell-only-assistant.log
+          grep -q "replay=ok executed=9 revisions=10 substitutions=2" /tmp/ios-shell-only-assistant.log
+      - name: Run the fixture bundle smoke on the simulator (expected-red, wgpu #7057)
+        run: |
+          # The iOS simulator leg is PLATFORM-BLOCKED upstream: wgpu 31.0.1
+          # (the latest release) does not support the iOS Simulator
+          # (gfx-rs/wgpu#7057, open). The app installs and launches on a
+          # booted simulator (proven below), but wgpu's render-ICB
+          # capability probe aborts on MTLSimDevice — Apple's simulator
+          # asserts 'not supported in the simulator' instead of failing
+          # the probe, and wgpu's name-based probe exclusion does not
+          # recognize the simulator device. STRICT_WEBGPU_COMPLIANCE
+          # (wgpu's probe-disable) is not a workaround: it filters the
+          # simulator's adapter out of enumeration entirely. This leg is
+          # expected-red, unweakened, until the disposition lands — the
+          # exact unblock is upstream simulator support (or a deliberate
+          # renderer-stack accommodation Alec approves). The steps below
+          # this one stay defined and run again when the blocker resolves.
+          APP=$(ls -d ios/scene-shell/build/Build/Products/Debug-iphonesimulator/*.app | head -1)
+          xcrun simctl install "$udid" "$APP"
+          SIMCTL_CHILD_LUVATRIX_MACOS_DRAWABLE_CHECKSUM=1 \
+            xcrun simctl launch --console-pty "$udid" com.luvatrix.scene-shell \
+            --smoke --bundle fixture | tee /tmp/ios-fixture.log || true
+          if grep -q "smoke=ok" /tmp/ios-fixture.log; then
+            echo "UNEXPECTED PASS: the simulator smoke completed — the #7057 blocker is gone; restore the full smoke steps and capture the digest comparison."
+            exit 0
+          fi
+          if grep -q "not supported in the simulator" /tmp/ios-fixture.log; then
+            echo "EXPECTED-RED (platform-blocked): the app launched on the simulator and wgpu's render-ICB probe aborted on MTLSimDevice (gfx-rs/wgpu#7057). Exact unblock: upstream wgpu iOS Simulator support, or a deliberate renderer-stack change Alec approves. Do not work around this by weakening the smoke."
+            exit 1
+          fi
+          echo "Unexpected simulator failure signature — investigate the log:"
+          tail -20 /tmp/ios-fixture.log
+          exit 1
+      - name: Run the assistant bundle smoke (replay on-device + substitution)
+        run: |
+          # Runs when the #7057 blocker resolves (the expected-red step is
+          # red until then and stops this one).
+          SIMCTL_CHILD_LUVATRIX_MACOS_DRAWABLE_CHECKSUM=1 \
+            xcrun simctl launch --console-pty "$udid" com.luvatrix.scene-shell \
+            --smoke --replay --bundle assistant --allow-asset-substitution \
+            | tee /tmp/ios-assistant.log
+          grep -q "smoke=ok" /tmp/ios-assistant.log
+          grep -q "replay=ok executed=9 revisions=10 substitutions=2" /tmp/ios-assistant.log
+      - name: M1 parity reference — scene-shell bundle path on the mac host, Metal
+        if: always()
+        env:
+          LUVATRIX_MACOS_DRAWABLE_CHECKSUM: "1"
+        run: |
+          # The reference rides the same scene-shell bundle path the
+          # simulator app paints (payload table + synthetic-key remap +
+          # staged fonts), at the simulator's surface size. The original
+          # scene-gate instrument could never work here (the stage-H
+          # Bugbot finding, fixed per the coordinator's disposition):
+          # scene-gate installs no asset table, the fixture document's
+          # path-shaped image ids fail the runtime's opaque-key
+          # validation at lookup, and a payload-less render could never
+          # match the simulator's digest anyway. The ubuntu lane's smoke
+          # step proves this exact invocation green on every PR; here it
+          # produces the real Metal reference digest. The comparison
+          # against the simulator digest completes when #7057 resolves
+          # (the expected-red step stays above, unweakened). `if:
+          # always()` keeps this reference producing evidence despite the
+          # expected-red step — the job's verdict still rides the
+          # expected-red step, exactly as documented.
+          cargo build --manifest-path rust/Cargo.toml -p luvatrix-ios-shell --bin scene-shell
+          rust/target/debug/scene-shell \
+            --bundle ios/scene-shell/Resources/scenes/fixture \
+            --window 1170x2532 \
+            --presents 2 2>&1 | tee /tmp/m1-reference.log
+          grep -q "checksum_shots=2" /tmp/m1-reference.log
+          grep -q "changed=no" /tmp/m1-reference.log
+          M1_DIGEST=$(grep -o 'checksum=[0-9a-f]*' /tmp/m1-reference.log | head -1 | cut -d= -f2)
+          echo "parity_surface=1170x2532 m1_digest=$M1_DIGEST parity_digest_match=pending-simulator-unblock"
