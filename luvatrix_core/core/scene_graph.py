@@ -143,6 +143,11 @@ class TextNode:
     cache_key: str | None = None
     line_height_px: float | None = None
     letter_spacing_px: float = 0.0
+    font_weight: int = 400
+    align_horizontal: str = "LEFT"
+    align_vertical: str = "TOP"
+    box_width_px: float | None = None
+    box_height_px: float | None = None
 
     def __post_init__(self) -> None:
         if self.font_size_px <= 0:
@@ -151,6 +156,16 @@ class TextNode:
             raise ValueError("max_width_px must be > 0 when provided")
         if self.line_height_px is not None and self.line_height_px <= 0:
             raise ValueError("line_height_px must be > 0 when provided")
+        if self.font_weight <= 0:
+            raise ValueError("font_weight must be > 0")
+        if self.align_horizontal not in ("LEFT", "CENTER", "RIGHT", "JUSTIFIED"):
+            raise ValueError("align_horizontal must be LEFT, CENTER, RIGHT, or JUSTIFIED")
+        if self.align_vertical not in ("TOP", "CENTER", "BOTTOM"):
+            raise ValueError("align_vertical must be TOP, CENTER, or BOTTOM")
+        if self.box_width_px is not None and self.box_width_px <= 0:
+            raise ValueError("box_width_px must be > 0 when provided")
+        if self.box_height_px is not None and self.box_height_px <= 0:
+            raise ValueError("box_height_px must be > 0 when provided")
         _finite(self.rotation_deg, "rotation_deg")
         _finite(self.letter_spacing_px, "letter_spacing_px")
         object.__setattr__(self, "color_rgba", _rgba(self.color_rgba))

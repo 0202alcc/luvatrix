@@ -469,3 +469,67 @@ test("canvas renderer honors explicit line height and letter spacing", () => {
     ["dddd", 5, 55, "-2px"],
   ]);
 });
+
+test("canvas renderer applies weight, box alignment to centered text", () => {
+  const calls = [];
+  const ctx = {
+    fillStyle: "",
+    font: "",
+    textBaseline: "",
+    letterSpacing: "",
+    measureText: (text) => ({ width: text.length * 10 }),
+    fillText: (...args) => calls.push([...args, ctx.letterSpacing, ctx.font]),
+    fillRect: () => {},
+    beginPath: () => {},
+    arc: () => {},
+    fill: () => {},
+  };
+  const canvas = { width: 1, height: 1, getContext: () => ctx };
+  const renderer = new CanvasRenderer(canvas);
+
+  renderer.render({
+    width: 64,
+    height: 64,
+    headers: new Uint32Array([OPCODES.TEXT, 0, 16, 0, 1]),
+    floats: new Float32Array([5, 7, 10, 1, 1, 1, 1, 0, 0, 24, -2, 64, 20, 1, 1, 600]),
+    strings: ["hello", "Switzer"],
+  });
+
+  assert.equal(calls.length, 1);
+  const [text, x, y, spacing, font] = calls[0];
+  assert.equal(text, "hello");
+  // horizontal center: x + (box_w - measure)/2 = 5 + (64 - 50)/2 = 12
+  assert.equal(x, 12);
+  // vertical center: y + (box_h - line_height)/2 + half-leading = 7 + (20-24)/2 + 6 = 11
+  assert.equal(y, 11);
+  assert.equal(spacing, "-2px");
+  assert.ok(font.startsWith("600 10px Switzer"), font);
+});
+
+test("canvas renderer keeps legacy text args without box floats", () => {
+  const calls = [];
+  const ctx = {
+    fillStyle: "",
+    font: "",
+    textBaseline: "",
+    measureText: (text) => ({ width: text.length * 10 }),
+    fillText: (...args) => calls.push([...args]),
+    fillRect: () => {},
+    beginPath: () => {},
+    arc: () => {},
+    fill: () => {},
+  };
+  const canvas = { width: 1, height: 1, getContext: () => ctx };
+  const renderer = new CanvasRenderer(canvas);
+
+  renderer.render({
+    width: 64,
+    height: 64,
+    headers: new Uint32Array([OPCODES.TEXT, 0, 9, 0, 1]),
+    floats: new Float32Array([5, 7, 10, 1, 1, 1, 1, 0, 0]),
+    strings: ["hello", "system"],
+  });
+
+  assert.deepEqual(calls, [["hello", 5, 7]]);
+  assert.ok(ctx.font.startsWith("10px system"), ctx.font);
+});

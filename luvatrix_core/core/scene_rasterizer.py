@@ -180,7 +180,14 @@ def _encode_node_for_rs(node: SceneNode, sx: float, sy: float, frame: SceneFrame
             float(node.height * sy),
             *_rgba4(node.color_rgba),
         )]
+    if isinstance(node, ShadowNode):
+        # No shadow primitive in the Rust raster ops; fall back so the
+        # optional core never renders a different frame than Python.
+        return None
     if isinstance(node, RoundedRectNode):
+        if node.stroke_width > 0 and node.stroke_rgba[3] > 0:
+            # The lowering has no stroke encoding; fall back to Python.
+            return None
         return [(
             2,
             float((node.x - offsets.x) * sx),
@@ -923,6 +930,42 @@ def _measure_line_with_spacing(runs, spacing: float) -> float:
     return width + spacing * max(0, count - 1)
 
 
+_FONT_LINE_METRICS_CACHE: dict[str, tuple[float, float]] = {}
+
+
+def _font_line_metrics(font_path: str) -> tuple[float, float]:
+    """(ascent_em, line_height_em) from the font's own hhea/head tables.
+
+    Figma positions baselines with half-leading over the font's natural
+    line height (ascent - descent + lineGap), which PIL's rounded
+    ascent/descent metrics cannot express. Parses the sfnt tables
+    directly (no extra dependency); falls back to conservative defaults.
+    """
+    cached = _FONT_LINE_METRICS_CACHE.get(font_path)
+    if cached is not None:
+        return cached
+    metrics = (1.0, 1.25)
+    try:
+        import struct
+
+        with open(font_path, "rb") as handle:
+            data = handle.read()
+        num_tables = struct.unpack(">H", data[4:6])[0]
+        tables: dict[str, tuple[int, int]] = {}
+        for index in range(num_tables):
+            entry = data[12 + 16 * index : 12 + 16 * index + 16]
+            tables[entry[:4].decode("latin-1")] = struct.unpack(">II", entry[8:16])
+        head_offset = tables["head"][0]
+        units_per_em = struct.unpack(">H", data[head_offset + 18 : head_offset + 20])[0]
+        hhea_offset = tables["hhea"][0]
+        ascent, descent, gap = struct.unpack(">hhh", data[hhea_offset + 4 : hhea_offset + 10])
+        metrics = (ascent / units_per_em, (ascent - descent + gap) / units_per_em)
+    except Exception:
+        metrics = (1.0, 1.25)
+    _FONT_LINE_METRICS_CACHE[font_path] = metrics
+    return metrics
+
+
 def _text_mask_for_node(node: TextNode, sx: float, sy: float, offset_x: float = 0.0, offset_y: float = 0.0) -> tuple[str, object, int, int]:
     """Resolve the glyph mask for a text node.
 
@@ -951,12 +994,17 @@ def _text_mask_for_node(node: TextNode, sx: float, sy: float, offset_x: float = 
         float(node.max_width_px or 0.0) * sx,
         line_height,
         letter_spacing,
+        int(node.font_weight),
+        float(node.box_width_px or 0.0) * sx,
+        float(node.box_height_px or 0.0) * sy,
+        node.align_horizontal,
+        node.align_vertical,
     )
-    mask = _TEXT_MASK_CACHE.get(cache_key)
+    cached = _TEXT_MASK_CACHE.get(cache_key)
 
-    if mask is None:
+    if cached is None:
         try:
-            chain = ff.get_font_chain(node.font_family, font_size)
+            chain = ff.get_font_chain(node.font_family, font_size, weight=int(node.font_weight))
             if node.max_width_px is not None and node.max_width_px > 0:
                 lines = _wrap_text_lines(chain, node.text, float(node.max_width_px) * sx)
             else:
@@ -979,6 +1027,8 @@ def _text_mask_for_node(node: TextNode, sx: float, sy: float, offset_x: float = 
                 else:
                     ff.draw_runs(image, 0, baseline_y, runs, fill=255)
             ink = image.getbbox()
+            ink_top_row = ink[1] if ink is not None else 0
+            ink_left_col = ink[0] if ink is not None else 0
             if ink is not None:
                 image = image.crop(ink)
             if rotation_deg:
@@ -987,14 +1037,55 @@ def _text_mask_for_node(node: TextNode, sx: float, sy: float, offset_x: float = 
             if np is None:
                 return ("none", None, 0, 0)
             mask = np.asarray(image, dtype=np.uint8)
+            primary_path = getattr(chain.primary.pil, "path", "")
+            ascent_em, line_height_em = _font_line_metrics(str(primary_path)) if primary_path else (1.0, 1.25)
+            cached = (
+                mask,
+                len(lines),
+                ascent,
+                ink_top_row,
+                ink_left_col,
+                total_width,
+                ascent_em,
+                line_height_em,
+            )
             # Simple bounded cache
             if len(_TEXT_MASK_CACHE) > 500:
                 _TEXT_MASK_CACHE.clear()
-            _TEXT_MASK_CACHE[cache_key] = mask
+            _TEXT_MASK_CACHE[cache_key] = cached
         except Exception:
             return ("debug", None, 0, 0)
 
-    return ("blend", mask, int(round((node.x - offset_x) * sx)), int(round((node.y - offset_y) * sy)))
+    mask, line_count, ascent_max, ink_top_row, ink_left_col, line_width, ascent_em, line_height_em = cached
+
+    paste_x = (node.x - offset_x) * sx
+    paste_y = (node.y - offset_y) * sy
+
+    if node.box_width_px is not None or node.box_height_px is not None:
+        # Figma's placement model: the line box's baseline sits at
+        # area_top + (line_height - font_line_height)/2 + font_ascent,
+        # with the whole line area aligned inside the declared box.
+        font_h = line_height_em * font_size
+        box_w = float(node.box_width_px or 0.0) * sx
+        box_h = float(node.box_height_px or 0.0) * sy
+        if node.align_horizontal == "CENTER" and box_w > 0:
+            origin_x = paste_x + (box_w - line_width) / 2.0
+        elif node.align_horizontal == "RIGHT" and box_w > 0:
+            origin_x = paste_x + box_w - line_width
+        else:
+            origin_x = paste_x
+        area_top = paste_y
+        if node.align_vertical == "CENTER" and box_h > 0:
+            area_top = paste_y + (box_h - line_count * line_height) / 2.0
+        elif node.align_vertical == "BOTTOM" and box_h > 0:
+            area_top = paste_y + box_h - line_count * line_height
+        baseline0 = area_top + (line_height - font_h) / 2.0 + ascent_em * font_size
+        # The cropped mask's top row is the ink top; the uncropped image
+        # carried line 0's baseline at row `ascent_max`.
+        paste_x = origin_x + ink_left_col
+        paste_y = baseline0 - (ascent_max - ink_top_row)
+
+    return ("blend", mask, int(round(paste_x)), int(round(paste_y)))
 
 
 def _draw_text(out, node: TextNode, *, sx: float, sy: float, offsets: _Offsets) -> None:

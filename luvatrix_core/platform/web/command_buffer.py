@@ -35,6 +35,9 @@ SHADER_IDS = {
     "full_suite_background": 2,
 }
 
+_ALIGN_H_CODES = {"LEFT": 0, "CENTER": 1, "RIGHT": 2, "JUSTIFIED": 0}
+_ALIGN_V_CODES = {"TOP": 0, "CENTER": 1, "BOTTOM": 2}
+
 
 @dataclass
 class EncodedCommandBuffer:
@@ -180,6 +183,11 @@ class CommandBufferBuilder:
         rotation_deg: float = 0.0,
         line_height_px: float | None = None,
         letter_spacing_px: float = 0.0,
+        font_weight: int = 400,
+        align_horizontal: str = "LEFT",
+        align_vertical: str = "TOP",
+        box_width_px: float | None = None,
+        box_height_px: float | None = None,
     ) -> None:
         text_id = self._intern(text)
         font_id = self._intern(font_family)
@@ -193,6 +201,11 @@ class CommandBufferBuilder:
             float(rotation_deg),
             float(line_height_px or 0.0),
             float(letter_spacing_px),
+            float(box_width_px or 0.0),
+            float(box_height_px or 0.0),
+            float(_ALIGN_H_CODES.get(align_horizontal, 0)),
+            float(_ALIGN_V_CODES.get(align_vertical, 0)),
+            float(font_weight),
         ]
         self.headers.extend([OP_TEXT, start, len(values), text_id, font_id])
         self.floats.extend(values)
@@ -521,6 +534,11 @@ def encode_scene_frame(frame: SceneFrame) -> EncodedCommandBuffer:
                 rotation_deg=node.rotation_deg,
                 line_height_px=node.line_height_px,
                 letter_spacing_px=node.letter_spacing_px,
+                font_weight=node.font_weight,
+                align_horizontal=node.align_horizontal,
+                align_vertical=node.align_vertical,
+                box_width_px=node.box_width_px,
+                box_height_px=node.box_height_px,
             )
         elif isinstance(node, Camera3DNode):
             builder.camera3d(

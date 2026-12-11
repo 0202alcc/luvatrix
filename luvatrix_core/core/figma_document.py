@@ -97,6 +97,7 @@ class NodeKind(StrEnum):
 _TEXT_CASES = frozenset({"UPPER", "LOWER", "TITLE", "ORIGINAL", "SMALL_CAPS", "SMALL_CAPS_FORCED"})
 _TEXT_ALIGNS_HORIZONTAL = frozenset({"LEFT", "RIGHT", "CENTER", "JUSTIFIED"})
 _TEXT_ALIGNS_VERTICAL = frozenset({"TOP", "BOTTOM", "CENTER"})
+_TEXT_AUTO_RESIZE = frozenset({"NONE", "FIXED", "HEIGHT", "WIDTH_AND_HEIGHT"})
 _STROKE_ALIGNS = frozenset({"INSIDE", "OUTSIDE", "CENTER"})
 _SHADOW_KINDS = frozenset({"DROP_SHADOW", "INNER_SHADOW"})
 _VECTOR_KINDS = frozenset(
@@ -257,6 +258,7 @@ class Typography:
     text_case: str = "ORIGINAL"
     align_horizontal: str = "LEFT"
     align_vertical: str = "TOP"
+    text_auto_resize: str = "NONE"
 
 
 @dataclass(frozen=True)
@@ -822,6 +824,13 @@ class _Parser:
                 "textAlignVertical",
                 _TEXT_ALIGNS_VERTICAL,
                 "TOP",
+            ),
+            text_auto_resize=self._parse_enum(
+                value.get("textAutoResize"),
+                path,
+                "textAutoResize",
+                _TEXT_AUTO_RESIZE,
+                "NONE",
             ),
         )
 

@@ -346,6 +346,11 @@ class FigmaSceneMappingTests(unittest.TestCase):
         self.assertEqual(welcome.max_width_px, 488.0)
         self.assertEqual(welcome.line_height_px, 32.0)
         self.assertEqual(welcome.letter_spacing_px, -2.0)
+        self.assertEqual(welcome.font_weight, 600)
+        self.assertEqual(welcome.align_horizontal, "CENTER")
+        self.assertEqual(welcome.align_vertical, "CENTER")
+        self.assertEqual(welcome.box_width_px, 488.0)
+        self.assertEqual(welcome.box_height_px, 32.0)
 
         placeholder = texts[1]
         self.assertEqual(placeholder.font_size_px, 12.0)
@@ -353,6 +358,27 @@ class FigmaSceneMappingTests(unittest.TestCase):
         self.assertEqual(placeholder.letter_spacing_px, 0.0)
         self.assertEqual(placeholder.line_height_px, 20.0)
         self.assertEqual(placeholder.max_width_px, 400.0)
+        self.assertEqual(placeholder.font_weight, 500)
+        self.assertEqual(placeholder.align_horizontal, "LEFT")
+        self.assertEqual(placeholder.align_vertical, "CENTER")
+        self.assertEqual(placeholder.box_width_px, 400.0)
+        self.assertEqual(placeholder.box_height_px, 20.0)
+
+    def test_auto_width_texts_do_not_wrap_at_box_width(self) -> None:
+        data = _figma_frame_document()
+        welcome = (
+            data["document"]["children"][0]["children"][0]["children"][1]
+        )
+        assert isinstance(welcome, dict)
+        welcome["style"]["textAutoResize"] = "WIDTH_AND_HEIGHT"
+        document = parse_figma_document(data)
+        root = document.find_by_id("2388:41817")
+        assert root is not None
+        mapping = map_figma_frame_to_scene(root)
+        texts = [n for n in mapping.frame.nodes if isinstance(n, SceneTextNode)]
+        self.assertEqual(texts[0].max_width_px, None)
+        # Fixed-height texts still wrap at the box width.
+        self.assertEqual(texts[1].max_width_px, 400.0)
 
     def test_effects_map_to_shadow_layers(self) -> None:
         _, mapping = _mapping()
@@ -479,6 +505,35 @@ class ScenePrimitiveValidationTests(unittest.TestCase):
                 color_rgba=(255, 255, 255, 255),
                 stroke_width=-1.0,
             )
+
+    def test_text_node_accepts_weight_alignment_and_box(self) -> None:
+        node = SceneTextNode(
+            "hi",
+            x=1.0,
+            y=2.0,
+            font_family="Switzer",
+            font_size_px=24.0,
+            font_weight=600,
+            align_horizontal="CENTER",
+            align_vertical="CENTER",
+            box_width_px=488.0,
+            box_height_px=32.0,
+        )
+        self.assertEqual(node.font_weight, 600)
+        self.assertEqual(node.align_horizontal, "CENTER")
+        self.assertEqual(node.align_vertical, "CENTER")
+        self.assertEqual(node.box_width_px, 488.0)
+        self.assertEqual(node.box_height_px, 32.0)
+
+    def test_text_node_rejects_bad_alignment_and_box(self) -> None:
+        with self.assertRaises(ValueError):
+            SceneTextNode("hi", x=1.0, y=2.0, align_horizontal="DIAGONAL")
+        with self.assertRaises(ValueError):
+            SceneTextNode("hi", x=1.0, y=2.0, align_vertical="MIDDLE")
+        with self.assertRaises(ValueError):
+            SceneTextNode("hi", x=1.0, y=2.0, box_width_px=0.0)
+        with self.assertRaises(ValueError):
+            SceneTextNode("hi", x=1.0, y=2.0, font_weight=0)
 
     def test_shadow_node_validates_geometry(self) -> None:
         node = ShadowNode(
@@ -629,6 +684,87 @@ class SceneRasterizerPrimitiveTests(unittest.TestCase):
         self.assertGreater(edge_pixel[2], edge_pixel[0], "stroke band should be blue, not red")
         self.assertGreater(center_pixel[0], center_pixel[2], "interior should stay red")
 
+    def test_vertical_centering_places_ink_around_box_center(self) -> None:
+        top = self._render(
+            (
+                _WHITE_CLEAR,
+                SceneTextNode("WW", x=20, y=40, font_size_px=24, color_rgba=(0, 0, 0, 255), line_height_px=32.0, align_vertical="TOP", box_height_px=60.0),
+            )
+        )
+        centered = self._render(
+            (
+                _WHITE_CLEAR,
+                SceneTextNode("WW", x=20, y=40, font_size_px=24, color_rgba=(0, 0, 0, 255), line_height_px=32.0, align_vertical="CENTER", box_height_px=60.0),
+            )
+        )
+
+        def ink_top(image):
+            import numpy as np
+
+            ink = (image[:, :, :3] < 200).any(axis=2)
+            rows, _cols = ink.nonzero()
+            return int(rows.min())
+
+        self.assertGreater(ink_top(top), 43)
+        self.assertLess(ink_top(top), 52)
+        # Figma centers the line box with half-leading over the font's own
+        # line height (ascent+descent+gap ~= 1.32em for a typical face):
+        # baseline = 40 + (60-32)/2 + (32-31.68)/2 + 23.5 -> cap ink ~61-62.
+        self.assertGreater(ink_top(centered), 55)
+        self.assertLess(ink_top(centered), 75)
+
+    def test_horizontal_centering_places_ink_around_box_center(self) -> None:
+        left = self._render(
+            (
+                _WHITE_CLEAR,
+                SceneTextNode("WW", x=20, y=40, font_size_px=24, color_rgba=(0, 0, 0, 255), align_horizontal="LEFT", box_width_px=300.0),
+            )
+        )
+        centered = self._render(
+            (
+                _WHITE_CLEAR,
+                SceneTextNode("WW", x=20, y=40, font_size_px=24, color_rgba=(0, 0, 0, 255), align_horizontal="CENTER", box_width_px=300.0),
+            )
+        )
+
+        def ink_left(image):
+            import numpy as np
+
+            ink = (image[:, :, :3] < 200).any(axis=2)
+            _rows, cols = ink.nonzero()
+            return int(cols.min())
+
+        self.assertEqual(ink_left(left), 20)
+        self.assertGreater(ink_left(centered), 110)
+        self.assertLess(ink_left(centered), 160)
+
+    def test_font_weight_resolves_weight_hinted_files(self) -> None:
+        import os
+        import shutil
+        import tempfile
+        from unittest import mock
+
+        from luvatrix_core.core import font_fallback as ff
+
+        with tempfile.TemporaryDirectory() as raw_dir:
+            font_dir = Path(raw_dir)
+            source = Path(__file__).resolve().parents[1] / "assets" / "fonts" / "Phosphor.ttf"
+            regular = font_dir / "ParityFamily-Regular.ttf"
+            bold = font_dir / "ParityFamily-Bold.ttf"
+            shutil.copyfile(source, regular)
+            shutil.copyfile(source, bold)
+
+            with mock.patch.dict(os.environ, {"LUVATRIX_FONT_DIRS": str(font_dir)}):
+                ff._CHAIN_CACHE.clear()
+                chain_regular = ff.get_font_chain("ParityFamily", 24, weight=400)
+                chain_bold = ff.get_font_chain("ParityFamily", 24, weight=700)
+                ff._CHAIN_CACHE.clear()
+
+            regular_path = Path(chain_regular.primary.pil.path)
+            bold_path = Path(chain_bold.primary.pil.path)
+            self.assertEqual(regular_path.name, "ParityFamily-Regular.ttf")
+            self.assertEqual(bold_path.name, "ParityFamily-Bold.ttf")
+
     def test_shadow_node_darkens_area_below_the_box(self) -> None:
         render = self._render(
             (
@@ -668,6 +804,11 @@ class WebCommandBufferEncodingTests(unittest.TestCase):
                         max_width_px=200.0,
                         line_height_px=32.0,
                         letter_spacing_px=-2.0,
+                        font_weight=600,
+                        align_horizontal="CENTER",
+                        align_vertical="CENTER",
+                        box_width_px=488.0,
+                        box_height_px=32.0,
                     ),
                 )
             )
@@ -676,7 +817,24 @@ class WebCommandBufferEncodingTests(unittest.TestCase):
         floats = encoded.floats
         self.assertEqual(
             floats,
-            [10.0, 20.0, 24.0, 38 / 255, 43 / 255, 39 / 255, 1.0, 200.0, 0.0, 32.0, -2.0],
+            [
+                10.0,
+                20.0,
+                24.0,
+                38 / 255,
+                43 / 255,
+                39 / 255,
+                1.0,
+                200.0,
+                0.0,
+                32.0,
+                -2.0,
+                488.0,
+                32.0,
+                1.0,
+                1.0,
+                600.0,
+            ],
         )
 
     def test_rounded_rect_encoding_carries_stroke(self) -> None:

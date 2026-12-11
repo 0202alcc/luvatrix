@@ -412,6 +412,11 @@ def test_python_shim_scene_frame_text_forwards_line_height_and_letter_spacing() 
                     max_width_px=120.0,
                     line_height_px=32.0,
                     letter_spacing_px=-2.0,
+                    font_weight=600,
+                    align_horizontal="CENTER",
+                    align_vertical="CENTER",
+                    box_width_px=488.0,
+                    box_height_px=32.0,
                 )
 
     app = Demo()
@@ -422,10 +427,15 @@ def test_python_shim_scene_frame_text_forwards_line_height_and_letter_spacing() 
     assert encoded["headers"][text_header_offset] == module.OP_TEXT
     float_start = encoded["headers"][text_header_offset + 1]
     float_count = encoded["headers"][text_header_offset + 2]
-    assert float_count == 11
+    assert float_count == 16
     floats = encoded["floats"][float_start : float_start + float_count]
     assert floats[9] == 32.0
     assert floats[10] == -2.0
+    assert floats[11] == 488.0
+    assert floats[12] == 32.0
+    assert floats[13] == 1.0
+    assert floats[14] == 1.0
+    assert floats[15] == 600.0
 
 
 def test_python_shim_scene_frame_rounded_rect_forwards_stroke() -> None:
@@ -549,7 +559,8 @@ def test_encode_scene_frame_covers_figma_primitives() -> None:
     assert encoded.headers[8 + 2] == 5
     assert encoded.strings == ["assets/icon.svg", "hi", "Switzer"]
     text_float_count = encoded.headers[12 + 2]
-    assert text_float_count == 11
+    assert text_float_count == 16
     text_floats = encoded.floats[encoded.headers[12 + 1] : encoded.headers[12 + 1] + text_float_count]
     assert text_floats[9] == 20.0
     assert text_floats[10] == -2.0
+    assert text_floats[15] == 400.0
