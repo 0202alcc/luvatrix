@@ -238,11 +238,17 @@ jobs:
         run: |
           cd ios/scene-shell
           set -o pipefail
+          # The Rust staticlib is the aarch64-apple-ios-sim slice; the
+          # simulator runtime on the arm64 macos runners is arm64, so the
+          # app links arm64 only (a bare -sdk build can resolve x86_64 and
+          # reject the staticlib's arm64 members).
           xcodebuild -project LuvatrixSceneShell.xcodeproj \
             -scheme LuvatrixSceneShell \
-            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
             -configuration Debug \
             -derivedDataPath build \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             build 2>&1 | tail -40
           ls build/Build/Products/Debug-iphonesimulator/
