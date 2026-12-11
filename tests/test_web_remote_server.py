@@ -140,6 +140,23 @@ def test_http_page_is_pyodide_free(tmp_path: Path) -> None:
     assert "WebSocket" in html
 
 
+def test_server_emits_focus_input_when_app_reports_it(tmp_path: Path) -> None:
+    """The frame protocol carries focusInput so the client can open the OS keyboard."""
+    app_dir = _write_fixture_app(tmp_path)
+    server = RemoteSceneServer(app_dir)
+    server.tick(0.016)
+    server.collect_frames()
+    # The fixture app does not implement remote_focus_input -> no flag.
+    assert server.focus_input_hint() is False
+
+    # Grant the app the hint method and watch the server pick it up.
+    app = server.target._app
+    app.remote_focus_input = lambda: True
+    assert server.focus_input_hint() is True
+    app.remote_focus_input = lambda: False
+    assert server.focus_input_hint() is False
+
+
 class _RawWsClient:
     """Minimal RFC 6455 client for exercising the real socket transport."""
 
@@ -324,3 +341,17 @@ def test_frames_stream_without_client_input(tmp_path: Path) -> None:
         assert len(frames) >= 3, f"expected continuous ticks, got {len(frames)} frames"
     finally:
         client.close()
+
+
+def test_serve_web_remote_serves_built_client_page(tmp_path: Path) -> None:
+    import http.client
+
+    port = _start_remote_server(_write_fixture_app(tmp_path))
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    conn.request("GET", "/?dev=taps")
+    response = conn.getresponse()
+    body = response.read().decode("utf-8")
+    conn.close()
+    assert response.status == 200, response.status
+    assert "stage" in body, "client page does not mount the canvas stage"
+    assert "pyodide" not in body.lower(), "served client page must stay Pyodide-free"

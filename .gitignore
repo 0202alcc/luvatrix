@@ -57,3 +57,6 @@ ios/Luvatrix.xcodeproj/project.xcworkspace/xcuserdata/
 # Rust build artifacts
 /rust/*/target/
 luvatrix_core/_matrix_rs*.so
+
+# Generated no-Pyodide remote client (built by serve-web-remote)
+luvatrix_core/platform/web/remote_client/
