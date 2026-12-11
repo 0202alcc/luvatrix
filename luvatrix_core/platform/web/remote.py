@@ -91,8 +91,8 @@ class RemoteTarget:
             raise FileNotFoundError(f"app directory not found: {app_path}")
 
         sys.path.insert(0, str(app_path))
+        module_name, symbol_name = manifest.entrypoint.split(":", 1)
         try:
-            module_name, symbol_name = manifest.entrypoint.split(":", 1)
             module = importlib.import_module(module_name)
             app = getattr(module, symbol_name)()
         finally:
@@ -100,6 +100,9 @@ class RemoteTarget:
                 sys.path.remove(str(app_path))
             except ValueError:
                 pass
+            # Drop the import cache entry so a second load (tests, or a
+            # second app reusing the same module name) imports fresh code.
+            sys.modules.pop(module_name, None)
         return cls(app, manifest)
 
     def init_browser(self, *, width: int, height: int) -> None:
