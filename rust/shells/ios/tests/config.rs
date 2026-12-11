@@ -24,9 +24,8 @@ fn wrapper_dir() -> PathBuf {
 }
 
 fn read_or_panic(path: &PathBuf) -> String {
-    fs::read_to_string(path).unwrap_or_else(|err| {
-        panic!("missing RUST-10 wiring file {}: {err}", path.display())
-    })
+    fs::read_to_string(path)
+        .unwrap_or_else(|err| panic!("missing RUST-10 wiring file {}: {err}", path.display()))
 }
 
 #[test]
@@ -80,7 +79,15 @@ fn swift_glue_calls_the_exported_rust_entry() {
 
 #[test]
 fn no_secrets_in_the_row_tree() {
-    let denylist = ["AKIA", "ghp_", "gho_", "xoxb", "xoxp", "api_key", "secret_key"];
+    let denylist = [
+        "AKIA",
+        "ghp_",
+        "gho_",
+        "xoxb",
+        "xoxp",
+        "api_key",
+        "secret_key",
+    ];
     for file in [
         wrapper_dir().join("project.yml"),
         wrapper_dir().join("App/main.swift"),
@@ -107,9 +114,7 @@ fn no_font_bytes_anywhere_in_the_row_tree() {
             let entries =
                 fs::read_dir(&dir).unwrap_or_else(|err| panic!("walk {}: {err}", dir.display()));
             for entry in entries {
-                let path = entry
-                    .expect("walk entry")
-                    .path();
+                let path = entry.expect("walk entry").path();
                 if path.is_dir() {
                     stack.push(path);
                 } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {

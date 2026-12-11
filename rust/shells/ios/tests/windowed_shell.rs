@@ -11,7 +11,6 @@ use std::sync::Arc;
 
 use luvatrix_ios_shell::{PayloadPolicy, SceneAppBundle, SceneShell, SurfaceGeometry};
 use luvatrix_runtime::windowed::WindowedRenderer;
-use luvatrix_scene::SceneNode;
 
 fn display_available() -> bool {
     std::env::var("DISPLAY").is_ok() || std::env::var("WAYLAND_DISPLAY").is_ok()
@@ -37,8 +36,7 @@ fn fixture_bundle_dir() -> PathBuf {
 }
 
 fn generated_bundle_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../examples/assistant_native/generated")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../examples/assistant_native/generated")
 }
 
 fn dejavu_font_dir() -> PathBuf {
@@ -78,17 +76,11 @@ fn windowed_shell_presents_bundles_and_meets_the_checksum_contracts() {
     renderer
         .present(&shell.present_document(&shell.initial_frame()))
         .expect("the initial fixture frame presents");
-
-    let geo = SurfaceGeometry::new(WINDOW_W, WINDOW_H, 390.0, 844.0);
-    shell
-        .dispatch(geo.pointer_down(96.0, 360.0))
-        .expect("the press itself executes nothing");
-    let action = shell
-        .dispatch(geo.pointer_up(96.0, 360.0))
-        .expect("the chip click executes");
+    // The second shot of an identical frame is what the two-shot
+    // contract compares (the scene-gate semantics).
     renderer
-        .present(&shell.present_document(&action.frame))
-        .expect("the recomposed fixture frame presents");
+        .present(&shell.present_document(&shell.initial_frame()))
+        .expect("the fixture frame re-presents");
 
     let shots = renderer.drawable_checksum_evidence();
     assert!(
@@ -107,6 +99,20 @@ fn windowed_shell_presents_bundles_and_meets_the_checksum_contracts() {
         "identical inputs must checksum stable frame-to-frame"
     );
 
+    let geo = SurfaceGeometry::new(WINDOW_W, WINDOW_H, 390.0, 844.0);
+    // The chip spans logical (24..184, 160..208); the window is 1:1, so
+    // the tap feeds logical (96, 180) directly.
+    assert!(
+        shell.dispatch(geo.pointer_down(96.0, 180.0)).is_none(),
+        "the press itself executes nothing"
+    );
+    let action = shell
+        .dispatch(geo.pointer_up(96.0, 180.0))
+        .expect("the chip click executes");
+    renderer
+        .present(&shell.present_document(&action.frame))
+        .expect("the recomposed fixture frame presents");
+
     // ── emitted assistant bundle: substitution + replay on the surface ──
     let bundle = SceneAppBundle::load(
         &generated_bundle_dir(),
@@ -118,26 +124,24 @@ fn windowed_shell_presents_bundles_and_meets_the_checksum_contracts() {
     assert_eq!(shell.substitutions().len(), 2);
     renderer.set_asset_table(shell.take_asset_table());
     renderer.set_font_library(shell.font_library());
+    let assistant_initial = shell.initial_frame();
     renderer
-        .present(&shell.present_document(&shell.initial_frame()))
+        .present(&shell.present_document(&assistant_initial))
         .expect("the assistant initial frame presents");
 
-    // One replay interaction through the mapping: the composer hover flip.
+    // One replay interaction through the mapping: the composer hover flip
+    // swaps exactly the variant slice — the composed frame changes.
     let action = shell
         .dispatch(geo.pointer_move(344.0, 768.0))
         .expect("the hover flip must execute");
     assert_eq!(action.executed.len(), 1);
+    assert_ne!(
+        action.frame.nodes, assistant_initial.nodes,
+        "the hover flip swaps the variant slice"
+    );
     renderer
         .present(&shell.present_document(&action.frame))
         .expect("the hovered frame presents");
-    assert!(
-        action
-            .frame
-            .nodes
-            .iter()
-            .any(|node| matches!(node, SceneNode::Rect { z_index: 2, .. })),
-        "the recomposed assistant frame keeps its painted nodes"
-    );
 
     println!(
         "[windowed-shell] presents=4 adapter={} checksum_shots={} substitutions=2",

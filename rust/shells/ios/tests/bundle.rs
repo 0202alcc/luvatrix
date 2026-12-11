@@ -52,8 +52,8 @@ fn load(dir: &Path, policy: PayloadPolicy) -> Result<SceneAppBundle, ShellError>
 
 #[test]
 fn fixture_bundle_loads_with_payload_table_and_font_dirs() {
-    let bundle =
-        load(&fixture_bundle_dir(), PayloadPolicy::Strict).expect("fixture bundle must load strict");
+    let bundle = load(&fixture_bundle_dir(), PayloadPolicy::Strict)
+        .expect("fixture bundle must load strict");
     assert_eq!(bundle.document.frame.nodes.len(), 6);
     assert!(
         bundle.prototype.is_some(),
@@ -61,10 +61,11 @@ fn fixture_bundle_loads_with_payload_table_and_font_dirs() {
     );
     assert!(bundle.substitutions.is_empty(), "no substitutions expected");
 
+    let key = luvatrix_ios_shell::synthetic_asset_key("assets/demo/badge.png");
     let asset = bundle
         .assets
-        .asset("assets/demo/badge.png")
-        .expect("the manifest asset must be in the table");
+        .asset(&key)
+        .expect("the manifest asset must be in the table under its synthetic key");
     assert_eq!((asset.width(), asset.height()), (4, 4));
     assert_eq!(
         asset.rgba().len(),
@@ -198,7 +199,9 @@ fn substitute_policy_records_loud_substitutions_at_node_dims() {
     assert!(
         bundle
             .assets
-            .contains("assets/demo/badge.png"),
+            .contains(&luvatrix_ios_shell::synthetic_asset_key(
+                "assets/demo/badge.png"
+            )),
         "the substituted payload still enters the asset table"
     );
 }
@@ -265,8 +268,7 @@ fn bundle_local_fonts_dir_joins_the_font_sources() {
     .expect("copy sidecar");
     fs::create_dir(dir.join("fonts")).expect("fonts dir");
 
-    let bundle =
-        load(&dir, PayloadPolicy::Strict).expect("bundle with a fonts dir must load");
+    let bundle = load(&dir, PayloadPolicy::Strict).expect("bundle with a fonts dir must load");
     assert!(
         bundle.font_dirs.contains(&dir.join("fonts")),
         "the bundle-local fonts dir is a font source (FFL: app-embedded)"

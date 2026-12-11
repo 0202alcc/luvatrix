@@ -124,3 +124,174 @@ jobs:
       - name: Tests (MSRV)
         working-directory: rust
         run: cargo test -p luvatrix-scene
+
+  # RUST-10 (M2): the iOS scene-app shell's Linux-runnable surface —
+  # bundle loading, shell core, mapping, the smoke binary, the wiring
+  # config tests, and the aarch64-apple-ios-sim cross-check that keeps the
+  # UIKit entry (winit run_app, staticlib export) compiling on every PR.
+  # The Apple-only legs (staticlib build, Xcode wrapper, simulator run)
+  # live in rust-ios-simulator below on the macos runners.
+  rust-ios-shell:
+    name: rust-ios-shell
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component clippy,rustfmt
+          rustup default 1.95.0
+          rustup target add aarch64-apple-ios-sim
+      - name: Install software Vulkan (lavapipe) + Xvfb for the windowed lane
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q mesa-vulkan-drivers libvulkan1 xvfb libxkbcommon-x11-0
+      - name: Format check
+        working-directory: rust
+        run: cargo fmt -p luvatrix-ios-shell -- --check
+      - name: Clippy
+        working-directory: rust
+        run: cargo clippy -p luvatrix-ios-shell --all-targets -- -D warnings
+      - name: Tests (bundle, shell core, config; headless GPU on lavapipe)
+        working-directory: rust
+        env:
+          LUVATRIX_FONT_DIRS: /usr/share/fonts/truetype/dejavu
+        run: cargo test -p luvatrix-ios-shell
+      - name: Windowed shell lane tests (Xvfb + lavapipe)
+        working-directory: rust
+        env:
+          LUVATRIX_FONT_DIRS: /usr/share/fonts/truetype/dejavu
+        run: xvfb-run -a -s "-screen 0 1024x1024x24" cargo test -p luvatrix-ios-shell --test windowed_shell
+      - name: Smoke binary — fixture bundle (checksum two-shot contract)
+        working-directory: rust
+        env:
+          LUVATRIX_FONT_DIRS: /usr/share/fonts/truetype/dejavu
+          LUVATRIX_MACOS_DRAWABLE_CHECKSUM: "1"
+        run: |
+          cargo build -p luvatrix-ios-shell --bin scene-shell
+          xvfb-run -a -s "-screen 0 1024x1024x24" \
+            target/debug/scene-shell \
+            --bundle shells/ios/tests/fixtures/scene-bundle \
+            --window 1170x2532 \
+            --presents 2
+      - name: Smoke binary — emitted assistant bundle (replay + substitution)
+        working-directory: rust
+        env:
+          LUVATRIX_FONT_DIRS: /usr/share/fonts/truetype/dejavu
+          LUVATRIX_MACOS_DRAWABLE_CHECKSUM: "1"
+        run: |
+          xvfb-run -a -s "-screen 0 1024x1024x24" \
+            target/debug/scene-shell \
+            --bundle ../examples/assistant_native/generated \
+            --window 1170x2532 \
+            --presents 2 \
+            --replay \
+            --allow-asset-substitution \
+            | tee /tmp/scene-shell-assistant.log
+          grep -q "replay=ok executed=9 revisions=10 substitutions=2" /tmp/scene-shell-assistant.log
+      - name: iOS sim target cross-check (UIKit entry compiles)
+        working-directory: rust
+        run: cargo check -p luvatrix-ios-shell --target aarch64-apple-ios-sim --all-targets
+
+  # RUST-10 (M2): the Apple-only legs. Builds the Rust staticlib for the
+  # simulator, builds the thin Xcode wrapper (XcodeGen), installs the app
+  # on a booted iPhone simulator, and runs the smoke: presents, the #416
+  # two-shot drawable checksum on the simulator's Metal surface, and the
+  # RUST-06 engine goldens replayed on-device. Gated by the same repo
+  # variable as the macOS GUI smoke (macos runner minutes); the lane ran
+  # fully green on RUST-09's head (the base of this row's branch).
+  rust-ios-simulator:
+    name: rust-ios-simulator
+    runs-on: macos-latest
+    if: ${{ vars.LUVATRIX_ENABLE_MACOS_GUI_SMOKE == '1' }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain + iOS sim target
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component clippy,rustfmt
+          rustup default 1.95.0
+          rustup target add aarch64-apple-ios-sim
+      - name: Build the Rust staticlib for the iOS simulator
+        working-directory: rust
+        run: cargo build -p luvatrix-ios-shell --lib --release --target aarch64-apple-ios-sim
+      - name: Stage scene bundles + app-embedded fonts (FFL, never repo-vendored)
+        run: |
+          mkdir -p ios/scene-shell/Resources/scenes/fixture/fonts \
+                   ios/scene-shell/Resources/scenes/assistant/fonts
+          cp -R rust/shells/ios/tests/fixtures/scene-bundle/. ios/scene-shell/Resources/scenes/fixture/
+          cp -R examples/assistant_native/generated/. ios/scene-shell/Resources/scenes/assistant/
+          for font in "/System/Library/Fonts/Supplemental/Arial.ttf" \
+                      "/System/Library/Fonts/Supplemental/Arial Bold.ttf" \
+                      "/System/Library/Fonts/Helvetica.ttc"; do
+            if [ -f "$font" ]; then
+              cp "$font" ios/scene-shell/Resources/scenes/fixture/fonts/
+              cp "$font" ios/scene-shell/Resources/scenes/assistant/fonts/
+            fi
+          done
+          ls -R ios/scene-shell/Resources/scenes | head -20
+      - name: Generate the Xcode wrapper (XcodeGen)
+        run: |
+          brew install xcodegen
+          cd ios/scene-shell && xcodegen generate
+      - name: Build the wrapper for the simulator SDK
+        run: |
+          cd ios/scene-shell
+          set -o pipefail
+          xcodebuild -project LuvatrixSceneShell.xcodeproj \
+            -scheme LuvatrixSceneShell \
+            -sdk iphonesimulator \
+            -configuration Debug \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tail -40
+          ls build/Build/Products/Debug-iphonesimulator/
+      - name: Boot an iPhone simulator
+        run: |
+          UDID=$(xcrun simctl list -j devices available | python3 -c "
+          import json, sys
+          devices = json.load(sys.stdin)['devices']
+          for os_runtime, entries in devices.items():
+              for entry in entries:
+                  if 'iPhone' in entry['name']:
+                      print(entry['udid'])
+                      raise SystemExit(0)
+          raise SystemExit(1)
+          ")
+          echo "udid=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$UDID" -b
+      - name: Run the fixture bundle smoke on the simulator
+        run: |
+          APP=$(ls -d ios/scene-shell/build/Build/Products/Debug-iphonesimulator/*.app | head -1)
+          xcrun simctl install "$udid" "$APP"
+          SIMCTL_CHILD_LUVATRIX_MACOS_DRAWABLE_CHECKSUM=1 \
+            xcrun simctl launch --console-pty "$udid" com.luvatrix.scene-shell \
+            --smoke --bundle fixture | tee /tmp/ios-fixture.log
+          grep -q "smoke=ok" /tmp/ios-fixture.log
+          grep -q "checksum_shots=2" /tmp/ios-fixture.log
+      - name: Run the assistant bundle smoke (replay on-device + substitution)
+        run: |
+          SIMCTL_CHILD_LUVATRIX_MACOS_DRAWABLE_CHECKSUM=1 \
+            xcrun simctl launch --console-pty "$udid" com.luvatrix.scene-shell \
+            --smoke --replay --bundle assistant --allow-asset-substitution \
+            | tee /tmp/ios-assistant.log
+          grep -q "smoke=ok" /tmp/ios-assistant.log
+          grep -q "replay=ok executed=9 revisions=10 substitutions=2" /tmp/ios-assistant.log
+      - name: M1 parity reference — same fixture document, same window size, Metal
+        env:
+          LUVATRIX_MACOS_DRAWABLE_CHECKSUM: "1"
+        run: |
+          # The simulator surface size comes from the app's checksum line
+          # (e.g. 1170x2532); the desktop reference renders the same
+          # document at the same size so the digests are comparable.
+          SIZE=$(grep -o 'checksum=[0-9a-f]* [0-9]*x[0-9]*' /tmp/ios-fixture.log | head -1 | awk '{print $2}')
+          cargo build --manifest-path rust/Cargo.toml -p luvatrix-runtime --bin scene-gate
+          rust/target/debug/scene-gate \
+            --document ios/scene-shell/Resources/scenes/fixture/scene.json \
+            --window "$SIZE" \
+            --presents 2 2>&1 | tee /tmp/m1-reference.log
+          IOS_DIGEST=$(grep -o 'checksum=[0-9a-f]*' /tmp/ios-fixture.log | head -1 | cut -d= -f2)
+          M1_DIGEST=$(grep -o 'checksum=[0-9a-f]*' /tmp/m1-reference.log | head -1 | cut -d= -f2)
+          if [ "$IOS_DIGEST" = "$M1_DIGEST" ]; then MATCH=yes; else MATCH=no; fi
+          echo "parity_surface=$SIZE parity_digest_match=$MATCH ios=$IOS_DIGEST m1=$M1_DIGEST"
+          echo "parity_digest_match=$MATCH" >> "$GITHUB_ENV"

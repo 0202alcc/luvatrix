@@ -37,7 +37,9 @@ pub mod shell;
 #[cfg(target_os = "ios")]
 pub mod ios_app;
 
-pub use bundle::{AssetSubstitution, PayloadPolicy, SceneAppBundle, ShellError};
+pub use bundle::{
+    synthetic_asset_key, AssetSubstitution, PayloadPolicy, SceneAppBundle, ShellError,
+};
 pub use mapping::SurfaceGeometry;
 pub use replay::{ReplayPhase, ReplayStep};
 pub use shell::{SceneShell, ShellAction};

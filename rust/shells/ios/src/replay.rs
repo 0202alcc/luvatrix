@@ -29,11 +29,173 @@ pub struct ReplayStep {
     pub expected: Vec<AppliedAction>,
 }
 
+fn change_to(destination: &str) -> AppliedAction {
+    AppliedAction::Node {
+        navigation: luvatrix_scene::Navigation::ChangeTo,
+        destination_id: Some(destination.to_string()),
+        transition: None,
+    }
+}
+
 /// The assistant prototype golden sequence (engine-transcribed, the same
 /// sequence `emitted_prototype.rs` replays against the raw interpreter):
 /// hover flip + leave, click flip, filtered key, navigate, back, overlay
 /// open/close, set-variable + conditional, and the two warn-only no-op
-/// chips. Nine executed actions, final revision 10.
+/// chips. Nineteen steps, nine executed actions, final revision 10.
 pub fn assistant_golden_sequence() -> Vec<ReplayStep> {
-    todo!("RUST-10 stage A red: replay sequence not implemented")
+    use ReplayPhase::{Down, Key, Move, Up};
+    vec![
+        // Hover the composer: transient flip to the Hover variant.
+        ReplayStep {
+            phase: Move,
+            x: 344.0,
+            y: 768.0,
+            expected: vec![change_to("6492:5011")],
+        },
+        // Leave: the hover override reverts (no entry fires).
+        ReplayStep {
+            phase: Move,
+            x: 10.0,
+            y: 10.0,
+            expected: Vec::new(),
+        },
+        // Click the composer: persistent flip to the Active variant.
+        ReplayStep {
+            phase: Down,
+            x: 344.0,
+            y: 768.0,
+            expected: Vec::new(),
+        },
+        ReplayStep {
+            phase: Up,
+            x: 344.0,
+            y: 768.0,
+            expected: vec![change_to("6492:5012")],
+        },
+        // The key trigger fires only on the transcribed key code.
+        ReplayStep {
+            phase: Key(Some("escape".into())),
+            x: 0.0,
+            y: 0.0,
+            expected: Vec::new(),
+        },
+        ReplayStep {
+            phase: Key(Some("space".into())),
+            x: 0.0,
+            y: 0.0,
+            expected: vec![change_to("6492:5012")],
+        },
+        // Navigate to the detail frame; the transition rides verbatim.
+        ReplayStep {
+            phase: Down,
+            x: 195.0,
+            y: 28.0,
+            expected: Vec::new(),
+        },
+        ReplayStep {
+            phase: Up,
+            x: 195.0,
+            y: 28.0,
+            expected: vec![AppliedAction::Node {
+                navigation: luvatrix_scene::Navigation::Navigate,
+                destination_id: Some("6492:42099".to_string()),
+                transition: Some(luvatrix_scene::Transition {
+                    easing: "SMART_ANIMATE".to_string(),
+                    duration_ms: 300.0,
+                }),
+            }],
+        },
+        // Back returns to the main frame and pops the stack.
+        ReplayStep {
+            phase: Down,
+            x: 64.0,
+            y: 72.0,
+            expected: Vec::new(),
+        },
+        ReplayStep {
+            phase: Up,
+            x: 64.0,
+            y: 72.0,
+            expected: vec![AppliedAction::Node {
+                navigation: luvatrix_scene::Navigation::Back,
+                destination_id: None,
+                transition: None,
+            }],
+        },
+        // Overlay open over the main frame.
+        ReplayStep {
+            phase: Down,
+            x: 28.0,
+            y: 134.0,
+            expected: Vec::new(),
+        },
+        ReplayStep {
+            phase: Up,
+            x: 28.0,
+            y: 134.0,
+            expected: vec![AppliedAction::Node {
+                navigation: luvatrix_scene::Navigation::Overlay,
+                destination_id: Some("6492:42098".to_string()),
+                transition: None,
+            }],
+        },
+        // Overlay close.
+        ReplayStep {
+            phase: Down,
+            x: 98.0,
+            y: 356.0,
+            expected: Vec::new(),
+        },
+        ReplayStep {
+            phase: Up,
+            x: 98.0,
+            y: 356.0,
+            expected: vec![AppliedAction::Node {
+                navigation: luvatrix_scene::Navigation::CloseOverlay,
+                destination_id: None,
+                transition: None,
+            }],
+        },
+        // Set-variable + conditional: the then branch lands (badge-on).
+        ReplayStep {
+            phase: Down,
+            x: 40.0,
+            y: 96.0,
+            expected: Vec::new(),
+        },
+        ReplayStep {
+            phase: Up,
+            x: 40.0,
+            y: 96.0,
+            expected: vec![
+                AppliedAction::SetVariable {
+                    variable_id: "VariableID:demo/badge-on".to_string(),
+                },
+                AppliedAction::Conditional {
+                    conditional_id: "cond-badge".to_string(),
+                },
+            ],
+        },
+        // The press chip's change_to carries no containing instance:
+        // warn once and no-op.
+        ReplayStep {
+            phase: Down,
+            x: 74.0,
+            y: 536.0,
+            expected: Vec::new(),
+        },
+        // The url action warns once and never executes.
+        ReplayStep {
+            phase: Down,
+            x: 74.0,
+            y: 584.0,
+            expected: Vec::new(),
+        },
+        ReplayStep {
+            phase: Up,
+            x: 74.0,
+            y: 584.0,
+            expected: Vec::new(),
+        },
+    ]
 }

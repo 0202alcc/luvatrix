@@ -87,8 +87,7 @@ fn assistant_shell_initial_frame_equals_the_emitted_scene_document() {
     // The RUST-09 fold-back contract through the shell path: the
     // interpreter's initial composition is the emitted screen.
     let shell = assistant_shell();
-    let scene_text =
-        fs::read_to_string(generated_bundle_dir().join("scene.json")).expect("read");
+    let scene_text = fs::read_to_string(generated_bundle_dir().join("scene.json")).expect("read");
     let document = SceneDocument::from_json_str(&scene_text).expect("emitted scene parses");
     let composed = shell.initial_frame();
     assert_eq!(composed.nodes, document.frame.nodes);
@@ -114,7 +113,10 @@ fn fixture_click_flips_the_variant_through_the_mapping_and_recomposes() {
             transition: None,
         }]
     );
-    assert_eq!(action.frame.revision, 2, "one revision bump per applied action");
+    assert_eq!(
+        action.frame.revision, 2,
+        "one revision bump per applied action"
+    );
 
     // The recomposed frame paints the active fill, never the default.
     let fills: Vec<luvatrix_scene::Rgba> = action
@@ -126,10 +128,7 @@ fn fixture_click_flips_the_variant_through_the_mapping_and_recomposes() {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        fills,
-        vec![luvatrix_scene::Rgba(255, 170, 40, 255)]
-    );
+    assert_eq!(fills, vec![luvatrix_scene::Rgba(255, 170, 40, 255)]);
 }
 
 #[test]
@@ -150,10 +149,8 @@ fn fixture_timeout_fires_the_timer_entry() {
 fn scene_without_interaction_tables_is_a_static_presenter() {
     // A scene-only bundle: dispatch is a no-op, the initial frame is the
     // document's own frame.
-    let dir = std::env::temp_dir().join(format!(
-        "luvatrix-ios-shell-static-{}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("luvatrix-ios-shell-static-{}", std::process::id()));
     fs::create_dir_all(&dir).expect("mkdir");
     fs::copy(
         fixture_bundle_dir().join("scene.json"),
@@ -167,25 +164,24 @@ fn scene_without_interaction_tables_is_a_static_presenter() {
     .expect("copy manifest");
     fs::create_dir_all(dir.join("payloads")).expect("mkdir payloads");
     fs::copy(
-        fixture_bundle_dir()
-            .join("payloads/2625d2f62fc714eb.rgba"),
+        fixture_bundle_dir().join("payloads/2625d2f62fc714eb.rgba"),
         dir.join("payloads/2625d2f62fc714eb.rgba"),
     )
     .expect("copy payload");
     fs::copy(
-        fixture_bundle_dir()
-            .join("payloads/2625d2f62fc714eb.json"),
+        fixture_bundle_dir().join("payloads/2625d2f62fc714eb.json"),
         dir.join("payloads/2625d2f62fc714eb.json"),
     )
     .expect("copy sidecar");
 
-    let bundle =
-        SceneAppBundle::load(&dir, PayloadPolicy::Strict, &[dejavu_font_dir()])
-            .expect("scene-only bundle loads");
+    let bundle = SceneAppBundle::load(&dir, PayloadPolicy::Strict, &[dejavu_font_dir()])
+        .expect("scene-only bundle loads");
     let mut shell = SceneShell::from_bundle(bundle).expect("shell builds");
 
     assert!(
-        shell.dispatch(InteractionEvent::PointerDown { x: 96.0, y: 360.0 }).is_none()
+        shell
+            .dispatch(InteractionEvent::PointerDown { x: 96.0, y: 360.0 })
+            .is_none()
             && shell
                 .dispatch(InteractionEvent::PointerUp { x: 96.0, y: 360.0 })
                 .is_none(),
@@ -204,7 +200,11 @@ fn assistant_goldens_replay_through_the_shell_mapping() {
     let mut shell = assistant_shell();
     let geo = SurfaceGeometry::new(1170, 2532, 390.0, 844.0);
     let steps = assistant_golden_sequence();
-    assert_eq!(steps.len(), 19, "the engine golden sequence length is pinned");
+    assert_eq!(
+        steps.len(),
+        19,
+        "the engine golden sequence length is pinned"
+    );
 
     let mut executed_total = 0usize;
     for (index, step) in steps.iter().enumerate() {
@@ -229,20 +229,32 @@ fn assistant_goldens_replay_through_the_shell_mapping() {
             executed_total += action.executed.len();
         }
     }
-    assert_eq!(executed_total, 9, "nine applied actions across the sequence");
+    assert_eq!(
+        executed_total, 9,
+        "nine applied actions across the sequence"
+    );
     let final_frame = shell.initial_frame();
-    assert_eq!(final_frame.revision, 10, "1 + 9 applied actions = revision 10");
+    assert_eq!(
+        final_frame.revision, 10,
+        "1 + 9 applied actions = revision 10"
+    );
 }
 
 #[test]
 fn shell_frames_present_identically_to_the_raw_scene_document() {
     // Headless present parity on lavapipe/Metal: presenting the shell's
-    // initial frame equals presenting the emitted scene document
-    // directly — the shell alters no geometry.
+    // initial frame equals presenting the emitted scene document directly
+    // (with the same opaque-key asset remap the parity gate applies — the
+    // renderer's AssetTable only accepts synthetic keys). The shell
+    // alters no geometry.
     let shell = assistant_shell();
-    let scene_text =
-        fs::read_to_string(generated_bundle_dir().join("scene.json")).expect("read");
-    let document = SceneDocument::from_json_str(&scene_text).expect("scene parses");
+    let scene_text = fs::read_to_string(generated_bundle_dir().join("scene.json")).expect("read");
+    let mut document = SceneDocument::from_json_str(&scene_text).expect("scene parses");
+    for node in document.frame.nodes.iter_mut() {
+        if let SceneNode::Image { image_id, .. } = node {
+            *image_id = luvatrix_ios_shell::synthetic_asset_key(image_id);
+        }
+    }
 
     let mut renderer =
         HeadlessRenderer::new(390, 844).expect("headless renderer on the local adapter");
