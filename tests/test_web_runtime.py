@@ -307,6 +307,65 @@ def test_python_shim_input_manager_keeps_legacy_state_payload_support() -> None:
     assert state.mouse_x == 3.0
 
 
+def test_python_shim_scene_frame_image_emits_image_command() -> None:
+    module = _load_python_shim("luvatrix_web_image_shim_for_test")
+
+    class Demo(module.App):
+        def render(self):
+            with self.frame(clear=(0, 0, 0, 255)) as frame:
+                frame.image("assets/wordmark.png", x=10, y=20, width=100, height=50, opacity=0.5)
+
+    app = Demo()
+    app.init_browser(width=200, height=200, input_provider=lambda: {}, manifest={})
+    encoded = app.loop_browser(1 / 60)
+
+    image_header_offset = 4
+    assert encoded["headers"][image_header_offset] == module.OP_IMAGE
+    float_start = encoded["headers"][image_header_offset + 1]
+    floats = encoded["floats"][float_start : float_start + 5]
+    assert floats == [10.0, 20.0, 100.0, 50.0, 0.5]
+    asset_id = encoded["headers"][image_header_offset + 3]
+    assert encoded["strings"][asset_id] == "assets/wordmark.png"
+
+
+def test_python_shim_scene_frame_image_honors_coordinate_frames() -> None:
+    module = _load_python_shim("luvatrix_web_image_coords_shim_for_test")
+
+    class Demo(module.App):
+        def render(self):
+            with self.frame(clear=(0, 0, 0, 255)) as frame:
+                frame.image("assets/wordmark.png", x=0, y=0, width=10, height=10)
+
+    app = Demo()
+    manifest = {"display": {"default_coordinate_frame": "cartesian_center"}}
+    app.init_browser(width=100, height=100, input_provider=lambda: {}, manifest=manifest)
+    encoded = app.loop_browser(1 / 60)
+
+    image_header_offset = 4
+    float_start = encoded["headers"][image_header_offset + 1]
+    floats = encoded["floats"][float_start : float_start + 5]
+    assert floats[0:4] == [50.0, 40.0, 10.0, 10.0]
+    assert floats[4] == 1.0
+
+
+def test_python_shim_scene_frame_image_validates_arguments() -> None:
+    module = _load_python_shim("luvatrix_web_image_invalid_shim_for_test")
+    app = module.App()
+    app.init_browser(width=100, height=100, input_provider=lambda: {}, manifest={})
+
+    with pytest.raises(ValueError):
+        with app.frame(clear=(0, 0, 0, 255)) as frame:
+            frame.image("", x=0, y=0, width=10, height=10)
+
+    with pytest.raises(ValueError):
+        with app.frame(clear=(0, 0, 0, 255)) as frame:
+            frame.image("assets/wordmark.png", x=0, y=0, width=0, height=10)
+
+    with pytest.raises(ValueError):
+        with app.frame(clear=(0, 0, 0, 255)) as frame:
+            frame.image("assets/wordmark.png", x=0, y=0, width=10, height=10, opacity=1.5)
+
+
 def test_serve_web_app_sends_cross_origin_isolation_headers(tmp_path: Path) -> None:
     import http.client
     import threading
