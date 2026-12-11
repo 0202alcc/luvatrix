@@ -156,6 +156,26 @@ impl HeadlessRenderer {
         })
     }
 
+    /// The backend family the active adapter was enumerated from — the
+    /// Android/Linux Vulkan lanes assert it (RUST-11): forced-backend
+    /// selection must never silently land on another API.
+    pub fn adapter_backend(&self) -> wgpu::Backend {
+        todo!("RUST-11 stage B: forced-backend adapter evidence")
+    }
+
+    /// Create a renderer restricted to one backend set (RUST-11): the
+    /// Android shell and the desktop Linux Vulkan conformance lane force
+    /// `Backends::VULKAN`; unlike `new` this never falls back to another
+    /// backend family and fails closed when the requested one has no
+    /// adapter.
+    pub fn new_for_backends(
+        width: u32,
+        height: u32,
+        backends: wgpu::Backends,
+    ) -> Result<HeadlessRenderer, RenderError> {
+        todo!("RUST-11 stage B: forced-backend renderer construction")
+    }
+
     /// Configure the font sources for text nodes. Per the FFL boundary the
     /// app hands the runtime its embedded font assets (plus optional
     /// `LUVATRIX_FONT_DIRS` entries); nothing is scanned implicitly.
