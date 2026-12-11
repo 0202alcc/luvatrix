@@ -3,6 +3,11 @@ export function createInputAdapter(canvas) {
   const touches = new Map();
   const keyEvents = [];
   let lastPinchDistance = 0;
+  // When the canvas backing store is DPR-scaled (thin remote client), the
+  // adapter must map CSS px to SCENE px, not backing px: the caller feeds the
+  // server's frame dimensions after each frame (setSceneSize); without it
+  // the mapping keeps using the backing store (1x behavior).
+  let sceneSize = null;
   const state = {
     mouse_x: 0,
     mouse_y: 0,
@@ -24,8 +29,10 @@ export function createInputAdapter(canvas) {
 
   function point(event) {
     const rect = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / Math.max(1, rect.width);
-    const scaleY = canvas.height / Math.max(1, rect.height);
+    const sourceWidth = sceneSize ? sceneSize.width : canvas.width;
+    const sourceHeight = sceneSize ? sceneSize.height : canvas.height;
+    const scaleX = sourceWidth / Math.max(1, rect.width);
+    const scaleY = sourceHeight / Math.max(1, rect.height);
     return {
       x: (event.clientX - rect.left) * scaleX,
       y: (event.clientY - rect.top) * scaleY,
@@ -150,6 +157,14 @@ export function createInputAdapter(canvas) {
   }, { passive: false });
 
   return {
+    // CSS->scene mapping override for DPR-scaled backing stores: the caller
+    // (thin client) feeds the server frame's scene dimensions here.
+    setSceneSize(width, height) {
+      sceneSize = {
+        width: Number(width) > 0 ? Number(width) : canvas.width,
+        height: Number(height) > 0 ? Number(height) : canvas.height,
+      };
+    },
     // Screen (client) coordinates -> scene coordinates, the same transform
     // the pointer/touch handlers use. The thin client reuses it to hit-test
     // taps against server-shipped rects (e.g. the composer) synchronously.
@@ -236,7 +251,7 @@ export function createKeyboardProxy({ parent = null } = {}) {
  * getBoundingClientRect, maps them back to screen space for the overlay, and
  * returns the screen point. The caller wires input events through it.
  */
-export function createTapIndicator({ parent = null, getCanvas = null } = {}) {
+export function createTapIndicator({ parent = null, getCanvas = null, getSceneSize = null } = {}) {
   if (typeof document === "undefined") return null;
   const host = parent || document.body || document.documentElement;
   let dot = null;
@@ -304,10 +319,15 @@ export function createTapIndicator({ parent = null, getCanvas = null } = {}) {
       let clientX = x;
       let clientY = y;
       const canvas = typeof getCanvas === "function" ? getCanvas() : null;
-      if (rect && rect.width && rect.height && canvas && canvas.width && canvas.height) {
+      // DPR-scaled backing stores must map back through the SCENE size, or
+      // the dot lands a fraction of the way toward the finger.
+      const scene = typeof getSceneSize === "function" ? getSceneSize() : null;
+      const mapWidth = scene && scene.width ? scene.width : canvas ? canvas.width : 0;
+      const mapHeight = scene && scene.height ? scene.height : canvas ? canvas.height : 0;
+      if (rect && rect.width && rect.height && mapWidth && mapHeight) {
         // Inverse of the input mapping: scene px -> screen CSS px.
-        clientX = rect.left + (x / canvas.width) * rect.width;
-        clientY = rect.top + (y / canvas.height) * rect.height;
+        clientX = rect.left + (x / mapWidth) * rect.width;
+        clientY = rect.top + (y / mapHeight) * rect.height;
       }
       const info = { clientX, clientY, sceneX: x, sceneY: y };
       lastInfo = info;

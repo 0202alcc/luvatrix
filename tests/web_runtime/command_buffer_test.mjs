@@ -32,6 +32,7 @@ test("canvas fallback consumes command buffer", () => {
   const calls = [];
   const ctx = {
     fillStyle: "",
+    setTransform: () => {},
     strokeStyle: "",
     lineWidth: 0,
     font: "",
@@ -69,6 +70,7 @@ test("canvas renderer wraps text at max width", () => {
   const calls = [];
   const ctx = {
     fillStyle: "",
+    setTransform: () => {},
     font: "",
     textBaseline: "",
     measureText: (text) => ({ width: text.length * 10 }),
@@ -100,6 +102,7 @@ test("canvas renderer preserves explicit line breaks when wrapping", () => {
   const calls = [];
   const ctx = {
     fillStyle: "",
+    setTransform: () => {},
     font: "",
     textBaseline: "",
     measureText: (text) => ({ width: text.length * 10 }),
@@ -129,6 +132,7 @@ test("canvas renderer preserves explicit line breaks when wrapping", () => {
 test("canvas renderer draws single-line text without max width", () => {  const calls = [];
   const ctx = {
     fillStyle: "",
+    setTransform: () => {},
     font: "",
     textBaseline: "",
     measureText: () => ({ width: 0 }),
@@ -180,6 +184,7 @@ test("canvas renderer skips image until loaded, then draws it at the rect", asyn
   const calls = [];
   const ctx = {
     fillStyle: "",
+    setTransform: () => {},
     font: "",
     textBaseline: "",
     globalAlpha: 1,
@@ -229,6 +234,7 @@ test("canvas renderer restores alpha after drawing an image", async () => {
   const alphas = [];
   const ctx = {
     fillStyle: "",
+    setTransform: () => {},
     font: "",
     textBaseline: "",
     globalAlpha: 1,
@@ -264,6 +270,7 @@ test("layered renderer routes 3d commands to webgl and overlay commands to 2d", 
     fillStyle: "",
     font: "",
     textBaseline: "",
+    setTransform: () => {},
     clearRect: (...args) => calls.push(["clearRect", ...args]),
     fillRect: (...args) => calls.push(["fillRect", ...args]),
     fillText: (...args) => calls.push(["fillText", ...args]),

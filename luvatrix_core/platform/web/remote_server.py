@@ -186,7 +186,39 @@ class RemoteSceneServer:
 REMOTE_CLIENT_DIR = "remote_client"
 
 
-def build_remote_client(out_dir: str | Path) -> Path:
+def _app_font_face_rules(app_dir: str | Path | None) -> str:
+    """One @font-face rule per bundled font file, served same-origin via /app/.
+
+    Family comes from the file stem; a trailing -NNN suffix names the weight
+    (Switzer-500.ttf -> family "Switzer", weight 500), matching how apps draw
+    weighted canvas text through the command buffer. Without these rules the
+    browser has no registered faces for the app's families and canvas text
+    falls back to the renderer's monospace stack.
+    """
+    import re
+
+    if app_dir is None:
+        return ""
+    fonts_dir = Path(app_dir) / "assets" / "fonts"
+    if not fonts_dir.is_dir():
+        return ""
+    formats = {".ttf": "truetype", ".otf": "opentype", ".woff": "woff", ".woff2": "woff2"}
+    rules = []
+    for path in sorted(fonts_dir.iterdir()):
+        if not path.is_file() or path.suffix.lower() not in formats:
+            continue
+        stem = path.stem
+        match = re.fullmatch(r"(.*)-(\d{3})", stem)
+        family, weight = (match.group(1), match.group(2)) if match else (stem, "400")
+        rules.append(
+            f'@font-face {{ font-family: "{family}"; font-weight: {weight}; '
+            f'font-style: normal; src: url("./app/assets/fonts/{path.name}") '
+            f'format("{formats[path.suffix.lower()]}"); }}'
+        )
+    return "\n".join(rules)
+
+
+def build_remote_client(out_dir: str | Path, *, app_dir: str | Path | None = None) -> Path:
     """Emit the standalone Pyodide-free thin client.
 
     Copies the existing runtime renderer/input JS (the same command-buffer
@@ -212,6 +244,8 @@ def build_remote_client(out_dir: str | Path) -> Path:
     glue = glue.replace('from "./renderers.js"', f'from "./renderers.js?v={stamp}"')
     (out / "client.js").write_text(glue, encoding="utf-8")
     html = CLIENT_HTML.replace('src="./client.js"', f'src="./client.js?v={stamp}"')
+    # The app's bundled fonts become real registered faces on the page.
+    html = html.replace("/* __APP_FONTS__ */", _app_font_face_rules(app_dir))
     (out / "index.html").write_text(html, encoding="utf-8")
     return out
 
@@ -225,6 +259,12 @@ const canvas = document.getElementById("stage");
 const canvas3d = document.getElementById("stage3d");
 const status = document.getElementById("status");
 const cacheKey = Date.now().toString(36);
+// The server scene (frame.width/height) stays 1x; the backing store scales
+// by the device pixel ratio so 3x phones paint crisp scene pixels.
+const scene = { width: 0, height: 0 };
+function deviceDpr() {
+  return (window.devicePixelRatio || 1);
+}
 
 const input = createInputAdapter(canvas);
 const renderer = await createRenderer(canvas, status, { webglCanvas: canvas3d });
@@ -236,7 +276,10 @@ const tapDev =
   /[#&?]dev=taps\b/.test(location.hash + "?" + location.search) ||
   location.hash.includes("dev=taps");
 const tapIndicator = tapDev
-  ? createTapIndicator({ getCanvas: () => ({ width: canvas.width, height: canvas.height }) })
+  ? createTapIndicator({
+      getCanvas: () => ({ width: canvas.width, height: canvas.height }),
+      getSceneSize: () => ({ width: scene.width, height: scene.height }),
+    })
   : null;
 
 // Hidden input so a composer tap raises the mobile OS keyboard: the server
@@ -291,8 +334,11 @@ let composerRect = null;
 function positionProxyOverComposer() {
   if (!keyboard || !composerRect) return;
   const rect = canvas.getBoundingClientRect();
-  const scaleX = Math.max(1, rect.width) / canvas.width;
-  const scaleY = Math.max(1, rect.height) / canvas.height;
+  // Scene size, not the (DPR-scaled) backing store: the proxy overlays CSS px.
+  const sceneWidth = Math.max(1, scene.width || canvas.width / deviceDpr());
+  const sceneHeight = Math.max(1, scene.height || canvas.height / deviceDpr());
+  const scaleX = Math.max(1, rect.width) / sceneWidth;
+  const scaleY = Math.max(1, rect.height) / sceneHeight;
   const style = keyboard.el.style;
   style.left = `${rect.left + composerRect[0] * scaleX}px`;
   style.top = `${rect.top + composerRect[1] * scaleY}px`;
@@ -320,7 +366,13 @@ ws.onmessage = (ev) => {
     width: f.width || 1,
     height: f.height || 1,
   };
-  renderer.render(frame);
+  scene.width = frame.width;
+  scene.height = frame.height;
+  // Keep the CSS->scene input mapping DPR-independent while the backing
+  // store scales by the device ratio (crisp on 3x phones).
+  input.setSceneSize(frame.width, frame.height);
+  const dpr = deviceDpr();
+  renderer.render(frame, { dpr });
 };
 
 function sendInput() {
@@ -366,6 +418,7 @@ CLIENT_HTML = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Nomic Assistant</title>
 <style>
+  /* __APP_FONTS__ */
   html, body { width: 100%; height: 100%; margin: 0; background: #191d1a; overflow: hidden; }
   #stage-wrap { position: relative; width: 100dvw; height: 100dvh; }
   #stage3d, #stage { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
@@ -508,7 +561,7 @@ def run_remote_server(
     import mimetypes
 
     client_dir = Path(__file__).with_name(REMOTE_CLIENT_DIR)
-    build_remote_client(client_dir)
+    build_remote_client(client_dir, app_dir=app_dir)
     app_dir = Path(app_dir)  # the /app/ route joins app_dir with asset paths
 
     class ClientHandler(BaseHTTPRequestHandler):

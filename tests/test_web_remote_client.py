@@ -81,3 +81,64 @@ def test_remote_client_dev_gate_accepts_hash_param() -> None:
         # activate the dev tap indicator.
         assert "location.search" in glue, "query-string dev gate missing"
         assert "location.hash" in glue, "hash dev gate missing"
+
+def test_remote_client_wires_device_pixel_ratio() -> None:
+    """RED: the thin client must render into a DPR-scaled backing store.
+
+    A 3x phone upscales a 1x backing store into a pixelated blur; the client
+    must scale the canvas backing store by devicePixelRatio, keep the
+    CSS->scene input mapping DPR-independent, and position the keyboard proxy
+    from the server scene size rather than the backing store.
+    """
+    from luvatrix_core.platform.web.remote_server import build_remote_client
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "client"
+        build_remote_client(out)
+        glue = (out / "client.js").read_text(encoding="utf-8")
+        assert "devicePixelRatio" in glue, "client must read the device pixel ratio"
+        assert "setSceneSize" in glue, "client must keep input mapping DPR-independent"
+        assert "renderer.render(frame, { dpr })" in glue, "render must receive the dpr"
+        assert "sceneWidth" in glue, "keyboard proxy positioning must use scene size"
+
+
+def test_remote_client_injects_app_fonts() -> None:
+    """RED: the thin client page must register the app's bundled fonts.
+
+    The /app/ route serves the app's own assets, but nothing injected
+    @font-face rules, so canvas text fell back to monospace on devices
+    without the family installed. The build generates one @font-face per
+    bundled font file (family from the stem, weight from a -NNN suffix),
+    sourced from the same-origin /app/ route.
+    """
+    import inspect
+
+    from luvatrix_core.platform.web import remote_server
+
+    with tempfile.TemporaryDirectory() as tmp:
+        app = Path(tmp) / "app"
+        fonts = app / "assets" / "fonts"
+        fonts.mkdir(parents=True)
+        (fonts / "Switzer-400.ttf").write_bytes(b"fake")
+        (fonts / "Switzer-600.ttf").write_bytes(b"fake")
+        (fonts / "Phosphor.ttf").write_bytes(b"fake")
+        out = Path(tmp) / "client"
+        remote_server.build_remote_client(out, app_dir=app)
+        html = (out / "index.html").read_text(encoding="utf-8")
+        assert "@font-face" in html, "the page must register the app's fonts"
+        assert 'font-family: "Switzer"' in html
+        assert "font-weight: 400" in html
+        assert "font-weight: 600" in html
+        assert "./app/assets/fonts/Switzer-400.ttf" in html
+        assert 'font-family: "Phosphor"' in html
+
+        bare = Path(tmp) / "client2"
+        remote_server.build_remote_client(bare)
+        assert "@font-face" not in (bare / "index.html").read_text(encoding="utf-8"), (
+            "no bundled fonts must mean no font-face block"
+        )
+
+    source = inspect.getsource(remote_server.run_remote_server)
+    assert "build_remote_client(client_dir, app_dir=app_dir)" in source, (
+        "the server must hand its app dir to the client build"
+    )
