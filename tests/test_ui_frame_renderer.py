@@ -73,6 +73,62 @@ class MatrixUIFrameRendererTests(unittest.TestCase):
         self.assertGreaterEqual(int(stats.get("hits", 0)), 2)
         self.assertEqual(int(stats.get("misses", 0)), 0)
 
+    def test_text_bitmap_cache_weight_matches_uncached_pixels(self) -> None:
+        from luvatrix_ui.component_schema import DisplayableArea
+
+        # The cached path rasterizes into a uint8 bitmap intermediate, so glyph
+        # coverage is quantized one extra time; cached frames may differ from
+        # uncached frames by at most 1 LSB. Dropping the weight instead costs
+        # whole synthetic-bold strokes (diffs of tens-to-hundreds of LSBs).
+        area = DisplayableArea(content_width_px=80, content_height_px=50)
+        for weight in (400, 500, 700, 900):
+            with self.subTest(weight=weight):
+                uncached = MatrixUIFrameRenderer()
+                uncached.set_bitmap_cache_enabled(False)
+                cached = MatrixUIFrameRenderer()
+                cached.set_bitmap_cache_enabled(True)
+                text = TextComponent(
+                    component_id="txt",
+                    text="bold",
+                    position=CoordinatePoint(4.0, 6.0, "screen_tl"),
+                    appearance=TextAppearance(color_hex="#ffffff"),
+                    size=TextSizeSpec(unit="px", value=14.0),
+                    font=FontSpec(weight=weight),
+                )
+                uncached.begin_frame(area, clear_color=(0, 0, 0, 255))
+                text.render(uncached, area)
+                frame_uncached = uncached.end_frame()
+                cached.begin_frame(area, clear_color=(0, 0, 0, 255))
+                text.render(cached, area)
+                frame_cached = cached.end_frame()
+                stats = cached.consume_bitmap_cache_stats()
+                self.assertGreaterEqual(int(stats.get("misses", 0)), 1)
+                max_diff = int((frame_cached.int() - frame_uncached.int()).abs().max().item())
+                self.assertLessEqual(max_diff, 1)
+
+    def test_text_bitmap_cache_renders_weight_per_entry(self) -> None:
+        from luvatrix_ui.component_schema import DisplayableArea
+
+        area = DisplayableArea(content_width_px=80, content_height_px=50)
+        frames = {}
+        for weight in (400, 700):
+            cached = MatrixUIFrameRenderer()
+            cached.set_bitmap_cache_enabled(True)
+            text = TextComponent(
+                component_id="txt",
+                text="bold",
+                position=CoordinatePoint(4.0, 6.0, "screen_tl"),
+                appearance=TextAppearance(color_hex="#ffffff"),
+                size=TextSizeSpec(unit="px", value=14.0),
+                font=FontSpec(weight=weight),
+            )
+            cached.begin_frame(area, clear_color=(0, 0, 0, 255))
+            text.render(cached, area)
+            frames[weight] = cached.end_frame()
+            stats = cached.consume_bitmap_cache_stats()
+            self.assertGreaterEqual(int(stats.get("entry_count", 0)), 1)
+        self.assertFalse(torch.equal(frames[400], frames[700]))
+
     def test_svg_renders_to_explicit_target_size(self) -> None:
         renderer = MatrixUIFrameRenderer()
         from luvatrix_ui.component_schema import DisplayableArea
