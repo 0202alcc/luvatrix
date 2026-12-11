@@ -106,14 +106,19 @@ class MatrixUIFrameRendererTests(unittest.TestCase):
                 max_diff = int((frame_cached.int() - frame_uncached.int()).abs().max().item())
                 self.assertLessEqual(max_diff, 1)
 
-    def test_text_bitmap_cache_renders_weight_per_entry(self) -> None:
+    def test_text_bitmap_cache_weights_coexist_as_distinct_entries(self) -> None:
         from luvatrix_ui.component_schema import DisplayableArea
 
+        # One renderer, one cache: both weights must coexist as distinct
+        # entries. Guards _text_bitmap_key's weight component — a regression
+        # dropping it would serve the weight-400 bitmap to the weight-700
+        # command (a cache hit instead of a fresh miss) and the frames would
+        # come out identical.
         area = DisplayableArea(content_width_px=80, content_height_px=50)
-        frames = {}
+        renderer = MatrixUIFrameRenderer()
+        renderer.set_bitmap_cache_enabled(True)
+        frames = []
         for weight in (400, 700):
-            cached = MatrixUIFrameRenderer()
-            cached.set_bitmap_cache_enabled(True)
             text = TextComponent(
                 component_id="txt",
                 text="bold",
@@ -122,12 +127,16 @@ class MatrixUIFrameRendererTests(unittest.TestCase):
                 size=TextSizeSpec(unit="px", value=14.0),
                 font=FontSpec(weight=weight),
             )
-            cached.begin_frame(area, clear_color=(0, 0, 0, 255))
-            text.render(cached, area)
-            frames[weight] = cached.end_frame()
-            stats = cached.consume_bitmap_cache_stats()
-            self.assertGreaterEqual(int(stats.get("entry_count", 0)), 1)
-        self.assertFalse(torch.equal(frames[400], frames[700]))
+            renderer.begin_frame(area, clear_color=(0, 0, 0, 255))
+            text.render(renderer, area)
+            frames.append(renderer.end_frame())
+            # begin_frame resets the counters, so these are per-draw: each
+            # weight must rasterize fresh (a miss) rather than serve the other
+            # weight's cached bitmap (a hit).
+            stats = renderer.consume_bitmap_cache_stats()
+            self.assertEqual(int(stats.get("misses", 0)), 1)
+            self.assertEqual(int(stats.get("hits", 0)), 0)
+        self.assertFalse(torch.equal(frames[0], frames[1]))
 
     def test_text_bitmap_cache_bold_ink_survives_bitmap_edge(self) -> None:
         from luvatrix_ui.component_schema import DisplayableArea
