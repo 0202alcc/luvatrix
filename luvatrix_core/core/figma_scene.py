@@ -24,6 +24,7 @@ import inspect
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
+from .figma_binding import bind_repeat_region
 from .figma_document import (
     FigmaNode,
     FrameNode,
@@ -122,6 +123,7 @@ def map_figma_frame_to_scene(
     assets: Mapping[str, str] | None = None,
     component_library: Any | None = None,
     variant_overrides: Mapping[str, Mapping[str, str]] | None = None,
+    repeat_bindings: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
 ) -> FigmaSceneMapping:
     """Map a Figma frame (or instance) subtree into a SceneFrame of primitives.
 
@@ -131,11 +133,17 @@ def map_figma_frame_to_scene(
     that already carry children keep them. ``variant_overrides`` maps an
     instance node id to render-time variant properties (e.g.
     ``{"State": "Hover"}``) for state switching at draw time.
+    ``repeat_bindings`` maps a region node id (frame or slot) to bound
+    records; the region's template instance sequence is replaced by one
+    expanded, text-bound row per record (see
+    ``docs/figma_binding_conventions.md``).
     """
     if not isinstance(root, (FrameNode, InstanceNode)):
         raise ValueError("mapping root must be a FRAME or INSTANCE node")
     if root.box is None:
         raise ValueError("mapping root requires an absoluteBoundingBox")
+    if repeat_bindings and component_library is None:
+        raise ValueError("repeat_bindings require a component_library")
 
     logical_width = int(round(float(width if width is not None else root.box.width)))
     logical_height = int(round(float(height if height is not None else root.box.height)))
@@ -242,6 +250,8 @@ def map_figma_frame_to_scene(
         if not isinstance(node, PaintedNode):
             # Slots, sections, component sets, and canvases are pure
             # containers in this mapping; recurse into children only.
+            if render_repeat_rows(node):
+                return
             for child in node.children:
                 visit(child)
             return
@@ -310,8 +320,20 @@ def map_figma_frame_to_scene(
                     "rects",
                 )
 
+        if render_repeat_rows(node):
+            return
         for child in node.children:
             visit(child)
+
+    def render_repeat_rows(node: FigmaNode) -> bool:
+        if not repeat_bindings or node.id not in repeat_bindings or component_library is None:
+            return False
+        bound_rows = bind_repeat_region(node, repeat_bindings[node.id], component_library)
+        if bound_rows is None:
+            return False
+        for row in bound_rows:
+            visit(row)
+        return True
 
     for child in root.children:
         visit(child)
