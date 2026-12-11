@@ -120,8 +120,18 @@ def map_figma_frame_to_scene(
     height: int | None = None,
     clear: RgbBytes | None = None,
     assets: Mapping[str, str] | None = None,
+    component_library: Any | None = None,
+    variant_overrides: Mapping[str, Mapping[str, str]] | None = None,
 ) -> FigmaSceneMapping:
-    """Map a Figma frame (or instance) subtree into a SceneFrame of primitives."""
+    """Map a Figma frame (or instance) subtree into a SceneFrame of primitives.
+
+    ``component_library`` (from ``figma_components.build_component_library``)
+    expands collapsed instances — instances whose dump provides no
+    children — into their selected component variant subtree; instances
+    that already carry children keep them. ``variant_overrides`` maps an
+    instance node id to render-time variant properties (e.g.
+    ``{"State": "Hover"}``) for state switching at draw time.
+    """
     if not isinstance(root, (FrameNode, InstanceNode)):
         raise ValueError("mapping root must be a FRAME or INSTANCE node")
     if root.box is None:
@@ -175,6 +185,14 @@ def map_figma_frame_to_scene(
                 "images",
             )
             return
+
+        if isinstance(node, InstanceNode) and not node.children and component_library is not None:
+            requested = (variant_overrides or {}).get(node.id) if variant_overrides else None
+            expanded = component_library.expand_instance(node, requested)
+            if expanded is not None:
+                visit(expanded)
+                return
+            # Unresolvable instance: fall through to its own paints below.
 
         if isinstance(node, FigmaDocumentTextNode):
             emit(
