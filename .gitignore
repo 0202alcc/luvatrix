@@ -23,6 +23,9 @@ wheels/
 artifacts/perf/.generated/
 artifacts/android_camera_quality/
 
+# Rust build artifacts
+rust/target/
+
 # Local transient runtime/test caches
 .font-cache/
 .mpl-cache/
@@ -57,3 +60,4 @@ ios/Luvatrix.xcodeproj/project.xcworkspace/xcuserdata/
 # Rust build artifacts
 /rust/*/target/
 luvatrix_core/_matrix_rs*.so
+luvatrix_core/_runtime_bridge*.so

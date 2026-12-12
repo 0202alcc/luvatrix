@@ -1,0 +1,58 @@
+{
+  "version": 0,
+  "frame": {
+    "revision": 6,
+    "logical_width": 390,
+    "logical_height": 844,
+    "display_width": 390,
+    "display_height": 844,
+    "ts_ns": 6001,
+    "content_offset_x": 0.0,
+    "content_offset_y": 0.0,
+    "retained": false,
+    "nodes": [
+      {
+        "type": "clear",
+        "color_rgba": [
+          10,
+          12,
+          16,
+          255
+        ]
+      },
+      {
+        "type": "shadow",
+        "x": 40.0,
+        "y": 40.0,
+        "width": 200.0,
+        "height": 120.0,
+        "radius": 12.0,
+        "color_rgba": [
+          0,
+          0,
+          0,
+          180
+        ],
+        "offset_x": 0.0,
+        "offset_y": 6.0,
+        "blur_radius": 12.0,
+        "spread": 0.0,
+        "z_index": 0
+      },
+      {
+        "type": "rect",
+        "x": 80.0,
+        "y": 80.0,
+        "width": 120.0,
+        "height": 60.0,
+        "color_rgba": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "z_index": 1
+      }
+    ]
+  }
+}

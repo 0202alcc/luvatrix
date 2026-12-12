@@ -48,6 +48,7 @@ SUPPORTED_APP_PLATFORMS = (
 
 RENDER_PLATFORM: dict[str, str | None] = {
     "headless": None,
+    "rust": None,
     "macos": PLATFORM_MACOS,
     "macos-metal": PLATFORM_MACOS,
     "ios-simulator": PLATFORM_IOS,
@@ -59,6 +60,10 @@ RENDER_PLATFORM: dict[str, str | None] = {
 
 RENDER_EXTRA_MODULES: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
     "headless": (),
+    # The rust render path's optional bridge extension is a build-time
+    # artifact (LUVATRIX_BUILD_RUST), not a pip extra: the run path raises
+    # the actionable build hint when it is missing instead of falling back.
+    "rust": (),
     "macos": (
         ("macos", ("AppKit", "Quartz", "Metal", "objc")),
         ("vulkan", ("vulkan",)),

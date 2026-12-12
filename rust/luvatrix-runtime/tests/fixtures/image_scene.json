@@ -1,0 +1,52 @@
+{
+  "version": 0,
+  "frame": {
+    "revision": 5,
+    "logical_width": 390,
+    "logical_height": 844,
+    "display_width": 390,
+    "display_height": 844,
+    "ts_ns": 5001,
+    "content_offset_x": 0.0,
+    "content_offset_y": 0.0,
+    "retained": false,
+    "nodes": [
+      {
+        "type": "clear",
+        "color_rgba": [
+          16,
+          20,
+          28,
+          255
+        ]
+      },
+      {
+        "type": "image",
+        "image_id": "solid-red",
+        "x": 20.0,
+        "y": 20.0,
+        "width": 40.0,
+        "height": 40.0,
+        "z_index": 1
+      },
+      {
+        "type": "image",
+        "image_id": "half-green",
+        "x": 100.0,
+        "y": 40.0,
+        "width": 24.0,
+        "height": 24.0,
+        "z_index": 1
+      },
+      {
+        "type": "image",
+        "image_id": "solid-red",
+        "x": 60.0,
+        "y": 300.0,
+        "width": 50.0,
+        "height": 25.0,
+        "z_index": 2
+      }
+    ]
+  }
+}

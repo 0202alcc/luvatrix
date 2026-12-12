@@ -1,0 +1,29 @@
+{
+  "version": 0,
+  "frame": {
+    "revision": 4,
+    "logical_width": 390,
+    "logical_height": 844,
+    "display_width": 390,
+    "display_height": 844,
+    "ts_ns": 4000,
+    "content_offset_x": 0.0,
+    "content_offset_y": 0.0,
+    "retained": true,
+    "nodes": [
+      {
+        "type": "clear",
+        "color_rgba": [0, 0, 0, 255]
+      },
+      {
+        "type": "rect",
+        "x": 20.0,
+        "y": 20.0,
+        "width": 100.0,
+        "height": 60.0,
+        "color_rgba": [255, 0, 0, 255],
+        "z_index": 0
+      }
+    ]
+  }
+}
