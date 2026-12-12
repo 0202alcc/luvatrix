@@ -23,6 +23,13 @@ Usage:
         --reference path/to/reference.png [--assets assets.json] \
         [--engine cpu|rust] [--max-mae 1.3094]
 
+The fold-back engine-pair differential (RUST-09) replaces the reference
+comparison with two engine lanes and gates the pairwise MAE:
+
+    uv run python tools/figma_parity_gate.py \
+        --document path/to/file.json --frame-id 2388:41817 \
+        --differential rust,cpu [--max-mae 1.75]
+
 ``--engine rust`` renders the mapped scene through the PyO3 bridge
 (``luvatrix_core._runtime_bridge``, headless wgpu — Metal on the M1 lane,
 lavapipe on the CI lane) instead of the CPU rasterizer; the metrics and
@@ -187,6 +194,126 @@ def render_frame_rust(frame: Any) -> RustRenderResult:
     )
 
 
+def render_frame_metal(frame: Any) -> Any:
+    """Render one SceneFrame through the #416 ctypes-Metal backend (macOS).
+
+    The fold-back differential's metal lane: both render paths share the
+    tree, so the gate can measure rust-vs-metal on any macOS host with a
+    GPU. Fail-closed everywhere the lane cannot produce pixels: the #416
+    present path is windowed and its drawable readback
+    (``_log_drawable_checksum`` in ``metal_scene_target``) returns a
+    digest, not pixels, so wiring the pixel-returning readback needs the
+    #416 lane's surface plus a macOS host — the gate refuses to report
+    unverifiable evidence instead of skipping silently.
+    """
+    raise RuntimeError(
+        "the metal engine lane requires the #416 ctypes-Metal backend on macOS "
+        "with a pixel-returning drawable readback (the existing checksum "
+        "readback is digest-only); wire it on a macos host to run the "
+        "rust-vs-metal differential band"
+    )
+
+
+def run_differential_gate(
+    document: Mapping[str, Any],
+    frame_id: str,
+    *,
+    engines: Sequence[str] = ("rust", "cpu"),
+    assets: Mapping[str, str] | None = None,
+    asset_loader: Callable[[str], Any] | None = None,
+    tolerance: int = 8,
+) -> dict[str, Any]:
+    """Render one frame through two engine lanes and diff them against each other.
+
+    The fold-back engine-pair differential (deferred from RUST-08's row):
+    the same mapped frame renders through both lanes and the pairwise
+    metrics carry the band. ``engines`` names any two registered lanes —
+    ``cpu`` (the rasterizer) and ``rust`` (the PyO3 bridge, headless wgpu)
+    run on the Linux CI lane and pin the differential band on in-repo
+    fixtures; ``metal`` routes through :func:`render_frame_metal` and
+    fails closed where it cannot produce pixels. Evidence is
+    numeric/text only.
+    """
+    if len(engines) != 2:
+        raise ValueError(
+            f"the differential takes exactly two engines, got {list(engines)!r}"
+        )
+    for engine in engines:
+        if engine not in ("cpu", "rust", "metal"):
+            raise ValueError(
+                f"unknown engine {engine!r}: expected 'cpu', 'rust', or 'metal'"
+            )
+
+    from dataclasses import asdict, replace
+
+    from luvatrix_core.core.figma_document import parse_figma_document
+    from luvatrix_core.core.figma_scene import map_figma_frame_to_scene
+    from luvatrix_core.core.scene_graph import ImageNode
+    from luvatrix_core.core.scene_rasterizer import rasterize_scene_frame
+
+    parsed = parse_figma_document(document)
+    root = parsed.find_by_id(frame_id)
+    if root is None:
+        raise ValueError(f"frame `{frame_id}` not found in document")
+    mapping = map_figma_frame_to_scene(root, assets=assets)
+    frame = mapping.frame
+    if asset_loader is not None:
+        loaded_nodes: list[Any] = []
+        changed = False
+        for node in frame.nodes:
+            if isinstance(node, ImageNode) and node.rgba is None:
+                loaded_nodes.append(replace(node, rgba=asset_loader(node.image_id)))
+                changed = True
+            else:
+                loaded_nodes.append(node)
+        if changed:
+            frame = replace(frame, nodes=tuple(loaded_nodes))
+
+    def render_lane(engine: str) -> Any:
+        if engine == "rust":
+            return render_frame_rust(frame)
+        if engine == "cpu":
+            return rasterize_scene_frame(frame)
+        return render_frame_metal(frame)
+
+    per_engine: dict[str, Any] = {}
+    renders: list[Any] = []
+    skipped_nodes: list[str] = []
+    for engine in engines:
+        output = render_lane(engine)
+        if engine == "rust":
+            per_engine[engine] = {
+                "engine": "rust",
+                "adapter": output.adapter,
+                "checksum": output.checksum,
+            }
+            if not skipped_nodes:
+                skipped_nodes = list(output.skipped_nodes)
+            output = output.rgba
+        elif engine == "cpu":
+            per_engine[engine] = {"engine": "cpu"}
+        else:
+            per_engine[engine] = {"engine": engine}
+        renders.append(output)
+
+    metrics = compare_frames(
+        renders[0],
+        renders[1],
+        text_boxes=mapping.text_boxes,
+        tolerance=tolerance,
+    )
+    return {
+        "frame_id": frame_id,
+        "differential": True,
+        "engines": list(engines),
+        "metrics": metrics,
+        "scene_stats": asdict(mapping.stats),
+        "warnings": list(mapping.warnings),
+        "skipped_nodes": skipped_nodes,
+        "per_engine": per_engine,
+    }
+
+
 def run_parity_gate(
     document: Mapping[str, Any],
     frame_id: str,
@@ -261,7 +388,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Figma mapping parity gate (numeric metrics only)")
     parser.add_argument("--document", required=True, help="path to the Figma REST document JSON")
     parser.add_argument("--frame-id", required=True, help="node id of the frame to render")
-    parser.add_argument("--reference", required=True, help="path to the reference PNG")
+    parser.add_argument(
+        "--reference",
+        default=None,
+        help="path to the reference PNG (required without --differential)",
+    )
     parser.add_argument("--assets", help="optional JSON map of node id -> image asset path")
     parser.add_argument("--assets-dir", help="optional directory resolving relative asset paths for raster painting")
     parser.add_argument("--tolerance", type=int, default=8)
@@ -272,6 +403,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="render lane: cpu rasterizer (default) or the rust bridge (headless wgpu).",
     )
     parser.add_argument(
+        "--differential",
+        default=None,
+        help=(
+            "engine-pair differential (fold-back): render the frame through two "
+            "engines and gate the pairwise MAE, e.g. --differential rust,cpu. "
+            "Replaces the reference comparison; --max-mae carries the band."
+        ),
+    )
+    parser.add_argument(
         "--max-mae",
         type=float,
         default=None,
@@ -280,28 +420,46 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     import numpy as np
-    from PIL import Image
 
     document = json.loads(Path(args.document).read_text(encoding="utf-8"))
-    reference = np.asarray(Image.open(args.reference).convert("RGBA"))
     assets = json.loads(Path(args.assets).read_text(encoding="utf-8")) if args.assets else None
     assets_dir = Path(args.assets_dir) if args.assets_dir else None
 
     def asset_loader(asset: str):
+        from PIL import Image
+
         path = Path(asset)
         if not path.is_absolute() and assets_dir is not None:
             path = assets_dir / path
         return load_asset_rgba(path)
 
-    result = run_parity_gate(
-        document,
-        args.frame_id,
-        reference,
-        assets=assets,
-        asset_loader=asset_loader if args.assets_dir else None,
-        tolerance=args.tolerance,
-        engine=args.engine,
-    )
+    if args.differential is not None:
+        engines = [engine.strip() for engine in args.differential.split(",") if engine.strip()]
+        if not args.reference and not engines:
+            parser.error("--differential takes a comma-separated engine pair")
+        result = run_differential_gate(
+            document,
+            args.frame_id,
+            engines=engines,
+            assets=assets,
+            asset_loader=asset_loader if args.assets_dir else None,
+            tolerance=args.tolerance,
+        )
+    else:
+        if not args.reference:
+            parser.error("--reference is required without --differential")
+        from PIL import Image
+
+        reference = np.asarray(Image.open(args.reference).convert("RGBA"))
+        result = run_parity_gate(
+            document,
+            args.frame_id,
+            reference,
+            assets=assets,
+            asset_loader=asset_loader if args.assets_dir else None,
+            tolerance=args.tolerance,
+            engine=args.engine,
+        )
     json.dump(result, sys.stdout, indent=2)
     sys.stdout.write("\n")
     if args.max_mae is not None and result["metrics"]["mae"] > float(args.max_mae):
