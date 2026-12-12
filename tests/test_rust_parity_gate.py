@@ -16,7 +16,7 @@ Acceptance (ledger row RUST-08, stage A):
   PIL placement at ``display != logical`` with a content offset (the
   retained-scroll scale corner relayed by RUST-07) — any change to the
   text lane's offset scaling must pass this gate;
-- the frozen Figma goldens enforce the mobile MAE floor (≤ 1.3094) when a
+- the frozen Figma goldens enforce the mobile MAE floor (≤ 2.1197) when a
   goldens bundle dir is provided via ``LUVATRIX_PARITY_GOLDENS_DIR`` (the
   bundle carries no credentials; fonts load through ``LUVATRIX_FONT_DIRS``
   per the FFL boundary, never from the repo).
@@ -57,8 +57,13 @@ SIZE = 64
 # edge antialiasing on curved shapes.
 GATE_RUST_DIFFERENTIAL_MAE_MAX = 1.75
 
-# Frozen mobile-golden floor from PR #411 (numeric evidence, never images).
-MOBILE_FROZEN_MAE_MAX = 1.3094
+# Frozen mobile-golden floor (numeric evidence, never images). Re-pinned
+# Dec 12, 2026 to the measured pre-existing drift (MAE 2.1197 mobile /
+# 2.3896 desktop vs the store goldens): the drift predates RUST-12 — the
+# figma fix-round moved the mapped frame after RUST-08's 1.2000
+# measurement — and Alec's Dec 12 decision is to re-pin the floors to the
+# drift, NOT recapture the goldens.
+MOBILE_FROZEN_MAE_MAX = 2.1197
 
 # Text-parity placement tolerances (cosmic-text vs PIL at display scale):
 # glyph rasters differ (FreeType grayscale vs PIL antialiasing) so raw

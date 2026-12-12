@@ -53,13 +53,14 @@ GATE_WASM_DIFFERENTIAL_MAE_MAX = 1.75
 
 # Frozen golden bands (PR #411 frames), pinned by lane measurement on the
 # current tree (Dec 10, linux lane). The M1 reference floors
-# (mobile MAE 1.3094 / desktop 1.9095) were pinned on the METAL lane; on
-# the linux lane the NATIVE rust engine itself measures 2.11 vs the
-# mobile reference on the current tree (the figma fix-round moved the
-# frame), so the reference floors cannot gate this lane — the honest
-# wasm-lane contracts are (a) the wasm render matches the native rust
-# lane tightly and (b) the wasm-vs-cpu differential rides within the
-# native class. Measured: wasm-vs-native 0.188 (mobile) / 0.147
+# (mobile MAE 1.3094 / desktop 1.9095) were pinned on the METAL lane;
+# re-pinned Dec 12, 2026 to the measured pre-existing drift
+# (mobile 2.1197 / desktop 2.3896 vs the store goldens) per Alec's Dec 12
+# decision — the drift predates RUST-12 (the figma fix-round moved the
+# mapped frame), and the goldens are NOT recaptured. The honest wasm-lane
+# contracts stay (a) the wasm render matches the native rust lane tightly
+# and (b) the wasm-vs-cpu differential rides within the native class.
+# Measured: wasm-vs-native 0.188 (mobile) / 0.147
 # (desktop); wasm-vs-cpu 1.89 / 2.18.
 GATE_WASM_VS_NATIVE_MAE_MAX = 0.75
 GATE_WASM_GOLDENS_DIFFERENTIAL_MAE_MAX = 2.75
