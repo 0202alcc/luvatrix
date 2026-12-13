@@ -339,6 +339,35 @@ def test_shipped_client_resolves_its_runtime_urls_from_the_page(tmp_path: Path):
         )
 
 
+def test_shipped_client_initializes_wasm_before_its_first_export_call(tmp_path: Path):
+    """The wasm-lane load sequence: the wasm-bindgen module's default
+    ``init()`` must be awaited before the first wasm export call (the
+    backend probe), and the async probe itself must be awaited — an
+    unawaited probe hands the lane a Promise, connectSceneRuntime refuses
+    it ('[object Promise]'), and the lane silently drops to the fallback.
+    The wasm exports are inert until init resolves, so the shipped source
+    must order init before the probe."""
+    from luvatrix_core.platform.web.build import build_web_app
+
+    scene_path = tmp_path / "scene.json"
+    scene_path.write_text(json.dumps(_minimal_scene_document()), encoding="utf-8")
+    out = tmp_path / "dist"
+    build_web_app(FULL_SUITE, out, scene_runtime=scene_path)
+
+    client_js = (out / "runtime" / "luvatrix-web.js").read_text(encoding="utf-8")
+    init_pos = client_js.find("await init()")
+    probe_pos = client_js.find("await glue.detectBackend(wasmModule)")
+    assert init_pos != -1, "the client must await the wasm module's default init()"
+    assert probe_pos != -1, (
+        "the client must await the async detectBackend probe — an unawaited "
+        "probe is a Promise and connectSceneRuntime refuses the lane"
+    )
+    assert init_pos < probe_pos, (
+        "init() must resolve before the first wasm export call (detect_backend "
+        "reads the wasm exports; calling it pre-init throws)"
+    )
+
+
 def test_build_web_default_mode_is_unchanged(tmp_path: Path):
     """Without the Rust-runtime opt-in the build ships exactly what it
     always shipped — the op-code buffer path stays the default and the
