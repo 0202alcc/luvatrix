@@ -233,3 +233,52 @@ class TestPublicScenePaintPath:
             bold_path = Path(getattr(resolved[0].primary.pil, "path", ""))
             assert bold_path.name == "ParityFamily-Bold.ttf", \
                 "font_weight=700 through the public path must pick the weight-hinted file"
+
+
+class TestBoxClampTruncation:
+    """Alec's Dec 12 defect: session titles must end with an ellipsis
+    inside their declared clamp box, mirroring the Figma design's own
+    textAutoResize truncation and the rust runtime's clamp (PR #436)."""
+
+    def _render(self, text: str, box_width_px):
+        from luvatrix_core.core.scene_graph import ClearNode, SceneFrame, TextNode
+
+        nodes = (
+            ClearNode(color_rgba=(255, 255, 255, 255)),
+            TextNode(
+                text=text,
+                x=18.0,
+                y=40.0,
+                font_size_px=14.0,
+                color_rgba=(0, 0, 0, 255),
+                box_width_px=box_width_px,
+            ),
+        )
+        frame = SceneFrame(
+            revision=1,
+            logical_width=400,
+            logical_height=120,
+            display_width=400,
+            display_height=120,
+            ts_ns=0,
+            nodes=nodes,
+        )
+        return rasterize_scene_frame(frame)
+
+    def _ink_width(self, out) -> int:
+        import numpy as np
+
+        dark = (out[:, :, :3].astype(int).sum(axis=2) < 720)
+        cols = np.where(dark.any(axis=0))[0]
+        assert len(cols) > 0, "no ink rendered"
+        return int(cols.max() - cols.min() + 1)
+
+    def test_long_title_clamps_inside_its_box(self):
+        out = self._render("Write a thesis statement for your agreement", 120.0)
+        width = self._ink_width(out)
+        assert width <= 124, f"the clamped title must fit the 120px box, got {width}"
+
+    def test_short_title_is_never_truncated(self):
+        clamped = self._ink_width(self._render("Energy Efficient Architecture", 600.0))
+        free = self._ink_width(self._render("Energy Efficient Architecture", None))
+        assert clamped == free, "an inside-the-box line is untouched"

@@ -1137,3 +1137,166 @@ class ParityGateToolTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class SessionRowClampTests(unittest.TestCase):
+    """Alec's Dec 13 correction: the declared box_width_px of a session
+    title reaches INTO the row's timestamp column (title box 294.5 wide from
+    x=18 → 312.5, timestamp '1m' at x=219), so a title clamped "within the
+    box" still runs through its timestamp. The mapping must clamp the title
+    to the effective box — before the same-row timestamp sibling — so the
+    render lanes' box-clamp ellipsis truncates at the design's own point
+    (the reference's titles end at ~207-210, before the 221+ timestamps)."""
+
+    def _session_row_document(self) -> dict[str, object]:
+        return {
+            "name": "Session rows",
+            "document": {
+                "id": "0:0",
+                "name": "Document",
+                "type": "DOCUMENT",
+                "children": [
+                    {
+                        "id": "1:1",
+                        "name": "Canvas",
+                        "type": "CANVAS",
+                        "background": [_solid("#fafaf9")],
+                        "children": [
+                            {
+                                "id": "1:2",
+                                "name": "Past sessions",
+                                "type": "FRAME",
+                                "absoluteBoundingBox": {"x": 0, "y": 0, "width": 400, "height": 400},
+                                "relativeTransform": [[1, 0, 0], [0, 1, 0]],
+                                "fills": [_solid("#fafaf9")],
+                                "children": [
+                                    {
+                                        "id": "1:10",
+                                        "name": "row",
+                                        "type": "FRAME",
+                                        "absoluteBoundingBox": {"x": 18, "y": 60, "width": 294.5, "height": 29},
+                                        "relativeTransform": [[1, 0, 18], [0, 1, 60]],
+                                        "fills": [],
+                                        "children": [
+                                            {
+                                                "id": "1:11",
+                                                "name": "Previous chat item",
+                                                "type": "TEXT",
+                                                "absoluteBoundingBox": {"x": 18, "y": 62, "width": 294.5250244140625, "height": 18},
+                                                "relativeTransform": [[1, 0, 18], [0, 1, 62]],
+                                                "characters": "Write a thesis statement for your agreement",
+                                                "style": {
+                                                    "fontFamily": "Switzer",
+                                                    "fontWeight": 400,
+                                                    "fontSize": 13,
+                                                    "lineHeightPx": 18,
+                                                    "letterSpacing": 0,
+                                                    "textAlignHorizontal": "LEFT",
+                                                    "textAlignVertical": "CENTER",
+                                                    "textCase": "ORIGINAL",
+                                                },
+                                                "fills": [_solid("#262b27")],
+                                            },
+                                            {
+                                                "id": "1:12",
+                                                "name": "Session state",
+                                                "type": "TEXT",
+                                                "absoluteBoundingBox": {"x": 219, "y": 64, "width": 19, "height": 14},
+                                                "relativeTransform": [[1, 0, 219], [0, 1, 64]],
+                                                "characters": "1m",
+                                                "style": {
+                                                    "fontFamily": "Switzer",
+                                                    "fontWeight": 400,
+                                                    "fontSize": 11,
+                                                    "lineHeightPx": 14,
+                                                    "letterSpacing": 0,
+                                                    "textAlignHorizontal": "RIGHT",
+                                                    "textAlignVertical": "CENTER",
+                                                    "textCase": "ORIGINAL",
+                                                },
+                                                "fills": [_solid("#878d84")],
+                                            },
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            },
+        }
+
+    def test_title_box_clamps_before_the_same_row_timestamp(self) -> None:
+        document = parse_figma_document(self._session_row_document())
+        root = document.find_by_id("1:2")
+        assert root is not None
+        mapping = map_figma_frame_to_scene(root)
+
+        title = next(
+            n for n in mapping.frame.nodes if isinstance(n, SceneTextNode) and "thesis" in n.text
+        )
+        # The effective box ends before the timestamp sibling at x=219 minus
+        # the reference-calibrated 22px gap: 219 - 18 - 22 = 179, NOT the
+        # declared 294.5 (the gap reproduces the reference's own truncation
+        # point — title ink ends ~14px before the timestamp ink, with ~10px
+        # of trailing-glyph/ellipsis ink overhang past the advance cut).
+        self.assertEqual(title.box_width_px, 179.0)
+        self.assertLess(title.x + title.box_width_px, 219.0, "the box never reaches the timestamp")
+
+    def test_siblingless_row_inherits_the_component_clamp(self) -> None:
+        """Session rows share one component: a row whose timestamp sibling
+        did not survive the instance expansion (the 'Write a thesis...' row)
+        inherits the effective clamp derived from its identical-geometry
+        neighbors (same x, same declared box) — the design's uniform
+        truncation point."""
+        document = parse_figma_document(self._session_row_document())
+        root = document.find_by_id("1:2")
+        assert root is not None
+        # Add the siblingless row: same x/box, different y, no timestamp.
+        from dataclasses import replace as _replace
+
+        from luvatrix_core.core.figma_document import Box, Transform
+
+        frame = document.find_by_id("1:2")
+        row = next(c for c in frame.children if c.id == "1:10")
+        text = next(c for c in row.children if c.id == "1:11")
+        lonely_row = _replace(
+            row,
+            id="1:20",
+            name="row (no timestamp)",
+            box=Box(x=18, y=100, width=294.5, height=29),
+            children=(),
+        )
+        lonely_text = _replace(
+            text,
+            id="1:21",
+            box=Box(x=18, y=102, width=294.5250244140625, height=18),
+            absolute_transform=Transform.identity().compose(
+                Transform(1.0, 0.0, 18.0, 0.0, 1.0, 102.0)
+            ),
+            characters="Write a thesis statement for your agreement (no timestamp row)",
+        )
+        root_with_lonely_row = _replace(
+            frame, children=tuple(frame.children) + (_replace(lonely_row, children=(lonely_text,)),)
+        )
+
+        mapping = map_figma_frame_to_scene(root_with_lonely_row)
+        lonely_title = next(
+            n
+            for n in mapping.frame.nodes
+            if isinstance(n, SceneTextNode) and "no timestamp row" in n.text
+        )
+        self.assertEqual(
+            lonely_title.box_width_px, 179.0,
+            "the siblingless row inherits the component's effective clamp",
+        )
+
+    def test_timestamp_sibling_keeps_its_own_box(self) -> None:
+        document = parse_figma_document(self._session_row_document())
+        root = document.find_by_id("1:2")
+        assert root is not None
+        mapping = map_figma_frame_to_scene(root)
+
+        stamp = next(
+            n for n in mapping.frame.nodes if isinstance(n, SceneTextNode) and n.text == "1m"
+        )
+        self.assertEqual(stamp.box_width_px, 19.0, "the small sibling's own box is untouched")
