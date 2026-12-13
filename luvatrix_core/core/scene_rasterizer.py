@@ -198,11 +198,9 @@ def _encode_node_for_rs(node: SceneNode, sx: float, sy: float, frame: SceneFrame
             *_rgba4(node.color_rgba),
         )]
     if isinstance(node, CircleNode):
-        if node.stroke_width > 0 and node.stroke_rgba[3] > 0:
-            # The matrix_rs circle op has no alignment encoding (its band is
-            # fixed outside), so stroked circles fall back to the Python
-            # rasterizer where the Figma alignment bands live — the same
-            # rule stroked rounded rects already follow.
+        if node.stroke_width > 0 and node.stroke_rgba[3] > 0 and node.stroke_align not in _MATRIX_CIRCLE_ALIGNS:
+            # Defensive: unknown alignment codes never lower (the op
+            # vocabulary carries only the three Figma alignments).
             return None
         return [(
             3,
@@ -212,6 +210,7 @@ def _encode_node_for_rs(node: SceneNode, sx: float, sy: float, frame: SceneFrame
             float(node.stroke_width),
             *_rgba4(node.fill_rgba),
             *_rgba4(node.stroke_rgba),
+            _MATRIX_CIRCLE_ALIGNS[node.stroke_align],
         )]
     if isinstance(node, TextNode):
         mode, mask, mask_x, mask_y = _text_mask_for_node(node, sx, sy, offsets.x, offsets.y)
@@ -736,6 +735,11 @@ def _draw_rect(out, x: float, y: float, width: float, height: float, color: tupl
     src = np.asarray(color[:3], dtype=np.float32).reshape(1, 1, 3)
     out[y0:y1, x0:x1, :3] = np.clip(src * alpha + dst * (1.0 - alpha), 0, 255).astype(np.uint8)
     out[y0:y1, x0:x1, 3] = 255
+
+
+# Figma strokeAlign codes the matrix_rs circle op carries (0 = INSIDE,
+# 1 = CENTER, 2 = OUTSIDE — draw_circle's band convention).
+_MATRIX_CIRCLE_ALIGNS = {"INSIDE": 0, "CENTER": 1, "OUTSIDE": 2}
 
 
 def _rounded_rect_mask(np, x0, y0, x1, y1, x: float, y: float, width: float, height: float, radius: float) -> object:
