@@ -24,4 +24,4 @@ pub use interactions::{
     ConditionalRule, FrameVariant, HitNode, InteractionEntry, Navigation, PrototypeAction,
     PrototypeFrame, ScenePrototype, Transition, TriggerKind, VariableValue, VariantSelection,
 };
-pub use node::{AlignHorizontal, AlignVertical, SceneNode, ShaderKind};
+pub use node::{AlignHorizontal, AlignVertical, SceneNode, ShaderKind, StrokeAlign};

@@ -264,6 +264,90 @@ def subprocess_run(argv, **kwargs):
     return subprocess.run(argv, capture_output=True, text=True, timeout=300, **kwargs)
 
 
+# ── stroked shapes: the gate's conditional stroke substitution ─────────────
+
+
+def _stroked_nodes():
+    from luvatrix_core.core.scene_graph import RoundedRectNode
+
+    return [
+        ClearNode(color_rgba=(255, 255, 255, 255)),
+        RoundedRectNode(
+            x=8.0,
+            y=8.0,
+            width=40.0,
+            height=24.0,
+            radius=6.0,
+            color_rgba=(255, 0, 0, 255),
+            stroke_rgba=(0, 0, 255, 255),
+            stroke_width=2.0,
+        ),
+    ]
+
+
+def test_stroke_substitution_is_conditional_on_runtime_support():
+    """Without runtime stroke support the gate zeroes strokes and records
+    them as skipped (the fail-closed contract); with support the strokes
+    stay in the frame and are compared, never skipped."""
+    frame = _frame(_stroked_nodes())
+    zeroed, skipped = gate.split_renderable_nodes(frame, strokes_supported=False)
+    assert skipped == ["RoundedRectNode(stroke)"]
+    assert all(float(node.stroke_width) == 0.0 for node in zeroed.nodes if hasattr(node, "stroke_width"))
+    kept, skipped = gate.split_renderable_nodes(frame, strokes_supported=True)
+    assert skipped == []
+    assert kept.nodes == frame.nodes
+
+
+def test_gate_keeps_strokes_when_the_bridge_draws_them():
+    """The bridge advertises stroke support, so the rendered frame keeps the
+    stroke (the blue band paints at the boundary) and no node is recorded
+    as skipped — drawn strokes are compared instead of skipped."""
+    frame = _frame(_stroked_nodes())
+    result = gate.render_frame_rust(frame)
+    assert result.skipped_nodes == ()
+    edge = result.rgba[int(8), int(28)]
+    assert edge[2] > edge[0], f"the stroke band must read blue, got {edge}"
+
+
+def test_gate_zeroes_strokes_against_a_stroke_less_bridge(monkeypatch):
+    """A bridge build without the stroke capability (the method absent)
+    still gets the fail-closed substitution: strokes zeroed, skipped
+    evidence recorded."""
+    import types as _types
+
+    class _StrokeLessRenderer:
+        def __init__(self, width, height):
+            self._size = (width, height)
+
+        def configure_fonts_from_env(self):
+            return None
+
+        def set_asset(self, *_args):
+            return None
+
+        def present_document(self, _document_json):
+            return None
+
+        def frame_rgba(self):
+            import numpy as np
+
+            return np.full((self._size[1], self._size[0], 4), 255, dtype=np.uint8)
+
+        def adapter_name(self):
+            return "stroke-less stub"
+
+        def checksum(self):
+            return 0
+
+    stub = _types.ModuleType("luvatrix_core._runtime_bridge")
+    stub.SceneRenderer = _StrokeLessRenderer
+    monkeypatch.setitem(sys.modules, "luvatrix_core._runtime_bridge", stub)
+    frame = _frame(_stroked_nodes())
+    result = gate.render_frame_rust(frame)
+    assert result.skipped_nodes == ("RoundedRectNode(stroke)",)
+    assert result.adapter == "stroke-less stub"
+
+
 # ── #416 run contract: --require-scene-frames + scene_frames telemetry ──────
 
 

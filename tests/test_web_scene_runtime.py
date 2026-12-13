@@ -643,6 +643,118 @@ def test_gate_rejects_unknown_backend():
         )
 
 
+# ── stroked shapes: the wasm lane's conditional stroke substitution ─────────
+
+
+def _stroked_wire_document() -> dict[str, object]:
+    """A one-frame slice whose card carries a visible Figma stroke (the
+    Nomic composer-card shape): INSIDE alignment, 2px, opaque paint."""
+    return {
+        "name": "Stroke wire fixture",
+        "document": {
+            "id": "0:0",
+            "name": "Document",
+            "type": "DOCUMENT",
+            "children": [
+                {
+                    "id": "1:1",
+                    "name": "Fixture canvas",
+                    "type": "CANVAS",
+                    "background": [_solid("#101418")],
+                    "children": [
+                        {
+                            "id": "2:1",
+                            "name": "Gate frame",
+                            "type": "FRAME",
+                            "absoluteBoundingBox": {"x": 0, "y": 0, "width": 64, "height": 64},
+                            "relativeTransform": [[1, 0, 0], [0, 1, 0]],
+                            "fills": [_solid("#101418")],
+                            "children": [
+                                {
+                                    "id": "2:2",
+                                    "name": "Stroked card",
+                                    "type": "FRAME",
+                                    "absoluteBoundingBox": {
+                                        "x": 8, "y": 8, "width": 32, "height": 24,
+                                    },
+                                    "relativeTransform": [[1, 0, 8], [0, 1, 8]],
+                                    "fills": [_solid("#ff0000")],
+                                    "strokes": [_solid("#0000ff")],
+                                    "strokeWeight": 2.0,
+                                    "strokeAlign": "INSIDE",
+                                    "children": [],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        },
+    }
+
+
+def _fake_bundle_dir(tmp_path: Path, *, marker: bool) -> Path:
+    """A minimal wasm bundle dir: the glue file plus a wasm binary that
+    advertises the stroke capability export only when `marker`."""
+    bundle = tmp_path / "wasm-bundle"
+    bundle.mkdir()
+    (bundle / "luvatrix_web.js").write_text("// stub glue\n", encoding="utf-8")
+    payload = b"\x00asm-stub" + (b"supports_strokes" if marker else b"legacy")
+    (bundle / "luvatrix_web_bg.wasm").write_bytes(payload)
+    return bundle
+
+
+def _wire_stroke_nodes(scene_document_json: str) -> list[dict[str, object]]:
+    wire = json.loads(scene_document_json)
+    return [n for n in wire["frame"]["nodes"] if n.get("type") == "rounded_rect"]
+
+
+def test_gate_input_keeps_strokes_when_the_wasm_bundle_draws_them(tmp_path: Path):
+    """A wasm bundle advertising the stroke capability keeps the strokes on
+    the wire untouched (weight AND alignment) and records nothing as
+    skipped — drawn strokes are compared instead of skipped."""
+    bundle = _fake_bundle_dir(tmp_path, marker=True)
+    prepared = _gate().prepare_gate_input(
+        _stroked_wire_document(),
+        "2:1",
+        backend="webgl2",
+        wasm_bundle_dir=bundle,
+    )
+    assert prepared.skipped_nodes == ()
+    stroked = _wire_stroke_nodes(prepared.scene_document_json)
+    assert stroked and stroked[0]["stroke_width"] == 2.0
+    assert stroked[0]["stroke_align"] == "INSIDE"
+
+
+def test_gate_input_zeroes_strokes_against_a_stroke_less_bundle(tmp_path: Path):
+    """A bundle without the stroke capability gets the fail-closed
+    substitution: the stroke is zeroed and recorded as skipped evidence."""
+    bundle = _fake_bundle_dir(tmp_path, marker=False)
+    prepared = _gate().prepare_gate_input(
+        _stroked_wire_document(),
+        "2:1",
+        backend="webgl2",
+        wasm_bundle_dir=bundle,
+    )
+    assert prepared.skipped_nodes == ("RoundedRectNode(stroke)",)
+    stroked = _wire_stroke_nodes(prepared.scene_document_json)
+    assert stroked and stroked[0]["stroke_width"] == 0.0
+
+
+def test_gate_input_zeroes_strokes_when_no_bundle_exists(tmp_path: Path):
+    """No bundle at all (nothing to probe) means stroke capability cannot
+    be proven, so the substitution applies fail-closed."""
+    bundle = tmp_path / "empty"
+    bundle.mkdir()
+    prepared = _gate().prepare_gate_input(
+        _stroked_wire_document(),
+        "2:1",
+        backend="webgl2",
+        wasm_bundle_dir=bundle,
+    )
+    assert prepared.skipped_nodes == ("RoundedRectNode(stroke)",)
+
+
 # ── the numeric gate, headless Chrome (evidence lanes) ─────────────────────
 
 

@@ -471,3 +471,58 @@ fn node_in_frame(node_json: &str) -> String {
     let replacement = format!("      {node_json}\n");
     text.replace(marker, &replacement)
 }
+
+#[test]
+fn stroke_align_round_trips_and_defaults_to_inside() {
+    // Figma's strokeAlign vocabulary rides the scene schema: INSIDE is the
+    // default when the field is absent, every value round-trips through
+    // emit, and unknown values are rejected at parse.
+    for align in ["INSIDE", "CENTER", "OUTSIDE"] {
+        let text = node_in_frame(&format!(
+            r#"{{"type":"rounded_rect","x":1.0,"y":1.0,"width":10.0,"height":10.0,"radius":2.0,"color_rgba":[1,2,3,4],"stroke_width":1.5,"stroke_align":"{align}"}}"#
+        ));
+        let document = parse_ok(&text);
+        let SceneNode::RoundedRect { stroke_align, .. } = &document.frame.nodes[0] else {
+            panic!("expected a rounded rect");
+        };
+        let expected = match align {
+            "INSIDE" => luvatrix_scene::StrokeAlign::Inside,
+            "CENTER" => luvatrix_scene::StrokeAlign::Center,
+            _ => luvatrix_scene::StrokeAlign::Outside,
+        };
+        assert_eq!(*stroke_align, expected);
+        let emitted = document.to_json_pretty();
+        assert!(
+            emitted.contains(&format!("\"stroke_align\": \"{align}\"")),
+            "emit must carry the alignment: {emitted}"
+        );
+        let reparsed = parse_ok(&emitted);
+        assert_eq!(reparsed, document);
+    }
+    let absent = node_in_frame(
+        r#"{"type":"rounded_rect","x":1.0,"y":1.0,"width":10.0,"height":10.0,"radius":2.0,"color_rgba":[1,2,3,4],"stroke_width":1.5}"#,
+    );
+    let document = parse_ok(&absent);
+    let SceneNode::RoundedRect { stroke_align, .. } = &document.frame.nodes[0] else {
+        panic!("expected a rounded rect");
+    };
+    assert_eq!(*stroke_align, luvatrix_scene::StrokeAlign::Inside);
+
+    let circle = node_in_frame(
+        r#"{"type":"circle","cx":5.0,"cy":5.0,"radius":4.0,"fill_rgba":[1,2,3,4],"stroke_width":1.0}"#,
+    );
+    let document = parse_ok(&circle);
+    let SceneNode::Circle { stroke_align, .. } = &document.frame.nodes[0] else {
+        panic!("expected a circle");
+    };
+    assert_eq!(*stroke_align, luvatrix_scene::StrokeAlign::Inside);
+
+    let invalid = node_in_frame(
+        r#"{"type":"circle","cx":5.0,"cy":5.0,"radius":4.0,"fill_rgba":[1,2,3,4],"stroke_width":1.0,"stroke_align":"SIDEWAYS"}"#,
+    );
+    let err = parse_err(&invalid);
+    assert!(
+        err.to_string().contains("stroke_align"),
+        "the parse error must name the field: {err}"
+    );
+}

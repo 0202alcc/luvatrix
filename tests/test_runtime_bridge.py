@@ -136,6 +136,49 @@ def test_module_exposes_version():
     assert bridge.__version__
 
 
+# ── stroked shapes: capability + render parity ─────────────────────────────
+
+
+def test_bridge_advertises_stroke_shape_support():
+    """The capability surface the parity gate's conditional substitution
+    probes: True on a stroke-capable runtime build."""
+    renderer = bridge.SceneRenderer(SIZE, SIZE)
+    assert renderer.supports_stroke_shapes() is True
+
+
+def test_bridge_renders_stroked_shapes_within_band():
+    """A stroked rounded rect renders through the bridge (no UnsupportedNode
+    error) and matches the CPU rasterizer's stroked output within the
+    stage A band — the alignment semantics agree across the lanes."""
+    frame = _frame(
+        [
+            ClearNode(color_rgba=(255, 255, 255, 255)),
+            RoundedRectNode(
+                x=8.0,
+                y=8.0,
+                width=40.0,
+                height=24.0,
+                radius=6.0,
+                color_rgba=(255, 0, 0, 255),
+                stroke_rgba=(0, 0, 255, 255),
+                stroke_width=2.0,
+            ),
+        ]
+    )
+    reference = rasterize_scene_frame(frame)
+
+    renderer = bridge.SceneRenderer(SIZE, SIZE)
+    renderer.present_document(dumps_document(frame))
+
+    out = _bridge_bytes(renderer)
+    assert out.shape == reference.shape
+    assert _mae(out, reference) <= BRIDGE_PARITY_MAE_MAX
+    # The stroke band paints on the bridge lane: the boundary row reads
+    # blue, not the clear white.
+    edge = out[int(8), int(28), :3]
+    assert edge[2] > edge[0], f"the stroke band must read blue, got {edge}"
+
+
 # ── render parity on shared fixtures (the stage A band) ────────────────────
 
 

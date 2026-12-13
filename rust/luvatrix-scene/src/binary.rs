@@ -59,7 +59,7 @@
 use crate::document::{SceneDocument, SCENE_FORMAT_VERSION};
 use crate::error::{validation_error, SceneError};
 use crate::frame::PresentationMode;
-use crate::node::{AlignHorizontal, AlignVertical, SceneNode, ShaderKind};
+use crate::node::{AlignHorizontal, AlignVertical, SceneNode, ShaderKind, StrokeAlign};
 use crate::Rgba;
 
 /// Magic bytes at the head of every binary v1 payload.
@@ -326,6 +326,7 @@ fn encode_node(out: &mut Vec<u8>, node: &SceneNode) {
             z_index,
             stroke_rgba,
             stroke_width,
+            ..
         } => {
             out.push(NODE_ROUNDED_RECT);
             out.extend_from_slice(&x.to_le_bytes());
@@ -346,6 +347,7 @@ fn encode_node(out: &mut Vec<u8>, node: &SceneNode) {
             stroke_rgba,
             stroke_width,
             z_index,
+            ..
         } => {
             out.push(NODE_CIRCLE);
             out.extend_from_slice(&cx.to_le_bytes());
@@ -484,6 +486,7 @@ fn decode_node(reader: &mut Reader<'_>) -> Result<SceneNode, SceneError> {
             z_index: reader.i64("rounded_rect z_index")?,
             stroke_rgba: reader.rgba("rounded_rect stroke")?,
             stroke_width: reader.f64("rounded_rect stroke_width")?,
+            stroke_align: StrokeAlign::Inside,
         },
         NODE_CIRCLE => SceneNode::Circle {
             cx: reader.f64("circle cx")?,
@@ -492,6 +495,7 @@ fn decode_node(reader: &mut Reader<'_>) -> Result<SceneNode, SceneError> {
             fill_rgba: reader.rgba("circle fill")?,
             stroke_rgba: reader.rgba("circle stroke")?,
             stroke_width: reader.f64("circle stroke_width")?,
+            stroke_align: StrokeAlign::Inside,
             z_index: reader.i64("circle z_index")?,
         },
         NODE_TEXT => {
