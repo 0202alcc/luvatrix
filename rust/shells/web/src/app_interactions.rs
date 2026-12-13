@@ -625,12 +625,37 @@ impl AppInteractions {
             0.0
         };
 
+        // Node-level clear-before-paint: the renderer draws every text node
+        // in a separate pass AFTER all shapes (headless.rs splits text out
+        // of the frame), so a shape mask can never hide painted text. When
+        // an overlay replaces a painted label — the chip label after a
+        // model pick, the composer placeholder while focused/typing — the
+        // painted text node is REMOVED and the overlay paints once.
+        let replace_chip = self.chip_label.is_some();
+        let replace_input = self.focus || !self.text.is_empty();
+        let input_rect = self
+            .spec
+            .controls
+            .iter()
+            .find(|c| matches!(c.kind, Kind::Input))
+            .map(|c| (c.x, c.y, c.w, c.h));
+
         let mut kept: Vec<SceneNode> = Vec::with_capacity(document.frame.nodes.len());
         for node in document.frame.nodes.iter() {
             if docked && Self::is_welcome(node) {
                 continue;
             }
             if self.collapsed && Self::is_sidebar_node(node, self.spec.sidebar_width) {
+                continue;
+            }
+            if replace_chip && Self::is_text_inside(node, self.spec.chip_rect, 8.0) {
+                continue;
+            }
+            if replace_input
+                && input_rect
+                    .map(|rect| Self::is_text_inside(node, rect, 8.0))
+                    .unwrap_or(false)
+            {
                 continue;
             }
             kept.push(node.clone());
@@ -1360,6 +1385,17 @@ impl AppInteractions {
     fn is_welcome(node: &SceneNode) -> bool {
         match node {
             SceneNode::Text { text, .. } => text.starts_with(WELCOME_PREFIX),
+            _ => false,
+        }
+    }
+
+    /// A text node whose (x, y) lies inside `rect` padded by `pad` — the
+    /// painted labels the overlays replace.
+    fn is_text_inside(node: &SceneNode, (rx, ry, rw, rh): (f64, f64, f64, f64), pad: f64) -> bool {
+        match node {
+            SceneNode::Text { x, y, .. } => {
+                *x >= rx - pad && *x <= rx + rw + pad && *y >= ry - pad && *y <= ry + rh + pad
+            }
             _ => false,
         }
     }

@@ -513,14 +513,17 @@ fn sending_docks_the_composer_and_hides_the_welcome_headline() {
         .find(|n| n["type"] == "rounded_rect" && n["width"] == 596.0 && n["radius"] == 16.0)
         .expect("painted card node");
     assert_eq!(card_node["y"].as_f64().unwrap(), dock_top);
-    // The placeholder art moved with the card.
-    let placeholder = nodes
+    // A persisting card-cluster node moves with the card. (The painted
+    // placeholder is intentionally REMOVED while focused — clear-before-
+    // paint, pinned by the replacement tests — so the dock move is
+    // asserted on the send circle, which no state removes.)
+    let send_circle = nodes
         .iter()
-        .find(|n| n.get("text").and_then(|v| v.as_str()) == Some("Ask Nomic anything..."))
-        .expect("placeholder moved with the card");
+        .find(|n| n["type"] == "rounded_rect" && n["width"] == 32.0 && n["radius"] == 16.0)
+        .expect("send circle moved with the card");
     assert_eq!(
-        placeholder["y"].as_f64().unwrap(),
-        500.0 + (dock_top - 488.0)
+        send_circle["y"].as_f64().unwrap(),
+        536.0 + (dock_top - 488.0)
     );
 
     // Hit-testing follows the dock: the composer control now lives at the
@@ -671,15 +674,14 @@ fn compose_keeps_every_surviving_base_node_in_order() {
         .clone();
     let nodes = composed_nodes(&d.compose(base).unwrap());
 
-    // The welcome headline is the only removed node; every other base node
-    // survives — at rest position or moved by the dock layout, never dropped.
+    // Removed by design in this state: the hidden welcome headline AND the
+    // painted composer placeholder (the focused overlay replaces it —
+    // clear-before-paint).
     let survivors: Vec<&Value> = base_nodes
         .iter()
         .filter(|n| {
-            !n.get("text")
-                .and_then(|t| t.as_str())
-                .unwrap_or("")
-                .starts_with("Welcome fellow")
+            let text = n.get("text").and_then(|t| t.as_str()).unwrap_or("");
+            !(text.starts_with("Welcome fellow") || text == "Ask Nomic anything...")
         })
         .collect();
 
@@ -823,7 +825,10 @@ fn composer_overlay_replaces_the_painted_placeholder_instead_of_stacking() {
             .filter_map(|n| n.get("text").and_then(|t| t.as_str()))
             .collect();
         assert_eq!(
-            texts.iter().filter(|t| **t == "Ask Nomic anything...").count(),
+            texts
+                .iter()
+                .filter(|t| **t == "Ask Nomic anything...")
+                .count(),
             1,
             "{frame}: exactly one placeholder renders (the overlay's): {texts:?}"
         );
@@ -836,7 +841,10 @@ fn composer_overlay_replaces_the_painted_placeholder_instead_of_stacking() {
             .filter_map(|n| n.get("text").and_then(|t| t.as_str()))
             .collect();
         assert_eq!(
-            texts.iter().filter(|t| **t == "Ask Nomic anything...").count(),
+            texts
+                .iter()
+                .filter(|t| **t == "Ask Nomic anything...")
+                .count(),
             1,
             "{frame}: exactly the painted placeholder renders after blur: {texts:?}"
         );
