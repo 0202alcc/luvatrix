@@ -33,6 +33,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -292,6 +293,50 @@ def test_build_web_rust_mode_ships_scene_wasm_and_glue(tmp_path: Path):
     assert payload["scene_runtime"]["mode"] == "rust"
     assert payload["scene_runtime"]["scene_url"] == "./scene/scene.json"
     assert result.scene_runtime_mode == "rust"
+
+
+def test_shipped_client_resolves_its_runtime_urls_from_the_page(tmp_path: Path):
+    """The shipped index.html must actually be able to load the wasm lane.
+
+    The client module sits at ``runtime/luvatrix-web.js``, but the shipped
+    tree is laid out for the page: the glue lives at
+    ``runtime/luvatrix-scene-runtime.js`` and the wasm bundle at
+    ``wasm/luvatrix_web.js`` (the manifest names its URLs page-relative,
+    the same semantics ``fetch`` uses). Dynamic ``import()`` resolves
+    against the *module* URL, so a bare ``./runtime/...`` or
+    ``./wasm/...`` specifier silently doubles the path to
+    ``runtime/runtime/...`` / ``runtime/wasm/...``, 404s, and drops the
+    wasm lane to the fallback without a single wasm frame. The client
+    must therefore construct its runtime imports from the document base,
+    and every referenced file must exist in the built tree."""
+    from luvatrix_core.platform.web.build import build_web_app
+
+    scene_path = tmp_path / "scene.json"
+    scene_path.write_text(json.dumps(_minimal_scene_document()), encoding="utf-8")
+    out = tmp_path / "dist"
+    build_web_app(FULL_SUITE, out, scene_runtime=scene_path)
+
+    client_js = (out / "runtime" / "luvatrix-web.js").read_text(encoding="utf-8")
+    page_relative = re.findall(
+        r'new URL\("([^"]+)", document\.baseURI\)', client_js
+    )
+    assert page_relative, (
+        "the shipped client must construct its runtime imports from "
+        "document.baseURI (page semantics) — a bare module-relative "
+        "specifier doubles runtime/ and 404s the wasm lane"
+    )
+    for path in page_relative:
+        assert (out / path).is_file(), (
+            f"the client's page-relative import {path!r} does not exist in the build"
+        )
+
+    manifest = json.loads((out / "app_manifest.json").read_text(encoding="utf-8"))
+    for key in ("scene_url", "wasm"):
+        url = manifest["scene_runtime"][key]
+        resolved = url.removeprefix("./")
+        assert (out / resolved).is_file(), (
+            f"the manifest's {key} ({url!r}) does not resolve to a shipped file"
+        )
 
 
 def test_build_web_default_mode_is_unchanged(tmp_path: Path):
