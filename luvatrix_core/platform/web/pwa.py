@@ -178,8 +178,12 @@ def index_pwa_head(
     touch_icon: str = "./icons/icon-192.png",
 ) -> str:
     """The <head> tags every installable build injects: the manifest link,
-    the theme color, and the iOS standalone surface. The safe-area insets
-    ride the page's existing viewport-fit=cover viewport."""
+    the theme color, the iOS standalone surface, and the no-zoom native
+    app behavior (Alec's Dec 12 iPhone finding: pinch and double-tap zoom
+    must be OFF in both the Safari tab and standalone). The viewport meta
+    caps the scale; iOS Safari ignores the meta in practice, so the
+    gesture listeners preventDefault every multi-touch zoom gesture and
+    touch-action kills the double-tap on the canvas."""
     return (
         f'    <link rel="manifest" href="./manifest.webmanifest">\n'
         f'    <meta name="theme-color" content="{_hex(theme_rgb)}">\n'
@@ -190,8 +194,23 @@ def index_pwa_head(
         f"      html, body {{\n"
         f"        padding-left: env(safe-area-inset-left, 0px);\n"
         f"        padding-right: env(safe-area-inset-right, 0px);\n"
+        f"        touch-action: manipulation;\n"
         f"      }}\n"
+        f"      canvas {{ touch-action: none; }}\n"
         f"    </style>\n"
+        f"    <script>\n"
+        f"      // Native-app zoom behavior: pinch and double-tap zoom stay off.\n"
+        f"      // iOS Safari ignores maximum-scale/user-scalable in practice, so\n"
+        f"      // every zoom gesture is preventDefault'd non-passively too.\n"
+        f"      for (const gesture of ['gesturestart', 'gesturechange', 'gestureend']) {{\n"
+        f"        document.addEventListener(gesture, (event) => event.preventDefault());\n"
+        f"      }}\n"
+        f"      document.addEventListener('touchmove', (event) => {{\n"
+        f"        if (event.touches && event.touches.length > 1) {{\n"
+        f"          event.preventDefault();\n"
+        f"        }}\n"
+        f"      }}, {{ passive: false }});\n"
+        f"    </script>\n"
     )
 
 

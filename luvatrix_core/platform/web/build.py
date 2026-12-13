@@ -157,7 +157,8 @@ def _write_pwa_assets(out_path: Path, manifest: AppManifest) -> None:
     index = index_path.read_text(encoding="utf-8")
     index = index.replace(
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
-        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, '
+        'user-scalable=no, viewport-fit=cover">',
     )
     index = index.replace("  </head>", "  " + pwa.index_pwa_head(theme_rgb=theme_rgb) + "  </head>")
     index = index.replace("  </body>", "  " + pwa.index_service_worker_registration() + "  </body>")
