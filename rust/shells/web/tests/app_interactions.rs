@@ -733,3 +733,112 @@ fn compose_fails_closed_on_an_invalid_base_document() {
     let mut d = desktop();
     assert!(d.compose_native("{ not json").is_err());
 }
+
+// ── clear-before-paint: replaced labels never stack (Alec's Dec 13
+// 11:5x catch) ──────────────────────────────────────────────────────────────
+//
+// The renderer paints every text node in a separate pass AFTER all shapes
+// (headless.rs splits text out of the frame), so a shape mask can never
+// hide painted text — the chip drew "Opus 4.5" over "Sonnet 4.5" and the
+// focused composer drew its placeholder beside the painted one. The
+// correct clear-before-paint is node-level: compose REMOVES the painted
+// text an overlay replaces. These tests pin the class.
+
+#[test]
+fn chip_selection_replaces_the_painted_label_instead_of_stacking() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "model");
+    let options = state(&mut d)["menuOptions"].as_array().unwrap().clone();
+    let opus = options
+        .iter()
+        .find(|o| o["label"] == "Opus 4.5")
+        .expect("Opus option exists")
+        .clone();
+    d.tap(
+        opus["x"].as_f64().unwrap() + opus["width"].as_f64().unwrap() / 2.0,
+        opus["y"].as_f64().unwrap() + opus["height"].as_f64().unwrap() / 2.0,
+    );
+
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let texts: Vec<&str> = nodes
+        .iter()
+        .filter_map(|n| n.get("text").and_then(|t| t.as_str()))
+        .collect();
+    // The painted label is REMOVED — the chip paints once.
+    assert!(
+        !texts.contains(&"Sonnet 4.5"),
+        "the painted chip label still renders under the selection: {texts:?}"
+    );
+    assert!(texts.contains(&"Opus 4.5"), "the selected label renders");
+    // ...and the painted chevron art survives beside it.
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "image" && n["x"] == 1308.0),
+        "the painted chevron survives the label replacement"
+    );
+}
+
+#[test]
+fn composer_overlay_replaces_the_painted_placeholder_instead_of_stacking() {
+    for (frame, base) in [
+        ("mobile", representative_mobile_base()),
+        ("desktop", representative_desktop_base()),
+    ] {
+        let mut ix = AppInteractions::new(frame.to_string()).unwrap();
+        register_test_font(&mut ix);
+
+        // At rest the painted placeholder renders (the base frame is
+        // untouched — pinned separately by the at-rest test).
+        let at_rest = composed_nodes(&ix.compose(base.clone()).unwrap());
+        assert!(
+            at_rest
+                .iter()
+                .any(|n| n.get("text").and_then(|t| t.as_str()) == Some("Ask Nomic anything...")),
+            "{frame}: painted placeholder renders at rest"
+        );
+
+        // Focused with typed text: the painted placeholder is REMOVED,
+        // the typed text paints once.
+        tap(&mut ix, "composer-input");
+        ix.insert_text("hello".to_string());
+        let focused = composed_nodes(&ix.compose(base.clone()).unwrap());
+        let texts: Vec<&str> = focused
+            .iter()
+            .filter_map(|n| n.get("text").and_then(|t| t.as_str()))
+            .collect();
+        assert!(
+            !texts.contains(&"Ask Nomic anything..."),
+            "{frame}: painted placeholder still renders under the overlay: {texts:?}"
+        );
+        assert!(texts.contains(&"hello"), "{frame}: typed text renders once");
+
+        // Focused with empty text: the overlay's placeholder renders and
+        // the painted one is gone.
+        ix.set_text("".to_string());
+        let emptied = composed_nodes(&ix.compose(base.clone()).unwrap());
+        let texts: Vec<&str> = emptied
+            .iter()
+            .filter_map(|n| n.get("text").and_then(|t| t.as_str()))
+            .collect();
+        assert_eq!(
+            texts.iter().filter(|t| **t == "Ask Nomic anything...").count(),
+            1,
+            "{frame}: exactly one placeholder renders (the overlay's): {texts:?}"
+        );
+
+        // Blurred and empty: the painted placeholder is back, overlay gone.
+        ix.blur_composer();
+        let blurred = composed_nodes(&ix.compose(base).unwrap());
+        let texts: Vec<&str> = blurred
+            .iter()
+            .filter_map(|n| n.get("text").and_then(|t| t.as_str()))
+            .collect();
+        assert_eq!(
+            texts.iter().filter(|t| **t == "Ask Nomic anything...").count(),
+            1,
+            "{frame}: exactly the painted placeholder renders after blur: {texts:?}"
+        );
+    }
+}
