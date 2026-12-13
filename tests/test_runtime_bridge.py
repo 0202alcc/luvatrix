@@ -136,6 +136,70 @@ def test_module_exposes_version():
     assert bridge.__version__
 
 
+# ── stroked shapes: capability + render parity ─────────────────────────────
+
+
+def test_bridge_advertises_stroke_shape_support():
+    """The capability surface the parity gate's conditional substitution
+    probes: True on a stroke-capable runtime build."""
+    renderer = bridge.SceneRenderer(SIZE, SIZE)
+    assert renderer.supports_stroke_shapes() is True
+
+
+def test_bridge_renders_stroked_shapes_within_band():
+    """A stroked rounded rect renders through the bridge (no UnsupportedNode
+    error) and matches the CPU rasterizer's stroked output within the
+    stage A band — the alignment semantics agree across the lanes. The
+    square-corner fixture is near bit-exact (integer-aligned straight
+    bands agree row-for-row); the rounded fixture rides the stroked band:
+    the CPU reference samples pixel centers at integers while the shader
+    samples half-integers, and a stroke band puts TWO ramped edges on the
+    corner arcs where the fill-only fixtures have one (the same class of
+    drift the 1.75 band absorbs for fills)."""
+    from luvatrix_core.core.scene_rasterizer import rasterize_scene_frame as _raster
+
+    def rendered(radius: float) -> tuple["np.ndarray", "np.ndarray"]:
+        frame = _frame(
+            [
+                ClearNode(color_rgba=(255, 255, 255, 255)),
+                RoundedRectNode(
+                    x=8.0,
+                    y=8.0,
+                    width=40.0,
+                    height=24.0,
+                    radius=radius,
+                    color_rgba=(255, 0, 0, 255),
+                    stroke_rgba=(0, 0, 255, 255),
+                    stroke_width=2.0,
+                ),
+            ]
+        )
+        renderer = bridge.SceneRenderer(SIZE, SIZE)
+        renderer.present_document(dumps_document(frame))
+        return _bridge_bytes(renderer), _raster(frame)
+
+    square, square_reference = rendered(0.0)
+    assert square.shape == square_reference.shape
+    assert _mae(square, square_reference) <= 0.75, "square stroked bands agree row-for-row"
+
+    rounded, rounded_reference = rendered(6.0)
+    assert rounded.shape == rounded_reference.shape
+    assert _mae(rounded, rounded_reference) <= STROKED_BRIDGE_PARITY_MAE_MAX
+    # The stroke band paints on the bridge lane: the boundary row reads
+    # blue, not the clear white.
+    edge = rounded[int(8), int(28), :3]
+    assert edge[2] > edge[0], f"the stroke band must read blue, got {edge}"
+
+
+# Stroked-fixture band: a stroke band adds a second ramped edge on top of
+# the fill edge, and on rounded corners the CPU reference's integer pixel
+# centers diverge from the shader's half-integer centers on BOTH edges
+# (measured 3.02 on this fixture's arcs; the fill-only band 1.75 absorbs
+# ONE such edge). Fixed here with margin; the fill-only band stays pinned
+# at 1.75 for the RUST-07 fixtures.
+STROKED_BRIDGE_PARITY_MAE_MAX = 3.5
+
+
 # ── render parity on shared fixtures (the stage A band) ────────────────────
 
 

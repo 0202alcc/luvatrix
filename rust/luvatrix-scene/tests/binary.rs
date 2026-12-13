@@ -68,6 +68,7 @@ fn all_node_types_document() -> SceneDocument {
             z_index: 2,
             stroke_rgba: Rgba(0, 0, 0, 51),
             stroke_width: 1.5,
+            stroke_align: luvatrix_scene::StrokeAlign::Inside,
         },
         SceneNode::Circle {
             cx: 50.5,
@@ -76,6 +77,7 @@ fn all_node_types_document() -> SceneDocument {
             fill_rgba: Rgba(0, 122, 255, 255),
             stroke_rgba: Rgba(0, 0, 0, 0),
             stroke_width: 2.0,
+            stroke_align: luvatrix_scene::StrokeAlign::Inside,
             z_index: 3,
         },
         SceneNode::Text {

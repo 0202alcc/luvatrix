@@ -191,6 +191,13 @@ impl SceneRenderer {
         Ok(self.renderer.adapter_name().to_string())
     }
 
+    /// Whether this runtime build draws Figma strokes on shape nodes —
+    /// the capability the parity gate's conditional stroke substitution
+    /// probes (older builds without the method report no support).
+    fn supports_stroke_shapes(&mut self) -> PyResult<bool> {
+        Ok(luvatrix_runtime::STROKE_SHAPES_SUPPORTED)
+    }
+
     /// Insert or replace one asset payload under `image_id` (opaque id,
     /// FNV-1a content hash computed on insert; bytes never touch the
     /// filesystem).

@@ -231,6 +231,7 @@ def _load_rounded_rect(entry: dict[str, Any]) -> RoundedRectNode:
         z_index=int(entry.get("z_index", 0)),
         stroke_rgba=_rgba(entry, "stroke_rgba"),
         stroke_width=_float(entry.get("stroke_width", 0.0)),
+        stroke_align=entry.get("stroke_align", "INSIDE"),
     )
 
 
@@ -242,6 +243,7 @@ def _load_circle(entry: dict[str, Any]) -> CircleNode:
         fill_rgba=_rgba(entry, "fill_rgba"),
         stroke_rgba=_rgba(entry, "stroke_rgba"),
         stroke_width=_float(entry.get("stroke_width", 0.0)),
+        stroke_align=entry.get("stroke_align", "INSIDE"),
         z_index=int(entry.get("z_index", 0)),
     )
 
@@ -351,6 +353,7 @@ def _dump_rounded_rect(node: RoundedRectNode) -> dict[str, Any]:
         "z_index": int(node.z_index),
         "stroke_rgba": list(node.stroke_rgba),
         "stroke_width": float(node.stroke_width),
+        "stroke_align": node.stroke_align,
     }
 
 
@@ -363,6 +366,7 @@ def _dump_circle(node: CircleNode) -> dict[str, Any]:
         "fill_rgba": list(node.fill_rgba),
         "stroke_rgba": list(node.stroke_rgba),
         "stroke_width": float(node.stroke_width),
+        "stroke_align": node.stroke_align,
         "z_index": int(node.z_index),
     }
 

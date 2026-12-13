@@ -965,6 +965,21 @@ pub(crate) fn create_pipeline(
                 offset: 24,
                 shader_location: 3,
             },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Unorm8x4,
+                offset: 28,
+                shader_location: 4,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32,
+                offset: 32,
+                shader_location: 5,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Uint32,
+                offset: 36,
+                shader_location: 6,
+            },
         ],
     };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

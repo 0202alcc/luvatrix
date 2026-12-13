@@ -42,7 +42,7 @@
 //! the commission's report, never claims of design fidelity.
 
 use luvatrix_runtime::text::{layout_scene_node, FontLibrary};
-use luvatrix_scene::{AlignHorizontal, AlignVertical, Rgba, SceneDocument, SceneNode};
+use luvatrix_scene::{AlignHorizontal, AlignVertical, Rgba, SceneDocument, SceneNode, StrokeAlign};
 use serde_json::{json, Map, Value};
 use wasm_bindgen::prelude::*;
 
@@ -1463,6 +1463,7 @@ fn rounded(
         z_index: z,
         stroke_rgba: stroke,
         stroke_width,
+        stroke_align: StrokeAlign::Inside,
     }
 }
 

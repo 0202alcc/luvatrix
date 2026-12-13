@@ -444,6 +444,7 @@ fn parse_raster_ops<'a>(
                 stroke_width: tuple.get_item(4)?.extract()?,
                 fill: color4(tuple, 5)?,
                 stroke: color4(tuple, 9)?,
+                align: tuple.get_item(13)?.extract()?,
             },
             4 => raster::RasterOp::Rainbow {
                 t: tuple.get_item(1)?.extract()?,

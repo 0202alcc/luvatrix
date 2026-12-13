@@ -18,20 +18,23 @@
 //! enforces. No network access from here (fetch is the glue's job,
 //! same-origin and byte-capped), no unsafe code, no secrets.
 //!
-//! Two surfaces: the wasm-only renderer module (D6 lanes, fonts, assets,
-//! presents — native builds skip it), and the portable app-native
-//! interaction layer [`crate::app_interactions`] (Alec's Dec 13 port
-//! commission: the commissioned Nomic interactions as Rust state plus
-//! compose-time layout surgery), compiled on every target so native
-//! tests exercise it.
+//! Three portable+wasm surfaces: the wasm-only renderer module (D6 lanes,
+//! fonts, assets, presents — native builds skip it), the
+//! [`PrototypeShell`] prototype-replay surface, and the app-native
+//! [`app_interactions::AppInteractions`] interaction layer (Alec's Dec 13
+//! port commission) — the latter two compiled on every target so native
+//! tests exercise them.
 
 pub mod app_interactions;
+pub mod shell;
 
 #[cfg(target_arch = "wasm32")]
 pub mod renderer;
 
 #[cfg(target_arch = "wasm32")]
 pub use renderer::{detect_backend, SceneRuntime};
+
+pub use shell::{DispatchSummary, FrameInfo, PrototypeShell};
 
 /// D6 fallback lane 1: WebGPU.
 pub const BACKEND_WEBGPU: &str = "webgpu";

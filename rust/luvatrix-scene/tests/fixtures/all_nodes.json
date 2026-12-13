@@ -60,7 +60,8 @@
           0,
           51
         ],
-        "stroke_width": 1.0
+        "stroke_width": 1.0,
+        "stroke_align": "INSIDE"
       },
       {
         "type": "circle",
@@ -80,6 +81,7 @@
           0
         ],
         "stroke_width": 0.0,
+        "stroke_align": "INSIDE",
         "z_index": 2
       },
       {

@@ -308,6 +308,8 @@ def plan_figma_frame(
             if width_px != height_px:
                 warnings.append(f"ellipse `{node.id}` is not square; rendered as a circle of the shorter axis")
             fill = _first_visible_paint(node.fills)
+            stroke = _first_visible_paint(node.strokes)
+            stroke_width = float(node.stroke_weight or 0.0)
             if fill is None:
                 stats.skipped_unsupported += 1
                 skipped.append(SceneSkip(node.id, str(node.name), node.kind.value, "ellipse-without-fill"))
@@ -319,6 +321,13 @@ def plan_figma_frame(
                     radius=min(width_px, height_px) / 2.0,
                     fill_rgba=_rgba_bytes(fill, node.opacity),
                     z_index=next_z,
+                    stroke_rgba=(
+                        _rgba_bytes(stroke, node.opacity)
+                        if stroke is not None and stroke_width > 0.0
+                        else (0, 0, 0, 0)
+                    ),
+                    stroke_width=stroke_width if stroke is not None else 0.0,
+                    stroke_align=node.stroke_align or "INSIDE",
                 ),
                 "circles",
                 node,
@@ -392,6 +401,7 @@ def plan_figma_frame(
                             else (0, 0, 0, 0)
                         ),
                         stroke_width=stroke_width if stroke is not None else 0.0,
+                        stroke_align=node.stroke_align or "INSIDE",
                     ),
                     "rounded_rects",
                     node,
@@ -470,6 +480,7 @@ def map_figma_frame_to_scene(
     )
     nodes: list[Any] = [ClearNode(color_rgba=plan.clear_color)]
     nodes.extend(paint.node for paint in plan.paints)
+    nodes = _clamp_row_titles_before_same_row_siblings(nodes)
     frame = SceneFrame(
         revision=1,
         logical_width=plan.logical_size[0],
@@ -485,6 +496,81 @@ def map_figma_frame_to_scene(
         warnings=plan.warnings,
         text_boxes=plan.text_boxes,
     )
+
+
+def _clamp_row_titles_before_same_row_siblings(nodes: list[Any]) -> list[Any]:
+    """Clamp row-title text boxes before their same-row timestamp siblings.
+
+    The session rows' declared ``box_width_px`` reaches INTO the row's
+    timestamp column (a title box 294.5 wide from x=18 ends at 312.5 while
+    the '1m' timestamp sits at x=219), so a render lane clamping "within the
+    box" still runs the title through its timestamp (Alec's Dec 13
+    correction, measured on the live desktop render against the reference:
+    the reference's titles end at ~207-210, before the 221+ timestamps).
+
+    The rule: for a text node carrying a clamp box, a same-row text sibling
+    (small, ≤ 40px wide, starting inside the declared box, vertically
+    overlapping) clamps the box to ``sibling.x - title.x - 22`` — the gap
+    is calibrated to the reference's own truncation point: the design's
+    titles end ~14px of ink before the timestamp ink (207 vs 221), and the
+    ellipsis/trailing-glyph ink overhangs the advance-based cut by ~10px
+    at 13px Switzer, so a 22px advance gap reproduces the reference's cut
+    exactly. The sibling's own box is never touched, and unclamped layouts
+    are unchanged.
+    """
+    from dataclasses import replace as _replace
+
+    texts = [(i, n) for i, n in enumerate(nodes) if isinstance(n, SceneTextNode)]
+    clamped: dict[int, SceneTextNode] = {}
+    for _i, title in texts:
+        if title.box_width_px is None or title.box_width_px <= 0:
+            continue
+        box_right = title.x + float(title.box_width_px)
+        title_height = float(title.box_height_px or 0.0) or float(title.font_size_px)
+        for _j, sibling in texts:
+            if sibling is title:
+                continue
+            sibling_width = float(sibling.box_width_px or sibling.font_size_px or 0.0)
+            if sibling_width <= 0 or sibling_width > 40.0:
+                continue
+            if not (title.x < sibling.x < box_right):
+                continue
+            row_overlap = not (
+                sibling.y + float(sibling.font_size_px) < title.y
+                or sibling.y > title.y + title_height
+            )
+            if not row_overlap:
+                continue
+            effective = sibling.x - title.x - 22.0
+            if effective < 40.0:
+                effective = 40.0
+            if effective < float(title.box_width_px):
+                for index, candidate in texts:
+                    if index in clamped:
+                        continue
+                    if candidate is title:
+                        clamped[index] = _replace(title, box_width_px=effective)
+                        break
+            break
+    # Component consistency (the 'Write a thesis...' case): session rows
+    # share one component, but a row whose timestamp sibling did not
+    # survive the instance expansion has nothing to clamp against locally —
+    # it inherits the effective clamp derived by its identical-geometry
+    # neighbors (same x, same declared box, same font size), the design's
+    # uniform truncation point.
+    derived: dict[tuple[float, float, float], float] = {}
+    for node in clamped.values():
+        key = (node.x, float(node.font_size_px))
+        derived.setdefault(key, float(node.box_width_px))
+    for index, node in clamped.items():
+        nodes[index] = node
+    for i, title in texts:
+        if i in clamped or title.box_width_px is None or title.box_width_px <= 0:
+            continue
+        key = (title.x, float(title.font_size_px))
+        if key in derived and derived[key] < float(title.box_width_px):
+            nodes[i] = _replace(title, box_width_px=derived[key])
+    return nodes
 
 
 def _text_family(node: FigmaDocumentTextNode) -> str:
@@ -546,12 +632,16 @@ def draw_figma_scene(scene: Any, mapping: FigmaSceneMapping) -> tuple[str, ...]:
             if _accepts(rounded_params, "stroke_width"):
                 kwargs["stroke"] = node.stroke_rgba
                 kwargs["stroke_width"] = node.stroke_width
+            if _accepts(rounded_params, "stroke_align"):
+                kwargs["stroke_align"] = node.stroke_align
             scene.rounded_rect(**kwargs)
         elif isinstance(node, CircleNode):
             kwargs = {"cx": node.cx, "cy": node.cy, "radius": node.radius, "fill": node.fill_rgba, "z_index": node.z_index}
             if _accepts(circle_params, "stroke_width"):
                 kwargs["stroke"] = node.stroke_rgba
                 kwargs["stroke_width"] = node.stroke_width
+            if _accepts(circle_params, "stroke_align"):
+                kwargs["stroke_align"] = node.stroke_align
             scene.circle(**kwargs)
         elif isinstance(node, SceneTextNode):
             kwargs = {
