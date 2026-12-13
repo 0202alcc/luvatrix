@@ -310,6 +310,7 @@ fn retained_offset_transform_is_geometry_preserving() {
                     z_index: 0,
                     stroke_rgba: Rgba(0, 0, 0, 0),
                     stroke_width: 0.0,
+                    stroke_align: luvatrix_scene::StrokeAlign::Inside,
                 },
                 SceneNode::Rect {
                     x: 5.0,

@@ -198,6 +198,10 @@ def _encode_node_for_rs(node: SceneNode, sx: float, sy: float, frame: SceneFrame
             *_rgba4(node.color_rgba),
         )]
     if isinstance(node, CircleNode):
+        if node.stroke_width > 0 and node.stroke_rgba[3] > 0 and node.stroke_align not in _MATRIX_CIRCLE_ALIGNS:
+            # Defensive: unknown alignment codes never lower (the op
+            # vocabulary carries only the three Figma alignments).
+            return None
         return [(
             3,
             float((node.cx - offsets.x) * sx),
@@ -206,6 +210,7 @@ def _encode_node_for_rs(node: SceneNode, sx: float, sy: float, frame: SceneFrame
             float(node.stroke_width),
             *_rgba4(node.fill_rgba),
             *_rgba4(node.stroke_rgba),
+            _MATRIX_CIRCLE_ALIGNS[node.stroke_align],
         )]
     if isinstance(node, TextNode):
         mode, mask, mask_x, mask_y = _text_mask_for_node(node, sx, sy, offsets.x, offsets.y)
@@ -467,6 +472,7 @@ def _rasterize_scene_frame_python(frame: SceneFrame, out=None):
                 node.color_rgba,
                 stroke_rgba=node.stroke_rgba,
                 stroke_width=node.stroke_width * min(sx, sy),
+                stroke_align=node.stroke_align,
             )
         elif isinstance(node, ShadowNode):
             _draw_shadow(out, node, sx=sx, sy=sy, offsets=offsets)
@@ -731,6 +737,11 @@ def _draw_rect(out, x: float, y: float, width: float, height: float, color: tupl
     out[y0:y1, x0:x1, 3] = 255
 
 
+# Figma strokeAlign codes the matrix_rs circle op carries (0 = INSIDE,
+# 1 = CENTER, 2 = OUTSIDE — draw_circle's band convention).
+_MATRIX_CIRCLE_ALIGNS = {"INSIDE": 0, "CENTER": 1, "OUTSIDE": 2}
+
+
 def _rounded_rect_mask(np, x0, y0, x1, y1, x: float, y: float, width: float, height: float, radius: float) -> object:
     """Boolean coverage mask for a rounded rect over the patch [y0:y1, x0:x1]."""
     r = max(0.0, min(float(radius), float(width) * 0.5, float(height) * 0.5))
@@ -757,12 +768,15 @@ def _draw_rounded_rect(
     *,
     stroke_rgba: tuple[int, int, int, int] = (0, 0, 0, 0),
     stroke_width: float = 0.0,
+    stroke_align: str = "INSIDE",
 ) -> None:
     np = _numpy()
     if np is None:
         _draw_rect(out, x, y, width, height, color)
         return
     h, w, _ = out.shape
+    # The fill keeps its own patch (the rounded mask's r <= 0 shortcut is
+    # all-ones over the patch, so the patch must stay the shape's bounds).
     x0 = max(0, int(math.floor(x)))
     y0 = max(0, int(math.floor(y)))
     x1 = min(w, int(math.ceil(x + width)))
@@ -772,12 +786,74 @@ def _draw_rounded_rect(
     mask = _rounded_rect_mask(np, x0, y0, x1, y1, x, y, width, height, radius)
     _blend_region_mask(out, x0, y0, x1, y1, mask, color)
     if stroke_width > 0 and stroke_rgba[3] > 0:
-        inset = min(float(stroke_width), float(width) * 0.5, float(height) * 0.5)
-        inset_mask = _rounded_rect_mask(
-            np, x0, y0, x1, y1, x + inset, y + inset, width - 2 * inset, height - 2 * inset, radius - inset
-        )
-        stroke_mask = mask & ~inset_mask
-        _blend_region_mask(out, x0, y0, x1, y1, stroke_mask, stroke_rgba)
+        # The stroke band may extend past the fill bounds (CENTER half,
+        # OUTSIDE fully), so the band patch covers the shape plus the
+        # outside extent; the band itself is the region between two shape
+        # masks (Figma's strokeAlign): INSIDE hugs the inner edge, CENTER
+        # straddles it, OUTSIDE paints beyond it. Mask differences keep the
+        # band symmetric on every edge (an SDF center test is not: the
+        # boundary falls on pixel centers at one edge and pixel seams at
+        # the opposite one), and the exact rect coverage at radius 0
+        # keeps square strokes from collapsing — the rounded mask's
+        # all-ones shortcut at r <= 0 would swallow them.
+        extent = stroke_extent(stroke_align, stroke_width)
+        bx0 = max(0, int(math.floor(x - extent)))
+        by0 = max(0, int(math.floor(y - extent)))
+        bx1 = min(w, int(math.ceil(x + width + extent)))
+        by1 = min(h, int(math.ceil(y + height + extent)))
+        if bx1 <= bx0 or by1 <= by0:
+            return
+        half = stroke_width * 0.5
+        if stroke_align == "CENTER":
+            band = _stroke_shape_mask(
+                np, bx0, by0, bx1, by1, x - half, y - half,
+                width + stroke_width, height + stroke_width, radius + half,
+            ) & ~_stroke_shape_mask(
+                np, bx0, by0, bx1, by1, x + half, y + half,
+                width - stroke_width, height - stroke_width, radius - half,
+            )
+        elif stroke_align == "OUTSIDE":
+            band = _stroke_shape_mask(
+                np, bx0, by0, bx1, by1,
+                x - stroke_width, y - stroke_width,
+                width + 2 * stroke_width, height + 2 * stroke_width,
+                radius + stroke_width,
+            ) & ~_stroke_shape_mask(np, bx0, by0, bx1, by1, x, y, width, height, radius)
+        else:
+            band = mask & ~_stroke_shape_mask(
+                np, bx0, by0, bx1, by1,
+                x + stroke_width, y + stroke_width,
+                width - 2 * stroke_width, height - 2 * stroke_width,
+                radius - stroke_width,
+            )
+        _blend_region_mask(out, bx0, by0, bx1, by1, band, stroke_rgba)
+
+
+def _stroke_shape_mask(np, x0, y0, x1, y1, x: float, y: float, width: float, height: float, radius: float) -> object:
+    """Coverage mask for a stroke band shape: the rounded mask when the
+    effective radius is positive, exact rect coverage when it collapses
+    to zero (the band shapes' bounds differ from the patch, so the
+    rounded mask's all-ones shortcut at r <= 0 would over-cover)."""
+    if radius > 0.0 and width > 0.0 and height > 0.0:
+        return _rounded_rect_mask(np, x0, y0, x1, y1, x, y, width, height, radius)
+    yy, xx = np.ogrid[y0:y1, x0:x1]
+    return (
+        (xx.astype(np.float32) >= x)
+        & (xx.astype(np.float32) < x + width)
+        & (yy.astype(np.float32) >= y)
+        & (yy.astype(np.float32) < y + height)
+    )
+
+
+def stroke_extent(stroke_align: str, stroke_width: float) -> float:
+    """How far the stroke band reaches OUTSIDE the fill bounds (px)."""
+    if stroke_width <= 0:
+        return 0.0
+    if stroke_align == "OUTSIDE":
+        return float(stroke_width)
+    if stroke_align == "CENTER":
+        return float(stroke_width) * 0.5
+    return 0.0
 
 
 def _blend_region_mask(out, x0, y0, x1, y1, mask, color) -> None:
@@ -863,10 +939,11 @@ def _draw_circle(out, node: CircleNode, *, sx: float, sy: float, offsets: _Offse
     cx = (float(node.cx) - offsets.x) * sx
     cy = (float(node.cy) - offsets.y) * sy
     radius = max(0.0, float(node.radius) * ((sx + sy) * 0.5))
-    x0 = max(0, int(math.floor(cx - radius - node.stroke_width - 1)))
-    y0 = max(0, int(math.floor(cy - radius - node.stroke_width - 1)))
-    x1 = min(w, int(math.ceil(cx + radius + node.stroke_width + 1)))
-    y1 = min(h, int(math.ceil(cy + radius + node.stroke_width + 1)))
+    stroke_width = max(0.0, float(node.stroke_width) * min(sx, sy))
+    x0 = max(0, int(math.floor(cx - radius - stroke_width - 1)))
+    y0 = max(0, int(math.floor(cy - radius - stroke_width - 1)))
+    x1 = min(w, int(math.ceil(cx + radius + stroke_width + 1)))
+    y1 = min(h, int(math.ceil(cy + radius + stroke_width + 1)))
     if x1 <= x0 or y1 <= y0:
         return
     yy, xx = np.ogrid[y0:y1, x0:x1]
@@ -874,9 +951,21 @@ def _draw_circle(out, node: CircleNode, *, sx: float, sy: float, offsets: _Offse
     fill = dist <= radius
     patch = out[y0:y1, x0:x1]
     patch[fill] = node.fill_rgba
-    if node.stroke_width > 0 and node.stroke_rgba[3] > 0:
-        stroke = (dist > radius) & (dist <= radius + node.stroke_width)
-        patch[stroke] = node.stroke_rgba
+    if stroke_width > 0 and node.stroke_rgba[3] > 0:
+        # Figma strokeAlign bands on the radius: INSIDE hugs the fill edge
+        # (the schema default, replacing the legacy outside-only placement),
+        # CENTER straddles it, OUTSIDE keeps the legacy band. Half-open on
+        # the inside edge so the boundary row paints and the band's inner
+        # edge does not — the same convention as rounded rects.
+        half = stroke_width * 0.5
+        if node.stroke_align == "CENTER":
+            lo, hi = radius - half, radius + half
+        elif node.stroke_align == "OUTSIDE":
+            lo, hi = radius, radius + stroke_width
+        else:
+            lo, hi = radius - stroke_width, radius
+        stroke = (dist > lo) & (dist <= hi)
+        _blend_region_mask(out, x0, y0, x1, y1, stroke, node.stroke_rgba)
 
 
 _TEXT_MASK_CACHE: dict[tuple[str, str, float], object] = {}

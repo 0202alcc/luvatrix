@@ -374,7 +374,7 @@ fn unsupported_nodes_are_rejected() {
 }
 
 #[test]
-fn strokes_are_out_of_scope_and_rejected() {
+fn stroked_rounded_rect_renders_fill_and_stroke() {
     let document = SceneDocument {
         version: 0,
         frame: SceneFrame {
@@ -390,27 +390,326 @@ fn strokes_are_out_of_scope_and_rejected() {
             retained: false,
             nodes: vec![
                 SceneNode::Clear {
-                    color_rgba: Rgba(0, 0, 0, 255),
+                    color_rgba: Rgba(255, 255, 255, 255),
                 },
                 SceneNode::RoundedRect {
-                    x: 1.0,
-                    y: 1.0,
-                    width: 40.0,
+                    x: 40.0,
+                    y: 20.0,
+                    width: 80.0,
                     height: 40.0,
-                    radius: 8.0,
-                    color_rgba: Rgba(255, 255, 255, 255),
+                    radius: 0.0,
+                    color_rgba: Rgba(255, 0, 0, 255),
                     z_index: 0,
-                    stroke_rgba: Rgba(255, 0, 0, 255),
-                    stroke_width: 2.0,
+                    stroke_rgba: Rgba(0, 0, 255, 255),
+                    stroke_width: 4.0,
+                    stroke_align: luvatrix_scene::StrokeAlign::Inside,
                 },
             ],
         },
     };
-    let mut renderer = HeadlessRenderer::new(64, 64).expect("headless renderer");
-    match renderer.present(&document) {
-        Err(RenderError::UnsupportedNode(kind)) => {
-            assert!(kind.contains("stroke"), "unexpected kind: {kind}");
-        }
-        other => panic!("expected UnsupportedNode(stroke), got {other:?}"),
+    let mut renderer = HeadlessRenderer::new(WIDTH as u32, HEIGHT as u32).expect("renderer");
+    renderer
+        .present(&document)
+        .expect("stroked scene must present");
+    let rgba = renderer.frame_rgba().expect("frame");
+    // Integer-aligned probes: the band is rows 20..=23 of the top edge.
+    assert_pixel(
+        &rgba,
+        80,
+        18,
+        [255, 255, 255, 255],
+        "outside the stroke band",
+    );
+    assert_pixel(
+        &rgba,
+        80,
+        21,
+        [0, 0, 255, 255],
+        "the inside band is stroke blue",
+    );
+    assert_pixel(
+        &rgba,
+        80,
+        26,
+        [255, 0, 0, 255],
+        "the interior stays fill red",
+    );
+    // The stroke must change the frame: the unstroked twin differs.
+    let mut unstroked = HeadlessRenderer::new(WIDTH as u32, HEIGHT as u32).expect("renderer");
+    let mut document = document;
+    if let SceneNode::RoundedRect { stroke_width, .. } = document.frame.nodes.last_mut().unwrap() {
+        *stroke_width = 0.0;
+    }
+    unstroked
+        .present(&document)
+        .expect("unstroked twin must present");
+    assert_ne!(
+        renderer.checksum().expect("stroked checksum"),
+        unstroked.checksum().expect("unstroked checksum"),
+        "the stroke must contribute to the frame"
+    );
+}
+
+#[test]
+fn stroke_alignment_places_the_figma_bands() {
+    // INSIDE never paints outside the fill; CENTER straddles the edge;
+    // OUTSIDE paints beyond the fill bounds. Probes on the top edge of a
+    // rect at y=20 with a 4px stroke, at GPU pixel centers (half-integers:
+    // row r measures logical y = r + 0.5, one logical px per display px).
+    // Expected bands at the centers: INSIDE rows 20..=23 (d -0.5..= -3.5),
+    // CENTER rows 19..=22 (d +0.5..= -1.5), OUTSIDE rows 16..=19
+    // (d +3.5..= +0.5).
+    fn render(align: luvatrix_scene::StrokeAlign) -> Vec<u8> {
+        let document = SceneDocument {
+            version: 0,
+            frame: SceneFrame {
+                revision: 1,
+                logical_width: WIDTH as i64,
+                logical_height: HEIGHT as i64,
+                display_width: WIDTH as i64,
+                display_height: HEIGHT as i64,
+                ts_ns: 1,
+                presentation_mode: None,
+                content_offset_x: 0.0,
+                content_offset_y: 0.0,
+                retained: false,
+                nodes: vec![
+                    SceneNode::Clear {
+                        color_rgba: Rgba(255, 255, 255, 255),
+                    },
+                    SceneNode::RoundedRect {
+                        x: 40.0,
+                        y: 20.0,
+                        width: 80.0,
+                        height: 40.0,
+                        radius: 0.0,
+                        color_rgba: Rgba(255, 0, 0, 255),
+                        z_index: 0,
+                        stroke_rgba: Rgba(0, 0, 255, 255),
+                        stroke_width: 4.0,
+                        stroke_align: align,
+                    },
+                ],
+            },
+        };
+        let mut renderer = HeadlessRenderer::new(WIDTH as u32, HEIGHT as u32).expect("renderer");
+        renderer
+            .present(&document)
+            .expect("aligned stroke must present");
+        renderer.frame_rgba().expect("frame")
+    }
+
+    // INSIDE: the band hugs the inner edge; nothing paints outside.
+    let rgba = render(luvatrix_scene::StrokeAlign::Inside);
+    assert_pixel(
+        &rgba,
+        80,
+        17,
+        [255, 255, 255, 255],
+        "INSIDE: outside the fill stays clear",
+    );
+    assert_pixel(
+        &rgba,
+        80,
+        20,
+        [0, 0, 255, 255],
+        "INSIDE: the band's outer rows are stroke",
+    );
+    assert_pixel(
+        &rgba,
+        80,
+        23,
+        [0, 0, 255, 255],
+        "INSIDE: the band's inner rows are stroke",
+    );
+    assert_pixel(
+        &rgba,
+        80,
+        26,
+        [255, 0, 0, 255],
+        "INSIDE: past the band the fill stays",
+    );
+
+    // CENTER: the band straddles the boundary.
+    let rgba = render(luvatrix_scene::StrokeAlign::Center);
+    assert_pixel(
+        &rgba,
+        80,
+        17,
+        [255, 255, 255, 255],
+        "CENTER: beyond the band stays clear",
+    );
+    assert_pixel(
+        &rgba,
+        80,
+        19,
+        [0, 0, 255, 255],
+        "CENTER: the outer half paints",
+    );
+    assert_pixel(
+        &rgba,
+        80,
+        21,
+        [0, 0, 255, 255],
+        "CENTER: the inner half paints",
+    );
+    assert_pixel(
+        &rgba,
+        80,
+        26,
+        [255, 0, 0, 255],
+        "CENTER: past the band the fill stays",
+    );
+
+    // OUTSIDE: the band paints beyond the fill bounds, never inside.
+    let rgba = render(luvatrix_scene::StrokeAlign::Outside);
+    assert_pixel(
+        &rgba,
+        80,
+        14,
+        [255, 255, 255, 255],
+        "OUTSIDE: beyond the band stays clear",
+    );
+    assert_pixel(
+        &rgba,
+        80,
+        16,
+        [0, 0, 255, 255],
+        "OUTSIDE: the band starts outside the fill",
+    );
+    assert_pixel(
+        &rgba,
+        80,
+        19,
+        [0, 0, 255, 255],
+        "OUTSIDE: the band ends at the boundary",
+    );
+    assert_pixel(
+        &rgba,
+        80,
+        21,
+        [255, 0, 0, 255],
+        "OUTSIDE: the interior stays fill red",
+    );
+}
+
+#[test]
+fn stroked_circle_renders_its_band() {
+    let document = SceneDocument {
+        version: 0,
+        frame: SceneFrame {
+            revision: 1,
+            logical_width: WIDTH as i64,
+            logical_height: HEIGHT as i64,
+            display_width: WIDTH as i64,
+            display_height: HEIGHT as i64,
+            ts_ns: 1,
+            presentation_mode: None,
+            content_offset_x: 0.0,
+            content_offset_y: 0.0,
+            retained: false,
+            nodes: vec![
+                SceneNode::Clear {
+                    color_rgba: Rgba(255, 255, 255, 255),
+                },
+                SceneNode::Circle {
+                    cx: 195.0,
+                    cy: 50.0,
+                    radius: 20.0,
+                    fill_rgba: Rgba(255, 0, 0, 255),
+                    stroke_rgba: Rgba(0, 0, 255, 255),
+                    stroke_width: 4.0,
+                    stroke_align: luvatrix_scene::StrokeAlign::Inside,
+                    z_index: 0,
+                },
+            ],
+        },
+    };
+    let mut renderer = HeadlessRenderer::new(WIDTH as u32, HEIGHT as u32).expect("renderer");
+    renderer
+        .present(&document)
+        .expect("stroked circle must present");
+    let rgba = renderer.frame_rgba().expect("frame");
+    // Circle top at row 30 (cy - radius): the inside band spans rows 30..=33.
+    assert_pixel(
+        &rgba,
+        195,
+        29,
+        [255, 255, 255, 255],
+        "outside the band stays clear",
+    );
+    assert_pixel(
+        &rgba,
+        195,
+        31,
+        [0, 0, 255, 255],
+        "the circle band is stroke blue",
+    );
+    assert_pixel(
+        &rgba,
+        195,
+        36,
+        [255, 0, 0, 255],
+        "the interior stays fill red",
+    );
+}
+
+#[test]
+fn half_point_hairline_paints_at_every_dpr() {
+    for scale in 1..=3u32 {
+        let logical = 100u32;
+        let display = logical * scale;
+        let document = SceneDocument {
+            version: 0,
+            frame: SceneFrame {
+                revision: 1,
+                logical_width: logical as i64,
+                logical_height: logical as i64,
+                display_width: display as i64,
+                display_height: display as i64,
+                ts_ns: 1,
+                presentation_mode: None,
+                content_offset_x: 0.0,
+                content_offset_y: 0.0,
+                retained: false,
+                nodes: vec![
+                    SceneNode::Clear {
+                        color_rgba: Rgba(255, 255, 255, 255),
+                    },
+                    SceneNode::RoundedRect {
+                        x: 10.0,
+                        y: 10.0,
+                        width: 80.0,
+                        height: 80.0,
+                        radius: 0.0,
+                        color_rgba: Rgba(255, 0, 0, 255),
+                        z_index: 0,
+                        stroke_rgba: Rgba(0, 0, 255, 255),
+                        stroke_width: 0.5,
+                        stroke_align: luvatrix_scene::StrokeAlign::Inside,
+                    },
+                ],
+            },
+        };
+        let mut renderer =
+            HeadlessRenderer::new(display, display).expect("renderer at the scaled size");
+        renderer.present(&document).expect("hairline must present");
+        let rgba = renderer.frame_rgba().expect("frame");
+        // The renderer is display x display here, not the shared WIDTH, so
+        // index with its own width. Probe the top-edge boundary pixel: at
+        // DPR 1 the 0.5px band covers half of it (partial tint), at DPR
+        // 2/3 the band covers the boundary pixels fully — visible at
+        // every scale, never the bare fill.
+        let index = ((10 * scale as usize) * display as usize + 50 * scale as usize) * 4;
+        let boundary = [
+            rgba[index],
+            rgba[index + 1],
+            rgba[index + 2],
+            rgba[index + 3],
+        ];
+        assert!(
+            boundary[2] > 100 && boundary != [255, 0, 0, 255],
+            "the 0.5px hairline must tint the boundary pixel at DPR {scale}: got {boundary:?}"
+        );
     }
 }

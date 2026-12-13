@@ -108,6 +108,34 @@ def load_asset_rgba(path: str | Path) -> Any:
     return np.asarray(Image.open(path).convert("RGBA"), dtype=np.uint8)
 
 
+def split_renderable_nodes(frame: Any, *, strokes_supported: bool) -> tuple[Any, tuple[str, ...]]:
+    """Conditionally substitute strokes the runtime cannot draw.
+
+    The rust runtime's stroke capability decides: on a stroke-capable build
+    the frame passes through untouched so the gate COMPARES drawn strokes;
+    on a fill-only build each stroked node keeps its fill, loses only the
+    stroke, and is recorded as skipped evidence — fail-closed, never a
+    silent drop and never an UnsupportedNode present.
+    """
+    from dataclasses import replace
+
+    from luvatrix_core.core.scene_graph import CircleNode, RoundedRectNode
+
+    if strokes_supported:
+        return frame, ()
+    skipped: list[str] = []
+    renderable: list[Any] = []
+    for node in frame.nodes:
+        if isinstance(node, (RoundedRectNode, CircleNode)) and float(node.stroke_width) > 0.0:
+            skipped.append(f"{type(node).__name__}(stroke)")
+            renderable.append(replace(node, stroke_width=0.0))
+            continue
+        renderable.append(node)
+    if skipped:
+        frame = replace(frame, nodes=tuple(renderable))
+    return frame, tuple(skipped)
+
+
 def render_frame_rust(frame: Any) -> RustRenderResult:
     """Render one SceneFrame through the PyO3 bridge (headless wgpu).
 
@@ -117,6 +145,11 @@ def render_frame_rust(frame: Any) -> RustRenderResult:
     geometry-only and are dropped from the emitted document — the
     ``RustSceneTarget`` contract. Fonts resolve through
     ``LUVATRIX_FONT_DIRS`` (the FFL boundary).
+
+    Strokes are conditional on the runtime's advertised capability
+    (``supports_stroke_shapes``): a stroke-capable build draws them and the
+    gate compares them; a fill-only build gets the zeroing substitution
+    with skipped-node evidence via :func:`split_renderable_nodes`.
     """
     import numpy as np
 
@@ -130,29 +163,18 @@ def render_frame_rust(frame: Any) -> RustRenderResult:
         ) from exc
 
     from luvatrix_core.core.scene_format import document_to_dict
-    from luvatrix_core.core.scene_graph import CircleNode, ImageNode, RoundedRectNode
-    from dataclasses import replace
-
-    # The rust runtime renders shapes fill-only (stroked rounded rects and
-    # circles are unsupported by design — fail-closed, never silently
-    # dropped); the gate keeps each node's fill and zeroes just the
-    # stroke, so the metrics lose only the thin stroke lines and record
-    # them as skipped.
-    skipped: list[str] = []
-    renderable: list[Any] = []
-    for node in frame.nodes:
-        if isinstance(node, (RoundedRectNode, CircleNode)) and float(node.stroke_width) > 0.0:
-            skipped.append(f"{type(node).__name__}(stroke)")
-            renderable.append(replace(node, stroke_width=0.0))
-            continue
-        renderable.append(node)
-    if skipped:
-        frame = replace(frame, nodes=tuple(renderable))
+    from luvatrix_core.core.scene_graph import ImageNode
 
     display_width = max(1, int(frame.display_width))
     display_height = max(1, int(frame.display_height))
     renderer = _bridge.SceneRenderer(display_width, display_height)
     renderer.configure_fonts_from_env()
+
+    # Capability probe: an older bridge without the method reports no
+    # stroke support, keeping the fail-closed substitution.
+    capability = getattr(renderer, "supports_stroke_shapes", None)
+    strokes_supported = bool(capability()) if callable(capability) else False
+    frame, skipped = split_renderable_nodes(frame, strokes_supported=strokes_supported)
 
     # Bridge asset ids are opaque keys (fail-closed validation); manifest
     # values can be paths, so remap each distinct id to a synthetic key and
@@ -190,7 +212,7 @@ def render_frame_rust(frame: Any) -> RustRenderResult:
         adapter=str(renderer.adapter_name()),
         checksum=int(renderer.checksum()),
         presents=1,
-        skipped_nodes=tuple(skipped),
+        skipped_nodes=skipped,
     )
 
 

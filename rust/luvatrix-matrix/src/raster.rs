@@ -22,7 +22,7 @@ pub enum RasterOp<'a> {
     Clear { color: [u8; 4] },
     Rect { x: f64, y: f64, width: f64, height: f64, color: [u8; 4] },
     RoundedRect { x: f64, y: f64, width: f64, height: f64, radius: f64, color: [u8; 4] },
-    Circle { cx: f64, cy: f64, radius: f64, stroke_width: f64, fill: [u8; 4], stroke: [u8; 4] },
+    Circle { cx: f64, cy: f64, radius: f64, stroke_width: f64, fill: [u8; 4], stroke: [u8; 4], align: u8 },
     Rainbow { t: f64, rotation: f64, scroll_y: f64, offset_dx: f64, offset_dy: f64 },
     Paste { x: i64, y: i64, width: i64, height: i64, payload: &'a [u8] },
     MaskBlend { x: i64, y: i64, width: i64, height: i64, mask: &'a [u8], color: [u8; 4] },
@@ -77,8 +77,8 @@ pub fn rasterize(buf: &mut [u8], width: i64, height: i64, ops: &[RasterOp<'_>]) 
             RasterOp::RoundedRect { x, y, width: w, height: h, radius, color } => {
                 draw_rounded_rect(buf, width, height, *x, *y, *w, *h, *radius, *color);
             }
-            RasterOp::Circle { cx, cy, radius, stroke_width, fill, stroke } => {
-                draw_circle(buf, width, height, *cx, *cy, *radius, *stroke_width, *fill, *stroke);
+            RasterOp::Circle { cx, cy, radius, stroke_width, fill, stroke, align } => {
+                draw_circle(buf, width, height, *cx, *cy, *radius, *stroke_width, *fill, *stroke, *align);
             }
             RasterOp::Rainbow { t, rotation, scroll_y, offset_dx, offset_dy } => {
                 draw_rainbow(buf, width, height, *t, *rotation, *scroll_y, *offset_dx, *offset_dy);
@@ -352,6 +352,7 @@ fn draw_circle(
     stroke_width: f64,
     fill: [u8; 4],
     stroke: [u8; 4],
+    align: u8,
 ) {
     let radius = radius.max(0.0);
     let x0 = 0.max((cx - radius - stroke_width - 1.0).floor() as i64);
@@ -362,6 +363,16 @@ fn draw_circle(
         return;
     }
     let draw_stroke = stroke_width > 0.0 && stroke[3] > 0;
+    // Figma strokeAlign bands on the radius (0 = INSIDE, 1 = CENTER,
+    // 2 = OUTSIDE), half-open on the inside edge so the boundary ring
+    // paints and the band's inner edge does not — the scene rasterizer's
+    // exact convention. 2 keeps the legacy outside-only placement.
+    let half = stroke_width * 0.5;
+    let (lo, hi) = match align {
+        1 => (radius - half, radius + half),
+        2 => (radius, radius + stroke_width),
+        _ => (radius - stroke_width, radius),
+    };
     for py in y0..y1 {
         for px in x0..x1 {
             let dx = px as f64 - cx;
@@ -370,8 +381,18 @@ fn draw_circle(
             let offset = (py * frame_w + px) as usize * 4;
             if dist <= radius {
                 put_px(buf, offset, fill);
-            } else if draw_stroke && dist <= radius + stroke_width {
-                put_px(buf, offset, stroke);
+            }
+            if draw_stroke && dist > lo && dist <= hi {
+                // The stroke band composites over whatever is already
+                // there — the circle's own fill for the inside portion,
+                // the background for the outside portion (the scene
+                // rasterizer blends the band after the fill).
+                let alpha = f64::from(stroke[3]) / 255.0;
+                for channel in 0..3 {
+                    let blended = blend_channel_f32(stroke[channel], buf[offset + channel], alpha);
+                    buf[offset + channel] = blended;
+                }
+                buf[offset + 3] = 255;
             }
         }
     }
@@ -543,7 +564,7 @@ mod tests {
     #[test]
     fn circle_direct_assignment() {
         let mut buf = vec![0u8; 5 * 5 * 4];
-        draw_circle(&mut buf, 5, 5, 2.0, 2.0, 1.5, 0.0, [1, 2, 3, 200], [0, 0, 0, 0]);
+        draw_circle(&mut buf, 5, 5, 2.0, 2.0, 1.5, 0.0, [1, 2, 3, 200], [0, 0, 0, 0], 2);
         assert_eq!(&buf[(2 * 5 + 2) * 4..(2 * 5 + 2) * 4 + 4], &[1, 2, 3, 200]);
     }
 

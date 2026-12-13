@@ -231,6 +231,29 @@ class GateInput:
     asset_max_bytes: int = ASSET_MAX_BYTES
     frame: Any = None
     skipped_nodes: tuple[str, ...] = ()
+    strokes_drawn: bool = False
+
+
+# The wasm export a stroke-capable runtime advertises (`supports_strokes`
+# in rust/shells/web). The Python probe scans the built bundle's wasm
+# binary for the symbol: wasm export names ride the binary as plain
+# strings, so absence is proof an older bundle cannot draw strokes.
+_STROKE_CAPABILITY_EXPORT = b"supports_strokes"
+
+
+def wasm_bundle_draws_strokes(bundle_dir: str | Path | None) -> bool:
+    """Probe the built wasm bundle for the stroke capability export.
+
+    Fail-closed: no bundle, no wasm binary, or no export means stroke
+    capability cannot be proven, so the caller keeps the zeroing
+    substitution with skipped evidence.
+    """
+    if bundle_dir is None:
+        return False
+    wasm = Path(bundle_dir) / "luvatrix_web_bg.wasm"
+    if not wasm.is_file():
+        return False
+    return _STROKE_CAPABILITY_EXPORT in wasm.read_bytes()
 
 
 def _map_document_frame(
@@ -276,11 +299,24 @@ def prepare_gate_input(
     assets: Mapping[str, str] | None = None,
     asset_loader: Callable[[str], Any] | None = None,
     font_dirs: Sequence[str | Path] = (),
+    wasm_bundle_dir: str | Path | None = None,
 ) -> GateInput:
     """Prepare everything the gate page needs: the mapped scene v0 JSON
     (byte-identical source for both lanes), the asset payload manifest
     (bytes travel in .bin files, never inline), and the font wire (FFL
-    boundary: bytes from explicit dirs only)."""
+    boundary: bytes from explicit dirs only).
+
+    Strokes are conditional on the wasm bundle's advertised capability:
+    when ``wasm_bundle_dir`` names a bundle whose wasm exports
+    ``supports_strokes``, the strokes stay on the wire (weight AND
+    alignment) so the gate compares drawn strokes; without proof of the
+    capability (no bundle, no export) the fail-closed zeroing
+    substitution applies and the skipped strokes are recorded as
+    evidence. ``wasm_bundle_dir`` defaults to the canonical built-bundle
+    path when the bundle exists; callers that run the browser lane build
+    the bundle first (``run_web_scene_gate`` does) so the probe sees the
+    real runtime.
+    """
     if backend not in WASM_BACKENDS:
         raise ValueError(
             f"unknown wasm lane `{backend}`: expected one of {WASM_BACKENDS}; "
@@ -292,16 +328,22 @@ def prepare_gate_input(
     from luvatrix_core.core.scene_format import dumps_document
     from luvatrix_core.core.scene_graph import ImageNode
 
+    if wasm_bundle_dir is None:
+        canonical = ROOT / "rust" / "target" / "wasm-bundle"
+        wasm_bundle_dir = canonical if (canonical / "luvatrix_web_bg.wasm").is_file() else None
+    strokes_drawn = wasm_bundle_draws_strokes(wasm_bundle_dir)
+
     frame, _mapping = _map_document_frame(
         document, frame_id, assets=assets, asset_loader=asset_loader
     )
 
-    # The rust runtime renders shapes fill-only (stroked rounded rects and
-    # circles are unsupported by design — fail-closed, never silently
-    # dropped): the wasm lane mirrors the native gate's contract — each
-    # node's fill is kept, the stroke is zeroed, and the skipped strokes
-    # are recorded as evidence. The CPU reference keeps the strokes (the
-    # thin lines ride inside the band, exactly like the native gate's
+    # The wasm runtime's stroke capability is conditional (the native
+    # gate's twin contract): a stroke-capable bundle draws them, so the
+    # wire keeps the strokes and the gate compares them; a fill-only
+    # bundle (or none at all — capability unprovable) gets each node's
+    # fill with the stroke zeroed and the skipped strokes recorded as
+    # evidence. The CPU reference keeps the strokes either way (the thin
+    # lines ride inside the band, exactly like the native gate's
     # rust-vs-cpu differential).
     from dataclasses import replace as _replace
 
@@ -312,7 +354,8 @@ def prepare_gate_input(
     wire_nodes: list[Any] = []
     for node in frame.nodes:
         if (
-            isinstance(node, (_RoundedRectNode, _CircleNode))
+            not strokes_drawn
+            and isinstance(node, (_RoundedRectNode, _CircleNode))
             and float(node.stroke_width) > 0.0
         ):
             skipped_nodes.append(f"{type(node).__name__}(stroke)")
@@ -391,6 +434,7 @@ def prepare_gate_input(
         font_payloads=tuple(font_payloads),
         frame=frame,
         skipped_nodes=tuple(skipped_nodes),
+        strokes_drawn=strokes_drawn,
     )
 
 
@@ -706,6 +750,11 @@ def run_web_scene_gate(
         )
     import numpy as np
 
+    # Build the wasm bundle BEFORE preparing the input: the stroke
+    # capability probe reads the bundle's wasm exports, so the substitution
+    # decision must see the real runtime the browser lane will run.
+    build_wasm_bundle(ROOT / "rust" / "target" / "wasm-bundle")
+
     gate_input = prepare_gate_input(
         document,
         frame_id,
@@ -800,6 +849,7 @@ def run_web_scene_gate(
                 "adapter": outcome["adapter"],
                 "checksum": int(outcome["checksum"], 16),
                 "skipped_nodes": list(gate_input.skipped_nodes),
+                "strokes_drawn": gate_input.strokes_drawn,
             },
             "cpu": {"engine": "cpu"},
         },

@@ -34,6 +34,13 @@ pub mod text;
 pub mod transform;
 pub mod windowed;
 
+/// Whether this runtime draws Figma strokes on shape nodes (weight,
+/// color, alignment). The parity gates probe this surface to decide
+/// between comparing drawn strokes and the fail-closed zeroing
+/// substitution on older builds — an older bridge (method absent)
+/// reports no support.
+pub const STROKE_SHAPES_SUPPORTED: bool = true;
+
 pub use batch::{DrawSegment, SceneBatch, MAX_INSTANCES};
 pub use checksum::fnv1a64;
 pub use error::RenderError;

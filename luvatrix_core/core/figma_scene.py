@@ -308,6 +308,8 @@ def plan_figma_frame(
             if width_px != height_px:
                 warnings.append(f"ellipse `{node.id}` is not square; rendered as a circle of the shorter axis")
             fill = _first_visible_paint(node.fills)
+            stroke = _first_visible_paint(node.strokes)
+            stroke_width = float(node.stroke_weight or 0.0)
             if fill is None:
                 stats.skipped_unsupported += 1
                 skipped.append(SceneSkip(node.id, str(node.name), node.kind.value, "ellipse-without-fill"))
@@ -319,6 +321,13 @@ def plan_figma_frame(
                     radius=min(width_px, height_px) / 2.0,
                     fill_rgba=_rgba_bytes(fill, node.opacity),
                     z_index=next_z,
+                    stroke_rgba=(
+                        _rgba_bytes(stroke, node.opacity)
+                        if stroke is not None and stroke_width > 0.0
+                        else (0, 0, 0, 0)
+                    ),
+                    stroke_width=stroke_width if stroke is not None else 0.0,
+                    stroke_align=node.stroke_align or "INSIDE",
                 ),
                 "circles",
                 node,
@@ -392,6 +401,7 @@ def plan_figma_frame(
                             else (0, 0, 0, 0)
                         ),
                         stroke_width=stroke_width if stroke is not None else 0.0,
+                        stroke_align=node.stroke_align or "INSIDE",
                     ),
                     "rounded_rects",
                     node,
@@ -622,12 +632,16 @@ def draw_figma_scene(scene: Any, mapping: FigmaSceneMapping) -> tuple[str, ...]:
             if _accepts(rounded_params, "stroke_width"):
                 kwargs["stroke"] = node.stroke_rgba
                 kwargs["stroke_width"] = node.stroke_width
+            if _accepts(rounded_params, "stroke_align"):
+                kwargs["stroke_align"] = node.stroke_align
             scene.rounded_rect(**kwargs)
         elif isinstance(node, CircleNode):
             kwargs = {"cx": node.cx, "cy": node.cy, "radius": node.radius, "fill": node.fill_rgba, "z_index": node.z_index}
             if _accepts(circle_params, "stroke_width"):
                 kwargs["stroke"] = node.stroke_rgba
                 kwargs["stroke_width"] = node.stroke_width
+            if _accepts(circle_params, "stroke_align"):
+                kwargs["stroke_align"] = node.stroke_align
             scene.circle(**kwargs)
         elif isinstance(node, SceneTextNode):
             kwargs = {

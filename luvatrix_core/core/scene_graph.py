@@ -10,6 +10,10 @@ from typing import Literal, TypeAlias
 
 ShaderKind = Literal["solid", "full_suite_background"]
 
+# Figma's strokeAlign vocabulary (the figma_document mirror); INSIDE is
+# Figma's default when a node carries no strokeAlign.
+_STROKE_ALIGNS = frozenset({"INSIDE", "CENTER", "OUTSIDE"})
+
 
 def _vec3(value: tuple[float, float, float], label: str) -> tuple[float, float, float]:
     if len(value) != 3:
@@ -92,6 +96,7 @@ class RoundedRectNode:
     z_index: int = 0
     stroke_rgba: tuple[int, int, int, int] = (0, 0, 0, 0)
     stroke_width: float = 0.0
+    stroke_align: str = "INSIDE"
 
     def __post_init__(self) -> None:
         _validate_rect(self.x, self.y, self.width, self.height)
@@ -101,6 +106,10 @@ class RoundedRectNode:
         stroke_width = _finite(self.stroke_width, "stroke_width")
         if stroke_width < 0:
             raise ValueError("stroke_width must be >= 0")
+        if self.stroke_align not in _STROKE_ALIGNS:
+            raise ValueError(
+                f"stroke_align must be one of {sorted(_STROKE_ALIGNS)}, got {self.stroke_align!r}"
+            )
         object.__setattr__(self, "radius", radius)
         object.__setattr__(self, "color_rgba", _rgba(self.color_rgba))
         object.__setattr__(self, "stroke_rgba", _rgba(self.stroke_rgba))
@@ -114,6 +123,7 @@ class CircleNode:
     fill_rgba: tuple[int, int, int, int]
     stroke_rgba: tuple[int, int, int, int] = (0, 0, 0, 0)
     stroke_width: float = 0.0
+    stroke_align: str = "INSIDE"
     z_index: int = 0
 
     def __post_init__(self) -> None:
@@ -125,6 +135,10 @@ class CircleNode:
         stroke_width = _finite(self.stroke_width, "stroke_width")
         if stroke_width < 0:
             raise ValueError("stroke_width must be >= 0")
+        if self.stroke_align not in _STROKE_ALIGNS:
+            raise ValueError(
+                f"stroke_align must be one of {sorted(_STROKE_ALIGNS)}, got {self.stroke_align!r}"
+            )
         object.__setattr__(self, "fill_rgba", _rgba(self.fill_rgba))
         object.__setattr__(self, "stroke_rgba", _rgba(self.stroke_rgba))
 

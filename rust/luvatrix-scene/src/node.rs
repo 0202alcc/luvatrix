@@ -51,6 +51,8 @@ pub enum SceneNode {
         stroke_rgba: Rgba,
         #[serde(default)]
         stroke_width: f64,
+        #[serde(default = "StrokeAlign::inside_default")]
+        stroke_align: StrokeAlign,
     },
     Circle {
         cx: f64,
@@ -61,6 +63,8 @@ pub enum SceneNode {
         stroke_rgba: Rgba,
         #[serde(default)]
         stroke_width: f64,
+        #[serde(default = "StrokeAlign::inside_default")]
+        stroke_align: StrokeAlign,
         #[serde(default)]
         z_index: i64,
     },
@@ -154,6 +158,25 @@ pub enum AlignVertical {
     Center,
     #[serde(rename = "BOTTOM")]
     Bottom,
+}
+
+/// Figma's stroke alignment vocabulary: which side of the shape boundary
+/// the stroke band hugs. `Inside` is Figma's default when a node carries
+/// no `strokeAlign`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StrokeAlign {
+    #[serde(rename = "INSIDE")]
+    Inside,
+    #[serde(rename = "CENTER")]
+    Center,
+    #[serde(rename = "OUTSIDE")]
+    Outside,
+}
+
+impl StrokeAlign {
+    pub(crate) fn inside_default() -> StrokeAlign {
+        StrokeAlign::Inside
+    }
 }
 
 impl ShaderKind {

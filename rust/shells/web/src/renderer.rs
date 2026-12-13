@@ -64,6 +64,16 @@ pub fn detect_backend() -> String {
     BACKEND_CANVAS2D.to_string()
 }
 
+/// Whether this wasm runtime build draws Figma strokes on shape nodes.
+/// The Python gate probes the built bundle's wasm exports for this
+/// symbol to decide between comparing drawn strokes and the fail-closed
+/// zeroing substitution against older bundles (export absent = no
+/// support).
+#[wasm_bindgen]
+pub fn supports_strokes() -> bool {
+    luvatrix_runtime::STROKE_SHAPES_SUPPORTED
+}
+
 /// A connected wasm scene runtime on one D6 lane.
 ///
 /// The renderer is sized at construction (the same fixed-size contract
