@@ -531,11 +531,31 @@ def _clamp_row_titles_before_same_row_siblings(nodes: list[Any]) -> list[Any]:
             if effective < 40.0:
                 effective = 40.0
             if effective < float(title.box_width_px):
-                index = nodes.index(title)
-                clamped[index] = _replace(title, box_width_px=effective)
+                for index, candidate in texts:
+                    if index in clamped:
+                        continue
+                    if candidate is title:
+                        clamped[index] = _replace(title, box_width_px=effective)
+                        break
             break
+    # Component consistency (the 'Write a thesis...' case): session rows
+    # share one component, but a row whose timestamp sibling did not
+    # survive the instance expansion has nothing to clamp against locally —
+    # it inherits the effective clamp derived by its identical-geometry
+    # neighbors (same x, same declared box, same font size), the design's
+    # uniform truncation point.
+    derived: dict[tuple[float, float, float], float] = {}
+    for node in clamped.values():
+        key = (node.x, float(node.font_size_px))
+        derived.setdefault(key, float(node.box_width_px))
     for index, node in clamped.items():
         nodes[index] = node
+    for i, title in texts:
+        if i in clamped or title.box_width_px is None or title.box_width_px <= 0:
+            continue
+        key = (title.x, float(title.font_size_px))
+        if key in derived and derived[key] < float(title.box_width_px):
+            nodes[i] = _replace(title, box_width_px=derived[key])
     return nodes
 
 
