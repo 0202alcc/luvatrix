@@ -966,6 +966,32 @@ def _font_line_metrics(font_path: str) -> tuple[float, float]:
     return metrics
 
 
+def _clamp_line_with_ellipsis(chain, line: str, box_w: float, letter_spacing: float) -> str:
+    """Clamp one line to ``box_w`` ending with the U+2026 ellipsis — the
+    Figma design's own textAutoResize truncation (Alec's Dec 12 defect:
+    long session titles ran into the timestamp column). Mirrors the rust
+    runtime's clamp so the parity lanes stay in agreement (PR #436).
+    Lines within the box are returned untouched."""
+    from luvatrix_core.core import font_fallback as ff
+
+    def width_of(text: str) -> float:
+        runs = ff.split_runs(chain, text)
+        if letter_spacing != 0.0:
+            return _measure_line_with_spacing(runs, letter_spacing)
+        return ff.measure_runs(runs)[0]
+
+    if width_of(line) <= box_w:
+        return line
+    ell = "\u2026"
+    cut = len(line)
+    while cut > 0:
+        cut -= 1
+        prefix = line[:cut].rstrip(" \t")
+        if width_of(prefix + ell) <= box_w:
+            return prefix + ell
+    return ell
+
+
 def _text_mask_for_node(node: TextNode, sx: float, sy: float, offset_x: float = 0.0, offset_y: float = 0.0) -> tuple[str, object, int, int]:
     """Resolve the glyph mask for a text node.
 
@@ -1009,6 +1035,15 @@ def _text_mask_for_node(node: TextNode, sx: float, sy: float, offset_x: float = 
                 lines = _wrap_text_lines(chain, node.text, float(node.max_width_px) * sx)
             else:
                 lines = [node.text]
+            # The clamp-box truncation: a line exceeding its declared box
+            # ends with the ellipsis inside the box (the rust runtime's
+            # mirror; PR #436).
+            clamp_w = float(node.box_width_px or 0.0) * sx
+            if clamp_w > 0.0:
+                lines = [
+                    _clamp_line_with_ellipsis(chain, line, clamp_w, letter_spacing)
+                    for line in lines
+                ]
             per_line_runs = [ff.split_runs(chain, line) for line in lines]
             _width, ascent, descent = _measure_chain_metrics(chain, node.text)
             if letter_spacing != 0.0:
