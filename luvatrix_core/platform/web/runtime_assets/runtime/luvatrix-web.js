@@ -77,8 +77,12 @@ _luvatrix_app.init_browser(
 // last resort applies (the default Canvas2D JS flow continues).
 async function runSceneRuntime(manifest, canvas, status) {
   try {
-    const glue = await import("./runtime/luvatrix-scene-runtime.js");
-    const wasmModule = await import("./wasm/luvatrix_web.js");
+    // The shipped tree is page-relative (fetch and the manifest agree on
+    // that layout); dynamic import() resolves against the module URL, so
+    // every runtime import must be constructed from the document base or
+    // the specifier doubles runtime/ and 404s the whole wasm lane.
+    const glue = await import(new URL("runtime/luvatrix-scene-runtime.js", document.baseURI).href);
+    const wasmModule = await import(new URL(manifest.scene_runtime.wasm, document.baseURI).href);
     const backend = glue.detectBackend(wasmModule);
     if (backend === glue.BACKENDS.CANVAS2D) {
       status && (status.textContent = "Canvas2D JS renderer (wasm lanes unavailable)");
