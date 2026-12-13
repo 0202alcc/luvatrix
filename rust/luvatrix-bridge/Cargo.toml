@@ -1,0 +1,16 @@
+[package]
+name = "luvatrix-bridge"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.83"
+description = "PyO3 transition bridge: exposes the Luvatrix Rust runtime to Python behind the opt-in rust render path"
+license = "LicenseRef-Proprietary"
+
+[lib]
+name = "luvatrix_bridge"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = "0.25"
+luvatrix-scene = { path = "../luvatrix-scene" }
+luvatrix-runtime = { path = "../luvatrix-runtime" }

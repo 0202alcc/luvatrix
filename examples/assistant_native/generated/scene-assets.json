@@ -1,0 +1,20 @@
+{
+  "version": 0,
+  "note": "ids only — payload bytes live in the consumer's asset table (id -> hash -> bytes; hashes compute at load), never inlined",
+  "assets": [
+    {
+      "asset_id": "assets/baked/unmanifested_logo-6492_42190.svg",
+      "node_ids": [
+        "6492:42190"
+      ],
+      "source": "baked"
+    },
+    {
+      "asset_id": "assets/icons/list-checks.svg",
+      "node_ids": [
+        "6492:42140"
+      ],
+      "source": "manifest"
+    }
+  ]
+}

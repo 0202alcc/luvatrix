@@ -15,10 +15,21 @@ from luvatrix_core.core.scene_graph import (
     RectNode,
     SceneFrame,
     ShaderRectNode,
+    ShadowNode,
     SvgNode,
     TextNode,
 )
-from luvatrix_core.core.scene_rasterizer import _Offsets, _draw_circle, _draw_layer, _draw_rect, _draw_text, _numpy
+from luvatrix_core.core.scene_rasterizer import (
+    _Offsets,
+    _draw_circle,
+    _draw_layer,
+    _draw_rect,
+    _draw_text,
+    _gaussian_blur_mask,
+    _numpy,
+    _rounded_rect_mask,
+    _text_mask_for_node,
+)
 from luvatrix_core.platform.ios.metal_backend import (
     _CGSize,
     _MTL_LOAD_ACTION_CLEAR,
@@ -372,6 +383,8 @@ class _CachedTextTexture:
     texture: object
     width: int
     height: int
+    offset_x: float = 0.0
+    offset_y: float = 0.0
 
 
 @dataclass
@@ -975,8 +988,8 @@ def _draw_text_nodes(enc, state: _IOSMetalSceneState, frame: SceneFrame) -> None
         cached = _cached_text_texture(state, node, scale=scale)
         if cached is None:
             continue
-        _QUAD_UNI.x = float(node.x)
-        _QUAD_UNI.y = float(node.y)
+        _QUAD_UNI.x = float(node.x) + cached.offset_x
+        _QUAD_UNI.y = float(node.y) + cached.offset_y
         _QUAD_UNI.width = float(cached.width) / max(0.001, scale)
         _QUAD_UNI.height = float(cached.height) / max(0.001, scale)
         _QUAD_UNI.logical_width = lw
@@ -1087,9 +1100,10 @@ def _cached_text_texture(state: _IOSMetalSceneState, node: TextNode, *, scale: f
     cached = state.text_node_textures.get(key)
     if cached is not None:
         return cached
-    rgba = _rasterize_text_node(node, scale=scale)
-    if rgba is None:
+    rasterized = _rasterize_text_node(node, scale=scale)
+    if rasterized is None:
         return None
+    rgba, offset_x, offset_y = rasterized
     h, w, _ = rgba.shape
     texture = _create_texture(state.device, w, h)
     arr = accel.to_contiguous_numpy(rgba)
@@ -1099,7 +1113,7 @@ def _cached_text_texture(state: _IOSMetalSceneState, node: TextNode, *, scale: f
         arr.ctypes.data_as(ctypes.c_void_p),
         w * 4,
     )
-    cached = _CachedTextTexture(texture=texture, width=w, height=h)
+    cached = _CachedTextTexture(texture=texture, width=w, height=h, offset_x=offset_x, offset_y=offset_y)
     state.text_node_textures[key] = cached
     if len(state.text_node_textures) > 256:
         first_key = next(iter(state.text_node_textures))
@@ -1108,38 +1122,40 @@ def _cached_text_texture(state: _IOSMetalSceneState, node: TextNode, *, scale: f
 
 
 def _rasterize_text_node(node: TextNode, *, scale: float):
+    """Weight/placement-aware text texture (NATIVE-02).
+
+    Delegates the glyph mask to the CPU reference (_text_mask_for_node), so
+    weight-hinted font files, wrapping, letter spacing, and the Figma
+    half-leading box placement match the CPU raster and the macOS Metal
+    target exactly. Returns ``(rgba, offset_x, offset_y)`` — the texture and
+    the logical-px offset of its top-left from ``(node.x, node.y)`` — or
+    ``None``."""
     np = _numpy()
     if np is None or not node.text or node.color_rgba[3] <= 0:
         return None
-    try:
-        from PIL import Image, ImageDraw
-        from luvatrix_core.core.ui_frame_renderer import _load_font, _resolve_system_font_path
-
-        font = _load_font(_resolve_system_font_path(node.font_family), max(1.0, node.font_size_px * scale))
-        bbox = font.getbbox(node.text)
-        left, top, right, bottom = bbox
-        width = max(1, int(math.ceil(right - left)))
-        height = max(1, int(math.ceil(bottom - top)))
-        image = Image.new("L", (width, height), 0)
-        draw = ImageDraw.Draw(image)
-        draw.text((-left, -top), node.text, fill=255, font=font)
-        mask = np.asarray(image, dtype=np.uint8)
-    except Exception:
+    mode, mask, paste_x, paste_y = _text_mask_for_node(node, scale, scale, 0.0, 0.0)
+    if mode == "blend":
+        out = np.zeros((mask.shape[0], mask.shape[1], 4), dtype=np.uint8)
+        color = np.asarray(node.color_rgba, dtype=np.uint8)
+        out[:, :, 0] = color[0]
+        out[:, :, 1] = color[1]
+        out[:, :, 2] = color[2]
+        out[:, :, 3] = ((mask.astype(np.float32) / 255.0) * float(node.color_rgba[3])).astype(np.uint8)
+        return out, paste_x / scale - float(node.x), paste_y / scale - float(node.y)
+    if mode == "debug":
         width = max(1, int(round(len(node.text) * node.font_size_px * scale * 0.75)))
         height = max(1, int(round(node.font_size_px * scale * 1.25)))
         out = np.zeros((height, width, 4), dtype=np.uint8)
         _draw_text(out, TextNode(node.text, x=0, y=0, font_family=node.font_family, font_size_px=node.font_size_px, color_rgba=node.color_rgba), sx=scale, sy=scale, offsets=_Offsets(0.0, 0.0, scale, scale))
-        return out
-    out = np.zeros((height, width, 4), dtype=np.uint8)
-    color = np.asarray(node.color_rgba, dtype=np.uint8)
-    out[:, :, 0] = color[0]
-    out[:, :, 1] = color[1]
-    out[:, :, 2] = color[2]
-    out[:, :, 3] = ((mask.astype(np.float32) / 255.0) * float(node.color_rgba[3])).astype(np.uint8)
-    return out
+        return out, 0.0, 0.0
+    return None
 
 
 def _text_node_texture_key(node: TextNode, scale: float) -> tuple[object, ...]:
+    """Texture identity for a text node: every placement-affecting field.
+
+    Weight, line height, letter spacing, box alignment, and rotation each
+    change the raster, so they must fork the cache entry (NATIVE-02)."""
     return (
         node.cache_key,
         node.text,
@@ -1148,6 +1164,14 @@ def _text_node_texture_key(node: TextNode, scale: float) -> tuple[object, ...]:
         node.color_rgba,
         None if node.max_width_px is None else round(float(node.max_width_px), 3),
         round(float(scale), 3),
+        round(float(node.rotation_deg), 3),
+        int(node.font_weight),
+        None if node.line_height_px is None else round(float(node.line_height_px), 3),
+        round(float(node.letter_spacing_px), 3),
+        node.align_horizontal,
+        node.align_vertical,
+        None if node.box_width_px is None else round(float(node.box_width_px), 3),
+        None if node.box_height_px is None else round(float(node.box_height_px), 3),
     )
 
 
@@ -1189,6 +1213,9 @@ def _rasterize_overlay(frame: SceneFrame, include_node) -> object | None:
         elif isinstance(node, ImageNode) and node.rgba is not None:
             _draw_layer(overlay, CpuLayerNode(node.x, node.y, node.width, node.height, node.rgba, node.z_index), sx=sx, sy=sy, offsets=offsets)
             touched = True
+        elif isinstance(node, ShadowNode) and node.color_rgba[3] > 0:
+            _draw_overlay_shadow(overlay, node, sx=sx, sy=sy, offsets=offsets)
+            touched = True
     return overlay if touched else None
 
 
@@ -1197,7 +1224,59 @@ def _is_static_text_node(node: object) -> bool:
 
 
 def _is_dynamic_overlay_node(node: object) -> bool:
-    return isinstance(node, (CpuLayerNode, ImageNode))
+    return isinstance(node, (CpuLayerNode, ImageNode, ShadowNode))
+
+
+def _draw_overlay_shadow(overlay, node: ShadowNode, *, sx: float, sy: float, offsets: _Offsets) -> None:
+    """Straight-alpha gaussian shadow for the iOS dynamic overlay texture.
+
+    The overlay pipeline composites source-over with straight alpha, while
+    the CPU _draw_shadow bakes its blend into an opaque canvas; writing the
+    reference gaussian field as (rgb = color, a = field) keeps the GPU
+    composite identical to the CPU reference on any backdrop (NATIVE-02).
+    Z-compromise: the overlay rides the dynamic-paint pass, exactly like
+    overlay images — GPU primitive passes still composite beneath it."""
+    np = _numpy()
+    if np is None:
+        return
+    h, w, _ = overlay.shape
+    x = (float(node.x) - offsets.x) * sx + float(node.offset_x) * sx
+    y = (float(node.y) - offsets.y) * sy + float(node.offset_y) * sy
+    width = float(node.width) * sx
+    height = float(node.height) * sy
+    spread = float(node.spread) * min(sx, sy)
+    blur = max(0.0, float(node.blur_radius) * min(sx, sy))
+    sigma = blur / 3.0
+    margin = int(math.ceil(blur + 2 + abs(spread)))
+    shape_x = x - spread
+    shape_y = y - spread
+    shape_w = width + 2 * spread
+    shape_h = height + 2 * spread
+    x0 = max(0, int(math.floor(shape_x)) - margin)
+    y0 = max(0, int(math.floor(shape_y)) - margin)
+    x1 = min(w, int(math.ceil(shape_x + shape_w)) + margin)
+    y1 = min(h, int(math.ceil(shape_y + shape_h)) + margin)
+    if x1 <= x0 or y1 <= y0:
+        return
+    mask = _rounded_rect_mask(
+        np, x0, y0, x1, y1, shape_x, shape_y, shape_w, shape_h,
+        node.radius * min(sx, sy) + spread,
+    )
+    field = _gaussian_blur_mask(np, mask, sigma)
+    src_a = (float(node.color_rgba[3]) / 255.0) * field
+    patch = overlay[y0:y1, x0:x1]
+    dst_rgb = patch[:, :, :3].astype(np.float32)
+    dst_a = patch[:, :, 3].astype(np.float32) / 255.0
+    a_out = src_a + dst_a * (1.0 - src_a)
+    src_rgb = np.asarray(node.color_rgba[:3], dtype=np.float32).reshape(1, 1, 3)
+    safe_a = np.maximum(a_out, 1e-6)
+    rgb_out = (
+        src_rgb * src_a[:, :, None] + dst_rgb * dst_a[:, :, None] * (1.0 - src_a[:, :, None])
+    ) / safe_a[:, :, None]
+    patch[:, :, :3] = np.where(
+        a_out[:, :, None] > 0.0, np.clip(rgb_out, 0.0, 255.0), patch[:, :, :3]
+    ).astype(np.uint8)
+    patch[:, :, 3] = np.clip(a_out * 255.0, 0.0, 255.0).astype(np.uint8)
 
 
 def _text_overlay_signature(frame: SceneFrame) -> tuple[object, ...]:

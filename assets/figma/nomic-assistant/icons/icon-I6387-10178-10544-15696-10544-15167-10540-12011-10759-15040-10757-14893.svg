@@ -1,0 +1,19 @@
+<svg width="11" height="11" viewBox="0 0 11 11" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g clip-path="url(#clip0_0_3198)">
+<rect width="11.0002" height="11.0002" rx="5.33333" fill="url(#pattern0_0_3198)"/>
+<path d="M10.4845 5.50008C10.4845 6.02313 10.4022 6.54292 10.2406 7.04036" stroke-width="1.03127" stroke-linecap="round" stroke="#699A89"/>
+<path d="M10.4845 5.50008C10.4845 6.02313 10.4022 6.54292 10.2406 7.04036" stroke-width="1.03127" stroke-linecap="round" stroke="#699A89"/>
+<path d="M10.4845 5.50008C10.4845 6.02313 10.4022 6.54292 10.2406 7.04036" stroke-width="1.03127" stroke-linecap="round" stroke="#699A89"/>
+<path d="M10.4845 5.50008C10.4845 6.02313 10.4022 6.54292 10.2406 7.04036" stroke-width="1.03127" stroke-linecap="round" stroke="#699A89"/>
+<path d="M10.4845 5.50008C10.4845 6.02313 10.4022 6.54292 10.2406 7.04036" stroke-width="1.03127" stroke-linecap="round" stroke="#699A89"/>
+</g>
+<defs>
+<pattern id="pattern0_0_3198" patternContentUnits="objectBoundingBox" width="1" height="1">
+<use xlink:href="#image0_0_3198"/>
+</pattern>
+<clipPath id="clip0_0_3198">
+<rect width="11.0002" height="11.0002" rx="5.33333" fill="white"/>
+</clipPath>
+<image id="image0_0_3198" width="1" height="1" preserveAspectRatio="none" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAAAsTAAALEwEAmpwYAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAQSURBVHgBAQUA+v8AAAAAAAAFAAFkeJU4AAAAAElFTkSuQmCC"/>
+</defs>
+</svg>

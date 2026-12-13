@@ -29,6 +29,7 @@ from luvatrix_core.core.scene_graph import (
     RoundedRectNode,
     SceneFrame,
     ShaderRectNode,
+    ShadowNode,
     Text3DNode,
     TextNode,
 )
@@ -455,6 +456,26 @@ def test_rust_scene_lowering_matches_python_rasterizer_2d_nodes() -> None:
         )
     )
     expected, actual = _rasterize_pair(frame)
+    np.testing.assert_array_equal(actual, expected)
+
+
+def test_rust_path_falls_back_to_python_for_unsupported_paint_kinds() -> None:
+    """New paint vocabulary the Rust raster ops cannot express must render via Python.
+
+    Stroked rounded rects and shadow layers either silently no-op or lose
+    their stroke in the lowering; the contract is a whole-frame fallback
+    so the render stays identical with or without the optional Rust core.
+    """
+    frame = _frame_with_nodes(
+        (
+            ClearNode((5, 8, 12, 255)),
+            RoundedRectNode(5.0, 5.0, 20.0, 20.0, 4.0, (255, 0, 0, 255), stroke_rgba=(0, 0, 255, 255), stroke_width=3.0),
+            ShadowNode(40.0, 5.0, 20.0, 20.0, 4.0, (0, 0, 0, 90)),
+        )
+    )
+    actual = scene_rasterizer.rasterize_scene_frame(frame)
+    assert scene_rasterizer._last_raster_backend() == "python"
+    expected = scene_rasterizer._rasterize_scene_frame_python(frame)
     np.testing.assert_array_equal(actual, expected)
 
 

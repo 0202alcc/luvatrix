@@ -102,6 +102,25 @@ def _warn_if_not_free_threaded():
         )
 
 
+def _resolve_scene_runtime(args) -> Path | None:
+    """Resolve the Rust-runtime scene bundle for build-web/serve-web: an
+    explicit `--scene` path wins; otherwise, with `--rust-runtime`, the
+    app's emitted bundle is discovered (`generated/scene.json` then
+    `scene.json`); without the flag there is no rust mode at all."""
+    if not getattr(args, "rust_runtime", False):
+        return None
+    if args.scene is not None:
+        return args.scene
+    app_dir = Path(args.app_dir)
+    for candidate in ("generated/scene.json", "scene.json"):
+        if (app_dir / candidate).exists():
+            return app_dir / candidate
+    raise FileNotFoundError(
+        f"no scene bundle found under {app_dir} (the rust-runtime mode ships a scene v0 "
+        "document; pass --scene or emit one via the figma scene backend)"
+    )
+
+
 def _run_web_shortcut(app_dir: Path, host: str | None, port: int | None) -> None:
     resolved_app_dir = app_dir.resolve()
     app_dev_server = resolved_app_dir / "dev_web.py"
@@ -163,6 +182,7 @@ def main() -> None:
         "--render",
         choices=[
             "headless",
+            "rust",
             "macos",
             "macos-metal",
             "ios-simulator",
@@ -187,6 +207,15 @@ def main() -> None:
         choices=["auto", "matrix", "scene"],
         default="auto",
         help="Rendering contract to use. scene enables the retained SceneFrame path when supported.",
+    )
+    run.add_argument(
+        "--require-scene-frames",
+        action="store_true",
+        help=(
+            "Fail the run (nonzero exit) when the scene path presented no frames. "
+            "Used by GUI smoke runs to prove real rendering; off by default so other "
+            "render targets and headless use keep their exit semantics."
+        ),
     )
     run.add_argument(
         "--mcp",
@@ -264,11 +293,15 @@ def main() -> None:
     build_web = subparsers.add_parser("build-web", help="Build a static browser-side web app")
     build_web.add_argument("app_dir", type=Path, help="Path to the app directory (containing app.toml)")
     build_web.add_argument("--out", type=Path, required=True, help="Output directory for static web files")
+    build_web.add_argument("--rust-runtime", action="store_true", help="Ship the Rust wasm runtime + the scene bundle (renders client-side behind the D6 fallback)")
+    build_web.add_argument("--scene", type=Path, default=None, help="Scene v0 bundle to ship (default: discover generated/scene.json then scene.json in the app dir)")
 
     serve_web = subparsers.add_parser("serve-web", help="Build and serve a browser-side web app")
     serve_web.add_argument("app_dir", type=Path, help="Path to the app directory (containing app.toml)")
     serve_web.add_argument("--host", default="127.0.0.1", help="Host interface to bind. Default: 127.0.0.1.")
     serve_web.add_argument("--port", type=int, default=8765, help="HTTP port to bind. Default: 8765.")
+    serve_web.add_argument("--rust-runtime", action="store_true", help="Ship the Rust wasm runtime + the scene bundle (renders client-side behind the D6 fallback)")
+    serve_web.add_argument("--scene", type=Path, default=None, help="Scene v0 bundle to ship (default: discover generated/scene.json then scene.json in the app dir)")
 
     run_shortcut = subparsers.add_parser("run", help="Run a Luvatrix shortcut command")
     run_shortcut.add_argument("target", choices=["web"], help="Runtime target to launch")
@@ -305,6 +338,7 @@ def main() -> None:
         "--render",
         choices=[
             "headless",
+            "rust",
             "macos",
             "macos-metal",
             "ios-simulator",
@@ -363,14 +397,18 @@ def main() -> None:
     if args.command == "build-web":
         from luvatrix_core.platform.web.build import build_web_app
 
-        result = build_web_app(args.app_dir, args.out)
+        scene_runtime = _resolve_scene_runtime(args)
+        result = build_web_app(args.app_dir, args.out, scene_runtime=scene_runtime)
         print(f"[luvatrix] Built browser-side web app: {result.out_dir}")
+        if result.scene_runtime_mode == "rust":
+            print("[luvatrix] Rust-runtime mode: wasm + scene bundle shipped")
         return
 
     if args.command == "serve-web":
         from luvatrix_core.platform.web.server import serve_web_app
 
-        serve_web_app(args.app_dir, host=args.host, port=args.port)
+        scene_runtime = _resolve_scene_runtime(args)
+        serve_web_app(args.app_dir, host=args.host, port=args.port, scene_runtime=scene_runtime)
         return
 
     if args.command == "run":
@@ -560,7 +598,7 @@ def main() -> None:
             sensors.start()
             on_targets_started = None
             scene_target = None
-            if args.render == "headless":
+            if args.render in ("headless", "rust"):
                 target: RenderTarget = _HeadlessTarget()
                 # Describe the virtual window so HDI position normalization
                 # (including MCP app_input injection) maps onto the matrix.
@@ -574,6 +612,18 @@ def main() -> None:
                     ),
                     target_extent_provider=lambda: (float(matrix_width), float(matrix_height)),
                 )
+                if args.render == "rust":
+                    # Opt-in Rust render path (RUST-07): the retained scene
+                    # renders through the PyO3 bridge on the headless
+                    # surface; existing targets are untouched and the
+                    # bridge extension failure is actionable (build hint).
+                    from luvatrix_core.targets.rust_scene_target import RustSceneTarget
+
+                    scene_target = RustSceneTarget(
+                        target,
+                        width=int(matrix_width),
+                        height=int(matrix_height),
+                    )
             elif args.render in ("macos", "macos-metal") and args.render_mode in ("auto", "scene"):
                 from luvatrix_core.platform.macos.metal_scene_target import MacOSMetalSceneBackend, MacOSMetalSceneTarget
 
@@ -693,12 +743,12 @@ def main() -> None:
                 logical_width_px=float(logical_width),
                 logical_height_px=float(logical_height),
                 scene_target=scene_target,
-                render_mode=args.render_mode,
+                render_mode="scene" if args.render == "rust" else args.render_mode,
                 host_os=validation.target_platform,
                 mcp_enabled=args.mcp,
             )
             max_ticks = args.ticks
-            if max_ticks is None and args.render == "headless" and not args.mcp:
+            if max_ticks is None and args.render in ("headless", "rust") and not args.mcp:
                 max_ticks = 600
             target_fps = _resolve_target_fps(args.fps)
             result = runtime.run_app(
@@ -710,9 +760,14 @@ def main() -> None:
             )
             print(
                 f"run complete: ticks={result.ticks_run} frames={result.frames_presented} "
+                f"scene_frames={result.scene_frames_presented} "
                 f"stopped_by_target_close={result.stopped_by_target_close} "
                 f"stopped_by_energy_safety={result.stopped_by_energy_safety}"
             )
+            if args.require_scene_frames and result.scene_frames_presented <= 0:
+                raise SystemExit(
+                    "run complete: 0 scene frames presented (required by --require-scene-frames)"
+                )
         finally:
             sensors.stop()
 

@@ -10,6 +10,10 @@ from typing import Literal, TypeAlias
 
 ShaderKind = Literal["solid", "full_suite_background"]
 
+# Figma's strokeAlign vocabulary (the figma_document mirror); INSIDE is
+# Figma's default when a node carries no strokeAlign.
+_STROKE_ALIGNS = frozenset({"INSIDE", "CENTER", "OUTSIDE"})
+
 
 def _vec3(value: tuple[float, float, float], label: str) -> tuple[float, float, float]:
     if len(value) != 3:
@@ -90,14 +94,25 @@ class RoundedRectNode:
     radius: float
     color_rgba: tuple[int, int, int, int]
     z_index: int = 0
+    stroke_rgba: tuple[int, int, int, int] = (0, 0, 0, 0)
+    stroke_width: float = 0.0
+    stroke_align: str = "INSIDE"
 
     def __post_init__(self) -> None:
         _validate_rect(self.x, self.y, self.width, self.height)
         radius = _finite(self.radius, "radius")
         if radius < 0:
             raise ValueError("radius must be >= 0")
+        stroke_width = _finite(self.stroke_width, "stroke_width")
+        if stroke_width < 0:
+            raise ValueError("stroke_width must be >= 0")
+        if self.stroke_align not in _STROKE_ALIGNS:
+            raise ValueError(
+                f"stroke_align must be one of {sorted(_STROKE_ALIGNS)}, got {self.stroke_align!r}"
+            )
         object.__setattr__(self, "radius", radius)
         object.__setattr__(self, "color_rgba", _rgba(self.color_rgba))
+        object.__setattr__(self, "stroke_rgba", _rgba(self.stroke_rgba))
 
 
 @dataclass(frozen=True)
@@ -108,6 +123,7 @@ class CircleNode:
     fill_rgba: tuple[int, int, int, int]
     stroke_rgba: tuple[int, int, int, int] = (0, 0, 0, 0)
     stroke_width: float = 0.0
+    stroke_align: str = "INSIDE"
     z_index: int = 0
 
     def __post_init__(self) -> None:
@@ -119,6 +135,10 @@ class CircleNode:
         stroke_width = _finite(self.stroke_width, "stroke_width")
         if stroke_width < 0:
             raise ValueError("stroke_width must be >= 0")
+        if self.stroke_align not in _STROKE_ALIGNS:
+            raise ValueError(
+                f"stroke_align must be one of {sorted(_STROKE_ALIGNS)}, got {self.stroke_align!r}"
+            )
         object.__setattr__(self, "fill_rgba", _rgba(self.fill_rgba))
         object.__setattr__(self, "stroke_rgba", _rgba(self.stroke_rgba))
 
@@ -135,13 +155,33 @@ class TextNode:
     max_width_px: float | None = None
     rotation_deg: float = 0.0
     cache_key: str | None = None
+    line_height_px: float | None = None
+    letter_spacing_px: float = 0.0
+    font_weight: int = 400
+    align_horizontal: str = "LEFT"
+    align_vertical: str = "TOP"
+    box_width_px: float | None = None
+    box_height_px: float | None = None
 
     def __post_init__(self) -> None:
         if self.font_size_px <= 0:
             raise ValueError("font_size_px must be > 0")
         if self.max_width_px is not None and self.max_width_px <= 0:
             raise ValueError("max_width_px must be > 0 when provided")
+        if self.line_height_px is not None and self.line_height_px <= 0:
+            raise ValueError("line_height_px must be > 0 when provided")
+        if self.font_weight <= 0:
+            raise ValueError("font_weight must be > 0")
+        if self.align_horizontal not in ("LEFT", "CENTER", "RIGHT", "JUSTIFIED"):
+            raise ValueError("align_horizontal must be LEFT, CENTER, RIGHT, or JUSTIFIED")
+        if self.align_vertical not in ("TOP", "CENTER", "BOTTOM"):
+            raise ValueError("align_vertical must be TOP, CENTER, or BOTTOM")
+        if self.box_width_px is not None and self.box_width_px <= 0:
+            raise ValueError("box_width_px must be > 0 when provided")
+        if self.box_height_px is not None and self.box_height_px <= 0:
+            raise ValueError("box_height_px must be > 0 when provided")
         _finite(self.rotation_deg, "rotation_deg")
+        _finite(self.letter_spacing_px, "letter_spacing_px")
         object.__setattr__(self, "color_rgba", _rgba(self.color_rgba))
 
 
@@ -526,6 +566,43 @@ class ImageNode:
 
 
 @dataclass(frozen=True)
+class ShadowNode:
+    """One box-shadow layer: a rounded-rect silhouette drawn beneath its box.
+
+    ``blur_radius`` follows CSS/Figma semantics (gaussian falloff);
+    ``spread`` grows (positive) or shrinks (negative) the silhouette.
+    Multi-layer shadows emit one node per layer, before their box.
+    """
+
+    x: float
+    y: float
+    width: float
+    height: float
+    radius: float
+    color_rgba: tuple[int, int, int, int]
+    offset_x: float = 0.0
+    offset_y: float = 0.0
+    blur_radius: float = 0.0
+    spread: float = 0.0
+    z_index: int = 0
+
+    def __post_init__(self) -> None:
+        _validate_rect(self.x, self.y, self.width, self.height)
+        radius = _finite(self.radius, "radius")
+        if radius < 0:
+            raise ValueError("radius must be >= 0")
+        blur = _finite(self.blur_radius, "blur_radius")
+        if blur < 0:
+            raise ValueError("blur_radius must be >= 0")
+        object.__setattr__(self, "radius", radius)
+        object.__setattr__(self, "blur_radius", blur)
+        object.__setattr__(self, "offset_x", _finite(self.offset_x, "offset_x"))
+        object.__setattr__(self, "offset_y", _finite(self.offset_y, "offset_y"))
+        object.__setattr__(self, "spread", _finite(self.spread, "spread"))
+        object.__setattr__(self, "color_rgba", _rgba(self.color_rgba))
+
+
+@dataclass(frozen=True)
 class SvgNode:
     svg_markup: str
     x: float
@@ -580,6 +657,7 @@ SceneNode: TypeAlias = (
     | Horizon3DNode
     | Text3DNode
     | ImageNode
+    | ShadowNode
     | SvgNode
     | CpuLayerNode
 )

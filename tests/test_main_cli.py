@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -59,6 +61,7 @@ class MainCliTests(unittest.TestCase):
                 return types.SimpleNamespace(
                     ticks_run=1,
                     frames_presented=0,
+                    scene_frames_presented=0,
                     stopped_by_target_close=False,
                     stopped_by_energy_safety=False,
                 )
@@ -101,6 +104,7 @@ class MainCliTests(unittest.TestCase):
                 return types.SimpleNamespace(
                     ticks_run=1,
                     frames_presented=0,
+                    scene_frames_presented=0,
                     stopped_by_target_close=False,
                     stopped_by_energy_safety=False,
                 )
@@ -126,6 +130,139 @@ class MainCliTests(unittest.TestCase):
 
         self.assertFalse(captured["mcp_enabled"])
         self.assertEqual(captured["run_kwargs"]["max_ticks"], 600)
+
+    @staticmethod
+    def _write_minimal_app(app_dir: Path) -> None:
+        (app_dir / "app.toml").write_text(
+            'app_id = "test.scene-telemetry-cli"\n'
+            'protocol_version = "1"\n'
+            'entrypoint = "app_main:create"\n',
+            encoding="utf-8",
+        )
+        (app_dir / "app_main.py").write_text(
+            "class _App:\n"
+            "    def init(self, ctx): pass\n"
+            "    def loop(self, ctx, dt): pass\n"
+            "    def stop(self, ctx): pass\n"
+            "def create(): return _App()\n",
+            encoding="utf-8",
+        )
+
+    def test_run_app_completion_prints_scene_frames_count(self) -> None:
+        class _FakeRuntime:
+            def __init__(self, **kwargs) -> None:
+                pass
+
+            def run_app(self, app_dir, **kwargs):
+                return types.SimpleNamespace(
+                    ticks_run=3,
+                    frames_presented=1,
+                    scene_frames_presented=7,
+                    stopped_by_target_close=False,
+                    stopped_by_energy_safety=False,
+                )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            app_dir = Path(tmpdir)
+            self._write_minimal_app(app_dir)
+            out = io.StringIO()
+            with (
+                patch.object(sys, "argv", ["luvatrix", "run-app", str(app_dir), "--render", "headless"]),
+                patch("main.validate_app_install"),
+                patch("main.UnifiedRuntime", _FakeRuntime),
+                contextlib.redirect_stdout(out),
+            ):
+                main()
+        self.assertIn("run complete: ticks=3 frames=1 scene_frames=7", out.getvalue())
+        self.assertIn("stopped_by_target_close=False", out.getvalue())
+
+    def test_run_app_require_scene_frames_flag_fails_when_scene_path_presented_nothing(self) -> None:
+        class _FakeRuntime:
+            def __init__(self, **kwargs) -> None:
+                pass
+
+            def run_app(self, app_dir, **kwargs):
+                return types.SimpleNamespace(
+                    ticks_run=3,
+                    frames_presented=0,
+                    scene_frames_presented=0,
+                    stopped_by_target_close=False,
+                    stopped_by_energy_safety=False,
+                )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            app_dir = Path(tmpdir)
+            self._write_minimal_app(app_dir)
+            with (
+                patch.object(
+                    sys,
+                    "argv",
+                    ["luvatrix", "run-app", str(app_dir), "--render", "headless", "--require-scene-frames"],
+                ),
+                patch("main.validate_app_install"),
+                patch("main.UnifiedRuntime", _FakeRuntime),
+            ):
+                with self.assertRaises(SystemExit) as ctx_manager:
+                    main()
+        self.assertIn("0 scene frames presented", str(ctx_manager.exception))
+
+    def test_run_app_require_scene_frames_flag_passes_when_scene_path_presented(self) -> None:
+        class _FakeRuntime:
+            def __init__(self, **kwargs) -> None:
+                pass
+
+            def run_app(self, app_dir, **kwargs):
+                return types.SimpleNamespace(
+                    ticks_run=3,
+                    frames_presented=0,
+                    scene_frames_presented=5,
+                    stopped_by_target_close=False,
+                    stopped_by_energy_safety=False,
+                )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            app_dir = Path(tmpdir)
+            self._write_minimal_app(app_dir)
+            out = io.StringIO()
+            with (
+                patch.object(
+                    sys,
+                    "argv",
+                    ["luvatrix", "run-app", str(app_dir), "--render", "headless", "--require-scene-frames"],
+                ),
+                patch("main.validate_app_install"),
+                patch("main.UnifiedRuntime", _FakeRuntime),
+                contextlib.redirect_stdout(out),
+            ):
+                main()
+        self.assertIn("run complete: ticks=3 frames=0 scene_frames=5", out.getvalue())
+
+    def test_run_app_zero_scene_frames_without_flag_keeps_exit_semantics(self) -> None:
+        class _FakeRuntime:
+            def __init__(self, **kwargs) -> None:
+                pass
+
+            def run_app(self, app_dir, **kwargs):
+                return types.SimpleNamespace(
+                    ticks_run=1,
+                    frames_presented=0,
+                    scene_frames_presented=0,
+                    stopped_by_target_close=False,
+                    stopped_by_energy_safety=False,
+                )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            app_dir = Path(tmpdir)
+            self._write_minimal_app(app_dir)
+            out = io.StringIO()
+            with (
+                patch.object(sys, "argv", ["luvatrix", "run-app", str(app_dir), "--render", "headless"]),
+                patch("main.validate_app_install"),
+                patch("main.UnifiedRuntime", _FakeRuntime),
+                contextlib.redirect_stdout(out),
+            ):
+                main()
+        self.assertIn("run complete:", out.getvalue())
 
     def test_run_app_web_delegates_to_static_server(self) -> None:
         calls = []

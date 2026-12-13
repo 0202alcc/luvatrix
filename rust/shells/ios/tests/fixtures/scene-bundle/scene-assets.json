@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "note": "ids only - payload bytes live in payloads/<fnv1a64(asset_id) hex>.rgba (hashes compute at load), never inlined",
+  "assets": [
+    {
+      "asset_id": "assets/demo/badge.png",
+      "node_ids": [
+        "fixture:image"
+      ],
+      "source": "fixture"
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 export function createInputAdapter(canvas) {
   const activeKeys = new Set();
   const touches = new Map();
+  const keyEvents = [];
   let lastPinchDistance = 0;
   const state = {
     mouse_x: 0,
@@ -104,6 +105,9 @@ export function createInputAdapter(canvas) {
     state.key_last = event.key;
     state.key_state = "down";
     state.keys_down = Array.from(activeKeys);
+    if (keyEvents.length < 128) {
+      keyEvents.push({ key: event.key, state: "down", repeat: Boolean(event.repeat) });
+    }
   }, { passive: false });
   window.addEventListener("keyup", (event) => {
     if (["w", "a", "s", "d", "q", "e", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
@@ -113,6 +117,9 @@ export function createInputAdapter(canvas) {
     state.key_last = event.key;
     state.key_state = "up";
     state.keys_down = Array.from(activeKeys);
+    if (keyEvents.length < 128) {
+      keyEvents.push({ key: event.key, state: "up", repeat: false });
+    }
   }, { passive: false });
 
   return {
@@ -122,6 +129,7 @@ export function createInputAdapter(canvas) {
         active_touches: { ...state.active_touches },
         touch_count: Object.keys(state.active_touches).length,
         keys_down: [...state.keys_down],
+        key_events: keyEvents.map((event) => ({ ...event })),
       };
     },
     endFrame() {
@@ -131,6 +139,7 @@ export function createInputAdapter(canvas) {
       state.left_clicked = false;
       state.right_clicked = false;
       state.key_state = "";
+      keyEvents.length = 0;
     },
   };
 }

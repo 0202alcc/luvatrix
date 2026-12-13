@@ -1,0 +1,61 @@
+# cargo-deny config for the luvatrix Rust workspace.
+# Schema matches cargo-deny 0.22.x (the line CI pins on rustc 1.95).
+
+[graph]
+targets = []
+all-features = false
+
+[advisories]
+version = 2
+yanked = "deny"
+# Narrow, documented exceptions only (repo Security Gate Policy):
+ignore = [
+    # RUSTSEC-2026-0177 (pyo3 PyCFunction::new_closure thread-safety, fixed
+    # in pyo3 0.29): the pre-existing luvatrix-matrix crate pins pyo3 0.25.1
+    # but never calls new_closure/new_closure_bound (verified by grep), so
+    # the vulnerable API is unreachable in this repo.
+    { id = "RUSTSEC-2026-0177", reason = "new_closure API unused in luvatrix-matrix; pyo3 upgrade tracked as follow-up" },
+    # RUSTSEC-2026-0176 (pyo3 PyList/PyTuple iterator nth/nth_back OOB read,
+    # fixed in pyo3 0.29): luvatrix-matrix iterates Python lists with plain
+    # next()-based for loops only and never calls nth/nth_back (verified by
+    # grep), so the vulnerable API is unreachable in this repo.
+    { id = "RUSTSEC-2026-0176", reason = "nth/nth_back never called in luvatrix-matrix; pyo3 upgrade tracked as follow-up" },
+    # RUSTSEC-2026-0192 (ttf-parser archived by its maintainer,
+    # harfbuzz/ttf-parser#217): not a vulnerability, an unmaintained-crate
+    # notice. ttf-parser 0.20 is a hard requirement of fontdb 0.16.2, the
+    # font database cosmic-text 0.12.1 builds on (resolved decision D3, the
+    # RUST-04 text stack), and no safe upgrade exists inside that chain.
+    # The repo reads it only through its safe parse-only API (metrics,
+    # cmap coverage, name records) and the fonts it parses are app-embedded
+    # assets, not untrusted downloads. Revisit when cosmic-text moves to a
+    # fontdb release off ttf-parser.
+    { id = "RUSTSEC-2026-0192", reason = "unmaintained notice; forced transitive dep of cosmic-text 0.12.1 (D3 stack), safe parse-only use, upgrade tracked with the text stack" },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+# Both workspace members declare `license = "LicenseRef-Proprietary"`,
+# matching the Python distribution's pyproject license; every third-party
+# license is hard-checked against the allow list.
+allow = [
+    "LicenseRef-Proprietary",
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "Unicode-3.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+highlight = "all"
+
+[sources]
+unknown-registry = "warn"
+unknown-git = "warn"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

@@ -1,0 +1,20 @@
+[package]
+name = "luvatrix-ios-shell"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+description = "Luvatrix iOS scene-app shell (RUST-10 / M2): scene-app bundle loading, pointer mapping, the interaction shell core, and the winit-backed UIKit entry behind the thin Xcode wrapper (cargo-mobile2 + thin Xcode wrapper per D5)"
+license = "LicenseRef-Proprietary"
+
+[lib]
+# The staticlib arm is the iOS Xcode wrapper's link target (the `main.swift`
+# glue calls the exported C entry); the rlib arm serves the desktop smoke
+# binary and the test lanes.
+crate-type = ["lib", "staticlib"]
+
+[dependencies]
+luvatrix-scene = { path = "../../luvatrix-scene" }
+luvatrix-runtime = { path = "../../luvatrix-runtime" }
+serde_json = "1"
+# Pinned to match luvatrix-runtime: the shell shares its window backend.
+winit = "=0.30.11"

@@ -131,6 +131,11 @@ class SceneRuntimeTests(unittest.TestCase):
         self.assertEqual(scene_target.started, 0)
         self.assertEqual(len(matrix_target.presented), 1)
         self.assertEqual(result.frames_presented, 1)
+        self.assertEqual(
+            result.scene_frames_presented,
+            0,
+            "matrix-mode runs must report 0 scene-path frames",
+        )
 
     def test_scene_mode_routes_scene_frames_to_scene_target(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -178,7 +183,16 @@ class SceneRuntimeTests(unittest.TestCase):
             )
             result = runtime.run_app(app_dir, max_ticks=3, target_fps=1000)
             self.assertEqual(result.ticks_run, 3)
-            self.assertGreaterEqual(result.frames_presented, 1)
+            self.assertEqual(
+                result.frames_presented,
+                0,
+                "matrix-path frames must stay 0 while the scene path owns presentation",
+            )
+            self.assertGreaterEqual(
+                result.scene_frames_presented,
+                1,
+                "scene-path frames must be reported as their own count",
+            )
             self.assertEqual(scene_target.started, 1)
             self.assertEqual(scene_target.stopped, 1)
             self.assertEqual(matrix_target.started, 0)

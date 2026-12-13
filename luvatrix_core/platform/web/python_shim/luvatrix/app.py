@@ -33,7 +33,11 @@ OP_ROUNDED_RECT = 19
 OP_MODEL_3D = 20
 OP_ROUNDED_CUBOID_3D = 21
 OP_IMAGE_3D = 22
+OP_IMAGE = 23
+OP_SHADOW = 24
 SHADER_IDS = {"solid": 1, "full_suite_background": 2}
+_ALIGN_H_CODES = {"LEFT": 0, "CENTER": 1, "RIGHT": 2, "JUSTIFIED": 0}
+_ALIGN_V_CODES = {"TOP": 0, "CENTER": 1, "BOTTOM": 2}
 
 
 @dataclass
@@ -70,6 +74,7 @@ class InputState:
     key_last: str = ""
     key_state: str = ""
     keys_down: list[str] | None = None
+    key_events: list[dict[str, object]] = field(default_factory=list)
 
     @property
     def pointer(self) -> tuple[float, float]:
@@ -219,7 +224,9 @@ class InputManager:
         return self._state
 
     def snapshot(self, max_events: int = 256, frame: str | None = None) -> InputState:
-        _ = max_events, frame
+        _ = frame
+        if max_events <= 0:
+            raise ValueError("max_events must be > 0")
         payload = self._ctx.input_provider()
         if hasattr(payload, "to_py"):
             payload = payload.to_py()
@@ -231,7 +238,23 @@ class InputManager:
         self._state.right_clicked = False
         self._state.key_last = ""
         self._state.key_state = ""
+        self._state.key_events = []
+        key_events: list[dict[str, object]] = []
+        if isinstance(payload, dict):
+            raw_events = payload.get("key_events")
+            if isinstance(raw_events, list):
+                for item in raw_events[: max(0, int(max_events))]:
+                    if not isinstance(item, dict):
+                        continue
+                    key = str(item.get("key", "") or "")
+                    state = str(item.get("state", "") or "")
+                    if not key and not state:
+                        continue
+                    key_events.append({"key": key, "state": state, "repeat": bool(item.get("repeat", False))})
         apply_hdi_events(self._state, [payload])
+        if key_events:
+            self._state.key_events = key_events
+            apply_hdi_events(self._state, [{"key_last": event["key"], "key_state": event["state"]} for event in key_events])
         return self._state
 
 
@@ -382,6 +405,12 @@ class BrowserAppContext:
     def draw_image3d(self, **kwargs: object) -> None:
         self._require_builder().image3d(**kwargs)
 
+    def draw_image(self, **kwargs: object) -> None:
+        self._require_builder().image(**kwargs)
+
+    def draw_shadow(self, **kwargs: object) -> None:
+        self._require_builder().shadow(**kwargs)
+
     def draw_dot_grid3d(self, **kwargs: object) -> None:
         self._require_builder().dot_grid3d(**kwargs)
 
@@ -493,20 +522,87 @@ class SceneFrame(AbstractContextManager["SceneFrame"]):
         color: tuple[int, int, int, int] | str,
         z_index: int = 0,
         frame: str | None = None,
+        stroke: tuple[int, int, int, int] | str = (0, 0, 0, 0),
+        stroke_width: float = 0.0,
     ) -> None:
         _ = z_index
         rx, ry, rw, rh = self._rect(x, y, width, height, frame=frame)
-        self._ctx.draw_rounded_rect(x=rx, y=ry, width=rw, height=rh, radius=radius, color_rgba=_rgba(color))
+        self._ctx.draw_rounded_rect(x=rx, y=ry, width=rw, height=rh, radius=radius, color_rgba=_rgba(color), stroke_rgba=_rgba(stroke), stroke_width=stroke_width)
+
+    def shadow(
+        self,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        radius: float,
+        color: tuple[int, int, int, int] | str,
+        *,
+        offset_x: float = 0.0,
+        offset_y: float = 0.0,
+        blur_radius: float = 0.0,
+        spread: float = 0.0,
+        z_index: int = 0,
+        frame: str | None = None,
+    ) -> None:
+        _ = z_index
+        if width <= 0 or height <= 0:
+            raise ValueError("width and height must be > 0")
+        if blur_radius < 0.0:
+            raise ValueError("blur_radius must be >= 0")
+        rx, ry, rw, rh = self._rect(x, y, width, height, frame=frame)
+        self._ctx.draw_shadow(x=rx, y=ry, width=rw, height=rh, radius=radius, color_rgba=_rgba(color), offset_x=offset_x, offset_y=offset_y, blur_radius=blur_radius, spread=spread)
 
     def circle(self, *, cx: float, cy: float, radius: float, fill: tuple[int, int, int, int] | str, stroke: tuple[int, int, int, int] | str = (0, 0, 0, 0), stroke_width: float = 0.0, z_index: int = 0, frame: str | None = None) -> None:
         _ = z_index
         rx, ry = self._point(cx, cy, frame=frame)
         self._ctx.draw_circle(cx=rx, cy=ry, radius=radius, fill_rgba=_rgba(fill), stroke_rgba=_rgba(stroke), stroke_width=stroke_width)
 
-    def text(self, text: str, *, x: float, y: float, font_size_px: float = 14.0, color: tuple[int, int, int, int] | str = (255, 255, 255, 255), z_index: int = 0, cache_key: str | None = None, rotation_deg: float = 0.0, frame: str | None = None) -> None:
+    def text(self, text: str, *, x: float, y: float, font_size_px: float = 14.0, color: tuple[int, int, int, int] | str = (255, 255, 255, 255), z_index: int = 0, cache_key: str | None = None, rotation_deg: float = 0.0, frame: str | None = None, font_family: str | None = None, max_width_px: float | None = None, line_height_px: float | None = None, letter_spacing_px: float = 0.0, font_weight: int = 400, align_horizontal: str = "LEFT", align_vertical: str = "TOP", box_width_px: float | None = None, box_height_px: float | None = None) -> None:
         _ = z_index, cache_key
+        if max_width_px is not None and max_width_px <= 0:
+            raise ValueError("max_width_px must be > 0 when provided")
+        if line_height_px is not None and line_height_px <= 0:
+            raise ValueError("line_height_px must be > 0 when provided")
+        if box_width_px is not None and box_width_px <= 0:
+            raise ValueError("box_width_px must be > 0 when provided")
+        if box_height_px is not None and box_height_px <= 0:
+            raise ValueError("box_height_px must be > 0 when provided")
+        if font_weight <= 0:
+            raise ValueError("font_weight must be > 0")
+        if align_horizontal not in ("LEFT", "CENTER", "RIGHT", "JUSTIFIED"):
+            raise ValueError("align_horizontal must be LEFT, CENTER, RIGHT, or JUSTIFIED")
+        if align_vertical not in ("TOP", "CENTER", "BOTTOM"):
+            raise ValueError("align_vertical must be TOP, CENTER, or BOTTOM")
         rx, ry = self._point(x, y, frame=frame)
-        self._ctx.draw_text(text, x=rx, y=ry, font_size_px=font_size_px, color_rgba=_rgba(color), rotation_deg=rotation_deg)
+        self._ctx.draw_text(
+            text,
+            x=rx,
+            y=ry,
+            font_family=font_family or "Comic Mono",
+            font_size_px=font_size_px,
+            color_rgba=_rgba(color),
+            max_width_px=max_width_px,
+            rotation_deg=rotation_deg,
+            line_height_px=line_height_px,
+            letter_spacing_px=letter_spacing_px,
+            font_weight=font_weight,
+            align_horizontal=align_horizontal,
+            align_vertical=align_vertical,
+            box_width_px=box_width_px,
+            box_height_px=box_height_px,
+        )
+
+    def image(self, asset: str, *, x: float, y: float, width: float, height: float, opacity: float = 1.0, z_index: int = 0, frame: str | None = None) -> None:
+        _ = z_index
+        if not asset:
+            raise ValueError("asset must be non-empty")
+        if width <= 0 or height <= 0:
+            raise ValueError("width and height must be > 0")
+        if opacity < 0.0 or opacity > 1.0:
+            raise ValueError("opacity must be in [0, 1]")
+        rx, ry, rw, rh = self._rect(x, y, width, height, frame=frame)
+        self._ctx.draw_image(asset=asset, x=rx, y=ry, width=rw, height=rh, opacity=opacity)
 
     def camera3d(
         self,
@@ -780,10 +876,16 @@ class CommandBufferBuilder:
         self.headers.extend([OP_RECT, start, len(values), 0])
         self.floats.extend(values)
 
-    def rounded_rect(self, *, x: float, y: float, width: float, height: float, radius: float, color_rgba: tuple[int, int, int, int]) -> None:
+    def rounded_rect(self, *, x: float, y: float, width: float, height: float, radius: float, color_rgba: tuple[int, int, int, int], stroke_rgba: tuple[int, int, int, int] = (0, 0, 0, 0), stroke_width: float = 0.0) -> None:
         start = len(self.floats)
-        values = [float(x), float(y), float(width), float(height), float(radius), *_rgba_floats(color_rgba)]
+        values = [float(x), float(y), float(width), float(height), float(radius), *_rgba_floats(color_rgba), *_rgba_floats(stroke_rgba), float(stroke_width)]
         self.headers.extend([OP_ROUNDED_RECT, start, len(values), 0])
+        self.floats.extend(values)
+
+    def shadow(self, *, x: float, y: float, width: float, height: float, radius: float, color_rgba: tuple[int, int, int, int], offset_x: float = 0.0, offset_y: float = 0.0, blur_radius: float = 0.0, spread: float = 0.0) -> None:
+        start = len(self.floats)
+        values = [float(x), float(y), float(width), float(height), float(radius), *_rgba_floats(color_rgba), float(offset_x), float(offset_y), float(blur_radius), float(spread)]
+        self.headers.extend([OP_SHADOW, start, len(values), 0])
         self.floats.extend(values)
 
     def circle(self, *, cx: float, cy: float, radius: float, fill_rgba: tuple[int, int, int, int], stroke_rgba: tuple[int, int, int, int] = (0, 0, 0, 0), stroke_width: float = 0.0) -> None:
@@ -792,11 +894,25 @@ class CommandBufferBuilder:
         self.headers.extend([OP_CIRCLE, start, len(values), 0])
         self.floats.extend(values)
 
-    def text(self, text: str, *, x: float, y: float, font_family: str = "Comic Mono", font_size_px: float = 14.0, color_rgba: tuple[int, int, int, int] = (255, 255, 255, 255), max_width_px: float | None = None, rotation_deg: float = 0.0) -> None:
+    def text(self, text: str, *, x: float, y: float, font_family: str = "Comic Mono", font_size_px: float = 14.0, color_rgba: tuple[int, int, int, int] = (255, 255, 255, 255), max_width_px: float | None = None, rotation_deg: float = 0.0, line_height_px: float | None = None, letter_spacing_px: float = 0.0, font_weight: int = 400, align_horizontal: str = "LEFT", align_vertical: str = "TOP", box_width_px: float | None = None, box_height_px: float | None = None) -> None:
         text_id = self._intern(text)
         font_id = self._intern(font_family)
         start = len(self.floats)
-        values = [float(x), float(y), float(font_size_px), *_rgba_floats(color_rgba), float(max_width_px or 0.0), float(rotation_deg)]
+        values = [
+            float(x),
+            float(y),
+            float(font_size_px),
+            *_rgba_floats(color_rgba),
+            float(max_width_px or 0.0),
+            float(rotation_deg),
+            float(line_height_px or 0.0),
+            float(letter_spacing_px),
+            float(box_width_px or 0.0),
+            float(box_height_px or 0.0),
+            float(_ALIGN_H_CODES.get(align_horizontal, 0)),
+            float(_ALIGN_V_CODES.get(align_vertical, 0)),
+            float(font_weight),
+        ]
         self.headers.extend([OP_TEXT, start, len(values), text_id, font_id])
         self.floats.extend(values)
 
@@ -842,6 +958,13 @@ class CommandBufferBuilder:
         start = len(self.floats)
         values = [*map(float, center), *map(float, size), *map(float, rotation), float(opacity)]
         self.headers.extend([OP_IMAGE_3D, start, len(values), asset_id])
+        self.floats.extend(values)
+
+    def image(self, *, asset: str, x: float, y: float, width: float, height: float, opacity: float = 1.0) -> None:
+        asset_id = self._intern(asset)
+        start = len(self.floats)
+        values = [float(x), float(y), float(width), float(height), float(opacity)]
+        self.headers.extend([OP_IMAGE, start, len(values), asset_id])
         self.floats.extend(values)
 
     def dot_grid3d(self, *, center: tuple[float, float, float], extent: float, spacing: float, point_size: float, color_rgba: tuple[int, int, int, int]) -> None:

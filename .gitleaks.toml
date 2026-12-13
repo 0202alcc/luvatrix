@@ -1,0 +1,34 @@
+# Gitleaks allowlist.
+#
+# SECURITY.md rule: suppressions must be narrow, must identify the finding
+# or rule explicitly, and must document why each is a false positive with
+# an owner and follow-up.
+#
+# Finding: gitleaks `generic-api-key` matched the `file_key=` fixture
+# assignment in tests/test_figma_refresh.py (commit af38e33, lines 121
+# and 253). The value is the *public Figma file key* of the Nomic
+# Platform v3 design file — an identifier that appears in ordinary
+# Figma URLs, not a credential. (The literal value is deliberately not
+# re-embedded here: every CI head since the allowlist landed has
+# passed the scan with the fingerprints below, and repeating the exact
+# string could raise a fresh finding the pinned fingerprints do not
+# cover.) The read-only personal access token used by the live refresh
+# path is only ever read at runtime from the FIGMA_TOKEN environment
+# variable and never appears in this repository.
+#
+# These two fingerprints are historical: the flagged commit is already
+# pushed and the repository's history is append-only, so the lines
+# cannot be rewritten. Follow-up commits replaced the fixture with a
+# low-entropy fake key (`_TEST_FILE_KEY`), so no new findings of this
+# shape should appear.
+#
+# Owner: Figma frontend renderer worker (renderer stack, figma-7 live
+# refresh, PR #410). Follow-up: none required once the fixture swap
+# lands; revisit if gitleaks flags this file again for a different
+# value.
+[allowlist]
+description = "Documented false positive: public Figma file key (URL identifier, not a credential) in figma refresh tests; historical pushed commit, append-only history"
+fingerprints = [
+    "af38e33613699c2d63ed0f7e181078119951bc13:tests/test_figma_refresh.py:generic-api-key:121",
+    "af38e33613699c2d63ed0f7e181078119951bc13:tests/test_figma_refresh.py:generic-api-key:253",
+]

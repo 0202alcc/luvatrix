@@ -21,6 +21,7 @@ from luvatrix_core.core.scene_graph import (
     RoundedRectNode,
     SceneFrame,
     ShaderRectNode,
+    ShadowNode,
     SvgNode,
     Text3DNode,
     TextNode,
@@ -179,7 +180,14 @@ def _encode_node_for_rs(node: SceneNode, sx: float, sy: float, frame: SceneFrame
             float(node.height * sy),
             *_rgba4(node.color_rgba),
         )]
+    if isinstance(node, ShadowNode):
+        # No shadow primitive in the Rust raster ops; fall back so the
+        # optional core never renders a different frame than Python.
+        return None
     if isinstance(node, RoundedRectNode):
+        if node.stroke_width > 0 and node.stroke_rgba[3] > 0:
+            # The lowering has no stroke encoding; fall back to Python.
+            return None
         return [(
             2,
             float((node.x - offsets.x) * sx),
@@ -190,6 +198,10 @@ def _encode_node_for_rs(node: SceneNode, sx: float, sy: float, frame: SceneFrame
             *_rgba4(node.color_rgba),
         )]
     if isinstance(node, CircleNode):
+        if node.stroke_width > 0 and node.stroke_rgba[3] > 0 and node.stroke_align not in _MATRIX_CIRCLE_ALIGNS:
+            # Defensive: unknown alignment codes never lower (the op
+            # vocabulary carries only the three Figma alignments).
+            return None
         return [(
             3,
             float((node.cx - offsets.x) * sx),
@@ -198,6 +210,7 @@ def _encode_node_for_rs(node: SceneNode, sx: float, sy: float, frame: SceneFrame
             float(node.stroke_width),
             *_rgba4(node.fill_rgba),
             *_rgba4(node.stroke_rgba),
+            _MATRIX_CIRCLE_ALIGNS[node.stroke_align],
         )]
     if isinstance(node, TextNode):
         mode, mask, mask_x, mask_y = _text_mask_for_node(node, sx, sy, offsets.x, offsets.y)
@@ -449,7 +462,20 @@ def _rasterize_scene_frame_python(frame: SceneFrame, out=None):
         elif isinstance(node, RectNode):
             _draw_rect(out, (node.x - offsets.x) * sx, (node.y - offsets.y) * sy, node.width * sx, node.height * sy, node.color_rgba)
         elif isinstance(node, RoundedRectNode):
-            _draw_rounded_rect(out, (node.x - offsets.x) * sx, (node.y - offsets.y) * sy, node.width * sx, node.height * sy, node.radius * min(sx, sy), node.color_rgba)
+            _draw_rounded_rect(
+                out,
+                (node.x - offsets.x) * sx,
+                (node.y - offsets.y) * sy,
+                node.width * sx,
+                node.height * sy,
+                node.radius * min(sx, sy),
+                node.color_rgba,
+                stroke_rgba=node.stroke_rgba,
+                stroke_width=node.stroke_width * min(sx, sy),
+                stroke_align=node.stroke_align,
+            )
+        elif isinstance(node, ShadowNode):
+            _draw_shadow(out, node, sx=sx, sy=sy, offsets=offsets)
         elif isinstance(node, CircleNode):
             _draw_circle(out, node, sx=sx, sy=sy, offsets=offsets)
         elif isinstance(node, TextNode):
@@ -711,29 +737,127 @@ def _draw_rect(out, x: float, y: float, width: float, height: float, color: tupl
     out[y0:y1, x0:x1, 3] = 255
 
 
-def _draw_rounded_rect(out, x: float, y: float, width: float, height: float, radius: float, color: tuple[int, int, int, int]) -> None:
-    np = _numpy()
-    if np is None:
-        _draw_rect(out, x, y, width, height, color)
-        return
-    h, w, _ = out.shape
-    x0 = max(0, int(math.floor(x)))
-    y0 = max(0, int(math.floor(y)))
-    x1 = min(w, int(math.ceil(x + width)))
-    y1 = min(h, int(math.ceil(y + height)))
-    if x1 <= x0 or y1 <= y0:
-        return
+# Figma strokeAlign codes the matrix_rs circle op carries (0 = INSIDE,
+# 1 = CENTER, 2 = OUTSIDE — draw_circle's band convention).
+_MATRIX_CIRCLE_ALIGNS = {"INSIDE": 0, "CENTER": 1, "OUTSIDE": 2}
+
+
+def _rounded_rect_mask(np, x0, y0, x1, y1, x: float, y: float, width: float, height: float, radius: float) -> object:
+    """Boolean coverage mask for a rounded rect over the patch [y0:y1, x0:x1]."""
     r = max(0.0, min(float(radius), float(width) * 0.5, float(height) * 0.5))
     yy, xx = np.ogrid[y0:y1, x0:x1]
+    if r <= 0.0:
+        return np.ones((y1 - y0, x1 - x0), dtype=bool)
     left = x + r
     right = x + width - r
     top = y + r
     bottom = y + height - r
     nearest_x = np.clip(xx.astype(np.float32), left, right)
     nearest_y = np.clip(yy.astype(np.float32), top, bottom)
-    mask = (xx - nearest_x) ** 2 + (yy - nearest_y) ** 2 <= r * r
-    if r <= 0.0:
-        mask = np.ones((y1 - y0, x1 - x0), dtype=bool)
+    return (xx - nearest_x) ** 2 + (yy - nearest_y) ** 2 <= r * r
+
+
+def _draw_rounded_rect(
+    out,
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+    radius: float,
+    color: tuple[int, int, int, int],
+    *,
+    stroke_rgba: tuple[int, int, int, int] = (0, 0, 0, 0),
+    stroke_width: float = 0.0,
+    stroke_align: str = "INSIDE",
+) -> None:
+    np = _numpy()
+    if np is None:
+        _draw_rect(out, x, y, width, height, color)
+        return
+    h, w, _ = out.shape
+    # The fill keeps its own patch (the rounded mask's r <= 0 shortcut is
+    # all-ones over the patch, so the patch must stay the shape's bounds).
+    x0 = max(0, int(math.floor(x)))
+    y0 = max(0, int(math.floor(y)))
+    x1 = min(w, int(math.ceil(x + width)))
+    y1 = min(h, int(math.ceil(y + height)))
+    if x1 <= x0 or y1 <= y0:
+        return
+    mask = _rounded_rect_mask(np, x0, y0, x1, y1, x, y, width, height, radius)
+    _blend_region_mask(out, x0, y0, x1, y1, mask, color)
+    if stroke_width > 0 and stroke_rgba[3] > 0:
+        # The stroke band may extend past the fill bounds (CENTER half,
+        # OUTSIDE fully), so the band patch covers the shape plus the
+        # outside extent; the band itself is the region between two shape
+        # masks (Figma's strokeAlign): INSIDE hugs the inner edge, CENTER
+        # straddles it, OUTSIDE paints beyond it. Mask differences keep the
+        # band symmetric on every edge (an SDF center test is not: the
+        # boundary falls on pixel centers at one edge and pixel seams at
+        # the opposite one), and the exact rect coverage at radius 0
+        # keeps square strokes from collapsing — the rounded mask's
+        # all-ones shortcut at r <= 0 would swallow them.
+        extent = stroke_extent(stroke_align, stroke_width)
+        bx0 = max(0, int(math.floor(x - extent)))
+        by0 = max(0, int(math.floor(y - extent)))
+        bx1 = min(w, int(math.ceil(x + width + extent)))
+        by1 = min(h, int(math.ceil(y + height + extent)))
+        if bx1 <= bx0 or by1 <= by0:
+            return
+        half = stroke_width * 0.5
+        if stroke_align == "CENTER":
+            band = _stroke_shape_mask(
+                np, bx0, by0, bx1, by1, x - half, y - half,
+                width + stroke_width, height + stroke_width, radius + half,
+            ) & ~_stroke_shape_mask(
+                np, bx0, by0, bx1, by1, x + half, y + half,
+                width - stroke_width, height - stroke_width, radius - half,
+            )
+        elif stroke_align == "OUTSIDE":
+            band = _stroke_shape_mask(
+                np, bx0, by0, bx1, by1,
+                x - stroke_width, y - stroke_width,
+                width + 2 * stroke_width, height + 2 * stroke_width,
+                radius + stroke_width,
+            ) & ~_stroke_shape_mask(np, bx0, by0, bx1, by1, x, y, width, height, radius)
+        else:
+            band = mask & ~_stroke_shape_mask(
+                np, bx0, by0, bx1, by1,
+                x + stroke_width, y + stroke_width,
+                width - 2 * stroke_width, height - 2 * stroke_width,
+                radius - stroke_width,
+            )
+        _blend_region_mask(out, bx0, by0, bx1, by1, band, stroke_rgba)
+
+
+def _stroke_shape_mask(np, x0, y0, x1, y1, x: float, y: float, width: float, height: float, radius: float) -> object:
+    """Coverage mask for a stroke band shape: the rounded mask when the
+    effective radius is positive, exact rect coverage when it collapses
+    to zero (the band shapes' bounds differ from the patch, so the
+    rounded mask's all-ones shortcut at r <= 0 would over-cover)."""
+    if radius > 0.0 and width > 0.0 and height > 0.0:
+        return _rounded_rect_mask(np, x0, y0, x1, y1, x, y, width, height, radius)
+    yy, xx = np.ogrid[y0:y1, x0:x1]
+    return (
+        (xx.astype(np.float32) >= x)
+        & (xx.astype(np.float32) < x + width)
+        & (yy.astype(np.float32) >= y)
+        & (yy.astype(np.float32) < y + height)
+    )
+
+
+def stroke_extent(stroke_align: str, stroke_width: float) -> float:
+    """How far the stroke band reaches OUTSIDE the fill bounds (px)."""
+    if stroke_width <= 0:
+        return 0.0
+    if stroke_align == "OUTSIDE":
+        return float(stroke_width)
+    if stroke_align == "CENTER":
+        return float(stroke_width) * 0.5
+    return 0.0
+
+
+def _blend_region_mask(out, x0, y0, x1, y1, mask, color) -> None:
+    np = _numpy()
     patch = out[y0:y1, x0:x1]
     alpha = color[3] / 255.0
     if alpha >= 0.999:
@@ -744,6 +868,58 @@ def _draw_rounded_rect(out, x: float, y: float, width: float, height: float, rad
     blended = np.clip(src * alpha + dst * (1.0 - alpha), 0, 255).astype(np.uint8)
     patch[:, :, :3] = np.where(mask[:, :, None], blended, patch[:, :, :3])
     patch[:, :, 3] = np.where(mask, 255, patch[:, :, 3])
+
+
+def _gaussian_blur_mask(np, mask: object, sigma: float) -> object:
+    if sigma <= 0.05:
+        return mask
+    radius = max(1, int(math.ceil(3.0 * sigma)))
+    offsets = np.arange(-radius, radius + 1, dtype=np.float32)
+    kernel = np.exp(-(offsets**2) / (2.0 * sigma * sigma))
+    kernel = kernel / kernel.sum()
+    field = mask.astype(np.float32)
+    field = np.apply_along_axis(lambda row: np.convolve(row, kernel, mode="same"), 1, field)
+    field = np.apply_along_axis(lambda col: np.convolve(col, kernel, mode="same"), 0, field)
+    return field
+
+
+def _draw_shadow(out, node: ShadowNode, *, sx: float, sy: float, offsets: _Offsets) -> None:
+    np = _numpy()
+    if np is None:
+        return
+    h, w, _ = out.shape
+    x = (float(node.x) - offsets.x) * sx + float(node.offset_x) * sx
+    y = (float(node.y) - offsets.y) * sy + float(node.offset_y) * sy
+    width = float(node.width) * sx
+    height = float(node.height) * sy
+    spread = float(node.spread) * min(sx, sy)
+    blur = max(0.0, float(node.blur_radius) * min(sx, sy))
+    sigma = blur / 3.0
+    margin = int(math.ceil(blur + 2 + abs(spread)))
+    shape_x = x - spread
+    shape_y = y - spread
+    shape_w = width + 2 * spread
+    shape_h = height + 2 * spread
+    x0 = max(0, int(math.floor(shape_x)) - margin)
+    y0 = max(0, int(math.floor(shape_y)) - margin)
+    x1 = min(w, int(math.ceil(shape_x + shape_w)) + margin)
+    y1 = min(h, int(math.ceil(shape_y + shape_h)) + margin)
+    if x1 <= x0 or y1 <= y0:
+        return
+    mask = _rounded_rect_mask(
+        np, x0, y0, x1, y1, shape_x, shape_y, shape_w, shape_h, node.radius * min(sx, sy) + spread
+    )
+    field = _gaussian_blur_mask(np, mask, sigma)
+    alpha = (node.color_rgba[3] / 255.0) * field
+    if not alpha.any():
+        return
+    patch = out[y0:y1, x0:x1]
+    dst = patch[:, :, :3].astype(np.float32)
+    src = np.asarray(node.color_rgba[:3], dtype=np.float32).reshape(1, 1, 3)
+    blended = np.clip(src * alpha[:, :, None] + dst * (1.0 - alpha[:, :, None]), 0, 255).astype(np.uint8)
+    active = alpha > 0.0
+    patch[:, :, :3] = np.where(active[:, :, None], blended, patch[:, :, :3])
+    patch[:, :, 3] = np.where(active, 255, patch[:, :, 3])
 
 
 def _draw_line(out, x0: float, y0: float, x1: float, y1: float, color: tuple[int, int, int, int]) -> None:
@@ -763,10 +939,11 @@ def _draw_circle(out, node: CircleNode, *, sx: float, sy: float, offsets: _Offse
     cx = (float(node.cx) - offsets.x) * sx
     cy = (float(node.cy) - offsets.y) * sy
     radius = max(0.0, float(node.radius) * ((sx + sy) * 0.5))
-    x0 = max(0, int(math.floor(cx - radius - node.stroke_width - 1)))
-    y0 = max(0, int(math.floor(cy - radius - node.stroke_width - 1)))
-    x1 = min(w, int(math.ceil(cx + radius + node.stroke_width + 1)))
-    y1 = min(h, int(math.ceil(cy + radius + node.stroke_width + 1)))
+    stroke_width = max(0.0, float(node.stroke_width) * min(sx, sy))
+    x0 = max(0, int(math.floor(cx - radius - stroke_width - 1)))
+    y0 = max(0, int(math.floor(cy - radius - stroke_width - 1)))
+    x1 = min(w, int(math.ceil(cx + radius + stroke_width + 1)))
+    y1 = min(h, int(math.ceil(cy + radius + stroke_width + 1)))
     if x1 <= x0 or y1 <= y0:
         return
     yy, xx = np.ogrid[y0:y1, x0:x1]
@@ -774,12 +951,134 @@ def _draw_circle(out, node: CircleNode, *, sx: float, sy: float, offsets: _Offse
     fill = dist <= radius
     patch = out[y0:y1, x0:x1]
     patch[fill] = node.fill_rgba
-    if node.stroke_width > 0 and node.stroke_rgba[3] > 0:
-        stroke = (dist > radius) & (dist <= radius + node.stroke_width)
-        patch[stroke] = node.stroke_rgba
+    if stroke_width > 0 and node.stroke_rgba[3] > 0:
+        # Figma strokeAlign bands on the radius: INSIDE hugs the fill edge
+        # (the schema default, replacing the legacy outside-only placement),
+        # CENTER straddles it, OUTSIDE keeps the legacy band. Half-open on
+        # the inside edge so the boundary row paints and the band's inner
+        # edge does not — the same convention as rounded rects.
+        half = stroke_width * 0.5
+        if node.stroke_align == "CENTER":
+            lo, hi = radius - half, radius + half
+        elif node.stroke_align == "OUTSIDE":
+            lo, hi = radius, radius + stroke_width
+        else:
+            lo, hi = radius - stroke_width, radius
+        stroke = (dist > lo) & (dist <= hi)
+        _blend_region_mask(out, x0, y0, x1, y1, stroke, node.stroke_rgba)
 
 
 _TEXT_MASK_CACHE: dict[tuple[str, str, float], object] = {}
+
+
+def _wrap_text_lines(chain, text: str, max_width: float) -> list[str]:
+    """Greedy word wrap measured through the font chain (explicit newlines kept)."""
+    lines: list[str] = []
+    for hard_line in text.split("\n"):
+        words = hard_line.split(" ")
+        current = ""
+        for word in words:
+            candidate = word if not current else current + " " + word
+            if not current or _measure_chain_text(chain, candidate) <= max_width:
+                current = candidate
+            else:
+                lines.append(current)
+                current = word
+        lines.append(current)
+    return lines
+
+
+def _measure_chain_text(chain, text: str) -> float:
+    from luvatrix_core.core import font_fallback as ff
+
+    width, _ascent, _descent = ff.measure_runs(ff.split_runs(chain, text))
+    return width
+
+
+def _measure_chain_metrics(chain, text: str) -> tuple[float, float, float]:
+    from luvatrix_core.core import font_fallback as ff
+
+    return ff.measure_runs(ff.split_runs(chain, text))
+
+
+def _draw_line_with_spacing(image, x: float, y: float, runs, spacing: float) -> None:
+    """Per-character run drawing with explicit letter spacing (px units)."""
+    ascent_max = max((font.getmetrics()[0] for font, _ in runs), default=0.0)
+    pen = x
+    for font, text in runs:
+        run_y = y + (ascent_max - font.getmetrics()[0])
+        for ch in text:
+            font.draw_text(image, pen, run_y, ch, fill=255)
+            pen += font.getlength(ch) + spacing
+    return pen - (spacing if runs else 0.0)
+
+
+def _measure_line_with_spacing(runs, spacing: float) -> float:
+    width = sum(font.getlength(text) for font, text in runs)
+    count = sum(len(text) for _font, text in runs)
+    return width + spacing * max(0, count - 1)
+
+
+_FONT_LINE_METRICS_CACHE: dict[str, tuple[float, float]] = {}
+
+
+def _font_line_metrics(font_path: str) -> tuple[float, float]:
+    """(ascent_em, line_height_em) from the font's own hhea/head tables.
+
+    Figma positions baselines with half-leading over the font's natural
+    line height (ascent - descent + lineGap), which PIL's rounded
+    ascent/descent metrics cannot express. Parses the sfnt tables
+    directly (no extra dependency); falls back to conservative defaults.
+    """
+    cached = _FONT_LINE_METRICS_CACHE.get(font_path)
+    if cached is not None:
+        return cached
+    metrics = (1.0, 1.25)
+    try:
+        import struct
+
+        with open(font_path, "rb") as handle:
+            data = handle.read()
+        num_tables = struct.unpack(">H", data[4:6])[0]
+        tables: dict[str, tuple[int, int]] = {}
+        for index in range(num_tables):
+            entry = data[12 + 16 * index : 12 + 16 * index + 16]
+            tables[entry[:4].decode("latin-1")] = struct.unpack(">II", entry[8:16])
+        head_offset = tables["head"][0]
+        units_per_em = struct.unpack(">H", data[head_offset + 18 : head_offset + 20])[0]
+        hhea_offset = tables["hhea"][0]
+        ascent, descent, gap = struct.unpack(">hhh", data[hhea_offset + 4 : hhea_offset + 10])
+        metrics = (ascent / units_per_em, (ascent - descent + gap) / units_per_em)
+    except Exception:
+        metrics = (1.0, 1.25)
+    _FONT_LINE_METRICS_CACHE[font_path] = metrics
+    return metrics
+
+
+def _clamp_line_with_ellipsis(chain, line: str, box_w: float, letter_spacing: float) -> str:
+    """Clamp one line to ``box_w`` ending with the U+2026 ellipsis — the
+    Figma design's own textAutoResize truncation (Alec's Dec 12 defect:
+    long session titles ran into the timestamp column). Mirrors the rust
+    runtime's clamp so the parity lanes stay in agreement (PR #436).
+    Lines within the box are returned untouched."""
+    from luvatrix_core.core import font_fallback as ff
+
+    def width_of(text: str) -> float:
+        runs = ff.split_runs(chain, text)
+        if letter_spacing != 0.0:
+            return _measure_line_with_spacing(runs, letter_spacing)
+        return ff.measure_runs(runs)[0]
+
+    if width_of(line) <= box_w:
+        return line
+    ell = "\u2026"
+    cut = len(line)
+    while cut > 0:
+        cut -= 1
+        prefix = line[:cut].rstrip(" \t")
+        if width_of(prefix + ell) <= box_w:
+            return prefix + ell
+    return ell
 
 
 def _text_mask_for_node(node: TextNode, sx: float, sy: float, offset_x: float = 0.0, offset_y: float = 0.0) -> tuple[str, object, int, int]:
@@ -787,7 +1086,10 @@ def _text_mask_for_node(node: TextNode, sx: float, sy: float, offset_x: float = 
 
     Returns ``(mode, mask, x, y)``: ``"blend"`` pastes the mask at the rounded
     position, ``"debug"`` means the caller must draw the blocky fallback (with
-    the truncated position), and ``"none"`` is a no-op.
+    the truncated position), and ``"none"`` is a no-op. When ``max_width_px``
+    is set the text wraps greedily at that width with ``line_height_px``
+    (default 1.2x size) between lines; ``letter_spacing_px`` is applied
+    per character.
     """
     try:
         from PIL import Image
@@ -797,17 +1099,60 @@ def _text_mask_for_node(node: TextNode, sx: float, sy: float, offset_x: float = 
 
     font_size = max(1.0, node.font_size_px * sy)
     rotation_deg = float(node.rotation_deg)
-    cache_key = (node.text, node.font_family, font_size, rotation_deg)
-    mask = _TEXT_MASK_CACHE.get(cache_key)
+    letter_spacing = float(node.letter_spacing_px) * sy
+    line_height = float(node.line_height_px or 0.0) * sy or font_size * 1.2
+    cache_key = (
+        node.text,
+        node.font_family,
+        font_size,
+        rotation_deg,
+        float(node.max_width_px or 0.0) * sx,
+        line_height,
+        letter_spacing,
+        int(node.font_weight),
+        float(node.box_width_px or 0.0) * sx,
+        float(node.box_height_px or 0.0) * sy,
+        node.align_horizontal,
+        node.align_vertical,
+    )
+    cached = _TEXT_MASK_CACHE.get(cache_key)
 
-    if mask is None:
+    if cached is None:
         try:
-            chain = ff.get_font_chain(node.font_family, font_size)
-            runs = ff.split_runs(chain, node.text)
-            width_f, ascent, descent = ff.measure_runs(runs)
-            image = Image.new("L", (max(1, int(math.ceil(width_f))), max(1, int(math.ceil(ascent + descent)))), 0)
-            ff.draw_runs(image, 0, 0, runs, fill=255)
+            chain = ff.get_font_chain(node.font_family, font_size, weight=int(node.font_weight))
+            if node.max_width_px is not None and node.max_width_px > 0:
+                lines = _wrap_text_lines(chain, node.text, float(node.max_width_px) * sx)
+            else:
+                lines = [node.text]
+            # The clamp-box truncation: a line exceeding its declared box
+            # ends with the ellipsis inside the box (the rust runtime's
+            # mirror; PR #436).
+            clamp_w = float(node.box_width_px or 0.0) * sx
+            if clamp_w > 0.0:
+                lines = [
+                    _clamp_line_with_ellipsis(chain, line, clamp_w, letter_spacing)
+                    for line in lines
+                ]
+            per_line_runs = [ff.split_runs(chain, line) for line in lines]
+            _width, ascent, descent = _measure_chain_metrics(chain, node.text)
+            if letter_spacing != 0.0:
+                widths = [_measure_line_with_spacing(runs, letter_spacing) for runs in per_line_runs]
+            else:
+                widths = [ff.measure_runs(runs)[0] for runs in per_line_runs]
+            total_width = max(widths) if widths else 1.0
+            total_height = (len(lines) - 1) * line_height + ascent + descent
+            image = Image.new("L", (max(1, int(math.ceil(total_width))), max(1, int(math.ceil(total_height)))), 0)
+            for index, runs in enumerate(per_line_runs):
+                if not runs:
+                    continue
+                baseline_y = index * line_height
+                if letter_spacing != 0.0:
+                    _draw_line_with_spacing(image, 0, baseline_y, runs, letter_spacing)
+                else:
+                    ff.draw_runs(image, 0, baseline_y, runs, fill=255)
             ink = image.getbbox()
+            ink_top_row = ink[1] if ink is not None else 0
+            ink_left_col = ink[0] if ink is not None else 0
             if ink is not None:
                 image = image.crop(ink)
             if rotation_deg:
@@ -816,14 +1161,55 @@ def _text_mask_for_node(node: TextNode, sx: float, sy: float, offset_x: float = 
             if np is None:
                 return ("none", None, 0, 0)
             mask = np.asarray(image, dtype=np.uint8)
+            primary_path = getattr(chain.primary.pil, "path", "")
+            ascent_em, line_height_em = _font_line_metrics(str(primary_path)) if primary_path else (1.0, 1.25)
+            cached = (
+                mask,
+                len(lines),
+                ascent,
+                ink_top_row,
+                ink_left_col,
+                total_width,
+                ascent_em,
+                line_height_em,
+            )
             # Simple bounded cache
             if len(_TEXT_MASK_CACHE) > 500:
                 _TEXT_MASK_CACHE.clear()
-            _TEXT_MASK_CACHE[cache_key] = mask
+            _TEXT_MASK_CACHE[cache_key] = cached
         except Exception:
             return ("debug", None, 0, 0)
 
-    return ("blend", mask, int(round((node.x - offset_x) * sx)), int(round((node.y - offset_y) * sy)))
+    mask, line_count, ascent_max, ink_top_row, ink_left_col, line_width, ascent_em, line_height_em = cached
+
+    paste_x = (node.x - offset_x) * sx
+    paste_y = (node.y - offset_y) * sy
+
+    if node.box_width_px is not None or node.box_height_px is not None:
+        # Figma's placement model: the line box's baseline sits at
+        # area_top + (line_height - font_line_height)/2 + font_ascent,
+        # with the whole line area aligned inside the declared box.
+        font_h = line_height_em * font_size
+        box_w = float(node.box_width_px or 0.0) * sx
+        box_h = float(node.box_height_px or 0.0) * sy
+        if node.align_horizontal == "CENTER" and box_w > 0:
+            origin_x = paste_x + (box_w - line_width) / 2.0
+        elif node.align_horizontal == "RIGHT" and box_w > 0:
+            origin_x = paste_x + box_w - line_width
+        else:
+            origin_x = paste_x
+        area_top = paste_y
+        if node.align_vertical == "CENTER" and box_h > 0:
+            area_top = paste_y + (box_h - line_count * line_height) / 2.0
+        elif node.align_vertical == "BOTTOM" and box_h > 0:
+            area_top = paste_y + box_h - line_count * line_height
+        baseline0 = area_top + (line_height - font_h) / 2.0 + ascent_em * font_size
+        # The cropped mask's top row is the ink top; the uncropped image
+        # carried line 0's baseline at row `ascent_max`.
+        paste_x = origin_x + ink_left_col
+        paste_y = baseline0 - (ascent_max - ink_top_row)
+
+    return ("blend", mask, int(round(paste_x)), int(round(paste_y)))
 
 
 def _draw_text(out, node: TextNode, *, sx: float, sy: float, offsets: _Offsets) -> None:

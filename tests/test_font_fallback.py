@@ -10,6 +10,8 @@ list): pick the first font that actually covers each glyph, and only render
 from __future__ import annotations
 
 import os
+from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -121,8 +123,8 @@ class TestFontChainSelection:
                          font_size_px=26, color_rgba=(255, 255, 255, 255))
         with_vs = TextNode("中\ufe0f", x=0, y=0, font_family="DejaVu Sans Mono",
                            font_size_px=26, color_rgba=(255, 255, 255, 255))
-        img_plain = mst._rasterize_text_node(plain, scale=1.0)
-        img_vs = mst._rasterize_text_node(with_vs, scale=1.0)
+        img_plain, _plain_ox, _plain_oy = mst._rasterize_text_node(plain, scale=1.0)
+        img_vs, _vs_ox, _vs_oy = mst._rasterize_text_node(with_vs, scale=1.0)
         assert img_plain is not None and img_vs is not None
         assert img_vs.tobytes() == img_plain.tobytes(), \
             "a trailing variation selector must not add a tofu box"
@@ -163,8 +165,8 @@ class TestRasterIntegration:
                         font_size_px=26, color_rgba=(255, 255, 255, 255))
         tofu = TextNode("\uFFFE", x=0, y=0, font_family="DejaVu Sans Mono",
                         font_size_px=26, color_rgba=(255, 255, 255, 255))
-        img = mst._rasterize_text_node(node, scale=1.0)
-        box = mst._rasterize_text_node(tofu, scale=1.0)
+        img, _ox, _oy = mst._rasterize_text_node(node, scale=1.0)
+        box, _box_ox, _box_oy = mst._rasterize_text_node(tofu, scale=1.0)
         assert img is not None and box is not None
         assert img[:, :, 3].sum() > 0, "CJK glyph should have ink"
         assert img.tobytes() != box.tobytes(), "CJK glyph must not render as the .notdef box"
@@ -195,8 +197,216 @@ class TestEmojiRasterIntegration:
                         font_size_px=26, color_rgba=(255, 255, 255, 255))
         tofu = TextNode("\uFFFE", x=0, y=0, font_family="DejaVu Sans Mono",
                         font_size_px=26, color_rgba=(255, 255, 255, 255))
-        img = mst._rasterize_text_node(node, scale=1.0)
-        box = mst._rasterize_text_node(tofu, scale=1.0)
+        img, _ox, _oy = mst._rasterize_text_node(node, scale=1.0)
+        box, _box_ox, _box_oy = mst._rasterize_text_node(tofu, scale=1.0)
         assert img is not None and box is not None
         assert img[:, :, 3].sum() > 0, "emoji glyph should have ink"
         assert img.tobytes() != box.tobytes(), "emoji must not render as the .notdef box"
+
+
+# ---------------------------------------------------------------------------
+# NATIVE-02 (figma-native plan): shared placement/weight math. The Metal
+# scene targets must place text with the same weight-hinted font files and
+# Figma half-leading box placement as the CPU raster; these goldens pin the
+# numbers (the same probe values as tests/test_figma_scene.py) so the
+# native targets cannot drift.
+# ---------------------------------------------------------------------------
+
+
+class TestFontLineMetrics:
+    """Shared sfnt line metrics (ascent_em, line_height_em) — the basis of
+    half-leading placement. Must stay identical to the CPU raster's parser
+    (drift guard) and keep the documented conservative fallback."""
+
+    def test_matches_scene_rasterizer_reference(self):
+        from luvatrix_core.core.scene_rasterizer import _font_line_metrics
+
+        font = Path(__file__).resolve().parents[1] / "assets" / "fonts" / "Phosphor.ttf"
+        assert ff.font_line_metrics(str(font)) == _font_line_metrics(str(font))
+
+    def test_falls_back_to_conservative_defaults(self):
+        assert ff.font_line_metrics("/does/not/exist.ttf") == (1.0, 1.25)
+
+    def test_metrics_are_sane_for_a_bundled_font(self):
+        font = Path(__file__).resolve().parents[1] / "assets" / "fonts" / "Phosphor.ttf"
+        ascent_em, line_height_em = ff.font_line_metrics(str(font))
+        assert 0.3 < ascent_em < 3.0
+        assert 0.3 < line_height_em < 4.0
+
+
+class TestWeightHintedChainSelection:
+    """The shared chain resolves weight-hinted font files (LUVATRIX_FONT_DIRS
+    first, then the app asset dirs) — the same probe as
+    test_figma_scene.test_font_weight_resolves_weight_hinted_files, through
+    the entry point the Metal targets use."""
+
+    def test_weight_400_resolves_regular_and_700_resolves_bold(self):
+        import shutil
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as raw_dir:
+            font_dir = Path(raw_dir)
+            source = Path(__file__).resolve().parents[1] / "assets" / "fonts" / "Phosphor.ttf"
+            regular = font_dir / "ParityFamily-Regular.ttf"
+            bold = font_dir / "ParityFamily-Bold.ttf"
+            shutil.copyfile(source, regular)
+            shutil.copyfile(source, bold)
+
+            with mock.patch.dict(os.environ, {"LUVATRIX_FONT_DIRS": str(font_dir)}):
+                ff._CHAIN_CACHE.clear()
+                chain_regular = ff.get_font_chain("ParityFamily", 24, weight=400)
+                chain_bold = ff.get_font_chain("ParityFamily", 24, weight=700)
+                ff._CHAIN_CACHE.clear()
+
+            assert Path(chain_regular.primary.pil.path).name == "ParityFamily-Regular.ttf"
+            assert Path(chain_bold.primary.pil.path).name == "ParityFamily-Bold.ttf"
+
+
+class TestHalfLeadingPlacement:
+    """The #411 placement model as pure functions (Linux-runnable goldens)."""
+
+    def test_resolve_line_height_prefers_explicit_value(self):
+        assert ff.resolve_line_height(32.0, 24.0) == 32.0
+
+    def test_resolve_line_height_defaults_to_1_2x_font_size(self):
+        assert ff.resolve_line_height(None, 24.0) == pytest.approx(28.8)
+
+    def test_line_area_origin_centers_inside_box(self):
+        origin = ff.line_area_origin(
+            x=20.0,
+            y=40.0,
+            align_horizontal="CENTER",
+            align_vertical="CENTER",
+            box_width_px=300.0,
+            box_height_px=60.0,
+            line_width=45.0,
+            line_height=32.0,
+            line_count=1,
+        )
+        assert origin == (20.0 + (300.0 - 45.0) / 2.0, 40.0 + (60.0 - 32.0) / 2.0)
+
+    def test_line_area_origin_right_and_bottom_align_to_far_edges(self):
+        origin = ff.line_area_origin(
+            x=20.0,
+            y=40.0,
+            align_horizontal="RIGHT",
+            align_vertical="BOTTOM",
+            box_width_px=300.0,
+            box_height_px=60.0,
+            line_width=45.0,
+            line_height=32.0,
+            line_count=1,
+        )
+        assert origin == (20.0 + 300.0 - 45.0, 40.0 + 60.0 - 32.0)
+
+    def test_line_area_origin_left_top_is_node_position(self):
+        origin = ff.line_area_origin(
+            x=20.0,
+            y=40.0,
+            align_horizontal="LEFT",
+            align_vertical="TOP",
+            box_width_px=None,
+            box_height_px=None,
+            line_width=45.0,
+            line_height=32.0,
+            line_count=1,
+        )
+        assert origin == (20.0, 40.0)
+
+    def test_half_leading_baseline_golden(self):
+        # The probe arithmetic: baseline = area_top + (line - font_line)/2
+        # + ascent, with area_top = 40 + (60-32)/2 = 54, font 24px, line 32px,
+        # font line height 1.32em, ascent 0.979em.
+        baseline = ff.half_leading_baseline(
+            54.0,
+            line_height=32.0,
+            font_line_height_em=1.32,
+            font_ascent_em=0.979,
+            font_size_px=24.0,
+        )
+        assert abs(baseline - 77.656) < 0.001
+
+    def test_placed_ink_origin_for_boxed_centered_text(self):
+        paste = ff.placed_ink_origin(
+            x=20.0,
+            y=40.0,
+            align_horizontal="CENTER",
+            align_vertical="CENTER",
+            box_width_px=300.0,
+            box_height_px=60.0,
+            line_width=45.0,
+            line_height=32.0,
+            line_count=1,
+            ascent=23.0,
+            ink_left=2.0,
+            ink_top=1.0,
+            font_ascent_em=0.979,
+            font_line_height_em=1.32,
+            font_size_px=24.0,
+        )
+        # origin_x = 147.5; baseline = 77.656; paste = (origin_x + ink_left,
+        # baseline - (ascent - ink_top)) = (149.5, 55.656).
+        assert paste[0] == pytest.approx(149.5)
+        assert paste[1] == pytest.approx(55.656)
+
+    def test_placed_ink_origin_without_box_is_node_position(self):
+        paste = ff.placed_ink_origin(
+            x=20.0,
+            y=40.0,
+            align_horizontal="LEFT",
+            align_vertical="TOP",
+            box_width_px=None,
+            box_height_px=None,
+            line_width=45.0,
+            line_height=32.0,
+            line_count=1,
+            ascent=23.0,
+            ink_left=2.0,
+            ink_top=1.0,
+            font_ascent_em=0.979,
+            font_line_height_em=1.32,
+            font_size_px=24.0,
+        )
+        assert paste == (20.0, 40.0)
+
+
+@needs_dejavu
+class TestBoxedPlacementMatchesCpuReference:
+    """Drift guard: the CPU reference raster's boxed-text placement matches
+    the probe bands the pure model encodes (same numbers as the
+    test_figma_scene centering probes)."""
+
+    KW = dict(font_family="DejaVu Sans Mono", font_size_px=24.0,
+              color_rgba=(0, 0, 0, 255), line_height_px=32.0)
+
+    def test_centered_box_places_ink_in_probe_bands(self):
+        from luvatrix_core.core.scene_graph import TextNode
+        from luvatrix_core.core.scene_rasterizer import _text_mask_for_node
+
+        node = TextNode(
+            "WW", x=20, y=40,
+            align_horizontal="CENTER", align_vertical="CENTER",
+            box_width_px=300.0, box_height_px=60.0, **self.KW,
+        )
+        mode, _mask, paste_x, paste_y = _text_mask_for_node(node, 1.0, 1.0)
+        assert mode == "blend"
+        # Horizontal probe: centered ink left lands between 110 and 160.
+        assert 110 < paste_x < 160
+        # Vertical probe: half-leading cap ink top between 55 and 75.
+        assert 55 < paste_y < 75
+
+    def test_top_left_box_pins_ink_to_the_node_corner(self):
+        from luvatrix_core.core.scene_graph import TextNode
+        from luvatrix_core.core.scene_rasterizer import _text_mask_for_node
+
+        node = TextNode(
+            "WW", x=20, y=40,
+            align_horizontal="LEFT", align_vertical="TOP",
+            box_width_px=300.0, box_height_px=60.0, **self.KW,
+        )
+        mode, _mask, paste_x, paste_y = _text_mask_for_node(node, 1.0, 1.0)
+        assert mode == "blend"
+        # Left ink starts at the node x (the probe asserted exactly 20 via
+        # raster pixels); the ink top sits in the TOP probe band.
+        assert 19 <= paste_x <= 22
+        assert 43 < paste_y < 52

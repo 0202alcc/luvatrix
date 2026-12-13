@@ -25,9 +25,19 @@ from luvatrix_core.core.scene_graph import (
     RoundedRectNode,
     SceneFrame,
     ShaderRectNode,
+    ShadowNode,
     TextNode,
 )
-from luvatrix_core.core.scene_rasterizer import _Offsets, _draw_layer, _draw_text, _numpy, rasterize_scene_frame
+from luvatrix_core.core.scene_rasterizer import (
+    _Offsets,
+    _draw_layer,
+    _draw_text,
+    _gaussian_blur_mask,
+    _numpy,
+    _rounded_rect_mask,
+    _text_mask_for_node,
+    rasterize_scene_frame,
+)
 from luvatrix_core.platform.macos.metal_backend import (
     _MTL_LOAD_ACTION_CLEAR,
     _MTL_PIXEL_FORMAT_BGRA8_UNORM,
@@ -272,6 +282,16 @@ class _CachedTextTexture:
     texture: object
     width: int
     height: int
+    offset_x: float = 0.0
+    offset_y: float = 0.0
+
+
+@dataclass
+class _CachedShadowTexture:
+    texture: object
+    width: int
+    height: int
+    margin: float
 
 
 @dataclass
@@ -314,7 +334,8 @@ class _MacOSMetalSceneState:
     window_system: object
     layer_log_state: dict = field(default_factory=dict)
     text_node_textures: dict[tuple[object, ...], _CachedTextTexture] = field(default_factory=dict)
-    glyph_atlases: dict[tuple[str, float, float], _GlyphAtlas] = field(default_factory=dict)
+    shadow_textures: OrderedDict[tuple[object, ...], _CachedShadowTexture] = field(default_factory=OrderedDict)
+    glyph_atlases: dict[tuple[object, ...], _GlyphAtlas] = field(default_factory=dict)
     atlas_vertex_buffers: dict[tuple[object, ...], tuple[object, int]] = field(default_factory=dict)
     rect_vertex_buffers: dict[tuple[object, ...], tuple[object, int]] = field(default_factory=dict)
     circle_vertex_buffers: dict[tuple[object, ...], tuple[object, int]] = field(default_factory=dict)
@@ -362,6 +383,8 @@ class MacOSMetalSceneBackend:
     _debug_menu_dispatcher: DebugMenuDispatcher = field(default_factory=DebugMenuDispatcher, init=False, repr=False)
     _auto_capture_frame: int | None = field(default=None, init=False, repr=False)
     _auto_capture_done: bool = field(default=False, init=False, repr=False)
+    _drawable_checksum_pending: bool = field(default=False, init=False, repr=False)
+    _drawable_checksum_previous: str | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.window_system is None:
@@ -369,6 +392,7 @@ class MacOSMetalSceneBackend:
 
             self.window_system = AppKitWindowSystem()
         self._register_debug_actions()
+        self._drawable_checksum_pending = _drawable_checksum_enabled()
         raw_capture_frame = os.getenv("LUVATRIX_DEBUG_SCREENSHOT_FRAME", "").strip()
         if raw_capture_frame:
             try:
@@ -505,6 +529,18 @@ class MacOSMetalSceneBackend:
         else:
             cmd.presentDrawable_(drawable)
         cmd.commit()
+        if self._drawable_checksum_pending or self._drawable_checksum_previous is not None:
+            # Two-shot, log-only GPU readback proof (Alec's Dec 9 smoke
+            # requirements): armed by LUVATRIX_MACOS_DRAWABLE_CHECKSUM, fires at
+            # the first two presents (the second reports changed=yes/no plus
+            # distinct byte counts so a blank drawable is provable), and can
+            # never change the run verdict.
+            digest = _log_drawable_checksum(drawable, previous=self._drawable_checksum_previous)
+            if self._drawable_checksum_pending:
+                self._drawable_checksum_pending = False
+                self._drawable_checksum_previous = digest
+            else:
+                self._drawable_checksum_previous = None
         state.stream_buffer_index = (state.stream_buffer_index + 1) % len(state.rect_stream_buffers)
 
         self._present_commits += 1
@@ -678,19 +714,9 @@ class MacOSMetalSceneBackend:
         enc.setRenderPipelineState_(state.textured_pipeline_state)
         enc.setFragmentSamplerState_atIndex_(state.sampler_state, 0)
         for node in frame.nodes:
-            if isinstance(node, TextNode):
-                if abs(float(node.rotation_deg)) >= 0.001:
-                    continue
-                texture = _cached_text_texture(state, node, scale=text_scale)
-                if texture is None:
-                    continue
-                _draw_texture_quad(enc, state, texture.texture, node.x, node.y, texture.width / text_scale, texture.height / text_scale, frame)
+            was_text = isinstance(node, TextNode)
+            if _draw_texture_node(enc, state, node, frame, scale=text_scale) and was_text:
                 text_count += 1
-            elif isinstance(node, (CpuLayerNode, ImageNode)):
-                texture = _cached_dynamic_layer_texture(state, node)
-                if texture is None:
-                    continue
-                _draw_texture_quad(enc, state, texture, node.x, node.y, node.width, node.height, frame)
         self._last_text_count = text_count
         after_text = time.perf_counter()
         return after_rects, after_circles, after_rounded_rects, after_text
@@ -725,17 +751,8 @@ class MacOSMetalSceneBackend:
                 enc.setRenderPipelineState_(state.textured_pipeline_state)
                 enc.setFragmentSamplerState_atIndex_(state.sampler_state, 0)
                 for node in run:
-                    if isinstance(node, TextNode):
-                        texture = _cached_text_texture(state, node, scale=text_scale)
-                        if texture is None:
-                            continue
-                        _draw_texture_quad(enc, state, texture.texture, node.x, node.y, texture.width / text_scale, texture.height / text_scale, frame)
-                    else:
-                        texture = _cached_dynamic_layer_texture(state, node)
-                        if texture is None:
-                            continue
-                        _draw_texture_quad(enc, state, texture, node.x, node.y, node.width, node.height, frame)
-                    text_count += 1
+                    if _draw_texture_node(enc, state, node, frame, scale=text_scale):
+                        text_count += 1
                 continue
             instances = collectors[kind](frame, nodes=run)
             if not instances:
@@ -1114,8 +1131,8 @@ def _pass_kind_for_node(node: object) -> str | None:
 
     Must mirror the collectors and the textured pass exactly: degenerate
     rounded rects and solid shader rects ride the plain-rect pipeline, and
-    text (rotated or not), images, and CPU layers all draw in the textured
-    pass."""
+    text (rotated or not), images, CPU layers, and box shadows all draw in
+    the textured pass."""
     if isinstance(node, RectNode):
         return "rect"
     if isinstance(node, RoundedRectNode):
@@ -1124,7 +1141,7 @@ def _pass_kind_for_node(node: object) -> str | None:
         return "rect"
     if isinstance(node, CircleNode):
         return "circle"
-    if isinstance(node, (TextNode, ImageNode, CpuLayerNode)):
+    if isinstance(node, (TextNode, ImageNode, CpuLayerNode, ShadowNode)):
         return "texture"
     return None
 
@@ -1366,14 +1383,140 @@ def _draw_texture_quad(enc, state: _MacOSMetalSceneState, texture, x: float, y: 
     enc.drawPrimitives_vertexStart_vertexCount_(_MTL_PRIMITIVE_TYPE_TRIANGLE_STRIP, 0, 4)
 
 
+def _draw_texture_node(enc, state: _MacOSMetalSceneState, node: object, frame: SceneFrame, *, scale: float) -> bool:
+    """Draw one textured-pass node; True when a quad was drawn.
+
+    The single per-node path shared by the kind-grouped fast pass and the
+    z-ordered pass: text carries its placement offset, box shadows draw the
+    cached gaussian silhouette at the reference rect, and payload
+    images/CPU layers keep the content-keyed texture path. Nodes without a
+    paintable surface (geometry-only images, capped shadows) keep the
+    graceful skip."""
+    if isinstance(node, TextNode):
+        if abs(float(node.rotation_deg)) >= 0.001:
+            return False
+        texture = _cached_text_texture(state, node, scale=scale)
+        if texture is None:
+            return False
+        _draw_texture_quad(
+            enc, state, texture.texture,
+            float(node.x) + texture.offset_x, float(node.y) + texture.offset_y,
+            texture.width / scale, texture.height / scale, frame,
+        )
+        return True
+    if isinstance(node, ShadowNode):
+        cached = _cached_shadow_texture(state, node, scale=scale)
+        if cached is None:
+            return False
+        x, y, width, height = _shadow_quad_rect(node, cached, scale=scale)
+        _draw_texture_quad(enc, state, cached.texture, x, y, width, height, frame)
+        return True
+    if isinstance(node, (CpuLayerNode, ImageNode)):
+        texture = _cached_dynamic_layer_texture(state, node)
+        if texture is None:
+            return False
+        _draw_texture_quad(enc, state, texture, node.x, node.y, node.width, node.height, frame)
+        return True
+    return False
+
+
+_SHADOW_TEXTURE_LIMIT = 64
+# Bounded shadow pipelines (NATIVE-02 stage F): beyond these caps the shadow
+# skips gracefully and the v1 baked-into-image fallback owns the paint (D2).
+_SHADOW_MAX_BLUR_PX = 96.0
+_SHADOW_MAX_TEXTURE_EDGE = 4096
+
+
+def _shadow_texture_key(node: ShadowNode, scale: float) -> tuple[object, ...]:
+    """Silhouette identity: geometry + blur + color + raster scale. Offsets
+    are excluded — they ride the quad, so moved shadows reuse the texture."""
+    return (
+        round(float(node.width), 3),
+        round(float(node.height), 3),
+        round(float(node.radius), 3),
+        round(float(node.blur_radius), 3),
+        round(float(node.spread), 3),
+        node.color_rgba,
+        round(float(scale), 3),
+    )
+
+
+def _shadow_quad_rect(node: ShadowNode, cached: _CachedShadowTexture, *, scale: float) -> tuple[float, float, float, float]:
+    """Quad for the cached silhouette in logical px: the shape rect grown by
+    spread plus the blur margin (the CPU _draw_shadow geometry)."""
+    safe_scale = max(0.001, float(scale))
+    margin = float(cached.margin) / safe_scale
+    x = float(node.x) + float(node.offset_x) - float(node.spread) - margin
+    y = float(node.y) + float(node.offset_y) - float(node.spread) - margin
+    return (x, y, float(cached.width) / safe_scale, float(cached.height) / safe_scale)
+
+
+def _cached_shadow_texture(state: _MacOSMetalSceneState, node: ShadowNode, *, scale: float) -> _CachedShadowTexture | None:
+    """Gaussian ShadowNode silhouette as a retained texture (the D2 stretch goal).
+
+    The mask and blur math are the CPU reference's (_rounded_rect_mask +
+    _gaussian_blur_mask), so the Metal composite matches the raster; the
+    silhouette is cached by shape in a bounded LRU (no per-frame texture
+    growth). Blur and texture edges are capped; over-cap shadows, transparent
+    shadows, and numpy-less hosts skip gracefully."""
+    np = _numpy()
+    if np is None or node.color_rgba[3] <= 0:
+        return None
+    blur = float(node.blur_radius) * scale
+    if blur > _SHADOW_MAX_BLUR_PX:
+        return None
+    spread = float(node.spread) * scale
+    width = float(node.width) * scale
+    height = float(node.height) * scale
+    margin = int(math.ceil(blur + 2.0 + abs(spread)))
+    tex_w = int(math.ceil(width + 2.0 * spread)) + 2 * margin
+    tex_h = int(math.ceil(height + 2.0 * spread)) + 2 * margin
+    if max(tex_w, tex_h) > _SHADOW_MAX_TEXTURE_EDGE:
+        return None
+    key = _shadow_texture_key(node, scale)
+    cached = state.shadow_textures.get(key)
+    if cached is not None:
+        state.shadow_textures.move_to_end(key)
+        return cached
+    mask = _rounded_rect_mask(
+        np, 0, 0, tex_w, tex_h,
+        margin, margin,
+        width + 2.0 * spread,
+        height + 2.0 * spread,
+        float(node.radius) * scale + spread,
+    )
+    field = _gaussian_blur_mask(np, mask, blur / 3.0)
+    alpha = (float(node.color_rgba[3]) / 255.0) * field
+    rgba = np.zeros((tex_h, tex_w, 4), dtype=np.uint8)
+    rgba[:, :, 0] = node.color_rgba[0]
+    rgba[:, :, 1] = node.color_rgba[1]
+    rgba[:, :, 2] = node.color_rgba[2]
+    rgba[:, :, 3] = np.clip(alpha * 255.0, 0.0, 255.0).astype(np.uint8)
+    texture = _create_texture(state.device, tex_w, tex_h)
+    if texture is None:
+        return None
+    texture.replaceRegion_mipmapLevel_withBytes_bytesPerRow_(
+        _texture_region(tex_w, tex_h),
+        0,
+        _rgba_payload_bytes(rgba),
+        tex_w * 4,
+    )
+    cached = _CachedShadowTexture(texture=texture, width=tex_w, height=tex_h, margin=float(margin))
+    state.shadow_textures[key] = cached
+    while len(state.shadow_textures) > _SHADOW_TEXTURE_LIMIT:
+        state.shadow_textures.popitem(last=False)
+    return cached
+
+
 def _cached_text_texture(state: _MacOSMetalSceneState, node: TextNode, *, scale: float) -> _CachedTextTexture | None:
     key = _text_node_texture_key(node, scale)
     cached = state.text_node_textures.get(key)
     if cached is not None:
         return cached
-    rgba = _rasterize_text_node(node, scale=scale)
-    if rgba is None:
+    rasterized = _rasterize_text_node(node, scale=scale)
+    if rasterized is None:
         return None
+    rgba, offset_x, offset_y = rasterized
     h, w, _ = rgba.shape
     texture = _create_texture(state.device, w, h)
     payload = _rgba_payload_bytes(rgba)
@@ -1383,7 +1526,7 @@ def _cached_text_texture(state: _MacOSMetalSceneState, node: TextNode, *, scale:
         payload,
         w * 4,
     )
-    cached = _CachedTextTexture(texture=texture, width=w, height=h)
+    cached = _CachedTextTexture(texture=texture, width=w, height=h, offset_x=offset_x, offset_y=offset_y)
     state.text_node_textures[key] = cached
     if len(state.text_node_textures) > 512:
         first_key = next(iter(state.text_node_textures))
@@ -1401,9 +1544,11 @@ def _draw_atlas_text_nodes(enc, state: _MacOSMetalSceneState, frame: SceneFrame,
     ]
     if not nodes:
         return 0
-    groups: dict[tuple[str, float], list[TextNode]] = {}
+    groups: dict[tuple[str, float, int], list[TextNode]] = {}
     for node in nodes:
-        groups.setdefault((node.font_family, round(float(node.font_size_px), 3)), []).append(node)
+        groups.setdefault(
+            (node.font_family, round(float(node.font_size_px), 3), int(node.font_weight)), []
+        ).append(node)
 
     total_nodes = 0
     enc.setRenderPipelineState_(state.atlas_pipeline_state)
@@ -1413,13 +1558,13 @@ def _draw_atlas_text_nodes(enc, state: _MacOSMetalSceneState, frame: SceneFrame,
         2.0 * float(frame.content_offset_y) / max(1.0, float(frame.logical_height)),
     )
     _set_vertex_bytes(enc, clip_translation, 1)
-    for (font_family, font_size_px), group in groups.items():
+    for (font_family, font_size_px, font_weight), group in groups.items():
         from luvatrix_core.core.font_fallback import _is_default_ignorable
         extra_chars = sorted({
             ch for node in group for ch in node.text
             if ord(ch) > 126 and not _is_default_ignorable(ch)
         })
-        atlas = _glyph_atlas(state, font_family, font_size_px, scale, extra_chars=extra_chars)
+        atlas = _glyph_atlas(state, font_family, font_size_px, scale, extra_chars=extra_chars, weight=font_weight)
         if atlas is None:
             continue
         buffer_key = _atlas_vertex_buffer_key(group, frame, scale)
@@ -1456,9 +1601,12 @@ def _glyph_atlas(
     scale: float,
     *,
     extra_chars: list[str] | None = None,
+    weight: int = 400,
 ) -> _GlyphAtlas | None:
+    """Weight-aware glyph atlas: the chain resolves weight-hinted font files,
+    so rotated text matches the weight of the flat text path (NATIVE-02)."""
     extras = tuple(sorted(set(extra_chars or ())))
-    key = (font_family, round(float(font_size_px), 3), round(float(scale), 3), extras)
+    key = (font_family, round(float(font_size_px), 3), round(float(scale), 3), int(weight), extras)
     cached = state.glyph_atlases.get(key)
     if cached is not None:
         return cached
@@ -1466,7 +1614,7 @@ def _glyph_atlas(
         from PIL import Image
         from luvatrix_core.core import font_fallback as ff
 
-        chain = ff.get_font_chain(font_family, max(1.0, font_size_px * scale))
+        chain = ff.get_font_chain(font_family, max(1.0, font_size_px * scale), weight=int(weight))
         charset = "".join(chr(code) for code in range(32, 127)) + "".join(extras)
         entries_raw: list[tuple[str, int, int, int, int, float]] = []
         char_fonts: dict[str, object] = {}
@@ -1581,6 +1729,7 @@ def _atlas_vertex_buffer_key(nodes: list[TextNode], frame: SceneFrame, scale: fl
                 round(float(node.y), 2),
                 node.font_family,
                 round(float(node.font_size_px), 3),
+                int(node.font_weight),
                 node.color_rgba,
                 None if node.max_width_px is None else round(float(node.max_width_px), 2),
                 round(float(node.rotation_deg), 2),
@@ -1622,25 +1771,28 @@ def _append_glyph_vertex(
 
 
 def _rasterize_text_node(node: TextNode, *, scale: float):
+    """Weight/placement-aware text texture for the textured pass.
+
+    Delegates the glyph mask to the CPU reference (_text_mask_for_node), so
+    weight-hinted font files (font_fallback chain), wrapping, letter
+    spacing, and the Figma half-leading box placement are pixel-identical
+    across the CPU and Metal targets. Returns ``(rgba, offset_x,
+    offset_y)`` — the texture and the logical-px offset of its top-left from
+    ``(node.x, node.y)`` — or ``None``. Unboxed text keeps the historical
+    offset of (0, 0): the ink's top-left sits at the node position.
+    """
     np = _numpy()
     if np is None or not node.text or node.color_rgba[3] <= 0:
         return None
-    try:
-        from PIL import Image
-        from luvatrix_core.core import font_fallback as ff
-
-        chain = ff.get_font_chain(node.font_family, max(1.0, node.font_size_px * scale))
-        runs = ff.split_runs(chain, node.text)
-        width_f, ascent, descent = ff.measure_runs(runs)
-        image = Image.new("L", (max(1, int(math.ceil(width_f))), max(1, int(math.ceil(ascent + descent)))), 0)
-        ff.draw_runs(image, 0, 0, runs, fill=255)
-        ink = image.getbbox()
-        if ink is not None:
-            image = image.crop(ink)
-        if node.rotation_deg:
-            image = image.rotate(float(node.rotation_deg), resample=Image.Resampling.BICUBIC, expand=True)
-        mask = np.asarray(image, dtype=np.uint8)
-    except Exception:
+    mode, mask, paste_x, paste_y = _text_mask_for_node(node, scale, scale, 0.0, 0.0)
+    if mode == "blend":
+        out = np.zeros((mask.shape[0], mask.shape[1], 4), dtype=np.uint8)
+        out[:, :, 0] = node.color_rgba[0]
+        out[:, :, 1] = node.color_rgba[1]
+        out[:, :, 2] = node.color_rgba[2]
+        out[:, :, 3] = ((mask.astype(np.float32) / 255.0) * float(node.color_rgba[3])).astype(np.uint8)
+        return out, paste_x / scale - float(node.x), paste_y / scale - float(node.y)
+    if mode == "debug":
         width = max(1, int(round(len(node.text) * node.font_size_px * scale * 0.75)))
         height = max(1, int(round(node.font_size_px * scale * 1.25)))
         out = np.zeros((height, width, 4), dtype=np.uint8)
@@ -1661,17 +1813,16 @@ def _rasterize_text_node(node: TextNode, *, scale: float):
             # GPU transform when the texture quad is positioned, not here.
             offsets=_Offsets(0.0, 0.0, scale, scale),
         )
-        return out
-
-    out = np.zeros((mask.shape[0], mask.shape[1], 4), dtype=np.uint8)
-    out[:, :, 0] = node.color_rgba[0]
-    out[:, :, 1] = node.color_rgba[1]
-    out[:, :, 2] = node.color_rgba[2]
-    out[:, :, 3] = ((mask.astype(np.float32) / 255.0) * float(node.color_rgba[3])).astype(np.uint8)
-    return out
+        return out, 0.0, 0.0
+    return None
 
 
 def _text_node_texture_key(node: TextNode, scale: float) -> tuple[object, ...]:
+    """Texture identity for a text node: every placement-affecting field.
+
+    Weight, line height, letter spacing, and box alignment each change the
+    raster, so they must fork the cache entry (NATIVE-02: a 700-weight node
+    must never hit a cached 400 texture)."""
     return (
         node.cache_key,
         node.text,
@@ -1681,6 +1832,13 @@ def _text_node_texture_key(node: TextNode, scale: float) -> tuple[object, ...]:
         None if node.max_width_px is None else round(float(node.max_width_px), 3),
         round(float(node.rotation_deg), 3),
         round(float(scale), 3),
+        int(node.font_weight),
+        None if node.line_height_px is None else round(float(node.line_height_px), 3),
+        round(float(node.letter_spacing_px), 3),
+        node.align_horizontal,
+        node.align_vertical,
+        None if node.box_width_px is None else round(float(node.box_width_px), 3),
+        None if node.box_height_px is None else round(float(node.box_height_px), 3),
     )
 
 
@@ -1720,6 +1878,54 @@ def _cached_dynamic_layer_texture(state: _MacOSMetalSceneState, node: CpuLayerNo
 
 def _texture_region(width: int, height: int):
     return ((0, 0, 0), (int(width), int(height), 1))
+
+
+def _drawable_checksum_enabled() -> bool:
+    """Env gate for the one-shot drawable readback proof (smoke runs only)."""
+    return os.getenv("LUVATRIX_MACOS_DRAWABLE_CHECKSUM", "").strip() not in ("", "0")
+
+
+def _log_drawable_checksum(drawable, previous: str | None = None) -> str | None:
+    """Log a sha256 of the drawable's pixels as a GPU readback proof.
+
+    Two readbacks ride the first two presents: the second logs
+    ``changed=yes/no`` against the first digest, and every line carries
+    ``distinct_bytes=N`` (sampled from the top of the frame — a uniform
+    clear-color drawable reports ~4 distinct byte values, so a blank frame
+    is demonstrably distinguishable from rendered content). Log-only by
+    design: any readback failure (API coercion, missing texture) is logged
+    and swallowed, so the checksum can never fail a run. Reachable only from
+    the macOS Metal present path, armed by
+    LUVATRIX_MACOS_DRAWABLE_CHECKSUM — Linux/headless never see it.
+    Returns the hex digest, or None on failure, for the comparison.
+    """
+    try:
+        texture = drawable.texture()
+        width = int(texture.width())
+        height = int(texture.height())
+        row_bytes = width * 4
+        buf = bytearray(row_bytes * height)
+        region = ((0, 0, 0), (width, height, 1))
+        texture.getBytes_bytesPerRow_fromRegion_mipmapLevel_(buf, row_bytes, region, 0)
+        digest = hashlib.sha256(bytes(buf)).hexdigest()[:16]
+        distinct = len(set(buf[:65536]))
+        changed = ""
+        if previous is not None:
+            changed = f" changed={'yes' if digest != previous else 'no'}"
+        print(
+            f"[macos-metal-scene] drawable checksum={digest} {width}x{height} "
+            f"distinct_bytes={distinct}{changed}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return digest
+    except Exception as exc:
+        print(
+            f"[macos-metal-scene] drawable checksum unavailable: {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return None
 
 
 def _frame_digest(rgba) -> str:
