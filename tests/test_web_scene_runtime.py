@@ -1005,3 +1005,26 @@ def test_rust_mode_precaches_the_wasm_lane(tmp_path: Path, monkeypatch):
     assert "./runtime/luvatrix-scene-runtime.js" in entries, entries
     assert "./scene/scene.json" in entries, entries
     assert "./fonts/fonts.json" in entries, entries
+
+
+def test_index_pins_the_no_zoom_native_app_surface(tmp_path: Path):
+    """The installed app behaves like a native app: pinch-to-zoom and
+    double-tap zoom must be OFF in both the Safari tab and standalone
+    (Alec's Dec 12 iPhone finding). The viewport meta caps the scale,
+    and — because iOS Safari ignores the meta in practice — the page
+    also installs gesture preventDefault listeners and a touch-action
+    that kills double-tap zoom on the canvas."""
+    from luvatrix_core.platform.web.build import build_web_app
+
+    out = tmp_path / "dist"
+    build_web_app(FULL_SUITE, out)
+    index = (out / "index.html").read_text(encoding="utf-8")
+
+    assert 'name="viewport"' in index and "maximum-scale=1" in index
+    assert "user-scalable=no" in index
+    for gesture in ("gesturestart", "gesturechange", "gestureend"):
+        assert gesture in index, f"the {gesture} listener must preventDefault"
+    assert "touchmove" in index and "passive: false", (
+        "multi-touch touchmove must be preventDefault'd non-passively"
+    )
+    assert "touch-action" in index, "double-tap zoom dies via touch-action"
