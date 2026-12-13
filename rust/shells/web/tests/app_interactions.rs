@@ -1,0 +1,735 @@
+//! Native-only: the app-native interaction tests exercise the portable
+//! core directly (wasm32 test-target builds skip this file; the wasm
+//! surface is exercised end to end by the browser pin lane).
+#![cfg(not(target_arch = "wasm32"))]
+
+//! The app-native interaction layer (Alec's Dec 13 port commission, with
+//! the 11:1x review corrections folded in as requirements): the
+//! commissioned Nomic interactions — composer focus/typing, submit, thread,
+//! menus, search, collapse, sidebar/row selection — live in Rust, owned by
+//! [`AppInteractions`], and render as scene v0 overlay nodes composed onto
+//! the base frame (the wasm renderer draws them in-canvas; no DOM overlay).
+//!
+//! Port requirements encoded here, test-first:
+//! - bubbles match the PAINTED composer card's left AND right edges exactly
+//!   (the 11:1x defect: the DOM guard asserted the container, not the ink);
+//! - a real-chat layout: once a message is sent the welcome headline hides,
+//!   the composer card docks at the bottom, and the thread fills the main
+//!   column ABOVE the composer (both frames);
+//! - desktop collapse genuinely re-layouts: sidebar nodes hide, the main
+//!   column recenters into the reclaimed width, background bands extend;
+//! - the model chip keeps its painted chevron after a selection;
+//! - the composer card keeps symmetric side margins on the phone (>= 12px
+//!   each side, matching the real frame's 16/17px);
+//! - control rects are the REAL Nomic app frames' rects (mobile 390x844,
+//!   desktop 1920x1080), including the mobile model affordance at the
+//!   painted icon (300,416), not blank space.
+
+use luvatrix_web::app_interactions::AppInteractions;
+use serde_json::Value;
+
+fn mobile() -> AppInteractions {
+    AppInteractions::new("mobile".to_string()).expect("mobile frame builds")
+}
+
+fn desktop() -> AppInteractions {
+    AppInteractions::new("desktop".to_string()).expect("desktop frame builds")
+}
+
+fn rect(ix: &AppInteractions, id: &str) -> (f64, f64, f64, f64) {
+    let r = ix
+        .control_rect(id.to_string())
+        .unwrap_or_else(|| panic!("control {id} missing"));
+    (r[0], r[1], r[2], r[3])
+}
+
+fn center(ix: &AppInteractions, id: &str) -> (f64, f64) {
+    let (x, y, w, h) = rect(ix, id);
+    (x + w / 2.0, y + h / 2.0)
+}
+
+fn tap(ix: &mut AppInteractions, id: &str) -> String {
+    let (x, y) = center(ix, id);
+    ix.tap(x, y).last_action()
+}
+
+fn state(ix: &mut AppInteractions) -> Value {
+    serde_json::from_str(&ix.ui_state_json()).expect("ui state parses")
+}
+
+fn geometry(ix: &mut AppInteractions) -> Value {
+    state(ix)["geometry"].clone()
+}
+
+fn register_test_font(ix: &mut AppInteractions) {
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../assets/fonts/Phosphor.ttf"
+    ))
+    .expect("repo test font readable");
+    ix.set_font_bytes("Switzer-Regular.ttf".to_string(), bytes)
+        .expect("font registers");
+}
+
+/// A representative desktop base at the REAL frame coordinates: sidebar
+/// column, main background bands, home pill, welcome headline, and the
+/// painted composer card cluster (card, placeholder, chip label + chevron,
+/// send) — the node shapes the compose-time layout surgery classifies.
+fn representative_desktop_base() -> String {
+    r#"{
+      "version": 0,
+      "frame": {
+        "revision": 1,
+        "logical_width": 1920,
+        "logical_height": 1080,
+        "display_width": 1920,
+        "display_height": 1080,
+        "ts_ns": 0,
+        "nodes": [
+          {"type": "clear", "color_rgba": [241, 241, 234, 255]},
+          {"type": "rounded_rect", "x": 0, "y": 0, "width": 256, "height": 1080, "radius": 0, "color_rgba": [241, 241, 234, 255], "z_index": 1},
+          {"type": "text", "text": "Nomic.", "x": 12, "y": 8, "font_family": "Switzer", "font_size_px": 16, "color_rgba": [38, 43, 39, 255], "z_index": 2},
+          {"type": "rect", "x": 256, "y": 0, "width": 1664, "height": 1080, "color_rgba": [250, 250, 249, 255], "z_index": 3},
+          {"type": "rounded_rect", "x": 276, "y": 10, "width": 111, "height": 32, "radius": 16, "color_rgba": [255, 255, 255, 255], "z_index": 4},
+          {"type": "text", "text": "Home", "x": 312, "y": 16, "font_family": "Switzer", "font_size_px": 14, "color_rgba": [38, 43, 39, 255], "z_index": 5},
+          {"type": "text", "text": "Welcome fellow, nice to see you. What\u2019s new?", "x": 844, "y": 424, "font_family": "Switzer", "font_size_px": 24, "color_rgba": [38, 43, 39, 255], "z_index": 6},
+          {"type": "shadow", "x": 790, "y": 488, "width": 596, "height": 92, "radius": 16, "color_rgba": [38, 43, 39, 40], "blur_radius": 18, "z_index": 7},
+          {"type": "rounded_rect", "x": 790, "y": 488, "width": 596, "height": 92, "radius": 16, "color_rgba": [255, 255, 255, 255], "z_index": 8},
+          {"type": "text", "text": "Ask Nomic anything...", "x": 802, "y": 500, "font_family": "Switzer", "font_size_px": 16, "color_rgba": [163, 163, 154, 255], "z_index": 9},
+          {"type": "text", "text": "Sonnet 4.5", "x": 1230, "y": 542, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 10},
+          {"type": "image", "image_id": "chevron", "x": 1308, "y": 549, "width": 11, "height": 6, "z_index": 11},
+          {"type": "rounded_rect", "x": 1342, "y": 536, "width": 32, "height": 32, "radius": 16, "color_rgba": [230, 239, 230, 255], "z_index": 12}
+        ]
+      }
+    }"#
+    .to_string()
+}
+
+/// The mobile base: header, welcome, and the painted card cluster at the
+/// real mobile coordinates (card 16,356 358x92).
+fn representative_mobile_base() -> String {
+    r#"{
+      "version": 0,
+      "frame": {
+        "revision": 1,
+        "logical_width": 390,
+        "logical_height": 844,
+        "display_width": 390,
+        "display_height": 844,
+        "ts_ns": 0,
+        "nodes": [
+          {"type": "clear", "color_rgba": [250, 250, 249, 255]},
+          {"type": "text", "text": "Welcome fellow, nice to see you. What\u2019s new?", "x": 16, "y": 316, "font_family": "Switzer", "font_size_px": 16, "color_rgba": [38, 43, 39, 255], "z_index": 1, "max_width_px": 358},
+          {"type": "rounded_rect", "x": 16, "y": 356, "width": 358, "height": 92, "radius": 18, "color_rgba": [255, 255, 255, 255], "z_index": 2},
+          {"type": "text", "text": "Ask Nomic anything...", "x": 28, "y": 368, "font_family": "Switzer", "font_size_px": 16, "color_rgba": [163, 163, 154, 255], "z_index": 3},
+          {"type": "image", "image_id": "model-icon", "x": 300, "y": 416, "width": 12, "height": 9, "z_index": 4}
+        ]
+      }
+    }"#
+    .to_string()
+}
+
+fn canonical_node(v: &Value) -> Value {
+    let node: luvatrix_scene::SceneNode =
+        serde_json::from_value(v.clone()).expect("node parses through the schema");
+    serde_json::to_value(node).expect("node serializes")
+}
+
+fn composed_nodes(composed: &str) -> Vec<Value> {
+    serde_json::from_str::<Value>(composed).expect("composed document parses")["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+// ── construction and the real-frame control set ─────────────────────────────
+
+#[test]
+fn unknown_frame_fails_closed() {
+    assert!(AppInteractions::new_native("watchos").is_err());
+}
+
+#[test]
+fn commissioned_controls_exist_on_both_frames() {
+    let mobile_ids: Vec<String> = mobile().control_ids();
+    for id in [
+        "hamburger",
+        "home-pill",
+        "composer-input",
+        "plus",
+        "integrations",
+        "model",
+        "send",
+    ] {
+        assert!(mobile_ids.iter().any(|c| c == id), "mobile missing {id}");
+    }
+    let desktop_ids: Vec<String> = desktop().control_ids();
+    for id in [
+        "home-pill",
+        "sidebar-search",
+        "collapse",
+        "new-session",
+        "drive",
+        "workflows",
+        "past-rows",
+        "profile",
+        "composer-input",
+        "plus",
+        "integrations",
+        "model",
+        "send",
+    ] {
+        assert!(desktop_ids.iter().any(|c| c == id), "desktop missing {id}");
+    }
+}
+
+#[test]
+fn the_composer_card_keeps_symmetric_side_margins_on_both_frames() {
+    // The painted card rects, measured from the real frames: desktop
+    // 790,488 596x92 (centered in the 256..1920 content column); mobile
+    // 16,356 358x92 (16px margins both sides). The 11:1x review asked to
+    // check the phone's right edge: the margins must be >= 12px and
+    // symmetric within the content column on BOTH frames.
+    for (mut ix, frame_w) in [(mobile(), 390.0), (desktop(), 1920.0)] {
+        let content_left = geometry(&mut ix)["sidebarRight"].as_f64().unwrap();
+        let (card_x, _, card_w, _) = rect(&ix, "composer-card");
+        let left = card_x - content_left;
+        let right = frame_w - (card_x + card_w);
+        assert!(left >= 12.0, "frame {frame_w}: left margin {left}");
+        assert!(right >= 12.0, "frame {frame_w}: right margin {right}");
+        assert!(
+            (left - right).abs() <= 4.0,
+            "frame {frame_w}: margins not symmetric: {left} vs {right}"
+        );
+    }
+}
+
+// ── hit-testing ──────────────────────────────────────────────────────────────
+
+#[test]
+fn hit_testing_maps_real_frame_points_to_controls() {
+    let m = mobile();
+    assert_eq!(m.hit_test(20.0, 25.0).as_deref(), Some("hamburger"));
+    assert_eq!(m.hit_test(100.0, 28.0).as_deref(), Some("home-pill"));
+    assert_eq!(m.hit_test(190.0, 380.0).as_deref(), Some("composer-input"));
+    assert_eq!(m.hit_test(44.0, 420.0).as_deref(), Some("plus"));
+    assert_eq!(m.hit_test(80.0, 420.0).as_deref(), Some("integrations"));
+    // The mobile model affordance sits at the PAINTED icon (300,416), not
+    // blank space — the 11:1x port correction.
+    assert_eq!(m.hit_test(307.0, 418.0).as_deref(), Some("model"));
+    assert_eq!(m.hit_test(345.0, 420.0).as_deref(), Some("send"));
+    assert_eq!(m.hit_test(195.0, 200.0), None);
+
+    let d = desktop();
+    assert_eq!(d.hit_test(330.0, 26.0).as_deref(), Some("home-pill"));
+    assert_eq!(d.hit_test(200.0, 26.0).as_deref(), Some("sidebar-search"));
+    assert_eq!(d.hit_test(230.0, 26.0).as_deref(), Some("collapse"));
+    assert_eq!(d.hit_test(128.0, 66.0).as_deref(), Some("new-session"));
+    assert_eq!(d.hit_test(128.0, 95.0).as_deref(), Some("drive"));
+    assert_eq!(d.hit_test(128.0, 124.0).as_deref(), Some("workflows"));
+    assert_eq!(d.hit_test(1087.0, 510.0).as_deref(), Some("composer-input"));
+    assert_eq!(d.hit_test(818.0, 552.0).as_deref(), Some("plus"));
+    assert_eq!(d.hit_test(930.0, 552.0).as_deref(), Some("integrations"));
+    assert_eq!(d.hit_test(1276.0, 552.0).as_deref(), Some("model"));
+    assert_eq!(d.hit_test(1358.0, 552.0).as_deref(), Some("send"));
+    assert_eq!(d.hit_test(128.0, 690.0).as_deref(), Some("past-rows"));
+}
+
+// ── composer: focus, typing, submit ─────────────────────────────────────────
+
+#[test]
+fn composer_focus_and_typing_flow_through_the_state_machine() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    assert_eq!(tap(&mut m, "composer-input"), "focus");
+    assert_eq!(state(&mut m)["focus"], "composer");
+
+    m.insert_text("What can Nomic do?".to_string());
+    assert_eq!(state(&mut m)["text"], "What can Nomic do?");
+    assert_eq!(state(&mut m)["lastAction"], "type");
+
+    m.blur_composer();
+    assert_eq!(state(&mut m)["focus"], Value::Null);
+    assert_eq!(state(&mut m)["text"], "What can Nomic do?");
+}
+
+#[test]
+fn submit_blocked_when_composer_is_empty() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    tap(&mut m, "composer-input");
+    assert_eq!(m.submit().last_action(), "submit-blocked-empty");
+    assert_eq!(state(&mut m)["thread"].as_array().map(Vec::len), Some(0));
+}
+
+#[test]
+fn submit_appends_user_and_stub_reply_to_the_thread() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    tap(&mut m, "composer-input");
+    m.insert_text("What can Nomic do?".to_string());
+    assert_eq!(m.submit().last_action(), "submit:What can Nomic do?");
+
+    let thread = state(&mut m)["thread"].as_array().unwrap().clone();
+    assert_eq!(thread.len(), 2);
+    assert_eq!(thread[0]["role"], "user");
+    assert_eq!(thread[0]["text"], "What can Nomic do?");
+    assert_eq!(thread[1]["role"], "assistant");
+    assert_eq!(state(&mut m)["text"], "");
+
+    m.insert_text("Second message".to_string());
+    assert_eq!(m.submit().last_action(), "submit:Second message");
+    assert_eq!(state(&mut m)["thread"].as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn send_button_submits_and_blocks_like_enter() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(tap(&mut d, "send"), "submit-blocked-empty");
+    tap(&mut d, "composer-input");
+    d.insert_text("Desktop hello".to_string());
+    assert_eq!(tap(&mut d, "send"), "submit:Desktop hello");
+    assert_eq!(state(&mut d)["thread"].as_array().unwrap().len(), 2);
+}
+
+// ── menu states ──────────────────────────────────────────────────────────────
+
+#[test]
+fn menus_open_select_and_close_on_both_frames() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    assert_eq!(tap(&mut m, "plus"), "menu-open:plus");
+    assert_eq!(state(&mut m)["menu"], "plus");
+    let options = state(&mut m)["menuOptions"].as_array().unwrap().clone();
+    assert!(options.len() >= 3);
+
+    let rect = options[0].clone();
+    let outcome = m.tap(
+        rect["x"].as_f64().unwrap() + rect["width"].as_f64().unwrap() / 2.0,
+        rect["y"].as_f64().unwrap() + rect["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        format!("menu-select:plus:{}", rect["label"].as_str().unwrap())
+    );
+    assert_eq!(state(&mut m)["menu"], Value::Null);
+    assert_eq!(state(&mut m)["selection"]["plus"], rect["label"]);
+
+    assert_eq!(tap(&mut m, "hamburger"), "menu-open:hamburger");
+    assert_eq!(tap(&mut m, "home-pill"), "menu-open:home-pill");
+
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(tap(&mut d, "integrations"), "menu-open:integrations");
+    assert_eq!(tap(&mut d, "model"), "menu-open:model");
+}
+
+#[test]
+fn model_selection_keeps_the_painted_chevron_and_updates_the_label() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "model");
+    let options = state(&mut d)["menuOptions"].as_array().unwrap().clone();
+    let opus = options
+        .iter()
+        .find(|o| o["label"] == "Opus 4.5")
+        .expect("Opus option exists")
+        .clone();
+    d.tap(
+        opus["x"].as_f64().unwrap() + opus["width"].as_f64().unwrap() / 2.0,
+        opus["y"].as_f64().unwrap() + opus["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(state(&mut d)["selection"]["model"], "Opus 4.5");
+
+    let chip = geometry(&mut d)["chip"].clone();
+    // The chip label mask stops BEFORE the painted chevron (1308,549):
+    // the real art keeps its chevron — the 11:1x defect-3b correction.
+    assert!(
+        chip["x"].as_f64().unwrap() + chip["width"].as_f64().unwrap() <= 1308.0,
+        "chip mask {chip:?} covers the painted chevron"
+    );
+
+    let nodes: Value = serde_json::from_str(&d.overlay_nodes_json()).unwrap();
+    let texts: Vec<&str> = nodes
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n.get("text").and_then(Value::as_str))
+        .collect();
+    assert!(
+        texts.contains(&"Opus 4.5"),
+        "chip label in overlays: {nodes}"
+    );
+}
+
+// ── desktop sidebar: search, collapse, new session, items, rows ─────────────
+
+#[test]
+fn sidebar_search_opens_types_and_closes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(tap(&mut d, "sidebar-search"), "search-open");
+    assert!(state(&mut d)["searchOpen"].as_bool().unwrap());
+
+    d.insert_text("invoice".to_string());
+    assert_eq!(state(&mut d)["search"], "invoice");
+
+    assert_eq!(tap(&mut d, "sidebar-search"), "search-close");
+    let s = state(&mut d);
+    assert_eq!(s["search"], Value::Null);
+    assert!(!s["searchOpen"].as_bool().unwrap());
+}
+
+#[test]
+fn collapse_recenters_the_main_column_into_the_reclaimed_width() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(tap(&mut d, "collapse"), "sidebar-collapse");
+    assert!(state(&mut d)["collapsed"].as_bool().unwrap());
+
+    // Genuine re-layout, not a painted shade: the composed document hides
+    // the sidebar nodes, shifts the main column LEFT by half the sidebar
+    // (256/2 = 128) so the reclaimed width splits evenly, and extends the
+    // main background bands to the full frame.
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let texts: Vec<&str> = nodes
+        .iter()
+        .filter_map(|n| n.get("text").and_then(Value::as_str))
+        .collect();
+    assert!(!texts.contains(&"Nomic."), "sidebar logo hidden");
+
+    let home: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n.get("text") == Some(&Value::from("Home")))
+        .collect();
+    assert_eq!(home.len(), 1);
+    let home_x = home[0]["x"].as_f64().unwrap();
+    assert_eq!(home_x, 312.0 - 128.0, "home pill text recenters by -128");
+
+    // The main background band extends to the full frame so no beige band
+    // survives on the left.
+    let band = nodes
+        .iter()
+        .find(|n| n["type"] == "rect" && n["height"] == 1080.0)
+        .expect("main background band");
+    assert_eq!(band["x"], 0.0);
+    assert_eq!(band["width"], 1920.0);
+
+    // Sidebar controls are inactive while collapsed.
+    assert_eq!(d.hit_test(128.0, 66.0), None);
+    assert_eq!(d.hit_test(128.0, 690.0), None);
+
+    // The re-expand affordance works and restores the layout.
+    let expand = geometry(&mut d)["expand"].clone();
+    let outcome = d.tap(
+        expand["x"].as_f64().unwrap() + expand["width"].as_f64().unwrap() / 2.0,
+        expand["y"].as_f64().unwrap() + expand["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(outcome.last_action(), "sidebar-reexpand");
+    assert!(!state(&mut d)["collapsed"].as_bool().unwrap());
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    let home: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n.get("text") == Some(&Value::from("Home")))
+        .collect();
+    assert_eq!(home[0]["x"].as_f64().unwrap(), 312.0, "home restores");
+}
+
+#[test]
+fn new_session_clears_the_thread_and_focuses_the_composer() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "composer-input");
+    d.insert_text("hello".to_string());
+    d.submit();
+    assert_eq!(state(&mut d)["thread"].as_array().unwrap().len(), 2);
+
+    assert_eq!(tap(&mut d, "new-session"), "select:new-session");
+    let s = state(&mut d);
+    assert_eq!(s["thread"].as_array().unwrap().len(), 0);
+    assert_eq!(s["text"], "");
+    assert_eq!(s["focus"], "composer");
+}
+
+#[test]
+fn sidebar_items_and_past_rows_select_with_visible_highlights() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(tap(&mut d, "drive"), "select:drive");
+    assert_eq!(tap(&mut d, "workflows"), "select:workflows");
+    assert_eq!(tap(&mut d, "profile"), "select:profile");
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["drive"], true);
+    assert_eq!(s["selection"]["workflows"], true);
+    assert_eq!(s["selection"]["profile"], true);
+
+    let (rx, ry, rw, _) = rect(&d, "past-rows");
+    let outcome = d.tap(rx + rw / 2.0, ry + 3.0 * 29.0 + 10.0);
+    assert_eq!(outcome.last_action(), "select-row:3");
+    assert_eq!(state(&mut d)["selection"]["past-row"], 3);
+}
+
+// ── the real-chat layout (11:1x requirement 2) ──────────────────────────────
+
+#[test]
+fn sending_docks_the_composer_and_hides_the_welcome_headline() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+
+    // At rest the welcome headline renders and the composer sits mid-frame.
+    let at_rest = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    assert!(at_rest.iter().any(|n| n
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .starts_with("Welcome fellow")));
+
+    tap(&mut d, "composer-input");
+    d.insert_text("hello".to_string());
+    d.submit();
+
+    let g = geometry(&mut d);
+    assert!(g["docked"].as_bool().unwrap(), "docked after first send");
+    let (_, card_y, _, card_h) = rect(&d, "composer-card");
+    let dock_top = g["dockTop"].as_f64().unwrap();
+    assert!(dock_top > card_y, "dock target below the resting card");
+    assert!(
+        dock_top + card_h <= 1080.0 - 64.0,
+        "docked card keeps a bottom margin: {dock_top} + {card_h} > {}",
+        1080.0 - 64.0
+    );
+
+    let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+    // The welcome headline is gone.
+    assert!(!nodes.iter().any(|n| n
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .starts_with("Welcome fellow")));
+    // The painted card moved with the dock (the real card art re-positions).
+    let card_node = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["width"] == 596.0 && n["radius"] == 16.0)
+        .expect("painted card node");
+    assert_eq!(card_node["y"].as_f64().unwrap(), dock_top);
+    // The placeholder art moved with the card.
+    let placeholder = nodes
+        .iter()
+        .find(|n| n.get("text").and_then(|v| v.as_str()) == Some("Ask Nomic anything..."))
+        .expect("placeholder moved with the card");
+    assert_eq!(
+        placeholder["y"].as_f64().unwrap(),
+        500.0 + (dock_top - 488.0)
+    );
+
+    // Hit-testing follows the dock: the composer control now lives at the
+    // docked position, and the resting position is dead.
+    assert_eq!(
+        d.hit_test(1087.0, dock_top + 24.0).as_deref(),
+        Some("composer-input")
+    );
+    assert_eq!(d.hit_test(1087.0, 510.0), None);
+}
+
+#[test]
+fn the_thread_fills_the_main_column_above_the_docked_composer_on_both_frames() {
+    for (frame, base) in [
+        ("mobile", representative_mobile_base()),
+        ("desktop", representative_desktop_base()),
+    ] {
+        let mut ix = AppInteractions::new(frame.to_string()).unwrap();
+        register_test_font(&mut ix);
+        tap(&mut ix, "composer-input");
+        ix.insert_text("What can Nomic do?".to_string());
+        ix.submit();
+        ix.insert_text("Second message".to_string());
+        ix.submit();
+        assert_eq!(
+            state(&mut ix)["thread"].as_array().unwrap().len(),
+            4,
+            "{frame}"
+        );
+
+        let g = geometry(&mut ix);
+        let (card_x, _, card_w, _) = rect(&ix, "composer-card");
+        let dock_top = g["dockTop"].as_f64().unwrap();
+        let column_x = g["thread"]["x"].as_f64().unwrap();
+        let column_w = g["thread"]["width"].as_f64().unwrap();
+
+        // Requirement 1: bubbles match the painted card's left AND right
+        // edges EXACTLY — asserted on every bubble rect, not a container.
+        assert_eq!(column_x, card_x, "{frame}: thread x != card x");
+        assert_eq!(column_w, card_w, "{frame}: thread width != card width");
+        let bubbles = g["bubbles"].as_array().unwrap();
+        assert_eq!(bubbles.len(), 4, "{frame}: bubble count");
+        for (i, b) in bubbles.iter().enumerate() {
+            let x = b["x"].as_f64().unwrap();
+            let w = b["width"].as_f64().unwrap();
+            assert_eq!(x, card_x, "{frame}: bubble {i} left edge != card left edge");
+            assert_eq!(
+                x + w,
+                card_x + card_w,
+                "{frame}: bubble {i} right edge {} != card right edge {}",
+                x + w,
+                card_x + card_w
+            );
+            let y = b["y"].as_f64().unwrap();
+            let h = b["height"].as_f64().unwrap();
+            // Requirement 2: the thread sits ABOVE the docked composer,
+            // below the header.
+            assert!(
+                y >= g["threadTop"].as_f64().unwrap() - 0.5,
+                "{frame}: bubble {i} above thread top"
+            );
+            assert!(
+                y + h <= dock_top - 8.0,
+                "{frame}: bubble {i} bottom {} overlaps the docked card top {dock_top}",
+                y + h
+            );
+        }
+        // Never under the sidebar (desktop 256; mobile has none).
+        assert!(
+            column_x >= g["sidebarRight"].as_f64().unwrap() - 0.5,
+            "{frame}: under sidebar"
+        );
+
+        // Requirement 2, node level on the real base: the welcome hides
+        // and the painted card docks on BOTH frames.
+        let composed = ix.compose(base.clone()).unwrap();
+        let nodes = composed_nodes(&composed);
+        assert!(
+            !nodes.iter().any(|n| {
+                n.get("text")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("")
+                    .starts_with("Welcome fellow")
+            }),
+            "{frame}: welcome headline still renders after a send"
+        );
+        let card_w = ix.control_rect("composer-card".to_string()).unwrap()[2];
+        let card_node = nodes
+            .iter()
+            .find(|n| n["type"] == "rounded_rect" && n["width"] == card_w)
+            .unwrap_or_else(|| panic!("{frame}: painted card node missing"));
+        assert_eq!(
+            card_node["y"].as_f64().unwrap(),
+            dock_top,
+            "{frame}: painted card docks at dockTop"
+        );
+    }
+}
+
+// ── composition: at-rest pixels untouched, overlays ride on top ─────────────
+
+#[test]
+fn compose_at_rest_leaves_the_base_frame_untouched() {
+    let mut d = desktop();
+    let base = representative_desktop_base();
+    let composed = d.compose(base.clone()).expect("compose at rest");
+    let base_count = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .len();
+    let composed_nodes = composed_nodes(&composed);
+    assert_eq!(
+        composed_nodes.len(),
+        base_count,
+        "no overlays and no surgery at rest — the at-rest checksum is the base frame's"
+    );
+    assert_eq!(d.overlay_nodes_json(), "[]");
+    let base_nodes: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    for (i, node) in base_nodes.iter().enumerate() {
+        assert_eq!(
+            canonical_node(&composed_nodes[i]),
+            canonical_node(node),
+            "at-rest node {i} identical through the schema — the render is the base's"
+        );
+    }
+}
+
+#[test]
+fn compose_keeps_every_surviving_base_node_in_order() {
+    use std::collections::HashSet;
+
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "composer-input");
+    d.insert_text("hello".to_string());
+    d.submit();
+
+    let dock_top = geometry(&mut d)["dockTop"].as_f64().unwrap();
+    let dock_shift = dock_top - 488.0;
+
+    let base = representative_desktop_base();
+    let base_nodes: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let nodes = composed_nodes(&d.compose(base).unwrap());
+
+    // The welcome headline is the only removed node; every other base node
+    // survives — at rest position or moved by the dock layout, never dropped.
+    let survivors: Vec<&Value> = base_nodes
+        .iter()
+        .filter(|n| {
+            !n.get("text")
+                .and_then(|t| t.as_str())
+                .unwrap_or("")
+                .starts_with("Welcome fellow")
+        })
+        .collect();
+
+    let mut present: HashSet<String> = nodes
+        .iter()
+        .map(|n| canonical_node(n).to_string())
+        .collect();
+    for survivor in &survivors {
+        let resting = canonical_node(survivor).to_string();
+        let mut moved = serde_json::from_value::<luvatrix_scene::SceneNode>((**survivor).clone())
+            .expect("survivor parses");
+        // The dock shift is the only y translation; x is untouched (no
+        // collapse in this test).
+        match &mut moved {
+            luvatrix_scene::SceneNode::Text { y, .. }
+            | luvatrix_scene::SceneNode::Rect { y, .. }
+            | luvatrix_scene::SceneNode::RoundedRect { y, .. }
+            | luvatrix_scene::SceneNode::Shadow { y, .. }
+            | luvatrix_scene::SceneNode::Image { y, .. } => *y += dock_shift,
+            luvatrix_scene::SceneNode::Circle { cy, .. } => *cy += dock_shift,
+            luvatrix_scene::SceneNode::ShaderRect { y, .. } => *y += dock_shift,
+            luvatrix_scene::SceneNode::Clear { .. } => {}
+        }
+        // The same canonical form as `present` holds (value-map key order,
+        // not struct declaration order).
+        let moved_json = serde_json::to_value(&moved).unwrap().to_string();
+        assert!(
+            present.remove(&resting) || present.remove(&moved_json),
+            "base node {:?} missing from the composed frame (resting or docked)",
+            survivor["type"]
+        );
+    }
+
+    // Everything unmatched is an overlay, and overlays sit above the art.
+    assert_eq!(
+        present.len(),
+        nodes.len() - survivors.len(),
+        "every non-overlay node is a matched base survivor"
+    );
+    for node in &nodes {
+        if present.contains(&canonical_node(node).to_string()) {
+            if let Some(z) = node.get("z_index").and_then(Value::as_i64) {
+                assert!(z >= 9000, "overlay z {z} must sit above the art");
+            }
+        }
+    }
+}
+
+#[test]
+fn compose_fails_closed_on_an_invalid_base_document() {
+    let mut d = desktop();
+    assert!(d.compose_native("{ not json").is_err());
+}
