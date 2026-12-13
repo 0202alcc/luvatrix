@@ -842,6 +842,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "luvatrix-ios-shell"
+version = "0.1.0"
+dependencies = [
+ "luvatrix-runtime",
+ "luvatrix-scene",
+ "serde_json",
+ "winit",
+]
+
+[[package]]
 name = "luvatrix-matrix"
 version = "0.1.0"
 dependencies = [

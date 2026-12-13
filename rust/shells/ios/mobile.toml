@@ -1,0 +1,24 @@
+# cargo-mobile2 project template for the Luvatrix iOS scene shell
+# (RUST-10 / M2, resolved decision D5: cargo-mobile2 + thin Xcode wrapper).
+#
+# Identity template for `cargo mobile2 init --platform ios` regeneration.
+# The committed, CI-buildable wrapper is the XcodeGen project at
+# ios/scene-shell/ (the repo's own XcodeGen precedent — the legacy
+# embedded-Python app under ios/ uses the same shape and stays untouched);
+# this template carries the identity that regeneration must reproduce:
+# app name, bundle id, and the Rust staticlib link target.
+#
+# No secrets, no tokens, no font bytes belong in this file or the
+# generated project (FFL: fonts are app-embedded at build time, never
+# repo-vendored).
+
+[app]
+name = "luvatrix-scene-shell"
+stylized-name = "LuvatrixSceneShell"
+domain = "com.luvatrix.scene-shell"
+wrapper-dir = "../../ios/scene-shell"
+template-pack = "winit"
+
+[ios]
+bundle-id = "com.luvatrix.scene-shell"
+min-sdk-version = "16.0"

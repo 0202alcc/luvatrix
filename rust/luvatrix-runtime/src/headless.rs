@@ -612,11 +612,30 @@ pub(crate) fn request_adapter(
 pub(crate) fn request_device(
     adapter: &wgpu::Adapter,
 ) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
+    let limits = requestable_limits(&adapter.limits());
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("luvatrix runtime device"),
+        required_limits: limits,
         ..Default::default()
     }))
     .map_err(|err: wgpu::RequestDeviceError| RenderError::Wgpu(err.to_string()))
+}
+
+/// The device limits the runtime requests: the wgpu defaults, clamped to
+/// the adapter's supported limits where the defaults exceed them. The
+/// known case is the iOS simulator's Metal adapter capping inter-stage
+/// shader variables at 15 against the default 16 (the RUST-10/M2 platform
+/// quirk the row's stage B anticipated); the scene and text shaders use
+/// at most 5 inter-stage locations, so the clamp changes nothing on any
+/// adapter that supports the defaults.
+pub(crate) fn requestable_limits(supported: &wgpu::Limits) -> wgpu::Limits {
+    let defaults = wgpu::Limits::default();
+    wgpu::Limits {
+        max_inter_stage_shader_variables: defaults
+            .max_inter_stage_shader_variables
+            .min(supported.max_inter_stage_shader_variables),
+        ..defaults
+    }
 }
 
 pub(crate) fn create_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
@@ -743,4 +762,31 @@ pub(crate) fn uniform_bytes(
 
 pub(crate) fn padded_row_bytes(width: u32) -> u32 {
     (width * 4).div_ceil(256) * 256
+}
+
+#[cfg(test)]
+mod limits_tests {
+    use super::requestable_limits;
+
+    #[test]
+    fn clamps_to_the_adapter_support_on_the_inter_stage_cap() {
+        let supported = wgpu::Limits {
+            max_inter_stage_shader_variables: 15,
+            ..Default::default()
+        };
+        assert_eq!(
+            requestable_limits(&supported).max_inter_stage_shader_variables,
+            15,
+            "the iOS simulator's Metal adapter caps inter-stage variables at 15"
+        );
+    }
+
+    #[test]
+    fn keeps_the_defaults_where_the_adapter_supports_them() {
+        let supported = wgpu::Limits::default();
+        assert_eq!(
+            requestable_limits(&supported).max_inter_stage_shader_variables,
+            supported.max_inter_stage_shader_variables
+        );
+    }
 }

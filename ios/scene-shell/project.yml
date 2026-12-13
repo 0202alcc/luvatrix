@@ -1,0 +1,68 @@
+# Luvatrix iOS scene shell (RUST-10 / M2) — thin Xcode wrapper.
+#
+# XcodeGen spec (the repo's own precedent: the legacy embedded-Python app
+# under ios/project.yml uses the same shape and stays untouched by this
+# row). The wrapper links the prebuilt Rust staticlib
+# (rust/target/aarch64-apple-ios-sim/release, built by
+# `cargo build -p luvatrix-ios-shell --lib --release --target
+# aarch64-apple-ios-sim`) and jumps into its exported entry from
+# App/main.swift. Scene bundles ride the app resources as the `scenes/`
+# folder reference (CI stages fixture + assistant bundles there before
+# building).
+#
+# Resolved decision D5: cargo-mobile2 + thin Xcode wrapper. The
+# cargo-mobile2 identity template lives at
+# rust/shells/ios/mobile.toml; this project is the committed buildable.
+#
+# No secrets, no tokens, no font bytes (FFL: fonts are staged into the
+# scene bundles at app build time, never repo-vendored).
+
+name: LuvatrixSceneShell
+options:
+  bundleIdPrefix: com.luvatrix
+  createIntermediateGroups: true
+  deploymentTarget:
+    iOS: "16.0"
+
+settings:
+  base:
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGNING_ALLOWED: "NO"
+    ENABLE_BITCODE: "NO"
+
+targets:
+  LuvatrixSceneShell:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: App
+      - path: Resources/scenes
+        type: folder
+        buildPhase: resources
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Luvatrix Scene Shell
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIRequiresFullScreen: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.luvatrix.scene-shell
+        PRODUCT_NAME: LuvatrixSceneShell
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        LIBRARY_SEARCH_PATHS: "$(PROJECT_DIR)/../../rust/target/aarch64-apple-ios-sim/release"
+        OTHER_LDFLAGS: >-
+          -lluvatrix_ios_shell
+          -framework Metal
+          -framework QuartzCore
+          -framework UIKit
+          -framework CoreGraphics
+          -framework CoreFoundation
+          -framework Foundation
+          -lobjc
+        DEAD_CODE_STRIPPING: "NO"
