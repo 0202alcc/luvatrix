@@ -21,7 +21,7 @@ Usage:
     uv run python tools/figma_parity_gate.py \
         --document path/to/file.json --frame-id 2388:41817 \
         --reference path/to/reference.png [--assets assets.json] \
-        [--engine cpu|rust] [--max-mae 1.3094]
+        [--engine cpu|rust] [--max-mae 2.1197]
 
 The fold-back engine-pair differential (RUST-09) replaces the reference
 comparison with two engine lanes and gates the pairwise MAE:

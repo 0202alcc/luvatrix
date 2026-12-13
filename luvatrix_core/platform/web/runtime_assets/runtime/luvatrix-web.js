@@ -11,6 +11,19 @@ async function main() {
   const cacheKey = Date.now().toString(36);
   const manifest = await fetch(cacheBust("./app_manifest.json", cacheKey), { cache: "no-store" }).then((r) => r.json());
   document.title = manifest.web?.title || manifest.display?.title || manifest.app_id || "Luvatrix";
+
+  // Rust-runtime mode (RUST-12): when the manifest names a scene bundle,
+  // the wasm runtime renders it Python-free behind the D6 fallback
+  // chain — WebGPU first, then WebGL2, and when neither backend exists
+  // this falls through to the existing Pyodide + Canvas2D JS flow below
+  // (the last resort, never deleted, never weakened).
+  if (manifest.scene_runtime) {
+    const rendered = await runSceneRuntime(manifest, canvas, status);
+    if (rendered) {
+      return;
+    }
+  }
+
   const viewport = displayViewportSize();
   const width = viewport.width || manifest.display?.native_width || 1080;
   const height = viewport.height || manifest.display?.native_height || 2400;
@@ -57,6 +70,81 @@ _luvatrix_app.init_browser(
     status.dataset.ready = "true";
   }
   requestAnimationFrame(tick);
+}
+
+// The Rust-runtime path: scene v0 -> wasm -> the stage canvas. Returns
+// true when a wasm lane rendered (WebGPU or WebGL2); false means the D6
+// last resort applies (the default Canvas2D JS flow continues).
+async function runSceneRuntime(manifest, canvas, status) {
+  try {
+    const glue = await import("./runtime/luvatrix-scene-runtime.js");
+    const wasmModule = await import("./wasm/luvatrix_web.js");
+    const backend = glue.detectBackend(wasmModule);
+    if (backend === glue.BACKENDS.CANVAS2D) {
+      status && (status.textContent = "Canvas2D JS renderer (wasm lanes unavailable)");
+      return false;
+    }
+    status && (status.textContent = `wasm ${backend} renderer`);
+    const init = wasmModule.default;
+    await init();
+    const sceneBytes = await glue.fetchBounded(manifest.scene_runtime.scene_url, glue.SCENE_MAX_BYTES);
+    const scene = JSON.parse(new TextDecoder().decode(sceneBytes));
+    const width = scene.frame.display_width || scene.frame.logical_width;
+    const height = scene.frame.display_height || scene.frame.logical_height;
+    canvas.width = width;
+    canvas.height = height;
+    const runtime = await glue.connectSceneRuntime(wasmModule, backend, { width, height });
+    const fonts = await loadSceneFontManifest(manifest);
+    for (const font of fonts) {
+      const bytes = await glue.fetchBounded(font.url, glue.ASSET_MAX_BYTES);
+      await runtime.add_font_bytes(font.name, bytes);
+    }
+    const assets = await collectImageAssets(scene);
+    for (const asset of assets) {
+      const rgba = await glue.fetchImageAssetRgba(asset.url);
+      await runtime.insert_asset(asset.id, rgba.width, rgba.height, rgba.bytes);
+    }
+    await runtime.present_scene(JSON.stringify(scene));
+    const rgba = await runtime.read_rgba();
+    const image = new ImageData(new Uint8ClampedArray(rgba), width, height);
+    const ctx = canvas.getContext("2d");
+    ctx.putImageData(image, 0, 0);
+    if (status) {
+      status.textContent = `wasm ${backend} renderer | adapter ${runtime.adapter_name()}`;
+      status.dataset.ready = "true";
+    }
+    return true;
+  } catch (error) {
+    console.error(error);
+    status && (status.textContent = `wasm renderer failed (${error.message || error}); Canvas2D JS renderer fallback`);
+    return false;
+  }
+}
+
+async function loadSceneFontManifest(manifest) {
+  try {
+    const fonts = await fetch(cacheBust(manifest.scene_runtime.fonts_url, "fonts"), { cache: "no-store" });
+    if (!fonts.ok) {
+      return [];
+    }
+    return await fonts.json();
+  } catch {
+    return [];
+  }
+}
+
+// Scene image nodes reference app asset ids; collect the same-origin URLs
+// the bundle ships (the emitted scene uses relative asset paths).
+async function collectImageAssets(scene) {
+  const seen = new Set();
+  const assets = [];
+  for (const node of scene.frame.nodes || []) {
+    if (node.type === "image" && node.image_id && !seen.has(node.image_id)) {
+      seen.add(node.image_id);
+      assets.push({ id: node.image_id, url: `./app/${node.image_id}` });
+    }
+  }
+  return assets;
 }
 
 function displayViewportSize() {

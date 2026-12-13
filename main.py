@@ -102,6 +102,25 @@ def _warn_if_not_free_threaded():
         )
 
 
+def _resolve_scene_runtime(args) -> Path | None:
+    """Resolve the Rust-runtime scene bundle for build-web/serve-web: an
+    explicit `--scene` path wins; otherwise, with `--rust-runtime`, the
+    app's emitted bundle is discovered (`generated/scene.json` then
+    `scene.json`); without the flag there is no rust mode at all."""
+    if not getattr(args, "rust_runtime", False):
+        return None
+    if args.scene is not None:
+        return args.scene
+    app_dir = Path(args.app_dir)
+    for candidate in ("generated/scene.json", "scene.json"):
+        if (app_dir / candidate).exists():
+            return app_dir / candidate
+    raise FileNotFoundError(
+        f"no scene bundle found under {app_dir} (the rust-runtime mode ships a scene v0 "
+        "document; pass --scene or emit one via the figma scene backend)"
+    )
+
+
 def _run_web_shortcut(app_dir: Path, host: str | None, port: int | None) -> None:
     resolved_app_dir = app_dir.resolve()
     app_dev_server = resolved_app_dir / "dev_web.py"
@@ -274,11 +293,15 @@ def main() -> None:
     build_web = subparsers.add_parser("build-web", help="Build a static browser-side web app")
     build_web.add_argument("app_dir", type=Path, help="Path to the app directory (containing app.toml)")
     build_web.add_argument("--out", type=Path, required=True, help="Output directory for static web files")
+    build_web.add_argument("--rust-runtime", action="store_true", help="Ship the Rust wasm runtime + the scene bundle (renders client-side behind the D6 fallback)")
+    build_web.add_argument("--scene", type=Path, default=None, help="Scene v0 bundle to ship (default: discover generated/scene.json then scene.json in the app dir)")
 
     serve_web = subparsers.add_parser("serve-web", help="Build and serve a browser-side web app")
     serve_web.add_argument("app_dir", type=Path, help="Path to the app directory (containing app.toml)")
     serve_web.add_argument("--host", default="127.0.0.1", help="Host interface to bind. Default: 127.0.0.1.")
     serve_web.add_argument("--port", type=int, default=8765, help="HTTP port to bind. Default: 8765.")
+    serve_web.add_argument("--rust-runtime", action="store_true", help="Ship the Rust wasm runtime + the scene bundle (renders client-side behind the D6 fallback)")
+    serve_web.add_argument("--scene", type=Path, default=None, help="Scene v0 bundle to ship (default: discover generated/scene.json then scene.json in the app dir)")
 
     run_shortcut = subparsers.add_parser("run", help="Run a Luvatrix shortcut command")
     run_shortcut.add_argument("target", choices=["web"], help="Runtime target to launch")
@@ -374,14 +397,18 @@ def main() -> None:
     if args.command == "build-web":
         from luvatrix_core.platform.web.build import build_web_app
 
-        result = build_web_app(args.app_dir, args.out)
+        scene_runtime = _resolve_scene_runtime(args)
+        result = build_web_app(args.app_dir, args.out, scene_runtime=scene_runtime)
         print(f"[luvatrix] Built browser-side web app: {result.out_dir}")
+        if result.scene_runtime_mode == "rust":
+            print("[luvatrix] Rust-runtime mode: wasm + scene bundle shipped")
         return
 
     if args.command == "serve-web":
         from luvatrix_core.platform.web.server import serve_web_app
 
-        serve_web_app(args.app_dir, host=args.host, port=args.port)
+        scene_runtime = _resolve_scene_runtime(args)
+        serve_web_app(args.app_dir, host=args.host, port=args.port, scene_runtime=scene_runtime)
         return
 
     if args.command == "run":

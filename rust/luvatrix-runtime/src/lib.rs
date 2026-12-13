@@ -37,6 +37,8 @@ pub mod windowed;
 pub use batch::{DrawSegment, SceneBatch, MAX_INSTANCES};
 pub use checksum::fnv1a64;
 pub use error::RenderError;
+#[cfg(target_arch = "wasm32")]
+pub use headless::take_wasm_uncaptured_error;
 pub use headless::{CacheStats, HeadlessRenderer};
 pub use images::{AssetTable, ImageAsset, TexturedQuad};
 pub use interactions::{
