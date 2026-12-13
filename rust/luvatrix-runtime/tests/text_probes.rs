@@ -720,3 +720,51 @@ fn color_and_weight_flow_through_the_layout() {
     assert_eq!(layout.glyphs()[0].source, "ProbeFamily-Bold.ttf");
     let _ = Rgba(0, 0, 0, 255); // color is asserted on the GPU lane
 }
+
+// ---------------------------------------------------------------------------
+// Box truncation (Alec's Dec 12 defect: session titles run into the
+// timestamps) — the ellipsis clamp, test-first
+// ---------------------------------------------------------------------------
+
+#[test]
+fn text_line_exceeding_its_clamp_box_truncates_with_an_ellipsis() {
+    // A long single-line title in a narrow clamp box: the shaped line must
+    // clamp to the box and end with the ellipsis glyph, mirroring the
+    // Figma textAutoResize truncation the design shows.
+    let mut library = probe_library();
+    let long_title = "Write a thesis statement for your agreement".to_string();
+    let node = text_spec(&long_title, 0.0, 0.0).size(14.0).box_w(220.0).build();
+    let layout = layout(&node, &mut library);
+
+    assert_eq!(layout.lines().len(), 1, "one shaped line");
+    let line = &layout.lines()[0];
+    assert!(
+        line.width <= 220.0,
+        "the clamped line stays inside the box: {}",
+        line.width
+    );
+    assert!(
+        line.text.ends_with('\u{2026}'),
+        "the truncated line ends with the ellipsis: {:?}",
+        line.text
+    );
+    assert!(
+        line.text.len() < long_title.len(),
+        "the line actually truncated: {:?}",
+        line.text
+    );
+}
+
+#[test]
+fn text_line_within_its_clamp_box_is_never_truncated() {
+    // A short line inside its box must render byte-identically to the
+    // no-box case (the clamp only engages on overflow).
+    let mut library = probe_library();
+    let short = "Energy Efficient Architecture".to_string();
+    let with_box = layout(&text_spec(&short, 0.0, 0.0).size(14.0).box_w(400.0).build(), &mut library);
+    let without_box = layout(&text_spec(&short, 0.0, 0.0).size(14.0).build(), &mut library);
+    assert_eq!(
+        with_box.lines()[0].text, without_box.lines()[0].text,
+        "an inside-the-box line is untouched"
+    );
+}
