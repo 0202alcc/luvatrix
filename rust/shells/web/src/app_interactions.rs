@@ -334,7 +334,9 @@ const MOBILE_SPEC: FrameSpec = FrameSpec {
     header_bottom: 56.0,
     dock_bottom_margin: 84.0,
     card: (16.0, 356.0, 358.0, 92.0),
-    chip_rect: (278.0, 400.0, 56.0, 24.0),
+    // The label mask covers the painted model icon fully (the icon spans
+    // y 416..425) and stops short of the send circle at x=330.
+    chip_rect: (278.0, 398.0, 52.0, 30.0),
     expand_rect: (4.0, 12.0, 26.0, 26.0),
     controls: MOBILE_CONTROLS,
 };
