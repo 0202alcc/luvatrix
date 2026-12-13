@@ -500,9 +500,13 @@ def _clamp_row_titles_before_same_row_siblings(nodes: list[Any]) -> list[Any]:
 
     The rule: for a text node carrying a clamp box, a same-row text sibling
     (small, ≤ 40px wide, starting inside the declared box, vertically
-    overlapping) clamps the box to ``sibling.x - title.x - 8`` (the design's
-    gap) — the same truncation point the reference shows. The sibling's own
-    box is never touched, and unclamped layouts are unchanged.
+    overlapping) clamps the box to ``sibling.x - title.x - 22`` — the gap
+    is calibrated to the reference's own truncation point: the design's
+    titles end ~14px of ink before the timestamp ink (207 vs 221), and the
+    ellipsis/trailing-glyph ink overhangs the advance-based cut by ~10px
+    at 13px Switzer, so a 22px advance gap reproduces the reference's cut
+    exactly. The sibling's own box is never touched, and unclamped layouts
+    are unchanged.
     """
     from dataclasses import replace as _replace
 
@@ -527,7 +531,7 @@ def _clamp_row_titles_before_same_row_siblings(nodes: list[Any]) -> list[Any]:
             )
             if not row_overlap:
                 continue
-            effective = sibling.x - title.x - 8.0
+            effective = sibling.x - title.x - 22.0
             if effective < 40.0:
                 effective = 40.0
             if effective < float(title.box_width_px):

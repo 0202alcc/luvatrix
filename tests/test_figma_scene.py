@@ -1235,8 +1235,11 @@ class SessionRowClampTests(unittest.TestCase):
             n for n in mapping.frame.nodes if isinstance(n, SceneTextNode) and "thesis" in n.text
         )
         # The effective box ends before the timestamp sibling at x=219 minus
-        # the design's ~8px gap: 219 - 18 - 8 = 193, NOT the declared 294.5.
-        self.assertEqual(title.box_width_px, 193.0)
+        # the reference-calibrated 22px gap: 219 - 18 - 22 = 179, NOT the
+        # declared 294.5 (the gap reproduces the reference's own truncation
+        # point — title ink ends ~14px before the timestamp ink, with ~10px
+        # of trailing-glyph/ellipsis ink overhang past the advance cut).
+        self.assertEqual(title.box_width_px, 179.0)
         self.assertLess(title.x + title.box_width_px, 219.0, "the box never reaches the timestamp")
 
     def test_siblingless_row_inherits_the_component_clamp(self) -> None:
@@ -1283,7 +1286,7 @@ class SessionRowClampTests(unittest.TestCase):
             if isinstance(n, SceneTextNode) and "no timestamp row" in n.text
         )
         self.assertEqual(
-            lonely_title.box_width_px, 193.0,
+            lonely_title.box_width_px, 179.0,
             "the siblingless row inherits the component's effective clamp",
         )
 
