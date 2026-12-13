@@ -1,0 +1,1474 @@
+//! The app-native interaction layer (Alec's Dec 13 port commission): the
+//! commissioned Nomic interactions live in Rust, ship with the code, and
+//! render as scene v0 overlay nodes composed onto the base frame — the
+//! wasm renderer draws them in-canvas. No DOM overlay owns UI behavior.
+//!
+//! What this module owns, per the commission and the 11:1x review
+//! corrections folded in as requirements:
+//! - the REAL Nomic app frames' control rects (mobile 390x844, desktop
+//!   1920x1080), including the painted composer card bounds the thread
+//!   bubbles must match edge-for-edge;
+//! - the interaction state machine: composer focus/typing (the browser
+//!   glue drives a hidden native `<input>` so the iOS soft keyboard and
+//!   IME work), submit (Enter and the send button, blocked when empty),
+//!   a thread with local-echo stub replies, the + / Integrations/MCPs /
+//!   model picker / hamburger / Home pill menus, desktop sidebar search,
+//!   collapse + expand, New session, Drive/Workflows/profile selection,
+//!   and past-session row selection;
+//! - a real-chat layout: once a message is sent the welcome headline
+//!   hides, the painted composer card docks at the bottom (the real card
+//!   nodes re-position), and the thread fills the main column ABOVE the
+//!   composer with bubbles matching the card's left AND right edges
+//!   exactly — never under the sidebar;
+//! - a genuine desktop collapse re-layout: sidebar nodes hide, the main
+//!   column recenters into the reclaimed width (half the sidebar, so the
+//!   freed width splits evenly), and the main background bands extend to
+//!   the full frame — no painted shade;
+//! - the model chip keeps its painted chevron: the label mask stops
+//!   before the real chevron art.
+//!
+//! At rest — no interaction yet — `compose` returns the base frame
+//! unchanged, so the at-rest render and its checksums are the base
+//! scene's (the RUST-09 fixture stays banned from the render path
+//! everywhere). Overlay text is measured with the runtime's own layout
+//! pass when fonts are registered, so drawn text fits the emitted bubble
+//! rects; without fonts a conservative estimate clamps every rect inside
+//! the column either way.
+//!
+//! Bounded and honest: control tables are baked constants measured from
+//! the real frames; unknown frames fail closed. Where the Figma design
+//! defines no destination state, the responses are sensible visible
+//! states — menus, ring highlights, the chip label — labeled as such in
+//! the commission's report, never claims of design fidelity.
+
+use luvatrix_runtime::text::{layout_scene_node, FontLibrary};
+use luvatrix_scene::{AlignHorizontal, AlignVertical, Rgba, SceneDocument, SceneNode};
+use serde_json::{json, Map, Value};
+use wasm_bindgen::prelude::*;
+
+/// Overlay nodes sit above the base art (the real frames' z stays ~<= 101).
+const Z_OVERLAY: i64 = 9000;
+
+const COLOR_TEXT: Rgba = Rgba(38, 43, 39, 255);
+const COLOR_MUTED: Rgba = Rgba(163, 163, 154, 255);
+const COLOR_WHITE: Rgba = Rgba(255, 255, 255, 255);
+const COLOR_BUBBLE_USER: Rgba = Rgba(230, 239, 230, 255);
+const COLOR_BUBBLE_ASSISTANT: Rgba = Rgba(255, 255, 255, 255);
+const COLOR_BORDER: Rgba = Rgba(220, 218, 210, 255);
+const COLOR_RING: Rgba = Rgba(107, 158, 107, 255);
+const COLOR_ROW_FILL: Rgba = Rgba(107, 158, 107, 36);
+const COLOR_SHADOW: Rgba = Rgba(38, 43, 39, 36);
+
+const STUB_REPLY: &str = "This is a local stub response (demo wiring — no backend).";
+const PLACEHOLDER: &str = "Ask Nomic anything...";
+const SEARCH_PLACEHOLDER: &str = "Search...";
+const WELCOME_PREFIX: &str = "Welcome fellow";
+const FONT_FAMILY: &str = "Switzer";
+
+const PLUS_OPTIONS: &[&str] = &["Upload file", "Take photo", "Add from Drive"];
+const INTEGRATIONS_OPTIONS: &[&str] = &["Integrations/MCPs", "Connect MCP", "Manage tools"];
+const MODEL_OPTIONS: &[&str] = &["Sonnet 4.5", "Opus 4.5", "Haiku 4.5"];
+const HAMBURGER_OPTIONS: &[&str] = &["New chat", "Search chats", "Settings", "Log out"];
+const HOME_OPTIONS: &[&str] = &["Home", "Projects", "Notifications"];
+
+const MENU_ROW_HEIGHT: f64 = 29.0;
+const BUBBLE_FONT: f64 = 13.0;
+const BUBBLE_LINE_HEIGHT: f64 = 19.0;
+const BUBBLE_GAP: f64 = 4.0;
+const BUBBLE_PADDING_Y: f64 = 14.0;
+const BUBBLE_PADDING_X: f64 = 24.0;
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Input,
+    Submit,
+    Menu(&'static [&'static str]),
+    Search,
+    Collapse,
+    Item,
+    Rows(f64),
+}
+
+#[derive(Clone, Copy)]
+struct Control {
+    id: &'static str,
+    kind: Kind,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    /// Inside the painted composer card: shifts with the dock (and the
+    /// collapse recenter).
+    in_card: bool,
+    /// Right of the desktop sidebar: shifts with the collapse recenter.
+    main_column: bool,
+}
+
+struct FrameSpec {
+    name: &'static str,
+    width: f64,
+    height: f64,
+    sidebar_width: f64,
+    header_bottom: f64,
+    dock_bottom_margin: f64,
+    card: (f64, f64, f64, f64),
+    /// The model chip label mask — stops before the painted chevron.
+    chip_rect: (f64, f64, f64, f64),
+    expand_rect: (f64, f64, f64, f64),
+    controls: &'static [Control],
+}
+
+const MOBILE_CONTROLS: &[Control] = &[
+    Control {
+        id: "hamburger",
+        kind: Kind::Menu(HAMBURGER_OPTIONS),
+        x: 10.0,
+        y: 14.0,
+        w: 28.0,
+        h: 28.0,
+        in_card: false,
+        main_column: true,
+    },
+    Control {
+        id: "home-pill",
+        kind: Kind::Menu(HOME_OPTIONS),
+        x: 46.0,
+        y: 14.0,
+        w: 111.0,
+        h: 28.0,
+        in_card: false,
+        main_column: true,
+    },
+    Control {
+        id: "composer-input",
+        kind: Kind::Input,
+        x: 28.0,
+        y: 366.0,
+        w: 326.0,
+        h: 28.0,
+        in_card: true,
+        main_column: true,
+    },
+    Control {
+        id: "plus",
+        kind: Kind::Menu(PLUS_OPTIONS),
+        x: 28.0,
+        y: 404.0,
+        w: 32.0,
+        h: 32.0,
+        in_card: true,
+        main_column: true,
+    },
+    Control {
+        id: "integrations",
+        kind: Kind::Menu(INTEGRATIONS_OPTIONS),
+        x: 66.0,
+        y: 404.0,
+        w: 32.0,
+        h: 32.0,
+        in_card: true,
+        main_column: true,
+    },
+    // The mobile model affordance sits at the PAINTED icon (300,416) —
+    // not blank space (the 11:1x port correction).
+    Control {
+        id: "model",
+        kind: Kind::Menu(MODEL_OPTIONS),
+        x: 291.0,
+        y: 402.0,
+        w: 32.0,
+        h: 32.0,
+        in_card: true,
+        main_column: true,
+    },
+    Control {
+        id: "send",
+        kind: Kind::Submit,
+        x: 330.0,
+        y: 404.0,
+        w: 32.0,
+        h: 32.0,
+        in_card: true,
+        main_column: true,
+    },
+];
+
+const DESKTOP_CONTROLS: &[Control] = &[
+    Control {
+        id: "home-pill",
+        kind: Kind::Menu(HOME_OPTIONS),
+        x: 276.0,
+        y: 10.0,
+        w: 111.0,
+        h: 32.0,
+        in_card: false,
+        main_column: true,
+    },
+    Control {
+        id: "sidebar-search",
+        kind: Kind::Search,
+        x: 186.0,
+        y: 12.0,
+        w: 28.0,
+        h: 28.0,
+        in_card: false,
+        main_column: false,
+    },
+    Control {
+        id: "collapse",
+        kind: Kind::Collapse,
+        x: 216.0,
+        y: 12.0,
+        w: 28.0,
+        h: 28.0,
+        in_card: false,
+        main_column: false,
+    },
+    Control {
+        id: "new-session",
+        kind: Kind::Item,
+        x: 12.0,
+        y: 52.0,
+        w: 232.0,
+        h: 28.0,
+        in_card: false,
+        main_column: false,
+    },
+    Control {
+        id: "drive",
+        kind: Kind::Item,
+        x: 12.0,
+        y: 81.0,
+        w: 232.0,
+        h: 28.0,
+        in_card: false,
+        main_column: false,
+    },
+    Control {
+        id: "workflows",
+        kind: Kind::Item,
+        x: 12.0,
+        y: 110.0,
+        w: 232.0,
+        h: 28.0,
+        in_card: false,
+        main_column: false,
+    },
+    Control {
+        id: "past-rows",
+        kind: Kind::Rows(29.0),
+        x: 0.0,
+        y: 333.0,
+        w: 256.0,
+        h: 715.0,
+        in_card: false,
+        main_column: false,
+    },
+    Control {
+        id: "profile",
+        kind: Kind::Item,
+        x: 12.0,
+        y: 1040.0,
+        w: 232.0,
+        h: 28.0,
+        in_card: false,
+        main_column: false,
+    },
+    Control {
+        id: "composer-input",
+        kind: Kind::Input,
+        x: 802.0,
+        y: 498.0,
+        w: 560.0,
+        h: 24.0,
+        in_card: true,
+        main_column: true,
+    },
+    Control {
+        id: "plus",
+        kind: Kind::Menu(PLUS_OPTIONS),
+        x: 802.0,
+        y: 536.0,
+        w: 32.0,
+        h: 32.0,
+        in_card: true,
+        main_column: true,
+    },
+    Control {
+        id: "integrations",
+        kind: Kind::Menu(INTEGRATIONS_OPTIONS),
+        x: 846.0,
+        y: 536.0,
+        w: 168.0,
+        h: 32.0,
+        in_card: true,
+        main_column: true,
+    },
+    Control {
+        id: "model",
+        kind: Kind::Menu(MODEL_OPTIONS),
+        x: 1218.0,
+        y: 536.0,
+        w: 116.0,
+        h: 32.0,
+        in_card: true,
+        main_column: true,
+    },
+    Control {
+        id: "send",
+        kind: Kind::Submit,
+        x: 1342.0,
+        y: 536.0,
+        w: 32.0,
+        h: 32.0,
+        in_card: true,
+        main_column: true,
+    },
+];
+
+const MOBILE_SPEC: FrameSpec = FrameSpec {
+    name: "mobile",
+    width: 390.0,
+    height: 844.0,
+    sidebar_width: 0.0,
+    header_bottom: 56.0,
+    dock_bottom_margin: 84.0,
+    card: (16.0, 356.0, 358.0, 92.0),
+    chip_rect: (278.0, 400.0, 56.0, 24.0),
+    expand_rect: (4.0, 12.0, 26.0, 26.0),
+    controls: MOBILE_CONTROLS,
+};
+
+const DESKTOP_SPEC: FrameSpec = FrameSpec {
+    name: "desktop",
+    width: 1920.0,
+    height: 1080.0,
+    sidebar_width: 256.0,
+    header_bottom: 56.0,
+    dock_bottom_margin: 96.0,
+    card: (790.0, 488.0, 596.0, 92.0),
+    // The label mask ends at x=1304, BEFORE the painted chevron art at
+    // x=1308 — the chip keeps its chevron after a selection.
+    chip_rect: (1222.0, 540.0, 82.0, 24.0),
+    expand_rect: (4.0, 12.0, 26.0, 26.0),
+    controls: DESKTOP_CONTROLS,
+};
+
+struct ThreadMessage {
+    role: &'static str,
+    text: String,
+}
+
+/// One dispatched event's observable outcome.
+#[wasm_bindgen]
+pub struct TapOutcome {
+    executed: u32,
+    last_action: String,
+}
+
+#[wasm_bindgen]
+impl TapOutcome {
+    pub fn executed(&self) -> u32 {
+        self.executed
+    }
+    pub fn last_action(&self) -> String {
+        self.last_action.clone()
+    }
+}
+
+/// The app-native Nomic interaction layer: the commissioned interactions
+/// over the REAL frames, with overlay scene nodes and compose-time layout
+/// surgery. Construct with the frame name (`"mobile"` / `"desktop"`); any
+/// other frame fails closed.
+#[wasm_bindgen]
+pub struct AppInteractions {
+    spec: &'static FrameSpec,
+    fonts: FontLibrary,
+    have_font: bool,
+    focus: bool,
+    text: String,
+    thread: Vec<ThreadMessage>,
+    menu: Option<usize>,
+    selection: Vec<(String, Value)>,
+    search_open: bool,
+    search: Option<String>,
+    collapsed: bool,
+    chip_label: Option<String>,
+    last_action: String,
+    ring: Option<usize>,
+    row: Option<i64>,
+}
+
+#[wasm_bindgen]
+impl AppInteractions {
+    #[wasm_bindgen(constructor)]
+    pub fn new(frame: String) -> Result<AppInteractions, JsValue> {
+        Self::new_core(&frame).map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Register one font for overlay text measurement (the same
+    /// accumulate-by-name policy as the renderer's font surface).
+    pub fn set_font_bytes(&mut self, name: String, bytes: Vec<u8>) -> Result<(), JsValue> {
+        if name.is_empty() {
+            return Err(JsValue::from_str("font name must be non-empty"));
+        }
+        self.fonts.add_font_bytes(&name, bytes);
+        self.have_font = true;
+        Ok(())
+    }
+
+    /// The manifest's control ids (the interaction surface).
+    pub fn control_ids(&self) -> Vec<String> {
+        self.spec
+            .controls
+            .iter()
+            .map(|c| c.id.to_string())
+            .collect()
+    }
+
+    /// A control's BASE rect (frame coordinates) as `(x, y, w, h)`. The
+    /// painted composer card is addressable as `"composer-card"` — the
+    /// edges the thread bubbles must match exactly.
+    pub fn control_rect(&self, id: String) -> Option<Vec<f64>> {
+        if id == "composer-card" {
+            let (x, y, w, h) = self.spec.card;
+            return Some(vec![x, y, w, h]);
+        }
+        self.spec
+            .controls
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| vec![c.x, c.y, c.w, c.h])
+    }
+
+    /// Hit-test in frame coordinates against the EFFECTIVE rects (the
+    /// dock and collapse states move controls). Menu options are not
+    /// controls; collapsed sidebar controls are inactive.
+    pub fn hit_test(&self, x: f64, y: f64) -> Option<String> {
+        for (index, control) in self.spec.controls.iter().enumerate() {
+            if self.control_active(index) && self.contains(control, x, y) {
+                return Some(control.id.to_string());
+            }
+        }
+        None
+    }
+
+    /// Dispatch one tap in frame coordinates. Menu option taps, the
+    /// collapsed-state expand affordance, and control taps all route
+    /// through here.
+    pub fn tap(&mut self, x: f64, y: f64) -> TapOutcome {
+        if self.collapsed {
+            let (ex, ey, ew, eh) = self.spec.expand_rect;
+            if x >= ex && x <= ex + ew && y >= ey && y <= ey + eh {
+                self.collapsed = false;
+                self.last_action = "sidebar-reexpand".to_string();
+                return self.outcome(1);
+            }
+        }
+        if let Some(menu_index) = self.menu {
+            if let Some(option) = self.menu_option_at(menu_index, x, y) {
+                self.select_menu_option(menu_index, &option);
+                return self.outcome(1);
+            }
+            // Outside the menu: close it, then keep dispatching the tap.
+            self.menu = None;
+        }
+        for (index, control) in self.spec.controls.iter().enumerate() {
+            if !self.control_active(index) || !self.contains(control, x, y) {
+                continue;
+            }
+            self.dispatch(index, x, y);
+            return self.outcome(1);
+        }
+        self.outcome(0)
+    }
+
+    /// Focus the composer (the glue focuses the hidden native input —
+    /// that is what actually opens the iOS soft keyboard).
+    pub fn focus_composer(&mut self) -> TapOutcome {
+        self.focus = true;
+        self.last_action = "focus".to_string();
+        self.outcome(1)
+    }
+
+    pub fn blur_composer(&mut self) -> TapOutcome {
+        self.focus = false;
+        self.outcome(0)
+    }
+
+    /// Append typed text — to the open search field when the search box
+    /// is open, to the composer otherwise.
+    pub fn insert_text(&mut self, text: String) -> TapOutcome {
+        if self.search_open {
+            let search = self.search.get_or_insert_with(String::new);
+            search.push_str(&text);
+            self.last_action = format!("search:{}", search);
+        } else {
+            self.text.push_str(&text);
+            self.last_action = "type".to_string();
+        }
+        self.outcome(1)
+    }
+
+    /// Replace the active field's text (the hidden input's full value).
+    pub fn set_text(&mut self, text: String) -> TapOutcome {
+        if self.search_open {
+            self.search = Some(text);
+            self.last_action = format!("search:{}", self.search.clone().unwrap_or_default());
+        } else {
+            self.text = text;
+            self.last_action = "type".to_string();
+        }
+        self.outcome(1)
+    }
+
+    /// Enter and the send button share this path. An empty composer is a
+    /// recorded no-op (nothing is sent).
+    pub fn submit(&mut self) -> TapOutcome {
+        let value = self.text.trim().to_string();
+        if value.is_empty() {
+            self.last_action = "submit-blocked-empty".to_string();
+            return self.outcome(0);
+        }
+        self.thread.push(ThreadMessage {
+            role: "user",
+            text: value.clone(),
+        });
+        self.thread.push(ThreadMessage {
+            role: "assistant",
+            text: STUB_REPLY.to_string(),
+        });
+        self.last_action = format!("submit:{value}");
+        self.text = String::new();
+        // The first send docks the composer and hides the welcome headline.
+        self.outcome(2)
+    }
+
+    /// The current UI state plus the effective geometry manifest (frame
+    /// coordinates): `focus`, `text`, `lastAction`, `menu` +
+    /// `menuOptions` rects, `selection`, `search`, `searchOpen`,
+    /// `collapsed`, `chip`, `thread`, and `geometry` (docked/dockTop, the
+    /// composer card, the thread column, bubble rects, the chip, the
+    /// expand affordance, and every control's effective rect).
+    pub fn ui_state_json(&mut self) -> String {
+        let bubbles = self.thread_bubbles();
+        let mut selection = Map::new();
+        for (key, value) in &self.selection {
+            selection.insert(key.clone(), value.clone());
+        }
+        let state = json!({
+            "frame": self.spec.name,
+            "focus": self.focus.then_some("composer"),
+            "text": self.text,
+            "lastAction": self.last_action,
+            "menu": self.menu.map(|i| self.spec.controls[i].id),
+            "menuOptions": self.menu_options_json(),
+            "selection": selection,
+            "search": self.search,
+            "searchOpen": self.search_open,
+            "collapsed": self.collapsed,
+            "chip": self.chip_label,
+            "thread": self.thread.iter().map(|m| json!({"role": m.role, "text": m.text})).collect::<Vec<_>>(),
+            "geometry": self.geometry_json(&bubbles),
+        });
+        serde_json::to_string(&state).expect("ui state serializes")
+    }
+
+    /// The current overlay nodes serialized as a scene v0 node array —
+    /// `[]` at rest.
+    pub fn overlay_nodes_json(&mut self) -> String {
+        serde_json::to_string(&self.overlay_nodes()).expect("overlay nodes serialize")
+    }
+
+    /// Compose the base frame with the interaction layer: at rest the
+    /// base is returned unchanged; once a thread exists the welcome
+    /// headline hides and the painted composer card docks at the bottom;
+    /// when collapsed the sidebar hides and the main column recenters.
+    /// Overlays ride on top at z >= 9000.
+    pub fn compose(&mut self, base_json: String) -> Result<String, JsValue> {
+        self.compose_core(&base_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+}
+
+impl AppInteractions {
+    /// The portable core behind the wasm constructor (String errors, so
+    /// native tests can exercise the fail-closed paths — wasm-bindgen's
+    /// `JsValue` cannot be constructed off-wasm).
+    fn new_core(frame: &str) -> Result<AppInteractions, String> {
+        let spec = match frame {
+            "mobile" => &MOBILE_SPEC,
+            "desktop" => &DESKTOP_SPEC,
+            other => {
+                return Err(format!(
+                    "unknown frame `{other}`: expected 'mobile' or 'desktop'"
+                ))
+            }
+        };
+        Ok(AppInteractions::with_spec(spec))
+    }
+
+    /// The portable core behind `compose`.
+    fn compose_core(&mut self, base_json: &str) -> Result<String, String> {
+        let mut document = SceneDocument::from_json_str(base_json)
+            .map_err(|err| format!("invalid base document: {err}"))?;
+
+        let docked = self.docked();
+        let dock_shift = if docked {
+            self.dock_top() - self.spec.card.1
+        } else {
+            0.0
+        };
+        let collapse_shift = if self.collapsed {
+            -self.spec.sidebar_width / 2.0
+        } else {
+            0.0
+        };
+
+        let mut kept: Vec<SceneNode> = Vec::with_capacity(document.frame.nodes.len());
+        for node in document.frame.nodes.iter() {
+            if docked && Self::is_welcome(node) {
+                continue;
+            }
+            if self.collapsed && Self::is_sidebar_node(node, self.spec.sidebar_width) {
+                continue;
+            }
+            kept.push(node.clone());
+        }
+        for node in &mut kept {
+            let Some((x, y, w, h)) = node_bbox(node) else {
+                continue;
+            };
+            let (cx, cy, cw, ch) = self.spec.card;
+            if x >= cx - 6.0 && y >= cy - 6.0 && x + w <= cx + cw + 6.0 && y + h <= cy + ch + 6.0 {
+                // The painted composer card cluster moves with the dock.
+                shift_node(node, collapse_shift, if docked { dock_shift } else { 0.0 });
+            } else if self.collapsed
+                && w >= self.spec.width - self.spec.sidebar_width - 40.0
+                && h >= 40.0
+                && x >= self.spec.sidebar_width - 2.0
+            {
+                // A main background band extends to the full frame so no
+                // beige strip survives the reclaim.
+                set_node_x_width(node, 0.0, self.spec.width);
+            } else if self.collapsed && x >= self.spec.sidebar_width - 2.0 {
+                // The main column recenters into the reclaimed width.
+                shift_node(node, collapse_shift, 0.0);
+            }
+        }
+        kept.extend(self.overlay_nodes());
+        document.frame.nodes = kept;
+        serde_json::to_string(&document).map_err(|err| format!("compose serialization: {err}"))
+    }
+
+    fn with_spec(spec: &'static FrameSpec) -> AppInteractions {
+        AppInteractions {
+            spec,
+            fonts: FontLibrary::empty(),
+            have_font: false,
+            focus: false,
+            text: String::new(),
+            thread: Vec::new(),
+            menu: None,
+            selection: Vec::new(),
+            search_open: false,
+            search: None,
+            collapsed: false,
+            chip_label: None,
+            last_action: String::new(),
+            ring: None,
+            row: None,
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl AppInteractions {
+    /// Native test surface: the same fail-closed paths with plain error
+    /// text (wasm-bindgen's `JsValue` panics off-wasm, so the error-path
+    /// tests ride these shims — the same core the wasm methods call).
+    pub fn new_native(frame: &str) -> Result<AppInteractions, String> {
+        Self::new_core(frame)
+    }
+
+    pub fn compose_native(&mut self, base_json: &str) -> Result<String, String> {
+        self.compose_core(base_json)
+    }
+}
+
+// ── internal: state machine ─────────────────────────────────────────────────
+
+impl AppInteractions {
+    fn outcome(&self, executed: u32) -> TapOutcome {
+        TapOutcome {
+            executed,
+            last_action: self.last_action.clone(),
+        }
+    }
+
+    fn docked(&self) -> bool {
+        !self.thread.is_empty()
+    }
+
+    fn dock_top(&self) -> f64 {
+        self.spec.height - self.spec.dock_bottom_margin - self.spec.card.3
+    }
+
+    fn collapse_shift(&self) -> f64 {
+        if self.collapsed {
+            -self.spec.sidebar_width / 2.0
+        } else {
+            0.0
+        }
+    }
+
+    fn dock_shift(&self) -> f64 {
+        if self.docked() {
+            self.dock_top() - self.spec.card.1
+        } else {
+            0.0
+        }
+    }
+
+    fn control_active(&self, index: usize) -> bool {
+        let control = &self.spec.controls[index];
+        !(self.collapsed && !control.main_column && self.spec.sidebar_width > 0.0)
+    }
+
+    fn contains(&self, control: &Control, x: f64, y: f64) -> bool {
+        let (ex, ey, ew, eh) = self.effective_rect(control);
+        x >= ex && x <= ex + ew && y >= ey && y <= ey + eh
+    }
+
+    fn effective_rect(&self, control: &Control) -> (f64, f64, f64, f64) {
+        let (mut x, mut y) = (control.x, control.y);
+        if control.in_card {
+            x += self.collapse_shift();
+            y += self.dock_shift();
+        } else if control.main_column {
+            x += self.collapse_shift();
+        }
+        (x, y, control.w, control.h)
+    }
+
+    fn menu_box(&self, menu_index: usize) -> (f64, f64, f64, f64) {
+        let control = &self.spec.controls[menu_index];
+        let (x, y, w, h) = self.effective_rect(control);
+        let rows = match control.kind {
+            Kind::Menu(options) => options.len() as f64,
+            _ => 1.0,
+        };
+        (x, y + h + 4.0, w.max(180.0), rows * MENU_ROW_HEIGHT + 12.0)
+    }
+
+    fn menu_option_rects(&self, menu_index: usize) -> Vec<(String, f64, f64, f64, f64)> {
+        let control = &self.spec.controls[menu_index];
+        let (bx, by, bw, _) = self.menu_box(menu_index);
+        match control.kind {
+            Kind::Menu(options) => options
+                .iter()
+                .enumerate()
+                .map(|(i, option)| {
+                    (
+                        option.to_string(),
+                        bx,
+                        by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                        bw,
+                        MENU_ROW_HEIGHT,
+                    )
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn menu_option_at(&self, menu_index: usize, x: f64, y: f64) -> Option<String> {
+        self.menu_option_rects(menu_index)
+            .into_iter()
+            .find(|(_, ox, oy, ow, oh)| x >= *ox && x <= ox + ow && y >= *oy && y <= oy + oh)
+            .map(|(label, _, _, _, _)| label)
+    }
+
+    fn select_menu_option(&mut self, menu_index: usize, option: &str) {
+        let id = self.spec.controls[menu_index].id;
+        self.menu = None;
+        self.set_selection(id.to_string(), Value::from(option));
+        if id == "model" {
+            self.chip_label = Some(option.to_string());
+        }
+        self.ring = Some(menu_index);
+        self.last_action = format!("menu-select:{id}:{option}");
+    }
+
+    fn set_selection(&mut self, key: String, value: Value) {
+        self.selection.retain(|(k, _)| *k != key);
+        self.selection.push((key, value));
+    }
+
+    fn dispatch(&mut self, index: usize, x: f64, y: f64) {
+        let control = self.spec.controls[index];
+        match control.kind {
+            Kind::Input => {
+                self.focus = true;
+                self.last_action = "focus".to_string();
+            }
+            Kind::Submit => {
+                self.submit();
+            }
+            Kind::Menu(_) => {
+                self.menu = Some(index);
+                self.last_action = format!("menu-open:{}", control.id);
+            }
+            Kind::Search => {
+                if self.search_open {
+                    self.search_open = false;
+                    self.search = None;
+                    self.last_action = "search-close".to_string();
+                } else {
+                    self.search_open = true;
+                    self.search = Some(String::new());
+                    self.last_action = "search-open".to_string();
+                }
+            }
+            Kind::Collapse => {
+                self.collapsed = true;
+                self.last_action = "sidebar-collapse".to_string();
+            }
+            Kind::Item => {
+                self.set_selection(control.id.to_string(), Value::Bool(true));
+                self.ring = Some(index);
+                self.last_action = format!("select:{}", control.id);
+                if control.id == "new-session" {
+                    self.thread.clear();
+                    self.text = String::new();
+                    self.focus = true;
+                }
+            }
+            Kind::Rows(pitch) => {
+                let row = ((y - control.y) / pitch).floor() as i64;
+                if y >= control.y && y <= control.y + control.h && row >= 0 {
+                    self.set_selection("past-row".to_string(), Value::from(row));
+                    self.row = Some(row);
+                    self.last_action = format!("select-row:{row}");
+                }
+                let _ = x;
+            }
+        }
+    }
+}
+
+// ── internal: overlays and geometry ─────────────────────────────────────────
+
+impl AppInteractions {
+    /// Wrapped-line count for one display string, measured with the
+    /// runtime's own layout pass when fonts are registered (so drawn text
+    /// fits the emitted rects), else a conservative estimate.
+    fn measure_lines(&mut self, text: &str, max_width: f64) -> usize {
+        if self.have_font && !text.is_empty() {
+            let probe = text_node(text, 0.0, 0.0, BUBBLE_FONT, COLOR_TEXT, 0, Some(max_width));
+            if let Ok(Some(layout)) = layout_scene_node(&probe, (1.0, 1.0), &mut self.fonts) {
+                return layout.runs().len().max(1);
+            }
+        }
+        let est = text.chars().count() as f64 * BUBBLE_FONT * 0.55;
+        ((est / max_width).ceil() as usize).max(1)
+    }
+
+    /// Bubble rects for the current thread: full card width (the edges
+    /// match the painted composer card exactly), stacked from the thread
+    /// top above the docked composer; when space runs out the most recent
+    /// messages win (chat-like).
+    fn thread_bubbles(&mut self) -> Vec<(f64, f64, f64, f64, &'static str, String)> {
+        if self.thread.is_empty() {
+            return Vec::new();
+        }
+        let column_x = self.spec.card.0 + self.collapse_shift();
+        let column_w = self.spec.card.2;
+        let thread_top = self.spec.header_bottom + 8.0;
+        let bottom_limit = self.dock_top() - 12.0;
+        let text_width = column_w - BUBBLE_PADDING_X;
+
+        // The display strings first (the measure pass needs &mut self,
+        // so the thread borrow must end before it).
+        let displays: Vec<(String, &'static str)> = self
+            .thread
+            .iter()
+            .map(|message| {
+                (
+                    format!(
+                        "{}: {}",
+                        if message.role == "user" {
+                            "You"
+                        } else {
+                            "Nomic"
+                        },
+                        message.text
+                    ),
+                    message.role,
+                )
+            })
+            .collect();
+        let mut sized: Vec<(f64, String, &'static str)> = Vec::new();
+        for (display, role) in displays {
+            let lines = self.measure_lines(&display, text_width);
+            sized.push((
+                lines as f64 * BUBBLE_LINE_HEIGHT + BUBBLE_PADDING_Y,
+                display,
+                role,
+            ));
+        }
+
+        let mut kept: Vec<(f64, String, &'static str)> = Vec::new();
+        let mut used = 0.0;
+        for entry in sized.iter().rev() {
+            let needed = entry.0 + BUBBLE_GAP;
+            if used + needed > bottom_limit - thread_top {
+                break;
+            }
+            used += needed;
+            kept.push((entry.0, entry.1.clone(), entry.2));
+        }
+        kept.reverse();
+
+        let mut y = thread_top;
+        kept.into_iter()
+            .map(|(h, display, role)| {
+                let rect = (column_x, y, column_w, h, role, display);
+                y += h + BUBBLE_GAP;
+                rect
+            })
+            .collect()
+    }
+
+    fn overlay_nodes(&mut self) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+
+        // The composer mask + typed text / placeholder.
+        if let Some(control) = self
+            .spec
+            .controls
+            .iter()
+            .find(|c| matches!(c.kind, Kind::Input))
+        {
+            if self.focus || !self.text.is_empty() {
+                let (x, y, w, h) = self.effective_rect(control);
+                nodes.push(rounded(
+                    x,
+                    y,
+                    w,
+                    h,
+                    6.0,
+                    COLOR_WHITE,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    Z_OVERLAY,
+                ));
+                let (content, color) = if self.text.is_empty() {
+                    (PLACEHOLDER.to_string(), COLOR_MUTED)
+                } else {
+                    (self.text.clone(), COLOR_TEXT)
+                };
+                nodes.push(text_node(
+                    &content,
+                    x + 8.0,
+                    y + (h - 16.0) / 2.0,
+                    16.0,
+                    color,
+                    Z_OVERLAY + 1,
+                    None,
+                ));
+            }
+        }
+
+        // The open menu.
+        if let Some(menu_index) = self.menu {
+            let (bx, by, bw, bh) = self.menu_box(menu_index);
+            nodes.push(SceneNode::Shadow {
+                x: bx,
+                y: by,
+                width: bw,
+                height: bh,
+                radius: 10.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: Z_OVERLAY + 2,
+            });
+            nodes.push(rounded(
+                bx,
+                by,
+                bw,
+                bh,
+                10.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_OVERLAY + 3,
+            ));
+            for (label, ox, oy, ow, _) in self.menu_option_rects(menu_index) {
+                nodes.push(text_node(
+                    &label,
+                    ox + 16.0,
+                    oy + 7.0,
+                    BUBBLE_FONT,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 4,
+                    Some(ow - 32.0),
+                ));
+            }
+        }
+
+        // The model chip label — the mask stops before the painted chevron.
+        if let Some(label) = self.chip_label.clone() {
+            let (mut cx, mut cy, cw, ch) = self.spec.chip_rect;
+            if self
+                .spec
+                .controls
+                .iter()
+                .any(|c| c.id == "model" && c.in_card)
+            {
+                cx += self.collapse_shift();
+                cy += self.dock_shift();
+            }
+            nodes.push(rounded(
+                cx,
+                cy,
+                cw,
+                ch,
+                ch / 2.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_OVERLAY + 5,
+            ));
+            let font = if cw < 60.0 { 11.0 } else { 13.0 };
+            nodes.push(centered_text(
+                &label,
+                cx,
+                cy,
+                cw,
+                ch,
+                font,
+                COLOR_TEXT,
+                Z_OVERLAY + 6,
+            ));
+        }
+
+        // The search box.
+        if self.search_open {
+            if let Some(control) = self
+                .spec
+                .controls
+                .iter()
+                .find(|c| matches!(c.kind, Kind::Search))
+            {
+                let (x, y, _, h) = self.effective_rect(control);
+                let (bx, by, bw, bh) = (x, y + h + 6.0, 224.0, 40.0);
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    10.0,
+                    COLOR_WHITE,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    Z_OVERLAY + 7,
+                ));
+                let (content, color) = match self.search.as_deref() {
+                    Some(s) if !s.is_empty() => (s.to_string(), COLOR_TEXT),
+                    _ => (SEARCH_PLACEHOLDER.to_string(), COLOR_MUTED),
+                };
+                nodes.push(text_node(
+                    &content,
+                    bx + 12.0,
+                    by + 10.0,
+                    16.0,
+                    color,
+                    Z_OVERLAY + 8,
+                    Some(bw - 24.0),
+                ));
+            }
+        }
+
+        // The collapsed-state expand affordance (the sidebar itself is
+        // genuinely re-laid out by compose; this is the way back).
+        if self.collapsed {
+            let (ex, ey, ew, eh) = self.spec.expand_rect;
+            nodes.push(rounded(
+                ex,
+                ey,
+                ew,
+                eh,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                Z_OVERLAY + 9,
+            ));
+            nodes.push(centered_text(
+                "<",
+                ex,
+                ey,
+                ew,
+                eh,
+                13.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 10,
+            ));
+        }
+
+        // The item ring highlight (a sensible visible state: the Figma
+        // defines no destination for sidebar item taps).
+        if let Some(ring_index) = self.ring {
+            let control = &self.spec.controls[ring_index];
+            if !matches!(control.kind, Kind::Rows(_)) {
+                let (x, y, w, h) = self.effective_rect(control);
+                nodes.push(rounded(
+                    x - 2.0,
+                    y - 2.0,
+                    w + 4.0,
+                    h + 4.0,
+                    8.0,
+                    Rgba::TRANSPARENT,
+                    COLOR_RING,
+                    2.0,
+                    Z_OVERLAY + 11,
+                ));
+            }
+        }
+
+        // The past-row highlight (persistent).
+        if let Some(row) = self.row {
+            if let Some(control) = self
+                .spec
+                .controls
+                .iter()
+                .find(|c| matches!(c.kind, Kind::Rows(_)))
+            {
+                let pitch = match control.kind {
+                    Kind::Rows(p) => p,
+                    _ => 29.0,
+                };
+                let (x, y, w, _) = self.effective_rect(control);
+                nodes.push(rounded(
+                    x + 12.0,
+                    y + row as f64 * pitch,
+                    w - 24.0,
+                    pitch,
+                    6.0,
+                    COLOR_ROW_FILL,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    Z_OVERLAY + 12,
+                ));
+            }
+        }
+
+        // The thread bubbles — full card width, stacked above the docked
+        // composer, measured so the drawn text fits.
+        for (x, y, w, h, role, display) in self.thread_bubbles() {
+            let fill = if role == "user" {
+                COLOR_BUBBLE_USER
+            } else {
+                COLOR_BUBBLE_ASSISTANT
+            };
+            nodes.push(rounded(
+                x,
+                y,
+                w,
+                h,
+                10.0,
+                fill,
+                COLOR_BORDER,
+                1.0,
+                Z_OVERLAY + 13,
+            ));
+            nodes.push(text_node(
+                &display,
+                x + 12.0,
+                y + 7.0,
+                BUBBLE_FONT,
+                COLOR_TEXT,
+                Z_OVERLAY + 14,
+                Some(w - BUBBLE_PADDING_X),
+            ));
+        }
+
+        nodes
+    }
+
+    fn menu_options_json(&self) -> Vec<Value> {
+        match self.menu {
+            Some(menu_index) => self
+                .menu_option_rects(menu_index)
+                .into_iter()
+                .map(|(label, x, y, w, h)| json!({"label": label, "x": x, "y": y, "width": w, "height": h}))
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+
+    fn geometry_json(&self, bubbles: &[(f64, f64, f64, f64, &'static str, String)]) -> Value {
+        let mut controls = Map::new();
+        for control in self.spec.controls {
+            let (x, y, w, h) = self.effective_rect(control);
+            controls.insert(
+                control.id.to_string(),
+                json!({"x": x, "y": y, "width": w, "height": h}),
+            );
+        }
+        let card = self.spec.card;
+        let bubble_rects: Vec<Value> = bubbles
+            .iter()
+            .map(|(x, y, w, h, _, _)| json!({"x": x, "y": y, "width": w, "height": h}))
+            .collect();
+        let send_bottom = self
+            .spec
+            .controls
+            .iter()
+            .find(|c| matches!(c.kind, Kind::Submit))
+            .map(|c| {
+                let (_, y, _, h) = self.effective_rect(c);
+                y + h
+            })
+            .unwrap_or(0.0);
+        let (mut chip_x, mut chip_y, chip_w, chip_h) = self.spec.chip_rect;
+        if self.chip_label.is_some() {
+            chip_x += self.collapse_shift();
+            chip_y += self.dock_shift();
+        }
+        let (ex, ey, ew, eh) = self.spec.expand_rect;
+        json!({
+            "frame": {"width": self.spec.width, "height": self.spec.height},
+            "docked": self.docked(),
+            "dockTop": if self.docked() { Value::from(self.dock_top()) } else { Value::Null },
+            "composerCard": {"x": card.0, "y": card.1, "width": card.2, "height": card.3},
+            "actionRowBottom": send_bottom,
+            "sidebarRight": self.spec.sidebar_width,
+            "collapseShift": self.collapse_shift(),
+            "thread": {
+                "x": card.0 + self.collapse_shift(),
+                "width": card.2,
+                "top": self.spec.header_bottom + 8.0,
+            },
+            "threadTop": self.spec.header_bottom + 8.0,
+            "bubbles": bubble_rects,
+            "chip": if self.chip_label.is_some() {
+                json!({"x": chip_x, "y": chip_y, "width": chip_w, "height": chip_h})
+            } else {
+                Value::Null
+            },
+            "expand": {"x": ex, "y": ey, "width": ew, "height": eh},
+            "controls": controls,
+        })
+    }
+}
+
+// ── node classification and surgery ────────────────────────────────────────
+
+fn node_bbox(node: &SceneNode) -> Option<(f64, f64, f64, f64)> {
+    match node {
+        SceneNode::Clear { .. } => None,
+        // Text carries no width; the card-cluster test classifies by
+        // position, so a zero width stands in.
+        SceneNode::Text { x, y, .. } => Some((*x, *y, 0.0, 0.0)),
+        SceneNode::ShaderRect {
+            x,
+            y,
+            width,
+            height,
+            ..
+        }
+        | SceneNode::Rect {
+            x,
+            y,
+            width,
+            height,
+            ..
+        }
+        | SceneNode::RoundedRect {
+            x,
+            y,
+            width,
+            height,
+            ..
+        }
+        | SceneNode::Shadow {
+            x,
+            y,
+            width,
+            height,
+            ..
+        }
+        | SceneNode::Image {
+            x,
+            y,
+            width,
+            height,
+            ..
+        } => Some((*x, *y, *width, *height)),
+        SceneNode::Circle { cx, cy, radius, .. } => {
+            Some((*cx - *radius, *cy - *radius, *radius * 2.0, *radius * 2.0))
+        }
+    }
+}
+
+fn shift_node(node: &mut SceneNode, dx: f64, dy: f64) {
+    match node {
+        SceneNode::Clear { .. } => {}
+        SceneNode::ShaderRect { x, y, .. }
+        | SceneNode::Rect { x, y, .. }
+        | SceneNode::RoundedRect { x, y, .. }
+        | SceneNode::Shadow { x, y, .. }
+        | SceneNode::Image { x, y, .. }
+        | SceneNode::Text { x, y, .. } => {
+            *x += dx;
+            *y += dy;
+        }
+        SceneNode::Circle { cx, cy, .. } => {
+            *cx += dx;
+            *cy += dy;
+        }
+    }
+}
+
+fn set_node_x_width(node: &mut SceneNode, x: f64, width: f64) {
+    match node {
+        SceneNode::ShaderRect {
+            x: nx, width: nw, ..
+        }
+        | SceneNode::Rect {
+            x: nx, width: nw, ..
+        }
+        | SceneNode::RoundedRect {
+            x: nx, width: nw, ..
+        }
+        | SceneNode::Shadow {
+            x: nx, width: nw, ..
+        } => {
+            *nx = x;
+            *nw = width;
+        }
+        _ => {}
+    }
+}
+
+impl AppInteractions {
+    fn is_welcome(node: &SceneNode) -> bool {
+        match node {
+            SceneNode::Text { text, .. } => text.starts_with(WELCOME_PREFIX),
+            _ => false,
+        }
+    }
+
+    fn is_sidebar_node(node: &SceneNode, sidebar_width: f64) -> bool {
+        if sidebar_width <= 0.0 {
+            return false;
+        }
+        match node_bbox(node) {
+            // Text nodes carry no width: classify by their left edge.
+            Some((x, _, w, _)) => {
+                if w == 0.0 {
+                    x <= sidebar_width
+                } else {
+                    x + w <= sidebar_width + 2.0
+                }
+            }
+            None => false,
+        }
+    }
+}
+
+// ── node constructors ─────────────────────────────────────────────────────
+
+// The node constructors mirror the scene fields one-to-one; packing them
+// into a builder struct adds nothing over the field list.
+#[allow(clippy::too_many_arguments)]
+fn rounded(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    radius: f64,
+    fill: Rgba,
+    stroke: Rgba,
+    stroke_width: f64,
+    z: i64,
+) -> SceneNode {
+    SceneNode::RoundedRect {
+        x,
+        y,
+        width: w,
+        height: h,
+        radius,
+        color_rgba: fill,
+        z_index: z,
+        stroke_rgba: stroke,
+        stroke_width,
+    }
+}
+
+fn text_node(
+    content: &str,
+    x: f64,
+    y: f64,
+    size: f64,
+    color: Rgba,
+    z: i64,
+    max_width: Option<f64>,
+) -> SceneNode {
+    SceneNode::Text {
+        text: content.to_string(),
+        x,
+        y,
+        font_family: FONT_FAMILY.to_string(),
+        font_size_px: size,
+        color_rgba: color,
+        z_index: z,
+        max_width_px: max_width,
+        rotation_deg: 0.0,
+        cache_key: None,
+        line_height_px: Some(size * 1.45),
+        letter_spacing_px: 0.0,
+        font_weight: 400,
+        align_horizontal: AlignHorizontal::Left,
+        align_vertical: AlignVertical::Top,
+        box_width_px: None,
+        box_height_px: None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn centered_text(
+    content: &str,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    size: f64,
+    color: Rgba,
+    z: i64,
+) -> SceneNode {
+    SceneNode::Text {
+        text: content.to_string(),
+        x,
+        y,
+        font_family: FONT_FAMILY.to_string(),
+        font_size_px: size,
+        color_rgba: color,
+        z_index: z,
+        max_width_px: None,
+        rotation_deg: 0.0,
+        cache_key: None,
+        line_height_px: None,
+        letter_spacing_px: 0.0,
+        font_weight: 400,
+        align_horizontal: AlignHorizontal::Center,
+        align_vertical: AlignVertical::Center,
+        box_width_px: Some(w),
+        box_height_px: Some(h),
+    }
+}
