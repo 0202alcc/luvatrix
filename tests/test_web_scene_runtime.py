@@ -980,11 +980,18 @@ def test_index_links_the_pwa_and_ios_standalone_surface(tmp_path: Path):
     assert "serviceWorker.register" in index, "the installable app registers its worker"
 
 
-def test_rust_mode_precaches_the_wasm_lane(tmp_path: Path):
+def test_rust_mode_precaches_the_wasm_lane(tmp_path: Path, monkeypatch):
     """The rust-runtime build's service worker precaches the wasm lane —
     wasm, glue, scene, fonts — so the installed app launches offline
-    Python-free."""
+    Python-free. The font ship is env-driven, so the test points
+    LUVATRIX_FONT_DIRS at a stub dir (a synthetic marker file, never real
+    font bytes) to make the fonts.json assertion deterministic."""
     from luvatrix_core.platform.web.build import build_web_app
+
+    font_dir = tmp_path / "fonts-src"
+    font_dir.mkdir()
+    (font_dir / "stub.ttf").write_bytes(b"stub-font-marker")  # not a real font
+    monkeypatch.setenv("LUVATRIX_FONT_DIRS", str(font_dir))
 
     scene_path = tmp_path / "scene.json"
     scene_path.write_text(json.dumps(_minimal_scene_document()), encoding="utf-8")
