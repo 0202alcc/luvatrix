@@ -242,9 +242,13 @@ pub fn layout_scene_node(
 
         let mut line_placed: Vec<PlacedGlyph> = Vec::new();
         // Per-placed metadata for the clamp-box truncation: the run index,
-        // the glyph's start byte into that run's text, and the pen advance
-        // the glyph consumed (advance + letter spacing, the pen increments).
-        let mut line_meta: Vec<(usize, usize, f64)> = Vec::new();
+        // the glyph's start byte into that run's text, the pen advance the
+        // glyph consumed (advance + letter spacing, the pen increments),
+        // and the placed-list length after this glyph — the correspondence
+        // map: line_meta indexes EVERY shaped glyph (spaces and zero-ink
+        // glyphs included) while line_placed holds only inked glyphs, so
+        // the truncation must map its meta cut index through this count.
+        let mut line_meta: Vec<(usize, usize, f64, usize)> = Vec::new();
         let mut line_width = 0.0;
         let mut glyph_count = 0usize;
         let mut pen = 0.0f64;
@@ -264,7 +268,7 @@ pub fn layout_scene_node(
                 // Every shaped glyph carries truncation metadata (spaces
                 // and .notdef included — their advances are part of the
                 // pen even though they paint no ink).
-                line_meta.push((run_index, glyph.start_byte, consumed));
+                line_meta.push((run_index, glyph.start_byte, consumed, line_placed.len()));
 
                 let image = match library.rasterize_glyph(font, glyph.glyph_id, font_size)? {
                     Some(image) if image.width > 0 && image.height > 0 => image,
@@ -330,13 +334,18 @@ pub fn layout_scene_node(
             }
             // Drop trailing glyphs (by pen position) until the kept line
             // plus the ellipsis fits the box; rebuild the kept text from
-            // the per-glyph run/byte metadata as we go.
+            // the per-glyph run/byte metadata as we go. The placed list is
+            // truncated through the correspondence map (the meta index
+            // counts every shaped glyph; line_placed holds only inked
+            // glyphs — a bare truncate(cut) would over-keep glyphs past
+            // the cut, burying the ellipsis and painting past the box).
             let mut cut = line_meta.len();
             let mut pen_cut = pen;
             while cut > 0 && pen_cut + ell_total + spacing > clamp_w {
                 pen_cut -= line_meta[cut - 1].2;
                 cut -= 1;
             }
+            let kept_placed_len = if cut > 0 { line_meta[cut - 1].3 } else { 0 };
             // The kept text: the full prefix of every fully-kept run plus
             // the cut run's text up to the first dropped glyph's start.
             let (cut_run, cut_byte) = if cut < line_meta.len() {
@@ -359,7 +368,9 @@ pub fn layout_scene_node(
             kept.push('\u{2026}');
             // Truncate the placed glyphs to the cut and place the
             // ellipsis at the kept pen position.
-            line_placed.truncate(cut);
+            // Truncate the placed glyphs to the mapped length (the
+            // correspondence map, never the raw meta index).
+            line_placed.truncate(kept_placed_len);
             if let Some((left, top, image, glyph_id)) = ell_placed {
                 let image_x = (pen_cut + spacing + 0.5).floor() as i64 + left;
                 let image_y = baseline_int - top;
