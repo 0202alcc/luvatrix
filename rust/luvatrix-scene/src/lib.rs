@@ -8,6 +8,7 @@
 //! vocabulary and every validator mirror `luvatrix_core/core/scene_graph.py`
 //! so both sides stay in lockstep.
 
+pub mod binary;
 pub mod color;
 pub mod document;
 pub mod error;

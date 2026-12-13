@@ -6,6 +6,7 @@ members = [
     "luvatrix-runtime",
     "luvatrix-bridge",
     "shells/ios",
+    "shells/android",
 ]
 default-members = ["luvatrix-scene", "luvatrix-runtime"]
 

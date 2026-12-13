@@ -5,6 +5,7 @@ import json
 import struct
 import time
 
+from luvatrix_core.core.scene_binary import dumps_document_binary
 from luvatrix_core.core.scene_graph import (
     CircleNode,
     ClearNode,
@@ -49,7 +50,19 @@ class AndroidNativeSceneTarget:
             "present_scene_binary",
             None,
         )
-        if not callable(method) and not callable(binary_method):
+        # RUST-11: presenters that bind the Rust runtime (the Kotlin shell
+        # over libluvatrix_runtime.so) receive the FULL scene v0 document
+        # as binary encoding v1 — the lossless route that carries the
+        # rounded rects, images, and shadows the legacy 5-primitive
+        # packet drops. Presenters without the document API keep the
+        # legacy JSON/LVXS packet byte-identically (the C++ renderer and
+        # both encoders retire in this row's follow-up removal PR).
+        document_method = getattr(self.presenter, "presentSceneDocument", None) or getattr(
+            self.presenter,
+            "present_scene_document",
+            None,
+        )
+        if not callable(method) and not callable(binary_method) and not callable(document_method):
             raise RuntimeError("Android native scene presenter must expose presentScene/present_scene")
         started = time.perf_counter_ns()
         transform_method = getattr(self.presenter, "presentSceneTransform", None) or getattr(
@@ -58,6 +71,7 @@ class AndroidNativeSceneTarget:
             None,
         )
         transform_only = callable(transform_method) and _is_content_offset_only(self._last_frame, frame)
+        document_commit = False
         if transform_only:
             encode_ns = 0
             transform_method(
@@ -65,26 +79,37 @@ class AndroidNativeSceneTarget:
                 float(frame.content_offset_x),
                 float(frame.content_offset_y),
             )
+        elif callable(document_method):
+            payload = dumps_document_binary(frame)
+            document_method(
+                payload,
+                int(frame.revision),
+                int(frame.logical_width),
+                int(frame.logical_height),
+                str(frame.presentation_mode or ""),
+            )
+            document_commit = True
+            encode_ns = time.perf_counter_ns() - started
+        elif callable(binary_method):
+            payload = _scene_packet(frame)
+            binary_method(
+                payload,
+                int(frame.revision),
+                int(frame.logical_width),
+                int(frame.logical_height),
+                str(frame.presentation_mode or ""),
+            )
+            encode_ns = time.perf_counter_ns() - started
         else:
-            if callable(binary_method):
-                payload = _scene_packet(frame)
-                binary_method(
-                    payload,
-                    int(frame.revision),
-                    int(frame.logical_width),
-                    int(frame.logical_height),
-                    str(frame.presentation_mode or ""),
-                )
-            else:
-                assert callable(method)
-                payload = json.dumps(_scene_payload(frame), separators=(",", ":"))
-                method(
-                    payload,
-                    int(frame.revision),
-                    int(frame.logical_width),
-                    int(frame.logical_height),
-                    str(frame.presentation_mode or ""),
-                )
+            assert callable(method)
+            payload = json.dumps(_scene_payload(frame), separators=(",", ":"))
+            method(
+                payload,
+                int(frame.revision),
+                int(frame.logical_width),
+                int(frame.logical_height),
+                str(frame.presentation_mode or ""),
+            )
             encode_ns = time.perf_counter_ns() - started
         present_ns = time.perf_counter_ns() - started
         self.frames_presented += 1
@@ -95,6 +120,8 @@ class AndroidNativeSceneTarget:
                 "present_commits": int(self.frames_presented),
                 "full_commits": int(self._telemetry.get("full_commits", 0)) + int(not transform_only),
                 "transform_commits": int(self._telemetry.get("transform_commits", 0)) + int(transform_only),
+                "document_commits": int(self._telemetry.get("document_commits", 0))
+                + int(document_commit),
                 "last_enc_ms_x10": int(encode_ns / 100_000),
                 "last_cmt_ms_x10": int(present_ns / 100_000),
             }
