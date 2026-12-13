@@ -63,6 +63,12 @@ GATE_WASM_DIFFERENTIAL_MAE_MAX = 1.75
 # and (b) the wasm-vs-cpu differential rides within the native class.
 # Measured: wasm-vs-native 0.188 (mobile) / 0.147
 # (desktop); wasm-vs-cpu 1.89 / 2.18.
+# Stroked-shape rendering (the renderer-stroke-shapes row, Dec 12 2026)
+# draws the mapped strokes on BOTH lanes instead of zeroing them on the
+# wasm lane, so the goldens differential tightened on the same tree + the
+# same goldens: wasm-vs-cpu 1.1268 (mobile, was 1.89) / 1.7694 (desktop,
+# was 2.18), skipped_nodes now empty, strokes_drawn true. The 2.75 band
+# holds with margin; not re-pinned.
 GATE_WASM_VS_NATIVE_MAE_MAX = 0.75
 GATE_WASM_GOLDENS_DIFFERENTIAL_MAE_MAX = 2.75
 

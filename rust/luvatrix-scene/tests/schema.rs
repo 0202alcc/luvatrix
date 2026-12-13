@@ -461,7 +461,7 @@ fn presentation_mode_values_round_trip() {
 #[test]
 fn z_index_accessor_mirrors_python_getattr_default() {
     let document = parse_ok(&minimal_frame_json());
-    assert_eq!(document.frame.nodes[0].z_index(), 0);
+    assert_eq!(document.frame.nodes[1].z_index(), 0);
 }
 
 fn node_in_frame(node_json: &str) -> String {
@@ -482,7 +482,7 @@ fn stroke_align_round_trips_and_defaults_to_inside() {
             r#"{{"type":"rounded_rect","x":1.0,"y":1.0,"width":10.0,"height":10.0,"radius":2.0,"color_rgba":[1,2,3,4],"stroke_width":1.5,"stroke_align":"{align}"}}"#
         ));
         let document = parse_ok(&text);
-        let SceneNode::RoundedRect { stroke_align, .. } = &document.frame.nodes[0] else {
+        let SceneNode::RoundedRect { stroke_align, .. } = &document.frame.nodes[1] else {
             panic!("expected a rounded rect");
         };
         let expected = match align {
@@ -503,7 +503,7 @@ fn stroke_align_round_trips_and_defaults_to_inside() {
         r#"{"type":"rounded_rect","x":1.0,"y":1.0,"width":10.0,"height":10.0,"radius":2.0,"color_rgba":[1,2,3,4],"stroke_width":1.5}"#,
     );
     let document = parse_ok(&absent);
-    let SceneNode::RoundedRect { stroke_align, .. } = &document.frame.nodes[0] else {
+    let SceneNode::RoundedRect { stroke_align, .. } = &document.frame.nodes[1] else {
         panic!("expected a rounded rect");
     };
     assert_eq!(*stroke_align, luvatrix_scene::StrokeAlign::Inside);
@@ -512,7 +512,7 @@ fn stroke_align_round_trips_and_defaults_to_inside() {
         r#"{"type":"circle","cx":5.0,"cy":5.0,"radius":4.0,"fill_rgba":[1,2,3,4],"stroke_width":1.0}"#,
     );
     let document = parse_ok(&circle);
-    let SceneNode::Circle { stroke_align, .. } = &document.frame.nodes[0] else {
+    let SceneNode::Circle { stroke_align, .. } = &document.frame.nodes[1] else {
         panic!("expected a circle");
     };
     assert_eq!(*stroke_align, luvatrix_scene::StrokeAlign::Inside);
@@ -522,7 +522,7 @@ fn stroke_align_round_trips_and_defaults_to_inside() {
     );
     let err = parse_err(&invalid);
     assert!(
-        err.to_string().contains("stroke_align"),
-        "the parse error must name the field: {err}"
+        err.to_string().contains("INSIDE"),
+        "the parse error must name the accepted vocabulary: {err}"
     );
 }

@@ -142,7 +142,7 @@ PYTHON_APP_FILES = tuple(path for path in GENERATED_FILES if not path.endswith("
 # Pinned when the implementation landed; update it only alongside an
 # intentional fixture or emitter change (the NATIVE-04 bake + fixture
 # extension re-pinned it; the RUST-09 scene bundle re-pinned it again).
-GOLDEN_DIGEST = "SHA256:1fb724a18dcd8974ff32fdfbad19ce48594de51490bd66b077ca3efe1f64d7e2"
+GOLDEN_DIGEST = "SHA256:6d86ea04754388a32b0e3b87c467cf846678c25654bc8e1df8fd43fe6ac50d74"
 
 
 _BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".ttf", ".otf", ".woff", ".woff2", ".ttc"}

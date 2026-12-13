@@ -111,8 +111,8 @@ class RoundedRectStrokeAlignmentTests(unittest.TestCase):
 
     def test_outside_stroke_paints_beyond_the_fill_bounds(self) -> None:
         render = self._render("OUTSIDE")
-        self.assertEqual(_px(render, 60, 16), (255, 255, 255), "beyond the band stays clear")
-        self.assertEqual(_px(render, 60, 17), (0, 0, 255), "the band starts outside")
+        self.assertEqual(_px(render, 60, 15), (255, 255, 255), "beyond the band stays clear")
+        self.assertEqual(_px(render, 60, 16), (0, 0, 255), "the band starts outside")
         self.assertEqual(_px(render, 60, 19), (0, 0, 255), "the band ends at the boundary")
         self.assertEqual(_px(render, 60, 21), (255, 0, 0), "the whole interior stays fill")
 

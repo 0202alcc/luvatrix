@@ -63,6 +63,12 @@ GATE_RUST_DIFFERENTIAL_MAE_MAX = 1.75
 # figma fix-round moved the mapped frame after RUST-08's 1.2000
 # measurement — and Alec's Dec 12 decision is to re-pin the floors to the
 # drift, NOT recapture the goldens.
+# Stroked-shape rendering (the renderer-stroke-shapes row, Dec 12 2026)
+# draws the mapped strokes through the rust engine instead of zeroing
+# them, so the floor tightened on the same tree + the same goldens:
+# measured rust-vs-reference 1.1116 (mobile, was 1.2149 with the strokes
+# skipped) / 1.6724 (desktop, was 1.6759). The floor holds with margin;
+# not re-pinned.
 MOBILE_FROZEN_MAE_MAX = 2.1197
 
 # Text-parity placement tolerances (cosmic-text vs PIL at display scale):
@@ -291,10 +297,10 @@ def test_stroke_substitution_is_conditional_on_runtime_support():
     stay in the frame and are compared, never skipped."""
     frame = _frame(_stroked_nodes())
     zeroed, skipped = gate.split_renderable_nodes(frame, strokes_supported=False)
-    assert skipped == ["RoundedRectNode(stroke)"]
+    assert skipped == ("RoundedRectNode(stroke)",)
     assert all(float(node.stroke_width) == 0.0 for node in zeroed.nodes if hasattr(node, "stroke_width"))
     kept, skipped = gate.split_renderable_nodes(frame, strokes_supported=True)
-    assert skipped == []
+    assert skipped == ()
     assert kept.nodes == frame.nodes
 
 
@@ -341,7 +347,9 @@ def test_gate_zeroes_strokes_against_a_stroke_less_bridge(monkeypatch):
 
     stub = _types.ModuleType("luvatrix_core._runtime_bridge")
     stub.SceneRenderer = _StrokeLessRenderer
-    monkeypatch.setitem(sys.modules, "luvatrix_core._runtime_bridge", stub)
+    import luvatrix_core as _luvatrix_core
+
+    monkeypatch.setattr(_luvatrix_core, "_runtime_bridge", stub)
     frame = _frame(_stroked_nodes())
     result = gate.render_frame_rust(frame)
     assert result.skipped_nodes == ("RoundedRectNode(stroke)",)

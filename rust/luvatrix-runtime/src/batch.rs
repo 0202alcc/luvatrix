@@ -10,14 +10,22 @@ use luvatrix_scene::{Rgba, SceneFrame, SceneNode};
 /// rejected with `TooManyQuads`, never an unbounded upload.
 pub const MAX_INSTANCES: usize = 65_536;
 
-/// Byte stride of one shape quad instance in the vertex buffer.
-pub const INSTANCE_STRIDE: u32 = 32;
+/// Byte stride of one shape quad instance in the vertex buffer: rect
+/// (16) + kind (4) + radius (4) + fill color (4) + stroke color (4) +
+/// stroke width (4) + stroke alignment code (4).
+pub const INSTANCE_STRIDE: u32 = 40;
 
 /// Shape kinds encoded into the instance stream; the fragment stage switches
 /// on these (rect is the rounded-rect SDF with radius 0).
 pub const KIND_RECT: u32 = 0;
 pub const KIND_ROUNDED: u32 = 1;
 pub const KIND_CIRCLE: u32 = 2;
+
+/// Stroke alignment codes on the instance stream, matching the scene
+/// schema's `StrokeAlign` discriminants (Figma's strokeAlign).
+pub const STROKE_ALIGN_INSIDE: u32 = 0;
+pub const STROKE_ALIGN_CENTER: u32 = 1;
+pub const STROKE_ALIGN_OUTSIDE: u32 = 2;
 
 /// One z-ordered run of same-kind draws in a presented batch: consecutive
 /// nodes sharing a pipeline state (shape fill, one image texture, or one
@@ -68,8 +76,9 @@ impl SceneBatch {
     /// merge into same-kind segments in the parser's stable z order.
     ///
     /// Scope rules: `Clear` must be the first node; `Rect`, `RoundedRect`,
-    /// and `Circle` fills are supported (stroke_width > 0 errors rather
-    /// than silently dropping the stroke); `Image` and `Shadow` are this
+    /// and `Circle` fills are supported with their Figma strokes (weight,
+    /// color, alignment INSIDE/CENTER/OUTSIDE — the stroke band rides the
+    /// same instance); `Image` and `Shadow` are this
     /// row's node kinds; `Text` (RUST-04) and `ShaderRect` error honestly.
     /// A spread that consumes a shadow's box paints nothing (CSS vanish
     /// semantics) and caches nothing.
@@ -117,6 +126,7 @@ impl SceneBatch {
                         KIND_RECT,
                         0.0,
                         *color_rgba,
+                        (Rgba::TRANSPARENT, 0.0, STROKE_ALIGN_INSIDE),
                     );
                     batch.push_shape_segment(first as u32);
                 }
@@ -128,13 +138,10 @@ impl SceneBatch {
                     radius,
                     color_rgba,
                     stroke_width,
+                    stroke_rgba,
+                    stroke_align,
                     ..
                 } => {
-                    if *stroke_width > 0.0 {
-                        return Err(RenderError::UnsupportedNode(
-                            "rounded_rect stroke".to_string(),
-                        ));
-                    }
                     let first = batch.shape_instance_bytes.len() / INSTANCE_STRIDE as usize;
                     push_shape_instance(
                         &mut batch.shape_instance_bytes,
@@ -142,6 +149,11 @@ impl SceneBatch {
                         KIND_ROUNDED,
                         *radius as f32,
                         *color_rgba,
+                        (
+                            *stroke_rgba,
+                            *stroke_width as f32,
+                            stroke_align_code(stroke_align),
+                        ),
                     );
                     batch.push_shape_segment(first as u32);
                 }
@@ -151,11 +163,10 @@ impl SceneBatch {
                     radius,
                     fill_rgba,
                     stroke_width,
+                    stroke_rgba,
+                    stroke_align,
                     ..
                 } => {
-                    if *stroke_width > 0.0 {
-                        return Err(RenderError::UnsupportedNode("circle stroke".to_string()));
-                    }
                     let radius = *radius as f32;
                     let first = batch.shape_instance_bytes.len() / INSTANCE_STRIDE as usize;
                     push_shape_instance(
@@ -169,6 +180,11 @@ impl SceneBatch {
                         KIND_CIRCLE,
                         radius,
                         *fill_rgba,
+                        (
+                            *stroke_rgba,
+                            *stroke_width as f32,
+                            stroke_align_code(stroke_align),
+                        ),
                     );
                     batch.push_shape_segment(first as u32);
                 }
@@ -425,14 +441,18 @@ fn rgba_to_f32(color: Rgba) -> [f32; 4] {
     ]
 }
 
-/// Pack one shape quad instance — byte-compatible with the RUST-03 layout so
-/// the pre-existing shape goldens keep holding.
+/// Pack one shape quad instance: rect + kind + radius + fill color + the
+/// stroke band (color, width, alignment code). Unstroked shapes pack a
+/// zero width + transparent stroke, which the fragment stage gates to a
+/// zero stroke contribution — the fill-only output stays byte-identical
+/// to the pre-stroke layout's rendering (the RUST-03 shape goldens hold).
 fn push_shape_instance(
     bytes: &mut Vec<u8>,
     rect: (f32, f32, f32, f32),
     kind: u32,
     radius: f32,
     color: Rgba,
+    stroke: (Rgba, f32, u32),
 ) {
     bytes.extend_from_slice(&rect.0.to_le_bytes());
     bytes.extend_from_slice(&rect.1.to_le_bytes());
@@ -441,5 +461,17 @@ fn push_shape_instance(
     bytes.extend_from_slice(&kind.to_le_bytes());
     bytes.extend_from_slice(&radius.to_le_bytes());
     bytes.extend_from_slice(&[color.0, color.1, color.2, color.3]);
-    bytes.extend_from_slice(&[0u8; 4]);
+    let (stroke_rgba, stroke_width, stroke_align) = stroke;
+    bytes.extend_from_slice(&[stroke_rgba.0, stroke_rgba.1, stroke_rgba.2, stroke_rgba.3]);
+    bytes.extend_from_slice(&stroke_width.to_le_bytes());
+    bytes.extend_from_slice(&stroke_align.to_le_bytes());
+}
+
+/// The instance-stream code for a schema stroke alignment.
+fn stroke_align_code(align: &luvatrix_scene::StrokeAlign) -> u32 {
+    match align {
+        luvatrix_scene::StrokeAlign::Inside => STROKE_ALIGN_INSIDE,
+        luvatrix_scene::StrokeAlign::Center => STROKE_ALIGN_CENTER,
+        luvatrix_scene::StrokeAlign::Outside => STROKE_ALIGN_OUTSIDE,
+    }
 }
