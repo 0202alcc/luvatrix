@@ -66,13 +66,24 @@ export function attachAppInteractions(env) {
   }
 
   let inFlight = false;
+  let pending = false;
   async function presentComposed() {
-    if (inFlight) return;
+    if (inFlight) {
+      // Never drop the latest state: queue a trailing repaint so the
+      // canvas always lands on the most recent dispatch (a dropped
+      // send-button repaint once left a stale 2-bubble frame).
+      pending = true;
+      return;
+    }
     inFlight = true;
     try {
       await repaint(getBaseJson(), interactions);
     } finally {
       inFlight = false;
+      if (pending) {
+        pending = false;
+        presentComposed();
+      }
     }
   }
 
@@ -92,6 +103,8 @@ export function attachAppInteractions(env) {
     const rect = canvas.getBoundingClientRect();
     const { x, y } = framePointWith(rect, event.clientX, event.clientY);
     const outcome = interactions.tap(x, y);
+    // Publish even on no-ops: the state machine records blocked submits
+    // and misses as observable state (harnesses assert on them).
     const state = JSON.parse(interactions.ui_state_json());
     globalThis[STATE_KEY] = state;
     if (outcome.executed() > 0) {
@@ -99,8 +112,18 @@ export function attachAppInteractions(env) {
         // The hidden native input is what opens the iOS soft keyboard.
         input.focus({ preventScroll: true });
         input.value = state.text;
+      } else if (state.searchOpen) {
+        // The open search field takes the keyboard too.
+        input.focus({ preventScroll: true });
+        input.value = state.search || "";
+      } else if (state.lastAction === "search-close") {
+        input.blur();
       }
       await presentComposed();
+    } else if (env.onMiss) {
+      // A tap outside every app control: the page decides (the prototype
+      // replay lane, in the demo).
+      env.onMiss(x, y);
     }
   }
 
