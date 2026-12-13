@@ -10,6 +10,7 @@ from luvatrix_core.core.app_runtime import AppManifest, AppRuntime
 from luvatrix_core.core.window_matrix import WindowMatrix
 from luvatrix_core.core.hdi_thread import HDIThread
 from luvatrix_core.core.sensor_manager import SensorManagerThread
+from luvatrix_core.platform.web import pwa
 
 
 WEB_BUILD_SCHEMA_VERSION = 1
@@ -73,6 +74,7 @@ def build_web_app(
     manifest_json_path.write_text(json.dumps(_web_manifest_payload(manifest, scene_runtime=scene_json_path), indent=2, sort_keys=True) + "\n", encoding="utf-8")
     if scene_json_path is not None:
         scene_runtime_mode = "rust"
+    _write_pwa_assets(out_path, manifest)
     return WebBuildResult(
         app_dir=app_path,
         out_dir=out_path,
@@ -125,6 +127,63 @@ def _ship_scene_runtime(app_path: Path, out_path: Path, scene_runtime: str | Pat
 
 def _web_wasm_bundle_dir() -> Path:
     return Path(__file__).resolve().parents[3] / "rust" / "target" / "wasm-bundle"
+
+
+def _write_pwa_assets(out_path: Path, manifest: AppManifest) -> None:
+    """Emit the installable-by-default PWA surface (Alec's Dec 12 addendum).
+
+    Every build ships a W3C manifest, generated icons (no font bytes), a
+    versioned shell-caching service worker — the rust-runtime build also
+    precaches the wasm lane — and the iOS standalone tags injected into
+    the index. Automatic, never opt-in.
+    """
+    bar = list(manifest.display_bar_color_rgba or (0, 0, 0, 255))
+    theme_rgb = (int(bar[0]), int(bar[1]), int(bar[2]))
+    title = manifest.display_title or manifest.app_id or "Luvatrix"
+    short_name = title.split()[0] if title else "Luvatrix"
+    background_rgb = (2, 6, 23)  # the shipped page background (#020617)
+
+    icons = pwa.write_app_icons(out_path, theme_rgb)
+    pwa.write_web_manifest(
+        out_path,
+        name=title,
+        short_name=short_name,
+        theme_rgb=theme_rgb,
+        background_rgb=background_rgb,
+        icons=icons,
+    )
+
+    index_path = out_path / "index.html"
+    index = index_path.read_text(encoding="utf-8")
+    index = index.replace(
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, '
+        'user-scalable=no, viewport-fit=cover">',
+    )
+    index = index.replace("  </head>", "  " + pwa.index_pwa_head(theme_rgb=theme_rgb) + "  </head>")
+    index = index.replace("  </body>", "  " + pwa.index_service_worker_registration() + "  </body>")
+    index_path.write_text(index, encoding="utf-8")
+
+    precache = ["./", "./index.html", "./manifest.webmanifest", "./app_manifest.json"]
+    runtime_dir = out_path / "runtime"
+    if runtime_dir.is_dir():
+        precache.extend(
+            f"./runtime/{child.name}"
+            for child in sorted(runtime_dir.iterdir())
+            if child.is_file()
+        )
+    precache.extend(f"./{entry['src'].removeprefix('./')}" for entry in icons)
+    wasm_dir = out_path / "wasm"
+    if wasm_dir.is_dir():
+        precache.extend(
+            f"./wasm/{child.name}"
+            for child in sorted(wasm_dir.iterdir())
+            if child.is_file()
+        )
+    for optional in ("./scene/scene.json", "./fonts/fonts.json"):
+        if (out_path / optional.removeprefix("./")).is_file():
+            precache.append(optional)
+    pwa.write_service_worker(out_path, precache)
 
 
 def _ship_scene_fonts(out_path: Path) -> None:
