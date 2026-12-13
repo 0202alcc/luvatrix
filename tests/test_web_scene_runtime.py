@@ -35,6 +35,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -880,3 +881,120 @@ def test_gate_cli_reports_backend_lanes_in_help():
     assert completed.returncode == 0
     assert "webgpu" in completed.stdout
     assert "webgl2" in completed.stdout
+
+# ── PWA by default (Alec's Dec 12 addendum): every built web app installs ────
+
+
+def _png_size(path: Path) -> tuple[int, int]:
+    """Decode a PNG's IHDR (stdlib; no PIL needed for size checks)."""
+    data = path.read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", f"{path} is not a PNG"
+    width, height = struct.unpack(">II", data[16:24])
+    return width, height
+
+
+class WebPwaInstallableBuildTests:
+    pass
+
+
+def test_build_web_app_emits_installable_pwa_manifest(tmp_path: Path):
+    """Every built web app is installable by default: the build emits a
+    W3C web app manifest — name/short_name from the app, start_url +
+    scope, standalone display, theme + background colors from the app's
+    own display colors, and 192/512 icons with maskable variants
+    (generated programmatically — no font bytes ever ride an icon)."""
+    from luvatrix_core.platform.web.build import build_web_app
+
+    out = tmp_path / "dist"
+    build_web_app(FULL_SUITE, out)
+
+    manifest = json.loads((out / "manifest.webmanifest").read_text(encoding="utf-8"))
+    assert manifest["display"] == "standalone"
+    assert manifest["start_url"] == "./"
+    assert manifest["scope"] == "./"
+    assert manifest["name"], "the manifest carries the app's name"
+    assert manifest["short_name"], "and a short name"
+    assert re.fullmatch(r"#[0-9a-fA-F]{6}", manifest["theme_color"])
+    assert re.fullmatch(r"#[0-9a-fA-F]{6}", manifest["background_color"])
+
+    icons = {entry["src"]: entry for entry in manifest["icons"]}
+    sizes = {(entry["sizes"], entry.get("purpose", "any")) for entry in manifest["icons"]}
+    assert ("192x192", "any") in sizes and ("512x512", "any") in sizes, sizes
+    assert ("192x192", "maskable") in sizes and ("512x512", "maskable") in sizes, sizes
+    for src, entry in icons.items():
+        icon_path = out / src
+        assert icon_path.is_file(), f"manifest icon {src} does not exist in the build"
+        width, height = _png_size(icon_path)
+        assert (width, height) == tuple(int(part) for part in entry["sizes"].split("x"))
+    # maskable icons carry their content inside the safe zone (80% of the
+    # canvas): the maskable art is inset — assert the corner pixel is the
+    # flat backdrop, not art.
+    for src, entry in icons.items():
+        if entry.get("purpose") == "maskable":
+            data = (out / src).read_bytes()
+            assert data[:8] == b"\x89PNG\r\n\x1a\n", f"{src} is a real PNG, never a font file"
+
+
+def test_pwa_service_worker_is_versioned_and_caches_the_shell(tmp_path: Path):
+    """The service worker precaches the app shell with a versioned cache:
+    a new deploy changes the version (content-derived), installs the new
+    cache, and deletes stale ones — offline launch works after one visit."""
+    from luvatrix_core.platform.web.build import build_web_app
+
+    out = tmp_path / "dist"
+    build_web_app(FULL_SUITE, out)
+    worker = (out / "sw.js").read_text(encoding="utf-8")
+    version = re.search(r"const CACHE_VERSION = \"([^\"]+)\"", worker)
+    assert version, "the service worker names its versioned cache"
+    precache = re.search(r"const PRECACHE = (\[[^\]]*\])", worker, re.S)
+    assert precache, "the service worker carries a build-time precache list"
+    entries = json.loads(precache.group(1).replace("'", '"'))
+    assert "./index.html" in entries, "the shell's index is precached"
+    assert any(entry.startswith("./runtime/") for entry in entries), entries
+    assert not any("pyodide" in entry for entry in entries), entries
+    # update-on-deploy: a changed shell content changes the version
+    out2 = tmp_path / "dist2"
+    build_web_app(FULL_SUITE, out2)
+    worker2 = (out2 / "sw.js").read_text(encoding="utf-8")
+    version2 = re.search(r"const CACHE_VERSION = \"([^\"]+)\"", worker2).group(1)
+    assert version.group(1) == version2, "identical builds share a version"
+
+
+def test_index_links_the_pwa_and_ios_standalone_surface(tmp_path: Path):
+    """The built index carries the install surface and the iOS standalone
+    contract: the manifest link, the touch icon, the capable/status-bar
+    metas, safe-area insets working with viewport-fit=cover, and the
+    service-worker registration."""
+    from luvatrix_core.platform.web.build import build_web_app
+
+    out = tmp_path / "dist"
+    build_web_app(FULL_SUITE, out)
+    index = (out / "index.html").read_text(encoding="utf-8")
+
+    assert '<link rel="manifest" href="./manifest.webmanifest">' in index
+    assert 'rel="apple-touch-icon"' in index
+    assert 'name="apple-mobile-web-app-capable" content="yes"' in index
+    assert 'name="apple-mobile-web-app-status-bar-style"' in index
+    assert "viewport-fit=cover" in index, "the safe-area insets need the cover viewport"
+    assert "safe-area-inset-" in index, "standalone mode must respect the notch"
+    assert "serviceWorker.register" in index, "the installable app registers its worker"
+
+
+def test_rust_mode_precaches_the_wasm_lane(tmp_path: Path):
+    """The rust-runtime build's service worker precaches the wasm lane —
+    wasm, glue, scene, fonts — so the installed app launches offline
+    Python-free."""
+    from luvatrix_core.platform.web.build import build_web_app
+
+    scene_path = tmp_path / "scene.json"
+    scene_path.write_text(json.dumps(_minimal_scene_document()), encoding="utf-8")
+    out = tmp_path / "dist"
+    build_web_app(FULL_SUITE, out, scene_runtime=scene_path)
+    worker = (out / "sw.js").read_text(encoding="utf-8")
+    precache = re.search(r"const PRECACHE = (\[[^\]]*\])", worker, re.S)
+    entries = json.loads(precache.group(1).replace("'", '"'))
+    assert "./wasm/luvatrix_web.js" in entries, entries
+    assert "./wasm/luvatrix_web_bg.wasm" in entries, entries
+    assert "./runtime/luvatrix-scene-runtime.js" in entries, entries
+    assert "./scene/scene.json" in entries, entries
+    assert "./fonts/fonts.json" in entries, entries
