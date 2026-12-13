@@ -1239,6 +1239,54 @@ class SessionRowClampTests(unittest.TestCase):
         self.assertEqual(title.box_width_px, 193.0)
         self.assertLess(title.x + title.box_width_px, 219.0, "the box never reaches the timestamp")
 
+    def test_siblingless_row_inherits_the_component_clamp(self) -> None:
+        """Session rows share one component: a row whose timestamp sibling
+        did not survive the instance expansion (the 'Write a thesis...' row)
+        inherits the effective clamp derived from its identical-geometry
+        neighbors (same x, same declared box) — the design's uniform
+        truncation point."""
+        document = parse_figma_document(self._session_row_document())
+        root = document.find_by_id("1:2")
+        assert root is not None
+        # Add the siblingless row: same x/box, different y, no timestamp.
+        from dataclasses import replace as _replace
+
+        from luvatrix_core.core.figma_document import Box, Transform
+
+        frame = document.find_by_id("1:2")
+        row = next(c for c in frame.children if c.id == "1:10")
+        text = next(c for c in row.children if c.id == "1:11")
+        lonely_row = _replace(
+            row,
+            id="1:20",
+            name="row (no timestamp)",
+            box=Box(x=18, y=100, width=294.5, height=29),
+            children=(),
+        )
+        lonely_text = _replace(
+            text,
+            id="1:21",
+            box=Box(x=18, y=102, width=294.5250244140625, height=18),
+            absolute_transform=Transform.identity().compose(
+                Transform(1.0, 0.0, 18.0, 0.0, 1.0, 102.0)
+            ),
+            characters="Write a thesis statement for your agreement (no timestamp row)",
+        )
+        root_with_lonely_row = _replace(
+            frame, children=tuple(frame.children) + (_replace(lonely_row, children=(lonely_text,)),)
+        )
+
+        mapping = map_figma_frame_to_scene(root_with_lonely_row)
+        lonely_title = next(
+            n
+            for n in mapping.frame.nodes
+            if isinstance(n, SceneTextNode) and "no timestamp row" in n.text
+        )
+        self.assertEqual(
+            lonely_title.box_width_px, 193.0,
+            "the siblingless row inherits the component's effective clamp",
+        )
+
     def test_timestamp_sibling_keeps_its_own_box(self) -> None:
         document = parse_figma_document(self._session_row_document())
         root = document.find_by_id("1:2")
