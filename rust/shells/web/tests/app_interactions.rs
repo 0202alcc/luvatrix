@@ -95,7 +95,7 @@ fn representative_desktop_base() -> String {
           {"type": "text", "text": "Welcome fellow, nice to see you. What\u2019s new?", "x": 844, "y": 424, "font_family": "Switzer", "font_size_px": 24, "color_rgba": [38, 43, 39, 255], "z_index": 6},
           {"type": "shadow", "x": 790, "y": 488, "width": 596, "height": 92, "radius": 16, "color_rgba": [38, 43, 39, 40], "blur_radius": 18, "z_index": 7},
           {"type": "rounded_rect", "x": 790, "y": 488, "width": 596, "height": 92, "radius": 16, "color_rgba": [255, 255, 255, 255], "z_index": 8},
-          {"type": "text", "text": "Ask Nomic anything...", "x": 802, "y": 500, "font_family": "Switzer", "font_size_px": 16, "color_rgba": [163, 163, 154, 255], "z_index": 9},
+          {"type": "text", "text": "Ask Nomic anything...", "x": 802, "y": 500, "font_family": "Switzer", "font_size_px": 14, "color_rgba": [46, 52, 48, 153], "z_index": 9, "line_height_px": 20, "box_width_px": 135, "box_height_px": 20, "align_vertical": "CENTER"},
           {"type": "text", "text": "Sonnet 4.5", "x": 1230, "y": 542, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 10},
           {"type": "image", "image_id": "chevron", "x": 1308, "y": 549, "width": 11, "height": 6, "z_index": 11},
           {"type": "rounded_rect", "x": 1342, "y": 536, "width": 32, "height": 32, "radius": 16, "color_rgba": [230, 239, 230, 255], "z_index": 12}
@@ -121,7 +121,7 @@ fn representative_mobile_base() -> String {
           {"type": "clear", "color_rgba": [250, 250, 249, 255]},
           {"type": "text", "text": "Welcome fellow, nice to see you. What\u2019s new?", "x": 16, "y": 316, "font_family": "Switzer", "font_size_px": 16, "color_rgba": [38, 43, 39, 255], "z_index": 1, "max_width_px": 358},
           {"type": "rounded_rect", "x": 16, "y": 356, "width": 358, "height": 92, "radius": 18, "color_rgba": [255, 255, 255, 255], "z_index": 2},
-          {"type": "text", "text": "Ask Nomic anything...", "x": 28, "y": 368, "font_family": "Switzer", "font_size_px": 16, "color_rgba": [163, 163, 154, 255], "z_index": 3},
+          {"type": "text", "text": "Ask Nomic anything...", "x": 28, "y": 368, "font_family": "Switzer", "font_size_px": 14, "color_rgba": [46, 52, 48, 153], "z_index": 3, "line_height_px": 20, "box_width_px": 135, "box_height_px": 20, "align_vertical": "CENTER"},
           {"type": "image", "image_id": "model-icon", "x": 300, "y": 416, "width": 12, "height": 9, "z_index": 4}
         ]
       }
@@ -848,5 +848,81 @@ fn composer_overlay_replaces_the_painted_placeholder_instead_of_stacking() {
             1,
             "{frame}: exactly the painted placeholder renders after blur: {texts:?}"
         );
+    }
+}
+
+// ── the placeholder style match (Alec's Dec 13 12:24p follow-up) ─────────────
+//
+// The focused/after-send placeholder must render EXACTLY like the
+// painted at-rest one: same Figma style and position (same size, same x
+// inset) — pixel-matching the at-rest golden region. The node-level
+// contract here: the overlay's placeholder node field-matches the
+// painted node's style, and the pin pixel-diffs the captures (0
+// differing px when aligned).
+
+#[test]
+fn overlay_placeholder_matches_the_painted_placeholder_style() {
+    for (frame, base) in [
+        ("mobile", representative_mobile_base()),
+        ("desktop", representative_desktop_base()),
+    ] {
+        let mut ix = AppInteractions::new(frame.to_string()).unwrap();
+        register_test_font(&mut ix);
+
+        let painted: Value = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n.get("text").and_then(|t| t.as_str()) == Some("Ask Nomic anything..."))
+            .cloned()
+            .unwrap();
+        let style_keys = [
+            "x",
+            "y",
+            "font_size_px",
+            "color_rgba",
+            "line_height_px",
+            "box_width_px",
+            "box_height_px",
+            "align_vertical",
+        ];
+
+        // Focused with empty text: the overlay placeholder field-matches
+        // the painted node's style.
+        tap(&mut ix, "composer-input");
+        let nodes = composed_nodes(&ix.compose(base.clone()).unwrap());
+        let placeholder: Value = nodes
+            .iter()
+            .find(|n| n.get("text").and_then(|t| t.as_str()) == Some("Ask Nomic anything..."))
+            .cloned()
+            .unwrap_or_else(|| panic!("{frame}: no placeholder renders while focused"));
+        let mut delta: Vec<String> = Vec::new();
+        for key in style_keys {
+            if placeholder.get(key) != painted.get(key) {
+                delta.push(format!("{key}: overlay {:?} vs painted {:?}", placeholder.get(key), painted.get(key)));
+            }
+        }
+        assert!(
+            delta.is_empty(),
+            "{frame}: focused placeholder style differs from the painted one: {}",
+            delta.join("; ")
+        );
+
+        // Focused with typed text: the typed node sits at the painted
+        // placeholder's position and size.
+        ix.insert_text("hello".to_string());
+        let nodes = composed_nodes(&ix.compose(base.clone()).unwrap());
+        let typed: Value = nodes
+            .iter()
+            .find(|n| n.get("text").and_then(|t| t.as_str()) == Some("hello"))
+            .cloned()
+            .unwrap_or_else(|| panic!("{frame}: typed text does not render"));
+        for key in ["x", "y", "font_size_px", "line_height_px"] {
+            assert_eq!(
+                typed.get(key),
+                painted.get(key),
+                "{frame}: typed text {key} differs from the painted placeholder style"
+            );
+        }
     }
 }
