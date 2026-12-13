@@ -245,7 +245,6 @@ pub fn layout_scene_node(
         // the glyph's start byte into that run's text, and the pen advance
         // the glyph consumed (advance + letter spacing, the pen increments).
         let mut line_meta: Vec<(usize, usize, f64)> = Vec::new();
-        let mut run_cut: Option<(usize, usize)> = None;
         let mut line_width = 0.0;
         let mut glyph_count = 0usize;
         let mut pen = 0.0f64;
@@ -316,9 +315,16 @@ pub fn layout_scene_node(
             let baseline_int = (run_y + 0.5).floor() as i64 + first_ascent as i64;
             for glyph in library.shape_run(first_font, ell_run)? {
                 ell_total += glyph.x_advance * font_size;
-                if let Some(image) = library.rasterize_glyph(first_font, glyph.glyph_id, font_size)? {
+                if let Some(image) =
+                    library.rasterize_glyph(first_font, glyph.glyph_id, font_size)?
+                {
                     if image.width > 0 && image.height > 0 {
-                        ell_placed = Some((i64::from(image.left), i64::from(image.top), image, glyph.glyph_id));
+                        ell_placed = Some((
+                            i64::from(image.left),
+                            i64::from(image.top),
+                            image,
+                            glyph.glyph_id,
+                        ));
                     }
                 }
             }
