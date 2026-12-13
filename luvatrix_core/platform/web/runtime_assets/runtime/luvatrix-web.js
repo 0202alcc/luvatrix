@@ -83,14 +83,17 @@ async function runSceneRuntime(manifest, canvas, status) {
     // the specifier doubles runtime/ and 404s the whole wasm lane.
     const glue = await import(new URL("runtime/luvatrix-scene-runtime.js", document.baseURI).href);
     const wasmModule = await import(new URL(manifest.scene_runtime.wasm, document.baseURI).href);
-    const backend = glue.detectBackend(wasmModule);
+    // The wasm exports are inert until init() resolves — initialize before
+    // the first export call, then await the async backend probe (an
+    // unawaited probe is a Promise and connectSceneRuntime refuses it).
+    const init = wasmModule.default;
+    await init();
+    const backend = await glue.detectBackend(wasmModule);
     if (backend === glue.BACKENDS.CANVAS2D) {
       status && (status.textContent = "Canvas2D JS renderer (wasm lanes unavailable)");
       return false;
     }
     status && (status.textContent = `wasm ${backend} renderer`);
-    const init = wasmModule.default;
-    await init();
     const sceneBytes = await glue.fetchBounded(manifest.scene_runtime.scene_url, glue.SCENE_MAX_BYTES);
     const scene = JSON.parse(new TextDecoder().decode(sceneBytes));
     const width = scene.frame.display_width || scene.frame.logical_width;
