@@ -18,12 +18,14 @@
 //! enforces. No network access from here (fetch is the glue's job,
 //! same-origin and byte-capped), no unsafe code, no secrets.
 //!
-//! Two surfaces: the wasm-only renderer module (D6 lanes, fonts, assets,
-//! presents — native builds skip it) and the portable
-//! [`PrototypeShell`] interaction surface (GPU-free, compiled on every
-//! target so native tests exercise it; Alec's Dec 12 functionality
-//! workstream).
+//! Three portable+wasm surfaces: the wasm-only renderer module (D6 lanes,
+//! fonts, assets, presents — native builds skip it), the
+//! [`PrototypeShell`] prototype-replay surface, and the app-native
+//! [`app_interactions::AppInteractions`] interaction layer (Alec's Dec 13
+//! port commission) — the latter two compiled on every target so native
+//! tests exercise them.
 
+pub mod app_interactions;
 pub mod shell;
 
 #[cfg(target_arch = "wasm32")]
