@@ -59,6 +59,16 @@ const COLOR_RING: Rgba = Rgba(107, 158, 107, 255);
 const COLOR_ROW_FILL: Rgba = Rgba(107, 158, 107, 36);
 const COLOR_SHADOW: Rgba = Rgba(38, 43, 39, 36);
 
+// The painted placeholder's own style, measured from the real frames'
+// scenes (both frames identical): 14px Switzer, dark text at 60% alpha,
+// 20px line height, vertically centered in a 135x20 box. The focused /
+// after-send overlay matches it pixel for pixel.
+const PLACEHOLDER_FONT: f64 = 14.0;
+const PLACEHOLDER_COLOR: Rgba = Rgba(46, 52, 48, 153);
+const PLACEHOLDER_TYPED_COLOR: Rgba = Rgba(46, 52, 48, 255);
+const PLACEHOLDER_LINE_HEIGHT: f64 = 20.0;
+const PLACEHOLDER_BOX: (f64, f64) = (135.0, 20.0);
+
 const STUB_REPLY: &str = "This is a local stub response (demo wiring — no backend).";
 const PLACEHOLDER: &str = "Ask Nomic anything...";
 const SEARCH_PLACEHOLDER: &str = "Search...";
@@ -112,6 +122,9 @@ struct FrameSpec {
     header_bottom: f64,
     dock_bottom_margin: f64,
     card: (f64, f64, f64, f64),
+    /// The painted composer placeholder's (x, y) — the overlay matches
+    /// the painted style and position exactly.
+    placeholder: (f64, f64),
     /// The model chip label mask — stops before the painted chevron.
     chip_rect: (f64, f64, f64, f64),
     expand_rect: (f64, f64, f64, f64),
@@ -334,6 +347,7 @@ const MOBILE_SPEC: FrameSpec = FrameSpec {
     header_bottom: 56.0,
     dock_bottom_margin: 84.0,
     card: (16.0, 356.0, 358.0, 92.0),
+    placeholder: (28.0, 368.0),
     // The label mask covers the painted model icon fully (the icon spans
     // y 416..425) and stops short of the send circle at x=330.
     chip_rect: (278.0, 398.0, 52.0, 30.0),
@@ -349,6 +363,7 @@ const DESKTOP_SPEC: FrameSpec = FrameSpec {
     header_bottom: 56.0,
     dock_bottom_margin: 96.0,
     card: (790.0, 488.0, 596.0, 92.0),
+    placeholder: (802.0, 500.0),
     // The label mask ends at x=1304, BEFORE the painted chevron art at
     // x=1308 — the chip keeps its chevron after a selection.
     chip_rect: (1222.0, 540.0, 82.0, 24.0),
@@ -990,19 +1005,21 @@ impl AppInteractions {
                     0.0,
                     Z_OVERLAY,
                 ));
+                // The text node matches the painted placeholder's own
+                // style and position (plus the dock/collapse shifts), so
+                // the focused/after-send render pixel-matches at rest.
                 let (content, color) = if self.text.is_empty() {
-                    (PLACEHOLDER.to_string(), COLOR_MUTED)
+                    (PLACEHOLDER.to_string(), PLACEHOLDER_COLOR)
                 } else {
-                    (self.text.clone(), COLOR_TEXT)
+                    (self.text.clone(), PLACEHOLDER_TYPED_COLOR)
                 };
-                nodes.push(text_node(
+                let (px, py) = self.spec.placeholder;
+                nodes.push(placeholder_styled_text(
                     &content,
-                    x + 8.0,
-                    y + (h - 16.0) / 2.0,
-                    16.0,
+                    px + self.collapse_shift(),
+                    py + self.dock_shift(),
                     color,
                     Z_OVERLAY + 1,
-                    None,
                 ));
             }
         }
@@ -1476,6 +1493,31 @@ fn text_node(
         align_vertical: AlignVertical::Top,
         box_width_px: None,
         box_height_px: None,
+    }
+}
+
+/// A composer-field text node in the painted placeholder's own style
+/// (14px Switzer, 20px line height, vertically centered in the 135x20
+/// box) — the focused/typed overlay renders exactly like the paint.
+fn placeholder_styled_text(content: &str, x: f64, y: f64, color: Rgba, z: i64) -> SceneNode {
+    SceneNode::Text {
+        text: content.to_string(),
+        x,
+        y,
+        font_family: FONT_FAMILY.to_string(),
+        font_size_px: PLACEHOLDER_FONT,
+        color_rgba: color,
+        z_index: z,
+        max_width_px: None,
+        rotation_deg: 0.0,
+        cache_key: None,
+        line_height_px: Some(PLACEHOLDER_LINE_HEIGHT),
+        letter_spacing_px: 0.0,
+        font_weight: 400,
+        align_horizontal: AlignHorizontal::Left,
+        align_vertical: AlignVertical::Center,
+        box_width_px: Some(PLACEHOLDER_BOX.0),
+        box_height_px: Some(PLACEHOLDER_BOX.1),
     }
 }
 

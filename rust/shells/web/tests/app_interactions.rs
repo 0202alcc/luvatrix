@@ -896,10 +896,16 @@ fn overlay_placeholder_matches_the_painted_placeholder_style() {
             .find(|n| n.get("text").and_then(|t| t.as_str()) == Some("Ask Nomic anything..."))
             .cloned()
             .unwrap_or_else(|| panic!("{frame}: no placeholder renders while focused"));
+        let canonical_overlay = canonical_node(&placeholder);
+        let canonical_painted = canonical_node(&painted);
         let mut delta: Vec<String> = Vec::new();
         for key in style_keys {
-            if placeholder.get(key) != painted.get(key) {
-                delta.push(format!("{key}: overlay {:?} vs painted {:?}", placeholder.get(key), painted.get(key)));
+            if canonical_overlay.get(key) != canonical_painted.get(key) {
+                delta.push(format!(
+                    "{key}: overlay {:?} vs painted {:?}",
+                    canonical_overlay.get(key),
+                    canonical_painted.get(key)
+                ));
             }
         }
         assert!(
@@ -917,10 +923,11 @@ fn overlay_placeholder_matches_the_painted_placeholder_style() {
             .find(|n| n.get("text").and_then(|t| t.as_str()) == Some("hello"))
             .cloned()
             .unwrap_or_else(|| panic!("{frame}: typed text does not render"));
+        let canonical_typed = canonical_node(&typed);
         for key in ["x", "y", "font_size_px", "line_height_px"] {
             assert_eq!(
-                typed.get(key),
-                painted.get(key),
+                canonical_typed.get(key),
+                canonical_painted.get(key),
                 "{frame}: typed text {key} differs from the painted placeholder style"
             );
         }
