@@ -241,10 +241,18 @@ pub fn layout_scene_node(
             .fold(0.0f64, |acc, a| acc.max(a));
 
         let mut line_placed: Vec<PlacedGlyph> = Vec::new();
+        // Per-placed metadata for the clamp-box truncation: the run index,
+        // the glyph's start byte into that run's text, the pen advance the
+        // glyph consumed (advance + letter spacing, the pen increments),
+        // and the placed-list length after this glyph — the correspondence
+        // map: line_meta indexes EVERY shaped glyph (spaces and zero-ink
+        // glyphs included) while line_placed holds only inked glyphs, so
+        // the truncation must map its meta cut index through this count.
+        let mut line_meta: Vec<(usize, usize, f64, usize)> = Vec::new();
         let mut line_width = 0.0;
         let mut glyph_count = 0usize;
         let mut pen = 0.0f64;
-        for (font, run_text) in runs {
+        for (run_index, (font, run_text)) in runs.iter().enumerate() {
             let (font_ascent, _) = font.pil_ascent_descent(font_size);
             // PIL renders a run at its rounded origin; the effective
             // baseline is the run origin plus the font's ascent.
@@ -255,7 +263,12 @@ pub fn layout_scene_node(
                 line_width += glyph.x_advance * font_size;
                 let pen_int = (pen + glyph.x_offset * font_size + 0.5).floor() as i64;
                 let y_off = (glyph.y_offset * font_size + 0.5).floor() as i64;
-                pen += glyph.x_advance * font_size + spacing;
+                let consumed = glyph.x_advance * font_size + spacing;
+                pen += consumed;
+                // Every shaped glyph carries truncation metadata (spaces
+                // and .notdef included — their advances are part of the
+                // pen even though they paint no ink).
+                line_meta.push((run_index, glyph.start_byte, consumed, line_placed.len()));
 
                 let image = match library.rasterize_glyph(font, glyph.glyph_id, font_size)? {
                     Some(image) if image.width > 0 && image.height > 0 => image,
@@ -288,8 +301,101 @@ pub fn layout_scene_node(
         if glyph_count > 0 {
             line_width += spacing * (glyph_count as f64 - 1.0).max(0.0);
         }
+
+        // The clamp-box truncation (Alec's Dec 12 defect: long session
+        // titles run into the timestamps): a line exceeding its declared
+        // box ends with an ellipsis inside the box — the Figma design's
+        // own textAutoResize truncation. Lines within the box are never
+        // touched; nodes without a width clamp are never clamped.
+        let mut line_text = lines[line_index].clone();
+        let clamp_w = box_width_px.unwrap_or(0.0) * sx;
+        if clamp_w > 0.0 && line_width > clamp_w && !runs.is_empty() && !line_meta.is_empty() {
+            let (first_font, _) = &runs[0];
+            let ell_run = "\u{2026}";
+            let mut ell_total = 0.0f64;
+            let mut ell_placed: Option<(i64, i64, GlyphImage, u16)> = None;
+            let (first_ascent, _) = first_font.pil_ascent_descent(font_size);
+            let run_y = line_index as f64 * line_height + (line_ascent - first_ascent);
+            let baseline_int = (run_y + 0.5).floor() as i64 + first_ascent as i64;
+            for glyph in library.shape_run(first_font, ell_run)? {
+                ell_total += glyph.x_advance * font_size;
+                if let Some(image) =
+                    library.rasterize_glyph(first_font, glyph.glyph_id, font_size)?
+                {
+                    if image.width > 0 && image.height > 0 {
+                        ell_placed = Some((
+                            i64::from(image.left),
+                            i64::from(image.top),
+                            image,
+                            glyph.glyph_id,
+                        ));
+                    }
+                }
+            }
+            // Drop trailing glyphs (by pen position) until the kept line
+            // plus the ellipsis fits the box; rebuild the kept text from
+            // the per-glyph run/byte metadata as we go. The placed list is
+            // truncated through the correspondence map (the meta index
+            // counts every shaped glyph; line_placed holds only inked
+            // glyphs — a bare truncate(cut) would over-keep glyphs past
+            // the cut, burying the ellipsis and painting past the box).
+            let mut cut = line_meta.len();
+            let mut pen_cut = pen;
+            while cut > 0 && pen_cut + ell_total + spacing > clamp_w {
+                pen_cut -= line_meta[cut - 1].2;
+                cut -= 1;
+            }
+            let kept_placed_len = if cut > 0 { line_meta[cut - 1].3 } else { 0 };
+            // The kept text: the full prefix of every fully-kept run plus
+            // the cut run's text up to the first dropped glyph's start.
+            let (cut_run, cut_byte) = if cut < line_meta.len() {
+                (line_meta[cut].0, line_meta[cut].1)
+            } else {
+                (usize::MAX, 0)
+            };
+            let mut kept = String::new();
+            for (run_index, (font, run_text)) in runs.iter().enumerate() {
+                if run_index > cut_run {
+                    break;
+                }
+                if run_index < cut_run {
+                    kept.push_str(run_text);
+                } else {
+                    kept.push_str(&run_text[..cut_byte.min(run_text.len())]);
+                }
+                let _ = font;
+            }
+            kept.push('\u{2026}');
+            // Truncate the placed glyphs to the cut and place the
+            // ellipsis at the kept pen position.
+            // Truncate the placed glyphs to the mapped length (the
+            // correspondence map, never the raw meta index).
+            line_placed.truncate(kept_placed_len);
+            if let Some((left, top, image, glyph_id)) = ell_placed {
+                let image_x = (pen_cut + spacing + 0.5).floor() as i64 + left;
+                let image_y = baseline_int - top;
+                let x1 = image_x + i64::from(image.width);
+                let y1 = image_y + i64::from(image.height);
+                ink = Some(match ink {
+                    None => (image_x, image_y, x1, y1),
+                    Some((ix0, iy0, ix1, iy1)) => {
+                        (ix0.min(image_x), iy0.min(image_y), ix1.max(x1), iy1.max(y1))
+                    }
+                });
+                line_placed.push(PlacedGlyph {
+                    image_x,
+                    image_y,
+                    source: first_font.source().to_string(),
+                    glyph_id,
+                    image,
+                });
+            }
+            line_width = pen_cut + spacing + ell_total;
+            line_text = kept;
+        }
+
         line_layouts.push(LineLayout {
-            text: lines[line_index].clone(),
+            text: line_text,
             width: line_width,
             ascent: line_ascent,
         });

@@ -279,6 +279,10 @@ pub struct ShapedGlyph {
     pub x_advance: f64,
     pub x_offset: f64,
     pub y_offset: f64,
+    /// The glyph's start byte offset into the run text (cosmic-text's
+    /// cluster start) — the box-truncation uses it to rebuild the kept
+    /// text prefix when a line clamps with an ellipsis.
+    pub start_byte: usize,
 }
 
 /// A rasterized glyph mask: an R8 coverage image plus its placement around
@@ -532,6 +536,7 @@ impl FontLibrary {
                         x_advance: f64::from(glyph.x_advance),
                         x_offset: f64::from(glyph.x_offset),
                         y_offset: f64::from(glyph.y_offset),
+                        start_byte: glyph.start,
                     });
                 }
             }

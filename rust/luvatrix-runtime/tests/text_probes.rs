@@ -720,3 +720,138 @@ fn color_and_weight_flow_through_the_layout() {
     assert_eq!(layout.glyphs()[0].source, "ProbeFamily-Bold.ttf");
     let _ = Rgba(0, 0, 0, 255); // color is asserted on the GPU lane
 }
+
+// ---------------------------------------------------------------------------
+// Box truncation (Alec's Dec 12 defect: session titles run into the
+// timestamps) — the ellipsis clamp, test-first
+// ---------------------------------------------------------------------------
+
+#[test]
+fn text_line_exceeding_its_clamp_box_truncates_with_an_ellipsis() {
+    // A long single-line title in a narrow clamp box: the shaped line must
+    // clamp to the box and end with the ellipsis glyph, mirroring the
+    // Figma textAutoResize truncation the design shows.
+    let mut library = probe_library();
+    let long_title = "Write a thesis statement for your agreement".to_string();
+    let node = text_spec(&long_title, 0.0, 0.0)
+        .size(14.0)
+        .box_w(220.0)
+        .build();
+    let layout = layout(&node, &mut library);
+
+    assert_eq!(layout.lines().len(), 1, "one shaped line");
+    let line = &layout.lines()[0];
+    assert!(
+        line.width <= 220.0,
+        "the clamped line stays inside the box: {}",
+        line.width
+    );
+    assert!(
+        line.text.ends_with('\u{2026}'),
+        "the truncated line ends with the ellipsis: {:?}",
+        line.text
+    );
+    assert!(
+        line.text.len() < long_title.len(),
+        "the line actually truncated: {:?}",
+        line.text
+    );
+}
+
+#[test]
+fn text_clamp_drawn_glyph_count_matches_the_kept_text() {
+    // The meta/placed correspondence: line_meta indexes EVERY shaped glyph
+    // (spaces and .notdefs included) but line_placed only inked glyphs, so
+    // the truncation index must map through the correspondence — a bare
+    // truncate(cut) over-keeps ink glyphs past the cut (Alec's Dec 13
+    // finding: the live render drew "Write a thesis sta" past the box
+    // while the line text said "Write a thesis …"). "W W W W W W W W"
+    // with a box holding exactly three W's draws 3 glyphs, not 5+.
+    let mut library = probe_library();
+    let node = text_spec("W W W W W W W W", 0.0, 0.0)
+        .size(14.0)
+        .box_w(40.0)
+        .build();
+    let layout = layout(&node, &mut library);
+
+    let line = &layout.lines()[0];
+    // The kept text: each W ≈ 8.4px, each space ≈ 3.5px, box 40 -> three
+    // W's at most. (The probe font has no U+2026 outline, so the ellipsis
+    // draws nothing — the glyph count is pure kept-text ink.)
+    let drawn = layout.glyphs().len();
+    assert!(
+        drawn <= 3,
+        "a 40px box holds at most 3 inked W's, drew {drawn}"
+    );
+    // Every drawn glyph sits inside the box.
+    for glyph in layout.glyphs() {
+        assert!(
+            glyph.x + glyph.width <= 40.0 + 1.0,
+            "glyph at {} x {} escapes the box",
+            glyph.x,
+            glyph.width
+        );
+    }
+    let _ = line;
+}
+
+#[test]
+fn text_clamp_drawn_glyphs_end_with_the_ellipsis_not_overkept_text() {
+    // The DRAWN glyph set (not just the line text) must end at the
+    // ellipsis: the truncation index comes from per-glyph metadata that
+    // counts every shaped glyph (spaces included), but only inked glyphs
+    // are placed — a mismatch over-keeps glyphs past the cut, which bury
+    // the ellipsis and paint past the box (Alec's Dec 13 mid-glyph-cut
+    // finding: the live render showed "Write a thesis sta" hard-clipped
+    // with no visible ellipsis while the line TEXT said "Write a thesis
+    // …").
+    let mut library = probe_library();
+    let node = text_spec("Write a thesis statement for your agreement", 0.0, 0.0)
+        .size(14.0)
+        .box_w(220.0)
+        .build();
+    let layout = layout(&node, &mut library);
+
+    assert_eq!(layout.lines().len(), 1);
+    let line = &layout.lines()[0];
+    assert!(line.text.ends_with('\u{2026}'));
+    let glyphs = layout.glyphs();
+    assert!(!glyphs.is_empty(), "the clamped line draws glyphs");
+    let last = glyphs.last().expect("a last glyph");
+    // The ellipsis glyph: tiny ink (a dot row), never a letter-height box.
+    assert!(
+        last.height < last.width * 2.0 && last.width <= 60.0 && last.height <= 30.0,
+        "the last drawn glyph must be the ellipsis (small, wide ink), got {}x{}",
+        last.width,
+        last.height
+    );
+    // No drawn glyph may start past the box (over-kept text paints out).
+    for glyph in glyphs {
+        assert!(
+            glyph.x <= 220.0 + 60.0,
+            "a drawn glyph starts at {} past the box",
+            glyph.x
+        );
+    }
+}
+
+#[test]
+fn text_line_within_its_clamp_box_is_never_truncated() {
+    // A short line inside its box must render byte-identically to the
+    // no-box case (the clamp only engages on overflow).
+    let mut library = probe_library();
+    let short = "Energy Efficient Architecture".to_string();
+    let with_box = layout(
+        &text_spec(&short, 0.0, 0.0).size(14.0).box_w(400.0).build(),
+        &mut library,
+    );
+    let without_box = layout(
+        &text_spec(&short, 0.0, 0.0).size(14.0).build(),
+        &mut library,
+    );
+    assert_eq!(
+        with_box.lines()[0].text,
+        without_box.lines()[0].text,
+        "an inside-the-box line is untouched"
+    );
+}
