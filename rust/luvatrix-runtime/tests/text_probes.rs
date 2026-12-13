@@ -733,7 +733,10 @@ fn text_line_exceeding_its_clamp_box_truncates_with_an_ellipsis() {
     // Figma textAutoResize truncation the design shows.
     let mut library = probe_library();
     let long_title = "Write a thesis statement for your agreement".to_string();
-    let node = text_spec(&long_title, 0.0, 0.0).size(14.0).box_w(220.0).build();
+    let node = text_spec(&long_title, 0.0, 0.0)
+        .size(14.0)
+        .box_w(220.0)
+        .build();
     let layout = layout(&node, &mut library);
 
     assert_eq!(layout.lines().len(), 1, "one shaped line");
@@ -761,10 +764,17 @@ fn text_line_within_its_clamp_box_is_never_truncated() {
     // no-box case (the clamp only engages on overflow).
     let mut library = probe_library();
     let short = "Energy Efficient Architecture".to_string();
-    let with_box = layout(&text_spec(&short, 0.0, 0.0).size(14.0).box_w(400.0).build(), &mut library);
-    let without_box = layout(&text_spec(&short, 0.0, 0.0).size(14.0).build(), &mut library);
+    let with_box = layout(
+        &text_spec(&short, 0.0, 0.0).size(14.0).box_w(400.0).build(),
+        &mut library,
+    );
+    let without_box = layout(
+        &text_spec(&short, 0.0, 0.0).size(14.0).build(),
+        &mut library,
+    );
     assert_eq!(
-        with_box.lines()[0].text, without_box.lines()[0].text,
+        with_box.lines()[0].text,
+        without_box.lines()[0].text,
         "an inside-the-box line is untouched"
     );
 }
