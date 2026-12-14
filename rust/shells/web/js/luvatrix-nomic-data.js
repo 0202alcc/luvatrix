@@ -14,6 +14,22 @@
 // only bridges browser events, and it fails soft — a failed fetch leaves
 // the painted art in place.
 
+// Round 7 (PLT-4026, Alec's 7:40a re-scope): the server-action invoker is
+// DRIVE-NEXT served code (public/nomic-server-actions.js) — a static
+// same-origin module providing globalThis.__nomicServerActions. The wasm
+// side stays a THIN caller: one optional import, optional-chain calls,
+// soft degradation while the module is not served (the rename commits
+// locally and skips the server call until the invoker ships).
+async function loadServerActions() {
+  if (globalThis.__nomicServerActions) return globalThis.__nomicServerActions;
+  try {
+    await import("/nomic-server-actions.js");
+  } catch {
+    return null; // Not served (older drive-next): features degrade soft.
+  }
+  return globalThis.__nomicServerActions ?? null;
+}
+
 const STATE_KEY = "__luvatrixAppUIState";
 const STATS_KEY = "__luvatrixNomicData";
 
@@ -292,7 +308,14 @@ function base64Image(file) {
 }
 
 function wireCoreUse(interactions, presentComposed) {
-  const seen = { submit: null, blocked: null, menu: null, row: null };
+  const seen = {
+    submit: null,
+    blocked: null,
+    menu: null,
+    row: null,
+    rowDelete: null,
+    rename: null,
+  };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
 
@@ -474,6 +497,72 @@ function wireCoreUse(interactions, presentComposed) {
       if (session?.id) {
         void openSession(session.id);
       }
+    }
+    // Round 7: the row menu's Delete intent — v0 delete_agent, then the
+    // authoritative refetch repaints (a failed delete keeps the row).
+    if (
+      lastAction.startsWith("row-menu-select:") &&
+      lastAction.endsWith(":Delete") &&
+      lastAction !== seen.rowDelete
+    ) {
+      seen.rowDelete = lastAction;
+      const sessionId = lastAction.slice("row-menu-select:".length, -":Delete".length);
+      stats().deletes = (stats().deletes ?? 0) + 1;
+      fetch(`/api/v0/agents/${encodeURIComponent(sessionId)}`, {
+        method: "DELETE",
+        credentials: "same-origin",
+      })
+        .then((response) => {
+          if (response.status === 401) {
+            reAuth();
+            return;
+          }
+          if (response.ok) {
+            stats().deletesOk = (stats().deletesOk ?? 0) + 1;
+            void fetchAgentList(interactions, presentComposed);
+          } else {
+            stats().errors += 1;
+          }
+        })
+        .catch(() => {
+          stats().errors += 1;
+        });
+      return;
+    }
+    // Round 7: the rename commit — the row already adopted the title
+    // optimistically; the server rename rides the drive-next invoker
+    // (renameAssistantSession — v0 update_agent changes sharing only,
+    // no title). A missing invoker skips the call (the title stays
+    // local until the list refetches); a failed call refetches so the
+    // row falls back to the truth.
+    const commit = state.renameCommitted;
+    if (
+      commit &&
+      commit.sessionId &&
+      commit.title &&
+      `${commit.sessionId}:${commit.title}` !== seen.rename
+    ) {
+      seen.rename = `${commit.sessionId}:${commit.title}`;
+      stats().renames = (stats().renames ?? 0) + 1;
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions) {
+          stats().renamesSkipped = (stats().renamesSkipped ?? 0) + 1;
+          return;
+        }
+        try {
+          await actions.invoke("renameAssistantSession", {
+            sessionId: commit.sessionId,
+            title: commit.title,
+          });
+          stats().renamesOk = (stats().renamesOk ?? 0) + 1;
+        } catch (error) {
+          console.warn(`rename via server action failed: ${error}`);
+          stats().errors += 1;
+          void fetchAgentList(interactions, presentComposed);
+        }
+      })();
+      return;
     }
     // A pending followup flushes the moment the turn ends.
     const live =

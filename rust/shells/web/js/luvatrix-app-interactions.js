@@ -112,6 +112,11 @@ export function attachAppInteractions(env) {
         // The hidden native input is what opens the iOS soft keyboard.
         input.focus({ preventScroll: true });
         input.value = state.text;
+      } else if (state.focus === "row-rename") {
+        // Round 7: the inline rename takes the keyboard, seeded with the
+        // row's current title as the draft.
+        input.focus({ preventScroll: true });
+        input.value = state.rename?.draft || "";
       } else if (state.searchOpen) {
         // The open search field takes the keyboard too.
         input.focus({ preventScroll: true });
@@ -127,8 +132,51 @@ export function attachAppInteractions(env) {
     }
   }
 
+  // Round 7 (PLT-4026): a LONG-PRESS (>= 450ms, < 8px drift) opens the
+  // minimal row menu instead of tapping; right-click does the same on
+  // desktop mice. The Rust layer owns what opens (it fails closed where
+  // no row renders — the plain tap path is untouched).
+  let press = null;
+  canvas.addEventListener("pointerdown", (event) => {
+    // Only the primary button taps or long-presses — the right button
+    // owns the contextmenu path below, and its pointerup must never
+    // tap (it would instantly close the menu contextmenu just opened).
+    if (event.button !== 0) {
+      press = null;
+      return;
+    }
+    press = { t: Date.now(), x: event.clientX, y: event.clientY };
+  });
   canvas.addEventListener("pointerup", (event) => {
+    if (event.button !== 0) return;
+    const p = press;
+    press = null;
+    if (p) {
+      const held = Date.now() - p.t;
+      const drift = Math.hypot(event.clientX - p.x, event.clientY - p.y);
+      if (held >= 450 && drift < 8) {
+        event.preventDefault();
+        const rect = canvas.getBoundingClientRect();
+        const { x, y } = framePointWith(rect, event.clientX, event.clientY);
+        const outcome = interactions.row_menu(x, y);
+        globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+        if (outcome.executed() > 0) {
+          presentComposed();
+        }
+        return;
+      }
+    }
     dispatchTap(event);
+  });
+  canvas.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const { x, y } = framePointWith(rect, event.clientX, event.clientY);
+    const outcome = interactions.row_menu(x, y);
+    globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+    if (outcome.executed() > 0) {
+      presentComposed();
+    }
   });
 
   // Touch taps on the canvas must not steal the hidden input's focus:
@@ -156,9 +204,20 @@ export function attachAppInteractions(env) {
         input.value = "";
         presentComposed();
       }
+    } else if (event.key === "Escape") {
+      // Round 7: Escape abandons an open rename (a no-op otherwise).
+      event.preventDefault();
+      const outcome = interactions.cancel_rename();
+      publish();
+      if (outcome.executed() > 0) {
+        presentComposed();
+      }
     }
   });
   input.addEventListener("blur", () => {
+    // Round 7: blurring mid-rename abandons the edit (the Rust layer's
+    // blur path keeps the composer semantics for the composer itself).
+    interactions.cancel_rename();
     interactions.blur_composer();
     publish();
     presentComposed();
@@ -169,7 +228,7 @@ export function attachAppInteractions(env) {
   // (Rust owns the caret's position and phase; the page only ticks it).
   setInterval(() => {
     const state = globalThis[STATE_KEY];
-    if (state && state.focus === "composer") {
+    if (state && (state.focus === "composer" || state.focus === "row-rename")) {
       interactions.toggle_caret();
       publish();
       presentComposed();

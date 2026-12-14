@@ -436,6 +436,26 @@ struct SessionRow {
     subtitle: String,
 }
 
+/// Round 7 (PLT-4026): the minimal row menu (Alec's 7:21a decision) — a
+/// small Rename/Delete card anchored at the long-press point on a rendered
+/// desktop row. It carries the session ID, never the index: the list can
+/// refetch underneath an open menu, and the row resolves by id.
+struct RowMenu {
+    session_id: String,
+    anchor: (f64, f64),
+}
+
+/// Round 7: the inline rename edit on a row — the hidden native input
+/// types into `draft` while this is set (composer and search untouched).
+#[derive(Clone)]
+struct RenameEdit {
+    session_id: String,
+    draft: String,
+}
+
+/// The row menu's options, in paint order.
+const ROW_MENU_OPTIONS: &[&str] = &["Rename", "Delete"];
+
 /// One dispatched event's observable outcome.
 #[wasm_bindgen]
 pub struct TapOutcome {
@@ -500,6 +520,13 @@ pub struct AppInteractions {
     /// the wide bottom strip's text node; the docs-session name weaves
     /// through it the same way the greeting does).
     profile_donor: Option<SceneNode>,
+    /// Round 7 (PLT-4026): the open row menu (session id + anchor point).
+    row_menu: Option<RowMenu>,
+    /// Round 7: the active inline rename edit on a row.
+    rename: Option<RenameEdit>,
+    /// Round 7: the last committed rename (id, title) — the glue's one
+    /// observable for the server call. Cleared by the next list adopt.
+    rename_committed: Option<(String, String)>,
 }
 
 #[wasm_bindgen]
@@ -568,6 +595,13 @@ impl AppInteractions {
                 return self.outcome(1);
             }
         }
+        // Round 7: an open rename swallows the next tap — cancel first,
+        // and never let the same tap also open a row or a menu (an edit
+        // abandoned by tapping away must not trigger anything else).
+        if self.rename.is_some() {
+            self.cancel_rename();
+            return self.outcome(1);
+        }
         // An outside-tap dismissal counts as an executed action: the page
         // only re-presents on executed > 0, and a dismissal that does not
         // re-present leaves the stale open toggle on the canvas (the
@@ -580,6 +614,16 @@ impl AppInteractions {
             }
             // Outside the menu: close it, then keep dispatching the tap.
             self.menu = None;
+            dismissed = true;
+        }
+        // Round 7: the open row menu routes like the control menus — an
+        // option hit executes, an outside tap closes and keeps going.
+        if let Some(_) = self.row_menu {
+            if let Some(option) = self.row_menu_option_at(x, y) {
+                self.execute_row_menu_option(&option);
+                return self.outcome(1);
+            }
+            self.row_menu = None;
             dismissed = true;
         }
         for (index, control) in self.spec.controls.iter().enumerate() {
@@ -620,10 +664,13 @@ impl AppInteractions {
         self.outcome(0)
     }
 
-    /// Append typed text — to the open search field when the search box
-    /// is open, to the composer otherwise.
+    /// Append typed text — to the rename draft when renaming, to the open
+    /// search field when the search box is open, to the composer otherwise.
     pub fn insert_text(&mut self, text: String) -> TapOutcome {
-        if self.search_open {
+        if let Some(rename) = self.rename.as_mut() {
+            rename.draft.push_str(&text);
+            self.last_action = "rename-type".to_string();
+        } else if self.search_open {
             let search = self.search.get_or_insert_with(String::new);
             search.push_str(&text);
             self.last_action = format!("search:{}", search);
@@ -636,7 +683,10 @@ impl AppInteractions {
 
     /// Replace the active field's text (the hidden input's full value).
     pub fn set_text(&mut self, text: String) -> TapOutcome {
-        if self.search_open {
+        if let Some(rename) = self.rename.as_mut() {
+            rename.draft = text;
+            self.last_action = "rename-type".to_string();
+        } else if self.search_open {
             self.search = Some(text);
             self.last_action = format!("search:{}", self.search.clone().unwrap_or_default());
         } else {
@@ -652,6 +702,26 @@ impl AppInteractions {
     /// glue sends the returned draft (launch on the first turn, followup
     /// after).
     pub fn submit(&mut self) -> TapOutcome {
+        // Round 7: an open rename owns Enter — the commit, never a send.
+        if let Some((_, _)) = self.rename_committed.take() {
+            // The previous commit is consumed by the next submit (one-shot
+            // semantics for the glue's observer).
+        }
+        if let Some(rename) = self.rename.take() {
+            let title = rename.draft.trim().to_string();
+            let id = rename.session_id;
+            if title.is_empty() {
+                // An empty draft cancels — a blank title never commits.
+                self.focus = false;
+                self.last_action = "rename-cancel".to_string();
+                return self.outcome(1);
+            }
+            self.set_row_title(&id, &title);
+            self.rename_committed = Some((id.clone(), title.clone()));
+            self.focus = false;
+            self.last_action = format!("rename-commit:{id}");
+            return self.outcome(1);
+        }
         match self.submit_draft() {
             Some(value) => {
                 self.last_action = format!("submit:{value}");
@@ -662,6 +732,54 @@ impl AppInteractions {
                 self.outcome(0)
             }
         }
+    }
+
+    // ── Round 7 (PLT-4026): the minimal row menu + the inline rename ────────
+
+    /// Open or drive the minimal row menu (Alec's 7:21a decision): the
+    /// glue calls this on a LONG-PRESS (or right-click) in frame
+    /// coordinates. With no menu open it opens on the rendered row under
+    /// the point; with one open it routes option taps and outside-tap
+    /// closes. Fails closed (executed=0) where no row renders: mobile,
+    /// an empty list, a point beyond the loaded rows, or the collapsed
+    /// sidebar. An active rename cancels first.
+    pub fn row_menu(&mut self, x: f64, y: f64) -> TapOutcome {
+        if self.rename.is_some() {
+            self.cancel_rename();
+            return self.outcome(1);
+        }
+        if self.row_menu.is_some() {
+            if let Some(option) = self.row_menu_option_at(x, y) {
+                self.execute_row_menu_option(&option);
+                return self.outcome(1);
+            }
+            self.row_menu = None;
+            self.last_action = "row-menu-close".to_string();
+            return self.outcome(1);
+        }
+        match self.row_index_at(x, y) {
+            Some(index) => {
+                self.row_menu = Some(RowMenu {
+                    session_id: self.sessions[index].id.clone(),
+                    anchor: (x, y),
+                });
+                self.last_action = "row-menu-open".to_string();
+                self.outcome(1)
+            }
+            None => self.outcome(0),
+        }
+    }
+
+    /// Cancel the open rename (Escape / blur / an empty commit). The row
+    /// keeps its title; the commit observable stays null. A no-op when
+    /// nothing renames.
+    pub fn cancel_rename(&mut self) -> TapOutcome {
+        if self.rename.take().is_none() {
+            return self.outcome(0);
+        }
+        self.focus = false;
+        self.last_action = "rename-cancel".to_string();
+        self.outcome(1)
     }
 
     /// Toggle the caret's blink phase (the glue drives this every ~500ms
@@ -684,9 +802,14 @@ impl AppInteractions {
         for (key, value) in &self.selection {
             selection.insert(key.clone(), value.clone());
         }
+        let focus = if self.rename.is_some() {
+            Value::from("row-rename")
+        } else {
+            self.focus.then_some("composer").into()
+        };
         let state = json!({
             "frame": self.spec.name,
-            "focus": self.focus.then_some("composer"),
+            "focus": focus,
             // The observable blink phase (harness surface): true only
             // while focused AND in the blink's on phase.
             "caretOn": self.focus && self.caret_on,
@@ -727,6 +850,28 @@ impl AppInteractions {
                     "subtitle": s.subtitle,
                 }))
                 .collect::<Vec<_>>(),
+            // Round 7 (PLT-4026): the minimal row menu + the rename flow.
+            "rowMenu": match &self.row_menu {
+                Some(menu) => json!({
+                    "sessionId": menu.session_id,
+                    "options": self.row_menu_options_json(),
+                }),
+                None => Value::Null,
+            },
+            "rename": match &self.rename {
+                Some(rename) => json!({
+                    "sessionId": rename.session_id,
+                    "draft": rename.draft,
+                }),
+                None => Value::Null,
+            },
+            "renameCommitted": match &self.rename_committed {
+                Some((id, title)) => json!({
+                    "sessionId": id,
+                    "title": title,
+                }),
+                None => Value::Null,
+            },
             "geometry": self.geometry_json(&bubbles),
         });
         serde_json::to_string(&state).expect("ui state serializes")
@@ -1247,6 +1392,9 @@ impl AppInteractions {
             greeting_donor: None,
             session_donors: None,
             profile_donor: None,
+            row_menu: None,
+            rename: None,
+            rename_committed: None,
         }
     }
 }
@@ -1298,6 +1446,152 @@ impl AppInteractions {
         if let Some(row) = self.sessions.iter_mut().find(|row| row.id == session_id) {
             row.title = title.to_string();
         }
+    }
+
+    // ── Round 7 internals: the row menu + the inline rename ──────────────
+
+    /// The rendered rows control (desktop), when active.
+    fn rows_control(&self) -> Option<&Control> {
+        let (index, control) = self
+            .spec
+            .controls
+            .iter()
+            .enumerate()
+            .find(|(_, c)| matches!(c.kind, Kind::Rows(_)))?;
+        if self.control_active(index) && !self.sessions.is_empty() {
+            Some(control)
+        } else {
+            None
+        }
+    }
+
+    /// The row index under a point, when a rendered row is there.
+    fn row_index_at(&self, x: f64, y: f64) -> Option<usize> {
+        let control = self.rows_control()?;
+        if !self.contains(control, x, y) {
+            return None;
+        }
+        let pitch = match control.kind {
+            Kind::Rows(pitch) => pitch,
+            _ => return None,
+        };
+        let index = ((y - control.y) / pitch).floor() as usize;
+        if index < self.sessions.len() {
+            Some(index)
+        } else {
+            None
+        }
+    }
+
+    /// The row menu's card rect, anchored at the press point and clamped
+    /// inside the frame (and inside the sidebar's width band on desktop).
+    fn row_menu_box(&self) -> (f64, f64, f64, f64) {
+        let width = 140.0;
+        let height = ROW_MENU_OPTIONS.len() as f64 * MENU_ROW_HEIGHT + 12.0;
+        let Some(menu) = &self.row_menu else {
+            return (0.0, 0.0, width, height);
+        };
+        let sidebar = self.spec.sidebar_width;
+        let max_x = if sidebar > 0.0 {
+            (sidebar - width - 8.0).max(8.0)
+        } else {
+            (self.spec.width - width - 8.0).max(8.0)
+        };
+        let x = menu.anchor.0.clamp(8.0, max_x);
+        let y = menu
+            .anchor
+            .1
+            .clamp(8.0, (self.spec.height - height - 8.0).max(8.0));
+        (x, y, width, height)
+    }
+
+    /// The row menu's option rects (frame coordinates).
+    fn row_menu_option_rects(&self) -> Vec<(String, f64, f64, f64, f64)> {
+        let (bx, by, bw, _) = self.row_menu_box();
+        ROW_MENU_OPTIONS
+            .iter()
+            .enumerate()
+            .map(|(i, option)| {
+                (
+                    option.to_string(),
+                    bx,
+                    by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    bw,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
+    }
+
+    fn row_menu_option_at(&self, x: f64, y: f64) -> Option<String> {
+        self.row_menu_option_rects()
+            .into_iter()
+            .find(|(_, ox, oy, ow, oh)| x >= *ox && x <= ox + ow && y >= *oy && y <= oy + oh)
+            .map(|(label, _, _, _, _)| label)
+    }
+
+    /// The row menu options with rects, for ui_state (harness clicks).
+    fn row_menu_options_json(&self) -> Vec<Value> {
+        self.row_menu_option_rects()
+            .into_iter()
+            .map(|(label, x, y, w, h)| json!({"label": label, "x": x, "y": y, "width": w, "height": h}))
+            .collect()
+    }
+
+    /// Execute one row menu option: Rename opens the inline edit seeded
+    /// with the row's current title; Delete emits the delete intent (the
+    /// row stays until the authoritative refetch repaints — a failed
+    /// delete must not vanish it).
+    fn execute_row_menu_option(&mut self, option: &str) {
+        let Some(menu) = self.row_menu.take() else {
+            return;
+        };
+        let id = menu.session_id;
+        match option {
+            "Rename" => {
+                let draft = self
+                    .sessions
+                    .iter()
+                    .find(|row| row.id == id)
+                    .map(|row| row.title.clone())
+                    .unwrap_or_default();
+                self.rename = Some(RenameEdit {
+                    session_id: id.clone(),
+                    draft,
+                });
+                self.focus = true;
+                self.caret_on = true;
+                self.last_action = format!("row-menu-select:{id}:Rename");
+            }
+            "Delete" => {
+                self.last_action = format!("row-menu-select:{id}:Delete");
+            }
+            _ => {
+                self.last_action = "row-menu-close".to_string();
+            }
+        }
+    }
+
+    /// The rect of the row being renamed (the edit card's slot), from the
+    /// compiled donors when present, else the control geometry.
+    fn rename_row_rect(&self) -> Option<(f64, f64, f64, f64)> {
+        let rename = self.rename.as_ref()?;
+        let index = self.sessions.iter().position(|row| row.id == rename.session_id)?;
+        if let Some(donors) = &self.session_donors {
+            let y = donors.first_title_y + index as f64 * donors.pitch;
+            let width = (donors.dot_center.0 - 26.0).max(40.0);
+            let title_x = match &donors.title {
+                SceneNode::Text { x, .. } => *x,
+                _ => 18.0,
+            };
+            return Some((title_x, y - 5.0, width, 28.0));
+        }
+        let control = self.rows_control()?;
+        let pitch = match control.kind {
+            Kind::Rows(pitch) => pitch,
+            _ => 29.0,
+        };
+        Some((18.0, control.y + index as f64 * pitch - 5.0, 200.0, 28.0))
     }
 
     /// The portable core behind `apply_conversation` (String errors).
@@ -1352,6 +1646,14 @@ impl AppInteractions {
                     .unwrap_or_default(),
             })
             .collect();
+        // Round 7: a fresh list is the new truth — the last rename commit
+        // is consumed, and an open menu for a session that vanished closes.
+        self.rename_committed = None;
+        if let Some(menu) = &self.row_menu {
+            if !self.sessions.iter().any(|row| row.id == menu.session_id) {
+                self.row_menu = None;
+            }
+        }
         Ok(count)
     }
 
@@ -1984,6 +2286,104 @@ impl AppInteractions {
                     None,
                     Z_OVERLAY + 44,
                 ));
+            }
+        }
+
+        // Round 7 (PLT-4026): the minimal row menu — the same card idiom
+        // as the app's other menus (shadow + white rounded card + option
+        // rows), small, anchored at the long-press point. It paints above
+        // the row band so the either/or right-edge contract is untouched.
+        if self.row_menu.is_some() {
+            let (bx, by, bw, bh) = self.row_menu_box();
+            nodes.push(SceneNode::Shadow {
+                x: bx,
+                y: by,
+                width: bw,
+                height: bh,
+                radius: 10.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: Z_OVERLAY + 45,
+            });
+            nodes.push(rounded(
+                bx,
+                by,
+                bw,
+                bh,
+                10.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_OVERLAY + 46,
+            ));
+            for (label, ox, oy, ow, _) in self.row_menu_option_rects() {
+                nodes.push(text_node(
+                    &label,
+                    ox + 16.0,
+                    oy + 7.0,
+                    BUBBLE_FONT,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 47,
+                    Some(ow - 32.0),
+                ));
+            }
+        }
+
+        // Round 7: the inline rename — an edit card over the row's title
+        // slot, the draft in the row title donor's own style, a caret at
+        // the draft's end while focused (the hidden native input types).
+        if let Some(rename) = self.rename.clone() {
+            if let Some((ex, ey, ew, eh)) = self.rename_row_rect() {
+                nodes.push(rounded(
+                    ex,
+                    ey,
+                    ew,
+                    eh,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 48,
+                ));
+                if let Some(donors) = self.session_donors.clone() {
+                    nodes.push(clone_text_node(
+                        &donors.title,
+                        rename.draft.clone(),
+                        Some(ex),
+                        Some(ey + 5.0),
+                        Some(ew - 12.0),
+                        Z_OVERLAY + 49,
+                    ));
+                } else {
+                    nodes.push(text_node(
+                        &rename.draft,
+                        ex + 8.0,
+                        ey + 6.0,
+                        BUBBLE_FONT,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 49,
+                        Some(ew - 16.0),
+                    ));
+                }
+                if self.focus && self.caret_on {
+                    let advance = if rename.draft.is_empty() {
+                        0.0
+                    } else {
+                        self.measure_width(&rename.draft)
+                    };
+                    let caret_x = (ex + 8.0 + advance).min(ex + ew - 6.0);
+                    nodes.push(SceneNode::Rect {
+                        x: caret_x,
+                        y: ey + 6.0,
+                        width: 2.0,
+                        height: eh - 12.0,
+                        color_rgba: COLOR_TEXT,
+                        z_index: Z_OVERLAY + 50,
+                    });
+                }
             }
         }
 
