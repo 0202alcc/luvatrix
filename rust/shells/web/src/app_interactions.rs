@@ -535,6 +535,10 @@ pub struct AppInteractions {
     /// detail); Home and a new session return to the chat surface. State
     /// first; the paint follows (desktop first, like the sessions rows).
     projects_screen: bool,
+    /// Compose-transient: the compiled region-label donor (desktop only —
+    /// the "Past sessions" label node the projects list re-weaves while
+    /// its screen owns the region).
+    region_label_donor: Option<SceneNode>,
 }
 
 #[wasm_bindgen]
@@ -1303,7 +1307,18 @@ impl AppInteractions {
             .as_deref()
             .map(|name| !name.is_empty())
             .unwrap_or(false);
-        let replace_sessions = !self.sessions.is_empty() && self.spec.name == "desktop";
+        // Projects slice 1: the projects area owns the compiled row region
+        // while its screen is open with rows loaded (desktop) — the
+        // sessions rows yield, and the region's label weaves the section's
+        // truth. The capture runs for the owning data (the donors are the
+        // compiled rows themselves).
+        let projects_area_owns_rows = self.projects_screen
+            && !self.projects.is_empty()
+            && self.spec.name == "desktop";
+        let replace_sessions = !self.projects_screen
+            && !self.sessions.is_empty()
+            && self.spec.name == "desktop";
+        let replace_rows = replace_sessions || projects_area_owns_rows;
         let input_rect = self
             .spec
             .controls
@@ -1324,7 +1339,7 @@ impl AppInteractions {
         } else {
             None
         };
-        let session_donors = if replace_sessions {
+        let session_donors = if replace_rows {
             capture_session_donors(
                 &document.frame.nodes,
                 self.spec.sidebar_width,
@@ -1333,6 +1348,16 @@ impl AppInteractions {
         } else {
             None
         };
+        // Projects slice 1: the region-label donor — the compiled section
+        // label the projects list re-weaves while it owns the region
+        // (captured here, compose-transient, instead of riding the shared
+        // donors struct: the sessions region keeps its own label).
+        let region_label_donor = if projects_area_owns_rows {
+            capture_region_label_donor(&document.frame.nodes, self.spec.sidebar_width)
+        } else {
+            None
+        };
+        self.region_label_donor = region_label_donor.clone();
         let profile_donor = if weave_greeting {
             capture_profile_donor(
                 &document.frame.nodes,
@@ -1388,6 +1413,16 @@ impl AppInteractions {
                 && session_donors
                     .as_ref()
                     .is_some_and(|donors| donors.is_donor(node))
+            {
+                continue;
+            }
+            // Projects slice 1: while the projects area owns the region its
+            // label weaves — the painted section label yields with the
+            // rows it labels, and the overlay paints once.
+            if projects_area_owns_rows
+                && region_label_donor
+                    .as_ref()
+                    .is_some_and(|donor| same_node(node, donor))
             {
                 continue;
             }
@@ -1449,6 +1484,7 @@ impl AppInteractions {
             rename_committed: None,
             projects: Vec::new(),
             projects_screen: false,
+            region_label_donor: None,
         }
     }
 }
@@ -1522,7 +1558,7 @@ impl AppInteractions {
             .iter()
             .enumerate()
             .find(|(_, c)| matches!(c.kind, Kind::Rows(_)))?;
-        if self.control_active(index) && !self.sessions.is_empty() {
+        if self.control_active(index) && !self.projects_screen && !self.sessions.is_empty() {
             Some(control)
         } else {
             None
@@ -2315,7 +2351,10 @@ impl AppInteractions {
         // right-aligned to the compiled edge, and status dots at the
         // compiled dot positions. Capacity caps at the painted region's
         // rows — the compile is the layout.
-        if let (Some(donors), false) = (self.session_donors.clone(), self.sessions.is_empty()) {
+        if let (Some(donors), false) = (
+            self.session_donors.clone(),
+            self.sessions.is_empty() || self.projects_screen,
+        ) {
             let rows_to_paint: Vec<(usize, SessionRow)> = self
                 .sessions
                 .clone()
@@ -2370,6 +2409,71 @@ impl AppInteractions {
                     nodes.push(clone_text_node(
                         &donors.stamp,
                         row.subtitle.clone(),
+                        Some((stamp_right_x - stamp_width).max(18.0)),
+                        Some(row_y),
+                        None,
+                        Z_OVERLAY + 42,
+                    ));
+                }
+            }
+        }
+
+        // Projects slice 1: the projects LIST renders through the SAME
+        // compiled sidebar donors — the region label weaves "Projects", and
+        // each project paints its name in the title slot and its relative
+        // updated stamp in the stamp slot (the React table's Name and
+        // Last-updated columns). Mobile stays state-only (no compiled list
+        // region), the same constraint the sessions data layer documents.
+        if let (Some(donors), Some(label_donor), true) = (
+            self.session_donors.clone(),
+            self.region_label_donor.clone(),
+            self.projects_screen && !self.projects.is_empty(),
+        ) {
+            nodes.push(clone_text_node(
+                &label_donor,
+                "Projects".to_string(),
+                None,
+                None,
+                None,
+                Z_OVERLAY + 40,
+            ));
+            let rows_to_paint: Vec<(usize, ProjectRow)> = self
+                .projects
+                .clone()
+                .into_iter()
+                .enumerate()
+                .take(donors.capacity)
+                .collect();
+            let stamp_donor_text = match &donors.stamp {
+                SceneNode::Text { text, .. } => text.clone(),
+                _ => String::new(),
+            };
+            let stamp_donor_x = match &donors.stamp {
+                SceneNode::Text { x, .. } => *x,
+                _ => 18.0,
+            };
+            let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
+            for (index, project) in rows_to_paint {
+                let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                // Title: the donor's own style, real text, clamped before
+                // the dot column.
+                let max_title_width = Some((donors.dot_center.0 - 26.0).max(40.0));
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    project.name.clone(),
+                    None,
+                    Some(row_y),
+                    max_title_width,
+                    Z_OVERLAY + 41,
+                ));
+                // The React table's Last-updated column rides the compiled
+                // stamp slot, right-aligned to the compiled edge. An empty
+                // stamp paints nothing — absence stays absence.
+                if !project.updated_stamp.is_empty() {
+                    let stamp_width = self.measure_width(&project.updated_stamp).max(1.0);
+                    nodes.push(clone_text_node(
+                        &donors.stamp,
+                        project.updated_stamp.clone(),
                         Some((stamp_right_x - stamp_width).max(18.0)),
                         Some(row_y),
                         None,
@@ -3282,4 +3386,24 @@ struct ParsedProjectRow {
     updated_at: Option<String>,
     integration: Option<String>,
     member_count: usize,
+}
+
+/// Projects slice 1: the compiled region-label donor — the painted
+/// "Past sessions" section label the projects list re-weaves while its
+/// screen owns the region (the donor carries the compiled label's own
+/// style; only the text changes). None when the frame paints no such
+/// label (mobile).
+fn capture_region_label_donor(
+    nodes: &[SceneNode],
+    sidebar_width: f64,
+) -> Option<SceneNode> {
+    if sidebar_width <= 0.0 {
+        return None;
+    }
+    nodes.iter().find_map(|node| match node {
+        SceneNode::Text { text, x, .. } if text == PAST_SESSIONS_LABEL && *x >= 0.0 && *x < sidebar_width => {
+            Some(node.clone())
+        }
+        _ => None,
+    })
 }

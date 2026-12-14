@@ -2571,7 +2571,7 @@ fn the_either_or_contract_holds_while_the_row_menu_is_open() {
 
 fn projects_page_data() -> String {
     r#"[
-        {"id": "p-1", "name": "Chestnut Hill Reservoir",
+        {"id": "p-1", "name": "Reservoir retrofit",
          "description": "Dam retrofit scope documents",
          "projectNumber": "1042",
          "createdAt": "2026-11-02T10:00:00.000Z",
@@ -2605,7 +2605,7 @@ fn projects_page_data_adopts_the_scanned_rows() {
     let projects = s["projects"].as_array().expect("the published projects array");
     assert_eq!(projects.len(), 2, "every renderable row publishes");
     assert_eq!(projects[0]["id"], "p-1");
-    assert_eq!(projects[0]["name"], "Chestnut Hill Reservoir");
+    assert_eq!(projects[0]["name"], "Reservoir retrofit");
     assert_eq!(projects[0]["description"], "Dam retrofit scope documents");
     assert_eq!(projects[0]["projectNumber"], "1042");
     assert_eq!(projects[0]["integration"], Value::Null);
@@ -2836,4 +2836,135 @@ fn a_new_session_leaves_the_projects_screen() {
     assert_eq!(state(&mut d)["screen"], "projects");
     assert_eq!(tap(&mut d, "new-session"), "select:new-session");
     assert_eq!(state(&mut d)["screen"], "chat");
+}
+
+// ── Projects slice 1: the projects list paints through the compiled rows ────
+// The same compiled sidebar row donors the sessions and tags rows render
+// through carry the projects list: the region's label weaves "Projects", each
+// project paints its name in the title slot and its relative updated stamp in
+// the stamp slot (the React table's Name and Last-updated columns). Mobile
+// stays state-only (no compiled list region). Paint exists only while the
+// projects surface owns its region — the at-rest and chat frames are never
+// touched.
+
+#[test]
+fn the_projects_screen_paints_the_scanned_rows_through_the_compiled_rows() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().filter(|t| **t == "Projects").count() == 1,
+        "the region label reads Projects while the projects screen owns it: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Past sessions"),
+        "the sessions label yields with its rows: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Reservoir retrofit"),
+        "the scanned rows paint: {texts:?}"
+    );
+    assert!(texts.iter().any(|t| t == "Seismic survey 2026"));
+    // The stamp slots carry the relative updated stamps.
+    let stamps: Vec<&String> = texts.iter().filter(|t| *t == "6m" || *t == "6h").collect();
+    assert_eq!(
+        stamps.len(),
+        2,
+        "both rows paint their relative updated stamps: {texts:?}"
+    );
+
+    // Home restores the compiled region untouched.
+    menu_tap(&mut d, "home-pill", "Home");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Past sessions"),
+        "the compiled label returns with its rows: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Projects"),
+        "the projects paint leaves with its screen"
+    );
+}
+
+#[test]
+fn the_projects_screen_owns_nothing_without_data_or_off_desktop() {
+    // The region is owned only while the projects screen is open AND rows
+    // are loaded (desktop). An empty scan owns nothing; the chat frame
+    // keeps its sessions; mobile stays state-only.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let base = mapped_desktop_base();
+    let at_rest: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+
+    // Open with no data: nothing paints but the pill's own tap-feedback
+    // ring (the menu-select's item highlight — shell behavior since the
+    // item ring landed). The compiled region stands untouched.
+    menu_tap(&mut d, "home-pill", "Projects");
+    let nodes = composed(&mut d, &base);
+    assert_eq!(
+        nodes.len(),
+        at_rest.len() + 1,
+        "no rows, no ownership: only the pill's tap ring paints"
+    );
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t == "Seismic survey 2026"),
+        "no scanned project content paints without rows: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Past sessions"),
+        "the compiled label stands while the empty screen owns nothing"
+    );
+
+    // An empty scan adopts (a valid scan) and still owns nothing.
+    d.apply_projects_page_data_native("[]", NOW_MS)
+        .expect("an empty scan is a valid scan");
+    let nodes = composed(&mut d, &base);
+    assert_eq!(nodes.len(), at_rest.len() + 1);
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Past sessions"),
+        "the compiled label stands while the empty scan owns nothing"
+    );
+
+    // The chat surface with rows loaded keeps the sessions paint.
+    d.apply_agent_list(v0_agent_list(), NOW_MS).expect("adopt");
+    menu_tap(&mut d, "home-pill", "Home");
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(
+        texts.iter().any(|t| t == "Draft the quarterly report"),
+        "the sessions rows render through the region on chat: {texts:?}"
+    );
+
+    // Mobile: the destination exists, the paint never does.
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut m, "home-pill", "Projects");
+    let mbase = mapped_mobile_base();
+    let before: Vec<Value> = serde_json::from_str::<Value>(&mbase).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let after = composed(&mut m, &mbase);
+    assert_eq!(
+        after.len(),
+        before.len() + 1,
+        "mobile stays state-only with projects data present (the pill's tap ring alone)"
+    );
+    assert_eq!(m.overlay_nodes_json().matches("rounded_rect").count(), 1);
+    let texts = node_texts(&after);
+    assert!(
+        !texts.iter().any(|t| t == "Reservoir retrofit" || *t == "Seismic survey 2026" || *t == "Projects"),
+        "no project content paints on the mobile compile: {texts:?}"
+    );
 }
