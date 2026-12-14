@@ -2914,11 +2914,11 @@ fn the_projects_screen_owns_nothing_without_data_or_off_desktop() {
     let nodes = composed(&mut d, &base);
     // The welcome headline is REPLACED by the hero's headline (the same
     // donor, the same weave the greeting rides): base - welcome + ring +
-    // hero headline + hero CTA.
+    // hero headline + button + button label.
     assert_eq!(
         nodes.len(),
-        at_rest.len() - 1 + 3,
-        "the hero (headline + CTA) plus the pill's tap ring"
+        at_rest.len() - 1 + 4,
+        "the hero (headline + React's button) plus the pill's tap ring"
     );
     let texts = node_texts(&nodes);
     assert!(
@@ -2934,12 +2934,26 @@ fn the_projects_screen_owns_nothing_without_data_or_off_desktop() {
     d.apply_projects_page_data_native("[]", NOW_MS)
         .expect("an empty scan is a valid scan");
     let nodes = composed(&mut d, &base);
-    assert_eq!(nodes.len(), at_rest.len() - 1 + 3);
+    assert_eq!(nodes.len(), at_rest.len() - 1 + 4);
     let texts = node_texts(&nodes);
     assert!(
         texts.iter().any(|t| t == "Projects") && texts.iter().any(|t| t == "New project"),
         "the hero paints over the empty scan: {texts:?}"
     );
+    // The CTA is React's own button: a teal-500 fill (React's --primary,
+    // sRGB 105,154,137) under the white label — the visual-first rule.
+    let button = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "rounded_rect"
+                && n["color_rgba"]
+                    .as_array()
+                    .map(|c| c[..3] == [105, 154, 137])
+                    .unwrap_or(false)
+        })
+        .expect("the hero CTA paints React's primary fill");
+    assert_eq!(button["height"], 32.0, "the button is React's h-8");
+    assert_eq!(button["radius"], 8.0, "the button is React's rounded-md");
 
     // The chat surface with rows loaded keeps the sessions paint.
     d.apply_agent_list(v0_agent_list(), NOW_MS).expect("adopt");
@@ -3717,17 +3731,16 @@ fn the_empty_projects_screen_paints_the_hero_in_the_main_column() {
     menu_tap(&mut m, "home-pill", "Projects");
     let texts = node_texts(&composed(&mut m, &mapped_mobile_base()));
     assert!(
-        texts.iter().any(|t| t == "Projects") && texts.iter().any(|t| t == "New project"),
-        "the hero paints on mobile's main column too: {texts:?}"
+        texts.iter().any(|t| t == "Projects"),
+        "the hero's headline paints on mobile too: {texts:?}"
     );
-    let (mcta_x, mcta_y) = m
-        .control_rect("projects-hero-cta".to_string())
-        .map(|r| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0))
-        .expect("the hero CTA is active on mobile while the hero paints");
-    assert_eq!(
-        m.tap(mcta_x, mcta_y).last_action(),
-        "project-create-intent",
-        "the hero's CTA opens the capture on mobile too"
+    assert!(
+        !texts.iter().any(|t| t == "New project"),
+        "no CTA paints on mobile: the compiled welcome band (316..356) holds the headline alone (the real mobile hero frame is the follow-up): {texts:?}"
+    );
+    assert!(
+        m.control_rect("projects-hero-cta".to_string()).is_none(),
+        "mobile carries no hero CTA control"
     );
 }
 

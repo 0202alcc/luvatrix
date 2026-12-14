@@ -57,6 +57,11 @@ const COLOR_BUBBLE_ASSISTANT: Rgba = Rgba(255, 255, 255, 255);
 const COLOR_BORDER: Rgba = Rgba(220, 218, 210, 255);
 const COLOR_RING: Rgba = Rgba(107, 158, 107, 255);
 const COLOR_ROW_FILL: Rgba = Rgba(107, 158, 107, 36);
+/// React's primary button (packages/components globals.css: --primary =
+/// teal-500 oklch(64.6% 0.059 171) -> sRGB (105,154,137); foreground
+/// white). The visual-first rule: the shell paints React's own tokens,
+/// not invented ones.
+const COLOR_PRIMARY: Rgba = Rgba(105, 154, 137, 255);
 const COLOR_SHADOW: Rgba = Rgba(38, 43, 39, 36);
 
 // The painted placeholder's own style, measured from the real frames'
@@ -249,19 +254,9 @@ const MOBILE_CONTROLS: &[Control] = &[
         in_card: true,
         main_column: true,
     },
-    // Projects slice 3: the empty-projects hero's CTA (the React empty
-    // state's button). Its paint defines its region; it is active only
-    // while the hero owns the main column.
-    Control {
-        id: "projects-hero-cta",
-        kind: Kind::Item,
-        x: 16.0,
-        y: 332.0,
-        w: 140.0,
-        h: 28.0,
-        in_card: false,
-        main_column: true,
-    },
+    // Projects slice 3: NO mobile hero CTA — the compiled mobile welcome
+    // band (316..356) holds the headline alone; React's mobile CTA needs
+    // the real mobile hero frame to place.
 ];
 
 const DESKTOP_CONTROLS: &[Control] = &[
@@ -402,7 +397,7 @@ const DESKTOP_CONTROLS: &[Control] = &[
         id: "projects-hero-cta",
         kind: Kind::Item,
         x: 836.0,
-        y: 476.0,
+        y: 454.0,
         w: 140.0,
         h: 32.0,
         in_card: false,
@@ -2034,8 +2029,10 @@ impl AppInteractions {
         let control = &self.spec.controls[index];
         if control.id == "projects-hero-cta" {
             // Projects slice 3: the hero's CTA is live only while the
-            // hero owns the main column — never at rest, never with rows.
-            return self.projects_screen
+            // hero owns the main column — never at rest, never with rows
+            // (desktop only; the mobile table carries no hero CTA).
+            return self.spec.name == "desktop"
+                && self.projects_screen
                 && self.project_detail.is_none()
                 && self.projects.is_empty();
         }
@@ -2887,16 +2884,7 @@ impl AppInteractions {
         // (a sensible visible state, not a claimed design fidelity). The
         // sidebar keeps its compiled rows the whole time.
         if let (Some(donor), true) = (self.greeting_donor.clone(), hero_owns_main) {
-            if let SceneNode::Text { y, .. } = &donor {
-                // The CTA sits below the headline: desktop's main column
-                // has room; mobile's compiled card starts right below the
-                // welcome block, so its CTA tucks just above the card.
-                let cta_offset = if self.spec.name == "mobile" {
-                    20.0
-                } else {
-                    62.0
-                };
-                let cta_y = *y + cta_offset;
+            if matches!(donor, SceneNode::Text { .. }) {
                 nodes.push(clone_text_node(
                     &donor,
                     "Projects".to_string(),
@@ -2905,13 +2893,40 @@ impl AppInteractions {
                     None,
                     Z_OVERLAY + 40,
                 ));
-                nodes.push(clone_text_node(
-                    &donor,
-                    "New project".to_string(),
-                    None,
-                    Some(cta_y),
-                    None,
+            }
+            // The CTA paints as React's own button (the visual-first
+            // rule): the default variant — teal-500 fill, white 14px
+            // medium label, radius 8 (rounded-md), h-8 — at the control's
+            // rect. Desktop only: the compiled mobile welcome band holds
+            // the headline alone (the real mobile hero frame is the
+            // follow-up).
+            if self.spec.name == "desktop" {
+                let (bx, by, bw, bh) = self
+                    .spec
+                    .controls
+                    .iter()
+                    .find(|c| c.id == "projects-hero-cta")
+                    .map(|c| (c.x, c.y, c.w, c.h))
+                    .unwrap_or((836.0, 454.0, 140.0, 32.0));
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    8.0,
+                    COLOR_PRIMARY,
+                    Rgba::TRANSPARENT,
+                    0.0,
                     Z_OVERLAY + 41,
+                ));
+                nodes.push(text_node(
+                    "New project",
+                    bx + 12.0,
+                    by + 9.0,
+                    14.0,
+                    COLOR_WHITE,
+                    Z_OVERLAY + 42,
+                    Some(bw - 24.0),
                 ));
             }
         }
