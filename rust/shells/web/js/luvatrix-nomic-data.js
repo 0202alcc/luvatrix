@@ -320,6 +320,8 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
+  let pdfWindowPending = null;
+  let pdfPagePending = null;
 
   const openSession = async (sessionId) => {
     try {
@@ -534,6 +536,67 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
         );
       }
     }
+    // PDF phase 3 (Lane A): React lazy-renders pages as the reader
+    // approaches them; the route caps a call at 20 pages, so the shell
+    // fetches the NEXT window when the current page nears the answered
+    // stack's end (a 3-page lead). Deduped per (version, window start)
+    // so the interval never double-fetches; a FAILED window does not
+    // auto-retry (the pending key stays until the answered stack grows —
+    // the no-retry-storm rule). Once a window lands, a pending deferred
+    // step completes through pdf_go_to_page.
+    const pdf = state.pdf;
+    if (pdf?.open && Number.isInteger(pdf.pageCount) && pdf.pageCount > 0) {
+      const answered = Array.isArray(pdf.pages)
+        ? pdf.pages.map((page) => Number(page?.page)).filter(Number.isInteger)
+        : [];
+      const answeredMax = answered.length > 0 ? Math.max(...answered) : 0;
+      if (
+        answeredMax > 0 &&
+        answeredMax < pdf.pageCount &&
+        Number(pdf.currentPage) >= answeredMax - 3 &&
+        pdfWindowPending !== `${pdf.fileVersionId}:${answeredMax + 1}`
+      ) {
+        pdfWindowPending = `${pdf.fileVersionId}:${answeredMax + 1}`;
+        void renderPdfWindow(
+          pdf.fileVersionId,
+          Array.from(
+            { length: Math.min(answeredMax + PDF_PAGE_WINDOW, pdf.pageCount) - answeredMax },
+            (_, index) => answeredMax + 1 + index,
+          ),
+          interactions,
+          presentComposed,
+          insertImageAsset,
+        ).then(() => {
+          const after = readState();
+          const pending = pdfPagePending;
+          if (
+            pending &&
+            after?.lastAction === `pdf-page:${pending}` &&
+            after?.pdf?.fileVersionId === pdf.fileVersionId
+          ) {
+            try {
+              const outcome = interactions.pdf_go_to_page(pending);
+              if (outcome.executed() > 0) {
+                void presentComposed();
+              }
+            } catch {
+              stats().errors += 1;
+            } finally {
+              pdfPagePending = null;
+            }
+          }
+        });
+      }
+      // The deferred step's target rides the last dispatched action
+      // (pdf-page:N); the completion above consumes it.
+      const pageAction = String(state.lastAction ?? "");
+      if (pageAction.startsWith("pdf-page:")) {
+        const target = Number(pageAction.slice("pdf-page:".length));
+        if (Number.isInteger(target) && target >= 1) {
+          pdfPagePending = target;
+        }
+      }
+    }
     // Round 7: the row menu's Delete intent — v0 delete_agent, then the
     // authoritative refetch repaints (a failed delete keeps the row).
     if (
@@ -624,6 +687,99 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
 
 const PDF_PAGE_WINDOW = 20;
 
+// One render window: POST the route for the page list, adopt the
+// results, bind the decoded rasters, and present. Shared by the first
+// window (fetchPdfPages) and the fetch-more lane (the reader
+// approaching the answered stack's edge).
+async function renderPdfWindow(
+  versionId,
+  pages,
+  interactions,
+  presentComposed,
+  insertImageAsset,
+) {
+  const renderResponse = await fetch("/api/files/render-pages", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ fileVersionId: versionId, pages, dpi: 72, format: "jpg" }),
+  });
+  if (renderResponse.status === 401) {
+    reAuth();
+    return;
+  }
+  if (!renderResponse.ok) {
+    stats().errors += 1;
+    return;
+  }
+  const envelope = await renderResponse.json();
+  stats().pdfFetches = (stats().pdfFetches ?? 0) + 1;
+  const adopted = interactions.apply_render_pages(
+    versionId,
+    JSON.stringify(envelope),
+  );
+  if (adopted > 0) {
+    await presentComposed();
+  } else {
+    publish(interactions);
+  }
+
+  // The rasters: each rendered page's presigned url is fetched here
+  // (credentials omitted — the url's own signature authenticates), the
+  // bytes decode through the boot's asset seam, and the decoded raster
+  // binds to its page so the paint emits the image node. A failed
+  // raster leaves the placeholder card; a boot without the seam
+  // degrades soft (the placeholders stay).
+  if (typeof insertImageAsset !== "function") {
+    return;
+  }
+  const dpi = 72;
+  let bound = 0;
+  const results = Array.isArray(envelope?.results) ? envelope.results : [];
+  for (const result of results) {
+    const page = Number(result?.page);
+    const url = typeof result?.url === "string" ? result.url : "";
+    const renderable =
+      result?.status === "rendered" || result?.status === "cached";
+    if (!Number.isInteger(page) || page < 1 || !renderable || !url) {
+      continue;
+    }
+    try {
+      const rasterResponse = await fetch(url, { credentials: "omit" });
+      if (!rasterResponse.ok) {
+        stats().pdfRasterFailures = (stats().pdfRasterFailures ?? 0) + 1;
+        continue;
+      }
+      const bytes = await rasterResponse.arrayBuffer();
+      const raster = await insertImageAsset(
+        bytes,
+        `pdf-${versionId}-${page}-r${dpi}`,
+      );
+      if (!raster) {
+        stats().pdfRasterFailures = (stats().pdfRasterFailures ?? 0) + 1;
+        continue;
+      }
+      interactions.bind_page_raster(
+        versionId,
+        page,
+        raster.synthetic,
+        raster.width,
+        raster.height,
+      );
+      bound += 1;
+    } catch (error) {
+      console.warn(`pdf raster failed: ${error}`);
+      stats().pdfRasterFailures = (stats().pdfRasterFailures ?? 0) + 1;
+    }
+  }
+  stats().pdfRasters = (stats().pdfRasters ?? 0) + bound;
+  if (bound > 0) {
+    await presentComposed();
+  } else {
+    publish(interactions);
+  }
+}
+
 export async function fetchPdfPages(
   fileId,
   interactions,
@@ -665,92 +821,13 @@ export async function fetchPdfPages(
     }
 
     // 2. The first page window (the route caps a call at 20 pages; the
-    // remaining pages ride later windows at their own dpi).
+    // remaining pages ride later windows as the reader approaches).
     const pageCount = Number(info?.fileVersion?.pageCount);
-    const window = Number.isFinite(pageCount) && pageCount > 0
+    const windowEnd = Number.isFinite(pageCount) && pageCount > 0
       ? Math.min(Math.trunc(pageCount), PDF_PAGE_WINDOW)
       : PDF_PAGE_WINDOW;
-    const pages = Array.from({ length: window }, (_, index) => index + 1);
-    const renderResponse = await fetch("/api/files/render-pages", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ fileVersionId: versionId, pages, dpi: 72, format: "jpg" }),
-    });
-    if (renderResponse.status === 401) {
-      reAuth();
-      return;
-    }
-    if (!renderResponse.ok) {
-      stats().errors += 1;
-      return;
-    }
-    const envelope = await renderResponse.json();
-    stats().pdfFetches = (stats().pdfFetches ?? 0) + 1;
-    const adopted = interactions.apply_render_pages(
-      versionId,
-      JSON.stringify(envelope),
-    );
-    if (adopted > 0) {
-      await presentComposed();
-    } else {
-      publish(interactions);
-    }
-
-    // 3. The rasters: each rendered page's presigned url is fetched here
-    // (credentials omitted — the url's own signature authenticates), the
-    // bytes decode through the boot's asset seam, and the decoded raster
-    // binds to its page so the paint emits the image node. A failed
-    // raster leaves the placeholder card; a boot without the seam
-    // degrades soft (the placeholders stay).
-    if (typeof insertImageAsset !== "function") {
-      return;
-    }
-    const dpi = 72;
-    let bound = 0;
-    const results = Array.isArray(envelope?.results) ? envelope.results : [];
-    for (const result of results) {
-      const page = Number(result?.page);
-      const url = typeof result?.url === "string" ? result.url : "";
-      const renderable =
-        result?.status === "rendered" || result?.status === "cached";
-      if (!Number.isInteger(page) || page < 1 || !renderable || !url) {
-        continue;
-      }
-      try {
-        const rasterResponse = await fetch(url, { credentials: "omit" });
-        if (!rasterResponse.ok) {
-          stats().pdfRasterFailures = (stats().pdfRasterFailures ?? 0) + 1;
-          continue;
-        }
-        const bytes = await rasterResponse.arrayBuffer();
-        const raster = await insertImageAsset(
-          bytes,
-          `pdf-${versionId}-${page}-r${dpi}`,
-        );
-        if (!raster) {
-          stats().pdfRasterFailures = (stats().pdfRasterFailures ?? 0) + 1;
-          continue;
-        }
-        interactions.bind_page_raster(
-          versionId,
-          page,
-          raster.synthetic,
-          raster.width,
-          raster.height,
-        );
-        bound += 1;
-      } catch (error) {
-        console.warn(`pdf raster failed: ${error}`);
-        stats().pdfRasterFailures = (stats().pdfRasterFailures ?? 0) + 1;
-      }
-    }
-    stats().pdfRasters = (stats().pdfRasters ?? 0) + bound;
-    if (bound > 0) {
-      await presentComposed();
-    } else {
-      publish(interactions);
-    }
+    const pages = Array.from({ length: windowEnd }, (_, index) => index + 1);
+    await renderPdfWindow(versionId, pages, interactions, presentComposed, insertImageAsset);
   } catch (error) {
     console.warn(`pdf render-pages failed: ${error}`);
     stats().errors += 1;

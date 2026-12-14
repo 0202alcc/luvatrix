@@ -3703,3 +3703,84 @@ fn stepping_past_the_answered_stack_rides_to_its_end() {
     let scroll = state(&mut d)["pdf"]["scroll"].as_f64().unwrap();
     assert!(scroll > 0.0, "the viewport rode to the stack's end");
 }
+
+// ── PDF viewer phase 3 (Lane A): the fetch-more windows ─────────────────────
+// React lazy-renders pages as the reader approaches them. The shell's
+// route caps a call at 20 pages, so the glue fetches the NEXT window when
+// the current page nears the answered stack's end. A step's target past
+// the answered stack rides to the stack's end; once the window lands, the
+// glue jumps to the pending target (the goToPage intent completes).
+
+#[test]
+fn the_glue_can_jump_to_a_page_once_its_window_lands() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // A step past the answered stack rode to the stack's end (the
+    // pdf-page:5 intent); jumping to the still-unanswered page 5 moves
+    // nothing — the viewport already rides the end.
+    let _ = d.scroll_pdf_native(100000.0);
+    let outcome = d.pdf_go_to_page(5.0);
+    assert_eq!(
+        outcome.executed(),
+        0,
+        "an unanswered page has no position to jump to (the viewport already rides the end)"
+    );
+    // The next window lands (pages 5-8, the route's own upsert).
+    let window2 = r#"{
+        "results": [
+            {"page": 5, "status": "rendered", "url": "https://s3.test/render-72-5.jpg"},
+            {"page": 6, "status": "rendered", "url": "https://s3.test/render-72-6.jpg"},
+            {"page": 7, "status": "rendered", "url": "https://s3.test/render-72-7.jpg"},
+            {"page": 8, "status": "rendered", "url": "https://s3.test/render-72-8.jpg"}
+        ]
+    }"#
+    .to_string();
+    d.apply_render_pages_native("fv-1", &window2)
+        .expect("the window adopts");
+    // Now the pending intent completes: page 5 tops the viewport.
+    let outcome = d.pdf_go_to_page(5.0);
+    assert_eq!(outcome.executed(), 1, "the landed page has a position");
+    assert_eq!(outcome.last_action(), "pdf-page:5");
+    assert_eq!(state(&mut d)["pdf"]["currentPage"], 5);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let page5_label = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Page 5")
+        .expect("page 5's card paints");
+    assert_eq!(
+        page5_label["y"].as_f64().unwrap(),
+        48.0,
+        "page 5 tops the viewport"
+    );
+    // Already there: the jump is a no-op.
+    let outcome = d.pdf_go_to_page(5.0);
+    assert_eq!(
+        outcome.executed(),
+        0,
+        "the jump is idempotent at its target"
+    );
+}
+
+#[test]
+fn the_glue_jump_rejects_fractional_or_pageless_numbers() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // A fractional page number is not a page: the dispatch is blocked,
+    // observably (the house's blocked-dispatch pattern), and the view
+    // never moves.
+    let outcome = d.pdf_go_to_page(2.5);
+    assert_eq!(outcome.executed(), 0);
+    assert_eq!(outcome.last_action(), "pdf-page-blocked");
+    assert_eq!(
+        state(&mut d)["pdf"]["currentPage"],
+        1,
+        "the view never moved"
+    );
+    assert!(d.pdf_go_to_page(0.0).last_action() == "pdf-page-blocked");
+}

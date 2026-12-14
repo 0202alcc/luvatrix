@@ -644,6 +644,43 @@ def test_interactions_glue_maps_wheel_to_the_pdf_scroll():
     ), "the CSS-pixel delta converts to frame space via the canvas scale"
 
 
+def test_data_bridge_fetches_the_pdf_windows_as_the_reader_approaches():
+    """PDF phase 3 (Lane A): React lazy-renders pages as the reader
+    approaches them; the route caps a call at 20 pages, so the bridge
+    renders the document in WINDOWS — the shared renderPdfWindow helper
+    (adopt + raster binds + present) serves both the first window and
+    the fetch-more lane, whose observer triggers when the current page
+    nears the answered stack's end (a 3-page lead), deduped per
+    (version, window start) so the 200ms interval never double-fetches.
+    A failed window fetch does not auto-retry (the pending key stays
+    until the answered stack grows — the honest no-retry-storm rule).
+    Once a window lands, a pending deferred step completes: the glue
+    jumps to its target through pdf_go_to_page (grep gate over the
+    shipped source; the behavioral contracts live in the wasm state's
+    rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "async function renderPdfWindow" in bridge
+    ), "the shared window-render helper exists (first window + fetch-more)"
+    assert re.search(
+        r"renderPdfWindow\([\s\S]{0,3500}?apply_render_pages", bridge
+    ), "the window rides the same adopt + bind + present flow"
+    assert re.search(
+        r"pdf\.currentPage[\s\S]{0,200}?answeredMax - 3", bridge
+    ), "the fetch-more trigger leads the reader by 3 pages"
+    assert re.search(
+        r"Math\.min\(answeredMax \+ PDF_PAGE_WINDOW", bridge
+    ), "the next window respects the route's 20-page cap"
+    assert (
+        "pdfWindowPending" in bridge
+    ), "the interval dedups per (version, window start)"
+    assert re.search(
+        r"pdf_go_to_page\([\s\S]{0,300}?presentComposed", bridge
+    ), "a pending deferred step completes once its window lands"
+
+
 def test_build_web_rust_mode_ships_fonts_from_explicit_dirs(tmp_path: Path, monkeypatch):
     """Fonts ride the FFL boundary: the Rust mode copies fonts from the
     explicit ``LUVATRIX_FONT_DIRS`` (app-embedded at build time, never

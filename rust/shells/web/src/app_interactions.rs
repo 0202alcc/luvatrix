@@ -2415,6 +2415,27 @@ impl AppInteractions {
         self.outcome(1)
     }
 
+    /// The glue's deferred-jump lane: once a fetch-more window lands, the
+    /// glue completes a step's pending intent by jumping to the now-
+    /// answered page. The page must be a whole 1-based number — anything
+    /// else is a blocked dispatch (observable, the view never moves).
+    pub fn pdf_go_to_page(&mut self, page: f64) -> TapOutcome {
+        if !page.is_finite() || page < 1.0 || page.fract() != 0.0 {
+            self.last_action = "pdf-page-blocked".to_string();
+            return self.outcome(0);
+        }
+        let page = page as u64;
+        let before = self.pdf_scroll;
+        self.pdf_go_to_page_core(page);
+        let moved = (self.pdf_scroll - before).abs() > f64::EPSILON;
+        if moved {
+            self.last_action = format!("pdf-page:{page}");
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
     fn outcome(&self, executed: u32) -> TapOutcome {
         TapOutcome {
             executed,
