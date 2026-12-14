@@ -933,3 +933,113 @@ fn overlay_placeholder_matches_the_painted_placeholder_style() {
         }
     }
 }
+
+// ── the caret (Alec's Dec 13 5:50p real-iPhone catch, bug 1) ─────────────────
+//
+// The composer is drawn in-canvas, so the caret must be drawn too: a
+// blinking text cursor AT THE INSERTION POINT while focused/typing. The
+// blink phase is page-driven (the glue toggles every 500ms and
+// re-presents); the Rust layer owns position + visibility state. A caret
+// at the insertion point: after the last typed character (the hidden
+// native input appends there), or at the text origin when empty.
+
+#[test]
+fn caret_blinks_at_the_insertion_point_while_focused() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+
+    // Unfocused: no caret.
+    assert!(
+        caret_nodes(&m.overlay_nodes_json()).is_empty(),
+        "no caret renders while unfocused"
+    );
+
+    // Focused, empty text: the caret sits at the placeholder's text origin.
+    tap(&mut m, "composer-input");
+    let focused = caret_nodes(&m.overlay_nodes_json());
+    assert!(
+        !focused.is_empty(),
+        "the caret renders while focused (empty text)"
+    );
+
+    let painted: Value = representative_mobile_base_parsed();
+    let placeholder_x = painted["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n.get("text").and_then(|t| t.as_str()) == Some("Ask Nomic anything..."))
+        .unwrap()["x"]
+        .as_f64()
+        .unwrap();
+    let caret = &caret_nodes(&m.overlay_nodes_json())[0];
+    assert!(
+        (caret["x"].as_f64().unwrap() - placeholder_x).abs() <= 1.0,
+        "empty-field caret sits at the text origin: {:?}",
+        caret
+    );
+    assert_caret_shape(caret);
+
+    // Focused with typed text: the caret advances past the typed ink.
+    m.insert_text("hello".to_string());
+    let typing = caret_nodes(&m.overlay_nodes_json());
+    assert!(!typing.is_empty(), "the caret renders while typing");
+
+    let caret = &caret_nodes(&m.overlay_nodes_json())[0];
+    assert!(
+        caret["x"].as_f64().unwrap() >= placeholder_x + 10.0,
+        "the caret advances past typed ink: {:?}",
+        caret
+    );
+    assert_caret_shape(caret);
+
+    // The blink: toggle_caret flips visibility, and it comes back.
+    m.toggle_caret();
+    assert!(
+        caret_nodes(&m.overlay_nodes_json()).is_empty(),
+        "the caret hides on the blink's off phase"
+    );
+    m.toggle_caret();
+    assert!(
+        !caret_nodes(&m.overlay_nodes_json()).is_empty(),
+        "the caret returns on the blink's on phase"
+    );
+
+    // Blur: no caret, regardless of phase.
+    m.blur_composer();
+    assert!(
+        caret_nodes(&m.overlay_nodes_json()).is_empty(),
+        "no caret after blur"
+    );
+}
+
+fn representative_mobile_base_parsed() -> Value {
+    serde_json::from_str(&representative_mobile_base()).unwrap()
+}
+
+/// The caret overlay node: a thin dark bar at the text line. It is the
+/// only plain `rect` the composer overlay emits, `2px` wide and
+/// `10..=20` tall in dark ink.
+fn caret_nodes(overlay_json: &str) -> Vec<Value> {
+    let nodes: Value = serde_json::from_str(overlay_json).unwrap();
+    nodes
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| {
+            n["type"] == "rect"
+                && n["width"].as_f64().unwrap_or(0.0) <= 4.0
+                && n["width"].as_f64().unwrap_or(0.0) >= 1.0
+        })
+        .cloned()
+        .collect()
+}
+
+fn assert_caret_shape(caret: &Value) {
+    let h = caret["height"].as_f64().unwrap();
+    assert!(
+        (10.0..=20.0).contains(&h),
+        "caret height sane (text-line height): {h}"
+    );
+    let color = caret["color_rgba"].as_array().unwrap();
+    assert_eq!(color[0], 46.0, "caret is ink-dark");
+}
