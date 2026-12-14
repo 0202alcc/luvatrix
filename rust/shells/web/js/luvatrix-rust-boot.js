@@ -52,6 +52,31 @@ async function collectImageAssets(scene) {
   return assets;
 }
 
+// The wire contract the wasm runtime enforces: image ids are opaque keys,
+// so payload-backed image nodes go onto the wire under a synthetic id
+// (carrying the payload inserted into the runtime's asset table), and
+// payload-less image nodes drop — the same prep the wasm gate applies
+// server-side. The compiler never inlines or commits asset payloads (D3),
+// so unloaded assets are skipped, not fatal.
+function makeWirePrep(loadedAssets) {
+  return (sceneJson) => {
+    const document = JSON.parse(sceneJson);
+    const nodes = [];
+    for (const node of document.frame.nodes) {
+      if (node.type === "image") {
+        const loaded = loadedAssets.get(node.image_id);
+        if (!loaded) {
+          continue;
+        }
+        node.image_id = loaded.synthetic;
+      }
+      nodes.push(node);
+    }
+    document.frame.nodes = nodes;
+    return JSON.stringify(document);
+  };
+}
+
 async function main() {
   const status = document.getElementById("status");
   const canvas = document.getElementById("stage");
@@ -117,21 +142,22 @@ async function main() {
     for (const font of fonts) {
       await runtime.add_font_bytes(font.name, font.bytes);
     }
+    const loadedAssets = new Map();
     for (const asset of await collectImageAssets(scene)) {
       try {
         const rgba = await glue.fetchImageAssetRgba(asset.url);
-        await runtime.insert_asset(asset.id, rgba.width, rgba.height, rgba.bytes);
+        const synthetic = `asset-${loadedAssets.size}`;
+        await runtime.insert_asset(synthetic, rgba.width, rgba.height, rgba.bytes);
+        loadedAssets.set(asset.id, { synthetic });
       } catch (error) {
-        // The compiler never inlines or commits asset payloads (D3), and
-        // targets skip unloaded assets — a missing image never kills the
-        // lane, it just does not paint.
         console.warn(`skipping unloaded asset ${asset.id} (${error})`);
       }
     }
+    const wirePrep = makeWirePrep(loadedAssets);
 
     const ctx = canvas.getContext("2d");
     async function present(sceneJson) {
-      await runtime.present_scene(sceneJson);
+      await runtime.present_scene(wirePrep(sceneJson));
       const rgba = await runtime.read_rgba();
       ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
     }
