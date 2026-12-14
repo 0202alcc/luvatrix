@@ -2,8 +2,8 @@
 // same-origin Nomic Platform APIs with fetch + EventSource ONLY — the
 // sync-request lane stays banned — and feeds the `AppInteractions` wasm state:
 //
-// - the greeting: GET /api/docs-session (the display name + the browser's
-//   local hour);
+// - the greeting: GET /api/docs-session (the display name woven into the
+//   compiled welcome copy by the wasm state layer);
 // - the Past-sessions list: GET /api/v0/agents (list_agents) with
 //   per-status dots;
 // - the live session list-watch: EventSource /api/sessions/watch/list
@@ -37,8 +37,7 @@ async function fetchGreeting(interactions, presentComposed) {
     }
     const docs = await response.json();
     const name = String(docs?.name || docs?.email || "").trim();
-    const hour = new Date().getHours();
-    if (interactions.set_greeting(name, hour)) {
+    if (interactions.set_greeting(name)) {
       await presentComposed();
     } else {
       publish(interactions);

@@ -86,9 +86,19 @@ async function main() {
     if (!manifest.scene_runtime) {
       return fail(status, "not a Rust-runtime bundle");
     }
+    const sceneRuntime = manifest.scene_runtime;
+
+    // Both compiled frames (mobile + desktop): the boot picks by viewport
+    // width when the manifest carries the desktop scene (the parity
+    // goldens bundle). A single-scene manifest keeps its one frame.
+    const useDesktop =
+      Boolean(sceneRuntime.scene_url_desktop) && window.innerWidth >= 1024;
+    const sceneUrl = useDesktop
+      ? sceneRuntime.scene_url_desktop
+      : sceneRuntime.scene_url;
 
     const wasmModule = await import(
-      new URL(manifest.scene_runtime.wasm, document.baseURI).href
+      new URL(sceneRuntime.wasm, document.baseURI).href
     );
     await wasmModule.default();
     const detected = await glue.detectBackend(wasmModule);
@@ -99,10 +109,7 @@ async function main() {
       );
     }
 
-    const sceneBytes = await glue.fetchBounded(
-      manifest.scene_runtime.scene_url,
-      glue.SCENE_MAX_BYTES,
-    );
+    const sceneBytes = await glue.fetchBounded(sceneUrl, glue.SCENE_MAX_BYTES);
     const baseSceneJson = new TextDecoder().decode(sceneBytes);
     const scene = JSON.parse(baseSceneJson);
     const width = scene.frame.display_width || scene.frame.logical_width;
@@ -143,7 +150,25 @@ async function main() {
       await runtime.add_font_bytes(font.name, font.bytes);
     }
     const loadedAssets = new Map();
+    // The parity-goldens lane: the manifest names every mapped payload
+    // (synthetic ids + raw RGBA bins) — those carry the compiled chrome
+    // (the header icons, the sidebar rows' status-dot rasters). The
+    // build-web lane keeps the ./app image fetch below.
+    if (Array.isArray(sceneRuntime.assets)) {
+      for (const asset of sceneRuntime.assets) {
+        try {
+          const bytes = await glue.fetchBounded(asset.bin, glue.ASSET_MAX_BYTES);
+          await runtime.insert_asset(asset.id, asset.width, asset.height, bytes);
+          loadedAssets.set(asset.id, { synthetic: asset.id });
+        } catch (error) {
+          console.warn(`skipping unloaded asset ${asset.id} (${error})`);
+        }
+      }
+    }
     for (const asset of await collectImageAssets(scene)) {
+      if (loadedAssets.has(asset.id)) {
+        continue;
+      }
       try {
         const rgba = await glue.fetchImageAssetRgba(asset.url);
         const synthetic = `asset-${loadedAssets.size}`;
