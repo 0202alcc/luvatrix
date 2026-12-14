@@ -131,6 +131,17 @@ export function attachAppInteractions(env) {
     dispatchTap(event);
   });
 
+  // Touch taps on the canvas must not steal the hidden input's focus:
+  // Chromium's touchend default action focuses the tapped node (the
+  // canvas), which blurs the composer and kills the caret on
+  // Chromium-based touch devices. iOS keeps the programmatic focus from
+  // the user-gesture handler; this makes touch behavior uniform. The
+  // glue reads pointerup, so suppressing the touchend default (synthetic
+  // clicks/focus) has no other effect.
+  canvas.addEventListener("touchend", (event) => event.preventDefault(), {
+    passive: false,
+  });
+
   input.addEventListener("input", () => {
     interactions.set_text(input.value);
     publish();
@@ -152,6 +163,18 @@ export function attachAppInteractions(env) {
     publish();
     presentComposed();
   });
+
+  // The caret blink: the composer is drawn in-canvas, so the blink is a
+  // re-present driven here every 500ms while the composer is focused
+  // (Rust owns the caret's position and phase; the page only ticks it).
+  setInterval(() => {
+    const state = globalThis[STATE_KEY];
+    if (state && state.focus === "composer") {
+      interactions.toggle_caret();
+      publish();
+      presentComposed();
+    }
+  }, 500);
 
   publish();
   return {
