@@ -2560,3 +2560,97 @@ fn the_either_or_contract_holds_while_the_row_menu_is_open() {
     }
     assert_eq!(dot_rows.len(), 1, "agent-1 (running) still paints its dot");
 }
+
+// ── Tags slice 3: the scanned tags-page data layer ──────────────────────────
+// The bridge's getTagsPageData() output rides into the wasm state as a JSON
+// array — the same normalization the /tags flight scan produces
+// ({id, name, namespace, fileCount, createdAt, modifiedAt}); fileCount comes
+// from the page's _count.files, so 0 is DATA (an empty tag), never absence.
+
+fn tags_page_data() -> String {
+    r#"[
+        {"id": "t-1", "name": "Sites", "namespace": "user",
+         "fileCount": 7,
+         "createdAt": "2026-12-01T10:00:00.000Z",
+         "modifiedAt": "2026-12-02T11:00:00.000Z"},
+        {"id": "t-2", "name": "Empty tag", "namespace": "user",
+         "fileCount": 0,
+         "createdAt": "2026-12-03T09:00:00.000Z",
+         "modifiedAt": "2026-12-03T09:30:00.000Z"}
+    ]"#
+    .to_string()
+}
+
+#[test]
+fn tags_page_data_adopts_the_scanned_rows() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_tags_page_data_native(&tags_page_data())
+        .expect("the scanned array adopts");
+    assert_eq!(adopted, 2);
+    let s = state(&mut d);
+    let tags = s["tags"].as_array().expect("the published tags array");
+    assert_eq!(tags.len(), 2, "every renderable row publishes");
+    assert_eq!(tags[0]["id"], "t-1");
+    assert_eq!(tags[0]["name"], "Sites");
+    assert_eq!(tags[0]["namespace"], "user");
+    assert_eq!(tags[0]["fileCount"], 7);
+    assert_eq!(tags[0]["createdAt"], "2026-12-01T10:00:00.000Z");
+    assert_eq!(tags[0]["modifiedAt"], "2026-12-02T11:00:00.000Z");
+    assert_eq!(tags[1]["id"], "t-2");
+    assert_eq!(
+        tags[1]["fileCount"], 0,
+        "an empty tag's 0 is data, not absence"
+    );
+}
+
+#[test]
+fn tags_page_data_skips_unrenderable_rows_and_keeps_the_rest() {
+    let mut d = desktop();
+    let json = r#"[
+        {"name": "No id", "namespace": "user", "fileCount": 3},
+        {"id": "t-ok", "name": "Good row", "namespace": "user", "fileCount": 5},
+        {"id": "t-nocount", "name": "No count", "namespace": "user"}
+    ]"#
+    .to_string();
+    let adopted = d
+        .apply_tags_page_data_native(&json)
+        .expect("the array itself parses");
+    assert_eq!(
+        adopted, 1,
+        "a row without an id, and a row without its fileCount, never render"
+    );
+    let s = state(&mut d);
+    let tags = s["tags"].as_array().unwrap();
+    assert_eq!(tags.len(), 1);
+    assert_eq!(tags[0]["id"], "t-ok");
+    assert_eq!(tags[0]["fileCount"], 5);
+}
+
+#[test]
+fn tags_page_data_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    assert!(d.apply_tags_page_data_native("{ not json").is_err());
+    assert!(d.apply_tags_page_data_native(r#"{"tags": []}"#).is_err());
+    let s = state(&mut d);
+    assert!(
+        s["tags"].as_array().unwrap().is_empty(),
+        "a rejected envelope adopts nothing"
+    );
+}
+
+#[test]
+fn tags_page_data_adopting_an_empty_list_clears_the_rows() {
+    let mut d = desktop();
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("the first scan adopts");
+    let adopted = d
+        .apply_tags_page_data_native("[]")
+        .expect("an empty scan is a valid scan");
+    assert_eq!(adopted, 0);
+    let s = state(&mut d);
+    assert!(
+        s["tags"].as_array().unwrap().is_empty(),
+        "the fresh scan is the new truth: a deleted tag leaves the list"
+    );
+}

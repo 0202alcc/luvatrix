@@ -510,6 +510,9 @@ pub struct AppInteractions {
     /// Phase 1 (PLT-4026): the real Past-sessions rows from v0
     /// `list_agents`, live-patched by the session list-watch stream.
     sessions: Vec<SessionRow>,
+    /// Tags slice 3: the scanned /tags page rows (the bridge's
+    /// `getTagsPageData()` output), newest-modified order as scanned.
+    tags: Vec<TagRow>,
     /// Compose-transient: the compiled welcome node cloned at the last
     /// compose (the donor the woven greeting renders through).
     greeting_donor: Option<SceneNode>,
@@ -850,6 +853,19 @@ impl AppInteractions {
                     "subtitle": s.subtitle,
                 }))
                 .collect::<Vec<_>>(),
+            // Tags slice 3: the scanned /tags page rows.
+            "tags": self
+                .tags
+                .iter()
+                .map(|t| json!({
+                    "id": t.id,
+                    "name": t.name,
+                    "namespace": t.namespace,
+                    "fileCount": t.file_count,
+                    "createdAt": t.created_at,
+                    "modifiedAt": t.modified_at,
+                }))
+                .collect::<Vec<_>>(),
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
             "rowMenu": match &self.row_menu {
                 Some(menu) => json!({
@@ -923,6 +939,16 @@ impl AppInteractions {
     /// past-session rows. A malformed envelope adopts nothing and errors.
     pub fn apply_agent_list(&mut self, v0_json: String, now_ms: f64) -> Result<u32, JsValue> {
         self.apply_agent_list_core(&v0_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Replace the tags list from the scanned /tags page data (the
+    /// bridge's `getTagsPageData()` output: a bare JSON array of
+    /// {id, name, namespace, fileCount, createdAt, modifiedAt}). Returns
+    /// the number of rows adopted; an empty array is a valid scan and
+    /// clears the list. A malformed envelope adopts nothing and errors.
+    pub fn apply_tags_page_data(&mut self, tags_json: String) -> Result<u32, JsValue> {
+        self.apply_tags_page_data_core(&tags_json)
             .map_err(|err| JsValue::from_str(&err))
     }
 
@@ -1389,6 +1415,7 @@ impl AppInteractions {
             session_status: None,
             greeting: None,
             sessions: Vec::new(),
+            tags: Vec::new(),
             greeting_donor: None,
             session_donors: None,
             profile_donor: None,
@@ -1416,6 +1443,12 @@ impl AppInteractions {
     /// error-path tests.
     pub fn apply_agent_list_native(&mut self, v0_json: &str, now_ms: f64) -> Result<u32, String> {
         self.apply_agent_list_core(v0_json, now_ms)
+    }
+
+    /// The tags-page parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_tags_page_data_native(&mut self, tags_json: &str) -> Result<u32, String> {
+        self.apply_tags_page_data_core(tags_json)
     }
 
     /// The conversation envelope parse with plain error text.
@@ -1657,6 +1690,24 @@ impl AppInteractions {
                 self.row_menu = None;
             }
         }
+        Ok(count)
+    }
+
+    /// The portable core behind `apply_tags_page_data` (String errors).
+    fn apply_tags_page_data_core(&mut self, tags_json: &str) -> Result<u32, String> {
+        let parsed = parse_tags_page_data(tags_json)?;
+        let count = parsed.len() as u32;
+        self.tags = parsed
+            .into_iter()
+            .map(|tag| TagRow {
+                id: tag.id,
+                name: tag.name,
+                namespace: tag.namespace,
+                file_count: tag.file_count,
+                created_at: tag.created_at,
+                modified_at: tag.modified_at,
+            })
+            .collect();
         Ok(count)
     }
 
@@ -2711,6 +2762,79 @@ struct ParsedAgent {
     title: Option<String>,
     status: String,
     updated_at: Option<String>,
+}
+
+/// One adopted tags-page row — the bridge's `getTagsPageData()` output
+/// shape ({id, name, namespace, fileCount, createdAt, modifiedAt}); the
+/// fileCount is the /tags flight scan's `_count.files`, so 0 is data.
+struct ParsedTag {
+    id: String,
+    name: String,
+    namespace: String,
+    file_count: i64,
+    created_at: Option<String>,
+    modified_at: Option<String>,
+}
+
+/// The stored tags-page row (the paint layer may derive display fields —
+/// a formatted date, an indexed badge — without touching the parser).
+struct TagRow {
+    id: String,
+    name: String,
+    namespace: String,
+    file_count: i64,
+    created_at: Option<String>,
+    modified_at: Option<String>,
+}
+
+/// Parse the scanned tags-page array (a bare JSON array — the bridge
+/// already unwrapped the named `tags` prop). Rows without an id, a name,
+/// or a numeric fileCount are skipped: a tags row without its count is
+/// not the page's contract, and a painted list must never guess 0. A
+/// non-array envelope is rejected wholesale (adopting nothing).
+fn parse_tags_page_data(json: &str) -> Result<Vec<ParsedTag>, String> {
+    let value: Value =
+        serde_json::from_str(json).map_err(|err| format!("invalid tags envelope: {err}"))?;
+    let rows = value
+        .as_array()
+        .ok_or_else(|| "tags page data is not an array".to_string())?;
+    let mut tags: Vec<ParsedTag> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(id) = row.get("id").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if id.is_empty() {
+            continue;
+        }
+        let Some(name) = row.get("name").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let Some(file_count) = row.get("fileCount").and_then(Value::as_i64) else {
+            continue;
+        };
+        tags.push(ParsedTag {
+            id: id.to_string(),
+            name: name.to_string(),
+            namespace: row
+                .get("namespace")
+                .and_then(Value::as_str)
+                .unwrap_or("user")
+                .to_string(),
+            file_count,
+            created_at: row
+                .get("createdAt")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            modified_at: row
+                .get("modifiedAt")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        });
+    }
+    Ok(tags)
 }
 
 /// Parse the v0 `list_agents` cursor envelope
