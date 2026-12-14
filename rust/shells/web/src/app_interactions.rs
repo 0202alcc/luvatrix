@@ -102,6 +102,9 @@ const PAST_SESSIONS_LABEL: &str = "Past sessions";
 /// styling real data renders through. Recomputed per compose; never stale.
 #[derive(Clone)]
 struct SessionRowDonors {
+    /// The compiled "Past sessions" section label — the pinned section's
+    /// header renders through it (round 8).
+    label: SceneNode,
     /// Style donors: the first painted row's title and timestamp nodes —
     /// the real rows clone their exact compiled styles.
     title: SceneNode,
@@ -434,6 +437,26 @@ struct SessionRow {
     title: String,
     status: String,
     subtitle: String,
+    /// Round 8: which product surface owns the session — background
+    /// (v0 API agents) or interactive (the React app's web chats). The
+    /// glue routes submits by it: interactive sessions go through
+    /// /api/assistant/<id>/submit, background through v0 followup_agent.
+    kind: SessionKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionKind {
+    Background,
+    Interactive,
+}
+
+impl SessionKind {
+    fn as_str(&self) -> &'static str {
+        match self {
+            SessionKind::Background => "background",
+            SessionKind::Interactive => "interactive",
+        }
+    }
 }
 
 /// Round 7 (PLT-4026): the minimal row menu (Alec's 7:21a decision) — a
@@ -453,8 +476,25 @@ struct RenameEdit {
     draft: String,
 }
 
-/// The row menu's options, in paint order.
-const ROW_MENU_OPTIONS: &[&str] = &["Rename", "Delete"];
+/// The row menu's base options, in paint order. Round 8 appends Share and
+/// Pin/Unpin dynamically (the pinned set decides Pin vs Unpin).
+const ROW_MENU_BASE_OPTIONS: &[&str] = &["Rename", "Delete", "Share"];
+
+/// Round 8: the open chat share menu — the presets the Share dialog
+/// offers, gated by `canCollaborate` (the write levels). The label
+/// carries the (preset, level) the glue maps back to the sharing action.
+struct ShareMenu {
+    session_id: String,
+    current: String,
+    options: Vec<ShareOption>,
+    anchor: (f64, f64),
+}
+
+struct ShareOption {
+    label: String,
+    preset: String,
+    level: String,
+}
 
 /// One dispatched event's observable outcome.
 #[wasm_bindgen]
@@ -527,6 +567,25 @@ pub struct AppInteractions {
     /// Round 7: the last committed rename (id, title) — the glue's one
     /// observable for the server call. Cleared by the next list adopt.
     rename_committed: Option<(String, String)>,
+    /// Round 8: chat search results (searchSessionsAction), painted while
+    /// the search field is open.
+    search_results: Vec<SessionRow>,
+    /// Round 8: the pinned section's rows (listPins — session pins only
+    /// while the compile has no project-row region).
+    pins: Vec<SessionRow>,
+    /// Round 8: the server-provided model picker rows — (label, value)
+    /// pairs; the label paints, the value rides the launch paths. None
+    /// keeps the compiled demo rows (the fail-soft default while the
+    /// invoker is unserved).
+    model_options: Option<Vec<(String, String)>>,
+    /// Round 8: the picker's selection — "auto" or a served model name.
+    /// The launch paths carry it (interactive settingsMessages.model /
+    /// v0 launch body.model).
+    selected_model: String,
+    /// Round 8: the open chat share menu.
+    share_menu: Option<ShareMenu>,
+    /// Round 8: the last row menu's anchor — the share card anchors there.
+    row_menu_anchor: (f64, f64),
 }
 
 #[wasm_bindgen]
@@ -616,6 +675,23 @@ impl AppInteractions {
             self.menu = None;
             dismissed = true;
         }
+        // Round 8: the open share card routes like the other menus — an
+        // option tap executes, an outside tap closes and keeps going.
+        if self.share_menu.is_some() {
+            if let Some((_, preset, level)) = self.share_menu_option_at(x, y) {
+                let id = self.share_menu.take().map(|menu| menu.session_id);
+                if let Some(session_id) = id {
+                    self.last_action = if level.is_empty() {
+                        format!("share-select:{session_id}:{preset}")
+                    } else {
+                        format!("share-select:{session_id}:{preset}:{level}")
+                    };
+                }
+                return self.outcome(1);
+            }
+            self.share_menu = None;
+            dismissed = true;
+        }
         // Round 7: the open row menu routes like the control menus — an
         // option hit executes, an outside tap closes and keeps going.
         if self.row_menu.is_some() {
@@ -626,6 +702,16 @@ impl AppInteractions {
             self.row_menu = None;
             dismissed = true;
         }
+        // Round 8: an open search panel's results route before the rows
+        // beneath them — a result tap opens that chat.
+        if self.search_open {
+            if let Some(index) = self.search_result_at(x, y) {
+                let id = self.search_results[index].id.clone();
+                self.close_search();
+                self.last_action = format!("search-select:{id}");
+                return self.outcome(1);
+            }
+        }
         for (index, control) in self.spec.controls.iter().enumerate() {
             if !self.control_active(index) || !self.contains(control, x, y) {
                 continue;
@@ -634,16 +720,14 @@ impl AppInteractions {
             // dismisses the open search field (real-app behavior). The
             // control hit itself reports executed=1, which re-presents.
             if self.search_open && control.id != "sidebar-search" {
-                self.search_open = false;
-                self.search = None;
+                self.close_search();
             }
             self.dispatch(index, x, y);
             return self.outcome(1);
         }
         // A complete miss dismisses the open search field too.
         if self.search_open {
-            self.search_open = false;
-            self.search = None;
+            self.close_search();
             self.last_action = "search-close".to_string();
             dismissed = true;
         }
@@ -753,6 +837,17 @@ impl AppInteractions {
                 self.execute_row_menu_option(&option);
                 return self.outcome(1);
             }
+            // A long-press on another row swaps the menu to it (the
+            // press sits inside the open card, off every option); a
+            // press nowhere closes.
+            if let Some(index) = self.row_index_at(x, y) {
+                self.row_menu = Some(RowMenu {
+                    session_id: self.sessions[index].id.clone(),
+                    anchor: (x, y),
+                });
+                self.last_action = "row-menu-open".to_string();
+                return self.outcome(1);
+            }
             self.row_menu = None;
             self.last_action = "row-menu-close".to_string();
             return self.outcome(1);
@@ -780,6 +875,283 @@ impl AppInteractions {
         self.focus = false;
         self.last_action = "rename-cancel".to_string();
         self.outcome(1)
+    }
+
+    // ── Round 8 (PLT-4026): the five flags, state in Rust; I/O in the ────
+    // glue through the thin drive-next invoker surface.
+
+    /// Flag 1 — adopt `searchSessionsAction` results
+    /// (`[{id, title, updatedAt}]`), painted while the search field is
+    /// open. Returns the adopted count; garbage adopts nothing.
+    pub fn apply_search_results(&mut self, results_json: String) -> u32 {
+        let Ok(rows) = serde_json::from_str::<Value>(&results_json) else {
+            return 0;
+        };
+        let Some(items) = rows.as_array() else {
+            return 0;
+        };
+        let parsed: Vec<SessionRow> = items
+            .iter()
+            .filter_map(|item| {
+                let id = item.get("id")?.as_str()?.trim().to_string();
+                if id.is_empty() {
+                    return None;
+                }
+                let title = item
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| "New chat".to_string());
+                let status = item
+                    .get("sessionStatus")
+                    .or_else(|| item.get("status"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("finished")
+                    .to_string();
+                Some(SessionRow {
+                    id,
+                    title,
+                    status,
+                    // Search rows paint titles only — no relative-time
+                    // column in the results panel.
+                    subtitle: String::new(),
+                    kind: SessionKind::Interactive,
+                })
+            })
+            .collect();
+        let count = parsed.len() as u32;
+        // The search cap matches the panel: eight rows render.
+        self.search_results = parsed.into_iter().take(8).collect();
+        count
+    }
+
+    /// Flag 2 — adopt `listPins` results (session pins only; the compile
+    /// has no project-row region, so project pins stay state-only for
+    /// now). Returns the adopted session-pin count; garbage adopts
+    /// nothing. An empty payload clears the section.
+    pub fn apply_pins(&mut self, pins_json: String) -> u32 {
+        let Ok(items) = serde_json::from_str::<Value>(&pins_json) else {
+            return 0;
+        };
+        let Some(array) = items.as_array() else {
+            return 0;
+        };
+        let parsed: Vec<SessionRow> = array
+            .iter()
+            .filter(|item| item.get("itemType").and_then(Value::as_str) == Some("session"))
+            .filter_map(|item| {
+                let id = item.get("itemId")?.as_str()?.trim().to_string();
+                if id.is_empty() {
+                    return None;
+                }
+                let title = item
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| "New chat".to_string());
+                Some(SessionRow {
+                    id,
+                    title,
+                    status: item
+                        .get("sessionStatus")
+                        .and_then(Value::as_str)
+                        .unwrap_or("finished")
+                        .to_string(),
+                    subtitle: String::new(),
+                    kind: SessionKind::Interactive,
+                })
+            })
+            .collect();
+        let count = parsed.len() as u32;
+        self.pins = parsed;
+        count
+    }
+
+    /// Flag 3 — store the server-provided model picker rows
+    /// (`getPickerOptions`: `{models: [{value, label}], defaultModel}`).
+    /// "Auto" leads the list; each row keeps its served VALUE (what the
+    /// launch paths send) alongside its display label. Returns whether
+    /// the rows changed. Without a call (the invoker unserved) the
+    /// compiled demo rows stay.
+    pub fn set_model_options(&mut self, options_json: String) -> bool {
+        let Ok(value) = serde_json::from_str::<Value>(&options_json) else {
+            return false;
+        };
+        let Some(models) = value.get("models").and_then(Value::as_array) else {
+            return false;
+        };
+        let mut rows: Vec<(String, String)> = vec![("Auto".to_string(), "auto".to_string())];
+        for model in models {
+            // The served row: `value` is the ModelName the launch paths
+            // send back; `label` is the display row (fallback to value).
+            let Some(row_value) = model
+                .get("value")
+                .or_else(|| model.get("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let label = model
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .unwrap_or(row_value.as_str())
+                .to_string();
+            if !rows.iter().any(|(_, v)| *v == row_value) {
+                rows.push((label, row_value));
+            }
+        }
+        if rows.len() < 2 {
+            return false;
+        }
+        let changed = self.model_options.as_ref() != Some(&rows);
+        self.model_options = Some(rows);
+        changed
+    }
+
+    /// Flag 4 — open the chat share menu with `getSessionSharingState`'s
+    /// result. The write levels ride along only when the session's
+    /// audience may collaborate.
+    pub fn open_share_menu(&mut self, state_json: String) -> bool {
+        let Ok(value) = serde_json::from_str::<Value>(&state_json) else {
+            return false;
+        };
+        let Some(session_id) = value
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+        else {
+            return false;
+        };
+        let preset = value
+            .pointer("/sharing/preset")
+            .and_then(Value::as_str)
+            .unwrap_or("PRIVATE")
+            .to_string();
+        let can_collaborate = value
+            .get("canCollaborate")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut options = vec![
+            ShareOption {
+                label: "Private".to_string(),
+                preset: "PRIVATE".to_string(),
+                level: String::new(),
+            },
+            ShareOption {
+                label: "Project (read)".to_string(),
+                preset: "PROJECT".to_string(),
+                level: "READ".to_string(),
+            },
+        ];
+        if can_collaborate {
+            options.push(ShareOption {
+                label: "Project (write)".to_string(),
+                preset: "PROJECT".to_string(),
+                level: "WRITE".to_string(),
+            });
+        }
+        options.push(ShareOption {
+            label: "Anyone (read)".to_string(),
+            preset: "ORG".to_string(),
+            level: "READ".to_string(),
+        });
+        if can_collaborate {
+            options.push(ShareOption {
+                label: "Anyone (write)".to_string(),
+                preset: "ORG".to_string(),
+                level: "WRITE".to_string(),
+            });
+        }
+        // Anchor where the row menu was (this opens from its Share item).
+        let anchor = self.row_menu_anchor;
+        self.share_menu = Some(ShareMenu {
+            session_id,
+            current: preset,
+            options,
+            anchor,
+        });
+        self.last_action = "share-menu-open".to_string();
+        true
+    }
+
+    /// Flag 5 — merge `getChatHistoryAction`'s interactive chats
+    /// (`{success, chatHistory: [...]}`) into the session list. Existing
+    /// rows update in place (a list-watch frame may have announced one
+    /// already); interactive rows sort ahead of the background agents.
+    /// Returns the adopted/updated chat count; garbage merges nothing.
+    pub fn merge_chat_history(&mut self, history_json: String) -> u32 {
+        let Ok(value) = serde_json::from_str::<Value>(&history_json) else {
+            return 0;
+        };
+        if value.get("success").and_then(Value::as_bool) != Some(true) {
+            return 0;
+        }
+        let Some(items) = value.get("chatHistory").and_then(Value::as_array) else {
+            return 0;
+        };
+        let mut merged = 0;
+        for item in items {
+            let Some(id) = item
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let title = item
+                .get("title")
+                .and_then(Value::as_str)
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "New chat".to_string());
+            let status = item
+                .get("sessionStatus")
+                .or_else(|| item.get("status"))
+                .and_then(Value::as_str)
+                .unwrap_or("finished")
+                .to_string();
+            match self.sessions.iter_mut().find(|row| row.id == id) {
+                Some(row) => {
+                    let changed = row.title != title
+                        || row.status != status
+                        || row.kind != SessionKind::Interactive;
+                    if changed {
+                        merged += 1;
+                    }
+                    row.title = title;
+                    row.status = status;
+                    row.kind = SessionKind::Interactive;
+                }
+                None => {
+                    self.sessions.push(SessionRow {
+                        id,
+                        title,
+                        status,
+                        subtitle: String::new(),
+                        kind: SessionKind::Interactive,
+                    });
+                    merged += 1;
+                }
+            }
+        }
+        if merged > 0 {
+            // Interactive chats first (they are the React app's main
+            // list), preserving each group's own order.
+            self.sessions
+                .sort_by_key(|row| row.kind == SessionKind::Background);
+        }
+        merged
     }
 
     /// Toggle the caret's blink phase (the glue drives this every ~500ms
@@ -848,8 +1220,57 @@ impl AppInteractions {
                     "title": s.title,
                     "status": s.status,
                     "subtitle": s.subtitle,
+                    "kind": s.kind.as_str(),
                 }))
                 .collect::<Vec<_>>(),
+            // Round 8 (PLT-4026): the five flags' observable state.
+            "searchResults": self
+                .search_results
+                .iter()
+                .map(|s| json!({
+                    "id": s.id,
+                    "title": s.title,
+                    "status": s.status,
+                    "subtitle": s.subtitle,
+                    "kind": s.kind.as_str(),
+                }))
+                .collect::<Vec<_>>(),
+            "pins": self
+                .pins
+                .iter()
+                .map(|s| json!({
+                    "id": s.id,
+                    "title": s.title,
+                    "status": s.status,
+                }))
+                .collect::<Vec<_>>(),
+            "modelOptions": self
+                .model_options
+                .as_ref()
+                .map(|rows| rows.iter().map(|(label, _)| label.clone()).collect::<Vec<_>>())
+                .unwrap_or_else(|| {
+                    ["Auto"]
+                        .iter()
+                        .chain(MODEL_OPTIONS.iter())
+                        .map(|o| o.to_string())
+                        .collect()
+                }),
+            "selectedModel": self.selected_model,
+            "shareMenu": match &self.share_menu {
+                Some(menu) => json!({
+                    "sessionId": menu.session_id,
+                    "current": menu.current,
+                    "options": self.share_menu_options_json(),
+                }),
+                None => Value::Null,
+            },
+            // Round 8: the active session's kind — the glue routes
+            // submits and stops by it (interactive vs v0 background).
+            "activeSessionKind": self
+                .active_session
+                .as_deref()
+                .and_then(|id| self.sessions.iter().find(|row| row.id == id))
+                .map(|row| row.kind.as_str()),
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
             "rowMenu": match &self.row_menu {
                 Some(menu) => json!({
@@ -968,11 +1389,14 @@ impl AppInteractions {
                         u32::from(changed)
                     }
                     None => {
+                        // The list-watch wire streams INTERACTIVE sessions
+                        // only, so announced rows are interactive chats.
                         self.sessions.push(SessionRow {
                             id: session_id,
                             title: "New session".to_string(),
                             status,
                             subtitle,
+                            kind: SessionKind::Interactive,
                         });
                         1
                     }
@@ -999,6 +1423,7 @@ impl AppInteractions {
                             title,
                             status: "finished".to_string(),
                             subtitle: String::new(),
+                            kind: SessionKind::Interactive,
                         });
                         1
                     }
@@ -1252,6 +1677,9 @@ impl AppInteractions {
             .map(|name| !name.is_empty())
             .unwrap_or(false);
         let replace_sessions = !self.sessions.is_empty() && self.spec.name == "desktop";
+        // Round 8: a pinned section re-stacks the sidebar — the compiled
+        // "Past sessions" label is masked and repainted below the pins.
+        let mask_past_label = !self.pins.is_empty() && self.spec.name == "desktop";
         let input_rect = self
             .spec
             .controls
@@ -1339,6 +1767,13 @@ impl AppInteractions {
             {
                 continue;
             }
+            // Round 8: the pinned section moves the label down — mask the
+            // compiled "Past sessions" text so it paints exactly once.
+            if mask_past_label
+                && matches!(node, SceneNode::Text { text, .. } if text == PAST_SESSIONS_LABEL)
+            {
+                continue;
+            }
             kept.push(node.clone());
         }
         for node in &mut kept {
@@ -1395,6 +1830,12 @@ impl AppInteractions {
             row_menu: None,
             rename: None,
             rename_committed: None,
+            search_results: Vec::new(),
+            pins: Vec::new(),
+            model_options: None,
+            selected_model: "auto".to_string(),
+            share_menu: None,
+            row_menu_anchor: (120.0, 360.0),
         }
     }
 }
@@ -1487,7 +1928,7 @@ impl AppInteractions {
     /// inside the frame (and inside the sidebar's width band on desktop).
     fn row_menu_box(&self) -> (f64, f64, f64, f64) {
         let width = 140.0;
-        let height = ROW_MENU_OPTIONS.len() as f64 * MENU_ROW_HEIGHT + 12.0;
+        let height = self.row_menu_options().len() as f64 * MENU_ROW_HEIGHT + 12.0;
         let Some(menu) = &self.row_menu else {
             return (0.0, 0.0, width, height);
         };
@@ -1505,15 +1946,34 @@ impl AppInteractions {
         (x, y, width, height)
     }
 
+    /// Round 8: the row menu's options — the Rename/Delete base, Share,
+    /// then Pin or Unpin by the pinned set.
+    fn row_menu_options(&self) -> Vec<String> {
+        let mut options: Vec<String> = ROW_MENU_BASE_OPTIONS
+            .iter()
+            .map(|option| option.to_string())
+            .collect();
+        let Some(menu) = &self.row_menu else {
+            return options;
+        };
+        let pinned = self.pins.iter().any(|pin| pin.id == menu.session_id);
+        options.push(if pinned {
+            "Unpin".to_string()
+        } else {
+            "Pin".to_string()
+        });
+        options
+    }
+
     /// The row menu's option rects (frame coordinates).
     fn row_menu_option_rects(&self) -> Vec<(String, f64, f64, f64, f64)> {
         let (bx, by, bw, _) = self.row_menu_box();
-        ROW_MENU_OPTIONS
-            .iter()
+        self.row_menu_options()
+            .into_iter()
             .enumerate()
             .map(|(i, option)| {
                 (
-                    option.to_string(),
+                    option,
                     bx,
                     by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
                     bw,
@@ -1530,6 +1990,102 @@ impl AppInteractions {
             .map(|(label, _, _, _, _)| label)
     }
 
+    // ── Round 8 internals: the share card + the search results panel ─────
+
+    /// The share card's rect, anchored where the row menu was, clamped in
+    /// frame — the same card idiom as the row menu.
+    fn share_menu_box(&self) -> (f64, f64, f64, f64) {
+        let width = 180.0;
+        let height = self
+            .share_menu
+            .as_ref()
+            .map(|menu| menu.options.len() as f64 * MENU_ROW_HEIGHT + 12.0)
+            .unwrap_or(64.0);
+        let sidebar = self.spec.sidebar_width;
+        let max_x = if sidebar > 0.0 {
+            (sidebar - width - 8.0).max(8.0)
+        } else {
+            (self.spec.width - width - 8.0).max(8.0)
+        };
+        let Some(menu) = &self.share_menu else {
+            return (0.0, 0.0, width, height);
+        };
+        let x = menu.anchor.0.clamp(8.0, max_x);
+        let y = menu
+            .anchor
+            .1
+            .clamp(8.0, (self.spec.height - height - 8.0).max(8.0));
+        (x, y, width, height)
+    }
+
+    /// The share card's option rects (frame coordinates).
+    fn share_menu_option_rects(&self) -> Vec<(String, String, String, f64, f64, f64, f64)> {
+        let (bx, by, bw, _) = self.share_menu_box();
+        self.share_menu
+            .as_ref()
+            .map(|menu| {
+                menu.options
+                    .iter()
+                    .enumerate()
+                    .map(|(i, option)| {
+                        (
+                            option.label.clone(),
+                            option.preset.clone(),
+                            option.level.clone(),
+                            bx,
+                            by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                            bw,
+                            MENU_ROW_HEIGHT,
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn share_menu_option_at(&self, x: f64, y: f64) -> Option<(String, String, String)> {
+        self.share_menu_option_rects()
+            .into_iter()
+            .find(|(_, _, _, ox, oy, ow, oh)| x >= *ox && x <= ox + ow && y >= *oy && y <= oy + oh)
+            .map(|(label, preset, level, _, _, _, _)| (label, preset, level))
+    }
+
+    /// The search results panel's row rects (frame coordinates) — under
+    /// the open search box, donor-row pitch, capped at the adopted rows.
+    fn search_result_rects(&self) -> Vec<(f64, f64, f64, f64)> {
+        if !self.search_open || self.search_results.is_empty() {
+            return Vec::new();
+        }
+        let Some(control) = self
+            .spec
+            .controls
+            .iter()
+            .find(|c| matches!(c.kind, Kind::Search))
+        else {
+            return Vec::new();
+        };
+        let (x, y, _, h) = self.effective_rect(control);
+        let box_bottom = y + h + 6.0 + 40.0 + 6.0;
+        self.search_results
+            .iter()
+            .enumerate()
+            .map(|(i, _)| (x, box_bottom + i as f64 * 29.0, 224.0, 29.0))
+            .collect()
+    }
+
+    fn search_result_at(&self, x: f64, y: f64) -> Option<usize> {
+        self.search_result_rects()
+            .iter()
+            .position(|(rx, ry, rw, rh)| x >= *rx && x <= rx + rw && y >= *ry && y <= ry + rh)
+    }
+
+    /// Close the search field and drop its results (every dismissal path).
+    fn close_search(&mut self) {
+        self.search_open = false;
+        self.search = None;
+        self.search_results.clear();
+    }
+
     /// The row menu options with rects, for ui_state (harness clicks).
     fn row_menu_options_json(&self) -> Vec<Value> {
         self.row_menu_option_rects()
@@ -1538,15 +2094,29 @@ impl AppInteractions {
             .collect()
     }
 
+    /// The share card's options with rects, for ui_state (harness clicks).
+    fn share_menu_options_json(&self) -> Vec<Value> {
+        self.share_menu_option_rects()
+            .into_iter()
+            .map(|(label, _, _, x, y, w, h)| {
+                json!({"label": label, "x": x, "y": y, "width": w, "height": h})
+            })
+            .collect()
+    }
+
     /// Execute one row menu option: Rename opens the inline edit seeded
     /// with the row's current title; Delete emits the delete intent (the
     /// row stays until the authoritative refetch repaints — a failed
-    /// delete must not vanish it).
+    /// delete must not vanish it); Share emits the share intent (the
+    /// glue fetches the sharing state and opens the share card); Pin /
+    /// Unpin emit the pin intent (the glue calls the pin actions and
+    /// refreshes the pinned section).
     fn execute_row_menu_option(&mut self, option: &str) {
         let Some(menu) = self.row_menu.take() else {
             return;
         };
         let id = menu.session_id;
+        self.row_menu_anchor = menu.anchor;
         match option {
             "Rename" => {
                 let draft = self
@@ -1565,6 +2135,12 @@ impl AppInteractions {
             }
             "Delete" => {
                 self.last_action = format!("row-menu-select:{id}:Delete");
+            }
+            "Share" => {
+                self.last_action = format!("row-menu-select:{id}:Share");
+            }
+            "Pin" | "Unpin" => {
+                self.last_action = format!("row-menu-select:{id}:{option}");
             }
             _ => {
                 self.last_action = "row-menu-close".to_string();
@@ -1633,7 +2209,17 @@ impl AppInteractions {
     fn apply_agent_list_core(&mut self, v0_json: &str, now_ms: f64) -> Result<u32, String> {
         let parsed = parse_agent_rows(v0_json)?;
         let count = parsed.len() as u32;
-        self.sessions = parsed
+        // Round 8: the v0 envelope carries BACKGROUND agents only, so it
+        // replaces the background set and PRESERVES merged interactive
+        // rows (a list-watch reseed must not vaporize the React app's
+        // chats). Interactive rows stay first — they are the main list.
+        let interactive: Vec<SessionRow> = self
+            .sessions
+            .iter()
+            .filter(|row| row.kind == SessionKind::Interactive)
+            .cloned()
+            .collect();
+        let background: Vec<SessionRow> = parsed
             .into_iter()
             .map(|agent| SessionRow {
                 id: agent.id,
@@ -1647,8 +2233,10 @@ impl AppInteractions {
                     .as_deref()
                     .map(|at| relative_time_from_ms(at, now_ms))
                     .unwrap_or_default(),
+                kind: SessionKind::Background,
             })
             .collect();
+        self.sessions = interactive.into_iter().chain(background).collect();
         // Round 7: a fresh list is the new truth — the last rename commit
         // is consumed, and an open menu for a session that vanished closes.
         self.rename_committed = None;
@@ -1715,32 +2303,46 @@ impl AppInteractions {
     fn menu_box(&self, menu_index: usize) -> (f64, f64, f64, f64) {
         let control = &self.spec.controls[menu_index];
         let (x, y, w, h) = self.effective_rect(control);
-        let rows = match control.kind {
-            Kind::Menu(options) => options.len() as f64,
-            _ => 1.0,
-        };
+        let rows = self.menu_options_for(menu_index).len().max(1) as f64;
         (x, y + h + 4.0, w.max(180.0), rows * MENU_ROW_HEIGHT + 12.0)
     }
 
-    fn menu_option_rects(&self, menu_index: usize) -> Vec<(String, f64, f64, f64, f64)> {
+    /// The options one control's menu lists. The model picker's rows come
+    /// from the server (round 8: getPickerOptions via the invoker); every
+    /// other menu keeps its compiled constants. The picker's fail-soft
+    /// default prepends "Auto" to the compiled demo rows — Auto is the
+    /// product's real picker row.
+    fn menu_options_for(&self, menu_index: usize) -> Vec<String> {
         let control = &self.spec.controls[menu_index];
-        let (bx, by, bw, _) = self.menu_box(menu_index);
         match control.kind {
-            Kind::Menu(options) => options
-                .iter()
-                .enumerate()
-                .map(|(i, option)| {
-                    (
-                        option.to_string(),
-                        bx,
-                        by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
-                        bw,
-                        MENU_ROW_HEIGHT,
-                    )
-                })
-                .collect(),
+            Kind::Menu(options) if control.id == "model" => match self.model_options.as_ref() {
+                Some(rows) => rows.iter().map(|(label, _)| label.clone()).collect(),
+                None => ["Auto"]
+                    .iter()
+                    .chain(options.iter())
+                    .map(|o| o.to_string())
+                    .collect(),
+            },
+            Kind::Menu(options) => options.iter().map(|o| o.to_string()).collect(),
             _ => Vec::new(),
         }
+    }
+
+    fn menu_option_rects(&self, menu_index: usize) -> Vec<(String, f64, f64, f64, f64)> {
+        let (bx, by, bw, _) = self.menu_box(menu_index);
+        self.menu_options_for(menu_index)
+            .into_iter()
+            .enumerate()
+            .map(|(i, option)| {
+                (
+                    option,
+                    bx,
+                    by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    bw,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
     }
 
     fn menu_option_at(&self, menu_index: usize, x: f64, y: f64) -> Option<String> {
@@ -1756,6 +2358,20 @@ impl AppInteractions {
         self.set_selection(id.to_string(), Value::from(option));
         if id == "model" {
             self.chip_label = Some(option.to_string());
+            // Round 8: the picker's selection persists as the served
+            // VALUE (what the launch paths send); the label paints.
+            self.selected_model = if option == "Auto" {
+                "auto".to_string()
+            } else {
+                self.model_options
+                    .as_ref()
+                    .and_then(|rows| {
+                        rows.iter()
+                            .find(|(label, _)| label == option)
+                            .map(|(_, value)| value.clone())
+                    })
+                    .unwrap_or_else(|| option.to_string())
+            };
         }
         self.ring = Some(menu_index);
         self.last_action = format!("menu-select:{id}:{option}");
@@ -1783,8 +2399,7 @@ impl AppInteractions {
             }
             Kind::Search => {
                 if self.search_open {
-                    self.search_open = false;
-                    self.search = None;
+                    self.close_search();
                     self.last_action = "search-close".to_string();
                 } else {
                     self.search_open = true;
@@ -2210,14 +2825,85 @@ impl AppInteractions {
         // y, compiled pitch), the compiled "1m"-style timestamps
         // right-aligned to the compiled edge, and status dots at the
         // compiled dot positions. Capacity caps at the painted region's
-        // rows — the compile is the layout.
+        // rows — the compile is the layout. Round 8: a pinned section
+        // (header + pin rows, in the same compiled styles) sits ABOVE,
+        // and the whole Past-sessions section shifts below it.
         if let (Some(donors), false) = (self.session_donors.clone(), self.sessions.is_empty()) {
+            // The pinned section: "Pinned" in the compiled label's own
+            // style, pin rows in the compiled row style. No pins: no
+            // section, no shift — the compile is the layout.
+            let pinned_shift = if self.pins.is_empty() {
+                0.0
+            } else {
+                (self.pins.len() as f64 + 1.0) * donors.pitch
+            };
+            if !self.pins.is_empty() {
+                if matches!(donors.label, SceneNode::Text { .. }) {
+                    nodes.push(clone_text_node(
+                        &donors.label,
+                        "Pinned".to_string(),
+                        None,
+                        None,
+                        None,
+                        Z_OVERLAY + 52,
+                    ));
+                }
+                for (index, pin) in self.pins.iter().enumerate() {
+                    let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                    nodes.push(clone_text_node(
+                        &donors.title,
+                        pin.title.clone(),
+                        None,
+                        Some(row_y),
+                        Some((donors.dot_center.0 - 26.0).max(40.0)),
+                        Z_OVERLAY + 53,
+                    ));
+                    // A pin is live only while its session runs — the same
+                    // either/or contract as the past rows.
+                    let live =
+                        matches!(pin.status.as_str(), "waiting" | "running" | "awaiting_tool");
+                    if live {
+                        nodes.push(SceneNode::Circle {
+                            cx: donors.dot_center.0,
+                            cy: row_y + donors.dot_center.1,
+                            radius: donors.dot_radius,
+                            fill_rgba: status_dot_color(&pin.status),
+                            stroke_rgba: Rgba::TRANSPARENT,
+                            stroke_width: 0.0,
+                            stroke_align: StrokeAlign::Inside,
+                            z_index: Z_OVERLAY + 54,
+                        });
+                    }
+                }
+                // The compiled label repaints below the pinned section
+                // (compose masked the painted original).
+                if matches!(donors.label, SceneNode::Text { .. }) {
+                    if let SceneNode::Text { x, y, .. } = &donors.label {
+                        nodes.push(clone_text_node(
+                            &donors.label,
+                            PAST_SESSIONS_LABEL.to_string(),
+                            Some(*x),
+                            Some(*y + pinned_shift),
+                            None,
+                            Z_OVERLAY + 51,
+                        ));
+                    }
+                }
+            }
+            let capacity = donors
+                .capacity
+                .saturating_sub(if self.pins.is_empty() {
+                    0
+                } else {
+                    self.pins.len() + 1
+                })
+                .max(1);
             let rows_to_paint: Vec<(usize, SessionRow)> = self
                 .sessions
                 .clone()
                 .into_iter()
                 .enumerate()
-                .take(donors.capacity)
+                .take(capacity)
                 .collect();
             let stamp_donor_text = match &donors.stamp {
                 SceneNode::Text { text, .. } => text.clone(),
@@ -2229,7 +2915,7 @@ impl AppInteractions {
             };
             let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
             for (index, row) in rows_to_paint {
-                let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                let row_y = donors.first_title_y + pinned_shift + index as f64 * donors.pitch;
                 // Title: the donor's own style, real text, clamped before
                 // the dot column.
                 let max_title_width = Some((donors.dot_center.0 - 26.0).max(40.0));
@@ -2390,6 +3076,110 @@ impl AppInteractions {
             }
         }
 
+        // Round 8: the chat search results — a panel under the open
+        // search box, titles in the compiled row style, one card behind.
+        let result_rects = self.search_result_rects();
+        if !result_rects.is_empty() {
+            let (first_x, first_y, _, _) = result_rects[0];
+            let panel_h = result_rects.len() as f64 * 29.0 + 8.0;
+            nodes.push(SceneNode::Shadow {
+                x: first_x,
+                y: first_y,
+                width: 224.0,
+                height: panel_h,
+                radius: 10.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: Z_OVERLAY + 60,
+            });
+            nodes.push(rounded(
+                first_x,
+                first_y,
+                224.0,
+                panel_h,
+                10.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_OVERLAY + 61,
+            ));
+            if let Some(donors) = self.session_donors.clone() {
+                for ((x, y, _, _), row) in result_rects.iter().zip(self.search_results.iter()) {
+                    nodes.push(clone_text_node(
+                        &donors.title,
+                        row.title.clone(),
+                        Some(x + 12.0),
+                        Some(y + 6.0),
+                        Some(200.0),
+                        Z_OVERLAY + 62,
+                    ));
+                }
+            }
+        }
+
+        // Round 8: the chat share card — the same card idiom, options in
+        // the menu text style, the current preset's row ringed.
+        if self.share_menu.is_some() {
+            let (bx, by, bw, bh) = self.share_menu_box();
+            nodes.push(SceneNode::Shadow {
+                x: bx,
+                y: by,
+                width: bw,
+                height: bh,
+                radius: 10.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: Z_OVERLAY + 70,
+            });
+            nodes.push(rounded(
+                bx,
+                by,
+                bw,
+                bh,
+                10.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_OVERLAY + 71,
+            ));
+            for (label, preset, _level, ox, oy, ow, _) in self.share_menu_option_rects() {
+                nodes.push(text_node(
+                    &label,
+                    ox + 16.0,
+                    oy + 7.0,
+                    BUBBLE_FONT,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 72,
+                    Some(ow - 32.0),
+                ));
+                // The current preset's row carries a ring, not a check.
+                let current = self
+                    .share_menu
+                    .as_ref()
+                    .map(|menu| menu.current == preset)
+                    .unwrap_or(false);
+                if current {
+                    nodes.push(rounded(
+                        ox + 2.0,
+                        oy + 2.0,
+                        ow - 4.0,
+                        MENU_ROW_HEIGHT - 4.0,
+                        6.0,
+                        COLOR_ROW_FILL,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        Z_OVERLAY + 73,
+                    ));
+                }
+            }
+        }
+
         nodes
     }
 
@@ -2434,6 +3224,11 @@ impl AppInteractions {
             chip_y += self.dock_shift();
         }
         let (ex, ey, ew, eh) = self.spec.expand_rect;
+        let search_result_rects: Vec<Value> = self
+            .search_result_rects()
+            .iter()
+            .map(|(x, y, w, h)| json!({"x": x, "y": y, "width": w, "height": h}))
+            .collect();
         json!({
             "frame": {"width": self.spec.width, "height": self.spec.height},
             "docked": self.docked(),
@@ -2455,6 +3250,7 @@ impl AppInteractions {
                 Value::Null
             },
             "expand": {"x": ex, "y": ey, "width": ew, "height": eh},
+            "searchResults": search_result_rects,
             "controls": controls,
         })
     }
@@ -2877,10 +3673,14 @@ fn capture_session_donors(
     sidebar_width: f64,
     frame_height: f64,
 ) -> Option<SessionRowDonors> {
-    let label_y = nodes.iter().find_map(|node| match node {
-        SceneNode::Text { text, y, .. } if text == PAST_SESSIONS_LABEL => Some(*y),
-        _ => None,
-    })?;
+    let label = nodes
+        .iter()
+        .find(|node| matches!(node, SceneNode::Text { text, .. } if text == PAST_SESSIONS_LABEL))?
+        .clone();
+    let label_y = match &label {
+        SceneNode::Text { y, .. } => *y,
+        _ => return None,
+    };
     if sidebar_width <= 0.0 {
         return None;
     }
@@ -2969,6 +3769,7 @@ fn capture_session_donors(
         .cloned()
         .collect();
     Some(SessionRowDonors {
+        label,
         title: first_title,
         stamp,
         masked,

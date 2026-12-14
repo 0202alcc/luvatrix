@@ -2169,10 +2169,12 @@ fn row_menu_opens_on_a_long_pressed_rendered_row() {
         .iter()
         .filter_map(|o| o["label"].as_str())
         .collect();
+    // Round 8 grew the menu: Share and the pinned toggle joined the
+    // round-7 Rename/Delete base.
     assert_eq!(
         options,
-        vec!["Rename", "Delete"],
-        "the minimal menu: Rename + Delete"
+        vec!["Rename", "Delete", "Share", "Pin"],
+        "the minimal row menu: Rename + Delete + Share + the pin toggle"
     );
 
     // The menu paints: a small card (shadow + white rounded rect) with
@@ -2598,11 +2600,11 @@ fn search_results_adopt_and_paint_donor_styled() {
     assert!(hit["z_index"].as_i64().unwrap_or(0) > 9043);
 
     // Selecting a result emits the open intent and closes the search.
-    let rect = s["geometry"]["searchResults"]
-        .as_array()
-        .unwrap()[0]
-        .clone();
-    let outcome = d.tap(rect["x"].as_f64().unwrap() + 40.0, rect["y"].as_f64().unwrap() + 10.0);
+    let rect = s["geometry"]["searchResults"].as_array().unwrap()[0].clone();
+    let outcome = d.tap(
+        rect["x"].as_f64().unwrap() + 40.0,
+        rect["y"].as_f64().unwrap() + 10.0,
+    );
     assert_eq!(outcome.executed(), 1);
     let s = state(&mut d);
     assert_eq!(s["lastAction"], "search-select:s-1");
@@ -2632,7 +2634,11 @@ fn pins_adopt_and_paint_a_pinned_section_above_the_past_rows() {
         .expect("v0 envelope parses");
 
     let pins = r#"[{"itemType": "session", "itemId": "agent-2", "title": "Seismic survey digest", "sessionStatus": "finished", "updatedAt": "2026-12-14T02:10:00.000Z"}, {"itemType": "project", "itemId": "p-1", "name": "Skunkworks", "updatedAt": "2026-12-14T02:00:00.000Z"}]"#;
-    assert_eq!(d.apply_pins(pins.to_string()), 1, "session pins only for now");
+    assert_eq!(
+        d.apply_pins(pins.to_string()),
+        1,
+        "session pins only for now"
+    );
 
     let s = state(&mut d);
     let pins_state = s["pins"].as_array().unwrap();
@@ -2728,14 +2734,19 @@ fn the_row_menu_offers_pin_and_share_alongside_rename_and_delete() {
 fn model_options_come_from_the_server_and_flow_to_selection() {
     let mut d = desktop();
     register_test_font(&mut d);
-    let options = r#"{"models": [{"name": "claude-sonnet-5-5"}, {"name": "gpt-6.2"}], "recommended": [], "defaultModel": "claude-sonnet-5-5"}"#;
+    // The served row: `value` is the ModelName the launch paths send;
+    // `label` is the display row (PickerModel in enabled-models.ts).
+    let options = r#"{"models": [{"value": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5"}, {"value": "gpt-6.2", "label": "GPT 6.2"}], "recommended": [], "defaultModel": "claude-sonnet-5-5"}"#;
     assert!(d.set_model_options(options.to_string()));
 
     let s = state(&mut d);
-    assert_eq!(s["modelOptions"], serde_json::json!(["Auto", "claude-sonnet-5-5", "gpt-6.2"]));
+    assert_eq!(
+        s["modelOptions"],
+        serde_json::json!(["Auto", "Claude Sonnet 5.5", "GPT 6.2"])
+    );
     assert_eq!(s["selectedModel"], "auto", "Auto is the initial selection");
 
-    // The model menu lists the real options (not the demo-era constants).
+    // The model menu lists the real display rows (not the demo-era constants).
     tap(&mut d, "model");
     let s = state(&mut d);
     let menu_labels: Vec<String> = s["menuOptions"]
@@ -2744,21 +2755,27 @@ fn model_options_come_from_the_server_and_flow_to_selection() {
         .iter()
         .map(|o| o["label"].as_str().unwrap_or("").to_string())
         .collect();
-    assert_eq!(menu_labels, vec!["Auto", "claude-sonnet-5-5", "gpt-6.2"]);
+    assert_eq!(menu_labels, vec!["Auto", "Claude Sonnet 5.5", "GPT 6.2"]);
 
-    // Selecting paints the chip and publishes the selection.
+    // Selecting paints the chip with the LABEL and persists the VALUE.
     let gpt = s["menuOptions"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|o| o["label"] == "gpt-6.2")
+        .find(|o| o["label"] == "GPT 6.2")
         .cloned()
         .unwrap();
-    let outcome = d.tap(gpt["x"].as_f64().unwrap() + 10.0, gpt["y"].as_f64().unwrap() + 10.0);
+    let outcome = d.tap(
+        gpt["x"].as_f64().unwrap() + 10.0,
+        gpt["y"].as_f64().unwrap() + 10.0,
+    );
     assert_eq!(outcome.executed(), 1);
     let s = state(&mut d);
-    assert_eq!(s["chip"], "gpt-6.2");
-    assert_eq!(s["selectedModel"], "gpt-6.2");
+    assert_eq!(s["chip"], "GPT 6.2");
+    assert_eq!(
+        s["selectedModel"], "gpt-6.2",
+        "the launch paths send the served value, not the display label"
+    );
 
     // The demo-era hardcoded model rows are gone.
     assert_ne!(
@@ -2805,7 +2822,13 @@ fn the_share_menu_opens_with_the_session_state_and_selects_a_preset() {
         .collect();
     assert_eq!(
         labels,
-        vec!["Private", "Project (read)", "Project (write)", "Anyone (read)", "Anyone (write)"],
+        vec![
+            "Private",
+            "Project (read)",
+            "Project (write)",
+            "Anyone (read)",
+            "Anyone (write)"
+        ],
         "canCollaborate=true unlocks the write levels"
     );
 
@@ -2855,7 +2878,10 @@ fn share_menu_closes_on_outside_tap_and_collaboration_gates_the_write_levels() {
         vec!["Private", "Project (read)", "Anyone (read)"],
         "canCollaborate=false hides the write levels"
     );
-    assert_eq!(s["shareMenu"]["current"], "ORG", "the current preset is marked");
+    assert_eq!(
+        s["shareMenu"]["current"], "ORG",
+        "the current preset is marked"
+    );
 
     let outcome = d.tap(900.0, 200.0);
     assert_eq!(outcome.executed(), 1);
@@ -2915,7 +2941,11 @@ fn chat_history_merges_updates_existing_rows_and_ignores_garbage() {
     assert_eq!(d.merge_chat_history(history.to_string()), 1);
     let s = state(&mut d);
     let sessions = s["sessions"].as_array().unwrap();
-    assert_eq!(sessions.len(), 4, "the pre-announced row merged, not duplicated");
+    assert_eq!(
+        sessions.len(),
+        4,
+        "the pre-announced row merged, not duplicated"
+    );
     assert_eq!(sessions[0]["id"], "chat-1");
     assert_eq!(sessions[0]["title"], "Website revamp (v2)");
     assert_eq!(sessions[0]["kind"], "interactive");
