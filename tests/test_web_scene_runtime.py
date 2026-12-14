@@ -501,6 +501,28 @@ def test_data_bridge_carries_the_tag_detail_lane():
     ), "the tapped tag row drives the detail fetch"
 
 
+def test_data_bridge_carries_the_tag_create_lane():
+    """Tags slice 3: the create lane — the one-shot tagCreateCommitted
+    name invokes the already-bridged createTag (namespace 'user', the
+    product surface) and refetches the list so the new tag paints;
+    soft-degrading when the invoker is absent (grep gate over the
+    shipped source; the capture's commit/cancel contracts live in the
+    wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "tagCreateCommitted" in bridge
+    ), "the one-shot commit observable is observed"
+    assert "createTag" in bridge, "the committed name creates the tag"
+    assert re.search(
+        r"createTag\([^)]*,\s*['\"]user['\"]\)", bridge
+    ), "the product surface's namespace rides the call"
+    assert re.search(
+        r"createTag[\s\S]{0,400}?fetchTags", bridge
+    ), "the list refetches so the new tag paints"
+
+
 def test_build_web_rust_mode_ships_fonts_from_explicit_dirs(tmp_path: Path, monkeypatch):
     """Fonts ride the FFL boundary: the Rust mode copies fonts from the
     explicit ``LUVATRIX_FONT_DIRS`` (app-embedded at build time, never

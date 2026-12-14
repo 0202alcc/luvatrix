@@ -524,6 +524,13 @@ pub struct AppInteractions {
     /// Tags slice 3: the tapped tag row's tag id (the detail surface's
     /// affordance) — cleared when a fresh scan drops the tag.
     selected_tag: Option<String>,
+    /// Tags slice 3: the open tag-create capture's draft (the fourth
+    /// input context, mirroring the inline rename — the composer owns
+    /// the keystrokes while it is open).
+    tag_create: Option<String>,
+    /// Tags slice 3: the last committed tag name (one-shot, consumed by
+    /// the next submit; the glue creates the tag and refetches the list).
+    tag_create_committed: Option<String>,
     /// Tags slice 3: the adopted tag detail — Some while the detail
     /// sub-screen is open (the screen opens when its data lands).
     tag_detail: Option<TagDetail>,
@@ -619,6 +626,13 @@ impl AppInteractions {
             self.cancel_rename();
             return self.outcome(1);
         }
+        // Tags slice 3: an open tag-create capture swallows the next tap
+        // the same way — cancel first (an edit abandoned by tapping away
+        // must not create anything or trigger anything else).
+        if self.tag_create.is_some() {
+            self.cancel_tag_create();
+            return self.outcome(1);
+        }
         // An outside-tap dismissal counts as an executed action: the page
         // only re-presents on executed > 0, and a dismissal that does not
         // re-present leaves the stale open toggle on the canvas (the
@@ -681,12 +695,18 @@ impl AppInteractions {
         self.outcome(0)
     }
 
-    /// Append typed text — to the rename draft when renaming, to the open
-    /// search field when the search box is open, to the composer otherwise.
+    /// Append typed text — to the rename draft when renaming, to the
+    /// tag-create draft when capturing a new tag's name, to the open
+    /// search field when the search box is open, to the composer
+    /// otherwise.
     pub fn insert_text(&mut self, text: String) -> TapOutcome {
         if let Some(rename) = self.rename.as_mut() {
             rename.draft.push_str(&text);
             self.last_action = "rename-type".to_string();
+        } else if self.tag_create.is_some() {
+            let draft = self.tag_create.get_or_insert_with(String::new);
+            draft.push_str(&text);
+            self.last_action = "tag-create-type".to_string();
         } else if self.search_open {
             let search = self.search.get_or_insert_with(String::new);
             search.push_str(&text);
@@ -703,6 +723,9 @@ impl AppInteractions {
         if let Some(rename) = self.rename.as_mut() {
             rename.draft = text;
             self.last_action = "rename-type".to_string();
+        } else if self.tag_create.is_some() {
+            self.tag_create = Some(text);
+            self.last_action = "tag-create-type".to_string();
         } else if self.search_open {
             self.search = Some(text);
             self.last_action = format!("search:{}", self.search.clone().unwrap_or_default());
@@ -723,6 +746,25 @@ impl AppInteractions {
         if let Some((_, _)) = self.rename_committed.take() {
             // The previous commit is consumed by the next submit (one-shot
             // semantics for the glue's observer).
+        }
+        // Tags slice 3: the previous tag-create commit is consumed by the
+        // next submit (one-shot semantics for the glue's observer).
+        self.tag_create_committed.take();
+        // Tags slice 3: an open tag-create owns Enter the same way — the
+        // commit (an empty draft cancels, the rename's own rule), never a
+        // send.
+        if let Some(draft) = self.tag_create.take() {
+            let name = draft.trim().to_string();
+            if name.is_empty() {
+                // An empty draft cancels — a blank name never commits.
+                self.focus = false;
+                self.last_action = "tag-create-cancel".to_string();
+                return self.outcome(1);
+            }
+            self.tag_create_committed = Some(name);
+            self.focus = false;
+            self.last_action = "tag-create-commit".to_string();
+            return self.outcome(1);
         }
         if let Some(rename) = self.rename.take() {
             let title = rename.draft.trim().to_string();
@@ -799,6 +841,18 @@ impl AppInteractions {
         self.outcome(1)
     }
 
+    /// Cancel the open tag-create capture (Escape / blur / a tap away /
+    /// an empty commit). Nothing is created; the commit observable stays
+    /// null. A no-op when nothing captures.
+    pub fn cancel_tag_create(&mut self) -> TapOutcome {
+        if self.tag_create.take().is_none() {
+            return self.outcome(0);
+        }
+        self.focus = false;
+        self.last_action = "tag-create-cancel".to_string();
+        self.outcome(1)
+    }
+
     /// Toggle the caret's blink phase (the glue drives this every ~500ms
     /// while the composer is focused; the caret draws only in the on
     /// phase).
@@ -821,6 +875,8 @@ impl AppInteractions {
         }
         let focus = if self.rename.is_some() {
             Value::from("row-rename")
+        } else if self.tag_create.is_some() {
+            Value::from("tag-create")
         } else {
             self.focus.then_some("composer").into()
         };
@@ -920,6 +976,16 @@ impl AppInteractions {
                         }))
                         .collect::<Vec<_>>(),
                 }),
+                None => Value::Null,
+            },
+            // Tags slice 3: the open tag-create capture (the fourth input
+            // context) and its one-shot commit observable.
+            "tagCreate": match &self.tag_create {
+                Some(draft) => json!({ "draft": draft }),
+                None => Value::Null,
+            },
+            "tagCreateCommitted": match &self.tag_create_committed {
+                Some(name) => Value::from(name.clone()),
                 None => Value::Null,
             },
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
@@ -1513,6 +1579,8 @@ impl AppInteractions {
             tags_screen: false,
             selected_tag: None,
             tag_detail: None,
+            tag_create: None,
+            tag_create_committed: None,
             greeting_donor: None,
             session_donors: None,
             profile_donor: None,
@@ -2011,6 +2079,14 @@ impl AppInteractions {
                         // AFTER the tags is the create affordance; slots
                         // beyond it are dead.
                         if row == self.tags.len() as i64 {
+                            // The create affordance opens the name
+                            // capture (the fourth input context) — the
+                            // composer owns the keystrokes from here.
+                            if self.tag_create.is_none() {
+                                self.tag_create = Some(String::new());
+                                self.focus = true;
+                                self.caret_on = true;
+                            }
                             self.set_selection("tag-create".to_string(), Value::Bool(true));
                             self.last_action = "tag-create-intent".to_string();
                         } else if let Some(tag) = self.tags.get(row as usize) {

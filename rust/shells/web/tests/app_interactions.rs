@@ -3019,7 +3019,7 @@ fn the_tags_screen_offers_the_create_affordance_where_react_puts_it() {
     );
 
     // Tapping the create row (the slot after the last tag) emits the
-    // intent — not a tag selection.
+    // intent — and opens the name capture (the fourth input context).
     let rect = d
         .control_rect("past-rows".to_string())
         .expect("the rows control exists on desktop");
@@ -3028,18 +3028,25 @@ fn the_tags_screen_offers_the_create_affordance_where_react_puts_it() {
     assert_eq!(outcome.last_action(), "tag-create-intent");
     let s = state(&mut d);
     assert_eq!(s["selection"]["tag-create"], true);
+    assert_eq!(
+        s["tagCreate"]["draft"], "",
+        "the capture opens with the intent"
+    );
     assert!(
         s["selectedTagId"].is_null(),
         "the create intent is not a tag selection"
     );
 
-    // A dead slot beyond the affordance is a no-op.
+    // A dead slot beyond the affordance is a no-op for the REGION — and
+    // with the capture open, any tap (this one included) cancels the
+    // capture first and swallows itself.
     let outcome = d.tap(rect[0] + 40.0, rect[1] + 10.0 + 4.0 * 29.0);
     assert_eq!(
         outcome.last_action(),
-        "tag-create-intent",
-        "out-of-region taps change nothing"
+        "tag-create-cancel",
+        "the abandoned capture cancels; the dead slot itself did nothing"
     );
+    assert!(state(&mut d)["tagCreate"].is_null());
 }
 
 #[test]
@@ -3202,4 +3209,115 @@ fn the_detail_screen_paints_the_tag_and_its_files_in_the_region() {
             .any(|t| t.contains("Habitat House Residential Drawing")),
         "the compiled session rows stay masked while the detail owns the region: {texts:?}"
     );
+}
+
+// ── Tags slice 3: the tag-create capture (the fourth input context) ─────────
+// Alec's go: mirror the inline rename — the composer owns the keystrokes
+// while the capture is open, Enter commits (an empty draft cancels, the
+// rename's own rule), and the commit publishes one-shot for the glue's
+// observer (createTag, then the list refetch). A tap anywhere cancels first
+// and swallows the tap, exactly like the rename.
+
+#[test]
+fn the_create_intent_opens_the_name_capture() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    let rect = d
+        .control_rect("past-rows".to_string())
+        .expect("the rows control exists on desktop");
+    d.tap(rect[0] + 40.0, rect[1] + 10.0 + 2.0 * 29.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["focus"], "tag-create",
+        "the capture owns the composer's keystrokes"
+    );
+    assert_eq!(s["tagCreate"]["draft"], "", "the capture starts empty");
+}
+
+#[test]
+fn the_capture_routes_typing_and_enter_commits_one_shot() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    let rect = d
+        .control_rect("past-rows".to_string())
+        .expect("the rows control exists on desktop");
+    d.tap(rect[0] + 40.0, rect[1] + 10.0 + 2.0 * 29.0);
+
+    d.set_text("Sites".to_string());
+    assert_eq!(state(&mut d)["tagCreate"]["draft"], "Sites");
+
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "tag-create-commit");
+    let s = state(&mut d);
+    assert!(
+        s["tagCreate"].is_null(),
+        "the capture closes with the commit"
+    );
+    assert_eq!(
+        s["tagCreateCommitted"], "Sites",
+        "the trimmed name publishes for the glue's observer"
+    );
+    assert_eq!(s["focus"], Value::Null, "the composer releases the field");
+
+    // One-shot semantics: the next submit consumes the commit (the glue
+    // must not create the tag twice).
+    d.submit();
+    assert!(
+        state(&mut d)["tagCreateCommitted"].is_null(),
+        "the commit is one-shot"
+    );
+}
+
+#[test]
+fn an_empty_draft_cancels_the_create() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    let rect = d
+        .control_rect("past-rows".to_string())
+        .expect("the rows control exists on desktop");
+    d.tap(rect[0] + 40.0, rect[1] + 10.0 + 2.0 * 29.0);
+
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "tag-create-cancel",
+        "a blank name never commits — the rename's own rule"
+    );
+    let s = state(&mut d);
+    assert!(s["tagCreate"].is_null());
+    assert!(s["tagCreateCommitted"].is_null());
+    assert_eq!(s["focus"], Value::Null);
+}
+
+#[test]
+fn a_tap_while_creating_cancels_the_capture_first() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    let rect = d
+        .control_rect("past-rows".to_string())
+        .expect("the rows control exists on desktop");
+    d.tap(rect[0] + 40.0, rect[1] + 10.0 + 2.0 * 29.0);
+    d.set_text("Sites".to_string());
+
+    // A tap anywhere while creating: cancel first, swallow the tap (the
+    // same tap must NOT also select a row or open a menu) — an edit
+    // abandoned by tapping away must not trigger anything else.
+    let outcome = d.tap(900.0, 200.0);
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert!(s["tagCreate"].is_null());
+    assert!(s["tagCreateCommitted"].is_null());
+    assert_eq!(s["lastAction"], "tag-create-cancel");
 }

@@ -316,6 +316,7 @@ function wireCoreUse(interactions, presentComposed) {
     rowDelete: null,
     rename: null,
     tagRow: null,
+    tagCreateCommit: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -515,6 +516,32 @@ function wireCoreUse(interactions, presentComposed) {
         stats().tagDetailFetches = (stats().tagDetailFetches ?? 0) + 1;
         void fetchTagDetail(tagId, interactions, presentComposed);
       }
+    }
+    // Tags slice 3: the create capture's one-shot commit — the committed
+    // name creates the tag (namespace 'user', the product surface) and
+    // the list refetches so the new tag paints.
+    if (
+      state.tagCreateCommitted &&
+      state.tagCreateCommitted !== seen.tagCreateCommit
+    ) {
+      seen.tagCreateCommit = state.tagCreateCommitted;
+      stats().tagCreates = (stats().tagCreates ?? 0) + 1;
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions?.createTag) {
+          stats().tagCreatesSkipped = (stats().tagCreatesSkipped ?? 0) + 1;
+          return;
+        }
+        try {
+          await actions.createTag(state.tagCreateCommitted, "user");
+          stats().tagCreatesOk = (stats().tagCreatesOk ?? 0) + 1;
+          void fetchTags(interactions, presentComposed);
+        } catch (error) {
+          console.warn(`create tag via server action failed: ${error}`);
+          stats().errors += 1;
+          void fetchTags(interactions, presentComposed);
+        }
+      })();
     }
     // Round 7: the row menu's Delete intent — v0 delete_agent, then the
     // authoritative refetch repaints (a failed delete keeps the row).
