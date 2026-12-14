@@ -118,8 +118,15 @@ async function main() {
       await runtime.add_font_bytes(font.name, font.bytes);
     }
     for (const asset of await collectImageAssets(scene)) {
-      const rgba = await glue.fetchImageAssetRgba(asset.url);
-      await runtime.insert_asset(asset.id, rgba.width, rgba.height, rgba.bytes);
+      try {
+        const rgba = await glue.fetchImageAssetRgba(asset.url);
+        await runtime.insert_asset(asset.id, rgba.width, rgba.height, rgba.bytes);
+      } catch (error) {
+        // The compiler never inlines or commits asset payloads (D3), and
+        // targets skip unloaded assets — a missing image never kills the
+        // lane, it just does not paint.
+        console.warn(`skipping unloaded asset ${asset.id} (${error})`);
+      }
     }
 
     const ctx = canvas.getContext("2d");
