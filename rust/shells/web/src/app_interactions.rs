@@ -71,7 +71,12 @@ const COLOR_DESTRUCTIVE: Rgba = Rgba(220, 38, 38, 255);
 // chrome may paint (React's own icon sources, captured as vector assets;
 // never font bytes). The boot registers each id's asset from the runtime's
 // icon dir before the first present; an unloaded icon drops, never fatal.
-const OVERLAY_IMAGE_IDS: &[&str] = &["icon-sliders-horizontal", "icon-check"];
+const OVERLAY_IMAGE_IDS: &[&str] = &[
+    "icon-sliders-horizontal",
+    "icon-check",
+    "icon-plus",
+    "icon-magnifying-glass",
+];
 
 // Workflows parity: the browse table's layout constants (React's
 // /workflows page mapped onto the desktop frame's main column,

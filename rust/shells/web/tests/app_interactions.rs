@@ -3631,13 +3631,23 @@ fn the_workflows_menu_never_shadows_the_sidebar_rows() {
 #[test]
 fn overlay_image_ids_carries_the_chrome_glyphs() {
     // The boot's contract: the ids the layer may paint, so the runtime
-    // can pre-register their assets before the first present.
+    // can pre-register their assets before the first present. The lane
+    // is the project-wide icon source — other areas' missing-glyph
+    // reports ride it (Projects' new-project plus and search-input
+    // magnifier landed here the same way).
     let d = desktop();
     let ids = d.overlay_image_ids();
-    assert!(
-        ids.contains(&"icon-sliders-horizontal".to_string()),
-        "the filter trigger's sliders glyph is declared: {ids:?}"
-    );
+    for id in [
+        "icon-sliders-horizontal",
+        "icon-check",
+        "icon-plus",
+        "icon-magnifying-glass",
+    ] {
+        assert!(
+            ids.contains(&id.to_string()),
+            "the {id} glyph is declared: {ids:?}"
+        );
+    }
 }
 
 #[test]
