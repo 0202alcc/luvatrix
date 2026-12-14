@@ -842,7 +842,7 @@ impl AppInteractions {
             // press nowhere closes.
             if let Some(index) = self.row_index_at(x, y) {
                 self.row_menu = Some(RowMenu {
-                    session_id: self.sessions[index].id.clone(),
+                    session_id: self.combined_row_id(index).unwrap_or_default(),
                     anchor: (x, y),
                 });
                 self.last_action = "row-menu-open".to_string();
@@ -855,7 +855,7 @@ impl AppInteractions {
         match self.row_index_at(x, y) {
             Some(index) => {
                 self.row_menu = Some(RowMenu {
-                    session_id: self.sessions[index].id.clone(),
+                    session_id: self.combined_row_id(index).unwrap_or_default(),
                     anchor: (x, y),
                 });
                 self.last_action = "row-menu-open".to_string();
@@ -1243,6 +1243,16 @@ impl AppInteractions {
                     "title": s.title,
                     "status": s.status,
                 }))
+                .collect::<Vec<_>>(),
+            // Round 9: the combined painted rows — pins first, then the
+            // past rows — the order the rows paint in; the glue opens
+            // rows[row].id (and dedupes by id, not by index: pins
+            // arriving shift the indexes).
+            "rows": self
+                .pins
+                .iter()
+                .map(|s| json!({"id": s.id, "kind": "pin"}))
+                .chain(self.sessions.iter().map(|s| json!({"id": s.id, "kind": "past"})))
                 .collect::<Vec<_>>(),
             "modelOptions": self
                 .model_options
@@ -1906,7 +1916,57 @@ impl AppInteractions {
         }
     }
 
-    /// The row index under a point, when a rendered row is there.
+    /// The painted rows' grid when the compiled donors are present: the
+    /// first painted row's y and the row pitch. The rows control's static
+    /// grid sits one label-band above the compiled paint (control y 333,
+    /// first painted title y 372 on the mapped desktop frame) — the taps
+    /// follow the paint, not the stale control grid.
+    fn painted_rows_grid(&self) -> Option<(f64, f64)> {
+        let donors = self.session_donors.as_ref()?;
+        Some((donors.first_title_y, donors.pitch))
+    }
+
+    /// How many past rows the compose paints with the current pins
+    /// (the pinned section takes a header + one band per pin from the
+    /// compiled region's capacity).
+    fn painted_past_count(&self) -> Option<usize> {
+        let donors = self.session_donors.as_ref()?;
+        let taken = if self.pins.is_empty() {
+            0
+        } else {
+            self.pins.len() + 1
+        };
+        let capacity = donors.capacity.saturating_sub(taken).max(1);
+        Some(self.sessions.len().min(capacity))
+    }
+
+    /// The painted y of combined row `index` (pins first, then the past
+    /// rows). Without pins the past rows start directly at the origin;
+    /// with pins they start one band lower (the repainted "Past
+    /// sessions" label takes the band between the pin rows and them).
+    fn painted_row_y(&self, index: usize) -> Option<f64> {
+        let (origin, pitch) = self.painted_rows_grid()?;
+        let pins = self.pins.len();
+        let shift = if index < pins || pins == 0 { 0 } else { 1 };
+        Some(origin + (index + shift) as f64 * pitch)
+    }
+
+    /// The session id of combined painted row `index` (pins first, then
+    /// the past rows).
+    fn combined_row_id(&self, index: usize) -> Option<String> {
+        if index < self.pins.len() {
+            return Some(self.pins[index].id.clone());
+        }
+        self.sessions
+            .get(index.checked_sub(self.pins.len())?)
+            .map(|row| row.id.clone())
+    }
+
+    /// The combined painted row index under a point, when a rendered row
+    /// is there: pin rows first (their painted bands), then the past
+    /// rows; the section-header and past-label bands are not rows. With
+    /// no compiled donors (a harness that never composed) the rows
+    /// control's own grid stays the mapping — the pre-round-9 behavior.
     fn row_index_at(&self, x: f64, y: f64) -> Option<usize> {
         let control = self.rows_control()?;
         if !self.contains(control, x, y) {
@@ -1916,12 +1976,29 @@ impl AppInteractions {
             Kind::Rows(pitch) => pitch,
             _ => return None,
         };
-        let index = ((y - control.y) / pitch).floor() as usize;
-        if index < self.sessions.len() {
-            Some(index)
-        } else {
-            None
+        let Some((origin, painted_pitch)) = self.painted_rows_grid() else {
+            let index = ((y - control.y) / pitch).floor() as usize;
+            return (index < self.sessions.len()).then_some(index);
+        };
+        let y_rel = y - origin;
+        if y_rel < 0.0 {
+            return None;
         }
+        let slot = (y_rel / painted_pitch).floor() as usize;
+        let pins = self.pins.len();
+        if slot < pins {
+            return Some(slot);
+        }
+        // With pins, slot `pins` is the repainted "Past sessions" label
+        // band — not a row. Without pins the painted rows start directly
+        // at the origin (the compiled label sits above it).
+        let past = if pins == 0 {
+            slot
+        } else {
+            slot.checked_sub(pins + 1)?
+        };
+        let painted_past = self.painted_past_count()?;
+        (past < painted_past).then_some(pins + past)
     }
 
     /// The row menu's card rect, anchored at the press point and clamped
@@ -2124,6 +2201,14 @@ impl AppInteractions {
                     .iter()
                     .find(|row| row.id == id)
                     .map(|row| row.title.clone())
+                    .or_else(|| {
+                        // Round 9: a pinned session that is not in the
+                        // loaded past list still renames from its pin row.
+                        self.pins
+                            .iter()
+                            .find(|row| row.id == id)
+                            .map(|row| row.title.clone())
+                    })
                     .unwrap_or_default();
                 self.rename = Some(RenameEdit {
                     session_id: id.clone(),
@@ -2149,15 +2234,26 @@ impl AppInteractions {
     }
 
     /// The rect of the row being renamed (the edit card's slot), from the
-    /// compiled donors when present, else the control geometry.
+    /// compiled donors when present, else the control geometry. A pinned
+    /// session renames on its pin row when it is not in the past list.
     fn rename_row_rect(&self) -> Option<(f64, f64, f64, f64)> {
         let rename = self.rename.as_ref()?;
-        let index = self
+        let past = self
             .sessions
             .iter()
-            .position(|row| row.id == rename.session_id)?;
+            .position(|row| row.id == rename.session_id);
+        let pin = self.pins.iter().position(|row| row.id == rename.session_id);
+        let (index, is_pin) = match (past, pin) {
+            (Some(index), _) => (index, false),
+            (None, Some(index)) => (index, true),
+            (None, None) => return None,
+        };
         if let Some(donors) = &self.session_donors {
-            let y = donors.first_title_y + index as f64 * donors.pitch;
+            let y = if is_pin {
+                donors.first_title_y + index as f64 * donors.pitch
+            } else {
+                self.painted_row_y(self.pins.len() + index)?
+            };
             let width = (donors.dot_center.0 - 26.0).max(40.0);
             let title_x = match &donors.title {
                 SceneNode::Text { x, .. } => *x,
@@ -2424,13 +2520,20 @@ impl AppInteractions {
                 }
             }
             Kind::Rows(pitch) => {
-                let row = ((y - control.y) / pitch).floor() as i64;
-                if y >= control.y && y <= control.y + control.h && row >= 0 {
-                    self.set_selection("past-row".to_string(), Value::from(row));
-                    self.row = Some(row);
-                    self.last_action = format!("select-row:{row}");
+                let _ = pitch;
+                match self.row_index_at(x, y) {
+                    Some(row) => {
+                        self.set_selection("past-row".to_string(), Value::from(row as i64));
+                        self.row = Some(row as i64);
+                        self.last_action = format!("select-row:{row}");
+                    }
+                    None => {
+                        // A region hit that names no painted row (the
+                        // section header, the past label, below the
+                        // painted rows) selects nothing — the prior
+                        // selection stands.
+                    }
                 }
-                let _ = x;
             }
         }
     }
@@ -2743,7 +2846,10 @@ impl AppInteractions {
             }
         }
 
-        // The past-row highlight (persistent).
+        // The past-row highlight (persistent) — on the selected row's
+        // PAINTED band when the compiled donors are present (pins shift
+        // the past rows; the highlight follows the paint), else the rows
+        // control's own grid (the pre-round-9 harness path).
         if let Some(row) = self.row {
             if let Some(control) = self
                 .spec
@@ -2756,9 +2862,12 @@ impl AppInteractions {
                     _ => 29.0,
                 };
                 let (x, y, w, _) = self.effective_rect(control);
+                let highlight_y = self
+                    .painted_row_y(row.max(0) as usize)
+                    .unwrap_or(y + row as f64 * pitch);
                 nodes.push(rounded(
                     x + 12.0,
-                    y + row as f64 * pitch,
+                    highlight_y,
                     w - 24.0,
                     pitch,
                     6.0,

@@ -630,10 +630,14 @@ function wireCoreUse(interactions, presentComposed) {
     }
     const row = state.selection?.["past-row"];
     if (row !== undefined && row !== null && row !== seen.row) {
-      seen.row = row;
-      const session = state.sessions?.[row];
-      if (session?.id) {
-        void openSession(session.id);
+      // Round 9: the combined painted rows — pin rows first, then the
+      // past rows. The dedupe key is the row's ID (pins arriving shift
+      // the indexes; an index alone would swallow the next open or fire
+      // the wrong one).
+      const combined = state.rows?.[row] ?? state.sessions?.[row];
+      if (combined?.id) {
+        seen.row = combined.id;
+        void openSession(combined.id);
       }
     }
     // Round 8 — flag 1: the open search field's query drives the chat
