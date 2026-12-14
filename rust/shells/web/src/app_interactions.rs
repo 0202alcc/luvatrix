@@ -1576,7 +1576,10 @@ impl AppInteractions {
     /// compiled donors when present, else the control geometry.
     fn rename_row_rect(&self) -> Option<(f64, f64, f64, f64)> {
         let rename = self.rename.as_ref()?;
-        let index = self.sessions.iter().position(|row| row.id == rename.session_id)?;
+        let index = self
+            .sessions
+            .iter()
+            .position(|row| row.id == rename.session_id)?;
         if let Some(donors) = &self.session_donors {
             let y = donors.first_title_y + index as f64 * donors.pitch;
             let width = (donors.dot_center.0 - 26.0).max(40.0);

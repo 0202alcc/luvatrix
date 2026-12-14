@@ -2180,15 +2180,14 @@ fn row_menu_opens_on_a_long_pressed_rendered_row() {
     let nodes = composed(&mut d, &mapped_desktop_base());
     let labels: Vec<&Value> = nodes
         .iter()
-        .filter(|n| n["type"] == "text" && matches!(n["text"].as_str(), Some("Rename") | Some("Delete")))
+        .filter(|n| {
+            n["type"] == "text" && matches!(n["text"].as_str(), Some("Rename") | Some("Delete"))
+        })
         .collect();
     assert_eq!(labels.len(), 2, "both option labels paint once");
     for label in labels {
         let z = label["z_index"].as_i64().unwrap_or(0);
-        assert!(
-            z > 9043,
-            "the menu paints above the row dots/stamps: z={z}"
-        );
+        assert!(z > 9043, "the menu paints above the row dots/stamps: z={z}");
         assert!(
             label["font_size_px"].as_f64().unwrap_or(0.0) == 13.0,
             "menu text uses the existing menu style"
@@ -2374,7 +2373,8 @@ fn rename_submit_commits_the_title_and_emits_the_commit() {
         "the row adopts the new title immediately (optimistic)"
     );
     assert_eq!(
-        s["thread"], serde_json::json!([]),
+        s["thread"],
+        serde_json::json!([]),
         "the rename Enter never sends a chat message"
     );
     // The composed row paints the new title.
@@ -2415,7 +2415,8 @@ fn rename_empty_submit_cancels_instead_of_committing() {
     let s = state(&mut d);
     assert_eq!(s["rename"], Value::Null, "rename mode ended");
     assert_eq!(
-        s["renameCommitted"], Value::Null,
+        s["renameCommitted"],
+        Value::Null,
         "an empty title never commits"
     );
     assert_eq!(
@@ -2489,7 +2490,11 @@ fn a_tap_while_renaming_cancels_the_rename_first() {
     assert_eq!(outcome.executed(), 1);
     let s = state(&mut d);
     assert_eq!(s["rename"], Value::Null);
-    assert_eq!(s["rowMenu"], Value::Null, "no menu opened from the same tap");
+    assert_eq!(
+        s["rowMenu"],
+        Value::Null,
+        "no menu opened from the same tap"
+    );
     assert_eq!(s["lastAction"], "rename-cancel");
 }
 
@@ -2534,16 +2539,17 @@ fn the_either_or_contract_holds_while_the_row_menu_is_open() {
     // both. The menu card (z 9046+) is chrome, not a row element.
     let dot_rows: Vec<(f64, f64)> = nodes
         .iter()
-        .filter(|n| {
-            n["type"] == "circle" && n["z_index"].as_i64() == Some(9043)
+        .filter(|n| n["type"] == "circle" && n["z_index"].as_i64() == Some(9043))
+        .map(|n| {
+            (
+                n["cx"].as_f64().unwrap_or(0.0),
+                n["cy"].as_f64().unwrap_or(0.0),
+            )
         })
-        .map(|n| (n["cx"].as_f64().unwrap_or(0.0), n["cy"].as_f64().unwrap_or(0.0)))
         .collect();
     let stamp_ys: Vec<f64> = nodes
         .iter()
-        .filter(|n| {
-            n["type"] == "text" && n["z_index"].as_i64() == Some(9042)
-        })
+        .filter(|n| n["type"] == "text" && n["z_index"].as_i64() == Some(9042))
         .map(|n| n["y"].as_f64().unwrap_or(0.0))
         .collect();
     for (_, dot_y) in &dot_rows {
