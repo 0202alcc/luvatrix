@@ -571,6 +571,24 @@ const PDF_PILL_PAD: f64 = 4.0;
 const PDF_PILL_GAP: f64 = 2.0;
 const PDF_ZOOM_BTN: f64 = 28.0;
 const PDF_ZOOM_READOUT_W: f64 = 40.0;
+/// The presets dropdown's caret-up trigger (the React size-5 ghost,
+/// 20px) inside the pill, right of the readout.
+const PDF_ZOOM_TRIGGER: f64 = 20.0;
+/// The zoom menu's options, in paint order (the React dropdown's:
+/// the fit modes, a separator, then the presets).
+const PDF_ZOOM_MENU_OPTIONS: &[&str] = &[
+    "Fit width",
+    "Fit page",
+    "50%",
+    "75%",
+    "100%",
+    "125%",
+    "150%",
+    "200%",
+    "400%",
+];
+const PDF_MENU_ROW_H: f64 = 29.0;
+const PDF_MENU_W: f64 = 128.0;
 /// Letter page aspect (width / height) until a page's own raster binds —
 /// the placeholder card keeps a page's shape.
 const PDF_PAGE_ASPECT: f64 = 612.0 / 792.0;
@@ -592,6 +610,7 @@ struct PdfLayout {
     prev: (f64, f64, f64, f64),
     next: (f64, f64, f64, f64),
     zoom_out: (f64, f64, f64, f64),
+    zoom_trigger: (f64, f64, f64, f64),
     zoom_in: (f64, f64, f64, f64),
 }
 
@@ -690,6 +709,8 @@ pub struct AppInteractions {
     /// The horizontal pan offset (a zoom past fit-width opens the axis;
     /// the WebViewer pan).
     pdf_scroll_x: f64,
+    /// The zoom presets menu (the React dropdown) open over the pill.
+    pdf_menu_open: bool,
 }
 
 #[wasm_bindgen]
@@ -802,6 +823,33 @@ impl AppInteractions {
                         let (rx, ry, rw, rh) = rect;
                         x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
                     };
+                    // The open zoom menu routes first: an option hit
+                    // applies and closes; an outside tap closes (the
+                    // house menus' dismissal), with a tap on the
+                    // trigger absorbed (the toggle's close, never an
+                    // instant reopen).
+                    if self.pdf_menu_open {
+                        let (mx, my, mw, mh) = self.pdf_menu_box(&layout);
+                        if x >= mx && x <= mx + mw && y >= my && y <= my + mh {
+                            let index = (((y - my) / PDF_MENU_ROW_H).floor() as usize)
+                                .min(PDF_ZOOM_MENU_OPTIONS.len() - 1);
+                            let option = PDF_ZOOM_MENU_OPTIONS[index].to_string();
+                            self.pdf_menu_open = false;
+                            if self.pdf_apply_zoom_option(&option) {
+                                self.last_action = format!("pdf-zoom:{option}");
+                                return self.outcome(1);
+                            }
+                            return self.outcome(0);
+                        }
+                        self.pdf_menu_open = false;
+                        if hits(layout.zoom_trigger) {
+                            return self.outcome(1);
+                        }
+                    } else if hits(layout.zoom_trigger) {
+                        self.pdf_menu_open = true;
+                        self.last_action = "pdf-zoom-menu-open".to_string();
+                        return self.outcome(1);
+                    }
                     if hits(layout.link) {
                         let file_id = self
                             .pdf
@@ -1755,6 +1803,7 @@ impl AppInteractions {
             pdf_scroll: 0.0,
             pdf_zoom: 1.0,
             pdf_scroll_x: 0.0,
+            pdf_menu_open: false,
         }
     }
 }
@@ -1840,13 +1889,7 @@ impl AppInteractions {
     /// shim driving exact zooms (the real paths are the stepped in/out
     /// taps and the presets menu); clamped like the steps.
     pub fn pdf_zoom_set_native(&mut self, zoom: f64) -> f64 {
-        self.pdf_zoom = zoom.clamp(PDF_ZOOM_MIN, PDF_ZOOM_MAX);
-        let Some(panel) = self.pdf_panel_rect() else {
-            return self.pdf_zoom;
-        };
-        let (_, _, max_scroll) = self.pdf_stack(panel);
-        self.pdf_scroll = self.pdf_scroll.clamp(0.0, max_scroll);
-        self.pdf_scroll_x = self.pdf_scroll_x.clamp(0.0, self.pdf_max_scroll_x(panel));
+        self.pdf_zoom_set_core(zoom);
         self.pdf_zoom
     }
 
@@ -2367,12 +2410,14 @@ impl AppInteractions {
             PDF_NAV_BTN,
         );
         // The zoom pill: bottom-3 above the pane's bottom edge, centered
-        // in the pane — [out][readout][in] with the pill's own padding
-        // and gaps.
+        // in the pane — [out][readout][caret-up trigger][in] with the
+        // pill's own padding and gaps.
         let pill_w = PDF_PILL_PAD
             + PDF_ZOOM_BTN
             + PDF_PILL_GAP
             + PDF_ZOOM_READOUT_W
+            + PDF_PILL_GAP
+            + PDF_ZOOM_TRIGGER
             + PDF_PILL_GAP
             + PDF_ZOOM_BTN
             + PDF_PILL_PAD;
@@ -2383,6 +2428,12 @@ impl AppInteractions {
             pill_y + PDF_PILL_PAD,
             PDF_ZOOM_BTN,
             PDF_ZOOM_BTN,
+        );
+        let zoom_trigger = (
+            pill_x + PDF_PILL_PAD + PDF_ZOOM_BTN + PDF_PILL_GAP + PDF_ZOOM_READOUT_W + PDF_PILL_GAP,
+            pill_y + (PDF_PILL_H - PDF_ZOOM_TRIGGER) / 2.0,
+            PDF_ZOOM_TRIGGER,
+            PDF_ZOOM_TRIGGER,
         );
         let zoom_in = (
             pill_x + pill_w - PDF_PILL_PAD - PDF_ZOOM_BTN,
@@ -2397,6 +2448,7 @@ impl AppInteractions {
             prev,
             next,
             zoom_out,
+            zoom_trigger,
             zoom_in,
         })
     }
@@ -2565,6 +2617,61 @@ impl AppInteractions {
         }
         let card_w = (panel.2 - 2.0 * PDF_VIEWPORT_INSET).min(PDF_PAGE_CARD_MAX_W) * self.pdf_zoom;
         (card_w - (panel.2 - 2.0 * PDF_VIEWPORT_INSET)).max(0.0)
+    }
+
+    /// The zoom menu's box: anchored ABOVE the pill, centered on it (the
+    /// React dropdown's side=top, align=center), one row per option plus
+    /// the fit/preset separator line.
+    fn pdf_menu_box(&self, layout: &PdfLayout) -> (f64, f64, f64, f64) {
+        let rows = PDF_ZOOM_MENU_OPTIONS.len() as f64;
+        let height = rows * PDF_MENU_ROW_H + 1.0;
+        let pill_center = layout.zoom_trigger.0 + layout.zoom_trigger.2 / 2.0;
+        let pill_top = layout.zoom_out.1 - PDF_PILL_PAD;
+        let x = pill_center - PDF_MENU_W / 2.0;
+        (x, pill_top - 8.0 - height, PDF_MENU_W, height)
+    }
+
+    /// The zoom set (the presets/fit paths and the native shim's shared
+    /// core): clamps to the route's bounds and re-clamps both scroll
+    /// axes (the stack's extent changed with the zoom).
+    fn pdf_zoom_set_core(&mut self, zoom: f64) {
+        self.pdf_zoom = zoom.clamp(PDF_ZOOM_MIN, PDF_ZOOM_MAX);
+        let Some(panel) = self.pdf_panel_rect() else {
+            return;
+        };
+        let (_, _, max_scroll) = self.pdf_stack(panel);
+        self.pdf_scroll = self.pdf_scroll.clamp(0.0, max_scroll);
+        self.pdf_scroll_x = self.pdf_scroll_x.clamp(0.0, self.pdf_max_scroll_x(panel));
+    }
+
+    /// Apply one zoom menu option (the React dropdown's onSelect): the
+    /// fit modes compute their zoom from the pane's own geometry; the
+    /// presets are their own percent. Returns whether the zoom moved.
+    fn pdf_apply_zoom_option(&mut self, option: &str) -> bool {
+        let Some(panel) = self.pdf_panel_rect() else {
+            return false;
+        };
+        let usable_w = panel.2 - 2.0 * PDF_VIEWPORT_INSET;
+        let base_w = usable_w.min(PDF_PAGE_CARD_MAX_W);
+        let target = match option {
+            "Fit width" => usable_w / base_w,
+            "Fit page" => {
+                let base_page_h = base_w / PDF_PAGE_ASPECT;
+                let viewport_h = panel.3 - PDF_VIEWPORT_TOP;
+                (usable_w / base_w).min(viewport_h / base_page_h)
+            }
+            text => match text
+                .strip_suffix('%')
+                .and_then(|percent| percent.parse::<f64>().ok())
+            {
+                Some(percent) if percent > 0.0 => percent / 100.0,
+                _ => return false,
+            },
+        };
+        let next = target.clamp(PDF_ZOOM_MIN, PDF_ZOOM_MAX);
+        let changed = (next - self.pdf_zoom).abs() > f64::EPSILON;
+        self.pdf_zoom_set_core(next);
+        changed
     }
 
     /// Scroll the open pane's page stack (the glue's wheel lane). A
@@ -3192,6 +3299,64 @@ impl AppInteractions {
                     zoom_color(can_in),
                     Z_OVERLAY + 9,
                 ));
+                // The presets trigger (the React dropdown's caret-up, a
+                // size-5 ghost right of the readout). DEVIATION (the
+                // icon gap, documented + reported): CaretUpIcon is a
+                // Phosphor glyph the capture lacks — the interim paints
+                // the text stand-in with the exact open behavior.
+                let (tx, ty, tw, th) = layout.zoom_trigger;
+                nodes.push(centered_text(
+                    "▲",
+                    tx,
+                    ty,
+                    tw,
+                    th,
+                    10.0,
+                    COLOR_MUTED,
+                    Z_OVERLAY + 9,
+                ));
+                // The open menu: the React dropdown's rows (the fit
+                // modes, a separator, the presets) in a card above the
+                // pill.
+                if self.pdf_menu_open {
+                    let (mx, my, mw, mh) = self.pdf_menu_box(&layout);
+                    nodes.push(rounded(
+                        mx,
+                        my,
+                        mw,
+                        mh,
+                        10.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_OVERLAY + 10,
+                    ));
+                    for (index, option) in PDF_ZOOM_MENU_OPTIONS.iter().enumerate() {
+                        let row_y = my + index as f64 * PDF_MENU_ROW_H;
+                        nodes.push(centered_text(
+                            option,
+                            mx,
+                            row_y,
+                            mw,
+                            PDF_MENU_ROW_H,
+                            12.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 11,
+                        ));
+                        if index == 1 {
+                            // The React dropdown's separator between the
+                            // fit modes and the presets.
+                            nodes.push(SceneNode::Rect {
+                                x: mx,
+                                y: my + (index as f64 + 1.0) * PDF_MENU_ROW_H,
+                                width: mw,
+                                height: 1.0,
+                                color_rgba: COLOR_BORDER,
+                                z_index: Z_OVERLAY + 11,
+                            });
+                        }
+                    }
+                }
             }
             return nodes;
         }

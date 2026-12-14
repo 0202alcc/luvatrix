@@ -3978,3 +3978,179 @@ fn the_zoom_pill_paints_bottom_center_with_the_readout() {
         "at the floor the plus glyph stays foreground"
     );
 }
+
+// ── PDF viewer phase 3 (Lane A): the zoom presets menu ──────────────────────
+// React's zoom level: the % input + a caret-up dropdown above it —
+// "Fit width", "Fit page", then the presets 50–400%. The shell maps the
+// dropdown to its painted-menu idiom (anchored above the pill, the
+// outside-tap dismissal); the % INPUT's editability rides the pending
+// input-machinery decision (the readout stays read-only interim).
+
+#[test]
+fn the_zoom_menu_opens_above_the_pill_and_applies_the_presets() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    // The caret-up trigger paints inside the pill, right of the readout.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let trigger = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "▲")
+        .expect("the zoom presets trigger paints");
+    let (tx, ty, tw, th) = (
+        trigger["x"].as_f64().unwrap(),
+        trigger["y"].as_f64().unwrap(),
+        trigger["box_width_px"].as_f64().unwrap(),
+        trigger["box_height_px"].as_f64().unwrap(),
+    );
+    // Closed by default: no menu rows yet.
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Fit width"),
+        "the menu stays closed until its trigger taps"
+    );
+    // Open it.
+    let outcome = d.tap(tx + tw / 2.0, ty + th / 2.0);
+    assert_eq!(outcome.executed(), 1, "the trigger opens the menu");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    for expected in [
+        "Fit width",
+        "Fit page",
+        "50%",
+        "75%",
+        "100%",
+        "125%",
+        "150%",
+        "200%",
+        "400%",
+    ] {
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == expected),
+            "the menu carries {expected}"
+        );
+    }
+    // The menu sits ABOVE the pill (the React dropdown's side=top).
+    let menu_fit = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Fit width")
+        .unwrap();
+    assert!(
+        menu_fit["y"].as_f64().unwrap() < trigger["y"].as_f64().unwrap(),
+        "the menu opens above the pill"
+    );
+    // "Fit width" applies the fit-width zoom: the card fills the pane's
+    // usable width (1632/560).
+    let (fx, fy, fw, fh) = (
+        menu_fit["x"].as_f64().unwrap(),
+        menu_fit["y"].as_f64().unwrap(),
+        menu_fit["box_width_px"].as_f64().unwrap(),
+        menu_fit["box_height_px"].as_f64().unwrap(),
+    );
+    let outcome = d.tap(fx + fw / 2.0, fy + fh / 2.0);
+    assert_eq!(outcome.executed(), 1, "the fit-width option applies");
+    let zoom = state(&mut d)["pdf"]["zoom"].as_f64().unwrap();
+    assert!(
+        (zoom - 1632.0 / 560.0).abs() < 1e-6,
+        "fit width = the usable width over the base card: {zoom}"
+    );
+    // The menu closed on the apply.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Fit page"),
+        "the apply closes the menu"
+    );
+    assert_eq!(
+        state(&mut d)["pdf"]["zoom"].as_f64().unwrap(),
+        1632.0 / 560.0,
+        "the readout's percent rounds to 291"
+    );
+}
+
+#[test]
+fn the_zoom_menu_applies_fit_page_and_presets() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let open_menu = |d: &mut AppInteractions| {
+        let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+        let trigger = nodes
+            .iter()
+            .find(|n| n["type"] == "text" && n["text"] == "▲")
+            .expect("the trigger paints")
+            .clone();
+        let x = trigger["x"].as_f64().unwrap() + trigger["box_width_px"].as_f64().unwrap() / 2.0;
+        let y = trigger["y"].as_f64().unwrap() + trigger["box_height_px"].as_f64().unwrap() / 2.0;
+        d.tap(x, y);
+        composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"))
+    };
+    // "Fit page": min(fit width, the viewport's height over the base
+    // page's height) — the letter page at the base width is 724.8 tall,
+    // the viewport 1032 → the height binds.
+    let nodes = open_menu(&mut d);
+    let fit_page = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Fit page")
+        .expect("the fit-page option paints")
+        .clone();
+    let x = fit_page["x"].as_f64().unwrap() + fit_page["box_width_px"].as_f64().unwrap() / 2.0;
+    let y = fit_page["y"].as_f64().unwrap() + fit_page["box_height_px"].as_f64().unwrap() / 2.0;
+    d.tap(x, y);
+    let zoom = state(&mut d)["pdf"]["zoom"].as_f64().unwrap();
+    assert!(
+        (zoom - (1032.0 / (560.0 / (612.0 / 792.0)))).abs() < 1e-6,
+        "fit page = the viewport's height over the base page's height: {zoom}"
+    );
+    // A preset applies its own percent.
+    let nodes = open_menu(&mut d);
+    let preset = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "200%")
+        .expect("the 200% preset paints")
+        .clone();
+    let x = preset["x"].as_f64().unwrap() + preset["box_width_px"].as_f64().unwrap() / 2.0;
+    let y = preset["y"].as_f64().unwrap() + preset["box_height_px"].as_f64().unwrap() / 2.0;
+    d.tap(x, y);
+    assert!((state(&mut d)["pdf"]["zoom"].as_f64().unwrap() - 2.0).abs() < 1e-9);
+}
+
+#[test]
+fn the_zoom_menu_dismisses_on_an_outside_tap() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let trigger = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "▲")
+        .expect("the trigger paints")
+        .clone();
+    let x = trigger["x"].as_f64().unwrap() + trigger["box_width_px"].as_f64().unwrap() / 2.0;
+    let y = trigger["y"].as_f64().unwrap() + trigger["box_height_px"].as_f64().unwrap() / 2.0;
+    d.tap(x, y);
+    // An outside tap (the far page-card area) closes the menu and is
+    // absorbed by the pane (the covered composer must not focus).
+    let outcome = d.tap(1000.0, 600.0);
+    assert_eq!(outcome.executed(), 0, "the dismissed tap absorbs");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Fit width"),
+        "the outside tap closed the menu"
+    );
+    assert!(
+        state(&mut d)["focus"].is_null(),
+        "the dismissal never reaches the covered composer"
+    );
+}
