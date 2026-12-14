@@ -71,7 +71,7 @@ const COLOR_DESTRUCTIVE: Rgba = Rgba(220, 38, 38, 255);
 // chrome may paint (React's own icon sources, captured as vector assets;
 // never font bytes). The boot registers each id's asset from the runtime's
 // icon dir before the first present; an unloaded icon drops, never fatal.
-const OVERLAY_IMAGE_IDS: &[&str] = &["icon-sliders-horizontal"];
+const OVERLAY_IMAGE_IDS: &[&str] = &["icon-sliders-horizontal", "icon-check"];
 
 // Workflows parity: the browse table's layout constants (React's
 // /workflows page mapped onto the desktop frame's main column,
@@ -617,6 +617,20 @@ pub struct AppInteractions {
     /// Workflows parity: the search bar's filter dropdown's open state
     /// (React's SearchBar trigger toggles it; an outside tap closes).
     workflows_filters_open: bool,
+    /// Workflows parity: the open filter group's submenu (React's
+    /// DropdownMenuSub; None when no submenu is open).
+    workflows_filters_group: Option<&'static str>,
+    /// Workflows parity: the Access filter's selections (React's
+    /// WorkflowAccess multi: managed = admin rows, shared = run-only).
+    workflows_access_managed: bool,
+    workflows_access_shared: bool,
+    /// Workflows parity: the Category filter's selections (the row's
+    /// workflowClass values).
+    workflows_category: Vec<String>,
+    /// Workflows parity: the Status filter's Archived selection — the
+    /// archived browse mode's flag (its list source lands with the
+    /// archived slice).
+    workflows_show_archived: bool,
     /// Workflows parity: the delete confirmation's pending workflow id —
     /// React's ConfirmationDialog stands between the menu's Delete and
     /// the commit.
@@ -777,10 +791,30 @@ impl AppInteractions {
                 return self.outcome(1);
             }
             // React's filter dropdown: an outside tap closes it and
-            // keeps dispatching (the menus' own dismissal rule); the
-            // trigger itself toggles.
+            // keeps dispatching (the menus' own dismissal rule); while
+            // it is open its group rows and checkbox options route
+            // first (React keeps the menu open so several filters
+            // toggle in one pass), then the trigger itself toggles.
             if self.workflows_filters_open && !self.workflows_trigger_at(x, y) {
+                if self.workflows_filter_clear_at(x, y) {
+                    self.clear_workflows_filters();
+                    return self.outcome(1);
+                }
+                if let Some((group, _)) = self.workflows_filter_group_at(x, y) {
+                    self.workflows_filters_group = if self.workflows_filters_group == Some(group) {
+                        None
+                    } else {
+                        Some(group)
+                    };
+                    self.last_action = format!("workflows-filter-group:{group}");
+                    return self.outcome(1);
+                }
+                if let Some((value, group)) = self.workflows_filter_option_at(x, y) {
+                    self.select_workflows_filter_option(group, &value);
+                    return self.outcome(1);
+                }
                 self.workflows_filters_open = false;
+                self.workflows_filters_group = None;
                 self.last_action = "workflows-filters-close".to_string();
                 dismissed = true;
             }
@@ -1029,6 +1063,97 @@ impl AppInteractions {
         } else {
             self.focus.then_some("composer").into()
         };
+        // The workflows surface's structured state, bound before the
+        // big literal (the json! macro's recursion budget stays shallow).
+        let workflows_rows_json = if self.workflows_screen && self.spec.name == "desktop" {
+            self.workflows_visible()
+                .iter()
+                .enumerate()
+                .take(WORKFLOWS_TABLE_CAPACITY)
+                .map(|(index, _)| {
+                    let row_y = 264.0 + index as f64 * WORKFLOWS_ROW_PITCH;
+                    let (rx, ry, rw, rh) = Self::workflows_run_rect(row_y);
+                    json!({
+                        "index": index,
+                        "x": 276.0,
+                        "y": row_y - 2.0,
+                        "width": 1620.0,
+                        "height": WORKFLOWS_ROW_PITCH,
+                        "run": {"x": rx, "y": ry, "width": rw, "height": rh},
+                    })
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let workflows_tabs_json = self
+            .workflows_tabs()
+            .into_iter()
+            .map(|(label, _, x, y, width, height)| {
+                json!({"label": label, "x": x, "y": y, "width": width, "height": height})
+            })
+            .collect::<Vec<_>>();
+        let workflows_filter_groups_json = self
+            .workflows_filter_group_rects()
+            .into_iter()
+            .map(|(id, label, _, x, y, width, height)| {
+                json!({"id": id, "label": label, "x": x, "y": y, "width": width, "height": height})
+            })
+            .collect::<Vec<_>>();
+        let workflows_filter_options_json = self
+            .workflows_filter_option_rects()
+            .into_iter()
+            .map(|(value, label, checked, x, y, width, height)| {
+                json!({"value": value, "label": label, "checked": checked, "x": x, "y": y,
+                       "width": width, "height": height})
+            })
+            .collect::<Vec<_>>();
+        let mut workflows_access_json = Vec::new();
+        if self.workflows_access_shared {
+            workflows_access_json.push("shared");
+        }
+        if self.workflows_access_managed {
+            workflows_access_json.push("managed");
+        }
+        let workflows_delete_confirm_json = match &self.workflows_delete_confirm {
+            Some(id) => {
+                let name = self
+                    .workflows
+                    .iter()
+                    .find(|row| row.id == *id)
+                    .map(|row| row.name.clone())
+                    .unwrap_or_default();
+                let (bx, by, bw, bh) = self.workflows_confirm_box();
+                let mut card = json!({
+                    "id": id,
+                    "name": name,
+                    "x": bx,
+                    "y": by,
+                    "width": bw,
+                    "height": bh,
+                });
+                for (label, x, y, width, height) in self.workflows_confirm_buttons() {
+                    card[label.to_lowercase()] =
+                        json!({"x": x, "y": y, "width": width, "height": height});
+                }
+                card
+            }
+            None => Value::Null,
+        };
+        let workflows_row_menu_json = match &self.workflows_row_menu {
+            Some(menu) => {
+                let options = self
+                    .workflows_menu_option_rects()
+                    .into_iter()
+                    .map(|(label, enabled, x, y, width, height)| {
+                        json!({"label": label, "enabled": enabled, "x": x, "y": y,
+                               "width": width, "height": height})
+                    })
+                    .collect::<Vec<_>>();
+                json!({"workflowId": menu.workflow_id, "options": options})
+            }
+            None => Value::Null,
+        };
         let state = json!({
             "frame": self.spec.name,
             // The shell's screen (the destinations the shell owns):
@@ -1152,13 +1277,21 @@ impl AppInteractions {
                 Value::Null
             },
             "workflowsFiltersOpen": self.workflows_screen && self.workflows_filters_open,
-            "workflowsTabs": self
-                .workflows_tabs()
-                .into_iter()
-                .map(|(label, _, x, y, width, height)| {
-                    json!({"label": label, "x": x, "y": y, "width": width, "height": height})
-                })
-                .collect::<Vec<_>>(),
+            // Workflows parity: the filter state — the Access and
+            // Category selections, the archived flag, the active count,
+            // and the open menu's published rects (the menus'
+            // publish-the-rects contract).
+            "workflowsAccess": json!(workflows_access_json),
+            "workflowsCategory": json!(self.workflows_category),
+            "workflowsArchivedView": self.workflows_screen && self.workflows_show_archived,
+            "workflowsFilterCount": self.workflows_filter_count(),
+            "workflowsFilterGroups": workflows_filter_groups_json,
+            "workflowsFilterOptions": workflows_filter_options_json,
+            "workflowsFilterClear": match self.workflows_filter_clear_rect() {
+                Some((x, y, width, height)) => json!({"x": x, "y": y, "width": width, "height": height}),
+                None => Value::Null,
+            },
+            "workflowsTabs": workflows_tabs_json,
             // Workflows parity: the page's search bar rect (the query
             // field's tap target), null while the page is closed.
             "workflowsSearch": if self.workflows_screen && self.spec.name == "desktop" {
@@ -1174,76 +1307,12 @@ impl AppInteractions {
             // Workflows parity: the visible table rows' rects (the same
             // publish-the-rects contract; the index maps the visible
             // list, and each row's Run pill rides its own rect).
-            "workflowsRows": if self.workflows_screen && self.spec.name == "desktop" {
-                self.workflows_visible()
-                    .iter()
-                    .enumerate()
-                    .take(WORKFLOWS_TABLE_CAPACITY)
-                    .map(|(index, _)| {
-                        let row_y = 264.0 + index as f64 * WORKFLOWS_ROW_PITCH;
-                        let (rx, ry, rw, rh) = Self::workflows_run_rect(row_y);
-                        json!({
-                            "index": index,
-                            "x": 276.0,
-                            "y": row_y - 2.0,
-                            "width": 1620.0,
-                            "height": WORKFLOWS_ROW_PITCH,
-                            "run": {"x": rx, "y": ry, "width": rw, "height": rh},
-                        })
-                    })
-                    .collect::<Vec<_>>()
-            } else {
-                Vec::new()
-            },
+            "workflowsRows": workflows_rows_json,
             // Workflows parity: the open row menu (the workflow's id and
             // its options with rects and enabled states) and the delete
             // confirmation's pending card.
-            "workflowsRowMenu": match &self.workflows_row_menu {
-                Some(menu) => {
-                    let options = self
-                        .workflows_menu_option_rects()
-                        .into_iter()
-                        .map(|(label, enabled, x, y, width, height)| {
-                            json!({"label": label, "enabled": enabled, "x": x, "y": y,
-                                   "width": width, "height": height})
-                        })
-                        .collect::<Vec<_>>();
-                    json!({"workflowId": menu.workflow_id, "options": options})
-                }
-                None => Value::Null,
-            },
-            "workflowsDeleteConfirm": match &self.workflows_delete_confirm {
-                Some(id) => {
-                    let name = self
-                        .workflows
-                        .iter()
-                        .find(|row| row.id == *id)
-                        .map(|row| row.name.clone())
-                        .unwrap_or_default();
-                    let (bx, by, bw, bh) = self.workflows_confirm_box();
-                    let buttons = self
-                        .workflows_confirm_buttons()
-                        .into_iter()
-                        .map(|(label, x, y, width, height)| {
-                            json!({"label": label, "x": x, "y": y, "width": width, "height": height})
-                        })
-                        .collect::<Vec<_>>();
-                    let mut card = json!({
-                        "id": id,
-                        "name": name,
-                        "x": bx,
-                        "y": by,
-                        "width": bw,
-                        "height": bh,
-                    });
-                    for button in buttons {
-                        let label = button["label"].as_str().unwrap_or_default().to_string();
-                        card[label.to_lowercase()] = button;
-                    }
-                    card
-                }
-                None => Value::Null,
-            },
+            "workflowsRowMenu": workflows_row_menu_json,
+            "workflowsDeleteConfirm": workflows_delete_confirm_json,
             // Workflows parity: the confirmed delete's one-shot observable.
             "workflowDeleteCommitted": self.workflow_delete_committed,
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
@@ -1830,6 +1899,11 @@ impl AppInteractions {
             workflows_visibility: None,
             workflows_row_menu: None,
             workflows_filters_open: false,
+            workflows_filters_group: None,
+            workflows_access_managed: false,
+            workflows_access_shared: false,
+            workflows_category: Vec::new(),
+            workflows_show_archived: false,
             workflows_delete_confirm: None,
             workflow_delete_committed: None,
             greeting_donor: None,
@@ -2234,14 +2308,40 @@ impl AppInteractions {
             return false;
         }
         match self.workflows_visibility {
-            None => !row.is_nomic,
+            None => {
+                if row.is_nomic {
+                    return false;
+                }
+            }
             Some(WorkflowsVisibility::Private) => {
-                !row.is_nomic
-                    && !row.is_organization_wide
-                    && row.project_id.is_none()
-                    && !row.is_placed()
+                if row.is_nomic
+                    || row.is_organization_wide
+                    || row.project_id.is_some()
+                    || row.is_placed()
+                {
+                    return false;
+                }
             }
         }
+        // React's matchesGatedFilters: the Access filter (managed =
+        // admin rows, shared = run-only) and the Category filter (the
+        // row's own workflowClass) gate on top of the visibility tab.
+        if self.workflows_access_managed || self.workflows_access_shared {
+            let matches = (self.workflows_access_managed && row.is_admin)
+                || (self.workflows_access_shared && !row.is_admin);
+            if !matches {
+                return false;
+            }
+        }
+        if !self.workflows_category.is_empty() {
+            let Some(class) = &row.workflow_class else {
+                return false;
+            };
+            if !self.workflows_category.contains(class) {
+                return false;
+            }
+        }
+        true
     }
 
     /// The rows the current view shows, in scan order.
@@ -2253,6 +2353,205 @@ impl AppInteractions {
             .collect()
     }
 
+    /// The distinct, sorted workflow classes the scanned rows carry —
+    /// React's useWorkflowCategories (the Category group's options).
+    fn workflows_categories(&self) -> Vec<String> {
+        let mut seen: Vec<String> = Vec::new();
+        for row in &self.workflows {
+            if let Some(class) = &row.workflow_class {
+                if !class.is_empty() && !seen.contains(class) {
+                    seen.push(class.clone());
+                }
+            }
+        }
+        seen.sort();
+        seen
+    }
+
+    /// The active filter selections' count (React's badge: one per
+    /// selected value across the groups).
+    fn workflows_filter_count(&self) -> u32 {
+        u32::from(self.workflows_access_managed)
+            + u32::from(self.workflows_access_shared)
+            + self.workflows_category.len() as u32
+            + u32::from(self.workflows_show_archived)
+    }
+
+    /// The filter menu's group rows (id, label, count, rect) — React's
+    /// DropdownMenuSub triggers; the Category group offers only when
+    /// the rows carry classes.
+    fn workflows_filter_group_rects(&self) -> Vec<(&'static str, String, u32, f64, f64, f64, f64)> {
+        if !(self.workflows_filters_open && self.workflows_screen && self.spec.name == "desktop") {
+            return Vec::new();
+        }
+        let (tx, ty, tw, th) = Self::workflows_trigger_rect();
+        let (card_x, card_y, card_w) = (tx + tw - 224.0, ty + th + 4.0, 224.0);
+        let mut groups: Vec<(&'static str, String, u32)> = vec![(
+            "access",
+            "Access".to_string(),
+            u32::from(self.workflows_access_managed) + u32::from(self.workflows_access_shared),
+        )];
+        let categories = self.workflows_categories();
+        if !categories.is_empty() {
+            groups.push(("category", "Category".to_string(), categories.len() as u32));
+        }
+        groups.push((
+            "status",
+            "Status".to_string(),
+            u32::from(self.workflows_show_archived),
+        ));
+        groups
+            .into_iter()
+            .enumerate()
+            .map(|(i, (id, label, count))| {
+                (
+                    id,
+                    label,
+                    count,
+                    card_x,
+                    card_y + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    card_w,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
+    }
+
+    /// The open group's option rows (value, label, checked, rect) —
+    /// React's checkbox items; the menu stays open on selection.
+    fn workflows_filter_option_rects(&self) -> Vec<(String, String, bool, f64, f64, f64, f64)> {
+        let Some(group) = self.workflows_filters_group else {
+            return Vec::new();
+        };
+        if !(self.workflows_filters_open && self.workflows_screen && self.spec.name == "desktop") {
+            return Vec::new();
+        }
+        let groups = self.workflows_filter_group_rects();
+        let Some((_, _, _, gx, gy, _, _gh)) =
+            groups.iter().find(|(id, _, _, _, _, _, _)| *id == group)
+        else {
+            return Vec::new();
+        };
+        let options: Vec<(String, String, bool)> = match group {
+            "access" => vec![
+                (
+                    "shared".to_string(),
+                    "Shared with me".to_string(),
+                    self.workflows_access_shared,
+                ),
+                (
+                    "managed".to_string(),
+                    "Managed by me".to_string(),
+                    self.workflows_access_managed,
+                ),
+            ],
+            "category" => self
+                .workflows_categories()
+                .into_iter()
+                .map(|class| {
+                    let checked = self.workflows_category.contains(&class);
+                    (class.clone(), class, checked)
+                })
+                .collect(),
+            _ => vec![(
+                "archived".to_string(),
+                "Archived".to_string(),
+                self.workflows_show_archived,
+            )],
+        };
+        let (sx, sy, sw) = (gx + 232.0, *gy, 200.0);
+        options
+            .into_iter()
+            .enumerate()
+            .map(|(i, (value, label, checked))| {
+                (
+                    value,
+                    label,
+                    checked,
+                    sx,
+                    sy + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    sw,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
+    }
+
+    /// The Clear filters row's rect, offered only while filters are
+    /// active (React's separator + row at the menu's bottom).
+    fn workflows_filter_clear_rect(&self) -> Option<(f64, f64, f64, f64)> {
+        if !(self.workflows_filters_open && self.workflows_screen && self.spec.name == "desktop") {
+            return None;
+        }
+        if self.workflows_filter_count() == 0 {
+            return None;
+        }
+        let groups = self.workflows_filter_group_rects();
+        let last = groups.last()?;
+        Some((last.3, last.4 + last.6 + 6.0, last.5, MENU_ROW_HEIGHT))
+    }
+
+    /// The filter group row under a point, when the menu is open.
+    fn workflows_filter_group_at(&self, x: f64, y: f64) -> Option<(&'static str, &'static str)> {
+        self.workflows_filter_group_rects()
+            .into_iter()
+            .find(|(_, _, _, gx, gy, gw, gh)| x >= *gx && x <= gx + gw && y >= *gy && y <= gy + gh)
+            .map(|(id, _, _, _, _, _, _)| (id, id))
+    }
+
+    /// The filter option row under a point, when a submenu is open.
+    fn workflows_filter_option_at(&self, x: f64, y: f64) -> Option<(String, &'static str)> {
+        let group = self.workflows_filters_group?;
+        self.workflows_filter_option_rects()
+            .into_iter()
+            .find(|(_, _, _, ox, oy, ow, oh)| x >= *ox && x <= ox + ow && y >= *oy && y <= oy + oh)
+            .map(|(value, _, _, _, _, _, _)| (value, group))
+    }
+
+    /// The Clear filters row under a point.
+    fn workflows_filter_clear_at(&self, x: f64, y: f64) -> bool {
+        self.workflows_filter_clear_rect()
+            .is_some_and(|(cx, cy, cw, ch)| x >= cx && x <= cx + cw && y >= cy && y <= cy + ch)
+    }
+
+    /// Toggle one filter option (React's nextSelection: a single group
+    /// collapses to at most one selected value — clicking the selected
+    /// value clears it; a multi toggles freely). The menu stays open.
+    fn select_workflows_filter_option(&mut self, group: &'static str, value: &str) {
+        match group {
+            "access" => match value {
+                "shared" => self.workflows_access_shared = !self.workflows_access_shared,
+                "managed" => self.workflows_access_managed = !self.workflows_access_managed,
+                _ => {}
+            },
+            "category" => {
+                if let Some(class) = self.workflows_category.iter().position(|c| c == value) {
+                    self.workflows_category.remove(class);
+                } else {
+                    self.workflows_category.push(value.to_string());
+                }
+            }
+            "status" if value == "archived" => {
+                self.workflows_show_archived = !self.workflows_show_archived;
+            }
+            _ => {}
+        }
+        self.last_action = format!("workflows-filter:{group}:{value}");
+    }
+
+    /// Clear every filter (React's clearFilters): the tab, the access,
+    /// the category, the archived flag — and the menu closes with it.
+    fn clear_workflows_filters(&mut self) {
+        self.workflows_visibility = None;
+        self.workflows_access_managed = false;
+        self.workflows_access_shared = false;
+        self.workflows_category.clear();
+        self.workflows_show_archived = false;
+        self.workflows_filters_open = false;
+        self.workflows_filters_group = None;
+        self.last_action = "workflows-filters-clear".to_string();
+    }
+
     /// The empty view's copy, in React's own order (the query first,
     /// then the filter mismatch, then the fresh page).
     fn workflows_empty_message(&self) -> String {
@@ -2260,7 +2559,14 @@ impl AppInteractions {
         if !query.is_empty() {
             return format!("No workflows match \"{query}\". Try a different search term.");
         }
-        if self.workflows_visibility.is_some() {
+        // React's hasNarrowingFilters: the access and the category
+        // filters narrow; the visibility tab does when it is on; the
+        // archived status alone switches the list source.
+        let has_narrowing = self.workflows_visibility.is_some()
+            || self.workflows_access_managed
+            || self.workflows_access_shared
+            || !self.workflows_category.is_empty();
+        if has_narrowing {
             return "No workflows match the selected filters.".to_string();
         }
         "You don't have any workflows yet.".to_string()
@@ -2278,6 +2584,11 @@ impl AppInteractions {
         self.search_open = false;
         self.search = None;
         self.workflows_filters_open = false;
+        self.workflows_filters_group = None;
+        self.workflows_access_managed = false;
+        self.workflows_access_shared = false;
+        self.workflows_category.clear();
+        self.workflows_show_archived = false;
         self.workflows_row_menu = None;
         self.workflows_delete_confirm = None;
         self.workflow_delete_committed = None;
@@ -2292,6 +2603,12 @@ impl AppInteractions {
         }
         self.workflows_screen = true;
         self.workflows_visibility = None;
+        self.workflows_filters_open = false;
+        self.workflows_filters_group = None;
+        self.workflows_access_managed = false;
+        self.workflows_access_shared = false;
+        self.workflows_category.clear();
+        self.workflows_show_archived = false;
         self.focus = false;
         self.caret_on = false;
     }
@@ -3261,7 +3578,7 @@ impl AppInteractions {
             // right edge (the icon-asset lane's image node — an
             // unregistered asset drops from the wire, the painted
             // surface stays alive without it).
-            let (tx, ty, _tw, _th) = Self::workflows_trigger_rect();
+            let (tx, ty, tw, _th) = Self::workflows_trigger_rect();
             nodes.push(SceneNode::Image {
                 image_id: "icon-sliders-horizontal".to_string(),
                 x: tx + 10.0,
@@ -3270,6 +3587,31 @@ impl AppInteractions {
                 height: 16.0,
                 z_index: Z_OVERLAY + 51,
             });
+            // React's badge: the active filter count at the trigger's
+            // corner, offered only while filters are active.
+            let count = self.workflows_filter_count();
+            if count > 0 {
+                nodes.push(rounded(
+                    tx + tw - 12.0,
+                    ty - 3.0,
+                    16.0,
+                    16.0,
+                    8.0,
+                    COLOR_PRIMARY,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    Z_OVERLAY + 53,
+                ));
+                nodes.push(text_node(
+                    &count.to_string(),
+                    tx + tw - 8.0,
+                    ty + 1.0,
+                    10.0,
+                    COLOR_WHITE,
+                    Z_OVERLAY + 54,
+                    Some(12.0),
+                ));
+            }
             // ── the tab strip (React's segmented control) ──
             let tabs = self.workflows_tabs();
             if let Some(track) = tabs
@@ -3617,6 +3959,164 @@ impl AppInteractions {
                         Z_OVERLAY + 61,
                         Some(lw - 24.0),
                     ));
+                }
+            }
+            // The filter dropdown (React's SearchBar menu): the group
+            // rows, the open group's checkbox submenu to its right, and
+            // the Clear filters row while filters are active. Selection
+            // keeps the menu open (React's own behavior).
+            if self.workflows_filters_open {
+                let groups = self.workflows_filter_group_rects();
+                if let Some((_, _, _, gx, gy, gw, _)) = groups.first() {
+                    let rows = groups.len() as f64;
+                    let clear = self.workflows_filter_clear_rect();
+                    let height = 12.0
+                        + rows * MENU_ROW_HEIGHT
+                        + clear.as_ref().map_or(0.0, |_| MENU_ROW_HEIGHT + 7.0);
+                    nodes.push(SceneNode::Shadow {
+                        x: *gx,
+                        y: *gy,
+                        width: *gw,
+                        height,
+                        radius: 10.0,
+                        color_rgba: COLOR_SHADOW,
+                        offset_x: 0.0,
+                        offset_y: 6.0,
+                        blur_radius: 24.0,
+                        spread: 0.0,
+                        z_index: Z_OVERLAY + 65,
+                    });
+                    nodes.push(rounded(
+                        *gx,
+                        *gy,
+                        *gw,
+                        height,
+                        10.0,
+                        COLOR_WHITE,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        Z_OVERLAY + 66,
+                    ));
+                }
+                for (id, label, count, gx, gy, gw, gh) in groups {
+                    let open = self.workflows_filters_group == Some(id);
+                    if open {
+                        nodes.push(rounded(
+                            gx + 4.0,
+                            gy,
+                            gw - 8.0,
+                            gh,
+                            6.0,
+                            COLOR_ROW_FILL,
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            Z_OVERLAY + 67,
+                        ));
+                    }
+                    nodes.push(text_node(
+                        &label,
+                        gx + 16.0,
+                        gy + 7.0,
+                        BUBBLE_FONT,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 67,
+                        Some(gw - 60.0),
+                    ));
+                    if count > 0 {
+                        let count_text = count.to_string();
+                        let count_width = self.measure_width(&count_text).max(1.0);
+                        nodes.push(text_node(
+                            &count_text,
+                            gx + gw - 20.0 - count_width,
+                            gy + 7.0,
+                            BUBBLE_FONT,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 67,
+                            Some(40.0),
+                        ));
+                    }
+                }
+                let options = self.workflows_filter_option_rects();
+                if !options.is_empty() {
+                    let (_, _, _, sx, sy, sw, _) = options[0];
+                    let height = 12.0 + options.len() as f64 * MENU_ROW_HEIGHT;
+                    nodes.push(SceneNode::Shadow {
+                        x: sx,
+                        y: sy,
+                        width: sw,
+                        height,
+                        radius: 10.0,
+                        color_rgba: COLOR_SHADOW,
+                        offset_x: 0.0,
+                        offset_y: 6.0,
+                        blur_radius: 24.0,
+                        spread: 0.0,
+                        z_index: Z_OVERLAY + 68,
+                    });
+                    nodes.push(rounded(
+                        sx,
+                        sy,
+                        sw,
+                        height,
+                        10.0,
+                        COLOR_WHITE,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        Z_OVERLAY + 69,
+                    ));
+                    for (value, label, checked, ox, oy, ow, oh) in options {
+                        // React's Checkbox: a filled primary square with
+                        // the white check glyph when checked, a bordered
+                        // square when not.
+                        nodes.push(rounded(
+                            ox + 12.0,
+                            oy + 7.0,
+                            14.0,
+                            14.0,
+                            3.0,
+                            if checked { COLOR_PRIMARY } else { COLOR_WHITE },
+                            if checked {
+                                Rgba::TRANSPARENT
+                            } else {
+                                COLOR_BORDER
+                            },
+                            1.0,
+                            Z_OVERLAY + 70,
+                        ));
+                        if checked {
+                            nodes.push(SceneNode::Image {
+                                image_id: "icon-check".to_string(),
+                                x: ox + 14.0,
+                                y: oy + 9.0,
+                                width: 10.0,
+                                height: 10.0,
+                                z_index: Z_OVERLAY + 71,
+                            });
+                        }
+                        nodes.push(text_node(
+                            &label,
+                            ox + 34.0,
+                            oy + 7.0,
+                            BUBBLE_FONT,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 70,
+                            Some(ow - 46.0),
+                        ));
+                        let _ = oh;
+                        let _ = value;
+                    }
+                }
+                if let Some((cx, cy, cw, ch)) = self.workflows_filter_clear_rect() {
+                    nodes.push(text_node(
+                        "Clear filters",
+                        cx + 16.0,
+                        cy + 7.0,
+                        BUBBLE_FONT,
+                        COLOR_MUTED,
+                        Z_OVERLAY + 70,
+                        Some(cw - 32.0),
+                    ));
+                    let _ = ch;
                 }
             }
         }

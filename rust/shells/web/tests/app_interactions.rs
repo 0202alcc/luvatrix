@@ -3075,18 +3075,22 @@ fn tap_workflows_row(ix: &mut AppInteractions, index: usize) -> String {
 fn workflows_placement_data() -> String {
     r#"[
         {"id": "wf-own", "name": "Private draft",
+         "workflowClass": "Operations",
          "isOrganizationWide": false, "placements": [],
          "hiddenPlacementCount": 0, "projectId": null,
          "isArchived": false},
         {"id": "wf-org", "name": "Org wide",
+         "workflowClass": "Design and Engineering",
          "isOrganizationWide": true, "placements": [],
          "hiddenPlacementCount": 0, "projectId": null,
          "isArchived": false},
         {"id": "wf-placed", "name": "Placed elsewhere",
+         "workflowClass": "Preconstruction",
          "isOrganizationWide": false, "placements": ["proj-9"],
          "hiddenPlacementCount": 0, "projectId": null,
          "isArchived": false},
         {"id": "wf-hidden", "name": "Hidden placement",
+         "workflowClass": "Operations",
          "isOrganizationWide": false, "placements": [],
          "hiddenPlacementCount": 2, "projectId": null,
          "isArchived": false},
@@ -3694,4 +3698,278 @@ fn the_filter_trigger_toggles_the_filter_menu_open_state() {
     // An outside tap dismisses.
     d.tap(960.0, 900.0);
     assert_eq!(state(&mut d)["workflowsFiltersOpen"], false);
+}
+
+/// Tap the published filter trigger (the search bar's sliders button).
+fn tap_workflows_trigger(ix: &mut AppInteractions) -> String {
+    let trigger = state(ix)["workflowsFilterTrigger"]
+        .as_object()
+        .expect("the filter trigger publishes its rect while the page is open")
+        .clone();
+    ix.tap(
+        trigger["x"].as_f64().unwrap() + trigger["width"].as_f64().unwrap() / 2.0,
+        trigger["y"].as_f64().unwrap() + trigger["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+
+/// Open one filter group's submenu by id (the published group rows).
+fn tap_workflows_group(ix: &mut AppInteractions, id: &str) -> String {
+    let groups = state(ix)["workflowsFilterGroups"]
+        .as_array()
+        .expect("the filter groups publish while the menu is open")
+        .clone();
+    let group = groups
+        .iter()
+        .find(|g| g["id"] == id)
+        .unwrap_or_else(|| panic!("the {id} group rides the filter menu"))
+        .clone();
+    ix.tap(
+        group["x"].as_f64().unwrap() + group["width"].as_f64().unwrap() / 2.0,
+        group["y"].as_f64().unwrap() + group["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+
+/// Toggle one filter option by its VALUE (the published checkbox rows).
+fn tap_workflows_option(ix: &mut AppInteractions, value: &str) -> String {
+    let options = state(ix)["workflowsFilterOptions"]
+        .as_array()
+        .expect("the open group's options publish while the menu is open")
+        .clone();
+    let option = options
+        .iter()
+        .find(|o| o["value"] == value)
+        .unwrap_or_else(|| panic!("the {value} option rides the open group"))
+        .clone();
+    ix.tap(
+        option["x"].as_f64().unwrap() + option["width"].as_f64().unwrap() / 2.0,
+        option["y"].as_f64().unwrap() + option["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+
+/// Tap the menu's Clear filters row (offered only while filters are
+/// active).
+fn tap_workflows_clear(ix: &mut AppInteractions) -> String {
+    let clear = state(ix)["workflowsFilterClear"]
+        .as_object()
+        .expect("the clear-filters row publishes while filters are active")
+        .clone();
+    ix.tap(
+        clear["x"].as_f64().unwrap() + clear["width"].as_f64().unwrap() / 2.0,
+        clear["y"].as_f64().unwrap() + clear["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+
+// ── Workflows parity: the filter menu and its predicates ────────────────────
+// React's SearchBar dropdown: the groups (Access multi, Category
+// data-driven multi, Status single) ride as submenus with checkbox rows;
+// selecting keeps the menu open so several filters toggle in one pass; the
+// trigger badges the active count; Clear filters resets everything. The
+// predicates are workflowMatchesFilters': managed = admin, shared =
+// not-admin, the category matches the row's workflowClass.
+
+#[test]
+fn the_filter_menu_opens_with_reacts_groups() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    for group in ["Access", "Category", "Status"] {
+        assert!(
+            texts.iter().any(|t| t == group),
+            "the {group} group rides the menu: {texts:?}"
+        );
+    }
+    let groups = state(&mut d)["workflowsFilterGroups"]
+        .as_array()
+        .expect("the groups publish their rects")
+        .clone();
+    assert_eq!(groups.len(), 3);
+    assert_eq!(groups[0]["label"], "Access");
+}
+
+#[test]
+fn the_access_filter_toggles_and_applies_reacts_predicate() {
+    // React's access filter: Managed by me = admin rows, Shared with me
+    // = not-admin rows; selecting keeps the menu open (several filters
+    // toggle in one pass).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "access");
+    tap_workflows_option(&mut d, "managed");
+    assert_eq!(state(&mut d)["workflowsFiltersOpen"], true);
+    assert_eq!(
+        state(&mut d)["workflowsAccess"],
+        serde_json::json!(["managed"])
+    );
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Drawing review"),
+        "the managed row stays (wf-1 is admin): {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Bid leveler"),
+        "the run-only row drops under Managed by me: {texts:?}"
+    );
+    // Toggling the option off restores the unfiltered view.
+    tap_workflows_option(&mut d, "managed");
+    assert_eq!(state(&mut d)["workflowsAccess"], serde_json::json!([]));
+}
+
+#[test]
+fn the_shared_with_me_filter_keeps_the_run_only_rows() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "access");
+    tap_workflows_option(&mut d, "shared");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        !texts.iter().any(|t| t == "Drawing review"),
+        "the managed row drops under Shared with me: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Bid leveler"),
+        "the run-only row stays: {texts:?}"
+    );
+}
+
+#[test]
+fn the_category_filter_is_data_driven_and_applies() {
+    // React: the Category group offers only the classes the visible
+    // workflows carry (distinct, sorted), and a selection keeps the
+    // rows whose workflowClass matches.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "category");
+    let options = state(&mut d)["workflowsFilterOptions"]
+        .as_array()
+        .expect("the open group's options publish")
+        .clone();
+    let labels: Vec<String> = options
+        .iter()
+        .map(|o| o["label"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Design and Engineering", "Preconstruction"],
+        "distinct, sorted, data-driven"
+    );
+    tap_workflows_option(&mut d, "Preconstruction");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        !texts.iter().any(|t| t == "Drawing review"),
+        "the Design row drops under the category filter: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Bid leveler"),
+        "the Preconstruction row stays: {texts:?}"
+    );
+}
+
+#[test]
+fn the_status_filter_toggles_the_archived_flag_like_react_single_select() {
+    // React's Status group is single-select: clicking the selected
+    // value clears it. The flag publishes now; the archived MODE (the
+    // list source switch and its table deltas) lands with the archived
+    // slice.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "status");
+    tap_workflows_option(&mut d, "archived");
+    assert_eq!(state(&mut d)["workflowsArchivedView"], true);
+    tap_workflows_option(&mut d, "archived");
+    assert_eq!(state(&mut d)["workflowsArchivedView"], false);
+}
+
+#[test]
+fn the_trigger_badges_the_active_count_and_clear_filters_resets() {
+    // React: the trigger carries the active filter count; the menu's
+    // Clear filters row (offered only when filters are active) resets
+    // the tab, the access, the category, and the archived flag — and
+    // closes the menu.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    assert_eq!(state(&mut d)["workflowsFilterCount"], 0);
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "access");
+    tap_workflows_option(&mut d, "managed");
+    assert_eq!(state(&mut d)["workflowsFilterCount"], 1);
+    let badge = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        badge.iter().any(|t| t == "1"),
+        "the active count badges the trigger: {badge:?}"
+    );
+    tap_workflows_clear(&mut d);
+    let s = state(&mut d);
+    assert_eq!(s["workflowsAccess"], serde_json::json!([]));
+    assert_eq!(s["workflowsVisibility"], "all");
+    assert_eq!(s["workflowsArchivedView"], false);
+    assert_eq!(s["workflowsFiltersOpen"], false, "clear closes the menu");
+}
+
+#[test]
+fn the_filters_participate_in_the_empty_copy() {
+    // React's empty-copy order: the query first, then the narrowing
+    // filters (access and category count; the archived status alone
+    // switches the list source, it is not a narrowing filter). The
+    // narrowing case here: the Private tab plus the one category whose
+    // only carrier is organization-wide.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_placement_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_tab(&mut d, "private");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "category");
+    tap_workflows_option(&mut d, "Design and Engineering");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "No workflows match the selected filters."),
+        "the combined filters exclude every row: {texts:?}"
+    );
+
+    // The access group's OR semantics: both selected, every row still
+    // matches through one of them.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "access");
+    tap_workflows_option(&mut d, "shared");
+    tap_workflows_option(&mut d, "managed");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Drawing review") && texts.iter().any(|t| t == "Bid leveler"),
+        "both access selections keep every row (React's OR): {texts:?}"
+    );
 }
