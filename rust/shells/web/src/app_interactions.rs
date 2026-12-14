@@ -588,6 +588,9 @@ impl AppInteractions {
         let state = json!({
             "frame": self.spec.name,
             "focus": self.focus.then_some("composer"),
+            // The observable blink phase (harness surface): true only
+            // while focused AND in the blink's on phase.
+            "caretOn": self.focus && self.caret_on,
             "text": self.text,
             "lastAction": self.last_action,
             "menu": self.menu.map(|i| self.spec.controls[i].id),
