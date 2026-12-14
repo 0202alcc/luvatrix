@@ -3011,11 +3011,12 @@ fn a_project_row_tap_beyond_the_rows_is_dead() {
         .expect("adopt");
     menu_tap(&mut d, "home-pill", "Projects");
     let rect = d.control_rect("past-rows".to_string()).unwrap();
-    // Two rows loaded: the third slot (and beyond) is dead. The control
-    // hit itself still reports executed=1 (the shell's re-present
-    // contract) — but it selects nothing and changes no action.
+    // Two rows loaded: the create affordance owns the third slot (the
+    // tags list's own idiom), so the fourth slot (and beyond) is dead.
+    // The control hit itself still reports executed=1 (the shell's
+    // re-present contract) — but it selects nothing and changes no action.
     let before = state(&mut d)["lastAction"].clone();
-    let outcome = d.tap(rect[0] + 40.0, rect[1] + 10.0 + 2.0 * 29.0);
+    let outcome = d.tap(rect[0] + 40.0, rect[1] + 10.0 + 3.0 * 29.0);
     let s = state(&mut d);
     assert_eq!(
         s["lastAction"], before,
@@ -3410,5 +3411,141 @@ fn the_project_detail_stays_state_only_on_mobile() {
     assert!(
         !texts.iter().any(|t| t == "Dam instrument readings" || *t == "Reservoir retrofit"),
         "no detail content paints on the mobile compile: {texts:?}"
+    );
+}
+
+// ── Projects slice 1: the create-project affordance + the name capture ──────
+// The React list header carries a "New project" button (plus icon) and the
+// empty state carries the same CTA; the create wizard's first field is the
+// name. The shell mirrors the affordance as a "+ New project" row trailing
+// the projects rows (the tags list's own idiom), and the name capture is an
+// input context like the inline rename: the composer owns the keystrokes
+// while it is open, Enter commits (an empty draft cancels), a tap away
+// cancels, and the committed name publishes once for the bridge.
+
+#[test]
+fn the_projects_list_offers_the_new_project_affordance_where_react_puts_it() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "+ New project"),
+        "the create affordance paints as the trailing row: {texts:?}"
+    );
+
+    // Tapping the create row (the slot after the last project) emits the
+    // intent — and opens the name capture.
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    let create_y = rect[1] + 10.0 + 2.0 * 29.0;
+    let outcome = d.tap(rect[0] + 40.0, create_y);
+    assert_eq!(outcome.last_action(), "project-create-intent");
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["project-create"], true);
+    assert_eq!(
+        s["projectCreate"]["draft"], "",
+        "the capture opens with the intent"
+    );
+    assert_eq!(
+        s["focus"], "project-create",
+        "the capture is its own input context"
+    );
+    assert!(
+        s["selectedProjectId"].is_null(),
+        "the create intent is not a project selection"
+    );
+
+    // A dead slot beyond the affordance is a no-op for the REGION — and
+    // with the capture open, any tap (this one included) cancels the
+    // capture first and swallows itself.
+    let outcome = d.tap(rect[0] + 40.0, rect[1] + 10.0 + 4.0 * 29.0);
+    assert_eq!(
+        outcome.last_action(),
+        "project-create-cancel",
+        "the abandoned capture cancels; the dead slot itself did nothing"
+    );
+    assert!(state(&mut d)["projectCreate"].is_null());
+}
+
+#[test]
+fn the_project_create_capture_commits_a_name() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0 + 2.0 * 29.0);
+    assert_eq!(state(&mut d)["focus"], "project-create");
+
+    // The draft rides the same keystroke lane as the composer.
+    d.insert_text("Waterline ".to_string());
+    d.insert_text("retrofit".to_string());
+    let s = state(&mut d);
+    assert_eq!(s["projectCreate"]["draft"], "Waterline retrofit");
+    assert!(
+        s["text"].as_str().unwrap().is_empty(),
+        "the composer draft stays untouched while the capture owns the keystrokes"
+    );
+
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "project-create-commit");
+    let s = state(&mut d);
+    assert_eq!(
+        s["projectCreateCommitted"], "Waterline retrofit",
+        "the committed name publishes once for the bridge"
+    );
+    assert!(s["projectCreate"].is_null(), "the capture closes on commit");
+    assert!(
+        s["focus"].is_null(),
+        "the capture's commit does not focus the composer"
+    );
+
+    // The commit observable is one-shot: the next submit consumes it and
+    // sends nothing (the composer is empty).
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "submit-blocked-empty",
+        "the consumed commit never sends a chat message"
+    );
+    assert!(state(&mut d)["projectCreateCommitted"].is_null());
+}
+
+#[test]
+fn an_empty_project_create_commit_cancels() {
+    // A blank name never commits — the rename's own rule.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0 + 2.0 * 29.0);
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "project-create-cancel");
+    let s = state(&mut d);
+    assert!(s["projectCreate"].is_null());
+    assert!(s["projectCreateCommitted"].is_null());
+}
+
+#[test]
+fn cancel_project_create_is_a_clean_noop_without_a_capture() {
+    let mut d = desktop();
+    let outcome = d.cancel_project_create();
+    assert_eq!(outcome.executed(), 0, "nothing to cancel executes nothing");
+}
+
+#[test]
+fn the_create_affordance_lives_on_the_projects_list_only() {
+    // The detail screen owns the region while it is open: no create
+    // affordance paints over it, and its rows answer session taps.
+    let (mut d, base) = open_project_detail();
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(
+        !texts.iter().any(|t| t == "+ New project"),
+        "the detail screen carries no create affordance: {texts:?}"
     );
 }

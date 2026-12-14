@@ -541,6 +541,14 @@ pub struct AppInteractions {
     /// Projects slice 1: the adopted project detail — Some while the
     /// detail sub-screen is open (the screen opens when its data lands).
     project_detail: Option<ProjectDetail>,
+    /// Projects slice 1: the open project-create capture's draft (an input
+    /// context, mirroring the inline rename — the composer owns the
+    /// keystrokes while it is open).
+    project_create: Option<String>,
+    /// Projects slice 1: the last committed project name (one-shot,
+    /// consumed by the next submit; the glue creates the project and
+    /// refetches the list).
+    project_create_committed: Option<String>,
     /// Compose-transient: the compiled region-label donor (desktop only —
     /// the "Past sessions" label node the projects list re-weaves while
     /// its screen owns the region).
@@ -620,6 +628,10 @@ impl AppInteractions {
             self.cancel_rename();
             return self.outcome(1);
         }
+        if self.project_create.is_some() {
+            self.cancel_project_create();
+            return self.outcome(1);
+        }
         // An outside-tap dismissal counts as an executed action: the page
         // only re-presents on executed > 0, and a dismissal that does not
         // re-present leaves the stale open toggle on the canvas (the
@@ -688,6 +700,10 @@ impl AppInteractions {
         if let Some(rename) = self.rename.as_mut() {
             rename.draft.push_str(&text);
             self.last_action = "rename-type".to_string();
+        } else if self.project_create.is_some() {
+            let draft = self.project_create.get_or_insert_with(String::new);
+            draft.push_str(&text);
+            self.last_action = "project-create-type".to_string();
         } else if self.search_open {
             let search = self.search.get_or_insert_with(String::new);
             search.push_str(&text);
@@ -704,6 +720,9 @@ impl AppInteractions {
         if let Some(rename) = self.rename.as_mut() {
             rename.draft = text;
             self.last_action = "rename-type".to_string();
+        } else if self.project_create.is_some() {
+            self.project_create = Some(text);
+            self.last_action = "project-create-type".to_string();
         } else if self.search_open {
             self.search = Some(text);
             self.last_action = format!("search:{}", self.search.clone().unwrap_or_default());
@@ -724,6 +743,25 @@ impl AppInteractions {
         if let Some((_, _)) = self.rename_committed.take() {
             // The previous commit is consumed by the next submit (one-shot
             // semantics for the glue's observer).
+        }
+        // Projects slice 1: the previous project-create commit is consumed
+        // by the next submit (one-shot semantics for the glue's observer).
+        self.project_create_committed.take();
+        // Projects slice 1: an open project-create owns Enter the same way
+        // — the commit (an empty draft cancels, the rename's own rule),
+        // never a send.
+        if let Some(draft) = self.project_create.take() {
+            let name = draft.trim().to_string();
+            if name.is_empty() {
+                // An empty draft cancels — a blank name never commits.
+                self.focus = false;
+                self.last_action = "project-create-cancel".to_string();
+                return self.outcome(1);
+            }
+            self.project_create_committed = Some(name);
+            self.focus = false;
+            self.last_action = "project-create-commit".to_string();
+            return self.outcome(1);
         }
         if let Some(rename) = self.rename.take() {
             let title = rename.draft.trim().to_string();
@@ -766,6 +804,10 @@ impl AppInteractions {
             self.cancel_rename();
             return self.outcome(1);
         }
+        if self.project_create.is_some() {
+            self.cancel_project_create();
+            return self.outcome(1);
+        }
         if self.row_menu.is_some() {
             if let Some(option) = self.row_menu_option_at(x, y) {
                 self.execute_row_menu_option(&option);
@@ -800,6 +842,18 @@ impl AppInteractions {
         self.outcome(1)
     }
 
+    /// Cancel the open project-create capture (Escape / blur / a tap away
+    /// / an empty commit). Nothing is created; the commit observable stays
+    /// null. A no-op when nothing captures.
+    pub fn cancel_project_create(&mut self) -> TapOutcome {
+        if self.project_create.take().is_none() {
+            return self.outcome(0);
+        }
+        self.focus = false;
+        self.last_action = "project-create-cancel".to_string();
+        self.outcome(1)
+    }
+
     /// Toggle the caret's blink phase (the glue drives this every ~500ms
     /// while the composer is focused; the caret draws only in the on
     /// phase).
@@ -822,6 +876,8 @@ impl AppInteractions {
         }
         let focus = if self.rename.is_some() {
             Value::from("row-rename")
+        } else if self.project_create.is_some() {
+            Value::from("project-create")
         } else {
             self.focus.then_some("composer").into()
         };
@@ -908,6 +964,16 @@ impl AppInteractions {
             // Projects slice 1: the tapped project row's id (the detail
             // surface's affordance).
             "selectedProjectId": self.selected_project,
+            // Projects slice 1: the open project-create capture (an input
+            // context) and its one-shot commit observable.
+            "projectCreate": match &self.project_create {
+                Some(draft) => json!({ "draft": draft }),
+                None => Value::Null,
+            },
+            "projectCreateCommitted": match &self.project_create_committed {
+                Some(name) => Value::from(name.clone()),
+                None => Value::Null,
+            },
             // Projects slice 1: the adopted project detail (null until the
             // detail's data lands).
             "projectDetail": match &self.project_detail {
@@ -1535,6 +1601,8 @@ impl AppInteractions {
             projects_screen: false,
             selected_project: None,
             project_detail: None,
+            project_create: None,
+            project_create_committed: None,
             region_label_donor: None,
         }
     }
@@ -1999,10 +2067,12 @@ impl AppInteractions {
         if id == "home-pill" && option == "Home" {
             self.projects_screen = false;
             self.project_detail = None;
+            self.project_create = None;
         }
         if id == "hamburger" && option == "New chat" {
             self.projects_screen = false;
             self.project_detail = None;
+            self.project_create = None;
         }
         self.ring = Some(menu_index);
         self.last_action = format!("menu-select:{id}:{option}");
@@ -2055,6 +2125,7 @@ impl AppInteractions {
                     // the chat surface, wherever the viewer was.
                     self.projects_screen = false;
                     self.project_detail = None;
+                    self.project_create = None;
                     self.text = String::new();
                     self.focus = true;
                 }
@@ -2062,12 +2133,28 @@ impl AppInteractions {
             Kind::Rows(pitch) => {
                 let row = ((y - control.y) / pitch).floor() as i64;
                 if y >= control.y && y <= control.y + control.h && row >= 0 {
-                    if self.projects_screen {
+                    if self.projects_screen && self.project_detail.is_some() {
+                        // The detail screen owns the region while it is
+                        // open: its rows carry no destination state yet
+                        // (opening a project session is the session-open
+                        // flow, not the projects slice).
+                        let _ = row;
+                    } else if self.projects_screen {
                         // Projects slice 1: the projects LIST's rows select
                         // the tapped project — the selection carries the
                         // project's id (the detail surface's affordance).
                         // Slots beyond the loaded rows are dead.
-                        if let Some(project) = self.projects.get(row as usize) {
+                        if row == self.projects.len() as i64 {
+                            // The create affordance opens the name capture
+                            // — the composer owns the keystrokes from here.
+                            if self.project_create.is_none() {
+                                self.project_create = Some(String::new());
+                                self.focus = true;
+                                self.caret_on = true;
+                            }
+                            self.set_selection("project-create".to_string(), Value::Bool(true));
+                            self.last_action = "project-create-intent".to_string();
+                        } else if let Some(project) = self.projects.get(row as usize) {
                             let id = project.id.clone();
                             self.set_selection("project-row".to_string(), Value::from(row));
                             self.selected_project = Some(id);
@@ -2608,6 +2695,22 @@ impl AppInteractions {
                         Z_OVERLAY + 42,
                     ));
                 }
+            }
+            // The create affordance trails the rows — the React list page
+            // puts creation in its header ("New project", the plus icon)
+            // and the empty state carries the same CTA; the compiled region
+            // renders it as the trailing row (the tags list's own idiom).
+            let create_index = self.projects.len();
+            if create_index < donors.capacity {
+                let create_y = donors.first_title_y + create_index as f64 * donors.pitch;
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    "+ New project".to_string(),
+                    None,
+                    Some(create_y),
+                    Some((donors.dot_center.0 - 26.0).max(40.0)),
+                    Z_OVERLAY + 41,
+                ));
             }
         }
 
