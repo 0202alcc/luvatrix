@@ -137,6 +137,12 @@ export function attachAppInteractions(env) {
   // desktop mice. The Rust layer owns what opens (it fails closed where
   // no row renders — the plain tap path is untouched).
   let press = null;
+  // PDF phase 3 (Lane A): the open pane's DRAG pan — React's viewer pans
+  // the document by dragging (the Pan affordance's actual behavior). A
+  // pointer that moves past the tap-drift threshold while the pane is
+  // open pans the stack (both axes, the content following the pointer);
+  // the release dispatches nothing — a drag is not a tap.
+  let pdfDrag = null;
   canvas.addEventListener("pointerdown", (event) => {
     // Only the primary button taps or long-presses — the right button
     // owns the contextmenu path below, and its pointerup must never
@@ -146,11 +152,42 @@ export function attachAppInteractions(env) {
       return;
     }
     press = { t: Date.now(), x: event.clientX, y: event.clientY };
+    const state = globalThis[STATE_KEY];
+    if (state?.pdf?.open) {
+      pdfDrag = { x: event.clientX, y: event.clientY, dragged: false };
+    }
+  });
+  canvas.addEventListener("pointermove", (event) => {
+    if (pdfDrag === null) return;
+    const state = globalThis[STATE_KEY];
+    if (!state?.pdf?.open) {
+      pdfDrag = null;
+      return;
+    }
+    const rect = canvas.getBoundingClientRect();
+    const scale = rect.width / state.geometry.frame.width;
+    const dx = (event.clientX - pdfDrag.x) / scale;
+    const dy = (event.clientY - pdfDrag.y) / scale;
+    if (dx === 0 && dy === 0) return;
+    pdfDrag = { x: event.clientX, y: event.clientY, dragged: true };
+    // The content follows the pointer: the scroll offsets move opposite
+    // the pointer's travel.
+    interactions.scroll_pdf_x(-dx);
+    interactions.scroll_pdf(-dy);
+    globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+    presentComposed();
   });
   canvas.addEventListener("pointerup", (event) => {
     if (event.button !== 0) return;
     const p = press;
     press = null;
+    const drag = pdfDrag;
+    pdfDrag = null;
+    if (drag?.dragged) {
+      // A drag's release dispatches nothing (a drag is not a tap).
+      event.preventDefault();
+      return;
+    }
     if (p) {
       const held = Date.now() - p.t;
       const drift = Math.hypot(event.clientX - p.x, event.clientY - p.y);

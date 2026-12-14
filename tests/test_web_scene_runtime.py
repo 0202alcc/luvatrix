@@ -644,6 +644,31 @@ def test_interactions_glue_maps_wheel_to_the_pdf_scroll():
     ), "the CSS-pixel delta converts to frame space via the canvas scale"
 
 
+def test_interactions_glue_pans_the_pdf_pane_by_drag():
+    """PDF phase 3 (Lane A): React's viewer pans the document by DRAG
+    (the Pan affordance's actual behavior); the shell's canvas owns the
+    gesture — a pointer that moves past the tap threshold while the pdf
+    pane is open pans the stack (both axes) instead of tapping, and the
+    release dispatches nothing (a drag is not a tap) (grep gate over the
+    shipped glue; the scroll contracts live in the wasm state's rust
+    tests)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"pointermove[\s\S]{0,600}?pdf\?\.open", glue
+    ), "the drag pans only while the pdf pane is open"
+    assert re.search(
+        r"pointermove[\s\S]{0,1400}?scroll_pdf\(", glue
+    ), "the drag pans the stack's axes"
+    assert re.search(
+        r"scroll_pdf_x\([\s\S]{0,300}?scroll_pdf\(", glue
+    ), "the drag pans horizontally before scrolling vertically"
+    assert re.search(
+        r"dragged[\s\S]{0,700}?dispatchTap", glue
+    ), "a drag's release never double-dispatches as a tap"
+
+
 def test_data_bridge_fetches_the_pdf_windows_as_the_reader_approaches():
     """PDF phase 3 (Lane A): React lazy-renders pages as the reader moves
     and re-renders at the zoom's sharpness. The bridge's shared
