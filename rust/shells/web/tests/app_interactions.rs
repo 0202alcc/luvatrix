@@ -3423,3 +3423,82 @@ fn the_pins_footer_publishes_its_page_state() {
     d.tap(x, y);
     assert_eq!(state(&mut d)["pinsShown"], 5, "Show less collapses back");
 }
+
+// ── Round 11 (LUV-119 continuation): the footer is React's one row ──────────
+// Standing rule (Alec): for visual calls the default is whatever the React
+// app does — escalate only when React has no answer. React's
+// SidebarListPagination paints ONE flex row: "Show more" stretches from the
+// left, "Show less" sits right after it (auto width), and a lone button
+// takes the whole row. The shell painted the two labels as two STACKED
+// bands — its own invention where React has an answer. This round paints
+// the one row and splits the band's tap zones the way the buttons lay out:
+// the left ink zone is Show more, everything right of it is Show less; a
+// lone label owns the whole band.
+
+/// Twelve pins (ids agent-1..agent-12, served newest-first), enough to
+/// hold a mid-page state where BOTH footer labels apply (shown 10 of 12).
+fn twelve_pins() -> String {
+    let mut rows = String::new();
+    for index in 1..=12 {
+        if index > 1 {
+            rows.push_str(",\n            ");
+        }
+        rows.push_str(&format!(
+            r#"{{"itemType": "session", "itemId": "agent-{index}", "title": "Pinned {index}", "sessionStatus": "finished", "updatedAt": "2026-12-{day}:00:00.000Z"}}"#,
+            day = 15 - index,
+        ));
+    }
+    format!(r#"[{rows}]"#)
+}
+
+#[test]
+fn the_footer_paints_react_s_one_row_and_splits_its_tap() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(seven_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    assert_eq!(d.apply_pins(twelve_pins().to_string()), 12);
+    d.compose(mapped_desktop_base()).expect("the mapped frame composes");
+
+    // Page one: "Show more" alone on its one footer band (nothing to
+    // show less yet) — at the band right below the five pin rows.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let more: Vec<&Value> = styled_text_nodes(&nodes, "Show more");
+    let less: Vec<&Value> = styled_text_nodes(&nodes, "Show less");
+    assert_eq!(more.len(), 1, "Show more paints once");
+    assert!(less.is_empty(), "Show less stays off page one");
+    assert_eq!(more[0]["y"].as_f64(), Some(372.0 + 5.0 * 29.0));
+
+    // Show more reveals the second page: ten pins shown, and now BOTH
+    // labels paint on the SAME band (React's one row), Show less to the
+    // right of Show more's ink.
+    let (x, y) = painted_row_point(&d, 5);
+    assert_eq!(d.tap(x, y).last_action(), "pins-show-more");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let more: Vec<&Value> = styled_text_nodes(&nodes, "Show more");
+    let less: Vec<&Value> = styled_text_nodes(&nodes, "Show less");
+    assert_eq!(more.len(), 1, "Show more still paints");
+    assert_eq!(less.len(), 1, "Show less joins the row");
+    assert_eq!(
+        more[0]["y"].as_f64(),
+        less[0]["y"].as_f64(),
+        "the footer is one row: both labels share its band"
+    );
+    assert_eq!(more[0]["y"].as_f64(), Some(372.0 + 10.0 * 29.0));
+    assert!(
+        less[0]["x"].as_f64().unwrap() > more[0]["x"].as_f64().unwrap(),
+        "Show less sits right of Show more, React's flex row order"
+    );
+
+    // The band's tap zones follow the layout: the right side (past Show
+    // more's stretch) is Show less — it collapses back to page one.
+    let band_y = 372.0 + 10.0 * 29.0 + 14.0;
+    let outcome = d.tap(200.0, band_y);
+    assert_eq!(outcome.last_action(), "pins-show-less", "the right zone shows less");
+    assert_eq!(state(&mut d)["pinsShown"], 5);
+
+    // And the left side of the lone-label band is Show more again.
+    let outcome = d.tap(30.0, 372.0 + 5.0 * 29.0 + 14.0);
+    assert_eq!(outcome.last_action(), "pins-show-more", "the lone band's left zone shows more");
+    assert_eq!(state(&mut d)["pinsShown"], 10);
+}
