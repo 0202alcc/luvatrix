@@ -1343,15 +1343,25 @@ impl AppInteractions {
             .as_deref()
             .map(|name| !name.is_empty())
             .unwrap_or(false);
-        // Tags slice 3: the tags screen OWNS the compiled row region while
-        // it is open — the sessions rows yield, and the tags rows render
-        // through the same donors. The capture runs for whichever data
-        // owns the region (the donors are the compiled rows themselves).
-        let tags_screen_owns_rows =
-            self.tags_screen && !self.tags.is_empty() && self.spec.name == "desktop";
+        // Tags slice 3: the tags area owns the compiled row region while
+        // it is open — the sessions rows yield, and whichever tags
+        // surface is active (the list, or a tag's detail) renders through
+        // the same donors. The capture runs for the owning data (the
+        // donors are the compiled rows themselves).
+        let tags_list_owns = self.tags_screen
+            && self.tag_detail.is_none()
+            && !self.tags.is_empty()
+            && self.spec.name == "desktop";
+        let tag_detail_owns = self.tag_detail.is_some()
+            && self
+                .tag_detail
+                .as_ref()
+                .is_some_and(|detail| !detail.files.is_empty())
+            && self.spec.name == "desktop";
+        let tags_area_owns_rows = tags_list_owns || tag_detail_owns;
         let replace_sessions =
             !self.tags_screen && !self.sessions.is_empty() && self.spec.name == "desktop";
-        let replace_rows = replace_sessions || tags_screen_owns_rows;
+        let replace_rows = replace_sessions || tags_area_owns_rows;
         let input_rect = self
             .spec
             .controls
@@ -1442,7 +1452,7 @@ impl AppInteractions {
             {
                 continue;
             }
-            if tags_screen_owns_rows
+            if tags_area_owns_rows
                 && session_donors
                     .as_ref()
                     .is_some_and(|donors| same_node(node, &donors.label))
@@ -2478,13 +2488,16 @@ impl AppInteractions {
             }
         }
 
-        // Tags slice 3: the tags screen renders its rows through the SAME
-        // compiled sidebar donors — title = the tag's name, stamp = the
-        // fileCount (the page's Files column, "0" is data), dot = the
-        // indexed flag (green indexed, slate not — the status-dot
-        // palette's language). Mobile stays state-only (no compiled list
+        // Tags slice 3: the tags area renders through the SAME compiled
+        // sidebar donors — the LIST paints tag rows (name, fileCount,
+        // indexed dot, the "+ New tag" affordance), the DETAIL paints the
+        // tag's files (name, file type) under the tag's own name in the
+        // region label. Mobile stays state-only (no compiled list
         // region), the same constraint the sessions data layer documents.
-        if let (Some(donors), true) = (self.session_donors.clone(), self.tags_screen) {
+        if let (Some(donors), true) = (
+            self.session_donors.clone(),
+            self.tags_screen && self.tag_detail.is_none(),
+        ) {
             // The region's label weaves through its own compiled node:
             // the section reads its truth while the tags rows own it.
             nodes.push(clone_text_node(
@@ -2567,6 +2580,58 @@ impl AppInteractions {
                     Some(create_y),
                     Some((donors.dot_center.0 - 26.0).max(40.0)),
                     Z_OVERLAY + 41,
+                ));
+            }
+        }
+
+        // Tags slice 3: the DETAIL screen — the region label weaves the
+        // tag's own name, and the tag's files render through the row
+        // donors (name in the title slot, the file's type in the stamp
+        // slot — the fields the React detail table renders).
+        if let (Some(donors), Some(detail)) = (self.session_donors.clone(), self.tag_detail.clone())
+        {
+            nodes.push(clone_text_node(
+                &donors.label,
+                detail.name.clone(),
+                None,
+                None,
+                None,
+                Z_OVERLAY + 40,
+            ));
+            let rows_to_paint: Vec<(usize, TagFile)> = detail
+                .files
+                .clone()
+                .into_iter()
+                .enumerate()
+                .take(donors.capacity)
+                .collect();
+            let stamp_donor_text = match &donors.stamp {
+                SceneNode::Text { text, .. } => text.clone(),
+                _ => String::new(),
+            };
+            let stamp_donor_x = match &donors.stamp {
+                SceneNode::Text { x, .. } => *x,
+                _ => 18.0,
+            };
+            let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
+            for (index, file) in rows_to_paint {
+                let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    file.name.clone(),
+                    None,
+                    Some(row_y),
+                    Some((donors.dot_center.0 - 26.0).max(40.0)),
+                    Z_OVERLAY + 41,
+                ));
+                let stamp_width = self.measure_width(&file.file_type).max(1.0);
+                nodes.push(clone_text_node(
+                    &donors.stamp,
+                    file.file_type.clone(),
+                    Some((stamp_right_x - stamp_width).max(18.0)),
+                    Some(row_y),
+                    None,
+                    Z_OVERLAY + 42,
                 ));
             }
         }

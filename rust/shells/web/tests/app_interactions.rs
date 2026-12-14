@@ -3147,3 +3147,59 @@ fn the_tags_option_returns_from_the_detail_to_the_list() {
         "the detail clears with the screen"
     );
 }
+
+#[test]
+fn the_detail_screen_paints_the_tag_and_its_files_in_the_region() {
+    // The detail screen owns the region the way the list does: the
+    // region label weaves the TAG's name, the files render through the
+    // compiled row donors (name in the title slot, the file's type in
+    // the stamp slot), and the list's own rows and create affordance
+    // yield. The compiled session rows stay masked while any tags
+    // surface owns the region.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("the list adopts");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    let rect = d
+        .control_rect("past-rows".to_string())
+        .expect("the rows control exists on desktop");
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_tag_detail_native(
+        r#"{"id":"t-1","name":"Sites","namespace":"user","fileCount":2,"indexed":true,
+            "createdAt":"2026-12-01T10:00:00.000Z","modifiedAt":"2026-12-02T11:00:00.000Z",
+            "files":[
+                {"id":"f-1","name":"alpha.pdf","fileType":"DOCUMENT","mimeType":"application/pdf"},
+                {"id":"f-2","name":"zebra.pdf","fileType":"DOCUMENT","mimeType":"application/pdf"}
+            ]}"#,
+    )
+    .expect("the detail adopts");
+
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Sites"),
+        "the region label reads the tag's name: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Past sessions"),
+        "the compiled label yields with the region: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "alpha.pdf") && texts.iter().any(|t| t == "zebra.pdf"),
+        "the tag's files paint through the row donors: {texts:?}"
+    );
+    assert!(
+        texts.iter().filter(|t| **t == "DOCUMENT").count() == 2,
+        "each file's type paints in the stamp slot: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Empty tag" || t == "+ New tag"),
+        "the list's rows and create affordance yield to the detail: {texts:?}"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains("Habitat House Residential Drawing")),
+        "the compiled session rows stay masked while the detail owns the region: {texts:?}"
+    );
+}
