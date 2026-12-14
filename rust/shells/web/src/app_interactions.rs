@@ -618,7 +618,7 @@ impl AppInteractions {
         }
         // Round 7: the open row menu routes like the control menus — an
         // option hit executes, an outside tap closes and keeps going.
-        if let Some(_) = self.row_menu {
+        if self.row_menu.is_some() {
             if let Some(option) = self.row_menu_option_at(x, y) {
                 self.execute_row_menu_option(&option);
                 return self.outcome(1);
