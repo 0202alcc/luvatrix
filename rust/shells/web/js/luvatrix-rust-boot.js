@@ -66,14 +66,13 @@ async function main() {
       new URL(manifest.scene_runtime.wasm, document.baseURI).href
     );
     await wasmModule.default();
-    const backend = await glue.detectBackend(wasmModule);
-    if (backend === glue.BACKENDS.CANVAS2D) {
+    const detected = await glue.detectBackend(wasmModule);
+    if (detected === glue.BACKENDS.CANVAS2D) {
       return fail(
         status,
         "no wasm GPU backend available (WebGPU/WebGL2); this lane has no fallback",
       );
     }
-    status.textContent = `wasm ${backend} renderer`;
 
     const sceneBytes = await glue.fetchBounded(
       manifest.scene_runtime.scene_url,
@@ -86,7 +85,34 @@ async function main() {
     canvas.width = width;
     canvas.height = height;
 
-    const runtime = await glue.connectSceneRuntime(wasmModule, backend, { width, height });
+    // The D6 chain, walked explicitly: connectSceneRuntime never silently
+    // substitutes a lane, so the boot tries WebGPU first and retries with
+    // WebGL2 when the connect fails (a detected-but-unconnectable WebGPU —
+    // the headless-Chrome case — must not kill the lane). No lane connects:
+    // fail closed (there is no fallback to fall to).
+    const lanes =
+      detected === glue.BACKENDS.WEBGPU
+        ? [glue.BACKENDS.WEBGPU, glue.BACKENDS.WEBGL2]
+        : [glue.BACKENDS.WEBGL2];
+    let runtime = null;
+    let backend = null;
+    for (const lane of lanes) {
+      try {
+        runtime = await glue.connectSceneRuntime(wasmModule, lane, { width, height });
+        backend = lane;
+        break;
+      } catch (error) {
+        console.warn(`wasm ${lane} connect failed: ${error}`);
+      }
+    }
+    if (runtime === null) {
+      return fail(
+        status,
+        "no wasm GPU backend could connect (tried WebGPU then WebGL2); this lane has no fallback",
+      );
+    }
+    status.textContent = `wasm ${backend} renderer`;
+
     const fonts = await loadFonts(manifest);
     for (const font of fonts) {
       await runtime.add_font_bytes(font.name, font.bytes);
