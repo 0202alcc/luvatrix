@@ -516,13 +516,17 @@ pub struct AppInteractions {
     /// Tags slice 3: the scanned /tags page rows (the bridge's
     /// `getTagsPageData()` output), newest-modified order as scanned.
     tags: Vec<TagRow>,
-    /// Tags slice 3: the shell's screen — the hamburger's Tags destination
-    /// opens it, Home and New chat return to the chat surface. State first;
+    /// Tags slice 3: the shell's screen — the home-pill's Tags
+    /// destination opens the tags area (list, then a tag's detail);
+    /// Home and a new session return to the chat surface. State first;
     /// the paint follows (desktop first, like the sessions rows).
     tags_screen: bool,
     /// Tags slice 3: the tapped tag row's tag id (the detail surface's
     /// affordance) — cleared when a fresh scan drops the tag.
     selected_tag: Option<String>,
+    /// Tags slice 3: the adopted tag detail — Some while the detail
+    /// sub-screen is open (the screen opens when its data lands).
+    tag_detail: Option<TagDetail>,
     /// Compose-transient: the compiled welcome node cloned at the last
     /// compose (the donor the woven greeting renders through).
     greeting_donor: Option<SceneNode>,
@@ -822,7 +826,13 @@ impl AppInteractions {
         };
         let state = json!({
             "frame": self.spec.name,
-            "screen": if self.tags_screen { "tags" } else { "chat" },
+            "screen": if self.tag_detail.is_some() {
+                "tag-detail"
+            } else if self.tags_screen {
+                "tags"
+            } else {
+                "chat"
+            },
             "focus": focus,
             // The observable blink phase (harness surface): true only
             // while focused AND in the blink's on phase.
@@ -888,6 +898,30 @@ impl AppInteractions {
             // Tags slice 3: the tapped tag row's id (the detail surface's
             // affordance).
             "selectedTagId": self.selected_tag,
+            // Tags slice 3: the adopted tag detail (null until the
+            // detail's data lands).
+            "tagDetail": match &self.tag_detail {
+                Some(detail) => json!({
+                    "id": detail.id,
+                    "name": detail.name,
+                    "namespace": detail.namespace,
+                    "fileCount": detail.file_count,
+                    "indexed": detail.indexed,
+                    "createdAt": detail.created_at,
+                    "modifiedAt": detail.modified_at,
+                    "files": detail
+                        .files
+                        .iter()
+                        .map(|f| json!({
+                            "id": f.id,
+                            "name": f.name,
+                            "fileType": f.file_type,
+                            "mimeType": f.mime_type,
+                        }))
+                        .collect::<Vec<_>>(),
+                }),
+                None => Value::Null,
+            },
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
             "rowMenu": match &self.row_menu {
                 Some(menu) => json!({
@@ -971,6 +1005,16 @@ impl AppInteractions {
     /// clears the list. A malformed envelope adopts nothing and errors.
     pub fn apply_tags_page_data(&mut self, tags_json: String) -> Result<u32, JsValue> {
         self.apply_tags_page_data_core(&tags_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt one tag's detail (the bridge's `getTagDetail(tagId)`
+    /// output). The detail screen opens when its data lands — the same
+    /// data-driven transition the chat surface rides when a
+    /// conversation paints. Returns the number of file rows adopted. A
+    /// malformed envelope adopts nothing and errors.
+    pub fn apply_tag_detail(&mut self, detail_json: String) -> Result<u32, JsValue> {
+        self.apply_tag_detail_core(&detail_json)
             .map_err(|err| JsValue::from_str(&err))
     }
 
@@ -1458,6 +1502,7 @@ impl AppInteractions {
             tags: Vec::new(),
             tags_screen: false,
             selected_tag: None,
+            tag_detail: None,
             greeting_donor: None,
             session_donors: None,
             profile_donor: None,
@@ -1491,6 +1536,12 @@ impl AppInteractions {
     /// error-path tests.
     pub fn apply_tags_page_data_native(&mut self, tags_json: &str) -> Result<u32, String> {
         self.apply_tags_page_data_core(tags_json)
+    }
+
+    /// The tag detail parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_tag_detail_native(&mut self, detail_json: &str) -> Result<u32, String> {
+        self.apply_tag_detail_core(detail_json)
     }
 
     /// The conversation envelope parse with plain error text.
@@ -1767,6 +1818,14 @@ impl AppInteractions {
         Ok(count)
     }
 
+    /// The portable core behind `apply_tag_detail` (String errors).
+    fn apply_tag_detail_core(&mut self, detail_json: &str) -> Result<u32, String> {
+        let detail = parse_tag_detail(detail_json)?;
+        let count = detail.files.len() as u32;
+        self.tag_detail = Some(detail);
+        Ok(count)
+    }
+
     fn outcome(&self, executed: u32) -> TapOutcome {
         TapOutcome {
             executed,
@@ -1865,15 +1924,17 @@ impl AppInteractions {
             self.chip_label = Some(option.to_string());
         }
         // Tags slice 3: the shell's screen navigation — the home-pill's
-        // Tags destination opens the tags screen; the same menu's Home
-        // and a new session return to the chat surface (React parity:
-        // starting a new chat navigates back into the chat, wherever
-        // the viewer was).
+        // Tags destination opens the tags area's LIST (clearing any open
+        // detail), the same menu's Home and a new session return to the
+        // chat surface (React parity: starting a new chat navigates back
+        // into the chat, wherever the viewer was).
         if id == "home-pill" && option == "Tags" {
             self.tags_screen = true;
+            self.tag_detail = None;
         }
         if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
             self.tags_screen = false;
+            self.tag_detail = None;
         }
         self.ring = Some(menu_index);
         self.last_action = format!("menu-select:{id}:{option}");
@@ -1925,6 +1986,7 @@ impl AppInteractions {
                     // Tags slice 3: a new session navigates back into the
                     // chat surface, wherever the viewer was.
                     self.tags_screen = false;
+                    self.tag_detail = None;
                     self.text = String::new();
                     self.focus = true;
                 }
@@ -1932,8 +1994,8 @@ impl AppInteractions {
             Kind::Rows(pitch) => {
                 let row = ((y - control.y) / pitch).floor() as i64;
                 if y >= control.y && y <= control.y + control.h && row >= 0 {
-                    if self.tags_screen {
-                        // Tags slice 3: the tags screen's rows select the
+                    if self.tags_screen && self.tag_detail.is_none() {
+                        // Tags slice 3: the tags LIST's rows select the
                         // tapped tag — the selection carries the tag's id
                         // (the detail surface's affordance). The slot
                         // AFTER the tags is the create affordance; slots
@@ -2976,6 +3038,30 @@ struct TagRow {
     modified_at: Option<String>,
 }
 
+/// One file row of a tag's detail (the React detail page's files table
+/// fields).
+#[derive(Clone)]
+struct TagFile {
+    id: String,
+    name: String,
+    file_type: String,
+    mime_type: String,
+}
+
+/// The adopted tag detail — the bridge's getTagDetail(tagId) output, the
+/// same query shape the React /dev/tags/[tagId] page renders.
+#[derive(Clone)]
+struct TagDetail {
+    id: String,
+    name: String,
+    namespace: String,
+    file_count: i64,
+    indexed: Option<bool>,
+    created_at: Option<String>,
+    modified_at: Option<String>,
+    files: Vec<TagFile>,
+}
+
 /// Parse the scanned tags-page array (a bare JSON array — the bridge
 /// already unwrapped the named `tags` prop). Rows without an id, a name,
 /// or a numeric fileCount are skipped: a tags row without its count is
@@ -3025,6 +3111,88 @@ fn parse_tags_page_data(json: &str) -> Result<Vec<ParsedTag>, String> {
         });
     }
     Ok(tags)
+}
+
+/// Parse the tag detail envelope (the bridge's getTagDetail(tagId)
+/// output: {id, name, namespace, fileCount, [indexed], createdAt,
+/// modifiedAt, files:[{id, name, fileType, mimeType}]}). The envelope
+/// must be an object carrying id and name; file rows without an id or
+/// a name are skipped; a non-array files field is rejected wholesale.
+fn parse_tag_detail(json: &str) -> Result<TagDetail, String> {
+    let value: Value =
+        serde_json::from_str(json).map_err(|err| format!("invalid tag detail: {err}"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "tag detail is not an object".to_string())?;
+    let id = object
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| "tag detail has no id".to_string())?;
+    let name = object
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| "tag detail has no name".to_string())?;
+    let files_value = object
+        .get("files")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "tag detail has no files array".to_string())?;
+    let files: Vec<TagFile> = files_value
+        .iter()
+        .filter_map(|row| {
+            let id = row.get("id").and_then(Value::as_str).map(str::trim)?;
+            if id.is_empty() {
+                return None;
+            }
+            let name = row.get("name").and_then(Value::as_str).map(str::trim)?;
+            if name.is_empty() {
+                return None;
+            }
+            Some(TagFile {
+                id: id.to_string(),
+                name: name.to_string(),
+                file_type: row
+                    .get("fileType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("DOCUMENT")
+                    .to_string(),
+                mime_type: row
+                    .get("mimeType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("application/octet-stream")
+                    .to_string(),
+            })
+        })
+        .collect();
+    // fileCount is the files list's length by construction (the action
+    // derives it); an omitted field reads the list, never a guessed 0.
+    let file_count = object
+        .get("fileCount")
+        .and_then(Value::as_i64)
+        .unwrap_or(files.len() as i64);
+    Ok(TagDetail {
+        id: id.to_string(),
+        name: name.to_string(),
+        namespace: object
+            .get("namespace")
+            .and_then(Value::as_str)
+            .unwrap_or("user")
+            .to_string(),
+        file_count,
+        indexed: object.get("indexed").and_then(Value::as_bool),
+        created_at: object
+            .get("createdAt")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        modified_at: object
+            .get("modifiedAt")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        files,
+    })
 }
 
 /// Parse the v0 `list_agents` cursor envelope

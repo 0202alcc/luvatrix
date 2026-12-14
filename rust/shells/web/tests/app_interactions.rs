@@ -3041,3 +3041,109 @@ fn the_tags_screen_offers_the_create_affordance_where_react_puts_it() {
         "out-of-region taps change nothing"
     );
 }
+
+#[test]
+fn tag_detail_adopts_and_opens_the_detail_screen() {
+    // The bridge's getTagDetail(tagId) output rides into the wasm state;
+    // the screen opens when its data lands (the same data-driven
+    // transition the chat surface rides when a conversation paints).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("the list adopts");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+
+    let detail = r#"{
+        "id": "t-1", "name": "Sites", "namespace": "user",
+        "fileCount": 2, "indexed": true,
+        "createdAt": "2026-12-01T10:00:00.000Z",
+        "modifiedAt": "2026-12-02T11:00:00.000Z",
+        "files": [
+            {"id": "f-1", "name": "alpha.pdf", "fileType": "DOCUMENT", "mimeType": "application/pdf"},
+            {"id": "f-2", "name": "zebra.pdf", "fileType": "DOCUMENT", "mimeType": "application/pdf"}
+        ]
+    }"#
+    .to_string();
+    // The realistic flow: the row tap selects the tag, the glue fetches
+    // its detail, and the data lands.
+    let rect = d
+        .control_rect("past-rows".to_string())
+        .expect("the rows control exists on desktop");
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_tag_detail_native(&detail)
+        .expect("the detail adopts");
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "tag-detail",
+        "the detail screen opens when its data lands"
+    );
+    let detail_state = s["tagDetail"].as_object().expect("the detail publishes");
+    assert_eq!(detail_state["name"], "Sites");
+    assert_eq!(detail_state["fileCount"], 2);
+    assert_eq!(detail_state["indexed"], true);
+    let files = detail_state["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0]["name"], "alpha.pdf");
+    assert_eq!(files[0]["mimeType"], "application/pdf");
+    // The row selection stays (the detail is that row's data).
+    assert_eq!(s["selectedTagId"], "t-1");
+}
+
+#[test]
+fn tag_detail_rejects_malformed_envelopes_and_stays_put() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("the list adopts");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    assert!(d.apply_tag_detail_native("{ not json").is_err());
+    assert!(d.apply_tag_detail_native(r#"{"files": 42}"#).is_err());
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "tags", "a rejected detail never navigates");
+    assert!(s["tagDetail"].is_null(), "a rejected detail adopts nothing");
+}
+
+#[test]
+fn home_leaves_the_detail_screen_for_the_chat() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    d.apply_tag_detail_native(
+        r#"{"id":"t-1","name":"Sites","namespace":"user","fileCount":0,"indexed":false,"files":[]}"#,
+    )
+    .expect("adopt");
+    assert_eq!(state(&mut d)["screen"], "tag-detail");
+    tap_menu_option(&mut d, "home-pill", "Home");
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "chat");
+    assert!(
+        s["tagDetail"].is_null(),
+        "leaving the shell's surfaces clears the detail"
+    );
+}
+
+#[test]
+fn the_tags_option_returns_from_the_detail_to_the_list() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    d.apply_tag_detail_native(
+        r#"{"id":"t-1","name":"Sites","namespace":"user","fileCount":0,"indexed":false,"files":[]}"#,
+    )
+    .expect("adopt");
+    assert_eq!(state(&mut d)["screen"], "tag-detail");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "tags",
+        "the Tags destination re-opens the list from the detail"
+    );
+    assert!(
+        s["tagDetail"].is_null(),
+        "the detail clears with the screen"
+    );
+}
