@@ -316,6 +316,7 @@ function wireCoreUse(interactions, presentComposed) {
     rowDelete: null,
     rename: null,
     workflowsScreen: null,
+    workflowDelete: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -571,6 +572,34 @@ function wireCoreUse(interactions, presentComposed) {
       state.sessionStatus === "running" ||
       state.sessionStatus === "awaiting_tool";
     if (!live) flushPendingFollowup();
+    // Workflows parity: the confirmed delete — the one-shot
+    // workflowDeleteCommitted observable calls deleteWorkflow (the
+    // React table's Delete rides the same deleteAssistantAction) and
+    // the authoritative refetch repaints; a missing invoker or a
+    // failed call skips the vanish (the row stays until the truth
+    // lands). The wasm state consumes the observable on the next list
+    // adopt either way.
+    const deleteCommit = state.workflowDeleteCommitted;
+    if (deleteCommit && deleteCommit !== seen.workflowDelete) {
+      seen.workflowDelete = deleteCommit;
+      stats().workflowDeletes = (stats().workflowDeletes ?? 0) + 1;
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions?.deleteWorkflow) {
+          stats().workflowDeletesSkipped = (stats().workflowDeletesSkipped ?? 0) + 1;
+          void fetchWorkflows(interactions, presentComposed);
+          return;
+        }
+        try {
+          await actions.deleteWorkflow(deleteCommit);
+          stats().workflowDeletesOk = (stats().workflowDeletesOk ?? 0) + 1;
+        } catch (error) {
+          console.warn(`delete workflow via invoker failed: ${error}`);
+          stats().errors += 1;
+        }
+        void fetchWorkflows(interactions, presentComposed);
+      })();
+    }
     // Workflows parity: opening the workflows screen fetches the scanned
     // list — the rows feed the wasm state's apply_workflows_page_data
     // and the paint follows. Every (re)open refetches (the React page

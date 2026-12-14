@@ -64,6 +64,8 @@ const COLOR_SHADOW: Rgba = Rgba(38, 43, 39, 36);
 // home pill's fill).
 const COLOR_PRIMARY: Rgba = Rgba(72, 129, 109, 255);
 const COLOR_TRACK: Rgba = Rgba(238, 238, 233, 255);
+// The destructive action's red (React's destructive variant).
+const COLOR_DESTRUCTIVE: Rgba = Rgba(220, 38, 38, 255);
 
 // Workflows parity: the browse table's layout constants (React's
 // /workflows page mapped onto the desktop frame's main column,
@@ -519,6 +521,15 @@ struct RenameEdit {
     draft: String,
 }
 
+/// Workflows parity: the open row menu on a visible table row — it
+/// carries the workflow ID, never the index (the list can refetch
+/// underneath an open menu, and the row resolves by id).
+#[derive(Clone)]
+struct WorkflowsRowMenu {
+    workflow_id: String,
+    anchor: (f64, f64),
+}
+
 /// The row menu's options, in paint order.
 const ROW_MENU_OPTIONS: &[&str] = &["Rename", "Delete"];
 
@@ -594,6 +605,16 @@ pub struct AppInteractions {
     /// All | Private | Nomic — the Organization tab rides the org
     /// context when it lands). None is All.
     workflows_visibility: Option<WorkflowsVisibility>,
+    /// Workflows parity: the open row menu on a visible table row (the
+    /// workflow id + the anchor point) — React's per-row overflow menu.
+    workflows_row_menu: Option<WorkflowsRowMenu>,
+    /// Workflows parity: the delete confirmation's pending workflow id —
+    /// React's ConfirmationDialog stands between the menu's Delete and
+    /// the commit.
+    workflows_delete_confirm: Option<String>,
+    /// Workflows parity: the last confirmed delete (one-shot, consumed by
+    /// the next list adopt; the glue calls deleteWorkflow and refetches).
+    workflow_delete_committed: Option<String>,
     /// Compose-transient: the compiled welcome node cloned at the last
     /// compose (the donor the woven greeting renders through).
     greeting_donor: Option<SceneNode>,
@@ -711,10 +732,28 @@ impl AppInteractions {
             dismissed = true;
         }
         // Workflows parity: the page's own chrome routes before the
-        // frame's controls — a tab chip selects, the search bar opens
-        // the query field, a table row selects its workflow; an outside
-        // tap keeps dispatching.
+        // frame's controls — the confirm card's buttons, the open row
+        // menu's options, a tab chip, the search bar, the row's Run
+        // pill, a table row; an outside tap keeps dispatching.
         if self.workflows_screen && self.spec.name == "desktop" {
+            if self.workflows_delete_confirm.is_some() {
+                if let Some(label) = self.workflows_confirm_button_at(x, y) {
+                    self.execute_workflows_confirm_button(&label);
+                    return self.outcome(1);
+                }
+                self.workflows_delete_confirm = None;
+                self.last_action = "workflow-delete-cancel".to_string();
+                return self.outcome(u32::from(dismissed) + 1);
+            }
+            if self.workflows_row_menu.is_some() {
+                if let Some((option, enabled)) = self.workflows_menu_option_at(x, y) {
+                    self.execute_workflows_menu_option(&option, enabled);
+                    return self.outcome(1);
+                }
+                self.workflows_row_menu = None;
+                self.last_action = "workflows-row-menu-close".to_string();
+                return self.outcome(u32::from(dismissed) + 1);
+            }
             if let Some(label) = self.workflows_tab_at(x, y) {
                 self.select_workflows_tab(label);
                 return self.outcome(1);
@@ -726,6 +765,15 @@ impl AppInteractions {
                 }
                 self.last_action = "workflows-search-open".to_string();
                 return self.outcome(1);
+            }
+            if let Some(index) = self.workflows_run_at(x, y) {
+                if let Some(workflow) = self.workflows_visible().get(index) {
+                    let id = workflow.id.clone();
+                    self.set_selection("workflow-row".to_string(), Value::from(index as i64));
+                    self.selected_workflow = Some(id.clone());
+                    self.last_action = format!("workflow-run-intent:{id}");
+                    return self.outcome(1);
+                }
             }
             if let Some(index) = self.workflows_row_at(x, y) {
                 if let Some(workflow) = self.workflows_visible().get(index) {
@@ -859,14 +907,41 @@ impl AppInteractions {
             self.cancel_rename();
             return self.outcome(1);
         }
-        if self.row_menu.is_some() {
-            if let Some(option) = self.row_menu_option_at(x, y) {
-                self.execute_row_menu_option(&option);
+        // Workflows parity: the page's own menus route first — an open
+        // confirm card or row menu resolves (an option hit executes, an
+        // outside press closes), then a long-press on a visible table
+        // row opens the row's menu. The sidebar's session rows keep
+        // their own menus (React's sidebar persists on the page).
+        if self.workflows_delete_confirm.is_some() {
+            if let Some(label) = self.workflows_confirm_button_at(x, y) {
+                self.execute_workflows_confirm_button(&label);
                 return self.outcome(1);
             }
-            self.row_menu = None;
-            self.last_action = "row-menu-close".to_string();
+            self.workflows_delete_confirm = None;
+            self.last_action = "workflow-delete-cancel".to_string();
             return self.outcome(1);
+        }
+        if self.workflows_row_menu.is_some() {
+            if let Some((option, enabled)) = self.workflows_menu_option_at(x, y) {
+                self.execute_workflows_menu_option(&option, enabled);
+                return self.outcome(1);
+            }
+            self.workflows_row_menu = None;
+            self.last_action = "workflows-row-menu-close".to_string();
+            return self.outcome(1);
+        }
+        if self.workflows_screen && self.spec.name == "desktop" {
+            if let Some(index) = self.workflows_row_at(x, y) {
+                if let Some(workflow) = self.workflows_visible().get(index) {
+                    let id = workflow.id.clone();
+                    self.workflows_row_menu = Some(WorkflowsRowMenu {
+                        workflow_id: id,
+                        anchor: (x, y),
+                    });
+                    self.last_action = "workflows-row-menu-open".to_string();
+                    return self.outcome(1);
+                }
+            }
         }
         match self.row_index_at(x, y) {
             Some(index) => {
@@ -1053,25 +1128,79 @@ impl AppInteractions {
             },
             // Workflows parity: the visible table rows' rects (the same
             // publish-the-rects contract; the index maps the visible
-            // list).
+            // list, and each row's Run pill rides its own rect).
             "workflowsRows": if self.workflows_screen && self.spec.name == "desktop" {
                 self.workflows_visible()
                     .iter()
                     .enumerate()
                     .take(WORKFLOWS_TABLE_CAPACITY)
                     .map(|(index, _)| {
+                        let row_y = 264.0 + index as f64 * WORKFLOWS_ROW_PITCH;
+                        let (rx, ry, rw, rh) = Self::workflows_run_rect(row_y);
                         json!({
                             "index": index,
                             "x": 276.0,
-                            "y": 264.0 + index as f64 * WORKFLOWS_ROW_PITCH - 2.0,
+                            "y": row_y - 2.0,
                             "width": 1620.0,
                             "height": WORKFLOWS_ROW_PITCH,
+                            "run": {"x": rx, "y": ry, "width": rw, "height": rh},
                         })
                     })
                     .collect::<Vec<_>>()
             } else {
                 Vec::new()
             },
+            // Workflows parity: the open row menu (the workflow's id and
+            // its options with rects and enabled states) and the delete
+            // confirmation's pending card.
+            "workflowsRowMenu": match &self.workflows_row_menu {
+                Some(menu) => {
+                    let options = self
+                        .workflows_menu_option_rects()
+                        .into_iter()
+                        .map(|(label, enabled, x, y, width, height)| {
+                            json!({"label": label, "enabled": enabled, "x": x, "y": y,
+                                   "width": width, "height": height})
+                        })
+                        .collect::<Vec<_>>();
+                    json!({"workflowId": menu.workflow_id, "options": options})
+                }
+                None => Value::Null,
+            },
+            "workflowsDeleteConfirm": match &self.workflows_delete_confirm {
+                Some(id) => {
+                    let name = self
+                        .workflows
+                        .iter()
+                        .find(|row| row.id == *id)
+                        .map(|row| row.name.clone())
+                        .unwrap_or_default();
+                    let (bx, by, bw, bh) = self.workflows_confirm_box();
+                    let buttons = self
+                        .workflows_confirm_buttons()
+                        .into_iter()
+                        .map(|(label, x, y, width, height)| {
+                            json!({"label": label, "x": x, "y": y, "width": width, "height": height})
+                        })
+                        .collect::<Vec<_>>();
+                    let mut card = json!({
+                        "id": id,
+                        "name": name,
+                        "x": bx,
+                        "y": by,
+                        "width": bw,
+                        "height": bh,
+                    });
+                    for button in buttons {
+                        let label = button["label"].as_str().unwrap_or_default().to_string();
+                        card[label.to_lowercase()] = button;
+                    }
+                    card
+                }
+                None => Value::Null,
+            },
+            // Workflows parity: the confirmed delete's one-shot observable.
+            "workflowDeleteCommitted": self.workflow_delete_committed,
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
             "rowMenu": match &self.row_menu {
                 Some(menu) => json!({
@@ -1654,6 +1783,9 @@ impl AppInteractions {
             workflows_screen: false,
             selected_workflow: None,
             workflows_visibility: None,
+            workflows_row_menu: None,
+            workflows_delete_confirm: None,
+            workflow_delete_committed: None,
             greeting_donor: None,
             session_donors: None,
             profile_donor: None,
@@ -1812,7 +1944,7 @@ impl AppInteractions {
         if !(276.0..=1896.0).contains(&x) {
             return None;
         }
-        let index = ((y - 262.0) / WORKFLOWS_ROW_PITCH).floor();
+        let index = ((y - 264.0) / WORKFLOWS_ROW_PITCH).floor();
         if index < 0.0 {
             return None;
         }
@@ -1822,6 +1954,191 @@ impl AppInteractions {
             return None;
         }
         Some(index)
+    }
+
+    /// A visible row's primary Run pill rect (frame coordinates).
+    fn workflows_run_rect(row_y: f64) -> (f64, f64, f64, f64) {
+        (1806.0, row_y + 8.0, 56.0, 28.0)
+    }
+
+    /// The row's Run pill, when the point lands in it.
+    fn workflows_run_at(&self, x: f64, y: f64) -> Option<usize> {
+        let index = self.workflows_row_at(x, y)?;
+        let row_y = 264.0 + index as f64 * WORKFLOWS_ROW_PITCH;
+        let (rx, ry, rw, rh) = Self::workflows_run_rect(row_y);
+        if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
+            Some(index)
+        } else {
+            None
+        }
+    }
+
+    /// The row menu's options with their enabled state, in React's
+    /// order: Edit (managers only), Clone (disabled until a version is
+    /// released — discoverable, never hidden), Delete (the owner's).
+    /// The archived view's Unarchive lands with the archived slice.
+    fn workflows_menu_options(&self, workflow: &WorkflowRow) -> Vec<(&'static str, bool)> {
+        let mut options = Vec::new();
+        if workflow.is_admin {
+            options.push(("Edit", true));
+        }
+        options.push(("Clone", workflow.has_released_version));
+        if workflow.is_owner {
+            options.push(("Delete", true));
+        }
+        options
+    }
+
+    /// The workflows row menu's card rect, anchored at the press point
+    /// and clamped inside the frame (the sessions row menu's own rule).
+    fn workflows_menu_box(&self) -> (f64, f64, f64, f64) {
+        let rows = self
+            .workflows_row_menu
+            .as_ref()
+            .map(|menu| {
+                self.workflows
+                    .iter()
+                    .find(|row| row.id == menu.workflow_id)
+                    .map(|row| self.workflows_menu_options(row).len())
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0);
+        let width = 140.0;
+        let height = rows.max(1) as f64 * MENU_ROW_HEIGHT + 12.0;
+        let Some(menu) = &self.workflows_row_menu else {
+            return (0.0, 0.0, width, height);
+        };
+        let max_x = (self.spec.width - width - 8.0).max(8.0);
+        let x = menu.anchor.0.clamp(8.0, max_x);
+        let y = menu
+            .anchor
+            .1
+            .clamp(8.0, (self.spec.height - height - 8.0).max(8.0));
+        (x, y, width, height)
+    }
+
+    /// The workflows row menu's option rects (frame coordinates), each
+    /// with its enabled state.
+    fn workflows_menu_option_rects(&self) -> Vec<(String, bool, f64, f64, f64, f64)> {
+        let Some(menu) = &self.workflows_row_menu else {
+            return Vec::new();
+        };
+        let Some(workflow) = self.workflows.iter().find(|row| row.id == menu.workflow_id) else {
+            return Vec::new();
+        };
+        let (bx, by, bw, _) = self.workflows_menu_box();
+        self.workflows_menu_options(workflow)
+            .into_iter()
+            .enumerate()
+            .map(|(i, (label, enabled))| {
+                (
+                    label.to_string(),
+                    enabled,
+                    bx,
+                    by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    bw,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
+    }
+
+    /// The workflows menu option under a point, with its enabled state.
+    fn workflows_menu_option_at(&mut self, x: f64, y: f64) -> Option<(String, bool)> {
+        self.workflows_menu_option_rects()
+            .into_iter()
+            .find(|(_, _, ox, oy, ow, oh)| x >= *ox && x <= ox + ow && y >= *oy && y <= oy + oh)
+            .map(|(label, enabled, _, _, _, _)| (label, enabled))
+    }
+
+    /// Execute one workflows menu option: Edit and Clone name their
+    /// intents (the settings and copy-to-edit destinations land with
+    /// their slices); Delete opens the confirmation dialog — React's
+    /// ConfirmationDialog stands between the menu and the commit. A
+    /// disabled option executes nothing (the menu stays).
+    fn execute_workflows_menu_option(&mut self, label: &str, enabled: bool) {
+        let Some(menu) = self.workflows_row_menu.take() else {
+            return;
+        };
+        let id = menu.workflow_id.clone();
+        if !enabled {
+            self.workflows_row_menu = Some(menu);
+            return;
+        }
+        match label {
+            "Edit" => {
+                self.last_action = format!("workflow-edit-intent:{id}");
+            }
+            "Clone" => {
+                self.last_action = format!("workflow-clone-intent:{id}");
+            }
+            "Delete" => {
+                self.workflows_row_menu = None;
+                self.workflows_delete_confirm = Some(id);
+                self.last_action = "workflow-delete-confirm".to_string();
+                return;
+            }
+            _ => {}
+        }
+        self.workflows_row_menu = Some(menu);
+    }
+
+    /// The delete confirmation card's button: Cancel closes with no
+    /// commit; Delete closes the card and publishes the one-shot
+    /// observable (the row stays until the authoritative refetch
+    /// repaints — a failed delete must not vanish it).
+    fn execute_workflows_confirm_button(&mut self, label: &str) {
+        let Some(id) = self.workflows_delete_confirm.take() else {
+            return;
+        };
+        match label {
+            "Delete" => {
+                self.workflow_delete_committed = Some(id);
+                self.last_action = "workflow-delete-commit".to_string();
+            }
+            _ => {
+                self.last_action = "workflow-delete-cancel".to_string();
+            }
+        }
+    }
+
+    /// The delete confirmation card's rect, centered in the main column
+    /// (React's dialog is modal-centered).
+    fn workflows_confirm_box(&self) -> (f64, f64, f64, f64) {
+        let (width, height) = (440.0, 156.0);
+        let x = 256.0 + (self.spec.width - 256.0 - width) / 2.0;
+        let y = (self.spec.height - height) / 2.0;
+        (x, y, width, height)
+    }
+
+    /// The confirm card's button rects (frame coordinates):
+    /// ("Cancel", outline) then ("Delete", destructive), bottom-right.
+    fn workflows_confirm_buttons(&self) -> Vec<(String, f64, f64, f64, f64)> {
+        let (bx, by, bw, bh) = self.workflows_confirm_box();
+        vec![
+            (
+                "Cancel".to_string(),
+                bx + bw - 176.0,
+                by + bh - 44.0,
+                80.0,
+                32.0,
+            ),
+            (
+                "Delete".to_string(),
+                bx + bw - 88.0,
+                by + bh - 44.0,
+                80.0,
+                32.0,
+            ),
+        ]
+    }
+
+    /// The confirm card's button under a point.
+    fn workflows_confirm_button_at(&self, x: f64, y: f64) -> Option<String> {
+        self.workflows_confirm_buttons()
+            .into_iter()
+            .find(|(_, bx, by, bw, bh)| x >= *bx && x <= bx + bw && y >= *by && y <= by + bh)
+            .map(|(label, _, _, _, _)| label)
     }
 
     /// Select one tab chip: the visibility follows (All is the None
@@ -1898,6 +2215,10 @@ impl AppInteractions {
         self.workflows_visibility = None;
         self.search_open = false;
         self.search = None;
+        // React's unmount takes the page's transient chrome with it.
+        self.workflows_row_menu = None;
+        self.workflows_delete_confirm = None;
+        self.workflow_delete_committed = None;
     }
 
     /// Open the workflows screen the way React mounts the page: a fresh
@@ -2130,6 +2451,20 @@ impl AppInteractions {
         if let Some(id) = &self.selected_workflow {
             if !self.workflows.iter().any(|row| &row.id == id) {
                 self.selected_workflow = None;
+            }
+        }
+        // A fresh list is the new truth: the last delete commit is
+        // consumed (the same rule the sessions' rename rides), and an
+        // open menu for a workflow that vanished closes.
+        self.workflow_delete_committed = None;
+        if let Some(menu) = &self.workflows_row_menu {
+            if !self.workflows.iter().any(|row| row.id == menu.workflow_id) {
+                self.workflows_row_menu = None;
+            }
+        }
+        if let Some(id) = &self.workflows_delete_confirm {
+            if !self.workflows.iter().any(|row| row.id == *id) {
+                self.workflows_delete_confirm = None;
             }
         }
         Ok(count)
@@ -3068,6 +3403,145 @@ impl AppInteractions {
                             None,
                         ));
                     }
+                    // The row's primary Run pill (React's Play
+                    // affordance; the label is React's own Run-button
+                    // copy from the gallery cards).
+                    let (rx, ry, rw, rh) = Self::workflows_run_rect(row_y);
+                    nodes.push(rounded(
+                        rx,
+                        ry,
+                        rw,
+                        rh,
+                        8.0,
+                        COLOR_PRIMARY,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        Z_OVERLAY + 52,
+                    ));
+                    nodes.push(text_node(
+                        "Run",
+                        rx + 18.0,
+                        ry + 7.0,
+                        13.0,
+                        COLOR_WHITE,
+                        Z_OVERLAY + 53,
+                        Some(rw - 24.0),
+                    ));
+                }
+            }
+            // The row menu card (the sessions menu's own idiom): the
+            // options in React's order, the disabled ones dimmed.
+            if self.workflows_row_menu.is_some() {
+                let (bx, by, bw, bh) = self.workflows_menu_box();
+                nodes.push(SceneNode::Shadow {
+                    x: bx,
+                    y: by,
+                    width: bw,
+                    height: bh,
+                    radius: 10.0,
+                    color_rgba: COLOR_SHADOW,
+                    offset_x: 0.0,
+                    offset_y: 6.0,
+                    blur_radius: 24.0,
+                    spread: 0.0,
+                    z_index: Z_OVERLAY + 55,
+                });
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    10.0,
+                    COLOR_WHITE,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    Z_OVERLAY + 56,
+                ));
+                for (label, enabled, ox, oy, ow, _) in self.workflows_menu_option_rects() {
+                    nodes.push(text_node(
+                        &label,
+                        ox + 16.0,
+                        oy + 7.0,
+                        BUBBLE_FONT,
+                        if enabled { COLOR_TEXT } else { COLOR_MUTED },
+                        Z_OVERLAY + 57,
+                        Some(ow - 32.0),
+                    ));
+                }
+            }
+            // The delete confirmation card (React's ConfirmationDialog,
+            // modal-centered): the title, the description naming the
+            // workflow and the irreversibility, Cancel and Delete.
+            if let Some(id) = self.workflows_delete_confirm.clone() {
+                let (bx, by, bw, bh) = self.workflows_confirm_box();
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    12.0,
+                    COLOR_WHITE,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    Z_OVERLAY + 58,
+                ));
+                nodes.push(text_node(
+                    "Delete Workflow",
+                    bx + 20.0,
+                    by + 18.0,
+                    16.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 59,
+                    None,
+                ));
+                let name = self
+                    .workflows
+                    .iter()
+                    .find(|row| row.id == id)
+                    .map(|row| row.name.clone())
+                    .unwrap_or_default();
+                nodes.push(text_node(
+                    &format!(
+                        "Are you sure you want to delete \"{name}\"? This action cannot \
+                         be undone. The workflow will no longer be available to other users."
+                    ),
+                    bx + 20.0,
+                    by + 44.0,
+                    13.0,
+                    COLOR_MUTED,
+                    Z_OVERLAY + 59,
+                    Some(bw - 40.0),
+                ));
+                for (label, lx, ly, lw, lh) in self.workflows_confirm_buttons() {
+                    let (fill, ink) = if label == "Delete" {
+                        (COLOR_DESTRUCTIVE, COLOR_WHITE)
+                    } else {
+                        (COLOR_WHITE, COLOR_TEXT)
+                    };
+                    nodes.push(rounded(
+                        lx,
+                        ly,
+                        lw,
+                        lh,
+                        8.0,
+                        fill,
+                        if label == "Delete" {
+                            Rgba::TRANSPARENT
+                        } else {
+                            COLOR_BORDER
+                        },
+                        1.0,
+                        Z_OVERLAY + 60,
+                    ));
+                    nodes.push(text_node(
+                        &label,
+                        lx + 16.0,
+                        ly + 8.0,
+                        13.0,
+                        ink,
+                        Z_OVERLAY + 61,
+                        Some(lw - 24.0),
+                    ));
                 }
             }
         }

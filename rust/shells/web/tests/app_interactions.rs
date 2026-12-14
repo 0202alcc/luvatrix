@@ -3342,3 +3342,273 @@ fn closing_the_workflows_screen_clears_its_view_state() {
     assert_eq!(s["workflowsVisibility"], "all", "a fresh page state");
     assert_eq!(s["workflowsQuery"], "");
 }
+
+// ── Workflows parity: the row menu and the execution lanes ──────────────────
+// React's browse table gives every row a primary Run button and an overflow
+// menu: Edit (managers only), Clone (until a version is released it stays
+// disabled — discoverable, not hidden), Delete (the owner's, behind a
+// confirmation dialog whose description names the workflow and the
+// irreversibility). The confirmed delete rides the bridge's one-shot
+// observable and the row stays until the authoritative refetch repaints —
+// the same contract the sessions' rename rides. The app's sidebar rows keep
+// their own menus while the page is open (React's sidebar persists).
+
+#[test]
+fn the_row_menu_opens_on_a_long_pressed_workflow_row() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    let row = state(&mut d)["workflowsRows"].as_array().unwrap()[0].clone();
+    let (x, y) = (
+        row["x"].as_f64().unwrap() + 200.0,
+        row["y"].as_f64().unwrap() + row["height"].as_f64().unwrap() / 2.0,
+    );
+    let outcome = d.row_menu(x, y);
+    assert_eq!(outcome.executed(), 1, "the long-press opens the menu");
+    let s = state(&mut d);
+    let menu = &s["workflowsRowMenu"];
+    assert_eq!(menu["workflowId"], "wf-1", "the pressed row's workflow");
+    assert_eq!(s["lastAction"], "workflows-row-menu-open");
+
+    // An outside tap closes it (the menus' own dismissal rule).
+    let outcome = d.tap(960.0, 900.0);
+    assert_eq!(outcome.executed(), 1, "the dismissal re-presents");
+    assert_eq!(state(&mut d)["workflowsRowMenu"], Value::Null);
+}
+
+#[test]
+fn the_menu_offers_the_row_powers_react_grants() {
+    // wf-1: the viewer manages and owns it, and a version is released —
+    // Edit, Clone, and Delete all offer. wf-2: a run-only row — Clone
+    // alone offers.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    let rows = state(&mut d)["workflowsRows"].as_array().unwrap().clone();
+    for (index, expected) in [
+        (0usize, vec!["Edit", "Clone", "Delete"]),
+        (1usize, vec!["Clone"]),
+    ] {
+        let row = &rows[index];
+        let (x, y) = (
+            row["x"].as_f64().unwrap() + 200.0,
+            row["y"].as_f64().unwrap() + row["height"].as_f64().unwrap() / 2.0,
+        );
+        d.row_menu(x, y);
+        let options: Vec<String> = state(&mut d)["workflowsRowMenu"]["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["label"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(options, expected, "row {index}'s menu options");
+        d.tap(960.0, 900.0); // close for the next row
+    }
+}
+
+#[test]
+fn the_clone_option_stays_disabled_until_a_version_is_released() {
+    // React keeps Clone visible for non-archived rows and disables it
+    // with a tooltip until a version is released — discoverable, never
+    // hidden. A tap on the disabled option executes nothing.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(
+        r#"[{"id": "wf-draft", "name": "Unreleased draft",
+            "isArchived": false, "isAdmin": true, "isOwner": true,
+            "hasReleasedVersion": false}]"#,
+        WORKFLOWS_NOW_MS,
+    )
+    .expect("adopt");
+    tap(&mut d, "workflows");
+    let row = state(&mut d)["workflowsRows"].as_array().unwrap()[0].clone();
+    let (x, y) = (
+        row["x"].as_f64().unwrap() + 200.0,
+        row["y"].as_f64().unwrap() + row["height"].as_f64().unwrap() / 2.0,
+    );
+    d.row_menu(x, y);
+    let options = state(&mut d)["workflowsRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let clone = options
+        .iter()
+        .find(|o| o["label"] == "Clone")
+        .expect("Clone offers")
+        .clone();
+    assert_eq!(clone["enabled"], false, "an unreleased draft cannot clone");
+
+    let before = state(&mut d)["lastAction"].clone();
+    d.tap(
+        clone["x"].as_f64().unwrap() + clone["width"].as_f64().unwrap() / 2.0,
+        clone["y"].as_f64().unwrap() + clone["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        before,
+        "the disabled option executes nothing"
+    );
+}
+
+#[test]
+fn delete_confirms_before_it_commits() {
+    // React's ConfirmationDialog: the title, the description naming the
+    // workflow and the irreversibility, Cancel and Delete. Cancel closes
+    // with no commit; the row stays either way until the refetch.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    let row = state(&mut d)["workflowsRows"].as_array().unwrap()[0].clone();
+    let (x, y) = (
+        row["x"].as_f64().unwrap() + 200.0,
+        row["y"].as_f64().unwrap() + row["height"].as_f64().unwrap() / 2.0,
+    );
+    d.row_menu(x, y);
+    let menu = state(&mut d)["workflowsRowMenu"].clone();
+    let delete = menu["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Delete")
+        .expect("Delete offers")
+        .clone();
+    d.tap(
+        delete["x"].as_f64().unwrap() + delete["width"].as_f64().unwrap() / 2.0,
+        delete["y"].as_f64().unwrap() + delete["height"].as_f64().unwrap() / 2.0,
+    );
+    let confirm = state(&mut d)["workflowsDeleteConfirm"].clone();
+    assert_eq!(confirm["id"], "wf-1");
+    assert_eq!(confirm["name"], "Drawing review");
+    assert_eq!(state(&mut d)["workflowDeleteCommitted"], Value::Null);
+
+    // Cancel closes with no commit.
+    let cancel = confirm["cancel"].clone();
+    d.tap(
+        cancel["x"].as_f64().unwrap() + cancel["width"].as_f64().unwrap() / 2.0,
+        cancel["y"].as_f64().unwrap() + cancel["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(state(&mut d)["workflowsDeleteConfirm"], Value::Null);
+    assert_eq!(state(&mut d)["workflowDeleteCommitted"], Value::Null);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Drawing review"),
+        "a cancelled delete keeps the row: {texts:?}"
+    );
+}
+
+#[test]
+fn the_confirmed_delete_rides_the_one_shot_observable() {
+    // The confirmed delete publishes the workflow's id once (the glue's
+    // observable — it calls deleteWorkflow and refetches); the row
+    // STAYS until the authoritative refetch repaints, and the fresh
+    // scan both drops the row and consumes the observable.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    let row = state(&mut d)["workflowsRows"].as_array().unwrap()[0].clone();
+    let (x, y) = (
+        row["x"].as_f64().unwrap() + 200.0,
+        row["y"].as_f64().unwrap() + row["height"].as_f64().unwrap() / 2.0,
+    );
+    d.row_menu(x, y);
+    let menu = state(&mut d)["workflowsRowMenu"].clone();
+    let delete = menu["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Delete")
+        .expect("Delete offers")
+        .clone();
+    d.tap(
+        delete["x"].as_f64().unwrap() + delete["width"].as_f64().unwrap() / 2.0,
+        delete["y"].as_f64().unwrap() + delete["height"].as_f64().unwrap() / 2.0,
+    );
+    let confirm = state(&mut d)["workflowsDeleteConfirm"].clone();
+    let yes = confirm["delete"].clone();
+    d.tap(
+        yes["x"].as_f64().unwrap() + yes["width"].as_f64().unwrap() / 2.0,
+        yes["y"].as_f64().unwrap() + yes["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        state(&mut d)["workflowDeleteCommitted"],
+        "wf-1",
+        "the one-shot carries the workflow's id"
+    );
+    assert_eq!(state(&mut d)["workflowsDeleteConfirm"], Value::Null);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Drawing review"),
+        "the row stays until the refetch (React's router.refresh contract)"
+    );
+
+    // The refetch is the new truth: the row leaves and the observable
+    // consumes.
+    d.apply_workflows_page_data_native(
+        r#"[{"id": "wf-2", "name": "Bid leveler", "isArchived": false,
+            "isAdmin": false, "isOwner": false, "hasReleasedVersion": true}]"#,
+        WORKFLOWS_NOW_MS,
+    )
+    .expect("the fresh scan adopts");
+    let s = state(&mut d);
+    assert_eq!(s["workflowDeleteCommitted"], Value::Null, "consumed");
+    let names: Vec<String> = s["workflows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(!names.contains(&"Drawing review".to_string()));
+}
+
+#[test]
+fn the_run_button_publishes_the_run_intent() {
+    // The row's primary Run button (React's Play affordance) carries the
+    // row's selection and names the run intent — the run surface's
+    // destination lands with its own slice.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    let row = state(&mut d)["workflowsRows"].as_array().unwrap()[1].clone();
+    let run = row["run"].clone();
+    assert_eq!(
+        d.tap(
+            run["x"].as_f64().unwrap() + run["width"].as_f64().unwrap() / 2.0,
+            run["y"].as_f64().unwrap() + run["height"].as_f64().unwrap() / 2.0,
+        )
+        .last_action(),
+        "workflow-run-intent:wf-2"
+    );
+    assert_eq!(state(&mut d)["selectedWorkflowId"], "wf-2");
+}
+
+#[test]
+fn the_workflows_menu_never_shadows_the_sidebar_rows() {
+    // React's sidebar persists on the page with its own row menus: a
+    // long-press on a sidebar session row still opens the SESSIONS menu
+    // while the workflows page is open.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    let (x, y) = row_point(&d, 1);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(
+        s["rowMenu"]["sessionId"], "agent-2",
+        "the sidebar row's own menu opens"
+    );
+    assert_eq!(s["workflowsRowMenu"], Value::Null);
+}

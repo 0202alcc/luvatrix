@@ -485,6 +485,29 @@ def test_data_bridge_carries_the_workflows_list_lane():
     ), "opening the workflows screen drives the list fetch"
 
 
+def test_data_bridge_carries_the_workflow_delete_lane():
+    """Workflows parity: the confirmed delete — the one-shot
+    workflowDeleteCommitted observable invokes the already-bridged
+    deleteWorkflow and the authoritative refetch repaints; soft-degrading
+    when the invoker is absent (grep gate over the shipped source; the
+    confirm card's contract lives in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "workflowDeleteCommitted" in bridge
+    ), "the one-shot delete observable is observed"
+    assert "deleteWorkflow" in bridge, "the confirmed id deletes through the invoker"
+    assert re.search(
+        r"deleteWorkflow[\s\S]{0,400}?fetchWorkflows", bridge
+    ), "the list refetches so the deleted row leaves"
+    # The soft-degradation contract: a missing invoker still refetches (the
+    # row stays until the truth lands), it never throws.
+    assert re.search(
+        r"if\s*\(!actions\?\.deleteWorkflow\b", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+
+
 def test_build_web_rust_mode_ships_fonts_from_explicit_dirs(tmp_path: Path, monkeypatch):
     """Fonts ride the FFL boundary: the Rust mode copies fonts from the
     explicit ``LUVATRIX_FONT_DIRS`` (app-embedded at build time, never
