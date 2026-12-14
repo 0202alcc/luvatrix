@@ -2846,7 +2846,8 @@ fn the_share_dialog_opens_with_react_s_framing_and_choices() {
         "the trigger reads the current choice"
     );
     assert_eq!(
-        dialog["trigger"]["description"], "Only you can access this session."
+        dialog["trigger"]["description"],
+        "Only you can access this session."
     );
 
     // React's framing copy paints, centered in the main column.
@@ -2861,13 +2862,14 @@ fn the_share_dialog_opens_with_react_s_framing_and_choices() {
         "Copy link",
         "Done",
     ] {
-        assert!(texts.iter().any(|t| t == copy), "`{copy}` paints: {texts:?}");
+        assert!(
+            texts.iter().any(|t| t == copy),
+            "`{copy}` paints: {texts:?}"
+        );
     }
     let card: Vec<&Value> = nodes
         .iter()
-        .filter(|n| {
-            n["type"] == "rounded_rect" && n["z_index"].as_i64().unwrap_or(0) > 9090
-        })
+        .filter(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64().unwrap_or(0) > 9090)
         .collect();
     assert!(!card.is_empty(), "the dialog card paints above the menus");
     assert!(
@@ -2894,10 +2896,7 @@ fn the_share_select_opens_react_s_choice_rows_and_maps_selections() {
     let s = state(&mut d);
     assert_eq!(s["shareDialog"]["optionsOpen"], true);
     let choices = s["shareDialog"]["choices"].as_array().unwrap();
-    let labels: Vec<&str> = choices
-        .iter()
-        .filter_map(|c| c["label"].as_str())
-        .collect();
+    let labels: Vec<&str> = choices.iter().filter_map(|c| c["label"].as_str()).collect();
     assert_eq!(
         labels,
         vec![
@@ -2948,8 +2947,7 @@ fn the_share_select_opens_react_s_choice_rows_and_maps_selections() {
         "the dialog stays open, like React's"
     );
     assert_eq!(
-        s["shareDialog"]["trigger"]["label"],
-        "Everyone at your organization can chat",
+        s["shareDialog"]["trigger"]["label"], "Everyone at your organization can chat",
         "the trigger reads the optimistic choice"
     );
 }
@@ -2968,11 +2966,9 @@ fn collaboration_gates_the_write_choice_disabled_not_hidden() {
         trigger["x"].as_f64().unwrap() + 10.0,
         trigger["y"].as_f64().unwrap() + 10.0,
     );
-    let choices = state(&mut d)["shareDialog"]["choices"].as_array().unwrap();
-    let labels: Vec<&str> = choices
-        .iter()
-        .filter_map(|c| c["label"].as_str())
-        .collect();
+    let shared_state = state(&mut d);
+    let choices = shared_state["shareDialog"]["choices"].as_array().unwrap();
+    let labels: Vec<&str> = choices.iter().filter_map(|c| c["label"].as_str()).collect();
     assert_eq!(
         labels,
         vec![
@@ -2982,7 +2978,10 @@ fn collaboration_gates_the_write_choice_disabled_not_hidden() {
         ],
         "the write choice stays visible on a write session"
     );
-    assert_eq!(choices[2]["disabled"], true, "disabled while !canCollaborate");
+    assert_eq!(
+        choices[2]["disabled"], true,
+        "disabled while !canCollaborate"
+    );
     assert_eq!(choices[1]["disabled"], false, "the view choice stays open");
 
     // A tap on the disabled row emits nothing and keeps the dropdown.
@@ -3000,14 +2999,18 @@ fn collaboration_gates_the_write_choice_disabled_not_hidden() {
     assert_eq!(state(&mut d)["shareDialog"]["optionsOpen"], true);
 
     // The current choice rings in the open dropdown (React's selected item).
-    let current = &choices[1];
+    let current = &choices[2];
+    let expected_ring_x = current["x"].as_f64().unwrap_or(f64::NAN) + 4.0;
     let nodes = composed(&mut d, &mapped_desktop_base());
     let rings: Vec<&Value> = nodes
         .iter()
         .filter(|n| {
+            // The ring is the dialog's only row-fill rounded rect above
+            // the menu band; it insets 4px into the current row.
             n["type"] == "rounded_rect"
-                && n["y"].as_f64() == current["y"].as_f64()
-                && n["fill_rgba"]
+                && n["z_index"].as_i64().unwrap_or(0) > 9090
+                && n["x"].as_f64() == Some(expected_ring_x)
+                && n["color_rgba"]
                     .as_array()
                     .map(|c| c.first() == Some(&serde_json::json!(107)))
                     .unwrap_or(false)
@@ -3033,7 +3036,8 @@ fn the_share_dialog_footer_copies_and_done_closes() {
     assert_eq!(outcome.executed(), 1);
     assert_eq!(state(&mut d)["lastAction"], "share-copy:agent-2");
     assert_eq!(
-        state(&mut d)["shareDialog"]["copied"], false,
+        state(&mut d)["shareDialog"]["copied"],
+        false,
         "the flip waits for the glue's report"
     );
     d.set_share_link_copied(true);
@@ -3083,10 +3087,7 @@ fn the_share_dialog_reads_sandbox_copy_when_the_instance_is_self_serve() {
     let s = state(&mut d);
     assert_eq!(s["shareDialog"]["selfServe"], true);
     let choices = s["shareDialog"]["choices"].as_array().unwrap();
-    let labels: Vec<&str> = choices
-        .iter()
-        .filter_map(|c| c["label"].as_str())
-        .collect();
+    let labels: Vec<&str> = choices.iter().filter_map(|c| c["label"].as_str()).collect();
     assert_eq!(
         labels,
         vec![
@@ -3110,7 +3111,10 @@ fn the_share_dialog_reads_sandbox_copy_when_the_instance_is_self_serve() {
     let s = state(&mut d);
     assert_eq!(s["shareDialog"]["selfServe"], false);
     let choices = s["shareDialog"]["choices"].as_array().unwrap();
-    assert_eq!(choices[1]["label"], "Everyone at your organization can view");
+    assert_eq!(
+        choices[1]["label"],
+        "Everyone at your organization can view"
+    );
 }
 
 // ── Flag 5: interactive sessions ────────────────────────────────────────────

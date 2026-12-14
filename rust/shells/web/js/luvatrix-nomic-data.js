@@ -360,6 +360,17 @@ async function wireFlags(interactions, presentComposed) {
   } catch {
     stats().errors += 1;
   }
+  // Round 14: the instance capabilities — the share dialog's ORG copy
+  // reads selfServeMode (React's InstanceCapabilitiesProvider, extracted
+  // from the served flight stream by the invoker helper).
+  try {
+    const capabilities = await actions.getInstanceCapabilities();
+    if (capabilities && interactions.set_self_serve_mode(capabilities.selfServeMode === true)) {
+      await presentComposed();
+    }
+  } catch {
+    stats().errors += 1;
+  }
   await refreshInteractive(interactions, presentComposed);
 }
 
@@ -429,6 +440,7 @@ function wireCoreUse(interactions, presentComposed) {
     moveSelect: null,
     deleteConfirm: null,
     deleteMove: null,
+    shareCopy: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -746,7 +758,7 @@ function wireCoreUse(interactions, presentComposed) {
               sessionId,
               ...(sharing ?? {}),
             });
-            interactions.open_share_menu(stateJson);
+            interactions.open_share_dialog(stateJson);
             presentComposed();
           } catch {
             stats().errors += 1;
@@ -777,6 +789,29 @@ function wireCoreUse(interactions, presentComposed) {
         })();
         return;
       }
+    }
+    // Round 14: the share dialog's Copy link — React writes the
+    // canonical session URL to the clipboard, flips the button to
+    // "Copied", and reverts it after two seconds.
+    if (lastAction.startsWith("share-copy:") && lastAction !== seen.shareCopy) {
+      seen.shareCopy = lastAction;
+      const sessionId = lastAction.slice("share-copy:".length);
+      (async () => {
+        try {
+          await navigator.clipboard.writeText(
+            `${globalThis.location.origin}/assistant/${encodeURIComponent(sessionId)}`,
+          );
+          interactions.set_share_link_copied(true);
+          presentComposed();
+          setTimeout(() => {
+            interactions.set_share_link_copied(false);
+            presentComposed();
+          }, 2000);
+        } catch {
+          stats().errors += 1;
+        }
+      })();
+      return;
     }
     // Round 8: a share selection maps back to the sharing action.
     if (lastAction.startsWith("share-select:") && lastAction !== seen.share) {

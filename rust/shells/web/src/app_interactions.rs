@@ -560,20 +560,38 @@ enum DeleteDialogAction {
     Continue,
 }
 
-/// Round 8: the open chat share menu — the presets the Share dialog
-/// offers, gated by `canCollaborate` (the write levels). The label
-/// carries the (preset, level) the glue maps back to the sharing action.
-struct ShareMenu {
+/// Round 14: the share surface — React's SessionShareView as a modal
+/// (the round-8 card rebuilt after the divergence check): the loaded
+/// sharing state, the General access select's open state, the
+/// copy-link flip, and the instance's self-serve mode (the ORG copy's
+/// source; adopted from the served flight stream, dedicated until it
+/// lands).
+#[derive(Clone)]
+struct ShareDialog {
     session_id: String,
-    current: String,
-    options: Vec<ShareOption>,
-    anchor: (f64, f64),
+    preset: String,
+    /// The audience's level; PRIVATE normalizes to READ (a private
+    /// session has no audience).
+    level: String,
+    can_collaborate: bool,
+    owner_name: String,
+    owner_email: String,
+    options_open: bool,
+    copied: bool,
 }
 
-struct ShareOption {
-    label: String,
+/// One of the General access select's choices — React's
+/// GeneralAccessChoice without the icon (the compiled capture carries
+/// no icon set; the interim paints the labeled rows and the glyphs are
+/// reported for the icon-asset lane).
+#[derive(Clone)]
+struct ShareChoice {
+    value: String,
     preset: String,
     level: String,
+    label: String,
+    description: String,
+    disabled: bool,
 }
 
 /// One dispatched event's observable outcome.
@@ -679,10 +697,11 @@ pub struct AppInteractions {
     /// The launch paths carry it (interactive settingsMessages.model /
     /// v0 launch body.model).
     selected_model: String,
-    /// Round 8: the open chat share menu.
-    share_menu: Option<ShareMenu>,
-    /// Round 8: the last row menu's anchor — the share card anchors there.
-    row_menu_anchor: (f64, f64),
+    /// Round 14: the open share dialog (React's SessionShareView).
+    share_dialog: Option<ShareDialog>,
+    /// Round 14: the instance's self-serve mode — the ORG copy's source,
+    /// adopted from the served flight stream (dedicated until it lands).
+    self_serve: bool,
 }
 
 #[wasm_bindgen]
@@ -772,22 +791,83 @@ impl AppInteractions {
             self.menu = None;
             dismissed = true;
         }
-        // Round 8: the open share card routes like the other menus — an
-        // option tap executes, an outside tap closes and keeps going.
-        if self.share_menu.is_some() {
-            if let Some((_, preset, level)) = self.share_menu_option_at(x, y) {
-                let id = self.share_menu.take().map(|menu| menu.session_id);
-                if let Some(session_id) = id {
-                    self.last_action = if level.is_empty() {
-                        format!("share-select:{session_id}:{preset}")
-                    } else {
-                        format!("share-select:{session_id}:{preset}:{level}")
-                    };
+        // Round 14: the open share dialog — React's SessionShareView as
+        // a modal, the topmost surface. With the select open its choice
+        // rows route first (a selection emits the round-8 intent shape
+        // and closes the dropdown, the dialog stays; a disabled choice
+        // emits nothing); a dialog-body tap off the dropdown closes just
+        // the dropdown (React's select swallows its outside tap); the
+        // trigger toggles the dropdown; the footer copies or closes; an
+        // outside-of-dialog tap closes the whole dialog.
+        if self.share_dialog.is_some() {
+            let inside_dialog = {
+                let (dx, dy, dw, dh) = self.share_dialog_box();
+                x >= dx && x <= dx + dw && y >= dy && y <= dy + dh
+            };
+            if self
+                .share_dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.options_open)
+            {
+                if let Some((choice, _)) = self.share_choice_at(x, y) {
+                    if !choice.disabled {
+                        let session_id = self
+                            .share_dialog
+                            .as_ref()
+                            .map(|dialog| dialog.session_id.clone())
+                            .unwrap_or_default();
+                        if let Some(dialog) = &mut self.share_dialog {
+                            dialog.preset = choice.preset.clone();
+                            dialog.level = choice.level.clone();
+                            dialog.options_open = false;
+                        }
+                        self.last_action = if choice.preset == "PRIVATE" {
+                            format!("share-select:{session_id}:PRIVATE")
+                        } else {
+                            format!(
+                                "share-select:{}:{}:{}",
+                                session_id, choice.preset, choice.level
+                            )
+                        };
+                    }
+                    return self.outcome(1);
                 }
-                return self.outcome(1);
+                if inside_dialog {
+                    if let Some(dialog) = &mut self.share_dialog {
+                        dialog.options_open = false;
+                    }
+                    return self.outcome(1);
+                }
+                self.share_dialog = None;
+                dismissed = true;
+            } else {
+                let (tx, ty, tw, th) = self.share_dialog_trigger_rect();
+                if x >= tx && x <= tx + tw && y >= ty && y <= ty + th {
+                    if let Some(dialog) = &mut self.share_dialog {
+                        dialog.options_open = true;
+                    }
+                    return self.outcome(1);
+                }
+                let (copy, done) = self.share_footer_rects();
+                if Self::rect_contains(copy, x, y) {
+                    let session_id = self
+                        .share_dialog
+                        .as_ref()
+                        .map(|dialog| dialog.session_id.clone())
+                        .unwrap_or_default();
+                    self.last_action = format!("share-copy:{session_id}");
+                    return self.outcome(1);
+                }
+                if Self::rect_contains(done, x, y) {
+                    self.share_dialog = None;
+                    return self.outcome(1);
+                }
+                if inside_dialog {
+                    return self.outcome(1);
+                }
+                self.share_dialog = None;
+                dismissed = true;
             }
-            self.share_menu = None;
-            dismissed = true;
         }
         // Round 7: the open row menu routes like the control menus — an
         // option hit executes, an outside tap closes and keeps going.
@@ -1279,10 +1359,12 @@ impl AppInteractions {
         changed
     }
 
-    /// Flag 4 — open the chat share menu with `getSessionSharingState`'s
-    /// result. The write levels ride along only when the session's
-    /// audience may collaborate.
-    pub fn open_share_menu(&mut self, state_json: String) -> bool {
+    /// Flag 4 — open the share surface with `getSessionSharingState`'s
+    /// result. Round 14: React's SessionShareView as a modal — the
+    /// loaded sharing state, the General access select (closed), the
+    /// copy-link flip reset. A private session normalizes its level to
+    /// READ (it has no audience).
+    pub fn open_share_dialog(&mut self, state_json: String) -> bool {
         let Ok(value) = serde_json::from_str::<Value>(&state_json) else {
             return false;
         };
@@ -1299,52 +1381,144 @@ impl AppInteractions {
             .pointer("/sharing/preset")
             .and_then(Value::as_str)
             .unwrap_or("PRIVATE")
+            .trim()
             .to_string();
+        let level = match value.pointer("/sharing/level").and_then(Value::as_str) {
+            Some(level) if !level.trim().is_empty() => level.trim().to_string(),
+            _ => "READ".to_string(),
+        };
         let can_collaborate = value
             .get("canCollaborate")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let mut options = vec![
-            ShareOption {
-                label: "Private".to_string(),
-                preset: "PRIVATE".to_string(),
-                level: String::new(),
-            },
-            ShareOption {
-                label: "Project (read)".to_string(),
+        let owner_name = value
+            .pointer("/owner/name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let owner_email = value
+            .pointer("/owner/email")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        self.share_dialog = Some(ShareDialog {
+            session_id,
+            preset,
+            level,
+            can_collaborate,
+            owner_name,
+            owner_email,
+            options_open: false,
+            copied: false,
+        });
+        self.last_action = "share-dialog-open".to_string();
+        true
+    }
+
+    /// Round 14: the copy-link button's flip — the glue writes the
+    /// clipboard and reports back; React reverts after two seconds.
+    pub fn set_share_link_copied(&mut self, copied: bool) -> bool {
+        let Some(dialog) = self.share_dialog.as_mut() else {
+            return false;
+        };
+        let changed = dialog.copied != copied;
+        dialog.copied = copied;
+        changed
+    }
+
+    /// Round 14: the instance's self-serve mode — the ORG copy's source.
+    /// Returns whether the mode changed (the glue re-presents when it
+    /// did).
+    pub fn set_self_serve_mode(&mut self, self_serve: bool) -> bool {
+        let changed = self.self_serve != self_serve;
+        self.self_serve = self_serve;
+        changed
+    }
+
+    /// React's buildGeneralAccessChoices, ported for the home surface
+    /// (hasProject is false there — the project rows only ride a
+    /// PROJECT-preset current state, which the home list never serves).
+    fn share_choices(&self) -> Vec<ShareChoice> {
+        let Some(dialog) = &self.share_dialog else {
+            return Vec::new();
+        };
+        let can = dialog.can_collaborate;
+        let current_preset = dialog.preset.as_str();
+        let current_level = dialog.level.as_str();
+        let include_project = current_preset == "PROJECT";
+        let show_write =
+            |preset: &str| can || (current_preset == preset && current_level == "WRITE");
+        let (org_view, org_chat) = if self.self_serve {
+            (
+                (
+                    "Anyone with the link can view",
+                    "Anyone signed in with the link can view this session.",
+                ),
+                (
+                    "Anyone with the link can chat",
+                    "Anyone signed in with the link can view and send messages.",
+                ),
+            )
+        } else {
+            (
+                (
+                    "Everyone at your organization can view",
+                    "Anyone in your org can view this session and its uploads.",
+                ),
+                (
+                    "Everyone at your organization can chat",
+                    "Anyone in your org can view and send messages in this session.",
+                ),
+            )
+        };
+        let mut choices = vec![ShareChoice {
+            value: "PRIVATE:READ".to_string(),
+            preset: "PRIVATE".to_string(),
+            level: "READ".to_string(),
+            label: "Private".to_string(),
+            description: "Only you can access this session.".to_string(),
+            disabled: false,
+        }];
+        if include_project {
+            choices.push(ShareChoice {
+                value: "PROJECT:READ".to_string(),
                 preset: "PROJECT".to_string(),
                 level: "READ".to_string(),
-            },
-        ];
-        if can_collaborate {
-            options.push(ShareOption {
-                label: "Project (write)".to_string(),
-                preset: "PROJECT".to_string(),
-                level: "WRITE".to_string(),
+                label: "Project members can view".to_string(),
+                description: "Project members can view this session and its uploads.".to_string(),
+                disabled: false,
             });
+            if show_write("PROJECT") {
+                choices.push(ShareChoice {
+                    value: "PROJECT:WRITE".to_string(),
+                    preset: "PROJECT".to_string(),
+                    level: "WRITE".to_string(),
+                    label: "Project members can chat".to_string(),
+                    description: "Project members can view and send messages in this session."
+                        .to_string(),
+                    disabled: !can,
+                });
+            }
         }
-        options.push(ShareOption {
-            label: "Anyone (read)".to_string(),
+        choices.push(ShareChoice {
+            value: "ORG:READ".to_string(),
             preset: "ORG".to_string(),
             level: "READ".to_string(),
+            label: org_view.0.to_string(),
+            description: org_view.1.to_string(),
+            disabled: false,
         });
-        if can_collaborate {
-            options.push(ShareOption {
-                label: "Anyone (write)".to_string(),
+        if show_write("ORG") {
+            choices.push(ShareChoice {
+                value: "ORG:WRITE".to_string(),
                 preset: "ORG".to_string(),
                 level: "WRITE".to_string(),
+                label: org_chat.0.to_string(),
+                description: org_chat.1.to_string(),
+                disabled: !can,
             });
         }
-        // Anchor where the row menu was (this opens from its Share item).
-        let anchor = self.row_menu_anchor;
-        self.share_menu = Some(ShareMenu {
-            session_id,
-            current: preset,
-            options,
-            anchor,
-        });
-        self.last_action = "share-menu-open".to_string();
-        true
+        choices
     }
 
     /// Flag 5 — merge `getChatHistoryAction`'s interactive chats
@@ -1487,6 +1661,70 @@ impl AppInteractions {
             }
             None => Value::Null,
         };
+        // The share dialog's value, likewise built outside the big state
+        // macro (the nested json! depth would blow the recursion limit).
+        let share_dialog_json = match &self.share_dialog {
+            Some(dialog) => {
+                let (tx, ty, tw, th) = self.share_dialog_trigger_rect();
+                let current_value = format!("{}:{}", dialog.preset, dialog.level);
+                let (current_label, current_description) = self
+                    .share_choices()
+                    .into_iter()
+                    .find(|choice| choice.value == current_value)
+                    .map(|choice| (choice.label, choice.description))
+                    .unwrap_or_else(|| {
+                        (
+                            "Private".to_string(),
+                            "Only you can access this session.".to_string(),
+                        )
+                    });
+                let choices_json = self
+                    .share_choice_rects()
+                    .into_iter()
+                    .map(|(choice, (x, y, w, h))| {
+                        json!({
+                            "value": choice.value,
+                            "label": choice.label,
+                            "description": choice.description,
+                            "disabled": choice.disabled,
+                            "x": x,
+                            "y": y,
+                            "width": w,
+                            "height": h,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                let (copy, done) = self.share_footer_rects();
+                let (cx, cy, cw, ch) = copy;
+                let (fx, fy, fw, fh) = done;
+                json!({
+                    "sessionId": dialog.session_id,
+                    "preset": dialog.preset,
+                    "level": dialog.level,
+                    "canCollaborate": dialog.can_collaborate,
+                    "selfServe": self.self_serve,
+                    "optionsOpen": dialog.options_open,
+                    "copied": dialog.copied,
+                    "owner": if dialog.owner_name.is_empty() && dialog.owner_email.is_empty() {
+                        Value::Null
+                    } else {
+                        json!({"name": dialog.owner_name, "email": dialog.owner_email})
+                    },
+                    "trigger": {
+                        "label": current_label,
+                        "description": current_description,
+                        "x": tx,
+                        "y": ty,
+                        "width": tw,
+                        "height": th,
+                    },
+                    "choices": choices_json,
+                    "copyLink": {"x": cx, "y": cy, "width": cw, "height": ch},
+                    "done": {"x": fx, "y": fy, "width": fw, "height": fh},
+                })
+            }
+            None => Value::Null,
+        };
         let state = json!({
             "frame": self.spec.name,
             "focus": focus,
@@ -1576,14 +1814,7 @@ impl AppInteractions {
                         .collect()
                 }),
             "selectedModel": self.selected_model,
-            "shareMenu": match &self.share_menu {
-                Some(menu) => json!({
-                    "sessionId": menu.session_id,
-                    "current": menu.current,
-                    "options": self.share_menu_options_json(),
-                }),
-                None => Value::Null,
-            },
+            "shareDialog": share_dialog_json,
             // Round 8: the active session's kind — the glue routes
             // submits and stops by it (interactive vs v0 background).
             "activeSessionKind": self
@@ -2172,8 +2403,8 @@ impl AppInteractions {
             delete_dialog: None,
             model_options: None,
             selected_model: "auto".to_string(),
-            share_menu: None,
-            row_menu_anchor: (120.0, 360.0),
+            share_dialog: None,
+            self_serve: false,
         }
     }
 }
@@ -2460,68 +2691,50 @@ impl AppInteractions {
             .map(|(label, _, _, _, _)| label)
     }
 
-    // ── Round 8 internals: the share card + the search results panel ─────
+    // ── Round 14 internals: the share dialog + the search results panel ──
 
-    /// The share card's rect, anchored where the row menu was, clamped in
-    /// frame — the same card idiom as the row menu.
-    fn share_menu_box(&self) -> (f64, f64, f64, f64) {
-        let width = 180.0;
-        let height = self
-            .share_menu
-            .as_ref()
-            .map(|menu| menu.options.len() as f64 * MENU_ROW_HEIGHT + 12.0)
-            .unwrap_or(64.0);
-        let sidebar = self.spec.sidebar_width;
-        let max_x = if sidebar > 0.0 {
-            (sidebar - width - 8.0).max(8.0)
-        } else {
-            (self.spec.width - width - 8.0).max(8.0)
-        };
-        let Some(menu) = &self.share_menu else {
-            return (0.0, 0.0, width, height);
-        };
-        let x = menu.anchor.0.clamp(8.0, max_x);
-        let y = menu
-            .anchor
-            .1
-            .clamp(8.0, (self.spec.height - height - 8.0).max(8.0));
+    /// React's modal rect: max-w-lg (512px), centered in the frame.
+    fn share_dialog_box(&self) -> (f64, f64, f64, f64) {
+        let (width, height) = (512.0, 250.0);
+        let x = ((self.spec.width - width) / 2.0).max(8.0);
+        let y = ((self.spec.height - height) / 2.0).max(8.0);
         (x, y, width, height)
     }
 
-    /// The share card's option rects (frame coordinates).
-    fn share_menu_option_rects(&self) -> Vec<(String, String, String, f64, f64, f64, f64)> {
-        let (bx, by, bw, _) = self.share_menu_box();
-        self.share_menu
-            .as_ref()
-            .map(|menu| {
-                menu.options
-                    .iter()
-                    .enumerate()
-                    .map(|(i, option)| {
-                        (
-                            option.label.clone(),
-                            option.preset.clone(),
-                            option.level.clone(),
-                            bx,
-                            by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
-                            bw,
-                            MENU_ROW_HEIGHT,
-                        )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+    /// The General access select's trigger row (the current choice).
+    fn share_dialog_trigger_rect(&self) -> Rect {
+        let (dx, dy, dw, _) = self.share_dialog_box();
+        (dx + 24.0, dy + 106.0, dw - 48.0, 68.0)
     }
 
-    fn share_menu_option_at(&self, x: f64, y: f64) -> Option<(String, String, String)> {
-        self.share_menu_option_rects()
+    /// The select's floating choice rows — React's SelectContent, one
+    /// row per choice below the trigger.
+    fn share_choice_rects(&self) -> Vec<(ShareChoice, Rect)> {
+        let (tx, ty, tw, _) = self.share_dialog_trigger_rect();
+        self.share_choices()
             .into_iter()
-            .find(|(_, _, _, ox, oy, ow, oh)| x >= *ox && x <= ox + ow && y >= *oy && y <= oy + oh)
-            .map(|(label, preset, level, _, _, _, _)| (label, preset, level))
+            .enumerate()
+            .map(|(i, choice)| (choice, (tx, ty + 68.0 + 4.0 + i as f64 * 56.0, tw, 56.0)))
+            .collect()
     }
 
-    /// The search results panel's row rects (frame coordinates) — under
-    /// the open search box, donor-row pitch, capped at the adopted rows.
+    fn share_choice_at(&self, x: f64, y: f64) -> Option<(ShareChoice, Rect)> {
+        self.share_choice_rects()
+            .into_iter()
+            .find(|(_, (rx, ry, rw, rh))| x >= *rx && x <= rx + rw && y >= *ry && y <= ry + rh)
+    }
+
+    /// The footer: Copy link at the left (React's mr-auto), Done at the
+    /// right.
+    fn share_footer_rects(&self) -> (Rect, Rect) {
+        let (dx, dy, dw, _) = self.share_dialog_box();
+        let footer_y = dy + 190.0;
+        (
+            (dx + 24.0, footer_y, 110.0, 36.0),
+            (dx + dw - 24.0 - 80.0, footer_y, 80.0, 36.0),
+        )
+    }
+
     fn search_result_rects(&self) -> Vec<(f64, f64, f64, f64)> {
         if !self.search_open || self.search_results.is_empty() {
             return Vec::new();
@@ -2561,16 +2774,6 @@ impl AppInteractions {
         self.row_menu_option_rects()
             .into_iter()
             .map(|(label, x, y, w, h)| json!({"label": label, "x": x, "y": y, "width": w, "height": h}))
-            .collect()
-    }
-
-    /// The share card's options with rects, for ui_state (harness clicks).
-    fn share_menu_options_json(&self) -> Vec<Value> {
-        self.share_menu_option_rects()
-            .into_iter()
-            .map(|(label, _, _, x, y, w, h)| {
-                json!({"label": label, "x": x, "y": y, "width": w, "height": h})
-            })
             .collect()
     }
 
@@ -2714,7 +2917,6 @@ impl AppInteractions {
             return;
         };
         let id = menu.session_id;
-        self.row_menu_anchor = menu.anchor;
         match option {
             "Rename" => {
                 let draft = self
@@ -3843,64 +4045,220 @@ impl AppInteractions {
             }
         }
 
-        // Round 8: the chat share card — the same card idiom, options in
-        // the menu text style, the current preset's row ringed.
-        if self.share_menu.is_some() {
-            let (bx, by, bw, bh) = self.share_menu_box();
+        // Round 14: the share dialog — React's SessionShareView built
+        // from React's UI (no compiled modal donor): the centered card,
+        // the framing copy, the General access trigger row, the select's
+        // floating choice rows (the current choice's row rings, disabled
+        // rows in muted ink), and the Copy link + Done footer. React's
+        // choice icons are not in the compiled capture — the interim
+        // paints the labeled rows without them (deviation documented;
+        // the glyphs are reported for the icon-asset lane).
+        if let Some(dialog) = self.share_dialog.clone() {
+            let (dx, dy, dw, dh) = self.share_dialog_box();
             nodes.push(SceneNode::Shadow {
-                x: bx,
-                y: by,
-                width: bw,
-                height: bh,
-                radius: 10.0,
+                x: dx,
+                y: dy,
+                width: dw,
+                height: dh,
+                radius: 16.0,
                 color_rgba: COLOR_SHADOW,
                 offset_x: 0.0,
-                offset_y: 6.0,
-                blur_radius: 24.0,
+                offset_y: 8.0,
+                blur_radius: 32.0,
                 spread: 0.0,
-                z_index: Z_OVERLAY + 70,
+                z_index: Z_DIALOG_BAND,
             });
             nodes.push(rounded(
-                bx,
-                by,
-                bw,
-                bh,
-                10.0,
+                dx,
+                dy,
+                dw,
+                dh,
+                16.0,
                 COLOR_WHITE,
                 Rgba::TRANSPARENT,
                 0.0,
-                Z_OVERLAY + 71,
+                Z_DIALOG_BAND + 1,
             ));
-            for (label, preset, _level, ox, oy, ow, _) in self.share_menu_option_rects() {
-                nodes.push(text_node(
-                    &label,
-                    ox + 16.0,
-                    oy + 7.0,
-                    BUBBLE_FONT,
-                    COLOR_TEXT,
-                    Z_OVERLAY + 72,
-                    Some(ow - 32.0),
+            nodes.push(text_node(
+                "Share session",
+                dx + 24.0,
+                dy + 24.0,
+                16.0,
+                COLOR_TEXT,
+                Z_DIALOG_BAND + 2,
+                Some(dw - 48.0),
+            ));
+            nodes.push(text_node(
+                "Choose who can access this session and what they can do.",
+                dx + 24.0,
+                dy + 50.0,
+                13.0,
+                COLOR_MUTED,
+                Z_DIALOG_BAND + 2,
+                Some(dw - 48.0),
+            ));
+            nodes.push(text_node(
+                "General access",
+                dx + 24.0,
+                dy + 86.0,
+                13.0,
+                COLOR_TEXT,
+                Z_DIALOG_BAND + 2,
+                Some(dw - 48.0),
+            ));
+            let (tx, ty, tw, th) = self.share_dialog_trigger_rect();
+            let current_value = format!("{}:{}", dialog.preset, dialog.level);
+            let current = self
+                .share_choices()
+                .into_iter()
+                .find(|choice| choice.value == current_value);
+            let (current_label, current_description) = current
+                .map(|choice| (choice.label, choice.description))
+                .unwrap_or_else(|| {
+                    (
+                        "Private".to_string(),
+                        "Only you can access this session.".to_string(),
+                    )
+                });
+            nodes.push(rounded(
+                tx,
+                ty,
+                tw,
+                th,
+                12.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                Z_DIALOG_BAND + 3,
+            ));
+            nodes.push(text_node(
+                &current_label,
+                tx + 16.0,
+                ty + 12.0,
+                13.0,
+                COLOR_TEXT,
+                Z_DIALOG_BAND + 4,
+                Some(tw - 32.0),
+            ));
+            nodes.push(text_node(
+                &current_description,
+                tx + 16.0,
+                ty + 34.0,
+                11.0,
+                COLOR_MUTED,
+                Z_DIALOG_BAND + 4,
+                Some(tw - 32.0),
+            ));
+            if dialog.options_open {
+                let (ddx, _, ddw, _) = self.share_dialog_trigger_rect();
+                let drop_y = ty + th + 4.0;
+                let drop_height = self.share_choices().len() as f64 * 56.0 + 8.0;
+                nodes.push(SceneNode::Shadow {
+                    x: ddx,
+                    y: drop_y,
+                    width: ddw,
+                    height: drop_height,
+                    radius: 12.0,
+                    color_rgba: COLOR_SHADOW,
+                    offset_x: 0.0,
+                    offset_y: 4.0,
+                    blur_radius: 16.0,
+                    spread: 0.0,
+                    z_index: Z_DIALOG_BAND + 5,
+                });
+                nodes.push(rounded(
+                    ddx,
+                    drop_y,
+                    ddw,
+                    drop_height,
+                    12.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_DIALOG_BAND + 6,
                 ));
-                // The current preset's row carries a ring, not a check.
-                let current = self
-                    .share_menu
-                    .as_ref()
-                    .map(|menu| menu.current == preset)
-                    .unwrap_or(false);
-                if current {
-                    nodes.push(rounded(
-                        ox + 2.0,
-                        oy + 2.0,
-                        ow - 4.0,
-                        MENU_ROW_HEIGHT - 4.0,
-                        6.0,
-                        COLOR_ROW_FILL,
-                        Rgba::TRANSPARENT,
-                        0.0,
-                        Z_OVERLAY + 73,
+                for (choice, (rx, ry, rw, rh)) in self.share_choice_rects() {
+                    let is_current = choice.value == current_value;
+                    if is_current {
+                        nodes.push(rounded(
+                            rx + 4.0,
+                            ry + 4.0,
+                            rw - 8.0,
+                            rh - 8.0,
+                            8.0,
+                            COLOR_ROW_FILL,
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            Z_DIALOG_BAND + 7,
+                        ));
+                    }
+                    nodes.push(text_node(
+                        &choice.label,
+                        rx + 16.0,
+                        ry + 10.0,
+                        13.0,
+                        if choice.disabled {
+                            COLOR_MUTED
+                        } else {
+                            COLOR_TEXT
+                        },
+                        Z_DIALOG_BAND + 8,
+                        Some(rw - 32.0),
+                    ));
+                    nodes.push(text_node(
+                        &choice.description,
+                        rx + 16.0,
+                        ry + 30.0,
+                        11.0,
+                        COLOR_MUTED,
+                        Z_DIALOG_BAND + 8,
+                        Some(rw - 32.0),
                     ));
                 }
             }
+            let (copy, done) = self.share_footer_rects();
+            let (cx, cy, cw, ch) = copy;
+            nodes.push(rounded(
+                cx,
+                cy,
+                cw,
+                ch,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                Z_DIALOG_BAND + 3,
+            ));
+            nodes.push(text_node(
+                if dialog.copied { "Copied" } else { "Copy link" },
+                cx + 12.0,
+                cy + 10.0,
+                13.0,
+                COLOR_TEXT,
+                Z_DIALOG_BAND + 4,
+                Some(cw - 24.0),
+            ));
+            let (fx, fy, fw, fh) = done;
+            nodes.push(rounded(
+                fx,
+                fy,
+                fw,
+                fh,
+                8.0,
+                COLOR_TEXT,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_DIALOG_BAND + 3,
+            ));
+            nodes.push(text_node(
+                "Done",
+                fx + 12.0,
+                fy + 10.0,
+                13.0,
+                COLOR_WHITE,
+                Z_DIALOG_BAND + 4,
+                Some(fw - 24.0),
+            ));
         }
 
         // Round 12: the Add-to-project card — the row menu's card idiom
