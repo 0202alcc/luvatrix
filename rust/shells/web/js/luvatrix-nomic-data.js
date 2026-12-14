@@ -315,6 +315,7 @@ function wireCoreUse(interactions, presentComposed) {
     row: null,
     rowDelete: null,
     rename: null,
+    pdfOpenFull: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -497,6 +498,21 @@ function wireCoreUse(interactions, presentComposed) {
       if (session?.id) {
         void openSession(session.id);
       }
+    }
+    // PDF phase 3 (Lane A): the pages screen's "Open full viewer"
+    // affordance publishes pdf-open-full — the full React viewer is NOT
+    // rebuilt in the shell; the link opens the document's drive-next
+    // viewer page (/drive/<fileId>) in a NEW tab (the React app's own
+    // new-tab rule), so the shell's session keeps running behind it.
+    const pdfOpenFull = state.selection?.["pdf-open-full"];
+    if (pdfOpenFull && pdfOpenFull !== seen.pdfOpenFull) {
+      seen.pdfOpenFull = pdfOpenFull;
+      stats().pdfViewerOpens = (stats().pdfViewerOpens ?? 0) + 1;
+      globalThis.open(
+        `/drive/${encodeURIComponent(pdfOpenFull)}`,
+        "_blank",
+        "noopener",
+      );
     }
     // Round 7: the row menu's Delete intent — v0 delete_agent, then the
     // authoritative refetch repaints (a failed delete keeps the row).

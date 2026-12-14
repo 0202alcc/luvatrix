@@ -473,7 +473,10 @@ struct RenderedPage {
 /// (fileVersionId), the page count the viewer paginates over, and the
 /// permission view (`full` / `blur`) the route gates on. Rendered pages
 /// upsert by page number: a zoom re-render replaces its page, untouched
-/// pages stay.
+/// pages stay. `open` is the data-driven surface state: the file-info
+/// adopt IS the open intent, so the landing document opens the pages
+/// screen (the producer decides what to view; the data decides when the
+/// surface appears — the tag-detail pattern).
 #[derive(Clone)]
 struct PdfDocument {
     file_id: String,
@@ -481,6 +484,7 @@ struct PdfDocument {
     file_version_id: String,
     page_count: Option<u64>,
     view: Option<String>,
+    open: bool,
     pages: Vec<RenderedPage>,
 }
 
@@ -890,6 +894,7 @@ impl AppInteractions {
                     "fileVersionId": pdf.file_version_id,
                     "pageCount": pdf.page_count,
                     "view": pdf.view,
+                    "open": pdf.open,
                     "pages": pdf
                         .pages
                         .iter()
@@ -1781,6 +1786,9 @@ impl AppInteractions {
             file_version_id: parsed.file_version_id,
             page_count: parsed.page_count,
             view: parsed.view,
+            // The adopt IS the open intent: the fetch happened because a
+            // producer asked to view this document.
+            open: true,
             pages: pages_kept,
         };
         let changed = match &self.pdf {
@@ -1790,6 +1798,7 @@ impl AppInteractions {
                     || existing.file_version_id != next.file_version_id
                     || existing.page_count != next.page_count
                     || existing.view != next.view
+                    || !existing.open
             }
             None => true,
         };

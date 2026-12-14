@@ -2855,3 +2855,39 @@ fn pdf_data_leaves_the_at_rest_frame_untouched() {
         }
     }
 }
+
+// ── PDF viewer phase 3 (Lane A): the data-driven open ───────────────────────
+// The pages screen opens when its data lands: the file-info adopt IS the
+// open intent (the producer — the future Drive row tap — fetches, and the
+// landing document opens the surface). The open flag rides the pdf object,
+// not a shared screen vocabulary.
+
+#[test]
+fn file_info_opens_the_pdf_screen() {
+    let mut d = desktop();
+    assert!(!state(&mut d)["pdf"]["open"].as_bool().unwrap_or(false));
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    assert_eq!(
+        state(&mut d)["pdf"]["open"],
+        true,
+        "the landing document opens the pages screen"
+    );
+}
+
+#[test]
+fn file_info_for_another_document_switches_the_open_screen() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the first document opens");
+    d.apply_file_info_native("f-2", &file_info_envelope().replace("fv-1", "fv-9"))
+        .expect("the second document opens");
+    let s = state(&mut d);
+    let pdf = s["pdf"].as_object().unwrap();
+    assert_eq!(
+        pdf["fileId"], "f-2",
+        "the newest fetch is the open document"
+    );
+    assert_eq!(pdf["fileVersionId"], "fv-9");
+    assert_eq!(pdf["open"], true);
+}

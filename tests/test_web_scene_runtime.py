@@ -494,6 +494,33 @@ def test_data_bridge_carries_the_pdf_render_pages_lane():
     ), "the lane rides the shared reAuth on a 401"
 
 
+def test_glue_opens_the_full_react_viewer_for_the_pdf_link():
+    """PDF viewer phase 3 (Lane A): the full React viewer is NOT rebuilt —
+    the shell links out. The core-use observer watches the
+    ``pdf-open-full`` selection the pages screen's link affordance
+    publishes and opens the document's drive-next viewer page
+    (``/drive/<fileId>``) in a NEW TAB (the React app's own new-tab rule
+    for viewer-adjacent surfaces), so the shell's session keeps running
+    behind it (grep gate over the shipped source; the tap that publishes
+    the selection is pinned by the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        'selection?.["pdf-open-full"]' in bridge
+    ), "the observer watches the link affordance's selection"
+    assert re.search(
+        r"pdf-open-full[\s\S]{0,400}?/drive/", bridge
+    ), "the link opens the document's drive-next viewer page"
+    assert re.search(
+        r'open\(\s*`/drive/\$\{encodeURIComponent\(', bridge
+    ), "the fileId rides the URL encoded"
+    assert '"_blank"' in bridge and '"noopener"' in bridge, (
+        "a new tab with noopener: the React viewer opens beside the shell, "
+        "never replacing it"
+    )
+
+
 def test_build_web_rust_mode_ships_fonts_from_explicit_dirs(tmp_path: Path, monkeypatch):
     """Fonts ride the FFL boundary: the Rust mode copies fonts from the
     explicit ``LUVATRIX_FONT_DIRS`` (app-embedded at build time, never
