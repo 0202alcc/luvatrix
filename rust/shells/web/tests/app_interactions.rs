@@ -3049,3 +3049,204 @@ fn the_sessions_rows_stay_dead_while_the_projects_screen_owns_the_region() {
     assert_eq!(outcome.last_action(), "select-project-row:0");
     assert_eq!(state(&mut d)["selectedProjectId"], "p-1");
 }
+
+// ── Projects slice 1: the project detail data layer ─────────────────────────
+// The bridge's getProjectSessions(projectId) output ({allSessions, sessions} —
+// the project provider's own load) rides into the wasm state; the detail
+// screen opens when its data lands (the same data-driven transition the tag
+// detail rides). The painted rows come from allSessions when the shape
+// carries it (React's default tab when project sharing is enabled), else
+// sessions; each session paints its title (the React card's "Untitled
+// conversation" fallback) and its relative updated stamp.
+
+fn project_detail_data() -> String {
+    r#"{
+        "allSessions": [
+            {"id": "s-1", "title": "Dam instrument readings",
+             "createdAt": "2026-12-12T10:00:00.000Z",
+             "updatedAt": "2026-12-14T03:10:00.000Z",
+             "user": {"id": "u-1", "name": "Alec", "email": "alec@nomic.ai", "image": null}},
+            {"id": "s-2", "title": null,
+             "createdAt": "2026-12-13T10:00:00.000Z",
+             "updatedAt": "2026-12-14T02:00:00.000Z",
+             "user": {"id": "u-2", "name": "Andriy", "email": "andriy@nomic.ai", "image": null}}
+        ],
+        "sessions": [
+            {"id": "s-1", "title": "Dam instrument readings",
+             "createdAt": "2026-12-12T10:00:00.000Z",
+             "updatedAt": "2026-12-14T03:10:00.000Z",
+             "user": {"id": "u-1", "name": "Alec", "email": "alec@nomic.ai", "image": null}}
+        ]
+    }"#
+    .to_string()
+}
+
+#[test]
+fn project_detail_adopts_and_opens_the_detail_screen() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    assert_eq!(state(&mut d)["screen"], "projects");
+
+    let adopted = d
+        .apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("the detail adopts");
+    assert_eq!(adopted, 2, "the painted source's rows adopt");
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "project-detail",
+        "the detail screen opens when its data lands"
+    );
+    let detail = &s["projectDetail"];
+    assert_eq!(detail["id"], "p-1", "the detail carries the selected project");
+    let sessions = detail["sessions"].as_array().expect("the detail sessions");
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[0]["id"], "s-1");
+    assert_eq!(sessions[0]["title"], "Dam instrument readings");
+    assert_eq!(
+        sessions[1]["title"], "Untitled conversation",
+        "the React card's fallback carries untitled chats"
+    );
+    assert_eq!(sessions[0]["updatedStamp"], "10m");
+    assert_eq!(
+        sessions[1]["updatedStamp"], "1h",
+        "02:00 against 03:20 reads 1h"
+    );
+}
+
+#[test]
+fn project_detail_paints_from_all_sessions_when_the_shape_carries_it() {
+    // allSessions is the React default tab when project sharing is on; the
+    // sessions key stays the fallback for shapes without it.
+    let mut d = desktop();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("adopt");
+    let s = state(&mut d);
+    assert_eq!(
+        s["projectDetail"]["sessions"].as_array().unwrap().len(),
+        2,
+        "the all-sessions source (2 rows) paints, not the mine scope (1 row)"
+    );
+
+    let mine_only = r#"{"sessions": [{"id": "s-9", "title": "Only mine",
+        "updatedAt": "2026-12-14T03:00:00.000Z"}]}"#.to_string();
+    let mut d2 = desktop();
+    d2.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d2, "home-pill", "Projects");
+    let rect = d2.control_rect("past-rows".to_string()).unwrap();
+    d2.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d2.apply_project_detail_native(&mine_only, NOW_MS)
+        .expect("adopt");
+    let s = state(&mut d2);
+    let sessions = s["projectDetail"]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["title"], "Only mine");
+}
+
+#[test]
+fn project_detail_skips_unrenderable_sessions_and_keeps_the_rest() {
+    let mut d = desktop();
+    let json = r#"{
+        "allSessions": [
+            {"title": "No id", "updatedAt": "2026-12-14T03:00:00.000Z"},
+            {"id": "s-ok", "title": "Good row", "updatedAt": "2026-12-14T03:00:00.000Z"},
+            {"id": "", "title": "Blank id"},
+            {"id": "s-nostamp", "title": "No stamp"}
+        ]
+    }"#
+    .to_string();
+    let adopted = d
+        .apply_project_detail_native(&json, NOW_MS)
+        .expect("the shape itself parses");
+    assert_eq!(
+        adopted, 2,
+        "a session without an id, and a blank id, never render"
+    );
+    let s = state(&mut d);
+    let sessions = s["projectDetail"]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[0]["id"], "s-ok");
+    assert_eq!(
+        sessions[1]["updatedStamp"], "",
+        "a session without updatedAt publishes an empty stamp"
+    );
+}
+
+#[test]
+fn project_detail_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    assert!(d.apply_project_detail_native("{ not json", NOW_MS).is_err());
+    assert!(
+        d.apply_project_detail_native(r#"{"allSessions": "nope"}"#, NOW_MS).is_err(),
+        "neither key an array rejects"
+    );
+    assert!(
+        d.apply_project_detail_native(r#"{}"#, NOW_MS).is_err(),
+        "neither key present rejects"
+    );
+    let s = state(&mut d);
+    assert!(
+        s["projectDetail"].is_null(),
+        "a rejected envelope adopts nothing"
+    );
+}
+
+#[test]
+fn a_fresh_list_scan_clears_a_stale_selection_and_detail() {
+    // The list is the truth: a fresh scan that drops the selected project
+    // clears the selection and closes the detail (the tags selection's own
+    // rule).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("the detail adopts");
+    assert_eq!(state(&mut d)["screen"], "project-detail");
+
+    // A fresh scan without p-1: the selection and the detail drop.
+    let fresh = r#"[{"id": "p-2", "name": "Seismic survey 2026",
+        "updatedAt": "2026-12-13T21:00:00.000Z"}]"#.to_string();
+    d.apply_projects_page_data_native(&fresh, NOW_MS)
+        .expect("the fresh scan adopts");
+    let s = state(&mut d);
+    assert!(s["selectedProjectId"].is_null(), "the dropped project deselects");
+    assert!(s["projectDetail"].is_null(), "the detail closes with it");
+    assert_eq!(
+        s["screen"], "projects",
+        "the shell falls back to the projects list, not the chat"
+    );
+}
+
+#[test]
+fn home_leaves_the_detail_for_the_chat() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("adopt");
+    assert_eq!(state(&mut d)["screen"], "project-detail");
+    menu_tap(&mut d, "home-pill", "Home");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "Home is the way back to the chat surface from anywhere"
+    );
+}

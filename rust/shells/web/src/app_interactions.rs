@@ -538,6 +538,9 @@ pub struct AppInteractions {
     /// Projects slice 1: the tapped project row's project id (the detail
     /// surface's affordance) — cleared when a fresh scan drops it.
     selected_project: Option<String>,
+    /// Projects slice 1: the adopted project detail — Some while the
+    /// detail sub-screen is open (the screen opens when its data lands).
+    project_detail: Option<ProjectDetail>,
     /// Compose-transient: the compiled region-label donor (desktop only —
     /// the "Past sessions" label node the projects list re-weaves while
     /// its screen owns the region).
@@ -826,7 +829,13 @@ impl AppInteractions {
             "frame": self.spec.name,
             // Projects slice 1: the shell's screen — the projects area's
             // destination owns the surface while it is open.
-            "screen": if self.projects_screen { "projects" } else { "chat" },
+            "screen": if self.project_detail.is_some() {
+                "project-detail"
+            } else if self.projects_screen {
+                "projects"
+            } else {
+                "chat"
+            },
             "focus": focus,
             // The observable blink phase (harness surface): true only
             // while focused AND in the blink's on phase.
@@ -899,6 +908,23 @@ impl AppInteractions {
             // Projects slice 1: the tapped project row's id (the detail
             // surface's affordance).
             "selectedProjectId": self.selected_project,
+            // Projects slice 1: the adopted project detail (null until the
+            // detail's data lands).
+            "projectDetail": match &self.project_detail {
+                Some(detail) => json!({
+                    "id": self.selected_project,
+                    "sessions": detail
+                        .sessions
+                        .iter()
+                        .map(|s| json!({
+                            "id": s.id,
+                            "title": s.title,
+                            "updatedStamp": s.updated_stamp,
+                        }))
+                        .collect::<Vec<_>>(),
+                }),
+                None => Value::Null,
+            },
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
             "rowMenu": match &self.row_menu {
                 Some(menu) => json!({
@@ -1124,6 +1150,19 @@ impl AppInteractions {
         now_ms: f64,
     ) -> Result<u32, JsValue> {
         self.apply_projects_page_data_core(&projects_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Projects slice 1: adopt one project's detail (the bridge's
+    /// getProjectSessions(projectId) output). The detail screen opens when
+    /// its data lands — the same data-driven transition the tag detail
+    /// rides. Returns the painted session count.
+    pub fn apply_project_detail(
+        &mut self,
+        detail_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_project_detail_core(&detail_json, now_ms)
             .map_err(|err| JsValue::from_str(&err))
     }
 
@@ -1491,6 +1530,7 @@ impl AppInteractions {
             projects: Vec::new(),
             projects_screen: false,
             selected_project: None,
+            project_detail: None,
             region_label_donor: None,
         }
     }
@@ -1518,6 +1558,16 @@ impl AppInteractions {
     /// The conversation envelope parse with plain error text.
     pub fn apply_conversation_native(&mut self, conversation_json: &str) -> Result<u32, String> {
         self.apply_conversation_core(conversation_json)
+    }
+
+    /// The project detail parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_project_detail_native(
+        &mut self,
+        detail_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_project_detail_core(detail_json, now_ms)
     }
 
     /// The projects-page parse with plain error text, for the native
@@ -1767,6 +1817,40 @@ impl AppInteractions {
                 member_count: row.member_count,
             })
             .collect();
+        // The list is the truth: a fresh scan that drops the selected
+        // project clears the selection and closes the detail (the tags
+        // selection's own rule).
+        if let Some(selected) = &self.selected_project {
+            if !self.projects.iter().any(|p| &p.id == selected) {
+                self.selected_project = None;
+                self.project_detail = None;
+            }
+        }
+        Ok(count)
+    }
+
+    /// The portable core behind `apply_project_detail` (String errors).
+    fn apply_project_detail_core(
+        &mut self,
+        detail_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        let parsed = parse_project_detail(detail_json)?;
+        let count = parsed.len() as u32;
+        self.project_detail = Some(ProjectDetail {
+            sessions: parsed
+                .into_iter()
+                .map(|row| ProjectSessionRow {
+                    id: row.id,
+                    title: row.title,
+                    updated_stamp: row
+                        .updated_at
+                        .as_deref()
+                        .map(|at| relative_time_from_ms(at, now_ms))
+                        .unwrap_or_default(),
+                })
+                .collect(),
+        });
         Ok(count)
     }
 
@@ -1903,9 +1987,15 @@ impl AppInteractions {
         // Home returns to the chat surface. State first; the paint follows.
         if id == "home-pill" && option == "Projects" {
             self.projects_screen = true;
+            self.project_detail = None;
         }
         if id == "home-pill" && option == "Home" {
             self.projects_screen = false;
+            self.project_detail = None;
+        }
+        if id == "hamburger" && option == "New chat" {
+            self.projects_screen = false;
+            self.project_detail = None;
         }
         self.ring = Some(menu_index);
         self.last_action = format!("menu-select:{id}:{option}");
@@ -1957,6 +2047,7 @@ impl AppInteractions {
                     // Projects slice 1: a new session navigates back into
                     // the chat surface, wherever the viewer was.
                     self.projects_screen = false;
+                    self.project_detail = None;
                     self.text = String::new();
                     self.focus = true;
                 }
@@ -3432,4 +3523,70 @@ fn capture_region_label_donor(
         }
         _ => None,
     })
+}
+
+// ── Projects slice 1: the project detail ────────────────────────────────────
+// The detail lane's data is the project provider's own load shape
+// ({allSessions, sessions} — the getProjectSessions action's output). The
+// painted rows come from allSessions when the shape carries it (the React
+// default tab when project sharing is enabled), else sessions.
+
+/// One session in an open project's detail.
+#[derive(Clone)]
+struct ProjectSessionRow {
+    id: String,
+    title: String,
+    updated_stamp: String,
+}
+
+/// The adopted detail: the open project's sessions (the painted source).
+#[derive(Clone)]
+struct ProjectDetail {
+    sessions: Vec<ProjectSessionRow>,
+}
+
+fn parse_project_detail(json: &str) -> Result<Vec<ParsedProjectSession>, String> {
+    let value: Value =
+        serde_json::from_str(json).map_err(|err| format!("project detail envelope: {err}"))?;
+    // The painted source: allSessions when the shape carries it as an
+    // array (the React default tab when project sharing is on), else
+    // sessions. Neither present (or neither an array) rejects — a shape
+    // the action never produces is never invented into rows.
+    let rows = value
+        .get("allSessions")
+        .filter(|v| v.is_array())
+        .or_else(|| value.get("sessions").filter(|v| v.is_array()))
+        .and_then(Value::as_array)
+        .ok_or_else(|| "project detail envelope: no sessions array".to_string())?;
+    let parsed = rows
+        .iter()
+        .filter_map(|row| {
+            let id = row.get("id").and_then(Value::as_str)?;
+            if id.trim().is_empty() {
+                return None;
+            }
+            // The React card's own fallback: `session.title ||
+            // 'Untitled conversation'`.
+            let title = row
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .unwrap_or("Untitled conversation")
+                .to_string();
+            let updated_at = row
+                .get("updatedAt")
+                .and_then(Value::as_str)
+                .filter(|u| !u.trim().is_empty())
+                .map(str::to_string);
+            Some(ParsedProjectSession { id: id.to_string(), title, updated_at })
+        })
+        .collect();
+    Ok(parsed)
+}
+
+struct ParsedProjectSession {
+    id: String,
+    title: String,
+    updated_at: Option<String>,
 }
