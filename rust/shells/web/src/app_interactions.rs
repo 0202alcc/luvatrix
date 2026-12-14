@@ -457,6 +457,16 @@ struct RenameEdit {
     draft: String,
 }
 
+/// Drive slice 2: the open drive row menu — the file id (never the index:
+/// the list can refetch underneath an open menu, and the row resolves by
+/// id), the anchor point, and the delete confirmation step (React's
+/// ConfirmationDialog semantics, the menu idiom's shape).
+struct DriveRowMenu {
+    file_id: String,
+    anchor: (f64, f64),
+    confirming_delete: bool,
+}
+
 /// The row menu's options, in paint order.
 const ROW_MENU_OPTIONS: &[&str] = &["Rename", "Delete"];
 
@@ -565,6 +575,9 @@ pub struct AppInteractions {
     /// from the invoker's getPersonalUploadsFolderId read (the React
     /// provider's own mount-time fetch); an empty id clears.
     personal_uploads_folder_id: Option<String>,
+    /// Drive slice 2: the open drive row menu (the file id + the anchor
+    /// point + the delete-confirm step).
+    drive_row_menu: Option<DriveRowMenu>,
     /// Drive slice 1: the pending full-viewer request (the PDF lane's
     /// producer contract) — {fileId, seq} with the state's monotonic
     /// counter; deliberately NOT a selection key, so a re-tap of the same
@@ -815,6 +828,39 @@ impl AppInteractions {
         }
     }
 
+    /// Open or drive the drive row menu (React's FileListRowActionMenu,
+    /// the sessions row menu's card idiom): the first call opens the menu
+    /// anchored at the point when a drive row is there; a follow-up call
+    /// taps an option (or confirms/cancels the delete step) or closes.
+    /// No-op when the drive list doesn't own the region.
+    pub fn drive_row_menu(&mut self, x: f64, y: f64) -> TapOutcome {
+        if self.drive_row_menu.is_some() {
+            if let Some(option) = self.drive_menu_option_at(x, y) {
+                self.execute_drive_menu_option(&option);
+                return self.outcome(1);
+            }
+            self.drive_row_menu = None;
+            self.last_action = "drive-menu-close".to_string();
+            return self.outcome(1);
+        }
+        if !self.drive_screen || self.drive_file.is_some() {
+            return self.outcome(0);
+        }
+        match self.drive_row_index_at(x, y) {
+            Some(index) => {
+                let file_id = self.drive_rows[index].id.clone();
+                self.drive_row_menu = Some(DriveRowMenu {
+                    file_id,
+                    anchor: (x, y),
+                    confirming_delete: false,
+                });
+                self.last_action = "drive-menu-open".to_string();
+                self.outcome(1)
+            }
+            None => self.outcome(0),
+        }
+    }
+
     /// Cancel the open rename (Escape / blur / an empty commit). The row
     /// keeps its title; the commit observable stays null. A no-op when
     /// nothing renames.
@@ -957,6 +1003,9 @@ impl AppInteractions {
                     if let Some(service) = &row.source_service {
                         json["source"] = Value::from(service.clone());
                     }
+                    if let Some(url) = &row.source_url {
+                        json["sourceUrl"] = Value::from(url.clone());
+                    }
                     if let Some(download) = row.download {
                         json["download"] = Value::from(download.as_str());
                     }
@@ -1071,6 +1120,15 @@ impl AppInteractions {
                 Some(request) => json!({
                     "fileId": request.file_id,
                     "seq": request.seq,
+                }),
+                None => Value::Null,
+            },
+            // Drive slice 2: the open drive row menu (the file id + the
+            // gated option rects, the harness's click targets).
+            "driveRowMenu": match &self.drive_row_menu {
+                Some(menu) => json!({
+                    "fileId": menu.file_id,
+                    "options": self.drive_menu_options_json(),
                 }),
                 None => Value::Null,
             },
@@ -1689,6 +1747,7 @@ impl AppInteractions {
             drive_nav: None,
             drive_seq: 0,
             personal_uploads_folder_id: None,
+            drive_row_menu: None,
             pdf_request: None,
             pdf_seq: 0,
         }
@@ -2016,7 +2075,9 @@ impl AppInteractions {
                 download: row.download,
                 creator: row.creator,
                 source_service: row.source_service,
+                source_url: row.source_url,
                 status: row.status,
+                indexing_failed: row.indexing_failed,
             })
             .collect();
         self.drive_ancestors = page.ancestors;
@@ -2152,6 +2213,7 @@ impl AppInteractions {
             self.drive_screen = false;
             self.drive_nav = None;
             self.drive_file = None;
+            self.drive_row_menu = None;
         }
     }
 
@@ -2247,6 +2309,7 @@ impl AppInteractions {
                     self.drive_screen = false;
                     self.drive_nav = None;
                     self.drive_file = None;
+                    self.drive_row_menu = None;
                 }
                 if control.id == "drive" {
                     // Drive slice 1: the sidebar's Drive destination opens
@@ -2303,6 +2366,237 @@ impl AppInteractions {
 // ── internal: overlays and geometry ─────────────────────────────────────────
 
 impl AppInteractions {
+    /// The row's index action (React's indexActionFor): a folder always
+    /// indexes ('index'); an ingestable document reads 'relaunch' when a
+    /// badge operation FAILED, 'index' when not indexed yet, and nothing
+    /// when already indexed; a non-ingestable type offers nothing.
+    fn drive_index_action(&self, row: &DriveRow) -> Option<&'static str> {
+        if row.kind == DriveKind::Directory {
+            return Some("index");
+        }
+        let category = row.mime_type.as_deref().and_then(mime_category);
+        if !matches!(
+            category,
+            Some(MimeCategory::PagedDocument | MimeCategory::DocxLike | MimeCategory::Spreadsheet)
+        ) {
+            return None;
+        }
+        if row.indexing_failed {
+            return Some("relaunch");
+        }
+        if row.status == Some(DriveStatus::Indexed) {
+            return None;
+        }
+        Some("index")
+    }
+
+    /// The drive row index under a point, when the drive screen owns the
+    /// region and a row is there.
+    fn drive_row_index_at(&self, x: f64, y: f64) -> Option<usize> {
+        if !self.drive_screen || self.drive_file.is_some() {
+            return None;
+        }
+        let control = self.rows_control()?;
+        if !self.contains(control, x, y) {
+            return None;
+        }
+        let pitch = match control.kind {
+            Kind::Rows(pitch) => pitch,
+            _ => return None,
+        };
+        let index = ((y - control.y) / pitch).floor() as usize;
+        if index < self.drive_rows.len() {
+            Some(index)
+        } else {
+            None
+        }
+    }
+
+    /// The drive row menu's options for one row, in React's
+    /// FileListRowActionMenu order, gated by the same rules: content
+    /// gates for Open/Start session/Index, the storage+admin gates for
+    /// the manage group's Delete, and the download capability for
+    /// Download. The delete confirmation swaps the list.
+    fn drive_menu_options(&self, file_id: &str, confirming_delete: bool) -> Vec<String> {
+        if confirming_delete {
+            return vec!["Cancel".to_string(), "Delete".to_string()];
+        }
+        let Some(row) = self.drive_rows.iter().find(|row| row.id == file_id) else {
+            return Vec::new();
+        };
+        let context_ready = mime_is_context_ready(row.mime_type.as_deref().and_then(mime_category));
+        let mut options = Vec::new();
+        if row.kind == DriveKind::Directory || context_ready {
+            options.push("Open".to_string());
+        }
+        if let Some(url) = &row.source_url {
+            let service = row
+                .source_service
+                .clone()
+                .unwrap_or_else(|| "source".into());
+            let _ = url;
+            options.push(format!("Open in {service}"));
+        }
+        if matches!(
+            row.download,
+            Some(DownloadKind::Allowed) | Some(DownloadKind::Connect)
+        ) {
+            options.push("Download".to_string());
+        }
+        if row.kind == DriveKind::Directory || context_ready {
+            options.push("Start session".to_string());
+        }
+        match self.drive_index_action(row) {
+            Some("index") => options.push(
+                if row.kind == DriveKind::Directory {
+                    "Index Folder"
+                } else {
+                    "Index Document"
+                }
+                .to_string(),
+            ),
+            Some("relaunch") => options.push("Relaunch Indexing".to_string()),
+            _ => {}
+        }
+        if self.drive_row_manage(row) {
+            options.push("Delete".to_string());
+        }
+        options
+    }
+
+    /// The drive row menu's card rect, the sessions menu's own idiom,
+    /// anchored at the press point and clamped inside the frame (and the
+    /// sidebar's width band on desktop).
+    fn drive_menu_box(&self) -> (f64, f64, f64, f64) {
+        let width = 140.0;
+        let count = self
+            .drive_row_menu
+            .as_ref()
+            .map(|menu| {
+                self.drive_menu_options(&menu.file_id, menu.confirming_delete)
+                    .len()
+            })
+            .unwrap_or(0)
+            .max(1);
+        let height = count as f64 * MENU_ROW_HEIGHT + 12.0;
+        let Some(menu) = &self.drive_row_menu else {
+            return (0.0, 0.0, width, height);
+        };
+        let sidebar = self.spec.sidebar_width;
+        let max_x = if sidebar > 0.0 {
+            (sidebar - width - 8.0).max(8.0)
+        } else {
+            (self.spec.width - width - 8.0).max(8.0)
+        };
+        let x = menu.anchor.0.clamp(8.0, max_x);
+        let y = menu
+            .anchor
+            .1
+            .clamp(8.0, (self.spec.height - height - 8.0).max(8.0));
+        (x, y, width, height)
+    }
+
+    /// The drive row menu's option rects (frame coordinates).
+    fn drive_menu_option_rects(&self) -> Vec<(String, f64, f64, f64, f64)> {
+        let (bx, by, bw, _) = self.drive_menu_box();
+        let labels = self
+            .drive_row_menu
+            .as_ref()
+            .map(|menu| self.drive_menu_options(&menu.file_id, menu.confirming_delete))
+            .unwrap_or_default();
+        labels
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| {
+                (
+                    label,
+                    bx,
+                    by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    bw,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
+    }
+
+    /// The drive menu's options with rects, for ui_state (harness clicks).
+    fn drive_menu_options_json(&self) -> Vec<Value> {
+        self.drive_menu_option_rects()
+            .into_iter()
+            .map(|(label, x, y, w, h)| {
+                json!({"label": label, "x": x, "y": y, "width": w, "height": h})
+            })
+            .collect()
+    }
+
+    fn drive_menu_option_at(&self, x: f64, y: f64) -> Option<String> {
+        self.drive_menu_option_rects()
+            .into_iter()
+            .find(|(_, ox, oy, ow, oh)| x >= *ox && x <= ox + ow && y >= *oy && y <= oy + oh)
+            .map(|(label, _, _, _, _)| label)
+    }
+
+    /// Execute one drive row menu option — every item acts (the no-inert
+    /// rule): Open performs the row's own open, Download/Start session/
+    /// Index/Relaunch and the confirmed Delete publish the bridge's
+    /// observables, Rename waits for its capture (the item is not offered
+    /// until then), and the delete step re-renders as Cancel | Delete.
+    fn execute_drive_menu_option(&mut self, option: &str) {
+        let Some(menu) = self.drive_row_menu.take() else {
+            return;
+        };
+        let id = menu.file_id.clone();
+        if menu.confirming_delete {
+            match option {
+                "Delete" => {
+                    self.last_action = format!("drive-menu:{id}:Delete confirmed");
+                }
+                _ => {
+                    self.last_action = "drive-menu-close".to_string();
+                }
+            }
+            return;
+        }
+        match option {
+            "Open" => {
+                let index = self.drive_rows.iter().position(|row| row.id == id);
+                if let Some(index) = index {
+                    self.open_drive_row(index);
+                } else {
+                    self.last_action = "drive-menu-close".to_string();
+                }
+            }
+            "Download" => {
+                self.last_action = format!("drive-menu:{id}:Download");
+            }
+            "Start session" => {
+                self.last_action = format!("drive-menu:{id}:Start session");
+            }
+            "Delete" => {
+                // React's ConfirmationDialog: the menu re-renders as the
+                // confirmation step (Cancel | Delete) instead of firing.
+                self.drive_row_menu = Some(DriveRowMenu {
+                    file_id: id,
+                    anchor: menu.anchor,
+                    confirming_delete: true,
+                });
+                self.last_action = "drive-delete-confirm".to_string();
+            }
+            "Index Document" | "Index Folder" => {
+                self.last_action = format!("drive-menu:{id}:Index");
+            }
+            "Relaunch Indexing" => {
+                self.last_action = format!("drive-menu:{id}:Relaunch");
+            }
+            other if other.starts_with("Open in ") => {
+                self.last_action = format!("drive-menu:{id}:{other}");
+            }
+            _ => {
+                self.last_action = "drive-menu-close".to_string();
+            }
+        }
+    }
+
     /// The manage group's live block for one drive row — React's
     /// getFileCapabilities rule: rename/move/delete/share are blocked when
     /// the file is owned by a connected integration (the crawler owns it;
@@ -2970,6 +3264,49 @@ impl AppInteractions {
                 Z_OVERLAY + 46,
             ));
             for (label, ox, oy, ow, _) in self.row_menu_option_rects() {
+                nodes.push(text_node(
+                    &label,
+                    ox + 16.0,
+                    oy + 7.0,
+                    BUBBLE_FONT,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 47,
+                    Some(ow - 32.0),
+                ));
+            }
+        }
+
+        // Drive slice 2: the drive row menu — the SAME card idiom (shadow
+        // + white rounded card + option rows), anchored at the press
+        // point, painting above the row band. The delete confirmation
+        // re-renders the same card with Cancel | Delete.
+        if self.drive_row_menu.is_some() {
+            let (bx, by, bw, bh) = self.drive_menu_box();
+            nodes.push(SceneNode::Shadow {
+                x: bx,
+                y: by,
+                width: bw,
+                height: bh,
+                radius: 10.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: Z_OVERLAY + 45,
+            });
+            nodes.push(rounded(
+                bx,
+                by,
+                bw,
+                bh,
+                10.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_OVERLAY + 46,
+            ));
+            for (label, ox, oy, ow, _) in self.drive_menu_option_rects() {
                 nodes.push(text_node(
                     &label,
                     ox + 16.0,
@@ -3856,7 +4193,11 @@ struct DriveRow {
     download: Option<DownloadKind>,
     creator: Option<String>,
     source_service: Option<String>,
+    source_url: Option<String>,
     status: Option<DriveStatus>,
+    /// Whether any badge operation FAILED (React's
+    /// `statuses.includes('FAILED')` — the relaunch gate).
+    indexing_failed: bool,
 }
 
 /// One breadcrumb — the ancestor trail the folder page carries.
@@ -3898,7 +4239,9 @@ struct ParsedDriveRow {
     download: Option<DownloadKind>,
     creator: Option<String>,
     source_service: Option<String>,
+    source_url: Option<String>,
     status: Option<DriveStatus>,
+    indexing_failed: bool,
 }
 
 /// The drive-next mime taxonomy's shell-side mirror
@@ -4211,6 +4554,20 @@ fn parse_drive_directory(json: &str) -> Result<ParsedDrivePage, String> {
                 .map(str::to_string);
             let status = drive_row_status(kind, mime_type.as_deref(), row.get("indexing"));
             let capabilities = row.get("capabilities");
+            let indexing_failed = row
+                .get("indexing")
+                .and_then(|indexing| indexing.get("operations"))
+                .and_then(Value::as_array)
+                .is_some_and(|operations| {
+                    operations.iter().any(|operation| {
+                        let name = operation
+                            .get("operation")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        is_badge_operation(name)
+                            && operation.get("status").and_then(Value::as_str) == Some("FAILED")
+                    })
+                });
             Some(ParsedDriveRow {
                 id: id.to_string(),
                 name: name.to_string(),
@@ -4261,6 +4618,13 @@ fn parse_drive_directory(json: &str) -> Result<ParsedDrivePage, String> {
                     .and_then(|integration| integration.get("service"))
                     .and_then(Value::as_str)
                     .map(str::to_string),
+                source_url: row
+                    .get("source")
+                    .and_then(|source| source.get("url"))
+                    .and_then(Value::as_str)
+                    .filter(|url| !url.trim().is_empty())
+                    .map(str::to_string),
+                indexing_failed,
             })
         })
         .collect();

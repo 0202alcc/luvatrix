@@ -3611,3 +3611,264 @@ fn the_manage_block_derives_live_from_the_row_and_the_uploads_root() {
     );
     assert_eq!(s["driveRows"][0]["manage"], true);
 }
+
+// ── Drive slice 2: the drive row menu ───────────────────────────────────────
+// React's FileListRowActionMenu, mirrored onto the drive rows through the
+// sessions row menu's proven card idiom: the options gate on the same
+// capability rules, in React's order. Move and Permissions wait for their
+// dialogs (the move picker, the sharing surface) — the no-inert rule keeps
+// them out until they work. Delete carries React's confirmation semantics
+// as a second menu state (Cancel | Delete) — the same two-step the
+// ConfirmationDialog provides.
+
+/// A capability-faithful page: an upload-owned admin row with a stored
+/// download, a sharepoint-owned read-only row, an upload-owned non-admin
+/// row, and the personal uploads root itself.
+fn drive_capability_page() -> String {
+    r#"{
+        "target": {"id": "root", "name": "Drive", "kind": "directory", "path": "/"},
+        "entries": [
+            {"id": "f-up", "name": "Mine.pdf", "kind": "file", "mimeType": "application/pdf",
+             "size": 48213,
+             "capabilities": {"write": true, "admin": true,
+                              "download": {"kind": "allowed"}},
+             "integration": {"id": "i-0", "service": "upload"},
+             "indexing": {"memberships": [], "operations": []}},
+            {"id": "f-sp", "name": "Theirs.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": false, "admin": false,
+                              "download": {"kind": "connect"}},
+             "integration": {"id": "i-1", "service": "sharepoint"},
+             "source": {"url": "https://sharepoint.example/f/Theirs.pdf",
+                        "ownerId": null, "uploader": null},
+             "indexing": {"memberships": [], "operations": []}},
+            {"id": "f-ro", "name": "ReadOnly.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": false, "admin": false,
+                              "download": {"kind": "allowed"}},
+             "integration": {"id": "i-0", "service": "upload"}},
+            {"id": "root-1", "name": "My Uploads", "kind": "directory",
+             "mimeType": "application/vnd.nomic-drive.integration-folder",
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "i-2", "service": "upload"}}
+        ],
+        "nextCursor": null
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_drive_row_menu_opens_with_the_gated_options() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0); // Mine.pdf — upload-owned, admin, downloadable
+    let outcome = d.drive_row_menu(x, y);
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    let menu = &s["driveRowMenu"];
+    assert_eq!(menu["fileId"], "f-up");
+    let labels: Vec<String> = menu["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Open", "Download", "Start session", "Index Document", "Delete"],
+        "React's item order with the capability gates: Rename lands with its capture (the next slice commit); Move and Permissions wait for their dialogs — the no-inert rule keeps them out until they work"
+    );
+    // The menu paints — the same card idiom as the sessions row menu.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for label in &labels {
+        assert!(
+            texts.iter().any(|t| t == label),
+            "the {label} option paints in the menu card: {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn the_row_menu_gates_follow_the_capability_rules() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    d.set_personal_uploads_folder_id_native("root-1");
+    tap(&mut d, "drive");
+
+    // The menu is two-phase (open, then option taps or a tap-away
+    // close): each row's menu opens after an explicit tap-away close.
+    fn close_drive_menu(d: &mut AppInteractions) {
+        d.drive_row_menu(800.0, 400.0); // outside the card: the close
+    }
+
+    // The sharepoint-owned read-only row: no manage group, but Download
+    // (connect offered — the click tells the member which source to
+    // connect), Open, Open in source, Start session, and Index (content
+    // rules, not capabilities).
+    let (x, y) = row_point(&d, 1);
+    d.drive_row_menu(x, y);
+    let labels: Vec<String> = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            "Open",
+            "Open in sharepoint",
+            "Download",
+            "Start session",
+            "Index Document"
+        ],
+        "the integration-owned row's manage group is blocked; its shared view/chat/index actions stay"
+    );
+
+    // The non-admin upload-owned row: same storage rules pass, but ADMIN
+    // is missing — the manage group blocks.
+    close_drive_menu(&mut d);
+    let (x, y) = row_point(&d, 2);
+    d.drive_row_menu(x, y);
+    let labels: Vec<String> = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Open", "Download", "Start session", "Index Document"],
+        "the non-admin row's manage group blocks (React's needs-permission)"
+    );
+
+    // The personal uploads root: the storage block's own reason — no
+    // Rename/Delete even though the row is admin; a folder indexes as a
+    // folder and offers no Download.
+    close_drive_menu(&mut d);
+    let (x, y) = row_point(&d, 3);
+    d.drive_row_menu(x, y);
+    let labels: Vec<String> = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Open", "Start session", "Index Folder"],
+        "the uploads root can't be renamed, moved, deleted, or shared; a folder downloads nothing and indexes as a folder"
+    );
+}
+
+#[test]
+fn delete_confirms_before_it_fires() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    // Tap the Delete option's rect.
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let delete = options
+        .iter()
+        .find(|o| o["label"] == "Delete")
+        .unwrap()
+        .clone();
+    let outcome = d.drive_row_menu(
+        delete["x"].as_f64().unwrap() + delete["width"].as_f64().unwrap() / 2.0,
+        delete["y"].as_f64().unwrap() + delete["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    // The menu re-renders as the confirmation step (React's
+    // ConfirmationDialog semantics, the menu idiom's shape).
+    let labels: Vec<String> = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(labels, vec!["Cancel", "Delete"]);
+    // Cancel closes without firing.
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let cancel = options
+        .iter()
+        .find(|o| o["label"] == "Cancel")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        cancel["x"].as_f64().unwrap() + cancel["width"].as_f64().unwrap() / 2.0,
+        cancel["y"].as_f64().unwrap() + cancel["height"].as_f64().unwrap() / 2.0,
+    );
+    assert!(
+        state(&mut d)["driveRowMenu"].is_null(),
+        "Cancel closes the menu; nothing fired"
+    );
+    // And the confirmed Delete publishes the observable the bridge acts
+    // on (the row stays until the authoritative refetch repaints).
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let delete = options
+        .iter()
+        .find(|o| o["label"] == "Delete")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        delete["x"].as_f64().unwrap() + delete["width"].as_f64().unwrap() / 2.0,
+        delete["y"].as_f64().unwrap() + delete["height"].as_f64().unwrap() / 2.0,
+    );
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let delete = options
+        .iter()
+        .find(|o| o["label"] == "Delete")
+        .unwrap()
+        .clone();
+    let outcome = d.drive_row_menu(
+        delete["x"].as_f64().unwrap() + delete["width"].as_f64().unwrap() / 2.0,
+        delete["y"].as_f64().unwrap() + delete["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-menu:f-up:Delete confirmed",
+        "the confirmed delete publishes the bridge's observable"
+    );
+    assert!(
+        state(&mut d)["driveRowMenu"].is_null(),
+        "the menu closes once the delete fires"
+    );
+}
+
+#[test]
+fn the_drive_row_menu_closes_when_the_area_leaves() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    assert!(state(&mut d)["driveRowMenu"].is_object());
+    tap_destination_option(&mut d, "home-pill", "Home");
+    assert!(
+        state(&mut d)["driveRowMenu"].is_null(),
+        "leaving the drive area closes its menu"
+    );
+}
