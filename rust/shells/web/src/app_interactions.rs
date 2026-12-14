@@ -106,6 +106,10 @@ struct SessionRowDonors {
     /// the real rows clone their exact compiled styles.
     title: SceneNode,
     stamp: SceneNode,
+    /// The region's section label ("Past sessions") — the drive screen
+    /// (and any other area that owns the region) weaves its own label
+    /// through it while it owns the region.
+    label: SceneNode,
     /// Every painted row node the real rows replace (titles, timestamps,
     /// status-dot images) — the exact mask set.
     masked: Vec<SceneNode>,
@@ -912,6 +916,9 @@ impl AppInteractions {
                     if let Some(at) = &row.updated_at {
                         json["updatedAt"] = Value::from(at.clone());
                     }
+                    if !row.stamp.is_empty() {
+                        json["updated"] = Value::from(row.stamp.clone());
+                    }
                     if let Some(path) = &row.path {
                         json["path"] = Value::from(path.clone());
                     }
@@ -1035,11 +1042,16 @@ impl AppInteractions {
     /// Replace the drive area's directory page from the bridge's
     /// `readBrowserDirectory()` output — the React explorer's own read,
     /// the unwrapped `{target, entries, nextCursor, ancestors, driveSync}`
-    /// page. Returns the number of rows adopted; an empty entries array
-    /// is a valid page and clears the list. A malformed envelope adopts
-    /// nothing and errors.
-    pub fn apply_drive_directory(&mut self, page_json: String) -> Result<u32, JsValue> {
-        self.apply_drive_directory_core(&page_json)
+    /// page. `now_ms` stamps each row's relative-time display (the
+    /// sessions rows' own rule). Returns the number of rows adopted; an
+    /// empty entries array is a valid page and clears the list. A
+    /// malformed envelope adopts nothing and errors.
+    pub fn apply_drive_directory(
+        &mut self,
+        page_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_drive_directory_core(&page_json, now_ms)
             .map_err(|err| JsValue::from_str(&err))
     }
 
@@ -1368,7 +1380,14 @@ impl AppInteractions {
             .as_deref()
             .map(|name| !name.is_empty())
             .unwrap_or(false);
-        let replace_sessions = !self.sessions.is_empty() && self.spec.name == "desktop";
+        // Drive slice 1: the drive area owns the compiled row region while
+        // it is open — the sessions rows yield, and the drive list renders
+        // through the same donors (the donors are the compiled rows
+        // themselves). The capture runs for the owning data.
+        let drive_area_owns_rows = self.drive_screen && self.spec.name == "desktop";
+        let replace_sessions =
+            !self.drive_screen && !self.sessions.is_empty() && self.spec.name == "desktop";
+        let replace_rows = replace_sessions || drive_area_owns_rows;
         let input_rect = self
             .spec
             .controls
@@ -1389,7 +1408,7 @@ impl AppInteractions {
         } else {
             None
         };
-        let session_donors = if replace_sessions {
+        let session_donors = if replace_rows {
             capture_session_donors(
                 &document.frame.nodes,
                 self.spec.sidebar_width,
@@ -1448,11 +1467,21 @@ impl AppInteractions {
                 continue;
             }
             // Real rows replace the painted sidebar rows they render
-            // through (the donors are exactly the masked nodes).
-            if replace_sessions
+            // through (the donors are exactly the masked nodes) — the
+            // sessions rows normally, the drive rows while the drive
+            // screen owns the region. The drive screen also weaves the
+            // region's label (the sessions label yields with its rows).
+            if replace_rows
                 && session_donors
                     .as_ref()
                     .is_some_and(|donors| donors.is_donor(node))
+            {
+                continue;
+            }
+            if drive_area_owns_rows
+                && session_donors
+                    .as_ref()
+                    .is_some_and(|donors| same_node(node, &donors.label))
             {
                 continue;
             }
@@ -1545,8 +1574,12 @@ impl AppInteractions {
 
     /// The drive directory page parse with plain error text, for the
     /// native error-path tests.
-    pub fn apply_drive_directory_native(&mut self, page_json: &str) -> Result<u32, String> {
-        self.apply_drive_directory_core(page_json)
+    pub fn apply_drive_directory_native(
+        &mut self,
+        page_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_drive_directory_core(page_json, now_ms)
     }
 
     /// The conversation envelope parse with plain error text.
@@ -1792,7 +1825,7 @@ impl AppInteractions {
     }
 
     /// The portable core behind `apply_drive_directory` (String errors).
-    fn apply_drive_directory_core(&mut self, page_json: &str) -> Result<u32, String> {
+    fn apply_drive_directory_core(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
         let page = parse_drive_directory(page_json)?;
         let count = page.entries.len() as u32;
         self.drive_target = page.target.map(|entry| DriveEntry {
@@ -1805,6 +1838,11 @@ impl AppInteractions {
             .entries
             .into_iter()
             .map(|row| DriveRow {
+                stamp: row
+                    .updated_at
+                    .as_deref()
+                    .map(|at| relative_time_from_ms(at, now_ms))
+                    .unwrap_or_default(),
                 id: row.id,
                 name: row.name,
                 kind: row.kind,
@@ -2474,6 +2512,90 @@ impl AppInteractions {
             }
         }
 
+        // Drive slice 1: the drive area renders through the SAME compiled
+        // sidebar donors — the LIST paints the directory page's rows (the
+        // name in the title slot, the relative-time stamp in the stamp
+        // slot — React's Last Updated column — and the status as the row
+        // dot, the sessions dot palette's language mapped from React's
+        // Status column). The region label weaves the destination ("Drive"
+        // at the root — the React header's root label). Mobile stays
+        // state-only (no compiled list region), the same constraint the
+        // sessions data layer documents. An empty page paints React's
+        // empty-folder copy.
+        if let (Some(donors), true) = (
+            self.session_donors.clone(),
+            self.drive_screen && self.spec.name == "desktop",
+        ) {
+            nodes.push(clone_text_node(
+                &donors.label,
+                drive_label(self.drive_target.as_ref()),
+                None,
+                None,
+                None,
+                Z_OVERLAY + 40,
+            ));
+            if self.drive_rows.is_empty() {
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    "No files found in this folder".to_string(),
+                    None,
+                    Some(donors.first_title_y),
+                    Some((donors.dot_center.0 - 26.0).max(40.0)),
+                    Z_OVERLAY + 41,
+                ));
+            }
+            let rows_to_paint: Vec<(usize, DriveRow)> = self
+                .drive_rows
+                .clone()
+                .into_iter()
+                .enumerate()
+                .take(donors.capacity)
+                .collect();
+            let stamp_donor_text = match &donors.stamp {
+                SceneNode::Text { text, .. } => text.clone(),
+                _ => String::new(),
+            };
+            let stamp_donor_x = match &donors.stamp {
+                SceneNode::Text { x, .. } => *x,
+                _ => 18.0,
+            };
+            let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
+            for (index, row) in rows_to_paint {
+                let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    row.name.clone(),
+                    None,
+                    Some(row_y),
+                    Some((donors.dot_center.0 - 26.0).max(40.0)),
+                    Z_OVERLAY + 41,
+                ));
+                if !row.stamp.is_empty() {
+                    let stamp_width = self.measure_width(&row.stamp).max(1.0);
+                    nodes.push(clone_text_node(
+                        &donors.stamp,
+                        row.stamp.clone(),
+                        Some((stamp_right_x - stamp_width).max(18.0)),
+                        Some(row_y),
+                        None,
+                        Z_OVERLAY + 42,
+                    ));
+                }
+                if let Some(status) = row.status {
+                    nodes.push(SceneNode::Circle {
+                        cx: donors.dot_center.0,
+                        cy: row_y + donors.dot_center.1,
+                        radius: donors.dot_radius,
+                        fill_rgba: drive_status_dot_color(status),
+                        stroke_rgba: Rgba::TRANSPARENT,
+                        stroke_width: 0.0,
+                        stroke_align: StrokeAlign::Inside,
+                        z_index: Z_OVERLAY + 43,
+                    });
+                }
+            }
+        }
+
         // Phase 1 (PLT-4026): the woven profile name — the docs-session
         // display name in the compiled profile strip's own node (plain
         // name, not the woven welcome copy; desktop only — the mobile
@@ -3076,6 +3198,10 @@ fn capture_session_donors(
     sidebar_width: f64,
     frame_height: f64,
 ) -> Option<SessionRowDonors> {
+    let label = nodes.iter().find_map(|node| match node {
+        SceneNode::Text { text, .. } if text == PAST_SESSIONS_LABEL => Some(node.clone()),
+        _ => None,
+    })?;
     let label_y = nodes.iter().find_map(|node| match node {
         SceneNode::Text { text, y, .. } if text == PAST_SESSIONS_LABEL => Some(*y),
         _ => None,
@@ -3170,6 +3296,7 @@ fn capture_session_donors(
     Some(SessionRowDonors {
         title: first_title,
         stamp,
+        label,
         masked,
         first_title_y,
         pitch,
@@ -3341,7 +3468,9 @@ struct DriveEntry {
 
 /// One adopted drive row — the BrowserFileEntry fields the Drive list
 /// renders. `status` is derived at adoption (the provider's rule), so the
-/// paint layer never re-derives it.
+/// paint layer never re-derives it; `stamp` is the relative-time display
+/// computed at adoption (the sessions rows' own rule), empty when the
+/// entry carries no timestamp.
 #[derive(Clone)]
 struct DriveRow {
     id: String,
@@ -3350,6 +3479,7 @@ struct DriveRow {
     mime_type: Option<String>,
     size: Option<i64>,
     updated_at: Option<String>,
+    stamp: String,
     path: Option<String>,
     parent_id: Option<String>,
     can_write: bool,
@@ -3823,4 +3953,28 @@ fn parse_drive_entry(value: &Value) -> Option<DriveEntry> {
             .and_then(Value::as_str)
             .map(str::to_string),
     })
+}
+
+/// The drive region's label — the React header's root label at the drive
+/// root (the root page's target path is "/"), the page's own target name
+/// deeper (the folder page's title).
+fn drive_label(target: Option<&DriveEntry>) -> String {
+    match target {
+        Some(target) if target.path.as_deref() != Some("/") => target.name.clone(),
+        _ => "Drive".to_string(),
+    }
+}
+
+/// The drive row's dot color — the sessions dot palette's language, mapped
+/// from React's Status column (whose icons these dots stand in for): the
+/// ready/indexed check is accent green, indexing is the in-progress amber,
+/// failed and unopenable are the attention red, not-indexed is the muted
+/// slate.
+fn drive_status_dot_color(status: DriveStatus) -> Rgba {
+    match status {
+        DriveStatus::Ready | DriveStatus::Indexed => Rgba(34, 197, 94, 255),
+        DriveStatus::Indexing => Rgba(245, 158, 11, 255),
+        DriveStatus::Failed | DriveStatus::Unopenable => Rgba(239, 68, 68, 255),
+        DriveStatus::NotIndexed => Rgba(148, 163, 184, 255),
+    }
 }

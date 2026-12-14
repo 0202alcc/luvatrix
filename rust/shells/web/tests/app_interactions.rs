@@ -2655,7 +2655,7 @@ fn drive_page() -> String {
 fn drive_directory_data_adopts_the_rows() {
     let mut d = desktop();
     let adopted = d
-        .apply_drive_directory_native(&drive_page())
+        .apply_drive_directory_native(&drive_page(), NOW_MS)
         .expect("the directory page adopts");
     assert_eq!(adopted, 8, "every renderable row adopts");
     let s = state(&mut d);
@@ -2719,7 +2719,7 @@ fn drive_directory_data_skips_unrenderable_rows_and_keeps_the_rest() {
     }"#
     .to_string();
     let adopted = d
-        .apply_drive_directory_native(&json)
+        .apply_drive_directory_native(&json, NOW_MS)
         .expect("the page itself parses");
     assert_eq!(
         adopted, 1,
@@ -2734,15 +2734,17 @@ fn drive_directory_data_skips_unrenderable_rows_and_keeps_the_rest() {
 #[test]
 fn drive_directory_data_rejects_malformed_envelopes() {
     let mut d = desktop();
-    assert!(d.apply_drive_directory_native("{ not json").is_err());
-    assert!(d.apply_drive_directory_native("[]").is_err());
+    assert!(d
+        .apply_drive_directory_native("{ not json", NOW_MS)
+        .is_err());
+    assert!(d.apply_drive_directory_native("[]", NOW_MS).is_err());
     assert!(
-        d.apply_drive_directory_native(r#"{"target": null}"#)
+        d.apply_drive_directory_native(r#"{"target": null}"#, NOW_MS)
             .is_err(),
         "a page without its entries array is not a directory page"
     );
     assert!(
-        d.apply_drive_directory_native(r#"{"entries": {}}"#)
+        d.apply_drive_directory_native(r#"{"entries": {}}"#, NOW_MS)
             .is_err(),
         "entries must be an array"
     );
@@ -2756,11 +2758,11 @@ fn drive_directory_data_rejects_malformed_envelopes() {
 #[test]
 fn drive_directory_data_adopting_an_empty_page_clears_the_rows() {
     let mut d = desktop();
-    d.apply_drive_directory_native(&drive_page())
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
         .expect("the first page adopts");
     let json = r#"{"target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"}, "entries": [], "nextCursor": null}"#;
     let adopted = d
-        .apply_drive_directory_native(json)
+        .apply_drive_directory_native(json, NOW_MS)
         .expect("an empty page is a valid page");
     assert_eq!(adopted, 0);
     let s = state(&mut d);
@@ -2787,7 +2789,7 @@ fn drive_directory_data_publishes_breadcrumbs_and_cursor_and_sync() {
                       "lastCrawlFinishedAt": null}
     }"#
     .to_string();
-    d.apply_drive_directory_native(&json)
+    d.apply_drive_directory_native(&json, NOW_MS)
         .expect("the folder page adopts");
     let s = state(&mut d);
     let ancestors = s["driveAncestors"]
@@ -2818,7 +2820,7 @@ fn drive_directory_data_leaves_the_at_rest_frame_untouched() {
             .as_array()
             .unwrap()
             .clone();
-        ix.apply_drive_directory_native(&drive_page())
+        ix.apply_drive_directory_native(&drive_page(), NOW_MS)
             .expect("the directory page adopts");
         let composed_frame = ix.compose(base.clone()).expect("compose at rest");
         let after = composed_nodes(&composed_frame);
@@ -2871,7 +2873,7 @@ fn tap_destination_option(ix: &mut AppInteractions, control: &str, label: &str) 
 fn the_drive_screen_opens_from_the_sidebar_drive_item() {
     let mut d = desktop();
     register_test_font(&mut d);
-    d.apply_drive_directory_native(&drive_page())
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
         .expect("the directory page adopts");
     assert_eq!(state(&mut d)["screen"], "chat");
     assert_eq!(tap(&mut d, "drive"), "select:drive");
@@ -2957,4 +2959,294 @@ fn reopening_the_drive_screen_refetches_the_root() {
         "a re-open bumps the seq so the bridge's path:seq dedup never masks it"
     );
     assert_eq!(s["driveNav"]["path"], "/");
+}
+
+// ── Drive slice 1: the drive list paint ─────────────────────────────────────
+// The drive rows render through the SAME compiled sidebar-row donors the
+// sessions rows use (the donors are the frame's own row styling — no
+// hand-measured geometry): the name in the compiled title slot, the
+// relative-time stamp in the compiled stamp slot (React's Last Updated
+// column, the compiled "1m"-style copy), and the status as the row dot —
+// the dot palette the sessions rows already speak, mapped from React's
+// Status column (ready/indexed green, indexing amber, failed and
+// unopenable red, not-indexed slate; a row with no status paints no dot).
+// The region label weaves the destination ("Drive" at the root — the React
+// header's root label). The relative time is computed at adoption (the
+// sessions rows' own rule), so apply_drive_directory takes now_ms like
+// apply_agent_list does.
+
+#[test]
+fn drive_rows_carry_the_relative_time_stamp_from_adoption() {
+    let mut d = desktop();
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    let s = state(&mut d);
+    let rows = s["driveRows"].as_array().unwrap();
+    // The folder row: 2026-12-10T10:00 vs NOW 2026-12-14T03:20 → 3d (the
+    // compiled copy floors, the sessions stamps' own rule).
+    assert_eq!(rows[0]["updated"], "3d");
+    // The pdf row: 2026-12-13T09:30 → 17h.
+    assert_eq!(rows[1]["updated"], "17h");
+    // The raw ISO rides beside the display stamp (the data layer's shape).
+    assert_eq!(rows[1]["updatedAt"], "2026-12-13T09:30:00.000Z");
+    // A row without a timestamp publishes no display stamp (absence stays
+    // absence).
+    let bare = r#"{"target": null, "entries": [{"id": "f-x", "name": "Bare", "kind": "file"}], "nextCursor": null}"#;
+    d.apply_drive_directory_native(bare, NOW_MS)
+        .expect("the bare page adopts");
+    let s = state(&mut d);
+    assert!(s["driveRows"][0]["updated"].is_null());
+}
+
+#[test]
+fn the_drive_list_paints_the_rows_through_the_compiled_donors() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    // The compiled region's capacity caps the rows (the compile is the
+    // layout — the sessions rows' own rule): the fixture's first five
+    // rows paint; rows beyond the region's five slots wait for a scroll
+    // lane.
+    for name in ["Sites", "Spec.pdf", "Notes.docx", "Plan.dwg", "Bundle.zip"] {
+        assert!(
+            texts.iter().any(|t| t == name),
+            "the {name} row paints through the compiled donors: {texts:?}"
+        );
+    }
+    for name in ["Broken.pdf", "Late.pdf", "Busy.pdf"] {
+        assert!(
+            !texts.iter().any(|t| t == name),
+            "rows beyond the compiled capacity stay unpainted: {texts:?}"
+        );
+    }
+    // The region label weaves the destination — the React header's root
+    // label at the drive root.
+    assert!(
+        texts.iter().any(|t| t == "Drive"),
+        "the region label reads Drive at the root: {texts:?}"
+    );
+    // The compiled "Past sessions" label yields while the drive rows own
+    // the region.
+    assert!(
+        !texts.iter().any(|t| t == "Past sessions"),
+        "the sessions label yields with its rows: {texts:?}"
+    );
+}
+
+#[test]
+fn the_drive_stamp_paints_right_aligned_to_the_compiled_edge() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    // The relative-time stamps paint in the compiled stamp slot: the
+    // folder's "3d" and the pdf's "17h" (the compiled copy's own style).
+    let stamps: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && matches!(n["text"].as_str(), Some("3d") | Some("17h")))
+        .collect();
+    assert_eq!(
+        stamps.len(),
+        2,
+        "both rows' stamps paint: {texts:?}",
+        texts = node_texts(&nodes)
+    );
+}
+
+#[test]
+fn the_drive_status_dots_paint_the_provider_palette() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    // The rows region's dots, keyed by their fill color: green
+    // (ready/indexed), amber (indexing), red (failed/unopenable), slate
+    // (not-indexed).
+    let dots: Vec<(f64, (i64, i64, i64))> = nodes
+        .iter()
+        .filter(|n| n["type"] == "circle" && n["z_index"].as_i64() == Some(9043))
+        .map(|n| {
+            let rgba = n["fill_rgba"].as_array().cloned().unwrap_or_default();
+            (
+                n["cy"].as_f64().unwrap_or(0.0),
+                (
+                    rgba.first().and_then(|v| v.as_i64()).unwrap_or(0),
+                    rgba.get(1).and_then(|v| v.as_i64()).unwrap_or(0),
+                    rgba.get(2).and_then(|v| v.as_i64()).unwrap_or(0),
+                ),
+            )
+        })
+        .collect();
+    let has_dot = |r: i64, g: i64, b: i64| dots.iter().any(|(_, c)| *c == (r, g, b));
+    // The compiled region's capacity is five rows, so the visible rows are
+    // Sites (folder — no status), Spec.pdf (indexed — green),
+    // Notes.docx and Plan.dwg (not-indexed — slate), Bundle.zip (no
+    // status).
+    assert!(
+        has_dot(34, 197, 94),
+        "the indexed row paints green: {dots:?}"
+    );
+    assert!(
+        dots.iter().filter(|(_, c)| *c == (148, 163, 184)).count() == 2,
+        "the two not-indexed rows paint slate: {dots:?}"
+    );
+    assert_eq!(
+        dots.len(),
+        3,
+        "only status-carrying visible rows paint dots"
+    );
+}
+
+#[test]
+fn the_drive_screen_yields_the_region_when_it_closes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap_destination_option(&mut d, "home-pill", "Home");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t == "Spec.pdf"),
+        "the drive rows yield when the screen closes: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Drive"),
+        "the drive label yields too: {texts:?}"
+    );
+    // The compiled rows region is back: the sessions label paints again.
+    assert!(
+        texts.iter().any(|t| t == "Past sessions"),
+        "the compiled region is the frame's own again: {texts:?}"
+    );
+}
+
+#[test]
+fn the_drive_list_paints_the_empty_state_copy() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let empty = r#"{"target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"}, "entries": [], "nextCursor": null}"#;
+    d.apply_drive_directory_native(empty, NOW_MS)
+        .expect("the empty page adopts");
+    tap(&mut d, "drive");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "No files found in this folder"),
+        "React's empty-folder copy paints in the region: {texts:?}"
+    );
+}
+
+#[test]
+fn mobile_stays_state_only_under_the_drive_screen() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap_destination_option(&mut m, "hamburger", "Drive");
+    let base = mapped_mobile_base();
+    let composed_frame = m.compose(base.clone()).expect("compose on mobile");
+    let after = composed_nodes(&composed_frame);
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    // The mobile compile has no list region: no drive rows paint. The
+    // only composed additions are the shell's own selection chrome (the
+    // tapped destination's ring), the same allowance the sessions data
+    // layer documents.
+    let after_texts = node_texts(&after);
+    let before_texts = node_texts(&before);
+    for text in &after_texts {
+        assert!(
+            before_texts.contains(text),
+            "mobile paints no drive surface text ({text}) — state-only, like sessions"
+        );
+    }
+    let extra: Vec<&Value> = after
+        .iter()
+        .filter(|node| {
+            !before
+                .iter()
+                .any(|base_node| canonical_node(base_node) == canonical_node(node))
+        })
+        .collect();
+    assert!(
+        extra
+            .iter()
+            .all(|node| node["type"] == "rect" || node["type"] == "rounded_rect"),
+        "only the selection ring's chrome may compose on mobile: {extra:?}"
+    );
+}
+
+#[test]
+fn the_drive_status_palette_paints_every_state() {
+    // The full Status-column palette on one page that fits the compiled
+    // region: indexed (green), indexing (amber), failed (red),
+    // unopenable (red), not-indexed (slate).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let page = r#"{
+        "target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"},
+        "entries": [
+            {"id": "a", "name": "Indexed.pdf", "kind": "file", "mimeType": "application/pdf",
+             "indexing": {"memberships": ["CHUNK_V2"], "operations": []}},
+            {"id": "b", "name": "Indexing.pdf", "kind": "file", "mimeType": "application/pdf",
+             "indexing": {"memberships": [], "operations": [
+                {"operation": "ProcessChunksV2", "status": "RUNNING", "message": null,
+                 "updatedAt": "2026-12-14T03:00:00.000Z"}]}},
+            {"id": "c", "name": "Failed.pdf", "kind": "file", "mimeType": "application/pdf",
+             "indexing": {"memberships": [], "operations": [
+                {"operation": "ProcessChunksV2", "status": "FAILED", "message": null,
+                 "updatedAt": "2026-12-14T03:00:00.000Z"}]}},
+            {"id": "e", "name": "Unopenable.pdf", "kind": "file", "mimeType": "application/pdf",
+             "indexing": {"memberships": [], "operations": [
+                {"operation": "ProcessChunksV2", "status": "FAILED",
+                 "message": "{\"errorCode\":\"ENCRYPTED_FILE\"}",
+                 "updatedAt": "2026-12-14T03:00:00.000Z"}]}},
+            {"id": "f", "name": "NotIndexed.docx", "kind": "file",
+             "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+             "indexing": {"memberships": [], "operations": []}}
+        ],
+        "nextCursor": null
+    }"#
+    .to_string();
+    d.apply_drive_directory_native(&page, NOW_MS)
+        .expect("the palette page adopts");
+    tap(&mut d, "drive");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let dots: Vec<(i64, i64, i64)> = nodes
+        .iter()
+        .filter(|n| n["type"] == "circle" && n["z_index"].as_i64() == Some(9043))
+        .map(|n| {
+            let rgba = n["fill_rgba"].as_array().cloned().unwrap_or_default();
+            (
+                rgba.first().and_then(|v| v.as_i64()).unwrap_or(0),
+                rgba.get(1).and_then(|v| v.as_i64()).unwrap_or(0),
+                rgba.get(2).and_then(|v| v.as_i64()).unwrap_or(0),
+            )
+        })
+        .collect();
+    assert_eq!(
+        dots.len(),
+        5,
+        "every visible status-carrying row paints a dot"
+    );
+    assert!(dots.contains(&(34, 197, 94)), "indexed green");
+    assert!(dots.contains(&(245, 158, 11)), "indexing amber");
+    assert_eq!(
+        dots.iter().filter(|c| **c == (239, 68, 68)).count(),
+        2,
+        "failed and unopenable red"
+    );
+    assert!(dots.contains(&(148, 163, 184)), "not-indexed slate");
 }
