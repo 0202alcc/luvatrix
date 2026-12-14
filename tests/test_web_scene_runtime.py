@@ -454,6 +454,37 @@ def test_rust_boot_and_data_bridge_never_use_xhr():
         assert "fetch(" in source or "EventSource" in source, f"{name} uses async APIs"
 
 
+def test_data_bridge_carries_the_workflows_list_lane():
+    """Workflows parity: the data bridge exposes the scanned workflows-list
+    lane — a thin caller over the invoker's getWorkflowsPageData (the
+    /workflows page's server-rendered flight scan, the same rows the
+    React browse surface renders), feeding the wasm state's
+    apply_workflows_page_data when the shell's workflows screen opens,
+    soft-degrading when the invoker is absent (grep gate over the
+    shipped source; the behavioral contracts live in the bridge's own
+    wire tests and the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "getWorkflowsPageData" in bridge
+    ), "the list lane dials the invoker's page scan"
+    assert (
+        "apply_workflows_page_data" in bridge
+    ), "scanned rows feed the wasm state"
+    assert (
+        "export async function fetchWorkflows" in bridge
+    ), "the lane is exported"
+    # The soft-degradation contract: a missing invoker skips, it never throws.
+    assert re.search(
+        r"if\s*\(!actions\?\.getWorkflowsPageData\b", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+    # The observer wiring: the shell's workflows screen drives the fetch.
+    assert re.search(
+        r'screen === "workflows"[\s\S]{0,400}?fetchWorkflows', bridge
+    ), "opening the workflows screen drives the list fetch"
+
+
 def test_build_web_rust_mode_ships_fonts_from_explicit_dirs(tmp_path: Path, monkeypatch):
     """Fonts ride the FFL boundary: the Rust mode copies fonts from the
     explicit ``LUVATRIX_FONT_DIRS`` (app-embedded at build time, never

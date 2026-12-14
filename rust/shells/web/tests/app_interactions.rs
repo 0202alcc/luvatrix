@@ -2560,3 +2560,427 @@ fn the_either_or_contract_holds_while_the_row_menu_is_open() {
     }
     assert_eq!(dot_rows.len(), 1, "agent-1 (running) still paints its dot");
 }
+
+// ── Workflows parity: the scanned /workflows data layer ─────────────────────
+
+/// Open the home-pill destinations menu and tap one option (the shell's
+/// Home return path). Named apart from the tags slice's helper on
+/// purpose: parallel area branches add their own without colliding.
+fn tap_pill_option(ix: &mut AppInteractions, label: &str) -> String {
+    tap(ix, "home-pill");
+    let options = state(ix)["menuOptions"].as_array().unwrap().clone();
+    let option = options
+        .iter()
+        .find(|o| o["label"] == label)
+        .unwrap_or_else(|| panic!("the {label} option exists in the home-pill menu"))
+        .clone();
+    ix.tap(
+        option["x"].as_f64().unwrap() + option["width"].as_f64().unwrap() / 2.0,
+        option["y"].as_f64().unwrap() + option["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+
+// The bridge's getWorkflowsPageData() output rides into the wasm state as a
+// JSON array — the normalized /workflows flight scan (the invoker's
+// extractWorkflowsPageData shape: {id, name, description, inputs, outputs,
+// workflowClass, isArchived, isAdmin, isOwner, hasReleasedVersion, isNomic,
+// lastActivityAt, projectId}). lastActivityAt is the React list's
+// "last used" column (the viewer's newest run, or the last edit); the
+// relative stamp computes at adopt time like the sessions rows' subtitle.
+
+const WORKFLOWS_NOW_MS: f64 = 1_797_218_400_000.0; // 2026-12-14T03:20:00Z
+
+fn workflows_page_data() -> String {
+    r#"[
+        {"id": "wf-1", "name": "Drawing review",
+         "description": "Check submittals against the standard",
+         "inputs": "Drawings, specs", "outputs": "Review memo",
+         "workflowClass": "Design and Engineering",
+         "isArchived": false, "isAdmin": true, "isOwner": true,
+         "hasReleasedVersion": true, "isNomic": false,
+         "lastActivityAt": "2026-12-14T03:18:53.585Z",
+         "projectId": null},
+        {"id": "wf-2", "name": "Bid leveler",
+         "inputs": "Bid packages", "outputs": "Leveling sheet",
+         "workflowClass": "Preconstruction",
+         "isArchived": false, "isAdmin": false, "isOwner": false,
+         "hasReleasedVersion": true, "isNomic": true,
+         "lastActivityAt": "2026-12-13T09:00:00.000Z",
+         "projectId": "proj-1"}
+    ]"#
+    .to_string()
+}
+
+#[test]
+fn workflows_page_data_leaves_the_at_rest_frame_untouched() {
+    // The workflows data lane is a DATA-layer change — until the workflows
+    // surface paints, the at-rest frame must stay byte-identical on both
+    // frames (the same invariant the sessions and tags data layers pin).
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+            .as_array()
+            .unwrap()
+            .clone();
+        ix.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+            .expect("the scanned rows adopt");
+        let composed_frame = ix.compose(base.clone()).expect("compose at rest");
+        let after = composed_nodes(&composed_frame);
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "{frame}: no overlays and no surgery at rest with workflows data present"
+        );
+        assert_eq!(ix.overlay_nodes_json(), "[]");
+        for (composed, base) in after.iter().zip(before.iter()) {
+            assert_eq!(
+                &canonical_node(composed),
+                &canonical_node(base),
+                "{frame}: every at-rest node is the base node unchanged"
+            );
+        }
+    }
+}
+
+#[test]
+fn workflows_page_data_adopts_the_scanned_rows() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("the scanned array adopts");
+    assert_eq!(adopted, 2);
+    let s = state(&mut d);
+    let rows = s["workflows"].as_array().expect("the published workflows");
+    assert_eq!(rows.len(), 2, "every renderable row publishes");
+    assert_eq!(rows[0]["id"], "wf-1");
+    assert_eq!(rows[0]["name"], "Drawing review");
+    assert_eq!(
+        rows[0]["description"],
+        "Check submittals against the standard"
+    );
+    assert_eq!(rows[0]["inputs"], "Drawings, specs");
+    assert_eq!(rows[0]["outputs"], "Review memo");
+    assert_eq!(rows[0]["workflowClass"], "Design and Engineering");
+    assert_eq!(rows[0]["isArchived"], false);
+    assert_eq!(rows[0]["isAdmin"], true);
+    assert_eq!(rows[0]["isOwner"], true);
+    assert_eq!(rows[0]["hasReleasedVersion"], true);
+    assert_eq!(rows[0]["isNomic"], false);
+    assert_eq!(rows[0]["lastActivityAt"], "2026-12-14T03:18:53.585Z");
+    assert_eq!(rows[1]["id"], "wf-2");
+    assert_eq!(rows[1]["isNomic"], true, "the Nomic template flag rides");
+    assert_eq!(rows[1]["projectId"], "proj-1");
+    assert!(
+        rows[1].get("description").is_none(),
+        "an absent description stays absent, never a guessed empty string"
+    );
+}
+
+#[test]
+fn workflows_page_data_skips_unrenderable_rows_and_keeps_the_rest() {
+    // A workflow row without its id or name is not the page's contract,
+    // and a painted list must never guess either.
+    let mut d = desktop();
+    let json = r#"[
+        {"name": "No id", "isArchived": false},
+        {"id": "wf-ok", "name": "Good row", "isArchived": false},
+        {"id": "wf-noname", "isArchived": false}
+    ]"#
+    .to_string();
+    let adopted = d
+        .apply_workflows_page_data_native(&json, WORKFLOWS_NOW_MS)
+        .expect("the array itself parses");
+    assert_eq!(
+        adopted, 1,
+        "a row without an id, and a row without a name, never render"
+    );
+    let s = state(&mut d);
+    let rows = s["workflows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], "wf-ok");
+    assert_eq!(rows[0]["name"], "Good row");
+}
+
+#[test]
+fn workflows_page_data_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    assert!(d
+        .apply_workflows_page_data_native("{ not json", WORKFLOWS_NOW_MS)
+        .is_err());
+    assert!(d
+        .apply_workflows_page_data_native(r#"{"workflows": []}"#, WORKFLOWS_NOW_MS)
+        .is_err());
+    let s = state(&mut d);
+    assert!(
+        s["workflows"].as_array().unwrap().is_empty(),
+        "a rejected envelope adopts nothing"
+    );
+}
+
+#[test]
+fn workflows_page_data_adopting_an_empty_list_clears_the_rows() {
+    let mut d = desktop();
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("the first scan adopts");
+    let adopted = d
+        .apply_workflows_page_data_native("[]", WORKFLOWS_NOW_MS)
+        .expect("an empty scan is a valid scan");
+    assert_eq!(adopted, 0);
+    let s = state(&mut d);
+    assert!(
+        s["workflows"].as_array().unwrap().is_empty(),
+        "the fresh scan is the new truth: a deleted workflow leaves the list"
+    );
+}
+
+#[test]
+fn workflows_page_data_stamps_the_last_activity_like_the_rows_do() {
+    // The list's "last used" stamp is the compiled timestamp copy's own
+    // vocabulary ("1m"-style, the sessions rows' contract), computed at
+    // adopt time — the viewer's newest run, or the last edit.
+    let mut d = desktop();
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    let rows = state(&mut d)["workflows"].as_array().unwrap().clone();
+    assert_eq!(
+        rows[0]["lastActivity"], "1m",
+        "a run a minute ago stamps 1m: {:?}",
+        rows[0]
+    );
+    assert_eq!(
+        rows[1]["lastActivity"], "18h",
+        "yesterday-afternoon's run stamps in hours: {:?}",
+        rows[1]
+    );
+}
+
+#[test]
+fn the_sidebar_workflows_item_opens_the_workflows_screen() {
+    // React parity: the sidebar's Workflows destination (the third nav
+    // item) opens the workflows browse surface. The screen is state
+    // first: the published ui_state carries `screen` ("chat" |
+    // "workflows") and the list rows ride the data layer; the paint
+    // follows.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(state(&mut d)["screen"], "chat");
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("the scanned rows adopt");
+    assert_eq!(tap(&mut d, "workflows"), "select:workflows");
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "workflows",
+        "the Workflows destination opens the workflows screen"
+    );
+    assert_eq!(s["workflows"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn the_workflows_destination_is_reachable_on_mobile_too() {
+    // The mobile compile has no sidebar items — the destinations hang
+    // off the home-pill menu (the same affordance the tags screen
+    // rides).
+    let mut m = mobile();
+    register_test_font(&mut m);
+    tap_pill_option(&mut m, "Workflows");
+    assert_eq!(
+        state(&mut m)["screen"],
+        "workflows",
+        "the destination exists on both frames (state-only paint on mobile, like sessions)"
+    );
+}
+
+#[test]
+fn home_returns_from_the_workflows_screen_to_the_chat() {
+    // The shell's Home is the way back (the same rule the tags screen
+    // rides).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "workflows");
+    assert_eq!(state(&mut d)["screen"], "workflows");
+    tap_pill_option(&mut d, "Home");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "the shell's Home returns to the chat surface"
+    );
+}
+
+#[test]
+fn a_new_session_leaves_the_workflows_screen() {
+    // React parity: starting a new chat navigates back into the chat
+    // surface, wherever the viewer was.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "workflows");
+    assert_eq!(state(&mut d)["screen"], "workflows");
+    assert_eq!(tap(&mut d, "new-session"), "select:new-session");
+    assert_eq!(state(&mut d)["screen"], "chat");
+}
+
+#[test]
+fn the_workflows_screen_paints_the_scanned_rows_in_the_compiled_sidebar() {
+    // The compiled sidebar's row region is the frame's list layout: the
+    // workflows screen renders through the SAME donor machinery the
+    // sessions rows use — the donors carry the compiled styling, the
+    // real data carries the content. Desktop first; mobile stays
+    // state-only (no compiled list region).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("the scanned rows adopt");
+    tap(&mut d, "workflows");
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Drawing review"),
+        "the workflow name paints through the compiled title donor: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Bid leveler"),
+        "the second row paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "1m"),
+        "the last-activity stamp paints in the compiled stamp slot: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "18h"),
+        "the second row's stamp paints: {texts:?}"
+    );
+
+    // The workflows screen owns the row region: the compiled session
+    // rows yield while it is open (the donors mask them exactly as the
+    // sessions data layer does).
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains("Habitat House Residential Drawing")),
+        "the compiled session rows yield the region: {texts:?}"
+    );
+
+    // Home returns: the compiled session rows paint again.
+    tap_pill_option(&mut d, "Home");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("Habitat House Residential Drawing")),
+        "the compiled session rows own the region again: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Drawing review"),
+        "the workflows rows leave with the screen: {texts:?}"
+    );
+}
+
+#[test]
+fn the_workflows_screen_is_state_only_on_mobile() {
+    // The mobile compile has no list region (the same constraint the
+    // sessions data layer documents): the rows stay in ui_state, the
+    // painted frame gains no workflows content.
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap_pill_option(&mut m, "Workflows");
+    let base = mapped_mobile_base();
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let after = composed(&mut m, &base);
+    assert_eq!(
+        after.len(),
+        before.len() + 1,
+        "exactly the selection ring is added, no workflows paint"
+    );
+    let texts = node_texts(&after);
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "Drawing review" || t == "Bid leveler"),
+        "no workflows content paints on the mobile compile: {texts:?}"
+    );
+}
+
+#[test]
+fn the_workflows_screen_relables_the_region_it_owns() {
+    // While the workflows rows own the compiled list region, the section
+    // label reads the section's truth: "Workflows" (the donor's own
+    // style, the same weave the greeting rides). Home restores the
+    // compiled label.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().filter(|t| **t == "Workflows").count() == 1,
+        "the region label reads Workflows while the workflows screen owns it: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Past sessions"),
+        "the sessions label yields with its rows: {texts:?}"
+    );
+    tap_pill_option(&mut d, "Home");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Past sessions"),
+        "the compiled label returns with its rows: {texts:?}"
+    );
+}
+
+#[test]
+fn a_workflow_row_tap_publishes_the_selected_workflow() {
+    // A tapped workflow row publishes its selection — the row index in
+    // the `workflow-row` slot and the workflow's id (the run surface's
+    // affordance, mirroring the tag row's selection contract).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    let (x, y) = row_point(&d, 1);
+    assert_eq!(d.tap(x, y).last_action(), "select-workflow-row:1");
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["workflow-row"], 1);
+    assert_eq!(
+        s["selectedWorkflowId"], "wf-2",
+        "the selection carries the workflow's id"
+    );
+}
+
+#[test]
+fn the_workflows_selection_clears_when_a_fresh_scan_drops_the_workflow() {
+    // A fresh scan is the new truth: a selection whose workflow vanished
+    // clears (the same rule the sessions and tags lists apply).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    let (x, y) = row_point(&d, 0);
+    d.tap(x, y);
+    assert_eq!(state(&mut d)["selectedWorkflowId"], "wf-1");
+    d.apply_workflows_page_data_native(
+        r#"[{"id": "wf-other", "name": "Only survivor", "isArchived": false}]"#,
+        WORKFLOWS_NOW_MS,
+    )
+    .expect("the fresh scan adopts");
+    assert_eq!(
+        state(&mut d)["selectedWorkflowId"],
+        Value::Null,
+        "a selection whose workflow vanished clears"
+    );
+}

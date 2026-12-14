@@ -315,6 +315,7 @@ function wireCoreUse(interactions, presentComposed) {
     row: null,
     rowDelete: null,
     rename: null,
+    workflowsScreen: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -570,6 +571,17 @@ function wireCoreUse(interactions, presentComposed) {
       state.sessionStatus === "running" ||
       state.sessionStatus === "awaiting_tool";
     if (!live) flushPendingFollowup();
+    // Workflows parity: opening the workflows screen fetches the scanned
+    // list — the rows feed the wasm state's apply_workflows_page_data
+    // and the paint follows. Every (re)open refetches (the React page
+    // refetches on navigation); leaving the screen resets the watch so
+    // a return refetches too.
+    if (state.screen === "workflows" && seen.workflowsScreen !== "workflows") {
+      seen.workflowsScreen = "workflows";
+      void fetchWorkflows(interactions, presentComposed);
+    } else if (state.screen !== "workflows" && seen.workflowsScreen !== null) {
+      seen.workflowsScreen = null;
+    }
   }, 200);
 }
 
@@ -581,4 +593,38 @@ export async function attachNomicData({ interactions, presentComposed }) {
   openListWatch(interactions, presentComposed);
   wireCoreUse(interactions, presentComposed);
   return { stats: () => stats() };
+}
+
+// ── Workflows parity: the scanned workflows list ────────────────────────────
+// The workflows surface reads the /workflows list through the invoker's
+// getWorkflowsPageData() (the /workflows page's server-rendered flight scan —
+// the same rows the React browse surface renders, normalized to the
+// workflows-page shape: {id, name, description, inputs, outputs,
+// workflowClass, isArchived, isAdmin, isOwner, hasReleasedVersion, isNomic,
+// lastActivityAt, projectId}) and feeds the wasm state's
+// apply_workflows_page_data. Soft-degrading like every lane: a missing
+// invoker or a failed scan leaves the painted surface alive.
+export async function fetchWorkflows(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getWorkflowsPageData) {
+      stats().workflowsSkipped = (stats().workflowsSkipped ?? 0) + 1;
+      return;
+    }
+    const workflows = await actions.getWorkflowsPageData();
+    stats().workflowsFetches = (stats().workflowsFetches ?? 0) + 1;
+    const adopted = interactions.apply_workflows_page_data(
+      JSON.stringify(workflows),
+      Date.now(),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`workflows scan failed: ${error}`);
+    stats().errors += 1;
+  }
 }

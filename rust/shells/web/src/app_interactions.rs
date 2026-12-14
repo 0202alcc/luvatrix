@@ -78,7 +78,7 @@ const PLUS_OPTIONS: &[&str] = &["Upload file", "Take photo", "Add from Drive"];
 const INTEGRATIONS_OPTIONS: &[&str] = &["Integrations/MCPs", "Connect MCP", "Manage tools"];
 const MODEL_OPTIONS: &[&str] = &["Sonnet 4.5", "Opus 4.5", "Haiku 4.5"];
 const HAMBURGER_OPTIONS: &[&str] = &["New chat", "Search chats", "Settings", "Log out"];
-const HOME_OPTIONS: &[&str] = &["Home", "Projects", "Notifications"];
+const HOME_OPTIONS: &[&str] = &["Home", "Projects", "Notifications", "Workflows"];
 
 const MENU_ROW_HEIGHT: f64 = 29.0;
 
@@ -106,6 +106,9 @@ struct SessionRowDonors {
     /// the real rows clone their exact compiled styles.
     title: SceneNode,
     stamp: SceneNode,
+    /// The region's section label ("Past sessions") — the workflows
+    /// screen weaves its own label through it while it owns the region.
+    label: SceneNode,
     /// Every painted row node the real rows replace (titles, timestamps,
     /// status-dot images) — the exact mask set.
     masked: Vec<SceneNode>,
@@ -510,6 +513,19 @@ pub struct AppInteractions {
     /// Phase 1 (PLT-4026): the real Past-sessions rows from v0
     /// `list_agents`, live-patched by the session list-watch stream.
     sessions: Vec<SessionRow>,
+    /// Workflows parity: the scanned /workflows page rows (the bridge's
+    /// `getWorkflowsPageData()` output), last-used order as scanned.
+    workflows: Vec<WorkflowRow>,
+    /// Workflows parity: the shell's screen — the sidebar's Workflows
+    /// destination opens the workflows browse surface (the list; a
+    /// workflow's run surface follows); Home and a new session return
+    /// to the chat surface. State first; the paint follows (desktop
+    /// first, like the sessions rows).
+    workflows_screen: bool,
+    /// Workflows parity: the tapped workflow row's workflow id (the run
+    /// surface's affordance) — cleared when a fresh scan drops the
+    /// workflow.
+    selected_workflow: Option<String>,
     /// Compose-transient: the compiled welcome node cloned at the last
     /// compose (the donor the woven greeting renders through).
     greeting_donor: Option<SceneNode>,
@@ -809,6 +825,11 @@ impl AppInteractions {
         };
         let state = json!({
             "frame": self.spec.name,
+            // The shell's screen (the destinations the shell owns):
+            // "chat" at rest, "workflows" while the sidebar's Workflows
+            // destination is open. Extends one key at a time as the
+            // areas land.
+            "screen": if self.workflows_screen { "workflows" } else { "chat" },
             "focus": focus,
             // The observable blink phase (harness surface): true only
             // while focused AND in the blink's on phase.
@@ -850,6 +871,53 @@ impl AppInteractions {
                     "subtitle": s.subtitle,
                 }))
                 .collect::<Vec<_>>(),
+            // Workflows parity: the scanned /workflows page rows (the
+            // React table's fields; absent strings stay absent, never a
+            // guessed empty string).
+            "workflows": self
+                .workflows
+                .iter()
+                .map(|w| {
+                    let mut row = json!({
+                        "id": w.id,
+                        "name": w.name,
+                        "isArchived": w.is_archived,
+                        "isAdmin": w.is_admin,
+                        "isOwner": w.is_owner,
+                        "hasReleasedVersion": w.has_released_version,
+                        "isNomic": w.is_nomic,
+                    });
+                    // The optional strings publish only when the shape
+                    // carried them — absence stays absence.
+                    if let Some(description) = &w.description {
+                        row["description"] = Value::from(description.clone());
+                    }
+                    if let Some(inputs) = &w.inputs {
+                        row["inputs"] = Value::from(inputs.clone());
+                    }
+                    if let Some(outputs) = &w.outputs {
+                        row["outputs"] = Value::from(outputs.clone());
+                    }
+                    if let Some(class) = &w.workflow_class {
+                        row["workflowClass"] = Value::from(class.clone());
+                    }
+                    if let Some(at) = &w.last_activity_at {
+                        row["lastActivityAt"] = Value::from(at.clone());
+                    }
+                    // The relative stamp computed at adopt time (the
+                    // "1m"-style compiled vocabulary).
+                    if let Some(stamp) = &w.last_activity {
+                        row["lastActivity"] = Value::from(stamp.clone());
+                    }
+                    if let Some(project) = &w.project_id {
+                        row["projectId"] = Value::from(project.clone());
+                    }
+                    row
+                })
+                .collect::<Vec<_>>(),
+            // Workflows parity: the tapped workflow row's id (the run
+            // surface's affordance).
+            "selectedWorkflowId": self.selected_workflow,
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
             "rowMenu": match &self.row_menu {
                 Some(menu) => json!({
@@ -923,6 +991,23 @@ impl AppInteractions {
     /// past-session rows. A malformed envelope adopts nothing and errors.
     pub fn apply_agent_list(&mut self, v0_json: String, now_ms: f64) -> Result<u32, JsValue> {
         self.apply_agent_list_core(&v0_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Replace the workflows list from the scanned /workflows page data
+    /// (the bridge's `getWorkflowsPageData()` output: a bare JSON array
+    /// of {id, name, description, inputs, outputs, workflowClass,
+    /// isArchived, isAdmin, isOwner, hasReleasedVersion, isNomic,
+    /// lastActivityAt, projectId}). Returns the number of rows adopted;
+    /// an empty array is a valid scan and clears the list. A malformed
+    /// envelope adopts nothing and errors. The last-activity stamp
+    /// computes at adopt time (the sessions rows' subtitle contract).
+    pub fn apply_workflows_page_data(
+        &mut self,
+        workflows_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_workflows_page_data_core(&workflows_json, now_ms)
             .map_err(|err| JsValue::from_str(&err))
     }
 
@@ -1252,6 +1337,12 @@ impl AppInteractions {
             .map(|name| !name.is_empty())
             .unwrap_or(false);
         let replace_sessions = !self.sessions.is_empty() && self.spec.name == "desktop";
+        // Workflows parity: the workflows area owns the compiled row
+        // region while it is open — the sessions rows yield, and the
+        // workflows list renders through the same donors.
+        let workflows_list_owns =
+            self.workflows_screen && !self.workflows.is_empty() && self.spec.name == "desktop";
+        let replace_rows = replace_sessions || workflows_list_owns;
         let input_rect = self
             .spec
             .controls
@@ -1272,7 +1363,7 @@ impl AppInteractions {
         } else {
             None
         };
-        let session_donors = if replace_sessions {
+        let session_donors = if replace_rows {
             capture_session_donors(
                 &document.frame.nodes,
                 self.spec.sidebar_width,
@@ -1331,11 +1422,22 @@ impl AppInteractions {
                 continue;
             }
             // Real rows replace the painted sidebar rows they render
-            // through (the donors are exactly the masked nodes).
-            if replace_sessions
+            // through (the donors are exactly the masked nodes) — the
+            // sessions rows normally, the workflows rows while the
+            // workflows screen owns the region. The workflows screen
+            // also weaves the region's label (the sessions label yields
+            // with its rows).
+            if replace_rows
                 && session_donors
                     .as_ref()
                     .is_some_and(|donors| donors.is_donor(node))
+            {
+                continue;
+            }
+            if workflows_list_owns
+                && session_donors
+                    .as_ref()
+                    .is_some_and(|donors| same_node(node, &donors.label))
             {
                 continue;
             }
@@ -1389,6 +1491,9 @@ impl AppInteractions {
             session_status: None,
             greeting: None,
             sessions: Vec::new(),
+            workflows: Vec::new(),
+            workflows_screen: false,
+            selected_workflow: None,
             greeting_donor: None,
             session_donors: None,
             profile_donor: None,
@@ -1416,6 +1521,16 @@ impl AppInteractions {
     /// error-path tests.
     pub fn apply_agent_list_native(&mut self, v0_json: &str, now_ms: f64) -> Result<u32, String> {
         self.apply_agent_list_core(v0_json, now_ms)
+    }
+
+    /// The workflows-page parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_workflows_page_data_native(
+        &mut self,
+        workflows_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_workflows_page_data_core(workflows_json, now_ms)
     }
 
     /// The conversation envelope parse with plain error text.
@@ -1458,7 +1573,14 @@ impl AppInteractions {
             .iter()
             .enumerate()
             .find(|(_, c)| matches!(c.kind, Kind::Rows(_)))?;
-        if self.control_active(index) && !self.sessions.is_empty() {
+        // The workflows screen owns the region while it is open — its
+        // rows answer taps too.
+        let region_has_rows = if self.workflows_screen {
+            !self.workflows.is_empty()
+        } else {
+            !self.sessions.is_empty()
+        };
+        if self.control_active(index) && region_has_rows {
             Some(control)
         } else {
             None
@@ -1476,7 +1598,12 @@ impl AppInteractions {
             _ => return None,
         };
         let index = ((y - control.y) / pitch).floor() as usize;
-        if index < self.sessions.len() {
+        let rows_len = if self.workflows_screen {
+            self.workflows.len()
+        } else {
+            self.sessions.len()
+        };
+        if index < rows_len {
             Some(index)
         } else {
             None
@@ -1660,6 +1787,48 @@ impl AppInteractions {
         Ok(count)
     }
 
+    /// The portable core behind `apply_workflows_page_data` (String
+    /// errors). A fresh scan is the new truth: a selection whose
+    /// workflow vanished clears (the same rule the sessions and tags
+    /// lists apply).
+    fn apply_workflows_page_data_core(
+        &mut self,
+        workflows_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        let parsed = parse_workflows_page_data(workflows_json)?;
+        let count = parsed.len() as u32;
+        self.workflows = parsed
+            .into_iter()
+            .map(|workflow| WorkflowRow {
+                last_activity: workflow
+                    .last_activity_at
+                    .as_deref()
+                    .map(|at| relative_time_from_ms(at, now_ms))
+                    .filter(|stamp| !stamp.is_empty()),
+                id: workflow.id,
+                name: workflow.name,
+                description: workflow.description,
+                inputs: workflow.inputs,
+                outputs: workflow.outputs,
+                workflow_class: workflow.workflow_class,
+                is_archived: workflow.is_archived,
+                is_admin: workflow.is_admin,
+                is_owner: workflow.is_owner,
+                has_released_version: workflow.has_released_version,
+                is_nomic: workflow.is_nomic,
+                last_activity_at: workflow.last_activity_at,
+                project_id: workflow.project_id,
+            })
+            .collect();
+        if let Some(id) = &self.selected_workflow {
+            if !self.workflows.iter().any(|row| &row.id == id) {
+                self.selected_workflow = None;
+            }
+        }
+        Ok(count)
+    }
+
     fn outcome(&self, executed: u32) -> TapOutcome {
         TapOutcome {
             executed,
@@ -1757,6 +1926,16 @@ impl AppInteractions {
         if id == "model" {
             self.chip_label = Some(option.to_string());
         }
+        // Workflows parity: the shell's screen follows its destinations —
+        // the home-pill's Workflows entry opens the workflows surface
+        // (the mobile compile has no sidebar items), the home-pill's
+        // Home returns to the chat surface, wherever the viewer was.
+        if id == "home-pill" && option == "Workflows" {
+            self.workflows_screen = true;
+        }
+        if id == "home-pill" && option == "Home" {
+            self.workflows_screen = false;
+        }
         self.ring = Some(menu_index);
         self.last_action = format!("menu-select:{id}:{option}");
     }
@@ -1800,6 +1979,11 @@ impl AppInteractions {
                 self.set_selection(control.id.to_string(), Value::Bool(true));
                 self.ring = Some(index);
                 self.last_action = format!("select:{}", control.id);
+                // Workflows parity: the sidebar navigates — the
+                // Workflows item opens the workflows browse surface,
+                // every other sidebar item navigates out of it (React:
+                // the sidebar's destinations are exclusive).
+                self.workflows_screen = control.id == "workflows";
                 if control.id == "new-session" {
                     // Round 5 (core use): New Session unbinds the active
                     // session and clears the thread + status too.
@@ -1811,9 +1995,22 @@ impl AppInteractions {
             Kind::Rows(pitch) => {
                 let row = ((y - control.y) / pitch).floor() as i64;
                 if y >= control.y && y <= control.y + control.h && row >= 0 {
-                    self.set_selection("past-row".to_string(), Value::from(row));
-                    self.row = Some(row);
-                    self.last_action = format!("select-row:{row}");
+                    if self.workflows_screen {
+                        // Workflows parity: the workflows list's rows
+                        // select the tapped workflow — the selection
+                        // carries the workflow's id (the run surface's
+                        // affordance). Slots beyond the rows are dead.
+                        if let Some(workflow) = self.workflows.get(row as usize) {
+                            let id = workflow.id.clone();
+                            self.set_selection("workflow-row".to_string(), Value::from(row));
+                            self.selected_workflow = Some(id);
+                            self.last_action = format!("select-workflow-row:{row}");
+                        }
+                    } else {
+                        self.set_selection("past-row".to_string(), Value::from(row));
+                        self.row = Some(row);
+                        self.last_action = format!("select-row:{row}");
+                    }
                 }
                 let _ = x;
             }
@@ -2211,7 +2408,10 @@ impl AppInteractions {
         // right-aligned to the compiled edge, and status dots at the
         // compiled dot positions. Capacity caps at the painted region's
         // rows — the compile is the layout.
-        if let (Some(donors), false) = (self.session_donors.clone(), self.sessions.is_empty()) {
+        if let (Some(donors), false) = (
+            self.session_donors.clone(),
+            self.sessions.is_empty() || self.workflows_screen,
+        ) {
             let rows_to_paint: Vec<(usize, SessionRow)> = self
                 .sessions
                 .clone()
@@ -2266,6 +2466,71 @@ impl AppInteractions {
                     nodes.push(clone_text_node(
                         &donors.stamp,
                         row.subtitle.clone(),
+                        Some((stamp_right_x - stamp_width).max(18.0)),
+                        Some(row_y),
+                        None,
+                        Z_OVERLAY + 42,
+                    ));
+                }
+            }
+        }
+
+        // Workflows parity: the workflows list renders through the SAME
+        // compiled sidebar donors — the row's name in the title slot,
+        // the last-activity stamp in the stamp slot (the React table's
+        // "Last activity" column). Mobile stays state-only (no compiled
+        // list region), the same constraint the sessions data layer
+        // documents.
+        if let (Some(donors), true) = (
+            self.session_donors.clone(),
+            self.workflows_screen && !self.workflows.is_empty(),
+        ) {
+            // The region's label weaves through its own compiled node:
+            // the section reads its truth while the workflows rows own
+            // it.
+            nodes.push(clone_text_node(
+                &donors.label,
+                "Workflows".to_string(),
+                None,
+                None,
+                None,
+                Z_OVERLAY + 40,
+            ));
+            let rows_to_paint: Vec<(usize, WorkflowRow)> = self
+                .workflows
+                .clone()
+                .into_iter()
+                .enumerate()
+                .take(donors.capacity)
+                .collect();
+            let stamp_donor_text = match &donors.stamp {
+                SceneNode::Text { text, .. } => text.clone(),
+                _ => String::new(),
+            };
+            let stamp_donor_x = match &donors.stamp {
+                SceneNode::Text { x, .. } => *x,
+                _ => 18.0,
+            };
+            let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
+            for (index, workflow) in rows_to_paint {
+                let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    workflow.name.clone(),
+                    None,
+                    Some(row_y),
+                    Some((donors.dot_center.0 - 26.0).max(40.0)),
+                    Z_OVERLAY + 41,
+                ));
+                // The last-activity stamp rides the compiled stamp slot,
+                // right-aligned to the compiled edge. A row the scan
+                // carried no activity for paints no stamp — absence
+                // stays absence.
+                if let Some(stamp) = &workflow.last_activity {
+                    let stamp_width = self.measure_width(stamp).max(1.0);
+                    nodes.push(clone_text_node(
+                        &donors.stamp,
+                        stamp.clone(),
                         Some((stamp_right_x - stamp_width).max(18.0)),
                         Some(row_y),
                         None,
@@ -2713,6 +2978,118 @@ struct ParsedAgent {
     updated_at: Option<String>,
 }
 
+/// One adopted workflows-page row — the bridge's workflows-list shape
+/// (the invoker's /workflows flight scan: {id, name, description,
+/// inputs, outputs, workflowClass, isArchived, isAdmin, isOwner,
+/// hasReleasedVersion, isNomic, lastActivityAt, projectId}). id and
+/// name are the row's contract (a painted list must never guess
+/// either); everything else is optional and stays absent when the scan
+/// carries nothing.
+struct ParsedWorkflow {
+    id: String,
+    name: String,
+    description: Option<String>,
+    inputs: Option<String>,
+    outputs: Option<String>,
+    workflow_class: Option<String>,
+    is_archived: bool,
+    is_admin: bool,
+    is_owner: bool,
+    has_released_version: bool,
+    is_nomic: bool,
+    last_activity_at: Option<String>,
+    project_id: Option<String>,
+}
+
+/// The stored workflows row (the paint layer derives the display
+/// stamp — the relative last-activity label — without touching the
+/// parser).
+#[derive(Clone)]
+struct WorkflowRow {
+    id: String,
+    name: String,
+    description: Option<String>,
+    inputs: Option<String>,
+    outputs: Option<String>,
+    workflow_class: Option<String>,
+    is_archived: bool,
+    is_admin: bool,
+    is_owner: bool,
+    has_released_version: bool,
+    is_nomic: bool,
+    /// The computed relative stamp ("1m"-style), set at adopt time.
+    last_activity: Option<String>,
+    last_activity_at: Option<String>,
+    project_id: Option<String>,
+}
+
+/// Parse the scanned workflows-page array (a bare JSON array — the
+/// bridge already unwrapped the named `workflows` prop). Rows without
+/// an id or a name are skipped; a non-array envelope is rejected
+/// wholesale (adopting nothing).
+fn parse_workflows_page_data(json: &str) -> Result<Vec<ParsedWorkflow>, String> {
+    let value: Value =
+        serde_json::from_str(json).map_err(|err| format!("invalid workflows envelope: {err}"))?;
+    let rows = value
+        .as_array()
+        .ok_or_else(|| "workflows page data is not an array".to_string())?;
+    let mut workflows: Vec<ParsedWorkflow> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(id) = row.get("id").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if id.is_empty() {
+            continue;
+        }
+        let Some(name) = row.get("name").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        workflows.push(ParsedWorkflow {
+            id: id.to_string(),
+            name: name.to_string(),
+            description: row
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            inputs: row
+                .get("inputs")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            outputs: row
+                .get("outputs")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            workflow_class: row
+                .get("workflowClass")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            is_archived: row
+                .get("isArchived")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            is_admin: row.get("isAdmin").and_then(Value::as_bool).unwrap_or(false),
+            is_owner: row.get("isOwner").and_then(Value::as_bool).unwrap_or(false),
+            has_released_version: row
+                .get("hasReleasedVersion")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            is_nomic: row.get("isNomic").and_then(Value::as_bool).unwrap_or(false),
+            last_activity_at: row
+                .get("lastActivityAt")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            project_id: row
+                .get("projectId")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        });
+    }
+    Ok(workflows)
+}
+
 /// Parse the v0 `list_agents` cursor envelope
 /// (`{data: [{id, status, title, updatedAt}], nextCursor}`). Rows without an
 /// id are skipped; `data` must be an array or the envelope is rejected
@@ -2877,10 +3254,14 @@ fn capture_session_donors(
     sidebar_width: f64,
     frame_height: f64,
 ) -> Option<SessionRowDonors> {
-    let label_y = nodes.iter().find_map(|node| match node {
-        SceneNode::Text { text, y, .. } if text == PAST_SESSIONS_LABEL => Some(*y),
+    let label_node = nodes.iter().find_map(|node| match node {
+        SceneNode::Text { text, .. } if text == PAST_SESSIONS_LABEL => Some(node.clone()),
         _ => None,
     })?;
+    let label_y = match &label_node {
+        SceneNode::Text { y, .. } => *y,
+        _ => return None,
+    };
     if sidebar_width <= 0.0 {
         return None;
     }
@@ -2971,6 +3352,7 @@ fn capture_session_donors(
     Some(SessionRowDonors {
         title: first_title,
         stamp,
+        label: label_node,
         masked,
         first_title_y,
         pitch,
