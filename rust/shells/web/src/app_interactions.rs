@@ -1679,9 +1679,27 @@ impl AppInteractions {
                     max_title_width,
                     Z_OVERLAY + 41,
                 ));
-                // Timestamp: the donor's own style, the compiled copy
-                // ("1m"-style), right-aligned to the compiled edge.
-                if !row.subtitle.is_empty() {
+                // Round 4 — the Figma either/or: a row paints EITHER a
+                // status dot OR a relative-time stamp, never both. LIVE
+                // statuses (waiting/running/awaiting_tool) paint the dot —
+                // what the session is doing now is the information; terminal
+                // statuses paint the compiled "1m"-style stamp right-aligned
+                // to the compiled edge — when it finished is the information.
+                let live = matches!(row.status.as_str(), "waiting" | "running" | "awaiting_tool");
+                if live {
+                    nodes.push(SceneNode::Circle {
+                        cx: donors.dot_center.0,
+                        cy: row_y + donors.dot_center.1,
+                        radius: donors.dot_radius,
+                        fill_rgba: status_dot_color(&row.status),
+                        stroke_rgba: Rgba::TRANSPARENT,
+                        stroke_width: 0.0,
+                        stroke_align: StrokeAlign::Inside,
+                        z_index: Z_OVERLAY + 43,
+                    });
+                } else if !row.subtitle.is_empty() {
+                    // Timestamp: the donor's own style, the compiled copy
+                    // ("1m"-style), right-aligned to the compiled edge.
                     let stamp_width = self.measure_width(&row.subtitle).max(1.0);
                     nodes.push(clone_text_node(
                         &donors.stamp,
@@ -1692,18 +1710,6 @@ impl AppInteractions {
                         Z_OVERLAY + 42,
                     ));
                 }
-                // Status dot: a filled circle at the compiled dot
-                // position, in the row's status color.
-                nodes.push(SceneNode::Circle {
-                    cx: donors.dot_center.0,
-                    cy: row_y + donors.dot_center.1,
-                    radius: donors.dot_radius,
-                    fill_rgba: status_dot_color(&row.status),
-                    stroke_rgba: Rgba::TRANSPARENT,
-                    stroke_width: 0.0,
-                    stroke_align: StrokeAlign::Inside,
-                    z_index: Z_OVERLAY + 43,
-                });
             }
         }
 

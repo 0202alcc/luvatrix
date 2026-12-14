@@ -1795,7 +1795,8 @@ fn rows_paint_either_a_dot_or_a_stamp_never_both() {
     );
     let dot_cys: Vec<f64> = dots.iter().map(|c| c["cy"].as_f64().unwrap()).collect();
     for (index, cy) in dot_cys.iter().enumerate() {
-        let expected = 372.0 + index as f64 * 29.0 + 6.67;
+        // The donor dot image's CENTER rides the row: (378.67 + 6.67/2) - 372.
+        let expected = 372.0 + index as f64 * 29.0 + 10.005;
         assert!(
             (cy - expected).abs() < 1.5,
             "dot {index} sits on its row: cy={cy}, expected ≈ {expected}"
@@ -1810,8 +1811,8 @@ fn rows_paint_either_a_dot_or_a_stamp_never_both() {
     assert_eq!(stamps.len(), 2, "the two terminal rows' stamps paint");
     let mut stamp_ys: Vec<f64> = stamps.iter().map(|s| s["y"].as_f64().unwrap()).collect();
     stamp_ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    assert_eq!(stamp_ys[0], 488.0, "the finished row's stamp (row 3)");
-    assert_eq!(stamp_ys[1], 517.0, "the stopped row's stamp (row 4)");
+    assert_eq!(stamp_ys[0], 459.0, "the finished row's stamp (row 3)");
+    assert_eq!(stamp_ys[1], 488.0, "the stopped row's stamp (row 4)");
     // NEVER BOTH: the dot count + stamp count equals the row count, and
     // no dot shares a row with a stamp.
     assert_eq!(
@@ -1861,9 +1862,24 @@ fn live_frame_flips_the_right_edge_element() {
     let nodes = composed(&mut d, &mapped_desktop_base());
     let dots = status_dot_circles(&nodes);
     assert_eq!(dots.len(), 3, "the running flip paints the dot back");
-    let texts = node_texts(&nodes);
+    // NEVER BOTH, per row: the flip-back's row paints a dot and no stamp.
+    // The OTHER finished row (row-waiting, flipped in the first leg) keeps
+    // its own "1h" — the count is per-row, so "1h" appears exactly once.
+    let one_hour_count = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && n["text"].as_str() == Some("1h"))
+        .count();
+    assert_eq!(
+        one_hour_count,
+        1,
+        "only the still-finished row's '1h' remains (the flip-back's stamp is gone): {:?}",
+        node_texts(&nodes)
+    );
+    // The flip-back's dot sits on the finished row's own row (index 3).
+    let flip_cy = dots[2]["cy"].as_f64().unwrap();
+    let expected = 372.0 + 3.0 * 29.0 + 10.005;
     assert!(
-        !texts.iter().any(|t| t == "1h"),
-        "the flip-back removes the stamp (never both): {texts:?}"
+        (flip_cy - expected).abs() < 1.5,
+        "the flip-back dot sits on its row: cy={flip_cy}, expected ≈ {expected}"
     );
 }
