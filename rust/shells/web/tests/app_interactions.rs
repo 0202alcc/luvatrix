@@ -2837,3 +2837,124 @@ fn drive_directory_data_leaves_the_at_rest_frame_untouched() {
         }
     }
 }
+
+// ── Drive slice 1: the drive screen navigation ──────────────────────────────
+// React's Drive lives at /drive, reached from the shell's own sidebar
+// destination (the compiled frame's Drive item — the one-app mapping of the
+// React app's sidebar Drive link). The shell's Home and a new session return
+// to the chat surface (React parity: starting a new chat navigates back into
+// the chat, wherever the viewer was). State first; the paint follows
+// (desktop first, like the sessions rows).
+//
+// The fetch trigger is the published driveNav observable ({path, seq}) — the
+// same pattern as the PDF lane's pdfRequest: seq is a monotonic counter, NOT
+// a selection key, so re-opening the drive area retriggers the fetch, and the
+// bridge dedups on path:seq. lastAction stays human-meaningful.
+
+/// Open one of the home-pill's destination menu options by label.
+fn tap_destination_option(ix: &mut AppInteractions, control: &str, label: &str) -> String {
+    tap(ix, control);
+    let options = state(ix)["menuOptions"].as_array().unwrap().clone();
+    let option = options
+        .iter()
+        .find(|o| o["label"] == label)
+        .unwrap_or_else(|| panic!("the {label} option exists in the {control} menu"))
+        .clone();
+    ix.tap(
+        option["x"].as_f64().unwrap() + option["width"].as_f64().unwrap() / 2.0,
+        option["y"].as_f64().unwrap() + option["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+
+#[test]
+fn the_drive_screen_opens_from_the_sidebar_drive_item() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page())
+        .expect("the directory page adopts");
+    assert_eq!(state(&mut d)["screen"], "chat");
+    assert_eq!(tap(&mut d, "drive"), "select:drive");
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "drive",
+        "the sidebar's Drive destination opens the drive screen"
+    );
+    // The screen carries the adopted rows with it, and the fetch trigger
+    // points at the drive root.
+    assert_eq!(s["driveRows"].as_array().unwrap().len(), 8);
+    assert_eq!(s["driveNav"]["path"], "/");
+    assert_eq!(s["driveNav"]["seq"], 1);
+}
+
+#[test]
+fn the_drive_screen_is_reachable_on_mobile_too() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    // The mobile shell has no sidebar: the drawer (the hamburger menu)
+    // carries the nav items, Drive among them — the React app's mobile
+    // mapping of the sidebar's Drive link.
+    assert_eq!(
+        tap_destination_option(&mut m, "hamburger", "Drive"),
+        "menu-select:hamburger:Drive"
+    );
+    assert_eq!(
+        state(&mut m)["screen"],
+        "drive",
+        "the destination exists on both frames (state-only paint on mobile, like sessions)"
+    );
+}
+
+#[test]
+fn home_returns_from_the_drive_screen_to_the_chat() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "drive");
+    assert_eq!(state(&mut d)["screen"], "drive");
+    assert_eq!(
+        tap_destination_option(&mut d, "home-pill", "Home"),
+        "menu-select:home-pill:Home"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "chat", "the shell's Home is the way back");
+    assert!(
+        s["driveNav"].is_null(),
+        "the closed drive area publishes no fetch trigger"
+    );
+}
+
+#[test]
+fn a_new_session_returns_to_the_chat_from_the_drive_screen() {
+    // Desktop's new-session is the sidebar item; mobile's is the drawer's
+    // "New chat". Both navigate back into the chat, wherever the viewer
+    // was (React parity: starting a new chat leaves the drive area).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "drive");
+    assert_eq!(state(&mut d)["screen"], "drive");
+    assert_eq!(tap(&mut d, "new-session"), "select:new-session");
+    assert_eq!(state(&mut d)["screen"], "chat");
+
+    let mut m = mobile();
+    register_test_font(&mut m);
+    tap_destination_option(&mut m, "hamburger", "Drive");
+    assert_eq!(state(&mut m)["screen"], "drive");
+    tap_destination_option(&mut m, "hamburger", "New chat");
+    assert_eq!(state(&mut m)["screen"], "chat");
+}
+
+#[test]
+fn reopening_the_drive_screen_refetches_the_root() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "drive");
+    assert_eq!(state(&mut d)["driveNav"]["seq"], 1);
+    tap_destination_option(&mut d, "home-pill", "Home");
+    tap(&mut d, "drive");
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveNav"]["seq"], 2,
+        "a re-open bumps the seq so the bridge's path:seq dedup never masks it"
+    );
+    assert_eq!(s["driveNav"]["path"], "/");
+}

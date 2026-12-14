@@ -77,7 +77,7 @@ const FONT_FAMILY: &str = "Switzer";
 const PLUS_OPTIONS: &[&str] = &["Upload file", "Take photo", "Add from Drive"];
 const INTEGRATIONS_OPTIONS: &[&str] = &["Integrations/MCPs", "Connect MCP", "Manage tools"];
 const MODEL_OPTIONS: &[&str] = &["Sonnet 4.5", "Opus 4.5", "Haiku 4.5"];
-const HAMBURGER_OPTIONS: &[&str] = &["New chat", "Search chats", "Settings", "Log out"];
+const HAMBURGER_OPTIONS: &[&str] = &["New chat", "Drive", "Search chats", "Settings", "Log out"];
 const HOME_OPTIONS: &[&str] = &["Home", "Projects", "Notifications"];
 
 const MENU_ROW_HEIGHT: f64 = 29.0;
@@ -538,6 +538,17 @@ pub struct AppInteractions {
     drive_ancestors: Vec<DriveBreadcrumb>,
     drive_next_cursor: Option<String>,
     drive_sync: Option<DriveSync>,
+    /// Drive slice 1: the shell's screen — the sidebar's Drive
+    /// destination opens the drive area (the list, then a folder's page,
+    /// then a file's page); Home and a new session return to the chat
+    /// surface.
+    drive_screen: bool,
+    /// Drive slice 1: the drive area's fetch trigger ({path, seq}) — seq
+    /// is a monotonic counter, deliberately NOT a selection key, so a
+    /// re-open of the drive area retriggers the fetch and the bridge
+    /// dedups on path:seq (the same pattern as the PDF lane's pdfRequest).
+    drive_nav: Option<(String, u64)>,
+    drive_seq: u64,
 }
 
 #[wasm_bindgen]
@@ -934,6 +945,15 @@ impl AppInteractions {
             },
             "driveSync": match &self.drive_sync {
                 Some(sync) => json!({ "phase": sync.phase }),
+                None => Value::Null,
+            },
+            // Drive slice 1: the shell's screen — the sidebar's Drive
+            // destination opens the drive area; Home and a new session
+            // return to the chat surface. The drive fetch trigger rides
+            // beside it ({path, seq}; null while the area is closed).
+            "screen": if self.drive_screen { "drive" } else { "chat" },
+            "driveNav": match &self.drive_nav {
+                Some((path, seq)) => json!({ "path": path, "seq": seq }),
                 None => Value::Null,
             },
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
@@ -1497,6 +1517,9 @@ impl AppInteractions {
             drive_ancestors: Vec::new(),
             drive_next_cursor: None,
             drive_sync: None,
+            drive_screen: false,
+            drive_nav: None,
+            drive_seq: 0,
         }
     }
 }
@@ -1901,11 +1924,36 @@ impl AppInteractions {
         }
         self.ring = Some(menu_index);
         self.last_action = format!("menu-select:{id}:{option}");
+        // Drive slice 1: the drive area opens from the sidebar's Drive
+        // destination (desktop) or the mobile drawer's Drive entry (the
+        // React app's mobile nav maps the sidebar's Drive link onto the
+        // drawer).
+        if id == "hamburger" && option == "Drive" {
+            self.open_drive_root();
+        }
+        // Drive slice 1: the shell's Home (the home-pill) and a new
+        // session (the hamburger) navigate back into the chat surface,
+        // wherever the viewer was — the drive area closes with them.
+        if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
+            self.drive_screen = false;
+            self.drive_nav = None;
+        }
     }
 
     fn set_selection(&mut self, key: String, value: Value) {
         self.selection.retain(|(k, _)| *k != key);
         self.selection.push((key, value));
+    }
+
+    /// Open the drive area at its root (the sidebar's Drive destination —
+    /// React's /drive). A fresh open re-points the fetch trigger at the
+    /// root and bumps the seq, so a re-open retriggers the fetch (the
+    /// same seq rationale as the PDF lane's pdfRequest); the adopted rows
+    /// stay until the refetch lands.
+    fn open_drive_root(&mut self) {
+        self.drive_screen = true;
+        self.drive_seq += 1;
+        self.drive_nav = Some(("/".to_string(), self.drive_seq));
     }
 
     fn dispatch(&mut self, index: usize, x: f64, y: f64) {
@@ -1948,6 +1996,15 @@ impl AppInteractions {
                     self.begin_new_session();
                     self.text = String::new();
                     self.focus = true;
+                    // Drive slice 1: a new session navigates back into the
+                    // chat surface, wherever the viewer was.
+                    self.drive_screen = false;
+                    self.drive_nav = None;
+                }
+                if control.id == "drive" {
+                    // Drive slice 1: the sidebar's Drive destination opens
+                    // the drive area at its root — React's /drive.
+                    self.open_drive_root();
                 }
             }
             Kind::Rows(pitch) => {
