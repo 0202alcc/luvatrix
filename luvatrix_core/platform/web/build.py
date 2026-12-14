@@ -39,11 +39,10 @@ def build_web_app(
     command-buffer path — the D6 last resort stays the default and the
     fallback). With ``scene_runtime`` naming the app's scene v0 bundle
     (the RUST-09 emitted artifact, e.g. ``generated/scene.json``), the
-    Rust-runtime mode additionally ships the wasm runtime + the D6
-    fallback glue so the client renders the scene Python-free on WebGPU
-    or WebGL2, falling back to the existing Canvas2D JS renderer when
-    neither backend exists (plan D6; the op-code buffer retires
-    eventually, never silently).
+    Rust-runtime mode ships the wasm runtime + the rust boot instead —
+    the client renders the scene Python-free on WebGPU or WebGL2, and a
+    wasm failure fails closed (PLT-4026: the Rust lane is Pyodide-free —
+    no python, no Pyodide boot, no fallback).
     """
     app_path = Path(app_dir).resolve()
     out_path = Path(out_dir).resolve()
@@ -57,12 +56,15 @@ def build_web_app(
         shutil.rmtree(out_path)
     out_path.mkdir(parents=True, exist_ok=True)
 
-    _copy_runtime_assets(out_path)
-    _copy_python_shim(out_path)
-    _copy_first_party_python_packages(out_path / "py")
-    _copy_app_files(app_path, out_path / "app", exclude_paths={out_path})
+    rust_mode = scene_runtime is not None
+    _copy_runtime_assets(out_path, rust_mode=rust_mode)
+    if not rust_mode:
+        _copy_python_shim(out_path)
+        _copy_first_party_python_packages(out_path / "py")
+    _copy_app_files(app_path, out_path / "app", exclude_paths={out_path}, rust_mode=rust_mode)
     _copy_declared_assets(app_path, out_path / "assets", manifest.web.assets)
-    _write_file_manifest(out_path / "py", out_path / "py_manifest.json", url_prefix="./py")
+    if not rust_mode:
+        _write_file_manifest(out_path / "py", out_path / "py_manifest.json", url_prefix="./py")
     _write_file_manifest(out_path / "app", out_path / "app_files.json", url_prefix="./app")
 
     scene_runtime_mode = None
@@ -216,8 +218,25 @@ def _load_web_manifest(app_path: Path) -> AppManifest:
     return runtime.load_manifest(app_path)
 
 
-def _copy_runtime_assets(out_path: Path) -> None:
+def _copy_runtime_assets(out_path: Path, *, rust_mode: bool = False) -> None:
     src = Path(__file__).with_name("runtime_assets")
+    if rust_mode:
+        # The Rust/wasm lane is Pyodide-free by construction: the Pyodide
+        # boot and the Canvas2D-lane helpers stay out, and the page boots
+        # the rust lane directly (a wasm failure fails closed — there is no
+        # fallback to fall to).
+        out_path.mkdir(parents=True, exist_ok=True)
+        (out_path / "runtime").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src / "rust-index.html", out_path / "index.html")
+        shell_js = src.parents[3] / "rust" / "shells" / "web" / "js"
+        for name in (
+            "luvatrix-rust-boot.js",
+            "luvatrix-nomic-data.js",
+            "luvatrix-app-interactions.js",
+            "luvatrix-scene-runtime.js",
+        ):
+            shutil.copy2(shell_js / name, out_path / "runtime" / name)
+        return
     for child in src.iterdir():
         dest = out_path / child.name
         if child.is_dir():
@@ -252,7 +271,13 @@ def _copy_python_package(source: Path, dest: Path) -> None:
         shutil.copy2(child, target)
 
 
-def _copy_app_files(app_path: Path, dest: Path, *, exclude_paths: set[Path] | None = None) -> None:
+def _copy_app_files(
+    app_path: Path,
+    dest: Path,
+    *,
+    exclude_paths: set[Path] | None = None,
+    rust_mode: bool = False,
+) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     resolved_excludes = {path.resolve() for path in exclude_paths or set()}
     for child in app_path.rglob("*"):
@@ -262,6 +287,10 @@ def _copy_app_files(app_path: Path, dest: Path, *, exclude_paths: set[Path] | No
         if child.is_dir():
             continue
         if "__pycache__" in child.parts or child.suffix in {".pyc", ".pyo"}:
+            continue
+        # The Rust lane is Python-free: app .py sources stay out (the
+        # scene bundle + assets are what render).
+        if rust_mode and child.suffix == ".py":
             continue
         relative = child.relative_to(app_path)
         target = dest / relative
@@ -327,4 +356,7 @@ def _web_manifest_payload(manifest: AppManifest, *, scene_runtime: Path | None =
             "wasm": "./wasm/luvatrix_web.js",
             "fonts_url": "./fonts/fonts.json",
         }
+        # The Rust lane is Pyodide-free: the browser-Python package list
+        # is meaningless there, so the key stays out of the manifest.
+        payload["web"].pop("pyodide_packages", None)
     return payload

@@ -1,0 +1,133 @@
+// The Rust/wasm lane's page boot (PLT-4026). This lane runs no browser
+// Python of any kind: the bundle ships no python sources and no
+// Python-runtime boot, and a wasm failure FAILS CLOSED with a status
+// error — there is no fallback to fall to (the Canvas2D JS renderer's
+// browser-Python flow is banned for this lane).
+//
+// Boot: WebGPU first, then WebGL2 (the D6 chain), render the base scene,
+// then attach the app-native interaction layer + the Phase 1 data bridge
+// when the scene is one of the Nomic app frames. fetch and EventSource
+// only — the synchronous request lane stays banned.
+
+import * as glue from "./luvatrix-scene-runtime.js";
+
+const STATE_KEY = "__luvatrixAppUIState";
+
+function fail(status, message) {
+  status.textContent = message;
+  status.dataset.error = "true";
+  console.error(new glue.SceneRuntimeError(message));
+}
+
+function frameNameForScene(scene) {
+  const width = scene.frame?.display_width || scene.frame?.logical_width;
+  const height = scene.frame?.display_height || scene.frame?.logical_height;
+  if (width === 390 && height === 844) return "mobile";
+  if (width === 1920 && height === 1080) return "desktop";
+  return null; // Fail closed: not a Nomic app frame.
+}
+
+async function loadFonts(manifest) {
+  if (!manifest.scene_runtime?.fonts_url) return [];
+  const response = await fetch(manifest.scene_runtime.fonts_url, { cache: "no-store" });
+  if (!response.ok) return [];
+  const entries = await response.json();
+  const fonts = [];
+  for (const font of entries) {
+    const bytes = await glue.fetchBounded(font.url, glue.ASSET_MAX_BYTES);
+    fonts.push({ name: font.name, bytes });
+  }
+  return fonts;
+}
+
+async function collectImageAssets(scene) {
+  const seen = new Set();
+  const assets = [];
+  for (const node of scene.frame?.nodes || []) {
+    if (node.type === "image" && node.image_id && !seen.has(node.image_id)) {
+      seen.add(node.image_id);
+      assets.push({ id: node.image_id, url: `./app/${node.image_id}` });
+    }
+  }
+  return assets;
+}
+
+async function main() {
+  const status = document.getElementById("status");
+  const canvas = document.getElementById("stage");
+  try {
+    const manifestResponse = await fetch("./app_manifest.json", { cache: "no-store" });
+    const manifest = await manifestResponse.json();
+    if (!manifest.scene_runtime) {
+      return fail(status, "not a Rust-runtime bundle");
+    }
+
+    const wasmModule = await import(
+      new URL(manifest.scene_runtime.wasm, document.baseURI).href
+    );
+    await wasmModule.default();
+    const backend = await glue.detectBackend(wasmModule);
+    if (backend === glue.BACKENDS.CANVAS2D) {
+      return fail(
+        status,
+        "no wasm GPU backend available (WebGPU/WebGL2); this lane has no fallback",
+      );
+    }
+    status.textContent = `wasm ${backend} renderer`;
+
+    const sceneBytes = await glue.fetchBounded(
+      manifest.scene_runtime.scene_url,
+      glue.SCENE_MAX_BYTES,
+    );
+    const baseSceneJson = new TextDecoder().decode(sceneBytes);
+    const scene = JSON.parse(baseSceneJson);
+    const width = scene.frame.display_width || scene.frame.logical_width;
+    const height = scene.frame.display_height || scene.frame.logical_height;
+    canvas.width = width;
+    canvas.height = height;
+
+    const runtime = await glue.connectSceneRuntime(wasmModule, backend, { width, height });
+    const fonts = await loadFonts(manifest);
+    for (const font of fonts) {
+      await runtime.add_font_bytes(font.name, font.bytes);
+    }
+    for (const asset of await collectImageAssets(scene)) {
+      const rgba = await glue.fetchImageAssetRgba(asset.url);
+      await runtime.insert_asset(asset.id, rgba.width, rgba.height, rgba.bytes);
+    }
+
+    const ctx = canvas.getContext("2d");
+    async function present(sceneJson) {
+      await runtime.present_scene(sceneJson);
+      const rgba = await runtime.read_rgba();
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
+    }
+    await present(baseSceneJson);
+    status.textContent = `wasm ${backend} renderer | adapter ${runtime.adapter_name()}`;
+    status.dataset.ready = "true";
+
+    // The app-native layer: interactions + the Phase 1 data bridge, only
+    // for the Nomic app frames (fail closed otherwise — the static scene
+    // stays as rendered).
+    const frameName = frameNameForScene(scene);
+    if (frameName && typeof wasmModule.AppInteractions === "function") {
+      const interactions = new wasmModule.AppInteractions(frameName);
+      for (const font of fonts) {
+        interactions.set_font_bytes(font.name, font.bytes);
+      }
+      globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+      async function presentComposed() {
+        await present(interactions.compose(baseSceneJson));
+        globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+      }
+      const { attachNomicData } = await import(
+        new URL("runtime/luvatrix-nomic-data.js", document.baseURI).href
+      );
+      await attachNomicData({ interactions, presentComposed });
+    }
+  } catch (error) {
+    fail(status, `rust boot failed (${error.message || error})`);
+  }
+}
+
+main();

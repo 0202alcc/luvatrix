@@ -303,19 +303,20 @@ def test_build_web_rust_mode_ships_scene_wasm_and_glue(tmp_path: Path):
 
 
 def test_shipped_client_resolves_its_runtime_urls_from_the_page(tmp_path: Path):
-    """The shipped index.html must actually be able to load the wasm lane.
+    """The shipped rust boot must actually be able to load the wasm lane.
 
-    The client module sits at ``runtime/luvatrix-web.js``, but the shipped
-    tree is laid out for the page: the glue lives at
-    ``runtime/luvatrix-scene-runtime.js`` and the wasm bundle at
+    The boot module sits at ``runtime/luvatrix-rust-boot.js``, but the
+    shipped tree is laid out for the page: the glue lives at
+    ``runtime/luvatrix-scene-runtime.js``, the data bridge at
+    ``runtime/luvatrix-nomic-data.js``, and the wasm bundle at
     ``wasm/luvatrix_web.js`` (the manifest names its URLs page-relative,
     the same semantics ``fetch`` uses). Dynamic ``import()`` resolves
     against the *module* URL, so a bare ``./runtime/...`` or
     ``./wasm/...`` specifier silently doubles the path to
-    ``runtime/runtime/...`` / ``runtime/wasm/...``, 404s, and drops the
-    wasm lane to the fallback without a single wasm frame. The client
-    must therefore construct its runtime imports from the document base,
-    and every referenced file must exist in the built tree."""
+    ``runtime/runtime/...`` / ``runtime/wasm/...``, 404s, and kills the
+    lane without a single wasm frame (the rust lane has no fallback). The
+    boot must therefore construct its runtime imports from the document
+    base, and every referenced file must exist in the built tree."""
     from luvatrix_core.platform.web.build import build_web_app
 
     scene_path = tmp_path / "scene.json"
@@ -323,18 +324,17 @@ def test_shipped_client_resolves_its_runtime_urls_from_the_page(tmp_path: Path):
     out = tmp_path / "dist"
     build_web_app(FULL_SUITE, out, scene_runtime=scene_path)
 
-    client_js = (out / "runtime" / "luvatrix-web.js").read_text(encoding="utf-8")
-    page_relative = re.findall(
-        r'new URL\("([^"]+)", document\.baseURI\)', client_js
-    )
+    boot_js = (out / "runtime" / "luvatrix-rust-boot.js").read_text(encoding="utf-8")
+    page_relative = re.findall(r'new URL\("([^"]+)", document\.baseURI\)', boot_js)
     assert page_relative, (
-        "the shipped client must construct its runtime imports from "
+        "the rust boot must construct its runtime imports from "
         "document.baseURI (page semantics) — a bare module-relative "
         "specifier doubles runtime/ and 404s the wasm lane"
     )
     for path in page_relative:
-        assert (out / path).is_file(), (
-            f"the client's page-relative import {path!r} does not exist in the build"
+        resolved = path.removeprefix("./")
+        assert (out / resolved).is_file(), (
+            f"the boot's page-relative import {path!r} does not exist in the build"
         )
 
     manifest = json.loads((out / "app_manifest.json").read_text(encoding="utf-8"))
@@ -361,12 +361,12 @@ def test_shipped_client_initializes_wasm_before_its_first_export_call(tmp_path: 
     out = tmp_path / "dist"
     build_web_app(FULL_SUITE, out, scene_runtime=scene_path)
 
-    client_js = (out / "runtime" / "luvatrix-web.js").read_text(encoding="utf-8")
-    init_pos = client_js.find("await init()")
-    probe_pos = client_js.find("await glue.detectBackend(wasmModule)")
-    assert init_pos != -1, "the client must await the wasm module's default init()"
+    boot_js = (out / "runtime" / "luvatrix-rust-boot.js").read_text(encoding="utf-8")
+    init_pos = boot_js.find("await wasmModule.default()")
+    probe_pos = boot_js.find("await glue.detectBackend(wasmModule)")
+    assert init_pos != -1, "the boot must await the wasm module's default init()"
     assert probe_pos != -1, (
-        "the client must await the async detectBackend probe — an unawaited "
+        "the boot must await the async detectBackend probe — an unawaited "
         "probe is a Promise and connectSceneRuntime refuses the lane"
     )
     assert init_pos < probe_pos, (
@@ -398,6 +398,60 @@ def test_build_web_rust_mode_requires_a_scene_bundle(tmp_path: Path):
 
     with pytest.raises(FileNotFoundError, match="scene bundle"):
         build_web_app(FULL_SUITE, tmp_path / "dist", scene_runtime=tmp_path / "nope.json")
+
+
+def test_build_web_rust_mode_is_pyodide_free():
+    """The Rust-runtime bundle is Pyodide-free and Python-free (PLT-4026's
+    hard ban): no Pyodide boot, no python shim, no python packages, no
+    app ``.py`` files, and zero ``pyodide`` references anywhere in the
+    shipped files. The page boots the rust lane directly and a wasm
+    failure fails closed (no Pyodide fallback exists to fall to)."""
+    import tempfile
+
+    from luvatrix_core.platform.web.build import build_web_app
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "dist"
+        scene_path = Path(tmp) / "scene.json"
+        scene_path.write_text(json.dumps(_minimal_scene_document()), encoding="utf-8")
+        build_web_app(FULL_SUITE, out, scene_runtime=scene_path)
+
+        assert not (out / "py").exists(), "no python packages in a rust bundle"
+        assert not (out / "py_manifest.json").exists(), "no python manifest"
+        assert not (out / "runtime" / "luvatrix-web.js").exists(), "no Pyodide boot"
+        assert not (
+            out / "app" / "app_main.py"
+        ).exists(), "no app python rides a rust bundle"
+        py_files = [p for p in out.rglob("*.py") if p.is_file()]
+        assert py_files == [], f"python files in a rust bundle: {py_files}"
+        for path in out.rglob("*"):
+            if path.is_file() and path.suffix in {".html", ".js", ".json"}:
+                text = path.read_text(encoding="utf-8", errors="replace")
+                assert "pyodide" not in text.lower(), f"pyodide reference in {path.name}"
+
+        assert (out / "runtime" / "luvatrix-rust-boot.js").exists(), "the rust boot"
+        assert (out / "runtime" / "luvatrix-nomic-data.js").exists(), "the data bridge"
+        assert (
+            out / "runtime" / "luvatrix-app-interactions.js"
+        ).exists(), "the interaction glue ships for the app-native lane"
+        index = (out / "index.html").read_text(encoding="utf-8")
+        assert "luvatrix-rust-boot.js" in index, "the page boots the rust lane"
+        assert "luvatrix-web.js" not in index, "the Pyodide boot is not referenced"
+
+
+def test_rust_boot_and_data_bridge_never_use_xhr():
+    """The shipped Phase 1 bridge drives fetch + EventSource only — the
+    sync-XHR lane stays banned (grep gate over the shipped sources)."""
+    boot = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-rust-boot.js"
+    ).read_text(encoding="utf-8")
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    for name, source in (("rust boot", boot), ("data bridge", bridge)):
+        assert "XMLHttpRequest" not in source, f"sync XHR in the {name}"
+        assert "xhr" not in source.lower(), f"any XHR reference in the {name}"
+        assert "fetch(" in source or "EventSource" in source, f"{name} uses async APIs"
 
 
 def test_build_web_rust_mode_ships_fonts_from_explicit_dirs(tmp_path: Path, monkeypatch):
