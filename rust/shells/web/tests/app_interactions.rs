@@ -4109,3 +4109,98 @@ fn starting_a_session_from_the_drive_menu_navigates_back_into_the_chat() {
         "the drive area closed with the navigation"
     );
 }
+
+// ── Drive slice 3: the breadcrumb trail taps ────────────────────────────────
+// React's /drive/<folderId> header carries the breadcrumb trail — Drive,
+// then each parent folder, each a link (getFileExplorerHeaderPath); the
+// current folder is the TITLE, not a crumb. The shell's mapping: the trail
+// paints as prefix rows above the file rows (each crumb in the region
+// label's own muted style — a navigation affordance, not a file row), and a
+// crumb tap navigates to it (the same fetch-trigger re-point a folder tap
+// uses). The title weave stays the current folder's name.
+
+fn drive_nested_page() -> String {
+    r#"{
+        "target": {"id": "f-1", "name": "Sites", "kind": "directory", "path": "/Sites"},
+        "entries": [
+            {"id": "f-9", "name": "Deep folder", "kind": "directory",
+             "path": "/Sites/Deep folder", "parentId": "f-1",
+             "capabilities": {"write": true, "admin": true}}
+        ],
+        "nextCursor": null,
+        "ancestors": [
+            {"id": "up-1", "name": "My Uploads", "path": "/"},
+            {"id": "f-1", "name": "Sites", "path": "/Sites"}
+        ]
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_breadcrumb_trail_paints_above_the_rows_and_its_taps_navigate() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_nested_page(), NOW_MS)
+        .expect("the folder page adopts");
+    tap(&mut d, "drive");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    // The trail paints: Drive (the root label), My Uploads, and the
+    // current folder is the TITLE (not a crumb) — React's trail shape.
+    assert!(
+        texts.iter().any(|t| t == "Drive"),
+        "the trail's root crumb paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "My Uploads"),
+        "the parent crumb paints: {texts:?}"
+    );
+    // The current folder is the title weave, not a crumb row.
+    let label_rows: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && n["text"].as_str() == Some("Sites"))
+        .collect();
+    assert_eq!(
+        label_rows.len(),
+        1,
+        "the current folder paints once — the title weave, not a crumb row"
+    );
+    // The trail consumes the region's first slots; the file rows follow.
+    let (x, y) = row_point(&d, 1); // the trail's second crumb: My Uploads
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "select-drive-crumb:1",
+        "a crumb tap publishes its own observable"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveNav"]["path"], "/",
+        "the parent crumb's tap re-points the fetch at the crumb's own path"
+    );
+    assert_eq!(s["driveNav"]["seq"], 2);
+    // And the trail's root crumb navigates to the drive root.
+    let (x, y) = row_point(&d, 0);
+    d.tap(x, y);
+    let s = state(&mut d);
+    assert_eq!(s["driveNav"]["path"], "/");
+    assert_eq!(s["driveNav"]["seq"], 3);
+}
+
+#[test]
+fn the_root_page_paints_no_trail_and_its_rows_own_the_region() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the root page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    let outcome = d.tap(x, y);
+    // The root page has no ancestors: row 0 is the file row (Sites), and
+    // its tap is the folder navigation, not a crumb tap.
+    assert_eq!(
+        outcome.last_action(),
+        "select-drive-row:0",
+        "the root page's rows own the region from slot 0 (no trail to skip)"
+    );
+}

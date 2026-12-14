@@ -1908,9 +1908,9 @@ impl AppInteractions {
             .enumerate()
             .find(|(_, c)| matches!(c.kind, Kind::Rows(_)))?;
         // The drive screen owns the region while it is open — its rows
-        // answer taps too.
+        // answer taps too (the breadcrumb trail's rows included).
         let region_has_rows = if self.drive_screen {
-            !self.drive_rows.is_empty()
+            !self.drive_rows.is_empty() || !self.drive_ancestors.is_empty()
         } else {
             !self.sessions.is_empty()
         };
@@ -2342,6 +2342,31 @@ impl AppInteractions {
         });
     }
 
+    /// Navigate to a breadcrumb crumb (the React header trail's links):
+    /// the root crumb re-points at the drive root, a parent crumb at its
+    /// own path (a crumb without a path resolves by id, the same lane a
+    /// pathless row rides). The file page closes — the crumb navigates
+    /// the LIST.
+    fn navigate_drive_crumb(&mut self, crumb: usize) {
+        let trail = self.drive_crumb_rows();
+        let Some((root_label, entry)) = trail.get(crumb) else {
+            return;
+        };
+        let (path, id) = match entry {
+            Some(crumb) => (crumb.path.clone(), crumb.id.clone()),
+            None => (Some("/".to_string()), String::new()),
+        };
+        let _ = root_label;
+        self.drive_file = None;
+        self.drive_seq += 1;
+        self.drive_nav = Some(DriveNav {
+            path: path.clone(),
+            id: path.is_none().then_some(id),
+            seq: self.drive_seq,
+        });
+        self.last_action = format!("select-drive-crumb:{crumb}");
+    }
+
     /// The tapped drive row's navigation — a folder re-points the fetch
     /// trigger at the folder's own path (the located entry's path, React's
     /// within-page navigation handle; a row without a path carries its id
@@ -2431,9 +2456,19 @@ impl AppInteractions {
                     // navigates into the folder, a file opens the file
                     // page. The slots beyond the adopted rows are dead.
                     if self.drive_screen && self.drive_file.is_none() {
-                        if (row as usize) < self.drive_rows.len() {
+                        // Drive slice 3: the breadcrumb trail's rows sit
+                        // above the file rows; a crumb tap navigates to
+                        // the crumb (the React header trail's links).
+                        let trail_len = self.drive_crumb_rows().len();
+                        if (row as usize) < trail_len {
+                            self.set_selection("drive-crumb".to_string(), Value::from(row));
+                            self.navigate_drive_crumb(row as usize);
+                            return;
+                        }
+                        let file_row = row as usize - trail_len;
+                        if file_row < self.drive_rows.len() {
                             self.set_selection("drive-row".to_string(), Value::from(row));
-                            let action = self.open_drive_row(row as usize);
+                            let action = self.open_drive_row(file_row);
                             self.last_action = action;
                         }
                         return;
@@ -2752,6 +2787,22 @@ impl AppInteractions {
             .as_deref()
             .is_some_and(|id| id == row.id);
         !(integration_owned || uploads_root) && row.can_admin
+    }
+
+    /// The breadcrumb trail's crumb rows — React's header trail
+    /// (getFileExplorerHeaderPath): the drive root label first, then each
+    /// PARENT folder (the page's ancestors minus the current folder,
+    /// which is the title weave instead). Empty on the root page.
+    fn drive_crumb_rows(&self) -> Vec<(&'static str, Option<&DriveBreadcrumb>)> {
+        if self.drive_file.is_some() || self.drive_ancestors.is_empty() {
+            return Vec::new();
+        }
+        let mut rows: Vec<(&'static str, Option<&DriveBreadcrumb>)> = vec![("Drive", None)];
+        let parents = self.drive_ancestors.len() - 1;
+        for crumb in self.drive_ancestors.iter().take(parents) {
+            rows.push(("", Some(crumb)));
+        }
+        rows
     }
 
     /// The drive region's label — the React header's title: "Drive" at
@@ -3291,7 +3342,30 @@ impl AppInteractions {
                     ));
                 }
             } else {
-                if self.drive_rows.is_empty() {
+                // The breadcrumb trail paints as the region's prefix rows
+                // (React's header trail, the shell's row idiom): each
+                // crumb in the region label's own muted style — a
+                // navigation affordance, not a file row.
+                let trail = self.drive_crumb_rows();
+                let trail_len = trail.len();
+                for (index, (root_label, crumb)) in
+                    trail.into_iter().enumerate().take(donors.capacity)
+                {
+                    let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                    let text = match crumb {
+                        Some(crumb) => crumb.name.clone(),
+                        None => root_label.to_string(),
+                    };
+                    nodes.push(clone_text_node(
+                        &donors.label,
+                        text,
+                        None,
+                        Some(row_y),
+                        None,
+                        Z_OVERLAY + 41,
+                    ));
+                }
+                if self.drive_rows.is_empty() && trail_len == 0 {
                     nodes.push(clone_text_node(
                         &donors.title,
                         "No files found in this folder".to_string(),
@@ -3306,7 +3380,7 @@ impl AppInteractions {
                     .clone()
                     .into_iter()
                     .enumerate()
-                    .take(donors.capacity)
+                    .take(donors.capacity.saturating_sub(trail_len))
                     .collect();
                 let stamp_donor_text = match &donors.stamp {
                     SceneNode::Text { text, .. } => text.clone(),
@@ -3318,7 +3392,7 @@ impl AppInteractions {
                 };
                 let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
                 for (index, row) in rows_to_paint {
-                    let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                    let row_y = donors.first_title_y + (index + trail_len) as f64 * donors.pitch;
                     // Drive slice 2: the row under an open rename capture
                     // yields its title slot to the edit card (the sessions
                     // rename's own rule).
