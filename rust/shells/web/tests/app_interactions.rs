@@ -2136,3 +2136,421 @@ fn watch_frames_for_other_sessions_are_ignored() {
         "agent-2's sidebar row is untouched"
     );
 }
+
+// ── Round 7 (PLT-4026): the minimal row menu + the rename flow ───────────────
+// Alec's 7:21a decision: a minimal row menu on session rows — small,
+// consistent with the existing Figma styling, NOT React's UI — with
+// Rename and Delete. The menu opens by LONG-PRESS (or right-click) on a
+// rendered desktop row; Delete emits the delete intent (the glue calls
+// v0 delete_agent) and Rename opens an inline edit on the row.
+
+/// A long-press point on desktop row `index` (the rows control's own
+/// geometry: y 333, pitch 29).
+fn row_point(_ix: &AppInteractions, index: usize) -> (f64, f64) {
+    (120.0, 333.0 + index as f64 * 29.0 + 14.0)
+}
+
+#[test]
+fn row_menu_opens_on_a_long_pressed_rendered_row() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let (x, y) = row_point(&d, 1);
+    let outcome = d.row_menu(x, y);
+    assert_eq!(outcome.executed(), 1, "the long-press opens the menu");
+    let s = state(&mut d);
+    let menu = &s["rowMenu"];
+    assert_eq!(menu["sessionId"], "agent-2", "the pressed row's session");
+    let options: Vec<&str> = menu["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|o| o["label"].as_str())
+        .collect();
+    assert_eq!(
+        options,
+        vec!["Rename", "Delete"],
+        "the minimal menu: Rename + Delete"
+    );
+
+    // The menu paints: a small card (shadow + white rounded rect) with
+    // the two option texts, ABOVE the row overlays' z band.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let labels: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && matches!(n["text"].as_str(), Some("Rename") | Some("Delete")))
+        .collect();
+    assert_eq!(labels.len(), 2, "both option labels paint once");
+    for label in labels {
+        let z = label["z_index"].as_i64().unwrap_or(0);
+        assert!(
+            z > 9043,
+            "the menu paints above the row dots/stamps: z={z}"
+        );
+        assert!(
+            label["font_size_px"].as_f64().unwrap_or(0.0) == 13.0,
+            "menu text uses the existing menu style"
+        );
+    }
+    let menu_rects: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64().unwrap_or(0) > 9043)
+        .collect();
+    assert!(!menu_rects.is_empty(), "the menu card paints");
+}
+
+#[test]
+fn row_menu_option_taps_route_to_rename_and_delete_intents() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let (x, y) = row_point(&d, 1);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let s = state(&mut d);
+    let rename_rect = s["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .cloned()
+        .expect("Rename option rect is published");
+
+    // Tap the Rename option (plain tap — the menu is open, tap routes).
+    let outcome = d.tap(
+        rename_rect["x"].as_f64().unwrap() + 10.0,
+        rename_rect["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(
+        s["lastAction"], "row-menu-select:agent-2:Rename",
+        "the rename selection is the observable intent"
+    );
+    assert_eq!(s["rowMenu"], Value::Null, "the menu closed on selection");
+    assert_eq!(
+        s["rename"]["sessionId"], "agent-2",
+        "rename mode bound the row's session"
+    );
+    assert_eq!(
+        s["rename"]["draft"], "Seismic survey digest",
+        "the rename draft seeds with the current title"
+    );
+
+    // End the rename first: a long-press while renaming cancels the edit
+    // (one action per gesture), so the reopen needs a clean slate.
+    assert_eq!(d.cancel_rename().executed(), 1);
+
+    // Reopen on the same row and tap Delete.
+    let (x, y) = row_point(&d, 1);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let s = state(&mut d);
+    let delete_rect = s["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Delete")
+        .cloned()
+        .expect("Delete option rect is published");
+    let outcome = d.tap(
+        delete_rect["x"].as_f64().unwrap() + 10.0,
+        delete_rect["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "row-menu-select:agent-2:Delete");
+    assert_eq!(s["rowMenu"], Value::Null);
+    // The delete intent is emitted; the row stays until the authoritative
+    // refetch repaints (a failed delete must not vanish the row).
+    assert_eq!(
+        s["sessions"].as_array().unwrap().len(),
+        3,
+        "Rust only emits the intent — no optimistic vanish"
+    );
+}
+
+#[test]
+fn row_menu_tap_outside_closes_the_menu() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let (x, y) = row_point(&d, 0);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let outcome = d.tap(900.0, 200.0); // far outside the sidebar
+    assert_eq!(outcome.executed(), 1, "the dismissal re-presents");
+    let s = state(&mut d);
+    assert_eq!(s["rowMenu"], Value::Null, "the menu closed");
+}
+
+#[test]
+fn rename_edits_type_into_the_row_not_the_composer() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let (x, y) = row_point(&d, 1);
+    d.row_menu(x, y);
+    let s = state(&mut d);
+    let rename_rect = s["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .cloned()
+        .unwrap();
+    d.tap(
+        rename_rect["x"].as_f64().unwrap() + 10.0,
+        rename_rect["y"].as_f64().unwrap() + 10.0,
+    );
+
+    let outcome = d.set_text("Renamed digest".to_string());
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["rename"]["draft"], "Renamed digest", "the draft edits");
+    assert_eq!(s["text"], "", "the composer draft is untouched");
+    assert_eq!(
+        s["focus"], "row-rename",
+        "focus reports the rename field (the glue focuses the hidden input on it)"
+    );
+    // The inline edit paints: the draft in the row's own title style,
+    // over an edit card, above the row band.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let edit = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"].as_str() == Some("Renamed digest"))
+        .expect("the rename draft paints in the row slot");
+    let z = edit["z_index"].as_i64().unwrap_or(0);
+    assert!(z > 9044, "the edit paints above the row overlays: z={z}");
+}
+
+#[test]
+fn rename_submit_commits_the_title_and_emits_the_commit() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let (x, y) = row_point(&d, 1);
+    d.row_menu(x, y);
+    let s = state(&mut d);
+    let rename_rect = s["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .cloned()
+        .unwrap();
+    d.tap(
+        rename_rect["x"].as_f64().unwrap() + 10.0,
+        rename_rect["y"].as_f64().unwrap() + 10.0,
+    );
+    d.set_text("  Q4 seismic digest  ".to_string());
+
+    let outcome = d.submit();
+    assert_eq!(outcome.executed(), 1, "Enter commits the rename");
+    let s = state(&mut d);
+    assert_eq!(
+        s["renameCommitted"]["sessionId"], "agent-2",
+        "the commit is observable for the glue to send"
+    );
+    assert_eq!(
+        s["renameCommitted"]["title"], "Q4 seismic digest",
+        "the commit carries the TRIMMED title"
+    );
+    assert_eq!(s["rename"], Value::Null, "rename mode ended");
+    assert_eq!(
+        s["lastAction"], "rename-commit:agent-2",
+        "the commit is the observable action"
+    );
+    assert_eq!(
+        s["sessions"].as_array().unwrap()[1]["title"],
+        "Q4 seismic digest",
+        "the row adopts the new title immediately (optimistic)"
+    );
+    assert_eq!(
+        s["thread"], serde_json::json!([]),
+        "the rename Enter never sends a chat message"
+    );
+    // The composed row paints the new title.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"].as_str() == Some("Q4 seismic digest")),
+        "the renamed title paints through the donor"
+    );
+}
+
+#[test]
+fn rename_empty_submit_cancels_instead_of_committing() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let (x, y) = row_point(&d, 2);
+    d.row_menu(x, y);
+    let s = state(&mut d);
+    let rename_rect = s["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .cloned()
+        .unwrap();
+    d.tap(
+        rename_rect["x"].as_f64().unwrap() + 10.0,
+        rename_rect["y"].as_f64().unwrap() + 10.0,
+    );
+    d.set_text("   ".to_string());
+
+    let outcome = d.submit();
+    assert_eq!(outcome.executed(), 1, "the empty commit is observable");
+    let s = state(&mut d);
+    assert_eq!(s["rename"], Value::Null, "rename mode ended");
+    assert_eq!(
+        s["renameCommitted"], Value::Null,
+        "an empty title never commits"
+    );
+    assert_eq!(
+        s["sessions"].as_array().unwrap()[2]["title"],
+        "New session",
+        "agent-3 had a null title; it keeps its fallback"
+    );
+}
+
+#[test]
+fn rename_cancel_keeps_the_original_title() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let (x, y) = row_point(&d, 1);
+    d.row_menu(x, y);
+    let s = state(&mut d);
+    let rename_rect = s["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .cloned()
+        .unwrap();
+    d.tap(
+        rename_rect["x"].as_f64().unwrap() + 10.0,
+        rename_rect["y"].as_f64().unwrap() + 10.0,
+    );
+    d.set_text("Should not stick".to_string());
+
+    let outcome = d.cancel_rename();
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["rename"], Value::Null, "cancel clears rename mode");
+    assert_eq!(s["renameCommitted"], Value::Null);
+    assert_eq!(
+        s["sessions"].as_array().unwrap()[1]["title"],
+        "Seismic survey digest",
+        "the row keeps its title"
+    );
+    assert_eq!(s["lastAction"], "rename-cancel");
+}
+
+#[test]
+fn a_tap_while_renaming_cancels_the_rename_first() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let (x, y) = row_point(&d, 1);
+    d.row_menu(x, y);
+    let s = state(&mut d);
+    let rename_rect = s["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .cloned()
+        .unwrap();
+    d.tap(
+        rename_rect["x"].as_f64().unwrap() + 10.0,
+        rename_rect["y"].as_f64().unwrap() + 10.0,
+    );
+
+    // A tap anywhere while renaming: cancel first, swallow the tap (the
+    // same tap must NOT also open the row or a menu).
+    let outcome = d.tap(900.0, 200.0);
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["rename"], Value::Null);
+    assert_eq!(s["rowMenu"], Value::Null, "no menu opened from the same tap");
+    assert_eq!(s["lastAction"], "rename-cancel");
+}
+
+#[test]
+fn row_menu_fails_closed_where_no_row_renders() {
+    // Mobile has no compiled list region: no row menu.
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    let outcome = m.row_menu(120.0, 400.0);
+    assert_eq!(outcome.executed(), 0, "mobile fails closed");
+    assert_eq!(state(&mut m)["rowMenu"], Value::Null);
+
+    // Desktop with no sessions: nothing to press.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let outcome = d.row_menu(120.0, 333.0 + 14.0);
+    assert_eq!(outcome.executed(), 0, "an empty list fails closed");
+    assert_eq!(state(&mut d)["rowMenu"], Value::Null);
+
+    // A press below the last rendered row: fail closed.
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    let outcome = d.row_menu(120.0, 333.0 + 3.0 * 29.0 + 14.0);
+    assert_eq!(outcome.executed(), 0, "beyond the loaded rows fails closed");
+    assert_eq!(state(&mut d)["rowMenu"], Value::Null);
+}
+
+#[test]
+fn the_either_or_contract_holds_while_the_row_menu_is_open() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let (x, y) = row_point(&d, 0);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+
+    // The dot column (z 9043) and stamp column (z 9042): no row may carry
+    // both. The menu card (z 9046+) is chrome, not a row element.
+    let dot_rows: Vec<(f64, f64)> = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "circle" && n["z_index"].as_i64() == Some(9043)
+        })
+        .map(|n| (n["cx"].as_f64().unwrap_or(0.0), n["cy"].as_f64().unwrap_or(0.0)))
+        .collect();
+    let stamp_ys: Vec<f64> = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "text" && n["z_index"].as_i64() == Some(9042)
+        })
+        .map(|n| n["y"].as_f64().unwrap_or(0.0))
+        .collect();
+    for (_, dot_y) in &dot_rows {
+        assert!(
+            !stamp_ys.contains(dot_y),
+            "a row painted a dot AND a stamp at y={dot_y} while the menu was open"
+        );
+    }
+    assert_eq!(dot_rows.len(), 1, "agent-1 (running) still paints its dot");
+}
