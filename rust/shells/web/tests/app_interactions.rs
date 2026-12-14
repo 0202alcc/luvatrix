@@ -3503,3 +3503,111 @@ fn an_unopenable_file_paints_the_not_ready_copy_and_no_viewer_entry() {
     d.tap(rx, ry);
     assert!(state(&mut d)["pdfRequest"].is_null());
 }
+
+// ── Drive slice 2: the row-menu capability inputs ───────────────────────────
+// React's row menu gates every action through getFileCapabilities
+// (packages/components/src/drive/file-capabilities.ts): rename/move/
+// delete/share are the MANAGE group — blocked when the file is owned by a
+// connected integration (the crawler owns it), when it IS the viewer's
+// personal uploads root, or when the viewer lacks ADMIN on it — and download
+// is offered only when the server's capabilities.download says allowed or
+// connect. The shell mirrors the same rule from the same inputs: the row's
+// capabilities (write/admin/download) parsed at adoption, and the personal
+// uploads folder id adopted from the bridge's getPersonalUploadsFolderId
+// read (the provider's own mount-time fetch).
+
+#[test]
+fn drive_rows_carry_the_capability_inputs() {
+    let mut d = desktop();
+    let json = r#"{
+        "target": null,
+        "entries": [
+            {"id": "f-up", "name": "Mine.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": true, "admin": true,
+                              "download": {"kind": "allowed"}},
+             "integration": {"id": "i-0", "service": "upload"}},
+            {"id": "f-sp", "name": "Theirs.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": false, "admin": false,
+                              "download": {"kind": "connect"}},
+             "integration": {"id": "i-1", "service": "sharepoint"}},
+            {"id": "f-nd", "name": "Cited.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": true, "admin": true,
+                              "download": {"kind": "unavailable"}}},
+            {"id": "f-nodl", "name": "Bare.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": true, "admin": true}}
+        ],
+        "nextCursor": null
+    }"#
+    .to_string();
+    d.apply_drive_directory_native(&json, NOW_MS)
+        .expect("the page adopts");
+    let s = state(&mut d);
+    let rows = s["driveRows"].as_array().unwrap();
+    assert_eq!(rows[0]["canAdmin"], true);
+    assert_eq!(rows[0]["download"], "allowed");
+    assert_eq!(rows[1]["canAdmin"], false);
+    assert_eq!(rows[1]["download"], "connect");
+    assert_eq!(rows[1]["source"], "sharepoint");
+    assert_eq!(rows[2]["download"], "unavailable");
+    // Absence stays absence: no download capability publishes none.
+    assert!(rows[3]["download"].is_null());
+}
+
+#[test]
+fn the_personal_uploads_folder_id_adopts_and_clears() {
+    let mut d = desktop();
+    assert!(state(&mut d)["personalUploadsFolderId"].is_null());
+    assert!(d.set_personal_uploads_folder_id_native("up-1"));
+    assert_eq!(state(&mut d)["personalUploadsFolderId"], "up-1");
+    // The same id again: no change.
+    assert!(!d.set_personal_uploads_folder_id_native("up-1"));
+    // An empty id clears (the no-data rule the greeting set).
+    assert!(d.set_personal_uploads_folder_id_native(""));
+    assert!(state(&mut d)["personalUploadsFolderId"].is_null());
+}
+
+#[test]
+fn the_manage_block_derives_live_from_the_row_and_the_uploads_root() {
+    // The blocks publish per row: integration-owned rows, the uploads root
+    // itself, and non-admin rows are blocked from the manage group
+    // (rename/move/delete/share); the block lives with the CURRENT
+    // uploads id — a late-adopted id re-derives the same rows' blocks.
+    let mut d = desktop();
+    let json = r#"{
+        "target": null,
+        "entries": [
+            {"id": "f-up", "name": "Mine.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": true, "admin": true,
+                              "download": {"kind": "allowed"}},
+             "integration": {"id": "i-0", "service": "upload"}},
+            {"id": "f-sp", "name": "Theirs.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": false, "admin": false},
+             "integration": {"id": "i-1", "service": "sharepoint"}},
+            {"id": "root-1", "name": "My Uploads", "kind": "directory",
+             "mimeType": "application/vnd.nomic-drive.integration-folder",
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "i-2", "service": "upload"}}
+        ],
+        "nextCursor": null
+    }"#
+    .to_string();
+    d.apply_drive_directory_native(&json, NOW_MS)
+        .expect("the page adopts");
+    // Without the uploads id, only the integration-owned row is blocked.
+    let s = state(&mut d);
+    assert_eq!(s["driveRows"][0]["manage"], true);
+    assert_eq!(s["driveRows"][1]["manage"], false);
+    assert_eq!(
+        s["driveRows"][2]["manage"], true,
+        "the uploads root reads manageable until its id lands (no guessed blocks)"
+    );
+    // The late id lands: the uploads root's block derives (React's
+    // personal-uploads-root reason).
+    d.set_personal_uploads_folder_id_native("root-1");
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveRows"][2]["manage"], false,
+        "the uploads root itself can't be renamed, moved, deleted, or shared"
+    );
+    assert_eq!(s["driveRows"][0]["manage"], true);
+}

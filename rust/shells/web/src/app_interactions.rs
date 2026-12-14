@@ -559,6 +559,12 @@ pub struct AppInteractions {
     /// on path/id:seq).
     drive_nav: Option<DriveNav>,
     drive_seq: u64,
+    /// Drive slice 2: the viewer's personal uploads folder id (the
+    /// row-menu capability rule's own input — the uploads root itself
+    /// can't be renamed, moved, deleted, or shared). The bridge adopts it
+    /// from the invoker's getPersonalUploadsFolderId read (the React
+    /// provider's own mount-time fetch); an empty id clears.
+    personal_uploads_folder_id: Option<String>,
     /// Drive slice 1: the pending full-viewer request (the PDF lane's
     /// producer contract) — {fileId, seq} with the state's monotonic
     /// counter; deliberately NOT a selection key, so a re-tap of the same
@@ -917,6 +923,13 @@ impl AppInteractions {
                             DriveKind::File => "file",
                         },
                         "canWrite": row.can_write,
+                        "canAdmin": row.can_admin,
+                        // The manage group's live block (rename/move/
+                        // delete/share): integration-owned rows, the
+                        // personal uploads root, and non-admin rows are
+                        // out (React's getFileCapabilities, mirrored
+                        // from the same inputs).
+                        "manage": self.drive_row_manage(row),
                     });
                     // Absence stays absence: a field the entry shape
                     // carried publishes, one it didn't never invents.
@@ -944,6 +957,9 @@ impl AppInteractions {
                     if let Some(service) = &row.source_service {
                         json["source"] = Value::from(service.clone());
                     }
+                    if let Some(download) = row.download {
+                        json["download"] = Value::from(download.as_str());
+                    }
                     if let Some(status) = row.status {
                         json["status"] = Value::from(status.as_str());
                     }
@@ -961,6 +977,10 @@ impl AppInteractions {
                 .collect::<Vec<_>>(),
             "driveNextCursor": match &self.drive_next_cursor {
                 Some(cursor) => Value::from(cursor.clone()),
+                None => Value::Null,
+            },
+            "personalUploadsFolderId": match &self.personal_uploads_folder_id {
+                Some(id) => Value::from(id.clone()),
                 None => Value::Null,
             },
             "driveSync": match &self.drive_sync {
@@ -1117,6 +1137,21 @@ impl AppInteractions {
         let changed = self.greeting.as_deref() != Some(trimmed.as_str());
         if changed {
             self.greeting = Some(trimmed);
+        }
+        changed
+    }
+
+    /// Store the viewer's personal uploads folder id (the row-menu
+    /// capability rule's own input). Returns whether the stored id
+    /// changed; an empty id means no data and clears.
+    pub fn set_personal_uploads_folder_id(&mut self, id: String) -> bool {
+        let trimmed = id.trim().to_string();
+        if trimmed.is_empty() {
+            return self.personal_uploads_folder_id.take().is_some();
+        }
+        let changed = self.personal_uploads_folder_id.as_deref() != Some(trimmed.as_str());
+        if changed {
+            self.personal_uploads_folder_id = Some(trimmed);
         }
         changed
     }
@@ -1653,6 +1688,7 @@ impl AppInteractions {
             drive_screen: false,
             drive_nav: None,
             drive_seq: 0,
+            personal_uploads_folder_id: None,
             pdf_request: None,
             pdf_seq: 0,
         }
@@ -1692,6 +1728,11 @@ impl AppInteractions {
     /// tests.
     pub fn request_pdf_native(&mut self, file_id: &str) -> Result<u32, String> {
         self.request_pdf_core(file_id)
+    }
+
+    /// The personal-uploads id setter for the native test surface.
+    pub fn set_personal_uploads_folder_id_native(&mut self, id: &str) -> bool {
+        self.set_personal_uploads_folder_id(id.to_string())
     }
 
     /// The conversation envelope parse with plain error text.
@@ -1971,6 +2012,8 @@ impl AppInteractions {
                 path: row.path,
                 parent_id: row.parent_id,
                 can_write: row.can_write,
+                can_admin: row.can_admin,
+                download: row.download,
                 creator: row.creator,
                 source_service: row.source_service,
                 status: row.status,
@@ -2260,6 +2303,25 @@ impl AppInteractions {
 // ── internal: overlays and geometry ─────────────────────────────────────────
 
 impl AppInteractions {
+    /// The manage group's live block for one drive row — React's
+    /// getFileCapabilities rule: rename/move/delete/share are blocked when
+    /// the file is owned by a connected integration (the crawler owns it;
+    /// a row with no integration is synthetic and blocked the same way),
+    /// when the row IS the viewer's personal uploads root, or when the
+    /// viewer lacks ADMIN on it. Runs live so a late-adopted uploads id
+    /// re-derives the same rows' blocks (the provider's per-render rule).
+    fn drive_row_manage(&self, row: &DriveRow) -> bool {
+        let integration_owned = match &row.source_service {
+            Some(service) => service != "upload",
+            None => true,
+        };
+        let uploads_root = self
+            .personal_uploads_folder_id
+            .as_deref()
+            .is_some_and(|id| id == row.id);
+        !(integration_owned || uploads_root) && row.can_admin
+    }
+
     /// The drive region's label — the React header's title: "Drive" at
     /// the root, the page's own target name on a folder page, the file's
     /// name on the file page.
@@ -3747,11 +3809,37 @@ struct PdfRequest {
     seq: u64,
 }
 
+/// The server's `capabilities.download` kinds (drive-next
+/// downloadCapabilitySchema): `allowed` = the stored original's bytes,
+/// `connect` = the viewer must connect the owning source first (offered
+/// too — the click tells them which), `unavailable` = a folder, a file
+/// with no stored version, or a cite-only viewer. Absent on synthetic
+/// entries, which have no stored original.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DownloadKind {
+    Allowed,
+    Connect,
+    Unavailable,
+}
+
+impl DownloadKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            DownloadKind::Allowed => "allowed",
+            DownloadKind::Connect => "connect",
+            DownloadKind::Unavailable => "unavailable",
+        }
+    }
+}
+
 /// One adopted drive row — the BrowserFileEntry fields the Drive list
 /// renders. `status` is derived at adoption (the provider's rule), so the
 /// paint layer never re-derives it; `stamp` is the relative-time display
 /// computed at adoption (the sessions rows' own rule), empty when the
-/// entry carries no timestamp.
+/// entry carries no timestamp. The capability inputs (write/admin/
+/// download) ride raw: the row-menu blocks derive LIVE from them and the
+/// current personal-uploads id, the way React's getFileCapabilities runs
+/// per render.
 #[derive(Clone)]
 struct DriveRow {
     id: String,
@@ -3764,6 +3852,8 @@ struct DriveRow {
     path: Option<String>,
     parent_id: Option<String>,
     can_write: bool,
+    can_admin: bool,
+    download: Option<DownloadKind>,
     creator: Option<String>,
     source_service: Option<String>,
     status: Option<DriveStatus>,
@@ -3804,6 +3894,8 @@ struct ParsedDriveRow {
     path: Option<String>,
     parent_id: Option<String>,
     can_write: bool,
+    can_admin: bool,
+    download: Option<DownloadKind>,
     creator: Option<String>,
     source_service: Option<String>,
     status: Option<DriveStatus>,
@@ -4128,6 +4220,20 @@ fn parse_drive_directory(json: &str) -> Result<ParsedDrivePage, String> {
                     .and_then(|caps| caps.get("write"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                can_admin: capabilities
+                    .and_then(|caps| caps.get("admin"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                download: capabilities
+                    .and_then(|caps| caps.get("download"))
+                    .and_then(|download| download.get("kind"))
+                    .and_then(Value::as_str)
+                    .and_then(|kind| match kind {
+                        "allowed" => Some(DownloadKind::Allowed),
+                        "connect" => Some(DownloadKind::Connect),
+                        "unavailable" => Some(DownloadKind::Unavailable),
+                        _ => None,
+                    }),
                 mime_type,
                 size: row.get("size").and_then(Value::as_i64),
                 updated_at: row
