@@ -472,13 +472,16 @@ struct RenderedPage {
 }
 
 /// The decoded raster bound to a page: the synthetic asset id the
-/// runtime's image nodes reference, plus the raster's pixel dimensions
-/// (the aspect-fit's inputs).
+/// runtime's image nodes reference, the raster's pixel dimensions (the
+/// aspect-fit's inputs), and the dpi it rendered at (the route's per-dpi
+/// cache keys — the glue's lazy-render lane reads it to know which
+/// pages already exist at the current zoom's sharpness).
 #[derive(Clone)]
 struct PdfRaster {
     asset_id: String,
     width: f64,
     height: f64,
+    dpi: f64,
 }
 
 /// The producer contract's pending request: the file the Drive surface
@@ -539,6 +542,35 @@ const PDF_VIEWPORT_INSET: f64 = 16.0;
 /// The continuous stack's gap between page cards (the WebViewer
 /// continuous layout's inter-page margin).
 const PDF_STACK_GAP: f64 = 24.0;
+
+// ── the zoom (the React ZoomControls pill + the WebViewer step grid) ────────
+/// WebViewer's default `zoomStepFactors`, verbatim: percentage points per
+/// step, from each zoom percentage upward; zooming out uses the band
+/// below the current percentage.
+const PDF_ZOOM_STEPS: &[(f64, f64)] = &[
+    (0.0, 7.5),
+    (80.0, 25.0),
+    (150.0, 50.0),
+    (250.0, 100.0),
+    (400.0, 200.0),
+    (800.0, 400.0),
+    (3200.0, 800.0),
+    (6400.0, 1600.0),
+];
+/// The raster pipeline's zoom bounds: the route's dpi range (36–300)
+/// over the 72dpi base — the vector viewer's WebViewer bounds do not
+/// bind here, the RENDER route's do (documented deviation).
+const PDF_ZOOM_MIN: f64 = 36.0 / 72.0;
+const PDF_ZOOM_MAX: f64 = 300.0 / 72.0;
+/// The zoom pill (the React ZoomControls): bottom-3 (12px above the
+/// pane's bottom edge), centered in the pane; px-1 + py-1 with size-7
+/// (28px) controls and the w-10 (40px) readout, gap-0.5 (2px).
+const PDF_PILL_H: f64 = 36.0;
+const PDF_PILL_BOTTOM: f64 = 12.0;
+const PDF_PILL_PAD: f64 = 4.0;
+const PDF_PILL_GAP: f64 = 2.0;
+const PDF_ZOOM_BTN: f64 = 28.0;
+const PDF_ZOOM_READOUT_W: f64 = 40.0;
 /// Letter page aspect (width / height) until a page's own raster binds —
 /// the placeholder card keeps a page's shape.
 const PDF_PAGE_ASPECT: f64 = 612.0 / 792.0;
@@ -559,6 +591,8 @@ struct PdfLayout {
     close: (f64, f64, f64, f64),
     prev: (f64, f64, f64, f64),
     next: (f64, f64, f64, f64),
+    zoom_out: (f64, f64, f64, f64),
+    zoom_in: (f64, f64, f64, f64),
 }
 
 /// One stacked page card in frame coordinates: (page, x, y, width,
@@ -650,6 +684,12 @@ pub struct AppInteractions {
     /// continuously; the offset persists across a Close/re-open of the
     /// same version (the restored view) and resets with the version.
     pdf_scroll: f64,
+    /// The pane's zoom (1.0 = 100%), stepped on the WebViewer grid and
+    /// clamped to the route's dpi bounds; the cards scale with it.
+    pdf_zoom: f64,
+    /// The horizontal pan offset (a zoom past fit-width opens the axis;
+    /// the WebViewer pan).
+    pdf_scroll_x: f64,
 }
 
 #[wasm_bindgen]
@@ -781,6 +821,20 @@ impl AppInteractions {
                     }
                     if hits(layout.next) {
                         return self.pdf_step_tap(1);
+                    }
+                    if hits(layout.zoom_out) {
+                        if self.pdf_zoom_core(-1) {
+                            self.last_action = "pdf-zoom-out".to_string();
+                            return self.outcome(1);
+                        }
+                        return self.outcome(0);
+                    }
+                    if hits(layout.zoom_in) {
+                        if self.pdf_zoom_core(1) {
+                            self.last_action = "pdf-zoom-in".to_string();
+                            return self.outcome(1);
+                        }
+                        return self.outcome(0);
                     }
                     return self.outcome(0);
                 }
@@ -959,6 +1013,8 @@ impl AppInteractions {
     pub fn ui_state_json(&mut self) -> String {
         let bubbles = self.thread_bubbles();
         let pdf_scroll_value = self.pdf_scroll;
+        let pdf_scroll_x_value = self.pdf_scroll_x;
+        let pdf_zoom_value = self.pdf_zoom;
         let pdf_current_page_value = self.pdf_current_page();
         let mut selection = Map::new();
         for (key, value) in &self.selection {
@@ -1023,6 +1079,8 @@ impl AppInteractions {
                     "view": pdf.view,
                     "open": pdf.open,
                     "scroll": pdf_scroll_value,
+                    "scrollX": pdf_scroll_x_value,
+                    "zoom": pdf_zoom_value,
                     "currentPage": pdf_current_page_value,
                     "pages": pdf
                         .pages
@@ -1038,6 +1096,7 @@ impl AppInteractions {
                                         "assetId": raster.asset_id,
                                         "width": raster.width,
                                         "height": raster.height,
+                                        "dpi": raster.dpi,
                                     })
                                 }),
                             })
@@ -1195,8 +1254,9 @@ impl AppInteractions {
         asset_id: String,
         width: f64,
         height: f64,
+        dpi: f64,
     ) -> Result<u32, JsValue> {
-        self.bind_page_raster_f64_core(&file_version_id, page, &asset_id, width, height)
+        self.bind_page_raster_f64_core(&file_version_id, page, &asset_id, width, height, dpi)
             .map_err(|err| JsValue::from_str(&err))
     }
 
@@ -1693,6 +1753,8 @@ impl AppInteractions {
             pdf_request: None,
             pdf_request_seq: 0,
             pdf_scroll: 0.0,
+            pdf_zoom: 1.0,
+            pdf_scroll_x: 0.0,
         }
     }
 }
@@ -1739,8 +1801,9 @@ impl AppInteractions {
         asset_id: &str,
         width: f64,
         height: f64,
+        dpi: f64,
     ) -> Result<u32, String> {
-        self.bind_page_raster_core(file_version_id, page, asset_id, width, height)
+        self.bind_page_raster_core(file_version_id, page, asset_id, width, height, dpi)
     }
 
     /// The f64 raster bind (the wasm surface's own validation path) with
@@ -1752,13 +1815,39 @@ impl AppInteractions {
         asset_id: &str,
         width: f64,
         height: f64,
+        dpi: f64,
     ) -> Result<u32, String> {
-        self.bind_page_raster_f64_core(file_version_id, page, asset_id, width, height)
+        self.bind_page_raster_f64_core(file_version_id, page, asset_id, width, height, dpi)
     }
 
     /// The scroll with a plain boolean, for the native tests.
     pub fn scroll_pdf_native(&mut self, dy: f64) -> bool {
         self.scroll_pdf_core(dy)
+    }
+
+    /// The horizontal pan with a plain boolean, for the native tests.
+    pub fn scroll_pdf_x_native(&mut self, dx: f64) -> bool {
+        self.scroll_pdf_x_core(dx)
+    }
+
+    /// The zoom step with the resulting zoom value, for the native tests.
+    pub fn pdf_zoom_native(&mut self, direction: i64) -> f64 {
+        self.pdf_zoom_core(direction);
+        self.pdf_zoom
+    }
+
+    /// The zoom set with the resulting zoom value — the native layout
+    /// shim driving exact zooms (the real paths are the stepped in/out
+    /// taps and the presets menu); clamped like the steps.
+    pub fn pdf_zoom_set_native(&mut self, zoom: f64) -> f64 {
+        self.pdf_zoom = zoom.clamp(PDF_ZOOM_MIN, PDF_ZOOM_MAX);
+        let Some(panel) = self.pdf_panel_rect() else {
+            return self.pdf_zoom;
+        };
+        let (_, _, max_scroll) = self.pdf_stack(panel);
+        self.pdf_scroll = self.pdf_scroll.clamp(0.0, max_scroll);
+        self.pdf_scroll_x = self.pdf_scroll_x.clamp(0.0, self.pdf_max_scroll_x(panel));
+        self.pdf_zoom
     }
 
     /// The file-info parse with plain error text, for the native
@@ -2035,6 +2124,8 @@ impl AppInteractions {
             self.pdf.as_ref().expect("checked above").pages.clone()
         } else {
             self.pdf_scroll = 0.0;
+            self.pdf_scroll_x = 0.0;
+            self.pdf_zoom = 1.0;
             Vec::new()
         };
         let next = PdfDocument {
@@ -2120,13 +2211,14 @@ impl AppInteractions {
         asset_id: &str,
         width: f64,
         height: f64,
+        dpi: f64,
     ) -> Result<u32, String> {
         if !page.is_finite() || page < 1.0 || page.fract() != 0.0 {
             return Err(format!(
                 "a raster bind requires a whole 1-based page number, got {page}"
             ));
         }
-        self.bind_page_raster_core(file_version_id, page as u64, asset_id, width, height)
+        self.bind_page_raster_core(file_version_id, page as u64, asset_id, width, height, dpi)
     }
 
     /// The portable core behind `bind_page_raster` (String errors).
@@ -2137,6 +2229,7 @@ impl AppInteractions {
         asset_id: &str,
         width: f64,
         height: f64,
+        dpi: f64,
     ) -> Result<u32, String> {
         let asset_id = asset_id.trim();
         if asset_id.is_empty() {
@@ -2144,6 +2237,11 @@ impl AppInteractions {
         }
         if !(width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0) {
             return Err("a raster bind requires positive finite dimensions".to_string());
+        }
+        // The dpi must sit inside the render route's own bounds — the
+        // raster claims a sharpness the route can actually produce.
+        if !(dpi.is_finite() && (36.0..=300.0).contains(&dpi)) {
+            return Err("a raster bind requires a dpi inside the route's 36–300".to_string());
         }
         let document = self
             .pdf
@@ -2165,6 +2263,7 @@ impl AppInteractions {
                     asset_id: asset_id.to_string(),
                     width,
                     height,
+                    dpi,
                 });
                 Ok(1)
             }
@@ -2267,12 +2366,38 @@ impl AppInteractions {
             PDF_NAV_BTN,
             PDF_NAV_BTN,
         );
+        // The zoom pill: bottom-3 above the pane's bottom edge, centered
+        // in the pane — [out][readout][in] with the pill's own padding
+        // and gaps.
+        let pill_w = PDF_PILL_PAD
+            + PDF_ZOOM_BTN
+            + PDF_PILL_GAP
+            + PDF_ZOOM_READOUT_W
+            + PDF_PILL_GAP
+            + PDF_ZOOM_BTN
+            + PDF_PILL_PAD;
+        let pill_x = panel_x + (panel_w - pill_w) / 2.0;
+        let pill_y = panel_y + panel_h - PDF_PILL_BOTTOM - PDF_PILL_H;
+        let zoom_out = (
+            pill_x + PDF_PILL_PAD,
+            pill_y + PDF_PILL_PAD,
+            PDF_ZOOM_BTN,
+            PDF_ZOOM_BTN,
+        );
+        let zoom_in = (
+            pill_x + pill_w - PDF_PILL_PAD - PDF_ZOOM_BTN,
+            pill_y + PDF_PILL_PAD,
+            PDF_ZOOM_BTN,
+            PDF_ZOOM_BTN,
+        );
         Some(PdfLayout {
             panel: (panel_x, panel_y, panel_w, panel_h),
             link,
             close,
             prev,
             next,
+            zoom_out,
+            zoom_in,
         })
     }
 
@@ -2286,7 +2411,18 @@ impl AppInteractions {
         let Some(pdf) = self.pdf.as_ref() else {
             return (Vec::new(), 0.0, 0.0);
         };
-        let card_w = (panel.2 - 2.0 * PDF_VIEWPORT_INSET).min(PDF_PAGE_CARD_MAX_W);
+        let base_w = (panel.2 - 2.0 * PDF_VIEWPORT_INSET).min(PDF_PAGE_CARD_MAX_W);
+        let card_w = base_w * self.pdf_zoom;
+        let usable_w = panel.2 - 2.0 * PDF_VIEWPORT_INSET;
+        let overflow = (card_w - usable_w).max(0.0);
+        // Centered while the card fits; past fit-width the card's left
+        // edge docks at the viewport's inset and the pan offset moves it
+        // (the WebViewer pan).
+        let base_x = if overflow > 0.0 {
+            panel.0 + PDF_VIEWPORT_INSET
+        } else {
+            panel.0 + (panel.2 - card_w) / 2.0
+        };
         let mut ordered: Vec<&RenderedPage> = pdf.pages.iter().collect();
         ordered.sort_by_key(|page| page.page);
         let mut cards = Vec::with_capacity(ordered.len());
@@ -2300,7 +2436,7 @@ impl AppInteractions {
             let height = card_w / aspect;
             cards.push((
                 page.page,
-                panel.0 + (panel.2 - card_w) / 2.0,
+                base_x - self.pdf_scroll_x,
                 cursor,
                 card_w,
                 height,
@@ -2355,12 +2491,100 @@ impl AppInteractions {
         changed
     }
 
+    /// The WebViewer zoom step grid, verbatim: the next zoom on the
+    /// grid; zooming out uses the band below the current percentage.
+    fn stepped_zoom(zoom: f64, direction: i64) -> f64 {
+        let percent = zoom * 100.0;
+        let step = PDF_ZOOM_STEPS
+            .iter()
+            .rev()
+            .find(|(from, _)| {
+                if direction > 0 {
+                    *from <= percent
+                } else {
+                    *from < percent
+                }
+            })
+            .map(|(_, step)| *step)
+            .unwrap_or(PDF_ZOOM_STEPS[0].1);
+        // The epsilon keeps a zoom already on the grid from rounding back
+        // onto itself (the WebViewer comment's own rule).
+        let next = if direction > 0 {
+            (percent / step + 1e-6).floor() * step + step
+        } else {
+            (percent / step - 1e-6).ceil() * step - step
+        };
+        next / 100.0
+    }
+
+    /// The portable core behind the zoom steps (a plain boolean): the
+    /// stepped zoom clamps to the route's dpi bounds; only a real move
+    /// reports changed. A zoom change re-clamps the vertical scroll (the
+    /// stack's extent changed).
+    fn pdf_zoom_core(&mut self, direction: i64) -> bool {
+        if !self.pdf.as_ref().is_some_and(|pdf| pdf.open) {
+            return false;
+        }
+        let next = Self::stepped_zoom(self.pdf_zoom, direction).clamp(PDF_ZOOM_MIN, PDF_ZOOM_MAX);
+        let changed = (next - self.pdf_zoom).abs() > f64::EPSILON;
+        if changed {
+            self.pdf_zoom = next;
+            let Some(panel) = self.pdf_panel_rect() else {
+                return changed;
+            };
+            let (_, _, max_scroll) = self.pdf_stack(panel);
+            self.pdf_scroll = self.pdf_scroll.clamp(0.0, max_scroll);
+            self.pdf_scroll_x = self.pdf_scroll_x.clamp(0.0, self.pdf_max_scroll_x(panel));
+        }
+        changed
+    }
+
+    /// The portable core behind `scroll_pdf_x` (a plain boolean): the
+    /// horizontal pan clamps to the zoomed card's overflow extent.
+    fn scroll_pdf_x_core(&mut self, dx: f64) -> bool {
+        let Some(panel) = self.pdf_panel_rect() else {
+            return false;
+        };
+        let max = self.pdf_max_scroll_x(panel);
+        if max <= 0.0 {
+            return false;
+        }
+        let next = (self.pdf_scroll_x + dx).clamp(0.0, max);
+        let changed = (next - self.pdf_scroll_x).abs() > f64::EPSILON;
+        if changed {
+            self.pdf_scroll_x = next;
+        }
+        changed
+    }
+
+    /// The horizontal pan's extent: a zoomed card wider than the pane's
+    /// usable width overflows by exactly that much.
+    fn pdf_max_scroll_x(&self, panel: (f64, f64, f64, f64)) -> f64 {
+        if self.pdf.is_none() {
+            return 0.0;
+        }
+        let card_w = (panel.2 - 2.0 * PDF_VIEWPORT_INSET).min(PDF_PAGE_CARD_MAX_W) * self.pdf_zoom;
+        (card_w - (panel.2 - 2.0 * PDF_VIEWPORT_INSET)).max(0.0)
+    }
+
     /// Scroll the open pane's page stack (the glue's wheel lane). A
     /// closed or absent pane never scrolls; the offset clamps to the
     /// stack's extent.
     pub fn scroll_pdf(&mut self, dy: f64) -> TapOutcome {
         if self.scroll_pdf_core(dy) {
             self.last_action = "pdf-scroll".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Pan the open pane horizontally (the glue's wheel deltaX lane —
+    /// the WebViewer pan over a zoomed document). A pane whose cards fit
+    /// (no overflow) never pans.
+    pub fn scroll_pdf_x(&mut self, dx: f64) -> TapOutcome {
+        if self.scroll_pdf_x_core(dx) {
+            self.last_action = "pdf-pan".to_string();
             self.outcome(1)
         } else {
             self.outcome(0)
@@ -2898,6 +3122,76 @@ impl AppInteractions {
                         ));
                     }
                 }
+            }
+            // The zoom pill (the React ZoomControls): a bordered pill
+            // floating 12px above the pane's bottom edge, centered in
+            // the pane — the zoom-out and zoom-in ghost controls around
+            // the muted percent readout. DEVIATION (the icon gap,
+            // documented + reported): React paints Phosphor
+            // MinusIcon/PlusIcon — the capture lacks those glyphs, so
+            // the interim paints text stand-ins ("−"/"+") with the
+            // exact step behavior; the icon-asset lane (PR #447)
+            // replaces them. React's leading Select/Pan/markup tool
+            // buttons are WebViewer tool-mode affordances with no
+            // raster-pane analog (panning IS the pane's scroll; a
+            // raster cannot take markup selection) and are omitted with
+            // that reason, not deferred.
+            {
+                let pill = (
+                    layout.zoom_out.0 - PDF_PILL_PAD,
+                    layout.zoom_out.1 - PDF_PILL_PAD,
+                    (layout.zoom_in.0 + layout.zoom_in.2 + PDF_PILL_PAD)
+                        - (layout.zoom_out.0 - PDF_PILL_PAD),
+                    PDF_PILL_H,
+                );
+                nodes.push(rounded(
+                    pill.0,
+                    pill.1,
+                    pill.2,
+                    pill.3,
+                    PDF_PILL_H / 2.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 8,
+                ));
+                let zoom = self.pdf_zoom;
+                let can_out = zoom > PDF_ZOOM_MIN;
+                let can_in = zoom < PDF_ZOOM_MAX;
+                let zoom_color = |enabled| if enabled { COLOR_TEXT } else { COLOR_MUTED };
+                let (ox, oy, ow, oh) = layout.zoom_out;
+                nodes.push(centered_text(
+                    "−",
+                    ox,
+                    oy,
+                    ow,
+                    oh,
+                    14.0,
+                    zoom_color(can_out),
+                    Z_OVERLAY + 9,
+                ));
+                let percent = format!("{}%", (zoom * 100.0).round());
+                nodes.push(centered_text(
+                    &percent,
+                    ox + ow + PDF_PILL_GAP,
+                    oy,
+                    PDF_ZOOM_READOUT_W,
+                    PDF_ZOOM_BTN,
+                    12.0,
+                    COLOR_MUTED,
+                    Z_OVERLAY + 9,
+                ));
+                let (ix_, iy, iw_, ih_) = layout.zoom_in;
+                nodes.push(centered_text(
+                    "+",
+                    ix_,
+                    iy,
+                    iw_,
+                    ih_,
+                    14.0,
+                    zoom_color(can_in),
+                    Z_OVERLAY + 9,
+                ));
             }
             return nodes;
         }

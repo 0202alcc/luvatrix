@@ -192,9 +192,9 @@ export function attachAppInteractions(env) {
 
   // PDF phase 3 (Lane A): the open pane's wheel scroll — React's viewer
   // scrolls the document with the wheel; the shell's canvas owns that
-  // gesture. Gated on the open pdf pane; the CSS-pixel delta converts
-  // to frame space via the fitted canvas transform; only a real move
-  // re-presents.
+  // gesture. Gated on the open pdf pane; the CSS-pixel deltas convert
+  // to frame space via the fitted canvas transform (deltaY scrolls the
+  // stack; deltaX pans a zoomed card); only real moves re-present.
   canvas.addEventListener(
     "wheel",
     (event) => {
@@ -204,8 +204,10 @@ export function attachAppInteractions(env) {
       const rect = canvas.getBoundingClientRect();
       const frameWidth = state.geometry.frame.width;
       const scale = rect.width / frameWidth;
-      const delta = event.deltaY / scale;
-      const outcome = interactions.scroll_pdf(delta);
+      const deltaY = event.deltaY / scale;
+      const deltaX = event.deltaX / scale;
+      const outcome = interactions.scroll_pdf(deltaY);
+      if (deltaX !== 0) interactions.scroll_pdf_x(deltaX);
       globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
       if (outcome.executed() > 0) {
         presentComposed();

@@ -3146,7 +3146,7 @@ fn a_bound_raster_paints_its_page_image() {
     d.apply_render_pages_native("fv-1", &render_pages_envelope())
         .expect("the pages adopt");
     let bound = d
-        .bind_page_raster_native("fv-1", 1, "pdf-fv-1-1-72", 612.0, 792.0)
+        .bind_page_raster_native("fv-1", 1, "pdf-fv-1-1-72", 612.0, 792.0, 72.0)
         .expect("the raster binds");
     assert_eq!(bound, 1);
     let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
@@ -3197,7 +3197,7 @@ fn a_wider_raster_sizes_its_card_by_the_page_s_own_aspect() {
     // continuous stack sizes the card by the PAGE'S OWN aspect — the
     // WebViewer layout, where a landscape page is a shorter slot — and
     // the raster fills it.
-    d.bind_page_raster_native("fv-1", 1, "pdf-fv-1-1-wide", 1200.0, 600.0)
+    d.bind_page_raster_native("fv-1", 1, "pdf-fv-1-1-wide", 1200.0, 600.0, 72.0)
         .expect("the raster binds");
     let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
     let image = nodes
@@ -3231,7 +3231,7 @@ fn a_raster_bind_for_a_stale_version_rejects() {
     d.apply_render_pages_native("fv-1", &render_pages_envelope())
         .expect("the pages adopt");
     let error = d
-        .bind_page_raster_native("fv-OTHER", 1, "pdf-x", 612.0, 792.0)
+        .bind_page_raster_native("fv-OTHER", 1, "pdf-x", 612.0, 792.0, 72.0)
         .expect_err("the bind raced a version switch");
     assert!(
         error.contains("different file version"),
@@ -3247,7 +3247,7 @@ fn a_raster_bind_for_an_unadopted_page_binds_nothing() {
     d.apply_render_pages_native("fv-1", &render_pages_envelope())
         .expect("the pages adopt");
     let bound = d
-        .bind_page_raster_native("fv-1", 9, "pdf-fv-1-9-72", 612.0, 792.0)
+        .bind_page_raster_native("fv-1", 9, "pdf-fv-1-9-72", 612.0, 792.0, 72.0)
         .expect("the bind itself is well-formed");
     assert_eq!(
         bound, 0,
@@ -3272,17 +3272,17 @@ fn a_raster_bind_without_dimensions_or_asset_rejects() {
     d.apply_render_pages_native("fv-1", &render_pages_envelope())
         .expect("the pages adopt");
     assert!(
-        d.bind_page_raster_native("fv-1", 1, "", 612.0, 792.0)
+        d.bind_page_raster_native("fv-1", 1, "", 612.0, 792.0, 72.0)
             .is_err(),
         "an empty asset id never binds"
     );
     assert!(
-        d.bind_page_raster_native("fv-1", 1, "pdf-fv-1-1-72", 0.0, 792.0)
+        d.bind_page_raster_native("fv-1", 1, "pdf-fv-1-1-72", 0.0, 792.0, 72.0)
             .is_err(),
         "a zero-width raster never binds"
     );
     assert!(
-        d.bind_page_raster_native("fv-1", 1, "pdf-fv-1-1-72", 612.0, -1.0)
+        d.bind_page_raster_native("fv-1", 1, "pdf-fv-1-1-72", 612.0, -1.0, 72.0)
             .is_err(),
         "a negative-height raster never binds"
     );
@@ -3295,7 +3295,7 @@ fn a_page_rerender_preserves_its_bound_raster_until_rebound() {
         .expect("the document opens");
     d.apply_render_pages_native("fv-1", &render_pages_envelope())
         .expect("the pages adopt");
-    d.bind_page_raster_native("fv-1", 1, "pdf-fv-1-1-72", 612.0, 792.0)
+    d.bind_page_raster_native("fv-1", 1, "pdf-fv-1-1-72", 612.0, 792.0, 72.0)
         .expect("the raster binds");
     // The same page rides a fresh envelope (a re-open's refetch): its
     // bound raster survives — the raster belongs to the page until a new
@@ -3319,19 +3319,19 @@ fn a_raster_bind_rejects_fractional_or_pageless_numbers() {
     d.apply_render_pages_native("fv-1", &render_pages_envelope())
         .expect("the pages adopt");
     let error = d
-        .bind_page_raster_f64_native("fv-1", 1.5, "pdf-x", 612.0, 792.0)
+        .bind_page_raster_f64_native("fv-1", 1.5, "pdf-x", 612.0, 792.0, 72.0)
         .expect_err("a fractional page number is not a page");
     assert!(
         error.contains("whole 1-based page number"),
         "the error names the malformed page: {error}"
     );
     assert!(
-        d.bind_page_raster_f64_native("fv-1", 0.0, "pdf-x", 612.0, 792.0)
+        d.bind_page_raster_f64_native("fv-1", 0.0, "pdf-x", 612.0, 792.0, 72.0)
             .is_err(),
         "page 0 is never a page"
     );
     let bound = d
-        .bind_page_raster_f64_native("fv-1", 2.0, "pdf-fv-1-2-72", 612.0, 792.0)
+        .bind_page_raster_f64_native("fv-1", 2.0, "pdf-fv-1-2-72", 612.0, 792.0, 72.0)
         .expect("a whole f64 page binds like the u64 path");
     assert_eq!(bound, 1, "the wasm surface's own path binds a real page");
 }
@@ -3783,4 +3783,198 @@ fn the_glue_jump_rejects_fractional_or_pageless_numbers() {
         "the view never moved"
     );
     assert!(d.pdf_go_to_page(0.0).last_action() == "pdf-page-blocked");
+}
+
+// ── PDF viewer phase 3 (Lane A): the zoom ───────────────────────────────────
+// React's ZoomControls: a floating pill centered at the viewer's bottom —
+// zoom-out and zoom-in ghost icons around a muted percent readout —
+// stepping on WebViewer's own zoom grid, clamped. The raster pipeline
+// re-renders the visible pages at a matching dpi (the route's cache keys
+// are per-dpi), the page cards scale with the zoom, and a zoom past
+// fit-width scrolls horizontally (the WebViewer pan).
+
+#[test]
+fn the_zoom_steps_on_the_webviewer_grid() {
+    // The verbatim grid (the React steppedZoom): the band whose `from`
+    // is the highest not-above the current percentage supplies the step;
+    // zooming out uses the band below (`from < percent`). So 100% steps
+    // by the 80-band's 25 points: in → 125%, out → 75%.
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    assert!(
+        (d.pdf_zoom_native(1) - 1.25).abs() < 1e-9,
+        "100% steps by the 80-band's 25"
+    );
+    assert!(
+        (d.pdf_zoom_native(-1) - 1.0).abs() < 1e-9,
+        "75% steps back by the same band to 100%"
+    );
+    // Below 80% the 0-band's 7.5 points apply: 75% in → 82.5%.
+    d.pdf_zoom_set_native(0.75);
+    assert!(
+        (d.pdf_zoom_native(1) - 0.825).abs() < 1e-9,
+        "75% steps by the 0-band's 7.5"
+    );
+}
+
+#[test]
+fn the_zoom_clamps_to_the_raster_pipeline_s_bounds() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    // Zoom in forever: the clamp is the route's dpi ceiling (300/72).
+    for _ in 0..40 {
+        d.pdf_zoom_native(1);
+    }
+    let zoomed = state(&mut d)["pdf"]["zoom"].as_f64().unwrap();
+    assert!(
+        (zoomed - 300.0 / 72.0).abs() < 1e-6,
+        "the ceiling is the route's max dpi over the 72dpi base: {zoomed}"
+    );
+    assert!(
+        (d.pdf_zoom_native(1) - 300.0 / 72.0).abs() < 1e-6,
+        "zooming past the ceiling returns the clamped zoom (no move)"
+    );
+    // Zoom out forever: the floor is the route's min dpi (36/72).
+    for _ in 0..40 {
+        d.pdf_zoom_native(-1);
+    }
+    let floored = state(&mut d)["pdf"]["zoom"].as_f64().unwrap();
+    assert!(
+        (floored - 36.0 / 72.0).abs() < 1e-6,
+        "the floor is the route's min dpi: {floored}"
+    );
+    assert!((d.pdf_zoom_native(-1) - 36.0 / 72.0).abs() < 1e-6);
+}
+
+#[test]
+fn the_zoom_scales_the_page_cards_and_opens_the_horizontal_axis() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    // The LAYOUT contract drives exact zooms through the native set shim
+    // (the real paths are the stepped in/out pinned above and the
+    // presets menu landing next); the steps' exactness is not re-tested
+    // here.
+    d.pdf_zoom_set_native(2.0);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let card = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9002))
+        .expect("the page card paints");
+    assert_eq!(
+        card["width"].as_f64().unwrap(),
+        1120.0,
+        "200% doubles the card"
+    );
+    // The card centers in the pane at or below fit-width (no x offset yet).
+    let card_x = card["x"].as_f64().unwrap();
+    let pane_center = 256.0 + 1664.0 / 2.0;
+    assert!(
+        ((card_x + 1120.0 / 2.0) - pane_center).abs() < 0.5,
+        "the zoomed card stays centered until it outgrows the pane"
+    );
+    // 400%: the card (2240) outgrows the pane (1632 usable) — the
+    // horizontal axis opens and the card x-shifts with the offset.
+    d.pdf_zoom_set_native(4.0);
+    d.scroll_pdf_x_native(100.0);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let card = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9002))
+        .expect("the page card paints");
+    assert_eq!(
+        card["width"].as_f64().unwrap(),
+        2240.0,
+        "400% quadruples the card"
+    );
+    let card_x = card["x"].as_f64().unwrap();
+    assert!(
+        (card_x - (256.0 + 16.0 - 100.0)).abs() < 0.5,
+        "the pan shifts the docked-left card (inset base 272) by the offset: {card_x}"
+    );
+    // The x offset clamps at the overflow's extent.
+    d.scroll_pdf_x_native(100000.0);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let card = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9002))
+        .expect("the page card paints");
+    let right_edge = card["x"].as_f64().unwrap() + card["width"].as_f64().unwrap();
+    assert!(
+        (right_edge - (1920.0 - 16.0)).abs() < 0.5,
+        "the clamped x offset shows the card's right edge at the frame's inset: {right_edge}"
+    );
+}
+
+#[test]
+fn the_zoom_pill_paints_bottom_center_with_the_readout() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    // The pill: a bordered pill centered at the pane's bottom (React's
+    // bottom-3, left-1/2), 12px above the pane's bottom edge.
+    let pill = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9008))
+        .expect("the zoom pill paints");
+    let (px, py, pw) = (
+        pill["x"].as_f64().unwrap(),
+        pill["y"].as_f64().unwrap(),
+        pill["width"].as_f64().unwrap(),
+    );
+    assert!(
+        ((px + pw / 2.0) - (256.0 + 1664.0 / 2.0)).abs() < 0.5,
+        "the pill centers in the pane"
+    );
+    assert!(
+        ((py + pill["height"].as_f64().unwrap()) - (1080.0 - 12.0)).abs() < 0.5,
+        "the pill floats 12px above the pane's bottom edge"
+    );
+    // The readout: the muted percent, and the caret glyphs interim
+    // (Minus/Plus are Phosphor glyphs the capture lacks — the reported
+    // icon gap; the interim paints text stand-ins with the exact
+    // behavior).
+    let glyph = |text: &str| {
+        nodes
+            .iter()
+            .find(|n| n["type"] == "text" && n["text"] == text)
+    };
+    assert!(
+        glyph("−").is_some() && glyph("+").is_some(),
+        "the zoom glyphs paint"
+    );
+    let readout = glyph("100%").expect("the percent readout paints");
+    assert_eq!(
+        readout["color_rgba"],
+        serde_json::json!([163, 163, 154, 255]),
+        "the readout is muted, the React ZOOM_LEVEL_CLASS read"
+    );
+    // At the floor the minus glyph is disabled (muted); at the ceiling
+    // the plus is.
+    for _ in 0..40 {
+        d.pdf_zoom_native(-1);
+    }
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let glyph = |text: &str| {
+        nodes
+            .iter()
+            .find(|n| n["type"] == "text" && n["text"] == text)
+    };
+    assert_eq!(
+        glyph("−").unwrap()["color_rgba"],
+        serde_json::json!([163, 163, 154, 255]),
+        "at the floor the minus glyph is muted"
+    );
+    assert_eq!(
+        glyph("+").unwrap()["color_rgba"],
+        serde_json::json!([38, 43, 39, 255]),
+        "at the floor the plus glyph stays foreground"
+    );
 }

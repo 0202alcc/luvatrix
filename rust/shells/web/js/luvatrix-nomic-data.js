@@ -320,7 +320,6 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
-  let pdfWindowPending = null;
   let pdfPagePending = null;
 
   const openSession = async (sessionId) => {
@@ -536,33 +535,47 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
         );
       }
     }
-    // PDF phase 3 (Lane A): React lazy-renders pages as the reader
-    // approaches them; the route caps a call at 20 pages, so the shell
-    // fetches the NEXT window when the current page nears the answered
-    // stack's end (a 3-page lead). Deduped per (version, window start)
-    // so the interval never double-fetches; a FAILED window does not
-    // auto-retry (the pending key stays until the answered stack grows —
-    // the no-retry-storm rule). Once a window lands, a pending deferred
-    // step completes through pdf_go_to_page.
+    // PDF phase 3 (Lane A): React lazy-renders pages as the reader moves
+    // and re-renders at the zoom's sharpness. The ensure lane keeps the
+    // reader's window ([center-2, center+3], capped by the document)
+    // rasterized at the CURRENT zoom's dpi: it triggers when the zoom,
+    // the current page, or a deferred step's target changed, fetching
+    // only the pages whose raster is missing at that dpi (the route's
+    // per-dpi cache keys make re-zooms cheap). Deduped per
+    // (version, dpi, center); a FAILED ensure does not auto-retry (the
+    // pending key stays until its inputs change — the no-retry-storm
+    // rule). A deferred step's intent completes once its pages land.
     const pdf = state.pdf;
-    if (pdf?.open && Number.isInteger(pdf.pageCount) && pdf.pageCount > 0) {
-      const answered = Array.isArray(pdf.pages)
-        ? pdf.pages.map((page) => Number(page?.page)).filter(Number.isInteger)
-        : [];
-      const answeredMax = answered.length > 0 ? Math.max(...answered) : 0;
-      if (
-        answeredMax > 0 &&
-        answeredMax < pdf.pageCount &&
-        Number(pdf.currentPage) >= answeredMax - 3 &&
-        pdfWindowPending !== `${pdf.fileVersionId}:${answeredMax + 1}`
-      ) {
-        pdfWindowPending = `${pdf.fileVersionId}:${answeredMax + 1}`;
-        void renderPdfWindow(
+    if (pdf?.open) {
+      const pageAction = String(state.lastAction ?? "");
+      if (pageAction.startsWith("pdf-page:")) {
+        const target = Number(pageAction.slice("pdf-page:".length));
+        if (Number.isInteger(target) && target >= 1) {
+          pdfPagePending = target;
+        }
+      }
+      const zoom = Number(pdf.zoom);
+      const dpi =
+        Number.isFinite(zoom) && zoom > 0
+          ? Math.min(Math.max(Math.round(72 * zoom), 36), 300)
+          : 72;
+      const center =
+        pdfPagePending &&
+        pageAction === `pdf-page:${pdfPagePending}` &&
+        Number.isInteger(pdfPagePending)
+          ? pdfPagePending
+          : Number.isInteger(pdf.currentPage)
+            ? pdf.currentPage
+            : 1;
+      const ensureKey = `${pdf.fileVersionId}:${dpi}:${center}`;
+      if (ensureKey !== seen.pdfEnsure) {
+        seen.pdfEnsure = ensureKey;
+        void ensurePdfPages(
           pdf.fileVersionId,
-          Array.from(
-            { length: Math.min(answeredMax + PDF_PAGE_WINDOW, pdf.pageCount) - answeredMax },
-            (_, index) => answeredMax + 1 + index,
-          ),
+          dpi,
+          center,
+          pdf.pageCount,
+          pdf.pages,
           interactions,
           presentComposed,
           insertImageAsset,
@@ -576,9 +589,7 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
           ) {
             try {
               const outcome = interactions.pdf_go_to_page(pending);
-              if (outcome.executed() > 0) {
-                void presentComposed();
-              }
+              if (outcome.executed() > 0) void presentComposed();
             } catch {
               stats().errors += 1;
             } finally {
@@ -586,15 +597,6 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
             }
           }
         });
-      }
-      // The deferred step's target rides the last dispatched action
-      // (pdf-page:N); the completion above consumes it.
-      const pageAction = String(state.lastAction ?? "");
-      if (pageAction.startsWith("pdf-page:")) {
-        const target = Number(pageAction.slice("pdf-page:".length));
-        if (Number.isInteger(target) && target >= 1) {
-          pdfPagePending = target;
-        }
       }
     }
     // Round 7: the row menu's Delete intent — v0 delete_agent, then the
@@ -687,13 +689,14 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
 
 const PDF_PAGE_WINDOW = 20;
 
-// One render window: POST the route for the page list, adopt the
-// results, bind the decoded rasters, and present. Shared by the first
-// window (fetchPdfPages) and the fetch-more lane (the reader
-// approaching the answered stack's edge).
+// One render window: POST the route for the page list at the dpi, adopt
+// the results, bind the decoded rasters, and present. Shared by the
+// first window (fetchPdfPages, 72dpi) and the lazy-render ensure lane
+// (the reader's window at the current zoom's dpi).
 async function renderPdfWindow(
   versionId,
   pages,
+  dpi,
   interactions,
   presentComposed,
   insertImageAsset,
@@ -702,7 +705,7 @@ async function renderPdfWindow(
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ fileVersionId: versionId, pages, dpi: 72, format: "jpg" }),
+    body: JSON.stringify({ fileVersionId: versionId, pages, dpi, format: "jpg" }),
   });
   if (renderResponse.status === 401) {
     reAuth();
@@ -765,6 +768,7 @@ async function renderPdfWindow(
         raster.synthetic,
         raster.width,
         raster.height,
+        dpi,
       );
       bound += 1;
     } catch (error) {
@@ -827,9 +831,55 @@ export async function fetchPdfPages(
       ? Math.min(Math.trunc(pageCount), PDF_PAGE_WINDOW)
       : PDF_PAGE_WINDOW;
     const pages = Array.from({ length: windowEnd }, (_, index) => index + 1);
-    await renderPdfWindow(versionId, pages, interactions, presentComposed, insertImageAsset);
+    await renderPdfWindow(versionId, pages, 72, interactions, presentComposed, insertImageAsset);
   } catch (error) {
     console.warn(`pdf render-pages failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// The lazy-render lane: keep the reader's window ([center-2, center+3],
+// capped by the document) rasterized at the given dpi — fetching ONLY
+// the pages whose raster is missing at that sharpness (the route's
+// per-dpi cache keys make re-zooms cheap). A no-op when the window is
+// already sharp; the caller dedups per (version, dpi, center).
+async function ensurePdfPages(
+  versionId,
+  dpi,
+  center,
+  pageCount,
+  knownPages,
+  interactions,
+  presentComposed,
+  insertImageAsset,
+) {
+  try {
+    const from = Math.max(1, center - 2);
+    const to = Math.min(
+      Number.isInteger(pageCount) && pageCount > 0 ? pageCount : center + 3,
+      center + 3,
+    );
+    if (to < from) return;
+    const missing = [];
+    for (let page = from; page <= to; page++) {
+      const row = Array.isArray(knownPages)
+        ? knownPages.find((candidate) => Number(candidate?.page) === page)
+        : null;
+      if (!row?.raster || Number(row.raster.dpi) !== dpi) {
+        missing.push(page);
+      }
+    }
+    if (missing.length === 0) return;
+    await renderPdfWindow(
+      versionId,
+      missing,
+      dpi,
+      interactions,
+      presentComposed,
+      insertImageAsset,
+    );
+  } catch (error) {
+    console.warn(`pdf ensure failed: ${error}`);
     stats().errors += 1;
   }
 }

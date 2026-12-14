@@ -645,16 +645,19 @@ def test_interactions_glue_maps_wheel_to_the_pdf_scroll():
 
 
 def test_data_bridge_fetches_the_pdf_windows_as_the_reader_approaches():
-    """PDF phase 3 (Lane A): React lazy-renders pages as the reader
-    approaches them; the route caps a call at 20 pages, so the bridge
-    renders the document in WINDOWS — the shared renderPdfWindow helper
-    (adopt + raster binds + present) serves both the first window and
-    the fetch-more lane, whose observer triggers when the current page
-    nears the answered stack's end (a 3-page lead), deduped per
-    (version, window start) so the 200ms interval never double-fetches.
-    A failed window fetch does not auto-retry (the pending key stays
-    until the answered stack grows — the honest no-retry-storm rule).
-    Once a window lands, a pending deferred step completes: the glue
+    """PDF phase 3 (Lane A): React lazy-renders pages as the reader moves
+    and re-renders at the zoom's sharpness. The bridge's shared
+    renderPdfWindow helper (adopt + raster binds + present) serves both
+    the first window (72dpi) and the ensure lane: keep the reader's
+    window ([current-2, current+3], capped by the document) rasterized
+    at the CURRENT zoom's dpi (clamped to the route's 36–300), fetching
+    only pages whose raster is missing at that sharpness (the route's
+    per-dpi cache keys make re-zooms cheap). The observer triggers when
+    the zoom, the current page, or a deferred step's target changed,
+    deduped per (version, dpi, center) so the 200ms interval never
+    double-fetches; a FAILED ensure does not auto-retry (the pending key
+    stays until its inputs change — the honest no-retry-storm rule).
+    Once the window lands, a pending deferred step completes: the glue
     jumps to its target through pdf_go_to_page (grep gate over the
     shipped source; the behavioral contracts live in the wasm state's
     rust tests)."""
@@ -663,22 +666,33 @@ def test_data_bridge_fetches_the_pdf_windows_as_the_reader_approaches():
     ).read_text(encoding="utf-8")
     assert (
         "async function renderPdfWindow" in bridge
-    ), "the shared window-render helper exists (first window + fetch-more)"
+    ), "the shared window-render helper exists (first window + ensure)"
     assert re.search(
         r"renderPdfWindow\([\s\S]{0,3500}?apply_render_pages", bridge
     ), "the window rides the same adopt + bind + present flow"
-    assert re.search(
-        r"pdf\.currentPage[\s\S]{0,200}?answeredMax - 3", bridge
-    ), "the fetch-more trigger leads the reader by 3 pages"
-    assert re.search(
-        r"Math\.min\(answeredMax \+ PDF_PAGE_WINDOW", bridge
-    ), "the next window respects the route's 20-page cap"
     assert (
-        "pdfWindowPending" in bridge
-    ), "the interval dedups per (version, window start)"
+        "async function ensurePdfPages" in bridge
+    ), "the lazy-render ensure lane exists"
+    assert re.search(
+        r"ensurePdfPages\([\s\S]{0,2500}?row\?\.raster", bridge
+    ), "the ensure fetches only pages missing at the current dpi"
+    assert re.search(
+        r"center - 2[\s\S]{0,200}?center \+ 3", bridge
+    ), "the reader's window leads by three pages ahead and two behind"
+    assert re.search(
+        r"Math\.min\(Math\.max\(Math\.round\(72 \* zoom\), 36\), 300\)", bridge
+    ), "the zoom's dpi clamps to the route's 36–300 bounds"
+    assert (
+        "pdfPagePending" in bridge
+    ), "a deferred step's target rides to the window's completion"
     assert re.search(
         r"pdf_go_to_page\([\s\S]{0,300}?presentComposed", bridge
     ), "a pending deferred step completes once its window lands"
+    # The zoom changes re-render at the new dpi: the observer's dedup key
+    # carries the dpi (the raster binds know the dpi they rendered at).
+    assert re.search(
+        r"ensureKey = `\$\{pdf\.fileVersionId\}:\$\{dpi\}:\$\{center\}`", bridge
+    ), "the dedup keys on (version, dpi, center)"
 
 
 def test_build_web_rust_mode_ships_fonts_from_explicit_dirs(tmp_path: Path, monkeypatch):

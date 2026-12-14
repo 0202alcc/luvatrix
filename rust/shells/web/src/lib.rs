@@ -25,6 +25,10 @@
 //! port commission) — the latter two compiled on every target so native
 //! tests exercise them.
 
+// The ui_state json! macro's nested pdf document (pages → rasters)
+// outgrew the default macro recursion limit.
+#![recursion_limit = "256"]
+
 pub mod app_interactions;
 pub mod shell;
 
