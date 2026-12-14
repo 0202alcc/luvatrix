@@ -3269,3 +3269,89 @@ fn a_raster_bind_rejects_fractional_or_pageless_numbers() {
         .expect("a whole f64 page binds like the u64 path");
     assert_eq!(bound, 1, "the wasm surface's own path binds a real page");
 }
+
+// ── PDF viewer phase 3 (Lane A): the producer contract ──────────────────────
+// The Drive file row (the Drive slice's surface) is the pages panel's
+// producer: its tap dispatches request_pdf(fileId) — a DEDICATED
+// observable, not a selection key, because a re-tap of the SAME file must
+// retrigger the fetch after a Close (a bare selection value cannot
+// distinguish a repeat; the monotonic seq can).
+
+#[test]
+fn request_pdf_publishes_the_producer_intent() {
+    let mut d = desktop();
+    let seq = d.request_pdf_native("f-1").expect("the request records");
+    assert_eq!(seq, 1);
+    let s = state(&mut d);
+    assert_eq!(s["pdfRequest"]["fileId"], "f-1");
+    assert_eq!(s["pdfRequest"]["seq"], 1);
+    // A re-tap of the SAME file (the Close-then-reopen path) must
+    // retrigger: the seq makes a repeat distinguishable.
+    let seq2 = d.request_pdf_native("f-1").expect("the re-request records");
+    assert_eq!(seq2, 2, "a repeated request bumps the seq");
+    assert_eq!(state(&mut d)["pdfRequest"]["seq"], 2);
+    // A different file's request also bumps the seq.
+    let seq3 = d.request_pdf_native("f-2").expect("the switch records");
+    assert_eq!(seq3, 3);
+    assert_eq!(state(&mut d)["pdfRequest"]["fileId"], "f-2");
+}
+
+#[test]
+fn request_pdf_rejects_a_blank_file_id() {
+    let mut d = desktop();
+    assert!(d.request_pdf_native("").is_err());
+    assert!(d.request_pdf_native("   ").is_err());
+    let s = state(&mut d);
+    assert!(
+        s["pdfRequest"].is_null(),
+        "a rejected request records nothing"
+    );
+}
+
+#[test]
+fn a_landing_document_fulfills_the_pending_request() {
+    let mut d = desktop();
+    d.request_pdf_native("f-1").expect("the request records");
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let s = state(&mut d);
+    assert!(
+        s["pdfRequest"].is_null(),
+        "the landing document is the request's fulfillment"
+    );
+    assert_eq!(s["pdf"]["open"], true, "the data-driven open still rides");
+}
+
+#[test]
+fn a_pending_request_leaves_the_at_rest_frame_untouched() {
+    // The request is an INTENT, not a surface: until the document's data
+    // lands, the frame stays byte-identical (both frames).
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+            .as_array()
+            .unwrap()
+            .clone();
+        ix.request_pdf_native("f-1").expect("the request records");
+        let composed_frame = ix.compose(base.clone()).expect("compose at rest");
+        let after = composed_nodes(&composed_frame);
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "{frame}: a pending request paints nothing"
+        );
+        for (composed, base) in after.iter().zip(before.iter()) {
+            assert_eq!(
+                &canonical_node(composed),
+                &canonical_node(base),
+                "{frame}: every at-rest node is the base node unchanged"
+            );
+        }
+    }
+}

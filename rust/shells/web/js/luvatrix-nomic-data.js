@@ -307,7 +307,7 @@ function base64Image(file) {
   });
 }
 
-function wireCoreUse(interactions, presentComposed) {
+function wireCoreUse(interactions, presentComposed, insertImageAsset) {
   const seen = {
     submit: null,
     blocked: null,
@@ -316,6 +316,7 @@ function wireCoreUse(interactions, presentComposed) {
     rowDelete: null,
     rename: null,
     pdfOpenFull: null,
+    pdfRequest: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -513,6 +514,25 @@ function wireCoreUse(interactions, presentComposed) {
         "_blank",
         "noopener",
       );
+    }
+    // PDF phase 3 (Lane A): the Drive file row's request — the pages
+    // panel's producer contract. The dedup keys on fileId:seq: a re-tap
+    // of the same file bumps the seq (the Rust state's monotonic
+    // counter), so a repeat re-fetches after a Close — a bare selection
+    // value could not distinguish it. The panel opens when the
+    // document's data lands (the data-driven open).
+    const pdfRequest = state.pdfRequest;
+    if (pdfRequest?.fileId) {
+      const requestKey = `${pdfRequest.fileId}:${pdfRequest.seq}`;
+      if (requestKey !== seen.pdfRequest) {
+        seen.pdfRequest = requestKey;
+        void fetchPdfPages(
+          pdfRequest.fileId,
+          interactions,
+          presentComposed,
+          insertImageAsset,
+        );
+      }
     }
     // Round 7: the row menu's Delete intent — v0 delete_agent, then the
     // authoritative refetch repaints (a failed delete keeps the row).
@@ -737,12 +757,16 @@ export async function fetchPdfPages(
   }
 }
 
-export async function attachNomicData({ interactions, presentComposed }) {
+export async function attachNomicData({
+  interactions,
+  presentComposed,
+  insertImageAsset,
+}) {
   presentComposed = makePresentComposed(interactions, presentComposed);
   publish(interactions);
   await fetchGreeting(interactions, presentComposed);
   await fetchAgentList(interactions, presentComposed);
   openListWatch(interactions, presentComposed);
-  wireCoreUse(interactions, presentComposed);
+  wireCoreUse(interactions, presentComposed, insertImageAsset);
   return { stats: () => stats() };
 }

@@ -481,6 +481,16 @@ struct PdfRaster {
     height: f64,
 }
 
+/// The producer contract's pending request: the file the Drive surface
+/// asked to view, and the monotonic seq that makes a RE-TAP of the same
+/// file distinguishable (a re-tap after a Close must retrigger the
+/// fetch — a bare selection value could not).
+#[derive(Clone)]
+struct PdfRequest {
+    file_id: String,
+    seq: u32,
+}
+
 /// PDF viewer phase 3 (Lane A): the open PDF document — the file the
 /// Drive surface named (fileId), the version the render route keys on
 /// (fileVersionId), the page count the viewer paginates over, and the
@@ -606,6 +616,12 @@ pub struct AppInteractions {
     /// PDF viewer phase 3 (Lane A): the open document and its rendered
     /// pages (None until a file-info adopt names one).
     pdf: Option<PdfDocument>,
+    /// PDF viewer phase 3 (Lane A): the producer's pending request (the
+    /// Drive file row's tap). The landing document fulfills it.
+    pdf_request: Option<PdfRequest>,
+    /// The request seq's counter — monotonic for the state's lifetime,
+    /// so a re-tap of the same file always reads as a new request.
+    pdf_request_seq: u32,
 }
 
 #[wasm_bindgen]
@@ -991,6 +1007,15 @@ impl AppInteractions {
                         .collect::<Vec<_>>(),
                 })
             }),
+            // PDF viewer phase 3 (Lane A): the producer's pending request
+            // (the Drive file row's tap) — the glue's fetch trigger.
+            "pdfRequest": match &self.pdf_request {
+                Some(request) => json!({
+                    "fileId": request.file_id,
+                    "seq": request.seq,
+                }),
+                None => Value::Null,
+            },
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
             "rowMenu": match &self.row_menu {
                 Some(menu) => json!({
@@ -1103,6 +1128,19 @@ impl AppInteractions {
         } else {
             self.outcome(0)
         }
+    }
+
+    /// Record the producer's request to view a file (the Drive file
+    /// row's tap — the pages panel's producer contract): the published
+    /// `pdfRequest {fileId, seq}` is what the glue's observer fetches
+    /// through. The seq is monotonic, so a re-tap of the SAME file
+    /// retriggers after a Close. The request is an intent, not a
+    /// surface: nothing opens until the document's data lands. The
+    /// landing document fulfills (clears) the request.
+    pub fn request_pdf(&mut self, file_id: String) -> Result<u32, JsValue> {
+        self.request_pdf_core(&file_id)
+            .map(|seq| seq as u32)
+            .map_err(|err| JsValue::from_str(&err))
     }
 
     /// Bind one decoded page raster (the bridge's asset-table entry) to
@@ -1614,6 +1652,8 @@ impl AppInteractions {
             rename: None,
             rename_committed: None,
             pdf: None,
+            pdf_request: None,
+            pdf_request_seq: 0,
         }
     }
 }
@@ -1645,6 +1685,11 @@ impl AppInteractions {
     /// The pdf close with a plain boolean, for the native tests.
     pub fn close_pdf_native(&mut self) -> bool {
         self.close_pdf_core()
+    }
+
+    /// The producer request with plain error text, for the native tests.
+    pub fn request_pdf_native(&mut self, file_id: &str) -> Result<u32, String> {
+        self.request_pdf_core(file_id).map(|seq| seq as u32)
     }
 
     /// The raster bind with plain error text, for the native tests.
@@ -1969,11 +2014,14 @@ impl AppInteractions {
         if changed {
             // The surface switched: open menus and the search field are
             // the previous surface's transient state (the same rule the
-            // fresh-scan adopt applies to stale selections).
+            // fresh-scan adopt applies to stale selections). A landing
+            // document also FULFILLS whatever producer request was
+            // pending (the fetch pipeline it triggered is done).
             self.menu = None;
             self.row_menu = None;
             self.search_open = false;
             self.search = None;
+            self.pdf_request = None;
             self.pdf = Some(next);
         }
         Ok(if changed { 1 } else { 0 })
@@ -2087,6 +2135,20 @@ impl AppInteractions {
             }
             _ => false,
         }
+    }
+
+    /// The portable core behind `request_pdf` (String errors).
+    fn request_pdf_core(&mut self, file_id: &str) -> Result<u64, String> {
+        let file_id = file_id.trim();
+        if file_id.is_empty() {
+            return Err("a pdf request requires the file id to view".to_string());
+        }
+        self.pdf_request_seq += 1;
+        self.pdf_request = Some(PdfRequest {
+            file_id: file_id.to_string(),
+            seq: self.pdf_request_seq,
+        });
+        Ok(self.pdf_request_seq as u64)
     }
 
     /// The open pages panel's shared layout (the paint and the tap

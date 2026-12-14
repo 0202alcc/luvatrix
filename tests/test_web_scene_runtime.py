@@ -592,6 +592,30 @@ def test_data_bridge_binds_the_pdf_page_rasters():
     ), "a boot without the seam degrades soft (placeholders stay)"
 
 
+def test_glue_fetches_the_pdf_producer_request():
+    """PDF phase 3 (Lane A): the Drive file row's tap dispatches
+    request_pdf(fileId) — the pages panel's producer contract. The
+    core-use observer watches the published ``pdfRequest`` ({fileId,
+    seq}) keyed on fileId:seq — a re-tap of the same file bumps the seq,
+    so a repeat re-fetches after a Close (a bare selection value could
+    not distinguish it) — and calls the bridge's fetchPdfPages with the
+    raster seam threaded through; the panel opens when the document's
+    data lands (the data-driven open)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert "state.pdfRequest" in bridge, "the observer watches the producer's request"
+    assert re.search(
+        r"pdfRequest[\s\S]{0,500}?fetchPdfPages", bridge
+    ), "the observed request drives the render-pages lane"
+    assert re.search(
+        r"`\$\{pdfRequest\.fileId\}:\$\{pdfRequest\.seq\}`", bridge
+    ), "the dedup keys on fileId:seq so a re-tap retriggers"
+    assert re.search(
+        r"fetchPdfPages\([\s\S]{0,200}?insertImageAsset", bridge
+    ), "the raster seam rides into the fetch"
+
+
 def test_build_web_rust_mode_ships_fonts_from_explicit_dirs(tmp_path: Path, monkeypatch):
     """Fonts ride the FFL boundary: the Rust mode copies fonts from the
     explicit ``LUVATRIX_FONT_DIRS`` (app-embedded at build time, never
