@@ -501,11 +501,11 @@ impl AppInteractions {
                 continue;
             }
             // Tapping anywhere that is not the search control itself
-            // dismisses the open search field (real-app behavior).
+            // dismisses the open search field (real-app behavior). The
+            // control hit itself reports executed=1, which re-presents.
             if self.search_open && control.id != "sidebar-search" {
                 self.search_open = false;
                 self.search = None;
-                dismissed = true;
             }
             self.dispatch(index, x, y);
             return self.outcome(1);
