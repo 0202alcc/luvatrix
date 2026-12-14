@@ -559,6 +559,13 @@ pub struct AppInteractions {
     /// on path/id:seq).
     drive_nav: Option<DriveNav>,
     drive_seq: u64,
+    /// Drive slice 1: the pending full-viewer request (the PDF lane's
+    /// producer contract) — {fileId, seq} with the state's monotonic
+    /// counter; deliberately NOT a selection key, so a re-tap of the same
+    /// file after a close retriggers the fetch. Consumed by the bridge's
+    /// pdf lane; a failed fetch leaves it published.
+    pdf_request: Option<PdfRequest>,
+    pdf_seq: u64,
 }
 
 #[wasm_bindgen]
@@ -1028,6 +1035,25 @@ impl AppInteractions {
                 }
                 None => Value::Null,
             },
+            // Drive slice 1: the file page's painted rows (the fields and
+            // the viewer entry), shared with the tap dispatch so the two
+            // can never drift.
+            "driveFilePage": self
+                .drive_file_page_rows()
+                .into_iter()
+                .map(Value::from)
+                .collect::<Vec<_>>(),
+            // Drive slice 1: the pending full-viewer request (the PDF
+            // lane's producer contract: {fileId, seq} | null; the bridge
+            // dedups on fileId:seq and a failed fetch leaves it
+            // published).
+            "pdfRequest": match &self.pdf_request {
+                Some(request) => json!({
+                    "fileId": request.file_id,
+                    "seq": request.seq,
+                }),
+                None => Value::Null,
+            },
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
             "rowMenu": match &self.row_menu {
                 Some(menu) => json!({
@@ -1117,6 +1143,18 @@ impl AppInteractions {
         now_ms: f64,
     ) -> Result<u32, JsValue> {
         self.apply_drive_directory_core(&page_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Request the file's full viewer (the PDF lane's producer contract):
+    /// the request publishes as `pdfRequest` {fileId, seq} — seq is the
+    /// state's monotonic counter, deliberately NOT a selection key, so a
+    /// re-tap of the same file after a close retriggers the fetch. The
+    /// request never touches lastAction (the caller keeps its own
+    /// observable) and errors only on a blank file id — a valid request
+    /// never throws. Returns the request's seq.
+    pub fn request_pdf(&mut self, file_id: String) -> Result<u32, JsValue> {
+        self.request_pdf_core(&file_id)
             .map_err(|err| JsValue::from_str(&err))
     }
 
@@ -1615,6 +1653,8 @@ impl AppInteractions {
             drive_screen: false,
             drive_nav: None,
             drive_seq: 0,
+            pdf_request: None,
+            pdf_seq: 0,
         }
     }
 }
@@ -1646,6 +1686,12 @@ impl AppInteractions {
         now_ms: f64,
     ) -> Result<u32, String> {
         self.apply_drive_directory_core(page_json, now_ms)
+    }
+
+    /// The pdf request with plain error text, for the native error-path
+    /// tests.
+    pub fn request_pdf_native(&mut self, file_id: &str) -> Result<u32, String> {
+        self.request_pdf_core(file_id)
     }
 
     /// The conversation envelope parse with plain error text.
@@ -1936,6 +1982,20 @@ impl AppInteractions {
         Ok(count)
     }
 
+    /// The portable core behind `request_pdf` (String errors).
+    fn request_pdf_core(&mut self, file_id: &str) -> Result<u32, String> {
+        let id = file_id.trim();
+        if id.is_empty() {
+            return Err("pdf request needs a file id".to_string());
+        }
+        self.pdf_seq += 1;
+        self.pdf_request = Some(PdfRequest {
+            file_id: id.to_string(),
+            seq: self.pdf_seq,
+        });
+        Ok(self.pdf_seq as u32)
+    }
+
     fn outcome(&self, executed: u32) -> TapOutcome {
         TapOutcome {
             executed,
@@ -2166,6 +2226,27 @@ impl AppInteractions {
                         }
                         return;
                     }
+                    // Drive slice 1: the file page's rows answer the
+                    // viewer entry's tap — the PDF lane's producer call
+                    // (request_pdf publishes pdfRequest and never touches
+                    // lastAction; the entry keeps the drive area's own
+                    // observable). The field rows and the slots beyond
+                    // the painted rows are dead.
+                    if self.drive_screen && self.drive_file.is_some() {
+                        let rows = self.drive_file_page_rows();
+                        if let Some(text) = rows.get(row as usize) {
+                            if text == DRIVE_VIEWER_ENTRY_LABEL {
+                                let file_id = self
+                                    .drive_file
+                                    .as_ref()
+                                    .map(|file| file.id.clone())
+                                    .unwrap_or_default();
+                                self.last_action = format!("drive-viewer-entry:{file_id}");
+                                let _ = self.request_pdf_core(&file_id);
+                            }
+                        }
+                        return;
+                    }
                     self.set_selection("past-row".to_string(), Value::from(row));
                     self.row = Some(row);
                     self.last_action = format!("select-row:{row}");
@@ -2190,6 +2271,36 @@ impl AppInteractions {
             Some(target) if target.path.as_deref() != Some("/") => target.name.clone(),
             _ => "Drive".to_string(),
         }
+    }
+
+    /// The file page's painted rows — the fields React's file page
+    /// carries (the type name, the formatted size, the relative update
+    /// stamp, the Status label) and the viewer entry affordance trailing
+    /// them. A type no viewer opens paints React's not-ready copy alone.
+    /// Shared with the tap dispatch so the paint and the taps never
+    /// drift.
+    fn drive_file_page_rows(&self) -> Vec<String> {
+        let Some(file) = &self.drive_file else {
+            return Vec::new();
+        };
+        let category = file.mime_type.as_deref().and_then(mime_category);
+        if !mime_is_context_ready(category) {
+            return vec!["This file is not ready to view yet".to_string()];
+        }
+        let mut rows = vec![drive_mime_type_name(
+            file.mime_type.as_deref().unwrap_or(""),
+        )];
+        if let Some(size) = file.size {
+            rows.push(format_file_size(size));
+        }
+        if !file.stamp.is_empty() {
+            rows.push(file.stamp.clone());
+        }
+        if let Some(status) = file.status {
+            rows.push(drive_status_label(status).to_string());
+        }
+        rows.push(DRIVE_VIEWER_ENTRY_LABEL.to_string());
+        rows
     }
 
     /// The ink advance of one display string at the placeholder's own
@@ -2668,9 +2779,24 @@ impl AppInteractions {
                 None,
                 Z_OVERLAY + 40,
             ));
-            // The file page owns the region alone: its fields paint in
-            // its own block; the folder list yields entirely.
-            if self.drive_file.is_none() {
+            // The file page owns the region alone: the file's fields
+            // paint through the same donors (the shared row list the tap
+            // dispatch reads), the folder list yields entirely.
+            if self.drive_file.is_some() {
+                let rows = self.drive_file_page_rows();
+                let max_title_width = Some((donors.dot_center.0 - 26.0).max(40.0));
+                for (index, text) in rows.iter().enumerate().take(donors.capacity) {
+                    let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                    nodes.push(clone_text_node(
+                        &donors.title,
+                        text.clone(),
+                        None,
+                        Some(row_y),
+                        max_title_width,
+                        Z_OVERLAY + 41,
+                    ));
+                }
+            } else {
                 if self.drive_rows.is_empty() {
                     nodes.push(clone_text_node(
                         &donors.title,
@@ -3613,6 +3739,14 @@ struct DriveNav {
     seq: u64,
 }
 
+/// The pending full-viewer request (the PDF lane's producer contract) —
+/// the file id and the state's monotonic counter. Not a selection key: a
+/// re-tap of the same file after a close bumps the seq and retriggers.
+struct PdfRequest {
+    file_id: String,
+    seq: u64,
+}
+
 /// One adopted drive row — the BrowserFileEntry fields the Drive list
 /// renders. `status` is derived at adoption (the provider's rule), so the
 /// paint layer never re-derives it; `stamp` is the relative-time display
@@ -4113,5 +4247,84 @@ fn drive_status_dot_color(status: DriveStatus) -> Rgba {
         DriveStatus::Indexing => Rgba(245, 158, 11, 255),
         DriveStatus::Failed | DriveStatus::Unopenable => Rgba(239, 68, 68, 255),
         DriveStatus::NotIndexed => Rgba(148, 163, 184, 255),
+    }
+}
+
+/// The viewer entry's painted label — the file page's affordance into the
+/// full viewer (the PDF pages screen for PDFs, the lane the request_pdf
+/// surface feeds).
+const DRIVE_VIEWER_ENTRY_LABEL: &str = "Open full viewer";
+
+/// React's formatFileSize at the row's 1 decimal place
+/// (packages/integrations/src/files/format-file-size.ts): 1024-based,
+/// Bytes/KB/MB/GB, trailing zeros dropped the way parseFloat does.
+fn format_file_size(bytes: i64) -> String {
+    if bytes == 0 {
+        return "0 Bytes".to_string();
+    }
+    const SIZES: [&str; 4] = ["Bytes", "KB", "MB", "GB"];
+    let bytes = bytes as f64;
+    let i = ((bytes.ln() / 1024.0_f64.ln()).floor() as usize).min(3);
+    let value = bytes / 1024.0_f64.powi(i as i32);
+    let rounded = (value * 10.0).round() / 10.0;
+    format!("{rounded} {}", SIZES[i])
+}
+
+/// The row icon's type name (drive-next mimeTypeToFileType) — the label
+/// the file page paints where React paints the type icon.
+fn drive_mime_type_name(mime: &str) -> String {
+    match mime.trim().to_ascii_lowercase().as_str() {
+        "application/pdf" => "pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        | "application/vnd.ms-word.document.macroenabled.12"
+        | "application/vnd.openxmlformats-officedocument.wordprocessingml.template"
+        | "application/vnd.ms-word.template.macroenabled.12" => "docx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        | "application/vnd.ms-excel.sheet.macroenabled.12"
+        | "application/vnd.openxmlformats-officedocument.spreadsheetml.template"
+        | "application/vnd.ms-excel.template.macroenabled.12" => "xlsx",
+        "text/csv" => "csv",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        | "application/vnd.ms-powerpoint.presentation.macroenabled.12"
+        | "application/vnd.openxmlformats-officedocument.presentationml.template"
+        | "application/vnd.ms-powerpoint.template.macroenabled.12" => "pptx",
+        "image/jpeg" | "image/jpg" | "image/png" | "image/gif" | "image/webp" => "image",
+        "application/vnd.autodesk.revit" => "revit",
+        "application/x-step" | "application/x-ifc" | "model/ifc" | "application/x-ifczip" => "IFC",
+        "application/acad" | "image/vnd.dwg" => "DWG",
+        "application/vnd.google-apps.presentation" => "google slide",
+        "application/vnd.google-apps.spreadsheet" => "google sheet",
+        "application/vnd.google-apps.document" => "google doc",
+        "application/vnd.google-apps.folder"
+        | "application/vnd.sharepoint.folder"
+        | "application/vnd.egnyte.folder"
+        | "application/vnd.autodesk.acc.folder"
+        | "application/vnd.fieldwire.folder"
+        | "application/vnd.fieldwire.project-folder"
+        | "application/vnd.bentley.folder"
+        | "application/vnd.bentley.itwin.folder"
+        | "application/vnd.trimble.projectsight.folder"
+        | "application/vnd.trimble.projectsight.project-folder"
+        | "application/vnd.procore.folder"
+        | "application/vnd.procore.project-folder"
+        | "application/vnd.aconex.folder"
+        | "application/vnd.aconex.project-folder"
+        | "application/x-directory" => "folder",
+        "application/vnd.nomic-drive.integration-folder" => "integration",
+        other => other,
+    }
+    .to_string()
+}
+
+/// The Status column's label for a row's status (React's
+/// FileStatusIndicator labels).
+fn drive_status_label(status: DriveStatus) -> &'static str {
+    match status {
+        DriveStatus::Ready => "Ready to use",
+        DriveStatus::Indexed => "Indexed",
+        DriveStatus::Indexing => "Indexing\u{2026}",
+        DriveStatus::Failed => "Couldn't index",
+        DriveStatus::NotIndexed => "Not indexed",
+        DriveStatus::Unopenable => "Can't open",
     }
 }

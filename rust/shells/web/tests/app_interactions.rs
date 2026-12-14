@@ -3376,3 +3376,125 @@ fn drive_rows_without_a_path_navigate_by_resolve() {
     assert_eq!(s["driveNav"]["id"], "f-9");
     assert_eq!(s["driveNav"]["seq"], 2);
 }
+
+// ── Drive slice 1: the file page's paint and the full-viewer entry ──────────
+// React's /drive/<fileId> for a file IS the viewer (the file's full-page
+// viewer). The shell's file page paints the file's own fields through the
+// same donors and carries the VIEWER ENTRY affordance — the producer side of
+// the PDF lane's contract: the entry's tap calls the wasm surface
+// request_pdf(fileId), whose request publishes as pdfRequest {fileId, seq}
+// (seq is the state's monotonic counter, deliberately NOT a selection key,
+// so a re-tap of the same file after a close retriggers the fetch). The
+// request_pdf surface never touches lastAction — the viewer entry keeps the
+// drive area's own observable — and it errors only on a blank file id.
+
+#[test]
+fn the_file_page_paints_the_file_fields_and_the_viewer_entry() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1); // Spec.pdf
+    d.tap(x, y);
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    // The region label weaves the file's name (the React header's title).
+    assert!(texts.iter().any(|t| t == "Spec.pdf"), "{texts:?}");
+    // The file's own fields — the type name React's row icon stands for,
+    // the formatted size (React's formatFileSize at 1 decimal), the
+    // relative update stamp, and the Status column's label.
+    assert!(texts.iter().any(|t| t == "pdf"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "47.1 KB"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "17h"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Indexed"), "{texts:?}");
+    // The viewer entry affordance trails the fields.
+    assert!(texts.iter().any(|t| t == "Open full viewer"), "{texts:?}");
+    // The folder list yields to the file page entirely.
+    assert!(!texts.iter().any(|t| t == "Sites"), "{texts:?}");
+}
+
+#[test]
+fn the_viewer_entry_tap_requests_the_pdf_pages() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1);
+    d.tap(x, y); // the file page
+                 // The viewer entry is the file page's last painted row.
+    let rows = state(&mut d)["driveFilePage"]
+        .as_array()
+        .expect("the file page's rows publish")
+        .clone();
+    let entry_slot = rows
+        .iter()
+        .position(|row| row == "Open full viewer")
+        .expect("the viewer entry is among the painted rows");
+    let (x, y) = row_point(&d, entry_slot);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-viewer-entry:f-2",
+        "the viewer entry keeps the drive area's own observable (no pdf-open* keys)"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["pdfRequest"]["fileId"], "f-2");
+    assert_eq!(s["pdfRequest"]["seq"], 1);
+    // A re-tap of the same entry bumps the seq — the contract's retrigger
+    // rule (a re-open after a close must refetch).
+    d.tap(x, y);
+    let s = state(&mut d);
+    assert_eq!(s["pdfRequest"]["seq"], 2);
+    assert_eq!(s["pdfRequest"]["fileId"], "f-2");
+}
+
+#[test]
+fn request_pdf_rejects_only_a_blank_id_and_never_touches_last_action() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.request_pdf_native("").is_err());
+    assert!(d.request_pdf_native("   ").is_err());
+    // A valid request never throws and never disturbs the row's own
+    // observable: the lastAction before the request is the lastAction
+    // after it.
+    tap(&mut d, "drive");
+    let before = state(&mut d)["lastAction"].clone();
+    let seq = d.request_pdf_native("f-2").expect("a valid id requests");
+    assert_eq!(seq, 1);
+    assert_eq!(state(&mut d)["lastAction"], before);
+    let s = state(&mut d);
+    assert_eq!(s["pdfRequest"]["fileId"], "f-2");
+    assert_eq!(s["pdfRequest"]["seq"], 1);
+}
+
+#[test]
+fn an_unopenable_file_paints_the_not_ready_copy_and_no_viewer_entry() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let page = r#"{"target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"}, "entries": [{"id": "f-5", "name": "Bundle.zip", "kind": "file", "mimeType": "application/zip", "size": 999}], "nextCursor": null}"#;
+    d.apply_drive_directory_native(page, NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.tap(x, y);
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "This file is not ready to view yet"),
+        "React's not-ready copy paints for a type no viewer opens: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Open full viewer"),
+        "no viewer entry for a file no viewer opens: {texts:?}"
+    );
+    // And its rows region is dead — no pdfRequest can fire from it.
+    let (rx, ry) = row_point(&d, 0);
+    d.tap(rx, ry);
+    assert!(state(&mut d)["pdfRequest"].is_null());
+}
