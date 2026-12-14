@@ -489,6 +489,10 @@ fn sidebar_items_and_past_rows_select_with_visible_highlights() {
     assert_eq!(s["selection"]["workflows"], true);
     assert_eq!(s["selection"]["profile"], true);
 
+    // Drive slice 1: the sidebar's Drive item now OPENS the drive area
+    // (the React parity move), so the past-rows tap rides a closed drive
+    // screen — Home hands the region back first.
+    tap_destination_option(&mut d, "home-pill", "Home");
     let (rx, ry, rw, _) = rect(&d, "past-rows");
     let outcome = d.tap(rx + rw / 2.0, ry + 3.0 * 29.0 + 10.0);
     assert_eq!(outcome.last_action(), "select-row:3");
@@ -3249,4 +3253,126 @@ fn the_drive_status_palette_paints_every_state() {
         "failed and unopenable red"
     );
     assert!(dots.contains(&(148, 163, 184)), "not-indexed slate");
+}
+
+// ── Drive slice 1: the row taps — folder navigation and the file page ───────
+// React's row behavior: a folder row opens the folder (navigating into it —
+// /drive/<folderId> renders the folder's file list), a file row opens the
+// file page (/drive/<fileId> renders the file's viewer). The shell's mapping:
+// a folder tap re-points the drive fetch trigger at the folder's own path
+// (the entries are located entries — the path is the React rows' own
+// navigation handle), a file tap opens the file page from the row's own data
+// (the page's target IS the file). The sidebar's Drive re-tap returns to the
+// root, exactly as React's sidebar Drive link always lands on /drive.
+
+#[test]
+fn a_folder_row_tap_navigates_into_the_folder() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0); // Sites — the folder row
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-drive-row:0");
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "drive",
+        "the folder page is still the drive screen (the list of the folder's own rows)"
+    );
+    // The fetch trigger re-points at the tapped folder's own path (the
+    // row's located-entry path — React's within-page navigation handle),
+    // with the seq bumped so the bridge's path:seq dedup never masks it.
+    assert_eq!(s["driveNav"]["path"], "/Sites");
+    assert_eq!(s["driveNav"]["seq"], 2);
+    assert!(
+        s["driveFile"].is_null(),
+        "no file page opens for a folder tap"
+    );
+}
+
+#[test]
+fn a_file_row_tap_opens_the_file_page() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1); // Spec.pdf — the file row
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-row-open:f-2",
+        "the row's own observable carries the file id (the PDF lane's collision rule: no pdf-open* keys)"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "drive-file");
+    let file = &s["driveFile"];
+    assert_eq!(file["id"], "f-2");
+    assert_eq!(file["name"], "Spec.pdf");
+    assert_eq!(file["kind"], "file");
+    assert_eq!(file["mimeType"], "application/pdf");
+    assert_eq!(file["size"], 48213);
+    assert_eq!(file["updatedAt"], "2026-12-13T09:30:00.000Z");
+    assert_eq!(file["path"], "/Spec.pdf");
+    assert_eq!(file["canWrite"], true);
+    assert_eq!(file["status"], "indexed");
+}
+
+#[test]
+fn the_drive_item_retap_returns_to_the_drive_root() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1);
+    d.tap(x, y); // the file page
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    assert_eq!(tap(&mut d, "drive"), "select:drive");
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "drive",
+        "React's sidebar Drive link always lands on /drive — so does the re-tap"
+    );
+    assert_eq!(s["driveNav"]["path"], "/");
+    assert_eq!(
+        s["driveNav"]["seq"], 2,
+        "the re-navigation refetches the root"
+    );
+    assert!(s["driveFile"].is_null(), "the file page closes with it");
+}
+
+#[test]
+fn home_closes_the_file_page_too() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1);
+    d.tap(x, y);
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    tap_destination_option(&mut d, "home-pill", "Home");
+    assert_eq!(state(&mut d)["screen"], "chat");
+    assert!(state(&mut d)["driveFile"].is_null());
+}
+
+#[test]
+fn drive_rows_without_a_path_navigate_by_resolve() {
+    // A row the shape carried without its path (React's located entries
+    // always carry it; the shell's contract still holds): the fetch
+    // trigger carries the id for the bridge's resolve lane.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let page = r#"{"target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"}, "entries": [{"id": "f-9", "name": "Mystery", "kind": "directory"}], "nextCursor": null}"#;
+    d.apply_drive_directory_native(page, NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.tap(x, y);
+    let s = state(&mut d);
+    assert!(s["driveNav"]["path"].is_null());
+    assert_eq!(s["driveNav"]["id"], "f-9");
+    assert_eq!(s["driveNav"]["seq"], 2);
 }

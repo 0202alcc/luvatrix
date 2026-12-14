@@ -542,16 +542,22 @@ pub struct AppInteractions {
     drive_ancestors: Vec<DriveBreadcrumb>,
     drive_next_cursor: Option<String>,
     drive_sync: Option<DriveSync>,
+    /// Drive slice 1: the open file page's file (the tapped file row's
+    /// own data — the page's target IS the file, the same truth the list
+    /// row came from). Some while the file sub-screen is open.
+    drive_file: Option<DriveRow>,
     /// Drive slice 1: the shell's screen — the sidebar's Drive
     /// destination opens the drive area (the list, then a folder's page,
     /// then a file's page); Home and a new session return to the chat
     /// surface.
     drive_screen: bool,
-    /// Drive slice 1: the drive area's fetch trigger ({path, seq}) — seq
-    /// is a monotonic counter, deliberately NOT a selection key, so a
-    /// re-open of the drive area retriggers the fetch and the bridge
-    /// dedups on path:seq (the same pattern as the PDF lane's pdfRequest).
-    drive_nav: Option<(String, u64)>,
+    /// Drive slice 1: the drive area's fetch trigger — the path to read
+    /// (None = the bridge resolves the row's id first) and the monotonic
+    /// seq that makes a re-navigation observable (the same pattern as the
+    /// PDF lane's pdfRequest: deliberately NOT a selection key, so a
+    /// re-open or a re-tap retriggers the fetch while the bridge dedups
+    /// on path/id:seq).
+    drive_nav: Option<DriveNav>,
     drive_seq: u64,
 }
 
@@ -958,9 +964,68 @@ impl AppInteractions {
             // destination opens the drive area; Home and a new session
             // return to the chat surface. The drive fetch trigger rides
             // beside it ({path, seq}; null while the area is closed).
-            "screen": if self.drive_screen { "drive" } else { "chat" },
+            "screen": if self.drive_file.is_some() {
+                "drive-file"
+            } else if self.drive_screen {
+                "drive"
+            } else {
+                "chat"
+            },
             "driveNav": match &self.drive_nav {
-                Some((path, seq)) => json!({ "path": path, "seq": seq }),
+                Some(nav) => {
+                    let mut json = json!({ "seq": nav.seq });
+                    if let Some(path) = &nav.path {
+                        json["path"] = Value::from(path.clone());
+                    }
+                    if let Some(id) = &nav.id {
+                        json["id"] = Value::from(id.clone());
+                    }
+                    json
+                }
+                None => Value::Null,
+            },
+            // Drive slice 1: the open file page's file (the tapped row's
+            // own data; null while no file page is open).
+            "driveFile": match &self.drive_file {
+                Some(file) => {
+                    let mut json = json!({
+                        "id": file.id,
+                        "name": file.name,
+                        "kind": match file.kind {
+                            DriveKind::Directory => "directory",
+                            DriveKind::File => "file",
+                        },
+                        "canWrite": file.can_write,
+                    });
+                    if let Some(mime) = &file.mime_type {
+                        json["mimeType"] = Value::from(mime.clone());
+                    }
+                    if let Some(size) = file.size {
+                        json["size"] = Value::from(size);
+                    }
+                    if let Some(at) = &file.updated_at {
+                        json["updatedAt"] = Value::from(at.clone());
+                    }
+                    if !file.stamp.is_empty() {
+                        json["updated"] = Value::from(file.stamp.clone());
+                    }
+                    if let Some(path) = &file.path {
+                        json["path"] = Value::from(path.clone());
+                    }
+                    if let Some(parent) = &file.parent_id {
+                        json["parentId"] = Value::from(parent.clone());
+                    }
+                    if let Some(creator) = &file.creator {
+                        json["creator"] = Value::from(creator.clone());
+                    }
+                    if let Some(service) = &file.source_service {
+                        json["source"] = Value::from(service.clone());
+                    }
+                    if let Some(status) = file.status {
+                        json["status"] = Value::from(status.as_str());
+                    }
+                    json
+                }
                 None => Value::Null,
             },
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
@@ -1546,6 +1611,7 @@ impl AppInteractions {
             drive_ancestors: Vec::new(),
             drive_next_cursor: None,
             drive_sync: None,
+            drive_file: None,
             drive_screen: false,
             drive_nav: None,
             drive_seq: 0,
@@ -1622,7 +1688,14 @@ impl AppInteractions {
             .iter()
             .enumerate()
             .find(|(_, c)| matches!(c.kind, Kind::Rows(_)))?;
-        if self.control_active(index) && !self.sessions.is_empty() {
+        // The drive screen owns the region while it is open — its rows
+        // answer taps too.
+        let region_has_rows = if self.drive_screen {
+            !self.drive_rows.is_empty()
+        } else {
+            !self.sessions.is_empty()
+        };
+        if self.control_active(index) && region_has_rows {
             Some(control)
         } else {
             None
@@ -1975,6 +2048,7 @@ impl AppInteractions {
         if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
             self.drive_screen = false;
             self.drive_nav = None;
+            self.drive_file = None;
         }
     }
 
@@ -1987,11 +2061,42 @@ impl AppInteractions {
     /// React's /drive). A fresh open re-points the fetch trigger at the
     /// root and bumps the seq, so a re-open retriggers the fetch (the
     /// same seq rationale as the PDF lane's pdfRequest); the adopted rows
-    /// stay until the refetch lands.
+    /// stay until the refetch lands, and any open file page closes.
     fn open_drive_root(&mut self) {
         self.drive_screen = true;
+        self.drive_file = None;
         self.drive_seq += 1;
-        self.drive_nav = Some(("/".to_string(), self.drive_seq));
+        self.drive_nav = Some(DriveNav {
+            path: Some("/".to_string()),
+            id: None,
+            seq: self.drive_seq,
+        });
+    }
+
+    /// The tapped drive row's navigation — a folder re-points the fetch
+    /// trigger at the folder's own path (the located entry's path, React's
+    /// within-page navigation handle; a row without a path carries its id
+    /// for the bridge's resolve lane), a file opens the file page from the
+    /// row's own data. Returns the row's lastAction.
+    fn open_drive_row(&mut self, row: usize) -> String {
+        let Some(entry) = self.drive_rows.get(row).cloned() else {
+            return self.last_action.clone();
+        };
+        let id = entry.id.clone();
+        if entry.kind == DriveKind::File {
+            self.drive_file = Some(entry);
+            self.last_action = format!("drive-row-open:{id}");
+            return self.last_action.clone();
+        }
+        self.drive_file = None;
+        self.drive_seq += 1;
+        self.drive_nav = Some(DriveNav {
+            path: entry.path.clone(),
+            id: entry.path.is_none().then_some(id),
+            seq: self.drive_seq,
+        });
+        self.last_action = format!("select-drive-row:{row}");
+        self.last_action.clone()
     }
 
     fn dispatch(&mut self, index: usize, x: f64, y: f64) {
@@ -2038,6 +2143,7 @@ impl AppInteractions {
                     // chat surface, wherever the viewer was.
                     self.drive_screen = false;
                     self.drive_nav = None;
+                    self.drive_file = None;
                 }
                 if control.id == "drive" {
                     // Drive slice 1: the sidebar's Drive destination opens
@@ -2048,6 +2154,18 @@ impl AppInteractions {
             Kind::Rows(pitch) => {
                 let row = ((y - control.y) / pitch).floor() as i64;
                 if y >= control.y && y <= control.y + control.h && row >= 0 {
+                    // Drive slice 1: the drive LIST's rows answer taps
+                    // while the drive screen owns the region — a folder
+                    // navigates into the folder, a file opens the file
+                    // page. The slots beyond the adopted rows are dead.
+                    if self.drive_screen && self.drive_file.is_none() {
+                        if (row as usize) < self.drive_rows.len() {
+                            self.set_selection("drive-row".to_string(), Value::from(row));
+                            let action = self.open_drive_row(row as usize);
+                            self.last_action = action;
+                        }
+                        return;
+                    }
                     self.set_selection("past-row".to_string(), Value::from(row));
                     self.row = Some(row);
                     self.last_action = format!("select-row:{row}");
@@ -2061,6 +2179,19 @@ impl AppInteractions {
 // ── internal: overlays and geometry ─────────────────────────────────────────
 
 impl AppInteractions {
+    /// The drive region's label — the React header's title: "Drive" at
+    /// the root, the page's own target name on a folder page, the file's
+    /// name on the file page.
+    fn drive_label(&self) -> String {
+        if let Some(file) = &self.drive_file {
+            return file.name.clone();
+        }
+        match &self.drive_target {
+            Some(target) if target.path.as_deref() != Some("/") => target.name.clone(),
+            _ => "Drive".to_string(),
+        }
+    }
+
     /// The ink advance of one display string at the placeholder's own
     /// style (14px Switzer), measured with the runtime's layout pass
     /// when fonts are registered, else the conservative estimate.
@@ -2526,72 +2657,79 @@ impl AppInteractions {
             self.session_donors.clone(),
             self.drive_screen && self.spec.name == "desktop",
         ) {
+            // The region label weaves the destination: "Drive" at the
+            // root, the folder's name on a folder page, the file's name
+            // on the file page (React's header title).
             nodes.push(clone_text_node(
                 &donors.label,
-                drive_label(self.drive_target.as_ref()),
+                self.drive_label(),
                 None,
                 None,
                 None,
                 Z_OVERLAY + 40,
             ));
-            if self.drive_rows.is_empty() {
-                nodes.push(clone_text_node(
-                    &donors.title,
-                    "No files found in this folder".to_string(),
-                    None,
-                    Some(donors.first_title_y),
-                    Some((donors.dot_center.0 - 26.0).max(40.0)),
-                    Z_OVERLAY + 41,
-                ));
-            }
-            let rows_to_paint: Vec<(usize, DriveRow)> = self
-                .drive_rows
-                .clone()
-                .into_iter()
-                .enumerate()
-                .take(donors.capacity)
-                .collect();
-            let stamp_donor_text = match &donors.stamp {
-                SceneNode::Text { text, .. } => text.clone(),
-                _ => String::new(),
-            };
-            let stamp_donor_x = match &donors.stamp {
-                SceneNode::Text { x, .. } => *x,
-                _ => 18.0,
-            };
-            let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
-            for (index, row) in rows_to_paint {
-                let row_y = donors.first_title_y + index as f64 * donors.pitch;
-                nodes.push(clone_text_node(
-                    &donors.title,
-                    row.name.clone(),
-                    None,
-                    Some(row_y),
-                    Some((donors.dot_center.0 - 26.0).max(40.0)),
-                    Z_OVERLAY + 41,
-                ));
-                if !row.stamp.is_empty() {
-                    let stamp_width = self.measure_width(&row.stamp).max(1.0);
+            // The file page owns the region alone: its fields paint in
+            // its own block; the folder list yields entirely.
+            if self.drive_file.is_none() {
+                if self.drive_rows.is_empty() {
                     nodes.push(clone_text_node(
-                        &donors.stamp,
-                        row.stamp.clone(),
-                        Some((stamp_right_x - stamp_width).max(18.0)),
-                        Some(row_y),
+                        &donors.title,
+                        "No files found in this folder".to_string(),
                         None,
-                        Z_OVERLAY + 42,
+                        Some(donors.first_title_y),
+                        Some((donors.dot_center.0 - 26.0).max(40.0)),
+                        Z_OVERLAY + 41,
                     ));
                 }
-                if let Some(status) = row.status {
-                    nodes.push(SceneNode::Circle {
-                        cx: donors.dot_center.0,
-                        cy: row_y + donors.dot_center.1,
-                        radius: donors.dot_radius,
-                        fill_rgba: drive_status_dot_color(status),
-                        stroke_rgba: Rgba::TRANSPARENT,
-                        stroke_width: 0.0,
-                        stroke_align: StrokeAlign::Inside,
-                        z_index: Z_OVERLAY + 43,
-                    });
+                let rows_to_paint: Vec<(usize, DriveRow)> = self
+                    .drive_rows
+                    .clone()
+                    .into_iter()
+                    .enumerate()
+                    .take(donors.capacity)
+                    .collect();
+                let stamp_donor_text = match &donors.stamp {
+                    SceneNode::Text { text, .. } => text.clone(),
+                    _ => String::new(),
+                };
+                let stamp_donor_x = match &donors.stamp {
+                    SceneNode::Text { x, .. } => *x,
+                    _ => 18.0,
+                };
+                let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
+                for (index, row) in rows_to_paint {
+                    let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                    nodes.push(clone_text_node(
+                        &donors.title,
+                        row.name.clone(),
+                        None,
+                        Some(row_y),
+                        Some((donors.dot_center.0 - 26.0).max(40.0)),
+                        Z_OVERLAY + 41,
+                    ));
+                    if !row.stamp.is_empty() {
+                        let stamp_width = self.measure_width(&row.stamp).max(1.0);
+                        nodes.push(clone_text_node(
+                            &donors.stamp,
+                            row.stamp.clone(),
+                            Some((stamp_right_x - stamp_width).max(18.0)),
+                            Some(row_y),
+                            None,
+                            Z_OVERLAY + 42,
+                        ));
+                    }
+                    if let Some(status) = row.status {
+                        nodes.push(SceneNode::Circle {
+                            cx: donors.dot_center.0,
+                            cy: row_y + donors.dot_center.1,
+                            radius: donors.dot_radius,
+                            fill_rgba: drive_status_dot_color(status),
+                            stroke_rgba: Rgba::TRANSPARENT,
+                            stroke_width: 0.0,
+                            stroke_align: StrokeAlign::Inside,
+                            z_index: Z_OVERLAY + 43,
+                        });
+                    }
                 }
             }
         }
@@ -3466,6 +3604,15 @@ struct DriveEntry {
     path: Option<String>,
 }
 
+/// The drive area's fetch trigger — the path to read (None = the bridge
+/// resolves the carried id first, the resolveExplorerLocation lane) and
+/// the monotonic seq that makes every re-navigation observable.
+struct DriveNav {
+    path: Option<String>,
+    id: Option<String>,
+    seq: u64,
+}
+
 /// One adopted drive row — the BrowserFileEntry fields the Drive list
 /// renders. `status` is derived at adoption (the provider's rule), so the
 /// paint layer never re-derives it; `stamp` is the relative-time display
@@ -3953,16 +4100,6 @@ fn parse_drive_entry(value: &Value) -> Option<DriveEntry> {
             .and_then(Value::as_str)
             .map(str::to_string),
     })
-}
-
-/// The drive region's label — the React header's root label at the drive
-/// root (the root page's target path is "/"), the page's own target name
-/// deeper (the folder page's title).
-fn drive_label(target: Option<&DriveEntry>) -> String {
-    match target {
-        Some(target) if target.path.as_deref() != Some("/") => target.name.clone(),
-        _ => "Drive".to_string(),
-    }
 }
 
 /// The drive row's dot color — the sessions dot palette's language, mapped
