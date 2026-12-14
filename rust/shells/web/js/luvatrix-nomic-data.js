@@ -28,6 +28,16 @@ function publish(interactions) {
   globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
 }
 
+// The interactions glue's presentComposed repaints but does not republish,
+// so every present the bridge drives must publish after it — the state on
+// STATE_KEY is what harnesses (and this bridge's core-use loop) observe.
+function makePresentComposed(interactions, presentComposed) {
+  return async () => {
+    await presentComposed();
+    publish(interactions);
+  };
+}
+
 async function fetchGreeting(interactions, presentComposed) {
   try {
     const response = await fetch("/api/docs-session", { credentials: "same-origin" });
@@ -418,6 +428,7 @@ function wireCoreUse(interactions, presentComposed) {
 }
 
 export async function attachNomicData({ interactions, presentComposed }) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
   publish(interactions);
   await fetchGreeting(interactions, presentComposed);
   await fetchAgentList(interactions, presentComposed);
