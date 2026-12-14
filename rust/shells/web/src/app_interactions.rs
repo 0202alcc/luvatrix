@@ -67,6 +67,12 @@ const COLOR_TRACK: Rgba = Rgba(238, 238, 233, 255);
 // The destructive action's red (React's destructive variant).
 const COLOR_DESTRUCTIVE: Rgba = Rgba(220, 38, 38, 255);
 
+// Workflows parity: the icon-asset lane — the glyph ids the shell's own
+// chrome may paint (React's own icon sources, captured as vector assets;
+// never font bytes). The boot registers each id's asset from the runtime's
+// icon dir before the first present; an unloaded icon drops, never fatal.
+const OVERLAY_IMAGE_IDS: &[&str] = &["icon-sliders-horizontal"];
+
 // Workflows parity: the browse table's layout constants (React's
 // /workflows page mapped onto the desktop frame's main column,
 // x 276..1896; no Figma frames exist for the page, so the geometry is
@@ -608,6 +614,9 @@ pub struct AppInteractions {
     /// Workflows parity: the open row menu on a visible table row (the
     /// workflow id + the anchor point) — React's per-row overflow menu.
     workflows_row_menu: Option<WorkflowsRowMenu>,
+    /// Workflows parity: the search bar's filter dropdown's open state
+    /// (React's SearchBar trigger toggles it; an outside tap closes).
+    workflows_filters_open: bool,
     /// Workflows parity: the delete confirmation's pending workflow id —
     /// React's ConfirmationDialog stands between the menu's Delete and
     /// the commit.
@@ -659,6 +668,15 @@ impl AppInteractions {
             .iter()
             .map(|c| c.id.to_string())
             .collect()
+    }
+
+    /// The glyph ids this layer's own chrome may paint (the icon-asset
+    /// lane's boot contract): the runtime pre-registers each id's asset
+    /// from its icon dir before the first present, so the composed
+    /// overlays' image nodes ride the same wire prep as the base
+    /// scene's images.
+    pub fn overlay_image_ids(&self) -> Vec<String> {
+        OVERLAY_IMAGE_IDS.iter().map(|id| id.to_string()).collect()
     }
 
     /// A control's BASE rect (frame coordinates) as `(x, y, w, h)`. The
@@ -756,6 +774,24 @@ impl AppInteractions {
             }
             if let Some(label) = self.workflows_tab_at(x, y) {
                 self.select_workflows_tab(label);
+                return self.outcome(1);
+            }
+            // React's filter dropdown: an outside tap closes it and
+            // keeps dispatching (the menus' own dismissal rule); the
+            // trigger itself toggles.
+            if self.workflows_filters_open && !self.workflows_trigger_at(x, y) {
+                self.workflows_filters_open = false;
+                self.last_action = "workflows-filters-close".to_string();
+                dismissed = true;
+            }
+            if self.workflows_trigger_at(x, y) {
+                self.workflows_filters_open = !self.workflows_filters_open;
+                self.last_action = if self.workflows_filters_open {
+                    "workflows-filters-open"
+                } else {
+                    "workflows-filters-close"
+                }
+                .to_string();
                 return self.outcome(1);
             }
             if self.workflows_search_at(x, y) {
@@ -1107,6 +1143,15 @@ impl AppInteractions {
             } else {
                 Value::Null
             },
+            // Workflows parity: the search chrome — the filter trigger's
+            // rect and the dropdown's open state.
+            "workflowsFilterTrigger": if self.workflows_screen && self.spec.name == "desktop" {
+                let (tx, ty, tw, th) = Self::workflows_trigger_rect();
+                json!({"x": tx, "y": ty, "width": tw, "height": th})
+            } else {
+                Value::Null
+            },
+            "workflowsFiltersOpen": self.workflows_screen && self.workflows_filters_open,
             "workflowsTabs": self
                 .workflows_tabs()
                 .into_iter()
@@ -1784,6 +1829,7 @@ impl AppInteractions {
             selected_workflow: None,
             workflows_visibility: None,
             workflows_row_menu: None,
+            workflows_filters_open: false,
             workflows_delete_confirm: None,
             workflow_delete_committed: None,
             greeting_donor: None,
@@ -1934,6 +1980,22 @@ impl AppInteractions {
         }
         let (bx, by, bw, bh) = WORKFLOWS_SEARCH_RECT;
         x >= bx && x <= bx + bw && y >= by && y <= by + bh
+    }
+
+    /// The search bar's filter-trigger rect — React's InputGroupButton
+    /// at the input's right edge.
+    fn workflows_trigger_rect() -> (f64, f64, f64, f64) {
+        let (bx, by, bw, bh) = WORKFLOWS_SEARCH_RECT;
+        (bx + bw - 36.0, by, 36.0, bh)
+    }
+
+    /// Whether the point lands in the filter trigger.
+    fn workflows_trigger_at(&self, x: f64, y: f64) -> bool {
+        if !(self.workflows_screen && self.spec.name == "desktop") {
+            return false;
+        }
+        let (tx, ty, tw, th) = Self::workflows_trigger_rect();
+        x >= tx && x <= tx + tw && y >= ty && y <= ty + th
     }
 
     /// The visible table row under a point, when the page is open.
@@ -2215,7 +2277,7 @@ impl AppInteractions {
         self.workflows_visibility = None;
         self.search_open = false;
         self.search = None;
-        // React's unmount takes the page's transient chrome with it.
+        self.workflows_filters_open = false;
         self.workflows_row_menu = None;
         self.workflows_delete_confirm = None;
         self.workflow_delete_committed = None;
@@ -3195,6 +3257,19 @@ impl AppInteractions {
                 Z_OVERLAY + 51,
                 Some(420.0),
             ));
+            // React's filter trigger: the sliders glyph at the input's
+            // right edge (the icon-asset lane's image node — an
+            // unregistered asset drops from the wire, the painted
+            // surface stays alive without it).
+            let (tx, ty, _tw, _th) = Self::workflows_trigger_rect();
+            nodes.push(SceneNode::Image {
+                image_id: "icon-sliders-horizontal".to_string(),
+                x: tx + 10.0,
+                y: ty + 10.0,
+                width: 16.0,
+                height: 16.0,
+                z_index: Z_OVERLAY + 51,
+            });
             // ── the tab strip (React's segmented control) ──
             let tabs = self.workflows_tabs();
             if let Some(track) = tabs

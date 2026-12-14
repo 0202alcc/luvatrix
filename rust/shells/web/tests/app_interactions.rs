@@ -3612,3 +3612,86 @@ fn the_workflows_menu_never_shadows_the_sidebar_rows() {
     );
     assert_eq!(s["workflowsRowMenu"], Value::Null);
 }
+
+// ── Workflows parity: the icon-asset lane + the filter trigger ──────────────
+// The shell's own chrome paints icons as VECTOR assets (Alec's rule for
+// glyphs: React's own icon sources captured as image/vector assets, never
+// font bytes). The lane is shared shell infrastructure: the interactions
+// layer declares the glyph ids it may paint, the boot registers them from
+// the runtime's own icon dir (the same ./ fetch + RGBA insert the compiled
+// scene's images ride), and an unloaded icon drops without failing the
+// frame. The first need: React's SearchBar filter trigger — the
+// sliders-horizontal glyph at the search bar's right, opening the filter
+// menu.
+
+#[test]
+fn overlay_image_ids_carries_the_chrome_glyphs() {
+    // The boot's contract: the ids the layer may paint, so the runtime
+    // can pre-register their assets before the first present.
+    let d = desktop();
+    let ids = d.overlay_image_ids();
+    assert!(
+        ids.contains(&"icon-sliders-horizontal".to_string()),
+        "the filter trigger's sliders glyph is declared: {ids:?}"
+    );
+}
+
+#[test]
+fn the_search_bar_paints_reacts_filter_trigger() {
+    // React's SearchBar: the filter trigger rides the search input's
+    // right edge (the sliders glyph at the app's own ink). At rest — no
+    // page open — nothing paints.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    let at_rest = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        !at_rest
+            .iter()
+            .any(|n| n["type"] == "image" && n["image_id"] == "icon-sliders-horizontal"),
+        "no filter trigger at rest: {at_rest:?}"
+    );
+    tap(&mut d, "workflows");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let icon = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-sliders-horizontal")
+        .expect("the trigger's sliders glyph paints with the page");
+    assert_eq!(icon["width"], 16.0, "React renders the glyph at h-4 w-4");
+    let search = state(&mut d)["workflowsSearch"].clone();
+    let bar_right = search["x"].as_f64().unwrap() + search["width"].as_f64().unwrap();
+    assert!(
+        icon["x"].as_f64().unwrap() >= bar_right - 40.0,
+        "the glyph rides the search bar's right edge: {icon:?}"
+    );
+    let trigger = state(&mut d)["workflowsFilterTrigger"].clone();
+    assert_eq!(trigger["width"], 36.0, "the trigger publishes its rect");
+}
+
+#[test]
+fn the_filter_trigger_toggles_the_filter_menu_open_state() {
+    // React's trigger opens the filter dropdown; an outside tap closes
+    // it (the menus' own dismissal rule). The menu's content lands with
+    // the archived slice — the open state is the trigger's contract
+    // here.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    assert_eq!(state(&mut d)["workflowsFiltersOpen"], false);
+    let trigger = state(&mut d)["workflowsFilterTrigger"].clone();
+    assert_eq!(
+        d.tap(
+            trigger["x"].as_f64().unwrap() + trigger["width"].as_f64().unwrap() / 2.0,
+            trigger["y"].as_f64().unwrap() + trigger["height"].as_f64().unwrap() / 2.0,
+        )
+        .last_action(),
+        "workflows-filters-open"
+    );
+    assert_eq!(state(&mut d)["workflowsFiltersOpen"], true);
+    // An outside tap dismisses.
+    d.tap(960.0, 900.0);
+    assert_eq!(state(&mut d)["workflowsFiltersOpen"], false);
+}

@@ -508,6 +508,32 @@ def test_data_bridge_carries_the_workflow_delete_lane():
     ), "the optional-chain skip keeps the surface alive without the invoker"
 
 
+def test_rust_boot_registers_the_overlay_icon_assets():
+    """The icon-asset lane: the boot pre-registers the interactions
+    layer's own chrome glyphs from the runtime's icon dir before the
+    first present, and the build ships that dir (grep gate over the
+    shipped sources) — the vector assets carry React's icon sources,
+    never font bytes."""
+    boot = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-rust-boot.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "overlay_image_ids" in boot
+    ), "the boot asks the layer for the glyph ids it may paint"
+    assert re.search(
+        r"overlay_image_ids[\s\S]{0,400}?insert_asset", boot
+    ), "the boot registers each declared glyph's asset"
+    assert re.search(
+        r"runtime/icons/", boot
+    ), "the glyphs fetch from the runtime's own icon dir"
+    build = (ROOT / "luvatrix_core" / "platform" / "web" / "build.py").read_text(
+        encoding="utf-8"
+    )
+    assert (
+        'runtime" / "icons"' in build
+    ), "the build ships the runtime's icon dir into the bundle"
+
+
 def test_build_web_rust_mode_ships_fonts_from_explicit_dirs(tmp_path: Path, monkeypatch):
     """Fonts ride the FFL boundary: the Rust mode copies fonts from the
     explicit ``LUVATRIX_FONT_DIRS`` (app-embedded at build time, never
