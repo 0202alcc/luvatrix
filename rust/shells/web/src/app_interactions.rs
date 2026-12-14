@@ -1109,7 +1109,9 @@ impl AppInteractions {
     /// its page: the paint emits the asset's image node, aspect-fit into
     /// the page card, and the placeholder yields. A bind for another
     /// version is a stale race and errors; a bind for a page the route
-    /// never answered binds nothing (fail soft).
+    /// never answered binds nothing (fail soft). The page number must be
+    /// a whole 1-based page — the wasm surface speaks f64, and a
+    /// fractional or 0 page is not a page.
     pub fn bind_page_raster(
         &mut self,
         file_version_id: String,
@@ -1118,7 +1120,7 @@ impl AppInteractions {
         width: f64,
         height: f64,
     ) -> Result<u32, JsValue> {
-        self.bind_page_raster_core(&file_version_id, page as u64, &asset_id, width, height)
+        self.bind_page_raster_f64_core(&file_version_id, page, &asset_id, width, height)
             .map_err(|err| JsValue::from_str(&err))
     }
 
@@ -1657,6 +1659,19 @@ impl AppInteractions {
         self.bind_page_raster_core(file_version_id, page, asset_id, width, height)
     }
 
+    /// The f64 raster bind (the wasm surface's own validation path) with
+    /// plain error text, for the native tests.
+    pub fn bind_page_raster_f64_native(
+        &mut self,
+        file_version_id: &str,
+        page: f64,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, String> {
+        self.bind_page_raster_f64_core(file_version_id, page, asset_id, width, height)
+    }
+
     /// The file-info parse with plain error text, for the native
     /// error-path tests.
     pub fn apply_file_info_native(
@@ -1997,6 +2012,25 @@ impl AppInteractions {
             }
         }
         Ok(adopted)
+    }
+
+    /// The portable core behind `bind_page_raster` (String errors): the
+    /// f64 page number the wasm surface carries must be a whole 1-based
+    /// page before the u64 core sees it.
+    fn bind_page_raster_f64_core(
+        &mut self,
+        file_version_id: &str,
+        page: f64,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, String> {
+        if !page.is_finite() || page < 1.0 || page.fract() != 0.0 {
+            return Err(format!(
+                "a raster bind requires a whole 1-based page number, got {page}"
+            ));
+        }
+        self.bind_page_raster_core(file_version_id, page as u64, asset_id, width, height)
     }
 
     /// The portable core behind `bind_page_raster` (String errors).

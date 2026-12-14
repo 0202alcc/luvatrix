@@ -3244,3 +3244,28 @@ fn a_page_rerender_preserves_its_bound_raster_until_rebound() {
         "the bound raster survives a page's data refetch"
     );
 }
+
+#[test]
+fn a_raster_bind_rejects_fractional_or_pageless_numbers() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let error = d
+        .bind_page_raster_f64_native("fv-1", 1.5, "pdf-x", 612.0, 792.0)
+        .expect_err("a fractional page number is not a page");
+    assert!(
+        error.contains("whole 1-based page number"),
+        "the error names the malformed page: {error}"
+    );
+    assert!(
+        d.bind_page_raster_f64_native("fv-1", 0.0, "pdf-x", 612.0, 792.0)
+            .is_err(),
+        "page 0 is never a page"
+    );
+    let bound = d
+        .bind_page_raster_f64_native("fv-1", 2.0, "pdf-fv-1-2-72", 612.0, 792.0)
+        .expect("a whole f64 page binds like the u64 path");
+    assert_eq!(bound, 1, "the wasm surface's own path binds a real page");
+}
