@@ -58,6 +58,20 @@ const COLOR_BORDER: Rgba = Rgba(220, 218, 210, 255);
 const COLOR_RING: Rgba = Rgba(107, 158, 107, 255);
 const COLOR_ROW_FILL: Rgba = Rgba(107, 158, 107, 36);
 const COLOR_SHADOW: Rgba = Rgba(38, 43, 39, 36);
+// Workflows parity: the React-derived page chrome's palette — the
+// primary button's green and the segmented-control track read the
+// compiled palette's own tokens (the notification dot's green, the
+// home pill's fill).
+const COLOR_PRIMARY: Rgba = Rgba(72, 129, 109, 255);
+const COLOR_TRACK: Rgba = Rgba(238, 238, 233, 255);
+
+// Workflows parity: the browse table's layout constants (React's
+// /workflows page mapped onto the desktop frame's main column,
+// x 276..1896; no Figma frames exist for the page, so the geometry is
+// React-derived).
+const WORKFLOWS_ROW_PITCH: f64 = 44.0;
+const WORKFLOWS_TABLE_CAPACITY: usize = 17;
+const WORKFLOWS_SEARCH_RECT: (f64, f64, f64, f64) = (276.0, 112.0, 448.0, 36.0);
 
 // The painted placeholder's own style, measured from the real frames'
 // scenes (both frames identical): 14px Switzer, dark text at 60% alpha,
@@ -106,9 +120,6 @@ struct SessionRowDonors {
     /// the real rows clone their exact compiled styles.
     title: SceneNode,
     stamp: SceneNode,
-    /// The region's section label ("Past sessions") — the workflows
-    /// screen weaves its own label through it while it owns the region.
-    label: SceneNode,
     /// Every painted row node the real rows replace (titles, timestamps,
     /// status-dot images) — the exact mask set.
     masked: Vec<SceneNode>,
@@ -419,6 +430,58 @@ const DESKTOP_SPEC: FrameSpec = FrameSpec {
     controls: DESKTOP_CONTROLS,
 };
 
+/// Workflows parity: the browse surface's visibility tab (React's
+/// WorkflowVisibility). All is `None` on the shell's state — the
+/// default, unrestricted view. The Nomic tab arrives with the gallery
+/// slice (its cards are the tab's content); the Organization tab rides
+/// the org context when it lands.
+#[derive(Clone, Copy, PartialEq)]
+enum WorkflowsVisibility {
+    Private,
+}
+
+impl WorkflowsVisibility {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Private => "private",
+        }
+    }
+
+    /// The tab strip's chip labels, in paint order (React's strip on a
+    /// personal account: All | Private | Nomic — the Nomic chip lands
+    /// with the gallery slice, the Organization chip with the org
+    /// context).
+    fn chips() -> &'static [(&'static str, Option<Self>)] {
+        &[("All", None), ("Private", Some(Self::Private))]
+    }
+}
+
+/// One tab chip's layout: (label, visibility, x, y, width, height).
+type WorkflowsTabRect = (
+    &'static str,
+    Option<WorkflowsVisibility>,
+    f64,
+    f64,
+    f64,
+    f64,
+);
+
+/// The section header's copy for the active tab (React's
+/// WorkflowSectionHeader — titles and descriptions verbatim; the
+/// Organization and Project sections arrive with their tabs).
+fn workflows_section_copy(visibility: Option<WorkflowsVisibility>) -> (&'static str, &'static str) {
+    match visibility {
+        Some(WorkflowsVisibility::Private) => (
+            "Private workflows",
+            "Workflows only you and invited collaborators can see and run.",
+        ),
+        _ => (
+            "All workflows",
+            "Private and organization workflows you can see and run.",
+        ),
+    }
+}
+
 struct ThreadMessage {
     role: &'static str,
     text: String,
@@ -526,6 +589,11 @@ pub struct AppInteractions {
     /// surface's affordance) — cleared when a fresh scan drops the
     /// workflow.
     selected_workflow: Option<String>,
+    /// Workflows parity: the browse surface's visibility tab (React's
+    /// WorkflowVisibilityTabs; the shell's personal-account strip is
+    /// All | Private | Nomic — the Organization tab rides the org
+    /// context when it lands). None is All.
+    workflows_visibility: Option<WorkflowsVisibility>,
     /// Compose-transient: the compiled welcome node cloned at the last
     /// compose (the donor the woven greeting renders through).
     greeting_donor: Option<SceneNode>,
@@ -641,6 +709,33 @@ impl AppInteractions {
             }
             self.row_menu = None;
             dismissed = true;
+        }
+        // Workflows parity: the page's own chrome routes before the
+        // frame's controls — a tab chip selects, the search bar opens
+        // the query field, a table row selects its workflow; an outside
+        // tap keeps dispatching.
+        if self.workflows_screen && self.spec.name == "desktop" {
+            if let Some(label) = self.workflows_tab_at(x, y) {
+                self.select_workflows_tab(label);
+                return self.outcome(1);
+            }
+            if self.workflows_search_at(x, y) {
+                if !self.search_open {
+                    self.search_open = true;
+                    self.search = Some(String::new());
+                }
+                self.last_action = "workflows-search-open".to_string();
+                return self.outcome(1);
+            }
+            if let Some(index) = self.workflows_row_at(x, y) {
+                if let Some(workflow) = self.workflows_visible().get(index) {
+                    let id = workflow.id.clone();
+                    self.set_selection("workflow-row".to_string(), Value::from(index as i64));
+                    self.selected_workflow = Some(id);
+                    self.last_action = format!("select-workflow-row:{index}");
+                    return self.outcome(1);
+                }
+            }
         }
         for (index, control) in self.spec.controls.iter().enumerate() {
             if !self.control_active(index) || !self.contains(control, x, y) {
@@ -912,12 +1007,71 @@ impl AppInteractions {
                     if let Some(project) = &w.project_id {
                         row["projectId"] = Value::from(project.clone());
                     }
+                    // The placements (the visibility tabs' predicates
+                    // read them).
+                    row["isOrganizationWide"] = Value::from(w.is_organization_wide);
+                    row["placements"] = json!(w.placements);
+                    row["hiddenPlacementCount"] = Value::from(w.hidden_placement_count);
                     row
                 })
                 .collect::<Vec<_>>(),
             // Workflows parity: the tapped workflow row's id (the run
             // surface's affordance).
             "selectedWorkflowId": self.selected_workflow,
+            // Workflows parity: the browse surface's view state — the
+            // visibility tab (React's strip vocabulary), the live
+            // search query (the shell's sidebar search field while the
+            // screen is open), and the tab strip's chip rects (the
+            // same publish-the-rects contract the menus ride).
+            "workflowsVisibility": match self.workflows_visibility {
+                Some(visibility) => Value::from(visibility.as_str()),
+                None => Value::from("all"),
+            },
+            "workflowsQuery": if self.workflows_screen {
+                Value::from(self.search.clone().unwrap_or_default())
+            } else {
+                Value::Null
+            },
+            "workflowsTabs": self
+                .workflows_tabs()
+                .into_iter()
+                .map(|(label, _, x, y, width, height)| {
+                    json!({"label": label, "x": x, "y": y, "width": width, "height": height})
+                })
+                .collect::<Vec<_>>(),
+            // Workflows parity: the page's search bar rect (the query
+            // field's tap target), null while the page is closed.
+            "workflowsSearch": if self.workflows_screen && self.spec.name == "desktop" {
+                json!({
+                    "x": WORKFLOWS_SEARCH_RECT.0,
+                    "y": WORKFLOWS_SEARCH_RECT.1,
+                    "width": WORKFLOWS_SEARCH_RECT.2,
+                    "height": WORKFLOWS_SEARCH_RECT.3,
+                })
+            } else {
+                Value::Null
+            },
+            // Workflows parity: the visible table rows' rects (the same
+            // publish-the-rects contract; the index maps the visible
+            // list).
+            "workflowsRows": if self.workflows_screen && self.spec.name == "desktop" {
+                self.workflows_visible()
+                    .iter()
+                    .enumerate()
+                    .take(WORKFLOWS_TABLE_CAPACITY)
+                    .map(|(index, _)| {
+                        json!({
+                            "index": index,
+                            "x": 276.0,
+                            "y": 264.0 + index as f64 * WORKFLOWS_ROW_PITCH - 2.0,
+                            "width": 1620.0,
+                            "height": WORKFLOWS_ROW_PITCH,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            },
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
             "rowMenu": match &self.row_menu {
                 Some(menu) => json!({
@@ -1337,12 +1491,10 @@ impl AppInteractions {
             .map(|name| !name.is_empty())
             .unwrap_or(false);
         let replace_sessions = !self.sessions.is_empty() && self.spec.name == "desktop";
-        // Workflows parity: the workflows area owns the compiled row
-        // region while it is open — the sessions rows yield, and the
-        // workflows list renders through the same donors.
-        let workflows_list_owns =
-            self.workflows_screen && !self.workflows.is_empty() && self.spec.name == "desktop";
-        let replace_rows = replace_sessions || workflows_list_owns;
+        // Workflows parity: the workflows page paints in the MAIN column
+        // (React's own page layout); the app's sidebar — Past sessions
+        // included — persists underneath, exactly as the chat surface
+        // renders it.
         let input_rect = self
             .spec
             .controls
@@ -1363,7 +1515,7 @@ impl AppInteractions {
         } else {
             None
         };
-        let session_donors = if replace_rows {
+        let session_donors = if replace_sessions {
             capture_session_donors(
                 &document.frame.nodes,
                 self.spec.sidebar_width,
@@ -1389,6 +1541,24 @@ impl AppInteractions {
         for node in document.frame.nodes.iter() {
             if docked && Self::is_welcome(node) {
                 continue;
+            }
+            // Workflows parity: the page's main column replaces the chat
+            // surface's own chrome — the welcome headline and the
+            // composer card cluster yield while the page is open
+            // (React's page has neither).
+            if self.workflows_screen && self.spec.name == "desktop" {
+                if Self::is_welcome(node) {
+                    continue;
+                }
+                if node_bbox(node).is_some_and(|(x, y, w, h)| {
+                    let (cx, cy, cw, ch) = self.spec.card;
+                    x >= cx - 6.0
+                        && y >= cy - 6.0
+                        && x + w <= cx + cw + 6.0
+                        && y + h <= cy + ch + 6.0
+                }) {
+                    continue;
+                }
             }
             if self.collapsed && Self::is_sidebar_node(node, self.spec.sidebar_width) {
                 continue;
@@ -1422,22 +1592,11 @@ impl AppInteractions {
                 continue;
             }
             // Real rows replace the painted sidebar rows they render
-            // through (the donors are exactly the masked nodes) — the
-            // sessions rows normally, the workflows rows while the
-            // workflows screen owns the region. The workflows screen
-            // also weaves the region's label (the sessions label yields
-            // with its rows).
-            if replace_rows
+            // through (the donors are exactly the masked nodes).
+            if replace_sessions
                 && session_donors
                     .as_ref()
                     .is_some_and(|donors| donors.is_donor(node))
-            {
-                continue;
-            }
-            if workflows_list_owns
-                && session_donors
-                    .as_ref()
-                    .is_some_and(|donors| same_node(node, &donors.label))
             {
                 continue;
             }
@@ -1494,6 +1653,7 @@ impl AppInteractions {
             workflows: Vec::new(),
             workflows_screen: false,
             selected_workflow: None,
+            workflows_visibility: None,
             greeting_donor: None,
             session_donors: None,
             profile_donor: None,
@@ -1573,14 +1733,7 @@ impl AppInteractions {
             .iter()
             .enumerate()
             .find(|(_, c)| matches!(c.kind, Kind::Rows(_)))?;
-        // The workflows screen owns the region while it is open — its
-        // rows answer taps too.
-        let region_has_rows = if self.workflows_screen {
-            !self.workflows.is_empty()
-        } else {
-            !self.sessions.is_empty()
-        };
-        if self.control_active(index) && region_has_rows {
+        if self.control_active(index) && !self.sessions.is_empty() {
             Some(control)
         } else {
             None
@@ -1598,16 +1751,166 @@ impl AppInteractions {
             _ => return None,
         };
         let index = ((y - control.y) / pitch).floor() as usize;
-        let rows_len = if self.workflows_screen {
-            self.workflows.len()
-        } else {
-            self.sessions.len()
-        };
-        if index < rows_len {
+        if index < self.sessions.len() {
             Some(index)
         } else {
             None
         }
+    }
+
+    // ── Workflows parity: the browse surface's view state ────────────────
+
+    /// The tab strip's chip rects (frame coordinates), in paint order —
+    /// published in ui_state (the menus' publish-the-rects contract) and
+    /// the tap hit-test's source. Empty unless the workflows page is
+    /// open on the desktop compile (the mobile compile stays
+    /// state-only).
+    fn workflows_tabs(&mut self) -> Vec<WorkflowsTabRect> {
+        if !(self.workflows_screen && self.spec.name == "desktop") {
+            return Vec::new();
+        }
+        let mut rects = Vec::with_capacity(WorkflowsVisibility::chips().len());
+        // React's strip rides beside the search bar, its track starting
+        // where the bar ends.
+        let mut x = WORKFLOWS_SEARCH_RECT.0 + WORKFLOWS_SEARCH_RECT.2 + 16.0;
+        for (label, visibility) in WorkflowsVisibility::chips().iter().copied() {
+            let width = (self.measure_width(label) * 13.0 / 14.0).max(28.0) + 24.0;
+            rects.push((label, visibility, x, 114.0, width, 32.0));
+            x += width;
+        }
+        rects
+    }
+
+    /// The tab chip under a point, when the strip is live.
+    fn workflows_tab_at(&mut self, x: f64, y: f64) -> Option<&'static str> {
+        if !(self.workflows_screen && self.spec.name == "desktop") {
+            return None;
+        }
+        for (label, _visibility, cx, cy, cw, ch) in self.workflows_tabs() {
+            if x >= cx && x <= cx + cw && y >= cy && y <= cy + ch {
+                return Some(label);
+            }
+        }
+        None
+    }
+
+    /// Whether the point lands in the page's search bar (the query
+    /// field's tap target).
+    fn workflows_search_at(&self, x: f64, y: f64) -> bool {
+        if !(self.workflows_screen && self.spec.name == "desktop") {
+            return false;
+        }
+        let (bx, by, bw, bh) = WORKFLOWS_SEARCH_RECT;
+        x >= bx && x <= bx + bw && y >= by && y <= by + bh
+    }
+
+    /// The visible table row under a point, when the page is open.
+    fn workflows_row_at(&self, x: f64, y: f64) -> Option<usize> {
+        if !(self.workflows_screen && self.spec.name == "desktop") {
+            return None;
+        }
+        if !(276.0..=1896.0).contains(&x) {
+            return None;
+        }
+        let index = ((y - 262.0) / WORKFLOWS_ROW_PITCH).floor();
+        if index < 0.0 {
+            return None;
+        }
+        let index = index as usize;
+        let visible_count = self.workflows_visible().len().min(WORKFLOWS_TABLE_CAPACITY);
+        if index >= visible_count {
+            return None;
+        }
+        Some(index)
+    }
+
+    /// Select one tab chip: the visibility follows (All is the None
+    /// state), the selection publishes the tab's value (the lowercase
+    /// vocabulary), and the action names it.
+    fn select_workflows_tab(&mut self, label: &'static str) {
+        self.workflows_visibility = WorkflowsVisibility::chips()
+            .iter()
+            .find(|(chip, _)| *chip == label)
+            .and_then(|(_, visibility)| *visibility);
+        self.set_selection(
+            "workflows-tab".to_string(),
+            Value::from(match self.workflows_visibility {
+                Some(visibility) => visibility.as_str(),
+                None => "all",
+            }),
+        );
+        self.last_action = format!("workflows-tab:{}", label.to_lowercase());
+    }
+
+    /// Whether a workflow row shows under the current view state —
+    /// React's matchesSearch + workflowMatchesFilters on the top-level
+    /// page (the query is a case-insensitive name substring; the Nomic
+    /// templates are the gallery's content, so the All and Private
+    /// views exclude them; a private row is one with no default
+    /// project that is not placed anywhere — organization-wide counts
+    /// as placed).
+    fn workflow_matches(&self, row: &WorkflowRow) -> bool {
+        let query = self.search.as_deref().unwrap_or("").trim();
+        if !query.is_empty() && !row.name.to_lowercase().contains(&query.to_lowercase()) {
+            return false;
+        }
+        match self.workflows_visibility {
+            None => !row.is_nomic,
+            Some(WorkflowsVisibility::Private) => {
+                !row.is_nomic
+                    && !row.is_organization_wide
+                    && row.project_id.is_none()
+                    && !row.is_placed()
+            }
+        }
+    }
+
+    /// The rows the current view shows, in scan order.
+    fn workflows_visible(&self) -> Vec<WorkflowRow> {
+        self.workflows
+            .iter()
+            .filter(|row| self.workflow_matches(row))
+            .cloned()
+            .collect()
+    }
+
+    /// The empty view's copy, in React's own order (the query first,
+    /// then the filter mismatch, then the fresh page).
+    fn workflows_empty_message(&self) -> String {
+        let query = self.search.as_deref().unwrap_or("").trim();
+        if !query.is_empty() {
+            return format!("No workflows match \"{query}\". Try a different search term.");
+        }
+        if self.workflows_visibility.is_some() {
+            return "No workflows match the selected filters.".to_string();
+        }
+        "You don't have any workflows yet.".to_string()
+    }
+
+    /// Leave the workflows screen the way React unmounts the page: the
+    /// view state dies with it (the All tab, no query, no search field
+    /// open). A no-op when the screen is not open.
+    fn leave_workflows_screen(&mut self) {
+        if !self.workflows_screen {
+            return;
+        }
+        self.workflows_screen = false;
+        self.workflows_visibility = None;
+        self.search_open = false;
+        self.search = None;
+    }
+
+    /// Open the workflows screen the way React mounts the page: a fresh
+    /// view state (the All tab), the composer unfocused (the page has
+    /// no composer). A no-op when the screen is already open.
+    fn enter_workflows_screen(&mut self) {
+        if self.workflows_screen {
+            return;
+        }
+        self.workflows_screen = true;
+        self.workflows_visibility = None;
+        self.focus = false;
+        self.caret_on = false;
     }
 
     /// The row menu's card rect, anchored at the press point and clamped
@@ -1817,6 +2120,9 @@ impl AppInteractions {
                 is_owner: workflow.is_owner,
                 has_released_version: workflow.has_released_version,
                 is_nomic: workflow.is_nomic,
+                is_organization_wide: workflow.is_organization_wide,
+                placements: workflow.placements,
+                hidden_placement_count: workflow.hidden_placement_count,
                 last_activity_at: workflow.last_activity_at,
                 project_id: workflow.project_id,
             })
@@ -1862,6 +2168,18 @@ impl AppInteractions {
 
     fn control_active(&self, index: usize) -> bool {
         let control = &self.spec.controls[index];
+        if self.workflows_screen && self.spec.name == "desktop" {
+            // React's page: the composer card cluster and the sidebar's
+            // chat-search affordance are not on the workflows page; the
+            // card's controls stop answering taps while it is hidden.
+            if control.in_card && matches!(control.kind, Kind::Input | Kind::Submit | Kind::Menu(_))
+            {
+                return false;
+            }
+            if control.id == "sidebar-search" {
+                return false;
+            }
+        }
         !(self.collapsed && !control.main_column && self.spec.sidebar_width > 0.0)
     }
 
@@ -1929,12 +2247,18 @@ impl AppInteractions {
         // Workflows parity: the shell's screen follows its destinations —
         // the home-pill's Workflows entry opens the workflows surface
         // (the mobile compile has no sidebar items), the home-pill's
-        // Home returns to the chat surface, wherever the viewer was.
+        // Home returns to the chat surface and unmounts the page's view
+        // state the way React's navigation does.
         if id == "home-pill" && option == "Workflows" {
-            self.workflows_screen = true;
+            self.enter_workflows_screen();
         }
         if id == "home-pill" && option == "Home" {
-            self.workflows_screen = false;
+            self.leave_workflows_screen();
+        }
+        // Workflows parity: a new chat navigates back into the chat
+        // surface, wherever the viewer was.
+        if id == "hamburger" && option == "New chat" {
+            self.leave_workflows_screen();
         }
         self.ring = Some(menu_index);
         self.last_action = format!("menu-select:{id}:{option}");
@@ -1980,10 +2304,16 @@ impl AppInteractions {
                 self.ring = Some(index);
                 self.last_action = format!("select:{}", control.id);
                 // Workflows parity: the sidebar navigates — the
-                // Workflows item opens the workflows browse surface,
-                // every other sidebar item navigates out of it (React:
-                // the sidebar's destinations are exclusive).
-                self.workflows_screen = control.id == "workflows";
+                // Workflows item opens the workflows browse surface
+                // (a fresh page state when it opens from elsewhere,
+                // React's remount), every other sidebar item navigates
+                // out of it (React: the sidebar's destinations are
+                // exclusive).
+                if control.id == "workflows" {
+                    self.enter_workflows_screen();
+                } else {
+                    self.leave_workflows_screen();
+                }
                 if control.id == "new-session" {
                     // Round 5 (core use): New Session unbinds the active
                     // session and clears the thread + status too.
@@ -1995,22 +2325,9 @@ impl AppInteractions {
             Kind::Rows(pitch) => {
                 let row = ((y - control.y) / pitch).floor() as i64;
                 if y >= control.y && y <= control.y + control.h && row >= 0 {
-                    if self.workflows_screen {
-                        // Workflows parity: the workflows list's rows
-                        // select the tapped workflow — the selection
-                        // carries the workflow's id (the run surface's
-                        // affordance). Slots beyond the rows are dead.
-                        if let Some(workflow) = self.workflows.get(row as usize) {
-                            let id = workflow.id.clone();
-                            self.set_selection("workflow-row".to_string(), Value::from(row));
-                            self.selected_workflow = Some(id);
-                            self.last_action = format!("select-workflow-row:{row}");
-                        }
-                    } else {
-                        self.set_selection("past-row".to_string(), Value::from(row));
-                        self.row = Some(row);
-                        self.last_action = format!("select-row:{row}");
-                    }
+                    self.set_selection("past-row".to_string(), Value::from(row));
+                    self.row = Some(row);
+                    self.last_action = format!("select-row:{row}");
                 }
                 let _ = x;
             }
@@ -2242,7 +2559,7 @@ impl AppInteractions {
         }
 
         // The search box.
-        if self.search_open {
+        if self.search_open && !(self.workflows_screen && self.spec.name == "desktop") {
             if let Some(control) = self
                 .spec
                 .controls
@@ -2408,10 +2725,7 @@ impl AppInteractions {
         // right-aligned to the compiled edge, and status dots at the
         // compiled dot positions. Capacity caps at the painted region's
         // rows — the compile is the layout.
-        if let (Some(donors), false) = (
-            self.session_donors.clone(),
-            self.sessions.is_empty() || self.workflows_screen,
-        ) {
+        if let (Some(donors), false) = (self.session_donors.clone(), self.sessions.is_empty()) {
             let rows_to_paint: Vec<(usize, SessionRow)> = self
                 .sessions
                 .clone()
@@ -2475,67 +2789,285 @@ impl AppInteractions {
             }
         }
 
-        // Workflows parity: the workflows list renders through the SAME
-        // compiled sidebar donors — the row's name in the title slot,
-        // the last-activity stamp in the stamp slot (the React table's
-        // "Last activity" column). Mobile stays state-only (no compiled
-        // list region), the same constraint the sessions data layer
-        // documents.
-        if let (Some(donors), true) = (
-            self.session_donors.clone(),
-            self.workflows_screen && !self.workflows.is_empty(),
-        ) {
-            // The region's label weaves through its own compiled node:
-            // the section reads its truth while the workflows rows own
-            // it.
-            nodes.push(clone_text_node(
-                &donors.label,
-                "Workflows".to_string(),
+        // Workflows parity: the workflows PAGE is a main-column surface
+        // (React's own layout — the standing visual rule: the default is
+        // whatever the React app does). The page header (title + Create
+        // workflow), the search bar and the visibility tab strip beside
+        // it, the section header, and the browse table under the current
+        // view state; the welcome headline and the composer card yield
+        // (React's page has neither — masked above), and the app's
+        // sidebar persists. No Figma frames exist for this page, so the
+        // chrome's styles are React-derived. Mobile stays state-only
+        // (its page paint is its own slice).
+        if self.workflows_screen && self.spec.name == "desktop" {
+            let visible = self.workflows_visible();
+            let page_x = 276.0;
+            let page_right = 1896.0;
+            // ── the page header ──
+            nodes.push(text_node(
+                "Workflows",
+                page_x,
+                64.0,
+                20.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 50,
                 None,
-                None,
-                None,
-                Z_OVERLAY + 40,
             ));
-            let rows_to_paint: Vec<(usize, WorkflowRow)> = self
-                .workflows
-                .clone()
-                .into_iter()
-                .enumerate()
-                .take(donors.capacity)
-                .collect();
-            let stamp_donor_text = match &donors.stamp {
-                SceneNode::Text { text, .. } => text.clone(),
-                _ => String::new(),
+            nodes.push(rounded(
+                page_right - 140.0,
+                60.0,
+                140.0,
+                36.0,
+                8.0,
+                COLOR_PRIMARY,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_OVERLAY + 50,
+            ));
+            nodes.push(text_node(
+                "Create workflow",
+                page_right - 124.0,
+                71.0,
+                14.0,
+                COLOR_WHITE,
+                Z_OVERLAY + 51,
+                Some(120.0),
+            ));
+            // ── the search bar (React's SearchBar) ──
+            nodes.push(rounded(
+                page_x,
+                112.0,
+                448.0,
+                36.0,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                Z_OVERLAY + 50,
+            ));
+            let query = self.search.as_deref().unwrap_or("");
+            let (bar_text, bar_color) = if query.trim().is_empty() {
+                ("Search workflows", COLOR_MUTED)
+            } else {
+                (query, COLOR_TEXT)
             };
-            let stamp_donor_x = match &donors.stamp {
-                SceneNode::Text { x, .. } => *x,
-                _ => 18.0,
-            };
-            let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
-            for (index, workflow) in rows_to_paint {
-                let row_y = donors.first_title_y + index as f64 * donors.pitch;
-                nodes.push(clone_text_node(
-                    &donors.title,
-                    workflow.name.clone(),
-                    None,
-                    Some(row_y),
-                    Some((donors.dot_center.0 - 26.0).max(40.0)),
-                    Z_OVERLAY + 41,
+            nodes.push(text_node(
+                bar_text,
+                page_x + 12.0,
+                122.0,
+                14.0,
+                bar_color,
+                Z_OVERLAY + 51,
+                Some(420.0),
+            ));
+            // ── the tab strip (React's segmented control) ──
+            let tabs = self.workflows_tabs();
+            if let Some(track) = tabs
+                .first()
+                .zip(tabs.last())
+                .map(|(first, last)| (first.2 - 4.0, last.2 + last.4 + 4.0))
+            {
+                nodes.push(rounded(
+                    track.0,
+                    114.0,
+                    track.1 - track.0,
+                    32.0,
+                    8.0,
+                    COLOR_TRACK,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    Z_OVERLAY + 50,
                 ));
-                // The last-activity stamp rides the compiled stamp slot,
-                // right-aligned to the compiled edge. A row the scan
-                // carried no activity for paints no stamp — absence
-                // stays absence.
-                if let Some(stamp) = &workflow.last_activity {
-                    let stamp_width = self.measure_width(stamp).max(1.0);
-                    nodes.push(clone_text_node(
-                        &donors.stamp,
-                        stamp.clone(),
-                        Some((stamp_right_x - stamp_width).max(18.0)),
-                        Some(row_y),
-                        None,
-                        Z_OVERLAY + 42,
+            }
+            for (label, visibility, cx, cy, cw, ch) in tabs {
+                let active = self.workflows_visibility == visibility;
+                if active {
+                    nodes.push(rounded(
+                        cx + 2.0,
+                        cy + 2.0,
+                        cw - 4.0,
+                        ch - 4.0,
+                        6.0,
+                        COLOR_WHITE,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        Z_OVERLAY + 51,
                     ));
+                }
+                nodes.push(text_node(
+                    label,
+                    cx + 4.0,
+                    cy + 7.0,
+                    13.0,
+                    if active { COLOR_TEXT } else { COLOR_MUTED },
+                    Z_OVERLAY + 52,
+                    Some(cw - 8.0),
+                ));
+            }
+            if visible.is_empty() {
+                let fresh = self.search.as_deref().unwrap_or("").trim().is_empty()
+                    && self.workflows_visibility.is_none();
+                if fresh {
+                    // React's gallery-first activation headline (the
+                    // gallery's cards land with the gallery slice).
+                    nodes.push(text_node(
+                        "Start with a workflow built for your industry",
+                        page_x,
+                        172.0,
+                        20.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 50,
+                        None,
+                    ));
+                    nodes.push(text_node(
+                        "Run a Nomic workflow as-is, or edit one to make it your own.",
+                        page_x,
+                        200.0,
+                        14.0,
+                        COLOR_MUTED,
+                        Z_OVERLAY + 50,
+                        Some(640.0),
+                    ));
+                    nodes.push(text_node(
+                        "Anything you create stays private to you until you share it.",
+                        page_x,
+                        220.0,
+                        14.0,
+                        COLOR_MUTED,
+                        Z_OVERLAY + 50,
+                        Some(640.0),
+                    ));
+                } else {
+                    // React's EmptyState: the title, then the state's
+                    // own copy (getEmptyWorkflowsMessage).
+                    nodes.push(text_node(
+                        "No results found",
+                        page_x,
+                        280.0,
+                        16.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 50,
+                        None,
+                    ));
+                    nodes.push(text_node(
+                        &self.workflows_empty_message(),
+                        page_x,
+                        306.0,
+                        14.0,
+                        COLOR_MUTED,
+                        Z_OVERLAY + 50,
+                        Some(700.0),
+                    ));
+                }
+            } else {
+                // ── the section header (React's WorkflowSectionHeader) ──
+                let (title, description) = workflows_section_copy(self.workflows_visibility);
+                nodes.push(text_node(
+                    title,
+                    page_x,
+                    168.0,
+                    18.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 50,
+                    None,
+                ));
+                nodes.push(text_node(
+                    description,
+                    page_x,
+                    194.0,
+                    14.0,
+                    COLOR_MUTED,
+                    Z_OVERLAY + 50,
+                    None,
+                ));
+                // ── the table's column headers ──
+                for (column, cx) in [
+                    ("Name", page_x),
+                    ("Inputs", 980.0),
+                    ("Outputs", 1250.0),
+                    ("Visibility", 1500.0),
+                    ("Last activity", 1660.0),
+                ] {
+                    nodes.push(text_node(
+                        column,
+                        cx,
+                        240.0,
+                        12.0,
+                        COLOR_MUTED,
+                        Z_OVERLAY + 50,
+                        None,
+                    ));
+                }
+                // ── the table's rows under the current view state ──
+                for (index, workflow) in visible.iter().enumerate().take(WORKFLOWS_TABLE_CAPACITY) {
+                    let row_y = 264.0 + index as f64 * WORKFLOWS_ROW_PITCH;
+                    nodes.push(text_node(
+                        &workflow.name,
+                        page_x,
+                        row_y + 6.0,
+                        14.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 51,
+                        Some(640.0),
+                    ));
+                    if let Some(description) = &workflow.description {
+                        nodes.push(text_node(
+                            description,
+                            page_x,
+                            row_y + 24.0,
+                            12.0,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 51,
+                            Some(640.0),
+                        ));
+                    }
+                    if let Some(inputs) = &workflow.inputs {
+                        nodes.push(text_node(
+                            inputs,
+                            980.0,
+                            row_y + 8.0,
+                            13.0,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 51,
+                            Some(240.0),
+                        ));
+                    }
+                    if let Some(outputs) = &workflow.outputs {
+                        nodes.push(text_node(
+                            outputs,
+                            1250.0,
+                            row_y + 8.0,
+                            13.0,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 51,
+                            Some(220.0),
+                        ));
+                    }
+                    nodes.push(text_node(
+                        if workflow.is_organization_wide {
+                            "Organization"
+                        } else {
+                            "Private"
+                        },
+                        1500.0,
+                        row_y + 8.0,
+                        13.0,
+                        COLOR_MUTED,
+                        Z_OVERLAY + 51,
+                        Some(140.0),
+                    ));
+                    if let Some(stamp) = &workflow.last_activity {
+                        let stamp_width = self.measure_width(stamp).max(1.0);
+                        nodes.push(text_node(
+                            stamp,
+                            1750.0 - stamp_width,
+                            row_y + 8.0,
+                            13.0,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 51,
+                            None,
+                        ));
+                    }
                 }
             }
         }
@@ -2997,6 +3529,12 @@ struct ParsedWorkflow {
     is_owner: bool,
     has_released_version: bool,
     is_nomic: bool,
+    /// Organization-wide (React's WorkflowPlacements.isOrganizationWide).
+    is_organization_wide: bool,
+    /// The project placements the scan carried (their project ids).
+    placements: Vec<String>,
+    /// Placements withheld because the viewer cannot read the project.
+    hidden_placement_count: i64,
     last_activity_at: Option<String>,
     project_id: Option<String>,
 }
@@ -3017,10 +3555,21 @@ struct WorkflowRow {
     is_owner: bool,
     has_released_version: bool,
     is_nomic: bool,
+    is_organization_wide: bool,
+    placements: Vec<String>,
+    hidden_placement_count: i64,
     /// The computed relative stamp ("1m"-style), set at adopt time.
     last_activity: Option<String>,
     last_activity_at: Option<String>,
     project_id: Option<String>,
+}
+
+impl WorkflowRow {
+    /// Whether anyone beyond the workflow's collaborators can find and
+    /// run it (React's isWorkflowPlaced — organization-wide counts).
+    fn is_placed(&self) -> bool {
+        self.is_organization_wide || !self.placements.is_empty() || self.hidden_placement_count > 0
+    }
 }
 
 /// Parse the scanned workflows-page array (a bare JSON array — the
@@ -3077,6 +3626,35 @@ fn parse_workflows_page_data(json: &str) -> Result<Vec<ParsedWorkflow>, String> 
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             is_nomic: row.get("isNomic").and_then(Value::as_bool).unwrap_or(false),
+            is_organization_wide: row
+                .get("isOrganizationWide")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            placements: row
+                .get("placements")
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(|placement| {
+                            // The bridge's normalized shape is a bare
+                            // project id; a raw {projectId} object is
+                            // tolerated too (the React DTO's own
+                            // placement shape).
+                            if let Some(id) = placement.as_str() {
+                                return Some(id.to_string());
+                            }
+                            placement
+                                .get("projectId")
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            hidden_placement_count: row
+                .get("hiddenPlacementCount")
+                .and_then(Value::as_i64)
+                .unwrap_or(0),
             last_activity_at: row
                 .get("lastActivityAt")
                 .and_then(Value::as_str)
@@ -3254,14 +3832,10 @@ fn capture_session_donors(
     sidebar_width: f64,
     frame_height: f64,
 ) -> Option<SessionRowDonors> {
-    let label_node = nodes.iter().find_map(|node| match node {
-        SceneNode::Text { text, .. } if text == PAST_SESSIONS_LABEL => Some(node.clone()),
+    let label_y = nodes.iter().find_map(|node| match node {
+        SceneNode::Text { text, y, .. } if text == PAST_SESSIONS_LABEL => Some(*y),
         _ => None,
     })?;
-    let label_y = match &label_node {
-        SceneNode::Text { y, .. } => *y,
-        _ => return None,
-    };
     if sidebar_width <= 0.0 {
         return None;
     }
@@ -3352,7 +3926,6 @@ fn capture_session_donors(
     Some(SessionRowDonors {
         title: first_title,
         stamp,
-        label: label_node,
         masked,
         first_title_y,
         pitch,

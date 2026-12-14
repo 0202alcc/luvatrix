@@ -2605,7 +2605,7 @@ fn workflows_page_data() -> String {
          "inputs": "Bid packages", "outputs": "Leveling sheet",
          "workflowClass": "Preconstruction",
          "isArchived": false, "isAdmin": false, "isOwner": false,
-         "hasReleasedVersion": true, "isNomic": true,
+         "hasReleasedVersion": true, "isNomic": false,
          "lastActivityAt": "2026-12-13T09:00:00.000Z",
          "projectId": "proj-1"}
     ]"#
@@ -2675,7 +2675,10 @@ fn workflows_page_data_adopts_the_scanned_rows() {
     assert_eq!(rows[0]["isNomic"], false);
     assert_eq!(rows[0]["lastActivityAt"], "2026-12-14T03:18:53.585Z");
     assert_eq!(rows[1]["id"], "wf-2");
-    assert_eq!(rows[1]["isNomic"], true, "the Nomic template flag rides");
+    assert_eq!(
+        rows[1]["isNomic"], false,
+        "a table row's nomic flag publishes as carried"
+    );
     assert_eq!(rows[1]["projectId"], "proj-1");
     assert!(
         rows[1].get("description").is_none(),
@@ -2826,68 +2829,125 @@ fn a_new_session_leaves_the_workflows_screen() {
 }
 
 #[test]
-fn the_workflows_screen_paints_the_scanned_rows_in_the_compiled_sidebar() {
-    // The compiled sidebar's row region is the frame's list layout: the
-    // workflows screen renders through the SAME donor machinery the
-    // sessions rows use — the donors carry the compiled styling, the
-    // real data carries the content. Desktop first; mobile stays
-    // state-only (no compiled list region).
+fn the_workflows_page_paints_reacts_header_over_the_chat_surface() {
+    // Alec's standing visual rule: the default is whatever the React app
+    // does. React's /workflows page is a main-column surface — the
+    // "Workflows" header with its Create workflow button, no welcome
+    // headline, no composer card — and the app's own sidebar (Past
+    // sessions included) persists underneath. No Figma frames exist for
+    // the workflows page, so the chrome's styles are React-derived
+    // (the browse surface's own layout mapped onto the desktop frame's
+    // main column).
     let mut d = desktop();
     register_test_font(&mut d);
     d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
-        .expect("the scanned rows adopt");
+        .expect("adopt");
     tap(&mut d, "workflows");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().filter(|t| **t == "Workflows").count() == 1,
+        "the page header reads Workflows: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Create workflow"),
+        "the header's Create workflow affordance paints: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t.starts_with("Welcome fellow")),
+        "the welcome headline yields to the page: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Ask Nomic anything..."),
+        "the composer card yields to the page: {texts:?}"
+    );
+    // React's sidebar persists: the compiled session rows and their
+    // label stay exactly as the chat surface paints them.
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("Habitat House Residential Drawing")),
+        "the sidebar's session rows persist: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Past sessions"),
+        "the sidebar's label persists: {texts:?}"
+    );
+    // Home returns: the chat surface is whole again.
+    tap_pill_option(&mut d, "Home");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t.starts_with("Welcome fellow")),
+        "the welcome headline returns: {texts:?}"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "Workflows" || t == "Create workflow"),
+        "the page chrome leaves with the screen: {texts:?}"
+    );
+}
 
-    let nodes = composed(&mut d, &mapped_desktop_base());
-    let texts = node_texts(&nodes);
+#[test]
+fn the_workflows_table_paints_the_section_and_its_rows() {
+    // React's All section: its header copy, the table's column headers,
+    // and the rows — the name (with its description under it), the
+    // inputs, the outputs, the visibility, and the last-activity stamp.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "All workflows"),
+        "the All section's header copy paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Private and organization workflows you can see and run."),
+        "the section's description paints: {texts:?}"
+    );
+    for column in ["Name", "Inputs", "Outputs", "Visibility", "Last activity"] {
+        assert!(
+            texts.iter().any(|t| t == column),
+            "the {column} column header paints: {texts:?}"
+        );
+    }
     assert!(
         texts.iter().any(|t| t == "Drawing review"),
-        "the workflow name paints through the compiled title donor: {texts:?}"
+        "the row's name paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Check submittals against the standard"),
+        "the row's description paints under the name: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Drawings, specs"),
+        "the inputs column paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Review memo"),
+        "the outputs column paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "1m"),
+        "the last-activity stamp paints: {texts:?}"
     );
     assert!(
         texts.iter().any(|t| t == "Bid leveler"),
         "the second row paints: {texts:?}"
     );
-    assert!(
-        texts.iter().any(|t| t == "1m"),
-        "the last-activity stamp paints in the compiled stamp slot: {texts:?}"
-    );
-    assert!(
-        texts.iter().any(|t| t == "18h"),
-        "the second row's stamp paints: {texts:?}"
-    );
-
-    // The workflows screen owns the row region: the compiled session
-    // rows yield while it is open (the donors mask them exactly as the
-    // sessions data layer does).
-    assert!(
-        !texts
-            .iter()
-            .any(|t| t.contains("Habitat House Residential Drawing")),
-        "the compiled session rows yield the region: {texts:?}"
-    );
-
-    // Home returns: the compiled session rows paint again.
-    tap_pill_option(&mut d, "Home");
-    let nodes = composed(&mut d, &mapped_desktop_base());
-    let texts = node_texts(&nodes);
-    assert!(
-        texts
-            .iter()
-            .any(|t| t.contains("Habitat House Residential Drawing")),
-        "the compiled session rows own the region again: {texts:?}"
-    );
-    assert!(
-        !texts.iter().any(|t| t == "Drawing review"),
-        "the workflows rows leave with the screen: {texts:?}"
-    );
 }
 
 #[test]
-fn the_workflows_screen_is_state_only_on_mobile() {
-    // The mobile compile has no list region (the same constraint the
-    // sessions data layer documents): the rows stay in ui_state, the
-    // painted frame gains no workflows content.
+fn the_workflows_page_is_state_only_on_mobile() {
+    // The mobile page paint is its own slice (the mobile compile is the
+    // chat frame): the rows stay in ui_state, the painted frame gains
+    // no workflows content. The one added node is the selection ring
+    // the home-pill selection always paints.
     let mut m = mobile();
     register_test_font(&mut m);
     m.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
@@ -2914,45 +2974,17 @@ fn the_workflows_screen_is_state_only_on_mobile() {
 }
 
 #[test]
-fn the_workflows_screen_relables_the_region_it_owns() {
-    // While the workflows rows own the compiled list region, the section
-    // label reads the section's truth: "Workflows" (the donor's own
-    // style, the same weave the greeting rides). Home restores the
-    // compiled label.
-    let mut d = desktop();
-    register_test_font(&mut d);
-    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
-        .expect("adopt");
-    tap(&mut d, "workflows");
-    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
-    assert!(
-        texts.iter().filter(|t| **t == "Workflows").count() == 1,
-        "the region label reads Workflows while the workflows screen owns it: {texts:?}"
-    );
-    assert!(
-        !texts.iter().any(|t| t == "Past sessions"),
-        "the sessions label yields with its rows: {texts:?}"
-    );
-    tap_pill_option(&mut d, "Home");
-    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
-    assert!(
-        texts.iter().any(|t| t == "Past sessions"),
-        "the compiled label returns with its rows: {texts:?}"
-    );
-}
-
-#[test]
 fn a_workflow_row_tap_publishes_the_selected_workflow() {
     // A tapped workflow row publishes its selection — the row index in
     // the `workflow-row` slot and the workflow's id (the run surface's
-    // affordance, mirroring the tag row's selection contract).
+    // affordance, mirroring the tag row's selection contract). The
+    // visible rows publish their rects like the tabs do.
     let mut d = desktop();
     register_test_font(&mut d);
     d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
         .expect("adopt");
     tap(&mut d, "workflows");
-    let (x, y) = row_point(&d, 1);
-    assert_eq!(d.tap(x, y).last_action(), "select-workflow-row:1");
+    assert_eq!(tap_workflows_row(&mut d, 1), "select-workflow-row:1");
     let s = state(&mut d);
     assert_eq!(s["selection"]["workflow-row"], 1);
     assert_eq!(
@@ -2970,8 +3002,7 @@ fn the_workflows_selection_clears_when_a_fresh_scan_drops_the_workflow() {
     d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
         .expect("adopt");
     tap(&mut d, "workflows");
-    let (x, y) = row_point(&d, 0);
-    d.tap(x, y);
+    tap_workflows_row(&mut d, 0);
     assert_eq!(state(&mut d)["selectedWorkflowId"], "wf-1");
     d.apply_workflows_page_data_native(
         r#"[{"id": "wf-other", "name": "Only survivor", "isArchived": false}]"#,
@@ -2983,4 +3014,331 @@ fn the_workflows_selection_clears_when_a_fresh_scan_drops_the_workflow() {
         Value::Null,
         "a selection whose workflow vanished clears"
     );
+}
+
+// ── Workflows parity: the browse state machine ──────────────────────────────
+// The React browse surface's own filter model, scoped to the shell: the
+// search query (workflowMatchesQuery — a case-insensitive name substring),
+// the visibility tabs (All | Private for now — the Nomic tab arrives with
+// the gallery slice, whose cards are the tab's content), and the empty
+// states in React's own copy and structure. On All the table's rows are the
+// page's table rows — private and organization workflows; the Nomic
+// templates are the gallery's content, so they stay out of the table.
+
+/// Open the workflows tab strip's chip by its tab value (the strip
+/// publishes its chip rects in ui_state like the menus do, so harnesses
+/// click them; the tab's value is the lowercase vocabulary, the chip's
+/// label the display copy).
+fn tap_workflows_tab(ix: &mut AppInteractions, label: &str) -> String {
+    let tabs = state(ix)["workflowsTabs"].as_array().unwrap().clone();
+    let chip = tabs
+        .iter()
+        .find(|t| t["label"].as_str().map(str::to_lowercase).as_deref() == Some(label))
+        .unwrap_or_else(|| panic!("the {label} chip paints in the tab strip"))
+        .clone();
+    ix.tap(
+        chip["x"].as_f64().unwrap() + chip["width"].as_f64().unwrap() / 2.0,
+        chip["y"].as_f64().unwrap() + chip["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+
+/// Tap the published workflows search bar (the page's own field —
+/// React's SearchBar sits beside the tab strip).
+fn tap_workflows_search(ix: &mut AppInteractions) -> String {
+    let bar = state(ix)["workflowsSearch"]
+        .as_object()
+        .expect("the search bar publishes its rect while the page is open")
+        .clone();
+    ix.tap(
+        bar["x"].as_f64().unwrap() + bar["width"].as_f64().unwrap() / 2.0,
+        bar["y"].as_f64().unwrap() + bar["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+
+/// Tap the published workflows table row by index (the visible rows
+/// publish their rects like the tabs do).
+fn tap_workflows_row(ix: &mut AppInteractions, index: usize) -> String {
+    let rows = state(ix)["workflowsRows"].as_array().unwrap().clone();
+    let row = rows
+        .get(index)
+        .unwrap_or_else(|| panic!("the visible row {index} publishes its rect"))
+        .clone();
+    ix.tap(
+        row["x"].as_f64().unwrap() + row["width"].as_f64().unwrap() / 2.0,
+        row["y"].as_f64().unwrap() + row["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+
+fn workflows_placement_data() -> String {
+    r#"[
+        {"id": "wf-own", "name": "Private draft",
+         "isOrganizationWide": false, "placements": [],
+         "hiddenPlacementCount": 0, "projectId": null,
+         "isArchived": false},
+        {"id": "wf-org", "name": "Org wide",
+         "isOrganizationWide": true, "placements": [],
+         "hiddenPlacementCount": 0, "projectId": null,
+         "isArchived": false},
+        {"id": "wf-placed", "name": "Placed elsewhere",
+         "isOrganizationWide": false, "placements": ["proj-9"],
+         "hiddenPlacementCount": 0, "projectId": null,
+         "isArchived": false},
+        {"id": "wf-hidden", "name": "Hidden placement",
+         "isOrganizationWide": false, "placements": [],
+         "hiddenPlacementCount": 2, "projectId": null,
+         "isArchived": false},
+        {"id": "wf-nomic", "name": "Template", "isNomic": true,
+         "isOrganizationWide": false, "placements": [],
+         "hiddenPlacementCount": 0, "projectId": null,
+         "isArchived": false}
+    ]"#
+    .to_string()
+}
+
+#[test]
+fn workflows_page_data_carries_the_placement_fields() {
+    // The visibility tabs' predicates read the placements (React's
+    // WorkflowPlacements: isOrganizationWide, the visible project
+    // placements, and the count of withheld ones).
+    let mut d = desktop();
+    d.apply_workflows_page_data_native(&workflows_placement_data(), WORKFLOWS_NOW_MS)
+        .expect("the placement shapes adopt");
+    let rows = state(&mut d)["workflows"].as_array().unwrap().clone();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[1]["isOrganizationWide"], true);
+    assert_eq!(rows[2]["placements"], serde_json::json!(["proj-9"]));
+    assert_eq!(rows[3]["hiddenPlacementCount"], 2);
+    assert_eq!(rows[0]["placements"], serde_json::json!([]));
+    assert_eq!(
+        rows[4]["isNomic"], true,
+        "the template's nomic flag rides the row"
+    );
+}
+
+#[test]
+fn the_all_tab_is_the_default_and_shows_the_table_rows() {
+    // React's All section: "Private and organization workflows you can
+    // see and run" — the browse table's own rows; the Nomic templates
+    // are the gallery's content and stay out of the table until the
+    // gallery lands.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_placement_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    assert_eq!(state(&mut d)["workflowsVisibility"], "all");
+    tap(&mut d, "workflows");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    for name in [
+        "Private draft",
+        "Org wide",
+        "Placed elsewhere",
+        "Hidden placement",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == name),
+            "{name} paints under All: {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|t| t == "Template"),
+        "the Nomic template is the gallery's content, not a table row: {texts:?}"
+    );
+}
+
+#[test]
+fn the_private_tab_keeps_only_the_unplaced_private_rows() {
+    // React's workflowMatchesVisibility on the top-level page: a
+    // private row is one with no default project that is not placed
+    // anywhere (organization-wide counts as placed). The section header
+    // reads the tab's own copy.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_placement_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_tab(&mut d, "private");
+    assert_eq!(state(&mut d)["workflowsVisibility"], "private");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Private workflows"),
+        "the Private section's header copy paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Workflows only you and invited collaborators can see and run."),
+        "the Private section's description paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Private draft"),
+        "the unplaced private row stays: {texts:?}"
+    );
+    for gone in [
+        "Org wide",
+        "Placed elsewhere",
+        "Hidden placement",
+        "Template",
+    ] {
+        assert!(
+            !texts.iter().any(|t| t == gone),
+            "{gone} drops out under Private: {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn the_workflows_tab_strip_paints_in_the_page_header() {
+    // React's strip sits beside the search bar under the page header —
+    // a segmented control, the active segment raised. At rest — no
+    // screen open — nothing paints.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_placement_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    let at_rest = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        !at_rest.iter().any(|t| t == "All" || t == "Private"),
+        "no tab strip at rest: {at_rest:?}"
+    );
+    tap(&mut d, "workflows");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    for chip in ["All", "Private"] {
+        assert!(
+            texts.iter().any(|t| t == chip),
+            "the {chip} chip paints: {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn tapping_a_workflows_tab_publishes_and_switches() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_placement_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    assert_eq!(
+        tap_workflows_tab(&mut d, "private"),
+        "workflows-tab:private",
+        "the chip tap's observable"
+    );
+    assert_eq!(state(&mut d)["selection"]["workflows-tab"], "private");
+    tap_workflows_tab(&mut d, "all");
+    assert_eq!(state(&mut d)["workflowsVisibility"], "all");
+}
+
+#[test]
+fn the_workflows_search_filters_the_painted_rows() {
+    // React's search bar: a case-insensitive name substring
+    // (workflowMatchesQuery). The page's own search bar is the query
+    // field while the workflows screen is open.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_search(&mut d);
+    d.set_text("BID".to_string());
+    assert_eq!(state(&mut d)["workflowsQuery"], "BID");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Bid leveler"),
+        "the matching row paints (the match is case-insensitive): {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Drawing review"),
+        "the non-matching row drops out: {texts:?}"
+    );
+}
+
+#[test]
+fn the_workflows_empty_view_paints_reacts_copy() {
+    // React's empty states, in their own structure: a search or filter
+    // that hides every row paints the EmptyState's title and its
+    // description (getEmptyWorkflowsMessage, in its own order — the
+    // query first, then the filter mismatch); a scan with no rows at
+    // all paints the gallery-first activation headline (the gallery
+    // cards land with the gallery slice).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "workflows");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Start with a workflow built for your industry"),
+        "the gallery-first headline paints on a fresh page: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Run a Nomic workflow as-is, or edit one to make it your own."),
+        "the gallery-first description paints: {texts:?}"
+    );
+
+    // A search with no match names the query under the EmptyState's
+    // title.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_search(&mut d);
+    d.set_text("zzz".to_string());
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No results found"),
+        "the EmptyState's title paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == r#"No workflows match "zzz". Try a different search term."#),
+        "the no-match copy paints: {texts:?}"
+    );
+
+    // A filter with no match names the filters (the query stays empty —
+    // React's copy order names the query first when there is one).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(
+        r#"[{"id": "wf-org", "name": "Org wide", "isOrganizationWide": true,
+            "placements": [], "hiddenPlacementCount": 0, "projectId": null,
+            "isArchived": false}]"#,
+        WORKFLOWS_NOW_MS,
+    )
+    .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_tab(&mut d, "private");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "No workflows match the selected filters."),
+        "the filter-mismatch copy paints: {texts:?}"
+    );
+}
+
+#[test]
+fn closing_the_workflows_screen_clears_its_view_state() {
+    // React: navigating away unmounts the page — returning starts fresh
+    // (the All tab, an empty query, no search field open).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_placement_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_tab(&mut d, "private");
+    tap_workflows_search(&mut d);
+    d.set_text("bid".to_string());
+    assert_eq!(state(&mut d)["workflowsVisibility"], "private");
+    tap_pill_option(&mut d, "Home");
+    assert_eq!(state(&mut d)["workflowsQuery"], Value::Null);
+    tap(&mut d, "workflows");
+    let s = state(&mut d);
+    assert_eq!(s["workflowsVisibility"], "all", "a fresh page state");
+    assert_eq!(s["workflowsQuery"], "");
 }
