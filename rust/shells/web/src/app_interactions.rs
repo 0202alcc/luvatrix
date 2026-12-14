@@ -520,6 +520,9 @@ pub struct AppInteractions {
     /// opens it, Home and New chat return to the chat surface. State first;
     /// the paint follows (desktop first, like the sessions rows).
     tags_screen: bool,
+    /// Tags slice 3: the tapped tag row's tag id (the detail surface's
+    /// affordance) — cleared when a fresh scan drops the tag.
+    selected_tag: Option<String>,
     /// Compose-transient: the compiled welcome node cloned at the last
     /// compose (the donor the woven greeting renders through).
     greeting_donor: Option<SceneNode>,
@@ -882,6 +885,9 @@ impl AppInteractions {
                     row
                 })
                 .collect::<Vec<_>>(),
+            // Tags slice 3: the tapped tag row's id (the detail surface's
+            // affordance).
+            "selectedTagId": self.selected_tag,
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
             "rowMenu": match &self.row_menu {
                 Some(menu) => json!({
@@ -1451,6 +1457,7 @@ impl AppInteractions {
             sessions: Vec::new(),
             tags: Vec::new(),
             tags_screen: false,
+            selected_tag: None,
             greeting_donor: None,
             session_donors: None,
             profile_donor: None,
@@ -1518,7 +1525,8 @@ impl AppInteractions {
 
     // ── Round 7 internals: the row menu + the inline rename ──────────────
 
-    /// The rendered rows control (desktop), when active.
+    /// The rendered rows control (desktop), when active. The tags screen
+    /// owns the region while it is open — its rows answer taps too.
     fn rows_control(&self) -> Option<&Control> {
         let (index, control) = self
             .spec
@@ -1526,7 +1534,12 @@ impl AppInteractions {
             .iter()
             .enumerate()
             .find(|(_, c)| matches!(c.kind, Kind::Rows(_)))?;
-        if self.control_active(index) && !self.sessions.is_empty() {
+        let region_has_rows = if self.tags_screen {
+            !self.tags.is_empty()
+        } else {
+            !self.sessions.is_empty()
+        };
+        if self.control_active(index) && region_has_rows {
             Some(control)
         } else {
             None
@@ -1744,6 +1757,13 @@ impl AppInteractions {
                 modified_at: tag.modified_at,
             })
             .collect();
+        // A fresh scan is the new truth: a selection whose tag vanished
+        // clears (the same rule the sessions list applies to its menus).
+        if let Some(id) = &self.selected_tag {
+            if !self.tags.iter().any(|tag| &tag.id == id) {
+                self.selected_tag = None;
+            }
+        }
         Ok(count)
     }
 
@@ -1912,9 +1932,23 @@ impl AppInteractions {
             Kind::Rows(pitch) => {
                 let row = ((y - control.y) / pitch).floor() as i64;
                 if y >= control.y && y <= control.y + control.h && row >= 0 {
-                    self.set_selection("past-row".to_string(), Value::from(row));
-                    self.row = Some(row);
-                    self.last_action = format!("select-row:{row}");
+                    if self.tags_screen {
+                        // Tags slice 3: the tags screen's rows select the
+                        // tapped tag — the selection carries the tag's id
+                        // (the detail surface's affordance).
+                        let id = self
+                            .tags
+                            .get(row as usize)
+                            .map(|tag| tag.id.clone())
+                            .unwrap_or_default();
+                        self.set_selection("tag-row".to_string(), Value::from(row));
+                        self.selected_tag = if id.is_empty() { None } else { Some(id) };
+                        self.last_action = format!("select-tag-row:{row}");
+                    } else {
+                        self.set_selection("past-row".to_string(), Value::from(row));
+                        self.row = Some(row);
+                        self.last_action = format!("select-row:{row}");
+                    }
                 }
                 let _ = x;
             }

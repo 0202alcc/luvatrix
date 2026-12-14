@@ -2966,3 +2966,35 @@ fn the_tags_screen_relables_the_region_it_owns() {
         "the compiled label returns with its rows: {texts:?}"
     );
 }
+
+#[test]
+fn a_tag_row_tap_publishes_the_selected_tag() {
+    // The tags screen's rows answer taps the way the sessions rows do:
+    // the tapped row publishes its selection (index + the tag's id) —
+    // the affordance the detail surface will hang off.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+
+    // The rows control's first row slot (the compiled region's geometry).
+    let rect = d
+        .control_rect("past-rows".to_string())
+        .expect("the rows control exists on desktop");
+    let (x, y, _w, _h) = (rect[0], rect[1], rect[2], rect[3]);
+    let outcome = d.tap(x + 40.0, y + 10.0);
+    assert_eq!(outcome.last_action(), "select-tag-row:0");
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["tag-row"], 0);
+    assert_eq!(
+        s["selectedTagId"], "t-1",
+        "the selection carries the tag's id, not just the slot"
+    );
+
+    // The second row selects its own tag.
+    let row_pitch = 29.0;
+    let outcome = d.tap(x + 40.0, y + 10.0 + row_pitch);
+    assert_eq!(outcome.last_action(), "select-tag-row:1");
+    assert_eq!(state(&mut d)["selectedTagId"], "t-2");
+}
