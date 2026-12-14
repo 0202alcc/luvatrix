@@ -263,7 +263,10 @@ fn submit_blocked_when_composer_is_empty() {
 }
 
 #[test]
-fn submit_appends_user_and_stub_reply_to_the_thread() {
+fn submit_appends_only_the_user_row_and_returns_the_prompt() {
+    // Round 5 (core use): the reply arrives through the session watch
+    // frames — submit appends ONLY the user row and hands the text to
+    // the glue (launch/followup). The stub reply is gone.
     let mut m = mobile();
     register_test_font(&mut m);
     tap(&mut m, "composer-input");
@@ -271,15 +274,15 @@ fn submit_appends_user_and_stub_reply_to_the_thread() {
     assert_eq!(m.submit().last_action(), "submit:What can Nomic do?");
 
     let thread = state(&mut m)["thread"].as_array().unwrap().clone();
-    assert_eq!(thread.len(), 2);
+    assert_eq!(thread.len(), 1, "the user row only — no stub reply");
     assert_eq!(thread[0]["role"], "user");
     assert_eq!(thread[0]["text"], "What can Nomic do?");
-    assert_eq!(thread[1]["role"], "assistant");
     assert_eq!(state(&mut m)["text"], "");
+    assert_eq!(m.submit_draft(), None, "an empty draft submits nothing");
 
     m.insert_text("Second message".to_string());
     assert_eq!(m.submit().last_action(), "submit:Second message");
-    assert_eq!(state(&mut m)["thread"].as_array().unwrap().len(), 4);
+    assert_eq!(state(&mut m)["thread"].as_array().unwrap().len(), 2);
 }
 
 #[test]
@@ -290,7 +293,11 @@ fn send_button_submits_and_blocks_like_enter() {
     tap(&mut d, "composer-input");
     d.insert_text("Desktop hello".to_string());
     assert_eq!(tap(&mut d, "send"), "submit:Desktop hello");
-    assert_eq!(state(&mut d)["thread"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        state(&mut d)["thread"].as_array().unwrap().len(),
+        1,
+        "the user row only — the reply arrives via the watch frames"
+    );
 }
 
 // ── menu states ──────────────────────────────────────────────────────────────
@@ -443,11 +450,29 @@ fn new_session_clears_the_thread_and_focuses_the_composer() {
     tap(&mut d, "composer-input");
     d.insert_text("hello".to_string());
     d.submit();
-    assert_eq!(state(&mut d)["thread"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        state(&mut d)["thread"].as_array().unwrap().len(),
+        1,
+        "the user row only"
+    );
+    d.bind_session("agent-launch-id".to_string());
+    assert_eq!(
+        state(&mut d)["activeSession"],
+        "agent-launch-id",
+        "a launched session binds"
+    );
 
     assert_eq!(tap(&mut d, "new-session"), "select:new-session");
     let s = state(&mut d);
     assert_eq!(s["thread"].as_array().unwrap().len(), 0);
+    assert!(
+        s["activeSession"].is_null(),
+        "New Session unbinds the active session"
+    );
+    assert!(
+        s["sessionStatus"].is_null(),
+        "New Session clears the session status"
+    );
     assert_eq!(s["text"], "");
     assert_eq!(s["focus"], "composer");
 }
@@ -546,8 +571,15 @@ fn the_thread_fills_the_main_column_above_the_docked_composer_on_both_frames() {
         tap(&mut ix, "composer-input");
         ix.insert_text("What can Nomic do?".to_string());
         ix.submit();
+        ix.bind_session("agent-1".to_string());
         ix.insert_text("Second message".to_string());
         ix.submit();
+        // Round 5 (core use): the replies arrive through the session
+        // watch frames — two `session.message` finals complete the thread.
+        let reply = r#"{"sessionId": "agent-1", "message": {"id": "m-final", "createdAt": "2026-12-14T03:20:00.000Z", "type": "assistant", "text": "I reviewed the standards and summarized them."}}"#;
+        ix.apply_watch_frame("session.message".to_string(), reply.to_string());
+        let reply = r#"{"sessionId": "agent-1", "message": {"id": "m-final-2", "createdAt": "2026-12-14T03:21:00.000Z", "type": "assistant", "text": "Second reply landed."}}"#;
+        ix.apply_watch_frame("session.message".to_string(), reply.to_string());
         assert_eq!(
             state(&mut ix)["thread"].as_array().unwrap().len(),
             4,
@@ -1102,4 +1134,1429 @@ fn assert_caret_shape(caret: &Value) {
     );
     let color = caret["color_rgba"].as_array().unwrap();
     assert_eq!(color[0], 46.0, "caret is ink-dark");
+}
+
+// ── Phase 1 (PLT-4026): the read-only data layer in the COMPILED frames ─────
+//
+// The one-app's painted at-rest UI IS the Figma compile (the parity goldens'
+// mapped frames). Real data must land IN those frames: the greeting weaves
+// the docs-session display name into the compiled welcome copy (same node,
+// same style), and the Past-sessions rows replace the painted sidebar rows
+// on the DESKTOP frame with the compiled row styling (donor-cloned title,
+// right-aligned timestamp, status dot at the compiled dot position). The
+// MOBILE compile has no past-sessions region — real sessions stay
+// state-only there (published, never painted: no placeholder layouts).
+// At rest (no data), compose leaves every frame byte-identical.
+
+/// The real mapped MOBILE frame (goldens-mobile, 390x844): header cluster,
+/// compiled welcome copy, and the composer card cluster — measured from
+/// the mapped scene the parity lane gates.
+fn mapped_mobile_base() -> String {
+    r#"{
+      "version": 0,
+      "frame": {
+        "revision": 1,
+        "logical_width": 390,
+        "logical_height": 844,
+        "display_width": 390,
+        "display_height": 844,
+        "ts_ns": 0,
+        "nodes": [
+          {"type": "clear", "color_rgba": [241, 241, 236, 255]},
+          {"type": "rect", "x": 0, "y": 0, "width": 390, "height": 828, "color_rgba": [245, 245, 240, 255], "z_index": 1},
+          {"type": "rect", "x": 0, "y": 0, "width": 390, "height": 56, "color_rgba": [255, 255, 255, 255], "z_index": 2},
+          {"type": "image", "image_id": "mobile-hamburger", "x": 18.0, "y": 23.5, "width": 12.0, "height": 9.0, "z_index": 3},
+          {"type": "rounded_rect", "x": 46, "y": 14, "width": 111, "height": 28, "radius": 8, "color_rgba": [238, 238, 233, 255], "z_index": 4},
+          {"type": "image", "image_id": "mobile-home-icon", "x": 60.0, "y": 21.5, "width": 12.0, "height": 12.5, "z_index": 5},
+          {"type": "text", "text": "Home", "x": 82, "y": 18, "font_family": "Switzer", "font_size_px": 14, "color_rgba": [38, 43, 39, 255], "z_index": 6, "font_weight": 500, "line_height_px": 20, "align_vertical": "CENTER", "box_width_px": 28, "box_height_px": 20},
+          {"type": "text", "text": "Welcome fellow, nice to see you. What’s new?", "x": 16, "y": 316, "font_family": "Switzer", "font_size_px": 16, "color_rgba": [38, 43, 39, 255], "z_index": 8, "font_weight": 500, "line_height_px": 24, "max_width_px": 358},
+          {"type": "shadow", "x": 16, "y": 356, "width": 358, "height": 92, "radius": 20, "color_rgba": [38, 43, 39, 40], "blur_radius": 18, "z_index": 9},
+          {"type": "rounded_rect", "x": 16, "y": 356, "width": 358, "height": 92, "radius": 20, "color_rgba": [255, 255, 255, 255], "z_index": 11},
+          {"type": "text", "text": "Ask Nomic anything...", "x": 28, "y": 368, "font_family": "Switzer", "font_size_px": 14, "color_rgba": [46, 52, 48, 153], "z_index": 12, "font_weight": 400, "line_height_px": 20, "box_width_px": 135, "box_height_px": 20, "align_vertical": "CENTER"},
+          {"type": "image", "image_id": "mobile-plus", "x": 38, "y": 414, "width": 12, "height": 12, "z_index": 13},
+          {"type": "image", "image_id": "mobile-upload", "x": 75.5, "y": 413.5, "width": 12, "height": 12, "z_index": 14},
+          {"type": "image", "image_id": "mobile-ai", "x": 299.9, "y": 415.6, "width": 12.3, "height": 8.7, "z_index": 15},
+          {"type": "rounded_rect", "x": 330, "y": 404, "width": 32, "height": 32, "radius": 8, "color_rgba": [230, 239, 230, 255], "z_index": 16},
+          {"type": "image", "image_id": "mobile-send", "x": 340.5, "y": 413.0, "width": 12.5, "height": 14.0, "z_index": 17}
+        ]
+      }
+    }"#
+    .to_string()
+}
+
+/// The real mapped DESKTOP frame (goldens-desktop, 1920x1080): the sidebar
+/// with its compiled Pinned rows, the "Past sessions" label + painted rows
+/// (title / right-aligned timestamp / status-dot image), the profile row,
+/// and the main column's welcome + composer cluster — measured from the
+/// mapped scene the parity lane gates.
+fn mapped_desktop_base() -> String {
+    r#"{
+      "version": 0,
+      "frame": {
+        "revision": 1,
+        "logical_width": 1920,
+        "logical_height": 1080,
+        "display_width": 1920,
+        "display_height": 1080,
+        "ts_ns": 0,
+        "nodes": [
+          {"type": "clear", "color_rgba": [241, 241, 236, 255]},
+          {"type": "rounded_rect", "x": 0, "y": 0, "width": 256, "height": 1080, "radius": 0, "color_rgba": [245, 245, 240, 255], "z_index": 1},
+          {"type": "text", "text": "Pinned", "x": 18, "y": 156, "font_family": "Switzer", "font_size_px": 12, "color_rgba": [46, 52, 48, 153], "z_index": 2, "font_weight": 500, "line_height_px": 18},
+          {"type": "image", "image_id": "pin-icon-1", "x": 19.5, "y": 188.0, "width": 13.0, "height": 14.0, "z_index": 3},
+          {"type": "text", "text": "Chestnut Hill Reservoir", "x": 40, "y": 185, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 4, "font_weight": 400, "line_height_px": 20},
+          {"type": "image", "image_id": "pin-icon-2", "x": 19.5, "y": 217.0, "width": 13.0, "height": 14.0, "z_index": 5},
+          {"type": "text", "text": "test project", "x": 40, "y": 214, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 6, "font_weight": 400, "line_height_px": 20},
+          {"type": "text", "text": "Past sessions", "x": 18, "y": 343, "font_family": "Switzer", "font_size_px": 12, "color_rgba": [46, 52, 48, 153], "z_index": 13, "font_weight": 500, "line_height_px": 18},
+          {"type": "text", "text": "Habitat House Residential Drawing", "x": 18, "y": 372, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 14, "font_weight": 400, "line_height_px": 20},
+          {"type": "image", "image_id": "dot-yellow", "x": 226.67, "y": 378.67, "width": 6.67, "height": 6.67, "z_index": 15},
+          {"type": "text", "text": "Write a thesis statement for your agreement", "x": 18, "y": 401, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 16, "font_weight": 400, "line_height_px": 20},
+          {"type": "image", "image_id": "dot-green", "x": 226.67, "y": 407.67, "width": 6.67, "height": 6.67, "z_index": 17},
+          {"type": "text", "text": "Analyze the competitive landscape", "x": 18, "y": 430, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 18, "font_weight": 400, "line_height_px": 20},
+          {"type": "text", "text": "1m", "x": 219, "y": 430, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [46, 52, 48, 153], "z_index": 19, "font_weight": 400, "line_height_px": 20, "box_width_px": 19, "box_height_px": 16, "align_vertical": "CENTER"},
+          {"type": "text", "text": "Designing Sustainable Cities", "x": 18, "y": 459, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 20, "font_weight": 400, "line_height_px": 20},
+          {"type": "image", "image_id": "dot-red", "x": 222.0, "y": 461.0, "width": 16.0, "height": 16.0, "z_index": 21},
+          {"type": "text", "text": "Innovations in Green Building", "x": 18, "y": 488, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 22, "font_weight": 400, "line_height_px": 20},
+          {"type": "image", "image_id": "dot-yellow-2", "x": 226.67, "y": 494.67, "width": 6.67, "height": 6.67, "z_index": 23},
+          {"type": "shadow", "x": 0, "y": 1028, "width": 256, "height": 52, "radius": 0, "color_rgba": [0, 0, 0, 20], "blur_radius": 0, "z_index": 77},
+          {"type": "rect", "x": 0, "y": 1028, "width": 256, "height": 52, "color_rgba": [238, 238, 233, 255], "z_index": 78},
+          {"type": "image", "image_id": "avatar", "x": 16, "y": 1044, "width": 20, "height": 20, "z_index": 79},
+          {"type": "text", "text": "Andriy Mulyar", "x": 44, "y": 1044, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 80, "font_weight": 400, "line_height_px": 20},
+          {"type": "image", "image_id": "profile-chevron", "x": 136.5, "y": 1051.5, "width": 11.0, "height": 6.0, "z_index": 81},
+          {"type": "image", "image_id": "bell", "x": 224.0, "y": 1047.5, "width": 12.0, "height": 13.0, "z_index": 82},
+          {"type": "circle", "cx": 235.0, "cy": 1049.0, "radius": 3.0, "fill_rgba": [72, 129, 109, 255], "stroke_rgba": [0, 0, 0, 0], "stroke_width": 0.0, "stroke_align": "INSIDE", "z_index": 83},
+          {"type": "rect", "x": 256, "y": 0, "width": 1664, "height": 1080, "color_rgba": [255, 255, 255, 255], "z_index": 84},
+          {"type": "rect", "x": 256, "y": 0, "width": 1664, "height": 52, "color_rgba": [255, 255, 255, 255], "z_index": 85},
+          {"type": "rounded_rect", "x": 276, "y": 10, "width": 111, "height": 32, "radius": 8, "color_rgba": [238, 238, 233, 255], "z_index": 86},
+          {"type": "image", "image_id": "home-icon", "x": 290, "y": 19.5, "width": 12.0, "height": 12.5, "z_index": 87},
+          {"type": "text", "text": "Home", "x": 312, "y": 16, "font_family": "Switzer", "font_size_px": 14, "color_rgba": [38, 43, 39, 255], "z_index": 88, "font_weight": 500, "line_height_px": 20, "align_vertical": "CENTER", "box_width_px": 28, "box_height_px": 20},
+          {"type": "text", "text": "Welcome fellow, nice to see you. What’s new?", "x": 844, "y": 424, "font_family": "Switzer", "font_size_px": 24, "color_rgba": [38, 43, 39, 255], "z_index": 90, "font_weight": 600, "line_height_px": 32},
+          {"type": "shadow", "x": 790, "y": 488, "width": 596, "height": 92, "radius": 16, "color_rgba": [38, 43, 39, 40], "blur_radius": 18, "z_index": 91},
+          {"type": "rounded_rect", "x": 790, "y": 488, "width": 596, "height": 92, "radius": 16, "color_rgba": [255, 255, 255, 255], "z_index": 93},
+          {"type": "text", "text": "Ask Nomic anything...", "x": 802, "y": 500, "font_family": "Switzer", "font_size_px": 14, "color_rgba": [46, 52, 48, 153], "z_index": 94, "font_weight": 400, "line_height_px": 20, "box_width_px": 135, "box_height_px": 20, "align_vertical": "CENTER"},
+          {"type": "image", "image_id": "plus-icon", "x": 812, "y": 546, "width": 12, "height": 12, "z_index": 95},
+          {"type": "text", "text": "Integrations/MCPs", "x": 858, "y": 542, "font_family": "Switzer", "font_size_px": 14, "color_rgba": [38, 43, 39, 255], "z_index": 96, "font_weight": 500, "line_height_px": 20},
+          {"type": "text", "text": "Sonnet 4.5", "x": 1230, "y": 542, "font_family": "Switzer", "font_size_px": 14, "color_rgba": [38, 43, 39, 255], "z_index": 98, "font_weight": 500, "line_height_px": 20},
+          {"type": "rounded_rect", "x": 1342, "y": 536, "width": 32, "height": 32, "radius": 8, "color_rgba": [230, 239, 230, 255], "z_index": 100},
+          {"type": "image", "image_id": "send-icon", "x": 1352.5, "y": 545.0, "width": 12.5, "height": 14.0, "z_index": 101}
+        ]
+      }
+    }"#
+    .to_string()
+}
+
+const NOW_MS: f64 = 1_797_218_400_000.0; // 2026-12-14T03:20:00Z
+
+fn v0_agent_list() -> String {
+    r#"{"data":[
+            {"id": "agent-1", "status": "running", "title": "Draft the quarterly report", "updatedAt": "2026-12-14T03:18:53.585Z"},
+            {"id": "agent-2", "status": "finished", "title": "Seismic survey digest", "updatedAt": "2026-12-14T02:10:00.000Z"},
+            {"id": "agent-3", "status": "failed", "title": null}
+        ], "nextCursor": null}"#
+        .to_string()
+}
+
+fn composed(ix: &mut AppInteractions, base: &str) -> Vec<Value> {
+    let text = ix.compose(base.to_string()).expect("compose runs");
+    composed_nodes(&text)
+}
+
+fn node_texts(nodes: &[Value]) -> Vec<String> {
+    nodes
+        .iter()
+        .filter(|n| n["type"] == "text")
+        .map(|n| n["text"].as_str().unwrap_or("").to_string())
+        .collect()
+}
+
+fn styled_text_nodes<'a>(nodes: &'a [Value], needle: &str) -> Vec<&'a Value> {
+    nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && n["text"].as_str() == Some(needle))
+        .collect()
+}
+
+/// The painted status dots in the ROWS region — the compiled profile
+/// strip's presence circle (y >= 1020 in the desktop golden) is chrome,
+/// not a row dot.
+fn status_dot_circles(nodes: &[Value]) -> Vec<Value> {
+    nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "circle" && n["cy"].as_f64().map(|cy| cy < 1000.0).unwrap_or(false)
+        })
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn set_greeting_weaves_the_name_into_the_compiled_welcome() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    assert!(m.set_greeting("E2E Agent".to_string()));
+    let nodes = composed(&mut m, &mapped_mobile_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "Welcome fellow, nice to see you. What’s new?"),
+        "the painted welcome copy must be masked while the real one paints: {texts:?}"
+    );
+    let woven = "Welcome fellow, nice to see you, E2E Agent. What’s new?";
+    let donors = styled_text_nodes(&nodes, woven);
+    assert_eq!(donors.len(), 1, "exactly one woven greeting: {texts:?}");
+    // The weave is the COMPILED welcome node: same position, size, weight,
+    // color (measured from the goldens-mobile mapped frame).
+    let greeting = donors[0];
+    assert_eq!(greeting["x"], 16.0, "compiled mobile welcome x");
+    assert_eq!(greeting["y"], 316.0, "compiled mobile welcome y");
+    assert_eq!(greeting["font_size_px"], 16.0, "compiled size");
+    assert_eq!(greeting["font_weight"], 500, "compiled weight");
+    assert_eq!(
+        greeting["color_rgba"],
+        serde_json::json!([38, 43, 39, 255]),
+        "compiled ink"
+    );
+
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.set_greeting("E2E Agent".to_string()));
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let woven = "Welcome fellow, nice to see you, E2E Agent. What’s new?";
+    let donors = styled_text_nodes(&nodes, woven);
+    assert_eq!(donors.len(), 1, "the desktop weave paints once");
+    let greeting = donors[0];
+    assert_eq!(greeting["x"], 844.0, "compiled desktop welcome x");
+    assert_eq!(greeting["y"], 424.0, "compiled desktop welcome y");
+    assert_eq!(greeting["font_size_px"], 24.0, "compiled size");
+    assert_eq!(greeting["font_weight"], 600, "compiled weight");
+}
+
+#[test]
+fn empty_greeting_keeps_the_compiled_copy() {
+    let mut m = mobile();
+    assert!(!m.set_greeting(String::new()));
+    let nodes = composed(&mut m, &mapped_mobile_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Welcome fellow, nice to see you. What’s new?"),
+        "no name means the compiled copy stays, byte-identical: {texts:?}"
+    );
+}
+
+#[test]
+fn agent_list_fills_the_compiled_desktop_rows() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let adopted = d
+        .apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    assert_eq!(adopted, 3);
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    // The painted rows' titles are masked; the compiled labels and the
+    // pinned rows stay untouched. (The painted timestamps share their copy
+    // with the real rows' stamps — the title masking plus the stamp
+    // presence assertions below carry the contract.)
+    for painted in [
+        "Habitat House Residential Drawing",
+        "Write a thesis statement for your agreement",
+        "Analyze the competitive landscape",
+        "Designing Sustainable Cities",
+        "Innovations in Green Building",
+    ] {
+        assert!(
+            !texts.iter().any(|t| t == painted),
+            "painted row content `{painted}` must be masked: {texts:?}"
+        );
+    }
+    for chrome in [
+        "Past sessions",
+        "Pinned",
+        "Chestnut Hill Reservoir",
+        "test project",
+        "Andriy Mulyar",
+        "New session",
+        "Sonnet 4.5",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == chrome),
+            "compiled chrome `{chrome}` must stay: {texts:?}"
+        );
+    }
+    // Real rows: compiled row styling (donor-cloned) at the compiled
+    // positions — first row at the first painted row's y, pitch 29.
+    for (title, expected_y) in [
+        ("Draft the quarterly report", 372.0),
+        ("Seismic survey digest", 401.0),
+        ("New session", 430.0),
+    ] {
+        let donors = styled_text_nodes(&nodes, title);
+        assert_eq!(donors.len(), 1, "row `{title}` paints once");
+        let row = donors[0];
+        assert_eq!(row["x"], 18.0, "compiled row title x");
+        assert_eq!(row["y"], expected_y, "compiled row y (pitch 29)");
+        assert_eq!(row["font_size_px"], 13.0, "compiled row size");
+        assert_eq!(row["font_weight"], 400, "compiled row weight");
+        assert_eq!(
+            row["color_rgba"],
+            serde_json::json!([38, 43, 39, 255]),
+            "compiled row ink"
+        );
+    }
+    // Round 4 — the Figma either/or contract: a row paints EITHER a
+    // status dot (live statuses: waiting/running/awaiting_tool) OR a
+    // relative-time stamp (terminal statuses), never both.
+    //
+    // agent-1 is RUNNING -> the live dot, no stamp.
+    // agent-2 is FINISHED -> the "1h" stamp, no dot.
+    // agent-3 is FAILED with no updatedAt -> no right-edge element.
+    let stamps: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && matches!(n["text"].as_str(), Some("1m") | Some("1h")))
+        .collect();
+    assert_eq!(
+        stamps.len(),
+        1,
+        "only the terminal row's stamp paints (either/or): {:?}",
+        stamps
+            .iter()
+            .map(|s| s["text"].as_str())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(stamps[0]["text"], "1h", "the finished row's stamp");
+    assert_eq!(
+        stamps[0]["color_rgba"],
+        serde_json::json!([46, 52, 48, 153]),
+        "compiled muted timestamp ink"
+    );
+    let stamp_x = stamps[0]["x"].as_f64().unwrap();
+    assert!(
+        (210.0..=240.0).contains(&stamp_x),
+        "right-aligned to the compiled edge: x={stamp_x}"
+    );
+    let dots = status_dot_circles(&nodes);
+    assert_eq!(dots.len(), 1, "only the live row's dot paints (either/or)");
+    let fills: Vec<String> = dots
+        .iter()
+        .map(|d| serde_json::to_string(&d["fill_rgba"]).unwrap())
+        .collect();
+    assert!(
+        fills.contains(&"[59,130,246,255]".to_string()),
+        "running=blue: {fills:?}"
+    );
+    for dot in &dots {
+        let cx = dot["cx"].as_f64().unwrap();
+        let cy = dot["cy"].as_f64().unwrap();
+        assert!(
+            (225.0..=235.0).contains(&cx),
+            "dots sit at the compiled dot x: cx={cx}"
+        );
+        assert!(
+            (375.0..=500.0).contains(&cy),
+            "dots sit on their rows: cy={cy}"
+        );
+    }
+}
+
+#[test]
+fn agent_list_is_state_only_on_mobile_no_compiled_list_region() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    let base = mapped_mobile_base();
+    let composed_frame = m.compose(base.clone()).expect("compose runs");
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let after = composed_nodes(&composed_frame);
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "the mobile compile has no past-sessions region — real sessions are state-only there (no placeholder rows)"
+    );
+    for (a, b) in after.iter().zip(before.iter()) {
+        assert_eq!(
+            &canonical_node(a),
+            &canonical_node(b),
+            "every mobile node is the compiled node unchanged"
+        );
+    }
+    let s = state(&mut m);
+    assert_eq!(
+        s["sessions"].as_array().unwrap().len(),
+        3,
+        "state still published"
+    );
+}
+
+#[test]
+fn list_watch_patches_the_compiled_rows_live() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let status_frame = r#"{"sessionId": "agent-1", "sessionStatus": "stopped", "updatedAt": "2026-12-14T03:19:30.000Z"}"#;
+    assert_eq!(
+        d.apply_list_frame("list.status".to_string(), status_frame.to_string(), NOW_MS),
+        1
+    );
+    // Round 4: the live frame flips the either/or — agent-1 goes RUNNING
+    // (dot) -> STOPPED (terminal), so its dot disappears and its stamp
+    // appears ("1m"; 30s clamps to the compiled granularity's floor).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let dots = status_dot_circles(&nodes);
+    assert!(
+        dots.is_empty(),
+        "the running dot is gone once the row is terminal (either/or): {dots:?}"
+    );
+    let flipped_stamps: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && n["text"].as_str() == Some("1m"))
+        .collect();
+    assert_eq!(
+        flipped_stamps.len(),
+        1,
+        "the stopped row's stamp appears: {:?}",
+        node_texts(&nodes)
+    );
+
+    let title_frame = r#"{"sessionId": "agent-2", "title": "Seismic survey digest v2"}"#;
+    assert_eq!(
+        d.apply_list_frame("list.title".to_string(), title_frame.to_string(), NOW_MS),
+        1
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Seismic survey digest v2"),
+        "the live title replaces the row's: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Seismic survey digest"),
+        "the old title is gone: {texts:?}"
+    );
+}
+
+#[test]
+fn list_watch_ignores_unknown_events_and_malformed_payloads() {
+    let mut ix = desktop();
+    ix.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    let before = state(&mut ix)["sessions"].clone();
+    assert_eq!(
+        ix.apply_list_frame(
+            "list.section".to_string(),
+            r#"{"sessionId": "agent-1"}"#.to_string(),
+            NOW_MS
+        ),
+        0
+    );
+    assert_eq!(
+        ix.apply_list_frame("list.status".to_string(), "{ not json".to_string(), NOW_MS),
+        0
+    );
+    let after = state(&mut ix)["sessions"].clone();
+    assert_eq!(before, after, "ignored frames must not touch the rows");
+}
+
+#[test]
+fn agent_list_rejects_malformed_envelopes() {
+    let mut ix = desktop();
+    assert!(ix.apply_agent_list_native("{ not json", NOW_MS).is_err());
+    assert!(ix
+        .apply_agent_list_native(r#"{"data": {"not": "a list"}}"#, NOW_MS)
+        .is_err());
+    let s = state(&mut ix);
+    assert!(
+        s["sessions"].as_array().unwrap().is_empty(),
+        "a rejected envelope adopts nothing"
+    );
+}
+
+#[test]
+fn ui_state_publishes_greeting_and_sessions() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_greeting("E2E Agent".to_string());
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let s = state(&mut d);
+    assert_eq!(
+        s["greeting"],
+        "Welcome fellow, nice to see you, E2E Agent. What’s new?"
+    );
+    let sessions = s["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 3);
+    assert_eq!(sessions[0]["id"], "agent-1");
+    assert_eq!(sessions[0]["status"], "running");
+    assert_eq!(sessions[0]["title"], "Draft the quarterly report");
+    // The compiled timestamp copy: "1m"-style.
+    assert_eq!(sessions[0]["subtitle"], "1m");
+    assert_eq!(sessions[1]["subtitle"], "1h");
+    assert_eq!(sessions[2]["title"], "New session");
+}
+
+#[test]
+fn phase1_data_layer_leaves_the_at_rest_frame_untouched() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    let base = mapped_mobile_base();
+    let composed_frame = m.compose(base.clone()).expect("compose at rest");
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let after = composed_nodes(&composed_frame);
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "no overlays and no surgery at rest (no greeting/session data applied)"
+    );
+    assert_eq!(m.overlay_nodes_json(), "[]");
+    for (composed, base) in after.iter().zip(before.iter()) {
+        assert_eq!(
+            &canonical_node(composed),
+            &canonical_node(base),
+            "every at-rest node is the base node unchanged"
+        );
+    }
+
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let base = mapped_desktop_base();
+    let composed_frame = d.compose(base.clone()).expect("compose at rest");
+    let after = composed_nodes(&composed_frame);
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "desktop at rest is untouched too"
+    );
+    assert_eq!(d.overlay_nodes_json(), "[]");
+}
+
+// ── Round 3 (PLT-4026): the visible gaps in the data-landed render ──────────
+//
+// Alec's 9:07p go: the desktop sidebar's relative-time stamps clipped to
+// just "h" (the donor stamp's box, fit to the compiled 2-char text, rode
+// through the clone), and the profile row lost its compiled avatar and
+// bell (the donor capture swept every small image below the "Past
+// sessions" label — including the profile strip's icons — and masked
+// them all as row dots) while the name stayed the compiled placeholder.
+
+#[test]
+fn full_stamps_paint_without_the_donor_box() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    // Round 4: only the TERMINAL rows' stamps paint (either/or). The
+    // compiled stamp donors carry a box fit to their 2-char text
+    // ("1m" -> box_width 19); the real stamps must not inherit that
+    // clip — the full value paints.
+    let stamps: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && matches!(n["text"].as_str(), Some("1m") | Some("1h")))
+        .collect();
+    assert_eq!(
+        stamps.len(),
+        1,
+        "only the finished row's stamp paints (either/or)"
+    );
+    for stamp in &stamps {
+        assert!(
+            stamp
+                .get("box_width_px")
+                .map(Value::is_null)
+                .unwrap_or(true),
+            "the stamp must not inherit the donor's clip box: {stamp:#?}"
+        );
+    }
+}
+
+#[test]
+fn profile_strip_stays_painted_when_sessions_land() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    // The profile strip's compiled icons survive: the avatar, the
+    // chevron, and the bell are NOT row dots and must never be masked.
+    let image_ids: Vec<String> = nodes
+        .iter()
+        .filter(|n| n["type"] == "image")
+        .map(|n| n["image_id"].as_str().unwrap_or("").to_string())
+        .collect();
+    for icon in ["avatar", "profile-chevron", "bell"] {
+        assert!(
+            image_ids.iter().any(|id| id == icon),
+            "compiled profile icon `{icon}` must survive the row masking: {image_ids:?}"
+        );
+    }
+    // Round 4: the either/or contract — only the LIVE row paints a dot.
+    let dots = status_dot_circles(&nodes);
+    assert_eq!(dots.len(), 1, "only the live row's dot paints (either/or)");
+    // The row dot donors are masked (by id), the profile icons are not.
+    assert!(
+        !image_ids.iter().any(|id| id == "dot-yellow"),
+        "the row dot donors stay masked: {image_ids:?}"
+    );
+}
+
+#[test]
+fn set_greeting_weaves_the_profile_name_into_the_compiled_strip() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.set_greeting("E2E Agent".to_string()));
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    // The profile name is the plain docs-session name (not the woven
+    // welcome copy), in the compiled profile node's own style.
+    let profile = styled_text_nodes(&nodes, "E2E Agent");
+    assert_eq!(
+        profile.len(),
+        1,
+        "exactly one plain profile name paints: {texts:?}"
+    );
+    let row = profile[0];
+    assert_eq!(row["x"], 44.0, "compiled profile name x");
+    assert_eq!(row["y"], 1044.0, "compiled profile name y");
+    assert_eq!(row["font_size_px"], 13.0, "compiled profile size");
+    assert!(
+        !texts.iter().any(|t| t == "Andriy Mulyar"),
+        "the compiled placeholder name is masked: {texts:?}"
+    );
+    // The compiled avatar and bell still paint beside it.
+    let image_ids: Vec<String> = nodes
+        .iter()
+        .filter(|n| n["type"] == "image")
+        .map(|n| n["image_id"].as_str().unwrap_or("").to_string())
+        .collect();
+    for icon in ["avatar", "bell"] {
+        assert!(
+            image_ids.iter().any(|id| id == icon),
+            "compiled `{icon}` paints beside the woven name: {image_ids:?}"
+        );
+    }
+    // The greeting weave still lands too.
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Welcome fellow, nice to see you, E2E Agent. What’s new?"),
+        "the woven welcome still paints: {texts:?}"
+    );
+
+    // Mobile: no compiled profile strip exists — the name lands in the
+    // greeting only, everything else stays untouched.
+    let mut m = mobile();
+    register_test_font(&mut m);
+    assert!(m.set_greeting("E2E Agent".to_string()));
+    let nodes = composed(&mut m, &mapped_mobile_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t == "E2E Agent"),
+        "mobile has no profile strip — the plain name never paints there: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Welcome fellow, nice to see you, E2E Agent. What’s new?"),
+        "the mobile weave still paints"
+    );
+}
+
+#[test]
+fn ui_state_publishes_the_profile_name() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_greeting("E2E Agent".to_string());
+    let s = state(&mut d);
+    assert_eq!(s["profileName"], "E2E Agent");
+    // An empty name clears both weaves.
+    assert!(d.set_greeting(String::new()));
+    let s = state(&mut d);
+    assert!(s["profileName"].is_null(), "no name -> no profile weave");
+}
+
+// ── Round 4 (PLT-4026): the Figma either/or contract ────────────────────────
+//
+// The compiled sidebar never paints a status dot AND a time stamp on the
+// same row — the golden shows one or the other (Alec's 10:55p directive:
+// "Figma shows either a dot or a time, never both"). The rule, stated for
+// Alec's veto: LIVE statuses (waiting / running / awaiting_tool) paint the
+// dot — what the session is doing now is the information; terminal statuses
+// (finished / stopped / failed) paint the relative-time stamp — when it
+// finished is the information.
+
+fn v0_status_list() -> String {
+    r#"{"data":[
+            {"id": "row-waiting", "status": "waiting", "title": "Waiting row", "updatedAt": "2026-12-14T03:19:00.000Z"},
+            {"id": "row-running", "status": "running", "title": "Running row", "updatedAt": "2026-12-14T03:19:30.000Z"},
+            {"id": "row-awaiting", "status": "awaiting_tool", "title": "Awaiting row", "updatedAt": "2026-12-14T03:10:00.000Z"},
+            {"id": "row-finished", "status": "finished", "title": "Finished row", "updatedAt": "2026-12-14T02:20:00.000Z"},
+            {"id": "row-stopped", "status": "stopped", "title": "Stopped row", "updatedAt": "2026-12-13T03:20:00.000Z"}
+        ], "nextCursor": null}"#
+        .to_string()
+}
+
+#[test]
+fn rows_paint_either_a_dot_or_a_stamp_never_both() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_status_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let dots = status_dot_circles(&nodes);
+    assert_eq!(
+        dots.len(),
+        3,
+        "exactly the three LIVE rows paint dots (waiting, running, awaiting_tool)"
+    );
+    let dot_cys: Vec<f64> = dots.iter().map(|c| c["cy"].as_f64().unwrap()).collect();
+    for (index, cy) in dot_cys.iter().enumerate() {
+        // The donor dot image's CENTER rides the row: (378.67 + 6.67/2) - 372.
+        let expected = 372.0 + index as f64 * 29.0 + 10.005;
+        assert!(
+            (cy - expected).abs() < 1.5,
+            "dot {index} sits on its row: cy={cy}, expected ≈ {expected}"
+        );
+    }
+    // The terminal rows (finished -> "1h", stopped -> "1d") paint stamps
+    // at their own row positions, in the compiled muted ink.
+    let stamps: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && matches!(n["text"].as_str(), Some("1h") | Some("1d")))
+        .collect();
+    assert_eq!(stamps.len(), 2, "the two terminal rows' stamps paint");
+    let mut stamp_ys: Vec<f64> = stamps.iter().map(|s| s["y"].as_f64().unwrap()).collect();
+    stamp_ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(stamp_ys[0], 459.0, "the finished row's stamp (row 3)");
+    assert_eq!(stamp_ys[1], 488.0, "the stopped row's stamp (row 4)");
+    // NEVER BOTH: the dot count + stamp count equals the row count, and
+    // no dot shares a row with a stamp.
+    assert_eq!(
+        dots.len() + stamps.len(),
+        5,
+        "every row paints exactly one right-edge element"
+    );
+    for cy in &dot_cys {
+        for stamp in &stamps {
+            let stamp_y = stamp["y"].as_f64().unwrap();
+            assert!(
+                (cy - stamp_y).abs() > 4.0,
+                "no dot shares a row with a stamp: cy={cy}, stamp y={stamp_y}"
+            );
+        }
+    }
+}
+
+#[test]
+fn live_frame_flips_the_right_edge_element() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_status_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    // waiting -> finished: the dot drops, the stamp appears.
+    let frame = r#"{"sessionId": "row-waiting", "sessionStatus": "finished", "updatedAt": "2026-12-14T02:00:00.000Z"}"#;
+    assert_eq!(
+        d.apply_list_frame("list.status".to_string(), frame.to_string(), NOW_MS),
+        1
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let dots = status_dot_circles(&nodes);
+    assert_eq!(dots.len(), 2, "the waiting row's dot dropped");
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "1h"),
+        "the finished flip paints the stamp: {texts:?}"
+    );
+
+    // finished -> running: the stamp drops, the dot returns.
+    let frame = r#"{"sessionId": "row-finished", "sessionStatus": "running"}"#;
+    assert_eq!(
+        d.apply_list_frame("list.status".to_string(), frame.to_string(), NOW_MS),
+        1
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let dots = status_dot_circles(&nodes);
+    assert_eq!(dots.len(), 3, "the running flip paints the dot back");
+    // NEVER BOTH, per row: the flip-back's row paints a dot and no stamp.
+    // The OTHER finished row (row-waiting, flipped in the first leg) keeps
+    // its own "1h" — the count is per-row, so "1h" appears exactly once.
+    let one_hour_count = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && n["text"].as_str() == Some("1h"))
+        .count();
+    assert_eq!(
+        one_hour_count,
+        1,
+        "only the still-finished row's '1h' remains (the flip-back's stamp is gone): {:?}",
+        node_texts(&nodes)
+    );
+    // The flip-back's dot sits on the finished row's own row (index 3).
+    let flip_cy = dots[2]["cy"].as_f64().unwrap();
+    let expected = 372.0 + 3.0 * 29.0 + 10.005;
+    assert!(
+        (flip_cy - expected).abs() < 1.5,
+        "the flip-back dot sits on its row: cy={flip_cy}, expected ≈ {expected}"
+    );
+}
+
+// ── Round 5 (core use): open/transcript, new session, send, stream ───────────
+//
+// The real v0 chat loop through the compiled frames: a past session opens
+// with its transcript (v0 get_conversation), the composer's first submit
+// launches (POST /api/v0/agents), follow-ups go to followup, and the
+// session watch frames stream the reply into the thread. The wasm layer
+// owns the state machine; the glue owns I/O.
+
+fn conversation_envelope() -> String {
+    r#"{"data": {
+        "id": "agent-open", "status": "finished", "title": "Quarterly report",
+        "updatedAt": "2026-12-14T02:00:00.000Z",
+        "messages": [
+            {"id": "m1", "createdAt": "2026-12-14T01:58:00.000Z", "type": "user", "text": "Draft the quarterly report"},
+            {"id": "m2", "createdAt": "2026-12-14T01:59:00.000Z", "type": "assistant", "text": "Done — the draft covers Q3 and Q4."},
+            {"id": "m3", "createdAt": "2026-12-14T01:59:30.000Z", "type": "narration", "text": "Reviewed the figures first."},
+            {"id": "m4", "createdAt": "2026-12-14T01:59:10.000Z", "type": "thinking", "redacted": true},
+            {"id": "m5", "createdAt": "2026-12-14T01:59:20.000Z", "type": "tool", "toolName": "run_python", "status": "completed"}
+        ]
+    }, "nextCursor": null}"#
+        .to_string()
+}
+
+#[test]
+fn apply_conversation_binds_the_session_and_paints_the_transcript() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let painted = d
+        .apply_conversation(conversation_envelope())
+        .expect("conversation envelope parses");
+    assert_eq!(
+        painted, 3,
+        "user + assistant + narration paint; thinking/tool skip"
+    );
+
+    let s = state(&mut d);
+    assert_eq!(s["activeSession"], "agent-open");
+    assert_eq!(s["sessionStatus"], "finished");
+    let thread = s["thread"].as_array().unwrap().clone();
+    assert_eq!(thread.len(), 3);
+    assert_eq!(thread[0]["role"], "user");
+    assert_eq!(thread[0]["text"], "Draft the quarterly report");
+    assert_eq!(thread[1]["role"], "assistant");
+    assert_eq!(thread[1]["text"], "Done — the draft covers Q3 and Q4.");
+    // Narration is progress text, not an answer — it paints as assistant
+    // per the v0 conversation contract.
+    assert_eq!(thread[2]["role"], "assistant");
+    assert_eq!(thread[2]["text"], "Reviewed the figures first.");
+
+    // The thread paints in the composed frame and the welcome hides (the
+    // real-chat layout: composer docks, bubbles fill the column).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t.starts_with("Welcome fellow")),
+        "a loaded transcript docks the composer and hides the welcome: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Draft the quarterly report"),
+        "the transcript's user row paints"
+    );
+}
+
+#[test]
+fn apply_conversation_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    assert!(d.apply_conversation_native("{ not json").is_err());
+    assert!(d
+        .apply_conversation_native(r#"{"data": {"id": "s1"}}"#)
+        .is_err());
+    assert!(state(&mut d)["thread"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn watch_live_deltas_stream_into_the_in_flight_assistant_bubble() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    tap(&mut m, "composer-input");
+    m.insert_text("Hello".to_string());
+    m.submit();
+    m.bind_session("agent-live".to_string());
+
+    let live = |delta: &str| {
+        format!(
+            r#"{{"sessionId": "agent-live", "id": "m-stream", "msg": {{"type": "agent.response.delta", "delta": {delta:?}}}}}"#
+        )
+    };
+    assert_eq!(
+        m.apply_watch_frame("session.live".to_string(), live("Hel")),
+        1
+    );
+    assert_eq!(
+        m.apply_watch_frame("session.live".to_string(), live("lo world")),
+        1
+    );
+    let thread = state(&mut m)["thread"].as_array().unwrap().clone();
+    assert_eq!(
+        thread.len(),
+        2,
+        "the user row + one in-flight assistant bubble"
+    );
+    assert_eq!(thread[1]["role"], "assistant");
+    assert_eq!(thread[1]["text"], "Hello world", "the deltas accumulate");
+
+    // The final message upserts BY ID: the in-flight bubble (id m-stream)
+    // is replaced by the authoritative text, not appended beside it.
+    let final_frame = r#"{"sessionId": "agent-live", "message": {"id": "m-stream", "createdAt": "2026-12-14T03:20:00.000Z", "data": {"type": "agent.response", "response": "Hello world — final."}}}"#;
+    assert_eq!(
+        m.apply_watch_frame("session.message".to_string(), final_frame.to_string()),
+        1
+    );
+    let thread = state(&mut m)["thread"].as_array().unwrap().clone();
+    assert_eq!(thread.len(), 2, "the upsert replaces, never duplicates");
+    assert_eq!(thread[1]["text"], "Hello world — final.");
+
+    // The registry-shaped payload (data.type / data.response) and the flat
+    // v0 shape (type / text) are both readable.
+    let flat = r#"{"sessionId": "agent-live", "message": {"id": "m-extra", "createdAt": "2026-12-14T03:21:00.000Z", "type": "assistant", "text": "Flat shape."}}"#;
+    assert_eq!(
+        m.apply_watch_frame("session.message".to_string(), flat.to_string()),
+        1
+    );
+    let thread = state(&mut m)["thread"].as_array().unwrap().clone();
+    assert_eq!(thread.len(), 3);
+    assert_eq!(thread[2]["text"], "Flat shape.");
+}
+
+#[test]
+fn watch_snapshot_replaces_the_thread() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_conversation(conversation_envelope())
+        .expect("conversation envelope parses");
+    let snapshot = r#"{"sessionId": "agent-open", "messages": [
+            {"id": "s1", "createdAt": "2026-12-14T03:00:00.000Z", "type": "user", "text": "Fresh"},
+            {"id": "s2", "createdAt": "2026-12-14T03:01:00.000Z", "type": "assistant", "text": "Snapshot reply"}
+        ], "activeRunnerJobs": [], "sessionStatus": "running", "title": "Fresh title"}"#;
+    assert_eq!(
+        d.apply_watch_frame("session.snapshot".to_string(), snapshot.to_string()),
+        2
+    );
+    let s = state(&mut d);
+    assert_eq!(s["sessionStatus"], "running");
+    assert_eq!(s["thread"].as_array().unwrap().len(), 2);
+    assert_eq!(s["thread"].as_array().unwrap()[0]["text"], "Fresh");
+}
+
+#[test]
+fn watch_status_and_title_update_the_session_and_its_sidebar_row() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.bind_session("agent-1".to_string());
+    assert_eq!(state(&mut d)["sessionStatus"], Value::Null);
+
+    // The session watch's status frames are the ONLY live signal for
+    // background agents (the list-watch frames interactive sessions
+    // only) — the active session's sidebar row updates from them.
+    let frame = r#"{"sessionId": "agent-1", "status": "finished"}"#;
+    assert_eq!(
+        d.apply_watch_frame("session.status".to_string(), frame.to_string()),
+        1
+    );
+    let s = state(&mut d);
+    assert_eq!(s["sessionStatus"], "finished");
+    let rows = s["sessions"].as_array().unwrap().clone();
+    assert_eq!(rows[0]["status"], "finished", "the sidebar row follows");
+    assert_eq!(rows[0]["title"], "Draft the quarterly report");
+
+    let frame = r#"{"sessionId": "agent-1", "title": "Quarterly report v2"}"#;
+    assert_eq!(
+        d.apply_watch_frame("session.title".to_string(), frame.to_string()),
+        1
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["sessions"].as_array().unwrap()[0]["title"],
+        "Quarterly report v2",
+        "the title frame retitles the sidebar row"
+    );
+}
+
+#[test]
+fn watch_frames_for_other_sessions_are_ignored() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.bind_session("agent-1".to_string());
+    let before = state(&mut d)["thread"].clone();
+    for (event, frame) in [
+        (
+            "session.status",
+            r#"{"sessionId": "agent-2", "status": "failed"}"#,
+        ),
+        (
+            "session.title",
+            r#"{"sessionId": "agent-2", "title": "Nope"}"#,
+        ),
+        (
+            "session.live",
+            r#"{"sessionId": "agent-2", "msg": {"type": "agent.response.delta", "delta": "x"}}"#,
+        ),
+    ] {
+        assert_eq!(
+            d.apply_watch_frame(event.to_string(), frame.to_string()),
+            0,
+            "frames for other sessions never touch the active one"
+        );
+    }
+    let after = state(&mut d);
+    assert_eq!(before, after["thread"]);
+    assert_eq!(after["sessionStatus"], Value::Null);
+    assert_eq!(
+        after["sessions"].as_array().unwrap()[1]["status"],
+        "finished",
+        "agent-2's sidebar row is untouched"
+    );
+}
+
+// ── Round 7 (PLT-4026): the minimal row menu + the rename flow ───────────────
+// Alec's 7:21a decision: a minimal row menu on session rows — small,
+// consistent with the existing Figma styling, NOT React's UI — with
+// Rename and Delete. The menu opens by LONG-PRESS (or right-click) on a
+// rendered desktop row; Delete emits the delete intent (the glue calls
+// v0 delete_agent) and Rename opens an inline edit on the row.
+
+/// A long-press point on desktop row `index` (the rows control's own
+/// geometry: y 333, pitch 29).
+fn row_point(_ix: &AppInteractions, index: usize) -> (f64, f64) {
+    (120.0, 333.0 + index as f64 * 29.0 + 14.0)
+}
+
+#[test]
+fn row_menu_opens_on_a_long_pressed_rendered_row() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let (x, y) = row_point(&d, 1);
+    let outcome = d.row_menu(x, y);
+    assert_eq!(outcome.executed(), 1, "the long-press opens the menu");
+    let s = state(&mut d);
+    let menu = &s["rowMenu"];
+    assert_eq!(menu["sessionId"], "agent-2", "the pressed row's session");
+    let options: Vec<&str> = menu["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|o| o["label"].as_str())
+        .collect();
+    assert_eq!(
+        options,
+        vec!["Rename", "Delete"],
+        "the minimal menu: Rename + Delete"
+    );
+
+    // The menu paints: a small card (shadow + white rounded rect) with
+    // the two option texts, ABOVE the row overlays' z band.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let labels: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "text" && matches!(n["text"].as_str(), Some("Rename") | Some("Delete"))
+        })
+        .collect();
+    assert_eq!(labels.len(), 2, "both option labels paint once");
+    for label in labels {
+        let z = label["z_index"].as_i64().unwrap_or(0);
+        assert!(z > 9043, "the menu paints above the row dots/stamps: z={z}");
+        assert!(
+            label["font_size_px"].as_f64().unwrap_or(0.0) == 13.0,
+            "menu text uses the existing menu style"
+        );
+    }
+    let menu_rects: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64().unwrap_or(0) > 9043)
+        .collect();
+    assert!(!menu_rects.is_empty(), "the menu card paints");
+}
+
+#[test]
+fn row_menu_option_taps_route_to_rename_and_delete_intents() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let (x, y) = row_point(&d, 1);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let s = state(&mut d);
+    let rename_rect = s["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .cloned()
+        .expect("Rename option rect is published");
+
+    // Tap the Rename option (plain tap — the menu is open, tap routes).
+    let outcome = d.tap(
+        rename_rect["x"].as_f64().unwrap() + 10.0,
+        rename_rect["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(
+        s["lastAction"], "row-menu-select:agent-2:Rename",
+        "the rename selection is the observable intent"
+    );
+    assert_eq!(s["rowMenu"], Value::Null, "the menu closed on selection");
+    assert_eq!(
+        s["rename"]["sessionId"], "agent-2",
+        "rename mode bound the row's session"
+    );
+    assert_eq!(
+        s["rename"]["draft"], "Seismic survey digest",
+        "the rename draft seeds with the current title"
+    );
+
+    // End the rename first: a long-press while renaming cancels the edit
+    // (one action per gesture), so the reopen needs a clean slate.
+    assert_eq!(d.cancel_rename().executed(), 1);
+
+    // Reopen on the same row and tap Delete.
+    let (x, y) = row_point(&d, 1);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let s = state(&mut d);
+    let delete_rect = s["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Delete")
+        .cloned()
+        .expect("Delete option rect is published");
+    let outcome = d.tap(
+        delete_rect["x"].as_f64().unwrap() + 10.0,
+        delete_rect["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "row-menu-select:agent-2:Delete");
+    assert_eq!(s["rowMenu"], Value::Null);
+    // The delete intent is emitted; the row stays until the authoritative
+    // refetch repaints (a failed delete must not vanish the row).
+    assert_eq!(
+        s["sessions"].as_array().unwrap().len(),
+        3,
+        "Rust only emits the intent — no optimistic vanish"
+    );
+}
+
+#[test]
+fn row_menu_tap_outside_closes_the_menu() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let (x, y) = row_point(&d, 0);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let outcome = d.tap(900.0, 200.0); // far outside the sidebar
+    assert_eq!(outcome.executed(), 1, "the dismissal re-presents");
+    let s = state(&mut d);
+    assert_eq!(s["rowMenu"], Value::Null, "the menu closed");
+}
+
+#[test]
+fn rename_edits_type_into_the_row_not_the_composer() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let (x, y) = row_point(&d, 1);
+    d.row_menu(x, y);
+    let s = state(&mut d);
+    let rename_rect = s["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .cloned()
+        .unwrap();
+    d.tap(
+        rename_rect["x"].as_f64().unwrap() + 10.0,
+        rename_rect["y"].as_f64().unwrap() + 10.0,
+    );
+
+    let outcome = d.set_text("Renamed digest".to_string());
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["rename"]["draft"], "Renamed digest", "the draft edits");
+    assert_eq!(s["text"], "", "the composer draft is untouched");
+    assert_eq!(
+        s["focus"], "row-rename",
+        "focus reports the rename field (the glue focuses the hidden input on it)"
+    );
+    // The inline edit paints: the draft in the row's own title style,
+    // over an edit card, above the row band.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let edit = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"].as_str() == Some("Renamed digest"))
+        .expect("the rename draft paints in the row slot");
+    let z = edit["z_index"].as_i64().unwrap_or(0);
+    assert!(z > 9044, "the edit paints above the row overlays: z={z}");
+}
+
+#[test]
+fn rename_submit_commits_the_title_and_emits_the_commit() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let (x, y) = row_point(&d, 1);
+    d.row_menu(x, y);
+    let s = state(&mut d);
+    let rename_rect = s["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .cloned()
+        .unwrap();
+    d.tap(
+        rename_rect["x"].as_f64().unwrap() + 10.0,
+        rename_rect["y"].as_f64().unwrap() + 10.0,
+    );
+    d.set_text("  Q4 seismic digest  ".to_string());
+
+    let outcome = d.submit();
+    assert_eq!(outcome.executed(), 1, "Enter commits the rename");
+    let s = state(&mut d);
+    assert_eq!(
+        s["renameCommitted"]["sessionId"], "agent-2",
+        "the commit is observable for the glue to send"
+    );
+    assert_eq!(
+        s["renameCommitted"]["title"], "Q4 seismic digest",
+        "the commit carries the TRIMMED title"
+    );
+    assert_eq!(s["rename"], Value::Null, "rename mode ended");
+    assert_eq!(
+        s["lastAction"], "rename-commit:agent-2",
+        "the commit is the observable action"
+    );
+    assert_eq!(
+        s["sessions"].as_array().unwrap()[1]["title"],
+        "Q4 seismic digest",
+        "the row adopts the new title immediately (optimistic)"
+    );
+    assert_eq!(
+        s["thread"],
+        serde_json::json!([]),
+        "the rename Enter never sends a chat message"
+    );
+    // The composed row paints the new title.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"].as_str() == Some("Q4 seismic digest")),
+        "the renamed title paints through the donor"
+    );
+}
+
+#[test]
+fn rename_empty_submit_cancels_instead_of_committing() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let (x, y) = row_point(&d, 2);
+    d.row_menu(x, y);
+    let s = state(&mut d);
+    let rename_rect = s["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .cloned()
+        .unwrap();
+    d.tap(
+        rename_rect["x"].as_f64().unwrap() + 10.0,
+        rename_rect["y"].as_f64().unwrap() + 10.0,
+    );
+    d.set_text("   ".to_string());
+
+    let outcome = d.submit();
+    assert_eq!(outcome.executed(), 1, "the empty commit is observable");
+    let s = state(&mut d);
+    assert_eq!(s["rename"], Value::Null, "rename mode ended");
+    assert_eq!(
+        s["renameCommitted"],
+        Value::Null,
+        "an empty title never commits"
+    );
+    assert_eq!(
+        s["sessions"].as_array().unwrap()[2]["title"],
+        "New session",
+        "agent-3 had a null title; it keeps its fallback"
+    );
+}
+
+#[test]
+fn rename_cancel_keeps_the_original_title() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let (x, y) = row_point(&d, 1);
+    d.row_menu(x, y);
+    let s = state(&mut d);
+    let rename_rect = s["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .cloned()
+        .unwrap();
+    d.tap(
+        rename_rect["x"].as_f64().unwrap() + 10.0,
+        rename_rect["y"].as_f64().unwrap() + 10.0,
+    );
+    d.set_text("Should not stick".to_string());
+
+    let outcome = d.cancel_rename();
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["rename"], Value::Null, "cancel clears rename mode");
+    assert_eq!(s["renameCommitted"], Value::Null);
+    assert_eq!(
+        s["sessions"].as_array().unwrap()[1]["title"],
+        "Seismic survey digest",
+        "the row keeps its title"
+    );
+    assert_eq!(s["lastAction"], "rename-cancel");
+}
+
+#[test]
+fn a_tap_while_renaming_cancels_the_rename_first() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let (x, y) = row_point(&d, 1);
+    d.row_menu(x, y);
+    let s = state(&mut d);
+    let rename_rect = s["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .cloned()
+        .unwrap();
+    d.tap(
+        rename_rect["x"].as_f64().unwrap() + 10.0,
+        rename_rect["y"].as_f64().unwrap() + 10.0,
+    );
+
+    // A tap anywhere while renaming: cancel first, swallow the tap (the
+    // same tap must NOT also open the row or a menu).
+    let outcome = d.tap(900.0, 200.0);
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["rename"], Value::Null);
+    assert_eq!(
+        s["rowMenu"],
+        Value::Null,
+        "no menu opened from the same tap"
+    );
+    assert_eq!(s["lastAction"], "rename-cancel");
+}
+
+#[test]
+fn row_menu_fails_closed_where_no_row_renders() {
+    // Mobile has no compiled list region: no row menu.
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    let outcome = m.row_menu(120.0, 400.0);
+    assert_eq!(outcome.executed(), 0, "mobile fails closed");
+    assert_eq!(state(&mut m)["rowMenu"], Value::Null);
+
+    // Desktop with no sessions: nothing to press.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let outcome = d.row_menu(120.0, 333.0 + 14.0);
+    assert_eq!(outcome.executed(), 0, "an empty list fails closed");
+    assert_eq!(state(&mut d)["rowMenu"], Value::Null);
+
+    // A press below the last rendered row: fail closed.
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    let outcome = d.row_menu(120.0, 333.0 + 3.0 * 29.0 + 14.0);
+    assert_eq!(outcome.executed(), 0, "beyond the loaded rows fails closed");
+    assert_eq!(state(&mut d)["rowMenu"], Value::Null);
+}
+
+#[test]
+fn the_either_or_contract_holds_while_the_row_menu_is_open() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let (x, y) = row_point(&d, 0);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+
+    // The dot column (z 9043) and stamp column (z 9042): no row may carry
+    // both. The menu card (z 9046+) is chrome, not a row element.
+    let dot_rows: Vec<(f64, f64)> = nodes
+        .iter()
+        .filter(|n| n["type"] == "circle" && n["z_index"].as_i64() == Some(9043))
+        .map(|n| {
+            (
+                n["cx"].as_f64().unwrap_or(0.0),
+                n["cy"].as_f64().unwrap_or(0.0),
+            )
+        })
+        .collect();
+    let stamp_ys: Vec<f64> = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && n["z_index"].as_i64() == Some(9042))
+        .map(|n| n["y"].as_f64().unwrap_or(0.0))
+        .collect();
+    for (_, dot_y) in &dot_rows {
+        assert!(
+            !stamp_ys.contains(dot_y),
+            "a row painted a dot AND a stamp at y={dot_y} while the menu was open"
+        );
+    }
+    assert_eq!(dot_rows.len(), 1, "agent-1 (running) still paints its dot");
 }

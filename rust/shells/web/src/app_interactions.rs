@@ -69,7 +69,6 @@ const PLACEHOLDER_TYPED_COLOR: Rgba = Rgba(46, 52, 48, 255);
 const PLACEHOLDER_LINE_HEIGHT: f64 = 20.0;
 const PLACEHOLDER_BOX: (f64, f64) = (135.0, 20.0);
 
-const STUB_REPLY: &str = "This is a local stub response (demo wiring — no backend).";
 const PLACEHOLDER: &str = "Ask Nomic anything...";
 const SEARCH_PLACEHOLDER: &str = "Search...";
 const WELCOME_PREFIX: &str = "Welcome fellow";
@@ -82,6 +81,52 @@ const HAMBURGER_OPTIONS: &[&str] = &["New chat", "Search chats", "Settings", "Lo
 const HOME_OPTIONS: &[&str] = &["Home", "Projects", "Notifications"];
 
 const MENU_ROW_HEIGHT: f64 = 29.0;
+
+// ── Phase 1 (PLT-4026): the data layer in the COMPILED frames ────────────────
+// The painted at-rest UI IS the Figma compile, so real data renders through
+// donor nodes cloned from the base frame itself: the greeting weaves the
+// docs-session name into the compiled welcome copy, and the Past-sessions
+// rows replace the painted DESKTOP sidebar rows in the compiled row
+// styling. No hand-measured styles — the donors carry them. The MOBILE
+// compile has no past-sessions region: sessions stay state-only there.
+
+/// The compiled welcome copy's weave point: "Welcome fellow, nice to see
+/// you. What's new?" becomes "…nice to see you, {name}. What's new?".
+const WELCOME_WEAVE_HEAD: &str = "Welcome fellow, nice to see you";
+const WELCOME_WEAVE_TAIL: &str = ". What’s new?";
+
+/// The compiled sidebar anchor texts the donors derive from.
+const PAST_SESSIONS_LABEL: &str = "Past sessions";
+
+/// Donor nodes captured from the base frame at compose time — the compiled
+/// styling real data renders through. Recomputed per compose; never stale.
+#[derive(Clone)]
+struct SessionRowDonors {
+    /// Style donors: the first painted row's title and timestamp nodes —
+    /// the real rows clone their exact compiled styles.
+    title: SceneNode,
+    stamp: SceneNode,
+    /// Every painted row node the real rows replace (titles, timestamps,
+    /// status-dot images) — the exact mask set.
+    masked: Vec<SceneNode>,
+    first_title_y: f64,
+    pitch: f64,
+    capacity: usize,
+    /// (cx, y-offset-from-row-title): the compiled status-dot position.
+    dot_center: (f64, f64),
+    dot_radius: f64,
+}
+
+impl SessionRowDonors {
+    fn is_donor(&self, node: &SceneNode) -> bool {
+        self.masked.iter().any(|donor| donor == node)
+    }
+}
+
+fn woven_greeting(name: &str) -> String {
+    format!("{WELCOME_WEAVE_HEAD}, {name}{WELCOME_WEAVE_TAIL}")
+}
+
 const BUBBLE_FONT: f64 = 13.0;
 const BUBBLE_LINE_HEIGHT: f64 = 19.0;
 const BUBBLE_GAP: f64 = 4.0;
@@ -374,7 +419,42 @@ const DESKTOP_SPEC: FrameSpec = FrameSpec {
 struct ThreadMessage {
     role: &'static str,
     text: String,
+    /// The persisted message id when the wire carries one — live deltas
+    /// and upserts key on it (the final `session.message` replaces the
+    /// in-flight bubble, never duplicates it).
+    id: Option<String>,
 }
+
+/// Phase 1 (PLT-4026): one Past-sessions row from v0 `list_agents`
+/// (`{id, status, title, updatedAt}`), rendered with a per-status dot and
+/// the compiled relative-time timestamp.
+#[derive(Clone)]
+struct SessionRow {
+    id: String,
+    title: String,
+    status: String,
+    subtitle: String,
+}
+
+/// Round 7 (PLT-4026): the minimal row menu (Alec's 7:21a decision) — a
+/// small Rename/Delete card anchored at the long-press point on a rendered
+/// desktop row. It carries the session ID, never the index: the list can
+/// refetch underneath an open menu, and the row resolves by id.
+struct RowMenu {
+    session_id: String,
+    anchor: (f64, f64),
+}
+
+/// Round 7: the inline rename edit on a row — the hidden native input
+/// types into `draft` while this is set (composer and search untouched).
+#[derive(Clone)]
+struct RenameEdit {
+    session_id: String,
+    draft: String,
+}
+
+/// The row menu's options, in paint order.
+const ROW_MENU_OPTIONS: &[&str] = &["Rename", "Delete"];
 
 /// One dispatched event's observable outcome.
 #[wasm_bindgen]
@@ -405,6 +485,12 @@ pub struct AppInteractions {
     focus: bool,
     text: String,
     thread: Vec<ThreadMessage>,
+    /// Round 5 (core use): the active v0 session (launched or opened);
+    /// watch frames for any other session are ignored.
+    active_session: Option<String>,
+    /// The active session's lifecycle status (the session watch's
+    /// session.status frames own it).
+    session_status: Option<String>,
     menu: Option<usize>,
     selection: Vec<(String, Value)>,
     search_open: bool,
@@ -417,6 +503,30 @@ pub struct AppInteractions {
     /// The blink phase for the composer caret: on while focused (reset
     /// on focus), flipped by `toggle_caret` every ~500ms by the glue.
     caret_on: bool,
+    /// Phase 1 (PLT-4026): the real greeting text from
+    /// `GET /api/docs-session` — woven into the compiled welcome copy at
+    /// the next compose (None until the docs-session name lands).
+    greeting: Option<String>,
+    /// Phase 1 (PLT-4026): the real Past-sessions rows from v0
+    /// `list_agents`, live-patched by the session list-watch stream.
+    sessions: Vec<SessionRow>,
+    /// Compose-transient: the compiled welcome node cloned at the last
+    /// compose (the donor the woven greeting renders through).
+    greeting_donor: Option<SceneNode>,
+    /// Compose-transient: the compiled sidebar row donors captured at the
+    /// last compose (desktop only; mobile has no compiled list region).
+    session_donors: Option<SessionRowDonors>,
+    /// Compose-transient: the compiled profile NAME donor (desktop only —
+    /// the wide bottom strip's text node; the docs-session name weaves
+    /// through it the same way the greeting does).
+    profile_donor: Option<SceneNode>,
+    /// Round 7 (PLT-4026): the open row menu (session id + anchor point).
+    row_menu: Option<RowMenu>,
+    /// Round 7: the active inline rename edit on a row.
+    rename: Option<RenameEdit>,
+    /// Round 7: the last committed rename (id, title) — the glue's one
+    /// observable for the server call. Cleared by the next list adopt.
+    rename_committed: Option<(String, String)>,
 }
 
 #[wasm_bindgen]
@@ -485,6 +595,13 @@ impl AppInteractions {
                 return self.outcome(1);
             }
         }
+        // Round 7: an open rename swallows the next tap — cancel first,
+        // and never let the same tap also open a row or a menu (an edit
+        // abandoned by tapping away must not trigger anything else).
+        if self.rename.is_some() {
+            self.cancel_rename();
+            return self.outcome(1);
+        }
         // An outside-tap dismissal counts as an executed action: the page
         // only re-presents on executed > 0, and a dismissal that does not
         // re-present leaves the stale open toggle on the canvas (the
@@ -497,6 +614,16 @@ impl AppInteractions {
             }
             // Outside the menu: close it, then keep dispatching the tap.
             self.menu = None;
+            dismissed = true;
+        }
+        // Round 7: the open row menu routes like the control menus — an
+        // option hit executes, an outside tap closes and keeps going.
+        if self.row_menu.is_some() {
+            if let Some(option) = self.row_menu_option_at(x, y) {
+                self.execute_row_menu_option(&option);
+                return self.outcome(1);
+            }
+            self.row_menu = None;
             dismissed = true;
         }
         for (index, control) in self.spec.controls.iter().enumerate() {
@@ -537,10 +664,13 @@ impl AppInteractions {
         self.outcome(0)
     }
 
-    /// Append typed text — to the open search field when the search box
-    /// is open, to the composer otherwise.
+    /// Append typed text — to the rename draft when renaming, to the open
+    /// search field when the search box is open, to the composer otherwise.
     pub fn insert_text(&mut self, text: String) -> TapOutcome {
-        if self.search_open {
+        if let Some(rename) = self.rename.as_mut() {
+            rename.draft.push_str(&text);
+            self.last_action = "rename-type".to_string();
+        } else if self.search_open {
             let search = self.search.get_or_insert_with(String::new);
             search.push_str(&text);
             self.last_action = format!("search:{}", search);
@@ -553,7 +683,10 @@ impl AppInteractions {
 
     /// Replace the active field's text (the hidden input's full value).
     pub fn set_text(&mut self, text: String) -> TapOutcome {
-        if self.search_open {
+        if let Some(rename) = self.rename.as_mut() {
+            rename.draft = text;
+            self.last_action = "rename-type".to_string();
+        } else if self.search_open {
             self.search = Some(text);
             self.last_action = format!("search:{}", self.search.clone().unwrap_or_default());
         } else {
@@ -564,25 +697,89 @@ impl AppInteractions {
     }
 
     /// Enter and the send button share this path. An empty composer is a
-    /// recorded no-op (nothing is sent).
+    /// recorded no-op (nothing is sent). The reply arrives through the
+    /// session watch frames — submit appends only the user row and the
+    /// glue sends the returned draft (launch on the first turn, followup
+    /// after).
     pub fn submit(&mut self) -> TapOutcome {
-        let value = self.text.trim().to_string();
-        if value.is_empty() {
-            self.last_action = "submit-blocked-empty".to_string();
+        // Round 7: an open rename owns Enter — the commit, never a send.
+        if let Some((_, _)) = self.rename_committed.take() {
+            // The previous commit is consumed by the next submit (one-shot
+            // semantics for the glue's observer).
+        }
+        if let Some(rename) = self.rename.take() {
+            let title = rename.draft.trim().to_string();
+            let id = rename.session_id;
+            if title.is_empty() {
+                // An empty draft cancels — a blank title never commits.
+                self.focus = false;
+                self.last_action = "rename-cancel".to_string();
+                return self.outcome(1);
+            }
+            self.set_row_title(&id, &title);
+            self.rename_committed = Some((id.clone(), title.clone()));
+            self.focus = false;
+            self.last_action = format!("rename-commit:{id}");
+            return self.outcome(1);
+        }
+        match self.submit_draft() {
+            Some(value) => {
+                self.last_action = format!("submit:{value}");
+                self.outcome(1)
+            }
+            None => {
+                self.last_action = "submit-blocked-empty".to_string();
+                self.outcome(0)
+            }
+        }
+    }
+
+    // ── Round 7 (PLT-4026): the minimal row menu + the inline rename ────────
+
+    /// Open or drive the minimal row menu (Alec's 7:21a decision): the
+    /// glue calls this on a LONG-PRESS (or right-click) in frame
+    /// coordinates. With no menu open it opens on the rendered row under
+    /// the point; with one open it routes option taps and outside-tap
+    /// closes. Fails closed (executed=0) where no row renders: mobile,
+    /// an empty list, a point beyond the loaded rows, or the collapsed
+    /// sidebar. An active rename cancels first.
+    pub fn row_menu(&mut self, x: f64, y: f64) -> TapOutcome {
+        if self.rename.is_some() {
+            self.cancel_rename();
+            return self.outcome(1);
+        }
+        if self.row_menu.is_some() {
+            if let Some(option) = self.row_menu_option_at(x, y) {
+                self.execute_row_menu_option(&option);
+                return self.outcome(1);
+            }
+            self.row_menu = None;
+            self.last_action = "row-menu-close".to_string();
+            return self.outcome(1);
+        }
+        match self.row_index_at(x, y) {
+            Some(index) => {
+                self.row_menu = Some(RowMenu {
+                    session_id: self.sessions[index].id.clone(),
+                    anchor: (x, y),
+                });
+                self.last_action = "row-menu-open".to_string();
+                self.outcome(1)
+            }
+            None => self.outcome(0),
+        }
+    }
+
+    /// Cancel the open rename (Escape / blur / an empty commit). The row
+    /// keeps its title; the commit observable stays null. A no-op when
+    /// nothing renames.
+    pub fn cancel_rename(&mut self) -> TapOutcome {
+        if self.rename.take().is_none() {
             return self.outcome(0);
         }
-        self.thread.push(ThreadMessage {
-            role: "user",
-            text: value.clone(),
-        });
-        self.thread.push(ThreadMessage {
-            role: "assistant",
-            text: STUB_REPLY.to_string(),
-        });
-        self.last_action = format!("submit:{value}");
-        self.text = String::new();
-        // The first send docks the composer and hides the welcome headline.
-        self.outcome(2)
+        self.focus = false;
+        self.last_action = "rename-cancel".to_string();
+        self.outcome(1)
     }
 
     /// Toggle the caret's blink phase (the glue drives this every ~500ms
@@ -605,9 +802,14 @@ impl AppInteractions {
         for (key, value) in &self.selection {
             selection.insert(key.clone(), value.clone());
         }
+        let focus = if self.rename.is_some() {
+            Value::from("row-rename")
+        } else {
+            self.focus.then_some("composer").into()
+        };
         let state = json!({
             "frame": self.spec.name,
-            "focus": self.focus.then_some("composer"),
+            "focus": focus,
             // The observable blink phase (harness surface): true only
             // while focused AND in the blink's on phase.
             "caretOn": self.focus && self.caret_on,
@@ -620,7 +822,56 @@ impl AppInteractions {
             "searchOpen": self.search_open,
             "collapsed": self.collapsed,
             "chip": self.chip_label,
-            "thread": self.thread.iter().map(|m| json!({"role": m.role, "text": m.text})).collect::<Vec<_>>(),
+            "thread": self
+                .thread
+                .iter()
+                .map(|m| json!({"role": m.role, "text": m.text}))
+                .collect::<Vec<_>>(),
+            // Round 5 (core use): the active v0 session + its status.
+            "activeSession": self.active_session,
+            "sessionStatus": self.session_status,
+            // Phase 1 (PLT-4026): the read-only data layer's live state.
+            "greeting": self
+                .greeting
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .map(woven_greeting),
+            "profileName": self
+                .greeting
+                .as_deref()
+                .filter(|name| !name.is_empty()),
+            "sessions": self
+                .sessions
+                .iter()
+                .map(|s| json!({
+                    "id": s.id,
+                    "title": s.title,
+                    "status": s.status,
+                    "subtitle": s.subtitle,
+                }))
+                .collect::<Vec<_>>(),
+            // Round 7 (PLT-4026): the minimal row menu + the rename flow.
+            "rowMenu": match &self.row_menu {
+                Some(menu) => json!({
+                    "sessionId": menu.session_id,
+                    "options": self.row_menu_options_json(),
+                }),
+                None => Value::Null,
+            },
+            "rename": match &self.rename {
+                Some(rename) => json!({
+                    "sessionId": rename.session_id,
+                    "draft": rename.draft,
+                }),
+                None => Value::Null,
+            },
+            "renameCommitted": match &self.rename_committed {
+                Some((id, title)) => json!({
+                    "sessionId": id,
+                    "title": title,
+                }),
+                None => Value::Null,
+            },
             "geometry": self.geometry_json(&bubbles),
         });
         serde_json::to_string(&state).expect("ui state serializes")
@@ -640,6 +891,315 @@ impl AppInteractions {
     pub fn compose(&mut self, base_json: String) -> Result<String, JsValue> {
         self.compose_core(&base_json)
             .map_err(|err| JsValue::from_str(&err))
+    }
+
+    // ── Phase 1 (PLT-4026): the read-only Nomic data layer ─────────────────
+    // All same-origin, driven by the shipped glue with fetch/EventSource
+    // (no XHR anywhere); these methods own the state and the paint.
+
+    /// Store the real greeting: the display name from
+    /// `GET /api/docs-session`. The next compose weaves the name into the
+    /// compiled welcome copy ("Welcome fellow, nice to see you. What's
+    /// new?") in the compiled node's own style. Returns whether the
+    /// stored greeting changed.
+    pub fn set_greeting(&mut self, name: String) -> bool {
+        let trimmed = name.trim().to_string();
+        if trimmed.is_empty() {
+            // An empty name means no data: clear any stored greeting so
+            // the compiled copy paints unchanged.
+            let changed = self.greeting.take().is_some();
+            return changed;
+        }
+        let changed = self.greeting.as_deref() != Some(trimmed.as_str());
+        if changed {
+            self.greeting = Some(trimmed);
+        }
+        changed
+    }
+
+    /// Replace the session list from the v0 `list_agents` envelope
+    /// (`{data: [{id, status, title, updatedAt}], nextCursor}`). Returns
+    /// the number of rows adopted. The next compose replaces the painted
+    /// past-session rows. A malformed envelope adopts nothing and errors.
+    pub fn apply_agent_list(&mut self, v0_json: String, now_ms: f64) -> Result<u32, JsValue> {
+        self.apply_agent_list_core(&v0_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Apply one session list-watch frame (`list.status` / `list.title`).
+    /// Returns 1 when a row changed (a frame for an unknown session adopts
+    /// a new row, matching the wire's new-session announcements), 0
+    /// otherwise. Unknown events and malformed payloads are ignored,
+    /// never fatal.
+    pub fn apply_list_frame(&mut self, event: String, data_json: String, now_ms: f64) -> u32 {
+        let Ok(data) = serde_json::from_str::<Value>(&data_json) else {
+            return 0;
+        };
+        let Some(session_id) = data
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+        else {
+            return 0;
+        };
+        match event.as_str() {
+            "list.status" => {
+                let status = data
+                    .get("sessionStatus")
+                    .and_then(Value::as_str)
+                    .unwrap_or("finished")
+                    .to_string();
+                let subtitle = data
+                    .get("updatedAt")
+                    .and_then(Value::as_str)
+                    .map(|at| relative_time_from_ms(at, now_ms))
+                    .unwrap_or_default();
+                match self.sessions.iter().position(|row| row.id == session_id) {
+                    Some(index) => {
+                        let row = &mut self.sessions[index];
+                        let changed = row.status != status
+                            || (!subtitle.is_empty() && row.subtitle != subtitle);
+                        row.status = status;
+                        if !subtitle.is_empty() {
+                            row.subtitle = subtitle;
+                        }
+                        u32::from(changed)
+                    }
+                    None => {
+                        self.sessions.push(SessionRow {
+                            id: session_id,
+                            title: "New session".to_string(),
+                            status,
+                            subtitle,
+                        });
+                        1
+                    }
+                }
+            }
+            "list.title" => {
+                let title = data
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or("New session")
+                    .to_string();
+                match self.sessions.iter().position(|row| row.id == session_id) {
+                    Some(index) => {
+                        let row = &mut self.sessions[index];
+                        let changed = row.title != title;
+                        row.title = title;
+                        u32::from(changed)
+                    }
+                    None => {
+                        self.sessions.push(SessionRow {
+                            id: session_id,
+                            title,
+                            status: "finished".to_string(),
+                            subtitle: String::new(),
+                        });
+                        1
+                    }
+                }
+            }
+            _ => 0,
+        }
+    }
+
+    // ── Round 5 (core use): the v0 chat loop state machine ────────────────
+    // The wasm layer owns state; the glue owns I/O (launch/followup
+    // fetches, the watch stream).
+
+    /// New Session: clears the thread and unbinds the active session.
+    /// Returns whether there was state to clear.
+    pub fn begin_new_session(&mut self) -> bool {
+        let had = !self.thread.is_empty()
+            || self.active_session.is_some()
+            || self.session_status.is_some();
+        self.thread.clear();
+        self.active_session = None;
+        self.session_status = None;
+        had
+    }
+
+    /// Binds the active session (after launch returns the new id, or an
+    /// open takes an existing one). Returns whether the binding changed.
+    pub fn bind_session(&mut self, id: String) -> bool {
+        let trimmed = id.trim().to_string();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let changed = self.active_session.as_deref() != Some(trimmed.as_str());
+        if changed {
+            self.active_session = Some(trimmed);
+        }
+        changed
+    }
+
+    /// Take the composer's draft for sending: appends the user row to the
+    /// thread, clears the draft, and returns the prompt text for the glue
+    /// (launch on the first turn, followup after). None when the draft is
+    /// empty.
+    pub fn submit_draft(&mut self) -> Option<String> {
+        let value = self.text.trim().to_string();
+        if value.is_empty() {
+            return None;
+        }
+        self.thread.push(ThreadMessage {
+            role: "user",
+            text: value.clone(),
+            id: None,
+        });
+        self.text = String::new();
+        // The first send docks the composer and hides the welcome headline.
+        Some(value)
+    }
+
+    /// Adopt a v0 `get_conversation` envelope (open a past session):
+    /// binds the session, paints the transcript (user rows + assistant
+    /// text + narration; thinking/tool skip). Returns the painted rows.
+    pub fn apply_conversation(&mut self, conversation_json: String) -> Result<u32, JsValue> {
+        self.apply_conversation_core(&conversation_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Apply one SESSION watch frame (snapshot / message / live / status /
+    /// title) for the active session. Returns 1 when state changed.
+    pub fn apply_watch_frame(&mut self, event: String, data_json: String) -> u32 {
+        let Ok(data) = serde_json::from_str::<Value>(&data_json) else {
+            return 0;
+        };
+        // Frames for any session other than the active one never apply.
+        let Some(active) = self.active_session.clone() else {
+            return 0;
+        };
+        if data
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(|id| id != active)
+            .unwrap_or(false)
+        {
+            return 0;
+        }
+        match event.as_str() {
+            "session.snapshot" => {
+                let Some(messages) = data.get("messages").and_then(Value::as_array) else {
+                    return 0;
+                };
+                let thread: Vec<ThreadMessage> =
+                    messages.iter().filter_map(wire_message_to_thread).collect();
+                let changed = thread.len() != self.thread.len()
+                    || thread
+                        .iter()
+                        .zip(self.thread.iter())
+                        .any(|(a, b)| a.text != b.text || a.role != b.role);
+                if !changed {
+                    return 0;
+                }
+                let painted = thread.len() as u32;
+                self.thread = thread;
+                if let Some(status) = data.get("sessionStatus").and_then(Value::as_str) {
+                    self.session_status = Some(status.to_string());
+                    self.set_row_status(&active, status, None);
+                }
+                if let Some(title) = data.get("title").and_then(Value::as_str) {
+                    self.set_row_title(&active, title);
+                }
+                painted
+            }
+            "session.message" => {
+                let Some(message) = data.get("message") else {
+                    return 0;
+                };
+                let Some(entry) = wire_message_to_thread(message) else {
+                    return 0;
+                };
+                // Upsert by persisted id: the final replaces the in-flight
+                // bubble, never duplicates it.
+                let existing = entry
+                    .id
+                    .as_deref()
+                    .and_then(|id| self.thread.iter().position(|m| m.id.as_deref() == Some(id)));
+                match existing {
+                    Some(index) => {
+                        let changed = self.thread[index].text != entry.text;
+                        self.thread[index] = entry;
+                        u32::from(changed)
+                    }
+                    None => {
+                        self.thread.push(entry);
+                        1
+                    }
+                }
+            }
+            "session.live" => {
+                let delta = data
+                    .get("msg")
+                    .filter(|msg| {
+                        msg.get("type").and_then(Value::as_str) == Some("agent.response.delta")
+                    })
+                    .and_then(|msg| msg.get("delta"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let Some(delta) = delta else {
+                    return 0;
+                };
+                let frame_id = data.get("id").and_then(Value::as_str).map(str::to_string);
+                // The in-flight bubble: the last assistant row when its id
+                // matches the frame's (or it has no id yet); else a new row.
+                let matches_in_flight = |m: &ThreadMessage| {
+                    m.role == "assistant"
+                        && match (&frame_id, &m.id) {
+                            (Some(frame), Some(existing)) => frame == existing,
+                            (Some(_), None) => true,
+                            (None, _) => true,
+                        }
+                };
+                if let Some(index) = self.thread.iter().rposition(matches_in_flight) {
+                    self.thread[index].text.push_str(&delta);
+                    if let Some(id) = frame_id {
+                        self.thread[index].id = Some(id);
+                    }
+                } else {
+                    self.thread.push(ThreadMessage {
+                        role: "assistant",
+                        text: delta,
+                        id: frame_id,
+                    });
+                }
+                1
+            }
+            "session.status" => {
+                let Some(status) = data
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                else {
+                    return 0;
+                };
+                let changed = self.session_status.as_deref() != Some(status.as_str());
+                self.session_status = Some(status.clone());
+                // The sidebar row follows: the session watch is the only
+                // live signal for background agents (the list-watch frames
+                // interactive sessions only).
+                self.set_row_status(&active, &status, None);
+                u32::from(changed)
+            }
+            "session.title" => {
+                let Some(title) = data
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                else {
+                    return 0;
+                };
+                self.set_row_title(&active, &title);
+                1
+            }
+            _ => 0,
+        }
     }
 }
 
@@ -681,16 +1241,58 @@ impl AppInteractions {
         // in a separate pass AFTER all shapes (headless.rs splits text out
         // of the frame), so a shape mask can never hide painted text. When
         // an overlay replaces a painted label — the chip label after a
-        // model pick, the composer placeholder while focused/typing — the
-        // painted text node is REMOVED and the overlay paints once.
+        // model pick, the composer placeholder while focused/typing, the
+        // Phase 1 woven welcome, the painted sidebar rows — the painted
+        // node is REMOVED and the overlay paints once.
         let replace_chip = self.chip_label.is_some();
         let replace_input = self.focus || !self.text.is_empty();
+        let weave_greeting = self
+            .greeting
+            .as_deref()
+            .map(|name| !name.is_empty())
+            .unwrap_or(false);
+        let replace_sessions = !self.sessions.is_empty() && self.spec.name == "desktop";
         let input_rect = self
             .spec
             .controls
             .iter()
             .find(|c| matches!(c.kind, Kind::Input))
             .map(|c| (c.x, c.y, c.w, c.h));
+
+        // Phase 1 donor capture (before any masking): the compiled nodes
+        // the real data renders through — the welcome text (either frame)
+        // and, on desktop, the painted "Past sessions" row anchors.
+        let greeting_donor = if weave_greeting {
+            document
+                .frame
+                .nodes
+                .iter()
+                .find(|node| Self::is_welcome(node))
+                .cloned()
+        } else {
+            None
+        };
+        let session_donors = if replace_sessions {
+            capture_session_donors(
+                &document.frame.nodes,
+                self.spec.sidebar_width,
+                self.spec.height,
+            )
+        } else {
+            None
+        };
+        let profile_donor = if weave_greeting {
+            capture_profile_donor(
+                &document.frame.nodes,
+                self.spec.sidebar_width,
+                self.spec.height,
+            )
+        } else {
+            None
+        };
+        self.greeting_donor = greeting_donor.clone();
+        self.session_donors = session_donors.clone();
+        self.profile_donor = profile_donor.clone();
 
         let mut kept: Vec<SceneNode> = Vec::with_capacity(document.frame.nodes.len());
         for node in document.frame.nodes.iter() {
@@ -707,6 +1309,33 @@ impl AppInteractions {
                 && input_rect
                     .map(|rect| Self::is_text_inside(node, rect, 8.0))
                     .unwrap_or(false)
+            {
+                continue;
+            }
+            // The woven welcome replaces its painted donor (same node,
+            // same style — only the text changes).
+            if weave_greeting
+                && greeting_donor
+                    .as_ref()
+                    .is_some_and(|donor| same_node(node, donor))
+            {
+                continue;
+            }
+            // The woven profile name replaces its painted donor the same
+            // way (desktop only — no compiled strip, no weave).
+            if weave_greeting
+                && profile_donor
+                    .as_ref()
+                    .is_some_and(|donor| same_node(node, donor))
+            {
+                continue;
+            }
+            // Real rows replace the painted sidebar rows they render
+            // through (the donors are exactly the masked nodes).
+            if replace_sessions
+                && session_donors
+                    .as_ref()
+                    .is_some_and(|donors| donors.is_donor(node))
             {
                 continue;
             }
@@ -756,6 +1385,16 @@ impl AppInteractions {
             ring: None,
             row: None,
             caret_on: false,
+            active_session: None,
+            session_status: None,
+            greeting: None,
+            sessions: Vec::new(),
+            greeting_donor: None,
+            session_donors: None,
+            profile_donor: None,
+            row_menu: None,
+            rename: None,
+            rename_committed: None,
         }
     }
 }
@@ -772,11 +1411,255 @@ impl AppInteractions {
     pub fn compose_native(&mut self, base_json: &str) -> Result<String, String> {
         self.compose_core(base_json)
     }
+
+    /// The v0 envelope parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_agent_list_native(&mut self, v0_json: &str, now_ms: f64) -> Result<u32, String> {
+        self.apply_agent_list_core(v0_json, now_ms)
+    }
+
+    /// The conversation envelope parse with plain error text.
+    pub fn apply_conversation_native(&mut self, conversation_json: &str) -> Result<u32, String> {
+        self.apply_conversation_core(conversation_json)
+    }
 }
 
 // ── internal: state machine ─────────────────────────────────────────────────
 
 impl AppInteractions {
+    /// Update a sidebar row's status (and subtitle when given) by session
+    /// id — the session watch's own frames keep the active session's row
+    /// live (the list-watch frames interactive sessions only).
+    fn set_row_status(&mut self, session_id: &str, status: &str, subtitle: Option<String>) {
+        if let Some(row) = self.sessions.iter_mut().find(|row| row.id == session_id) {
+            row.status = status.to_string();
+            if let Some(subtitle) = subtitle {
+                if !subtitle.is_empty() {
+                    row.subtitle = subtitle;
+                }
+            }
+        }
+    }
+
+    /// Retitle a sidebar row by session id.
+    fn set_row_title(&mut self, session_id: &str, title: &str) {
+        if let Some(row) = self.sessions.iter_mut().find(|row| row.id == session_id) {
+            row.title = title.to_string();
+        }
+    }
+
+    // ── Round 7 internals: the row menu + the inline rename ──────────────
+
+    /// The rendered rows control (desktop), when active.
+    fn rows_control(&self) -> Option<&Control> {
+        let (index, control) = self
+            .spec
+            .controls
+            .iter()
+            .enumerate()
+            .find(|(_, c)| matches!(c.kind, Kind::Rows(_)))?;
+        if self.control_active(index) && !self.sessions.is_empty() {
+            Some(control)
+        } else {
+            None
+        }
+    }
+
+    /// The row index under a point, when a rendered row is there.
+    fn row_index_at(&self, x: f64, y: f64) -> Option<usize> {
+        let control = self.rows_control()?;
+        if !self.contains(control, x, y) {
+            return None;
+        }
+        let pitch = match control.kind {
+            Kind::Rows(pitch) => pitch,
+            _ => return None,
+        };
+        let index = ((y - control.y) / pitch).floor() as usize;
+        if index < self.sessions.len() {
+            Some(index)
+        } else {
+            None
+        }
+    }
+
+    /// The row menu's card rect, anchored at the press point and clamped
+    /// inside the frame (and inside the sidebar's width band on desktop).
+    fn row_menu_box(&self) -> (f64, f64, f64, f64) {
+        let width = 140.0;
+        let height = ROW_MENU_OPTIONS.len() as f64 * MENU_ROW_HEIGHT + 12.0;
+        let Some(menu) = &self.row_menu else {
+            return (0.0, 0.0, width, height);
+        };
+        let sidebar = self.spec.sidebar_width;
+        let max_x = if sidebar > 0.0 {
+            (sidebar - width - 8.0).max(8.0)
+        } else {
+            (self.spec.width - width - 8.0).max(8.0)
+        };
+        let x = menu.anchor.0.clamp(8.0, max_x);
+        let y = menu
+            .anchor
+            .1
+            .clamp(8.0, (self.spec.height - height - 8.0).max(8.0));
+        (x, y, width, height)
+    }
+
+    /// The row menu's option rects (frame coordinates).
+    fn row_menu_option_rects(&self) -> Vec<(String, f64, f64, f64, f64)> {
+        let (bx, by, bw, _) = self.row_menu_box();
+        ROW_MENU_OPTIONS
+            .iter()
+            .enumerate()
+            .map(|(i, option)| {
+                (
+                    option.to_string(),
+                    bx,
+                    by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    bw,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
+    }
+
+    fn row_menu_option_at(&self, x: f64, y: f64) -> Option<String> {
+        self.row_menu_option_rects()
+            .into_iter()
+            .find(|(_, ox, oy, ow, oh)| x >= *ox && x <= ox + ow && y >= *oy && y <= oy + oh)
+            .map(|(label, _, _, _, _)| label)
+    }
+
+    /// The row menu options with rects, for ui_state (harness clicks).
+    fn row_menu_options_json(&self) -> Vec<Value> {
+        self.row_menu_option_rects()
+            .into_iter()
+            .map(|(label, x, y, w, h)| json!({"label": label, "x": x, "y": y, "width": w, "height": h}))
+            .collect()
+    }
+
+    /// Execute one row menu option: Rename opens the inline edit seeded
+    /// with the row's current title; Delete emits the delete intent (the
+    /// row stays until the authoritative refetch repaints — a failed
+    /// delete must not vanish it).
+    fn execute_row_menu_option(&mut self, option: &str) {
+        let Some(menu) = self.row_menu.take() else {
+            return;
+        };
+        let id = menu.session_id;
+        match option {
+            "Rename" => {
+                let draft = self
+                    .sessions
+                    .iter()
+                    .find(|row| row.id == id)
+                    .map(|row| row.title.clone())
+                    .unwrap_or_default();
+                self.rename = Some(RenameEdit {
+                    session_id: id.clone(),
+                    draft,
+                });
+                self.focus = true;
+                self.caret_on = true;
+                self.last_action = format!("row-menu-select:{id}:Rename");
+            }
+            "Delete" => {
+                self.last_action = format!("row-menu-select:{id}:Delete");
+            }
+            _ => {
+                self.last_action = "row-menu-close".to_string();
+            }
+        }
+    }
+
+    /// The rect of the row being renamed (the edit card's slot), from the
+    /// compiled donors when present, else the control geometry.
+    fn rename_row_rect(&self) -> Option<(f64, f64, f64, f64)> {
+        let rename = self.rename.as_ref()?;
+        let index = self
+            .sessions
+            .iter()
+            .position(|row| row.id == rename.session_id)?;
+        if let Some(donors) = &self.session_donors {
+            let y = donors.first_title_y + index as f64 * donors.pitch;
+            let width = (donors.dot_center.0 - 26.0).max(40.0);
+            let title_x = match &donors.title {
+                SceneNode::Text { x, .. } => *x,
+                _ => 18.0,
+            };
+            return Some((title_x, y - 5.0, width, 28.0));
+        }
+        let control = self.rows_control()?;
+        let pitch = match control.kind {
+            Kind::Rows(pitch) => pitch,
+            _ => 29.0,
+        };
+        Some((18.0, control.y + index as f64 * pitch - 5.0, 200.0, 28.0))
+    }
+
+    /// The portable core behind `apply_conversation` (String errors).
+    fn apply_conversation_core(&mut self, conversation_json: &str) -> Result<u32, String> {
+        let value: Value = serde_json::from_str(conversation_json)
+            .map_err(|err| format!("invalid conversation envelope: {err}"))?;
+        let data = value
+            .get("data")
+            .ok_or_else(|| "conversation envelope has no data object".to_string())?;
+        let id = data
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| "conversation envelope has no session id".to_string())?
+            .to_string();
+        let messages = data
+            .get("messages")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "conversation envelope has no messages array".to_string())?;
+        let thread: Vec<ThreadMessage> =
+            messages.iter().filter_map(wire_message_to_thread).collect();
+        let painted = thread.len() as u32;
+        self.bind_session(id.clone());
+        if let Some(status) = data.get("status").and_then(Value::as_str) {
+            self.session_status = Some(status.to_string());
+        }
+        if let Some(title) = data.get("title").and_then(Value::as_str) {
+            self.set_row_title(&id, title);
+        }
+        self.thread = thread;
+        Ok(painted)
+    }
+
+    /// The portable core behind `apply_agent_list` (String errors).
+    fn apply_agent_list_core(&mut self, v0_json: &str, now_ms: f64) -> Result<u32, String> {
+        let parsed = parse_agent_rows(v0_json)?;
+        let count = parsed.len() as u32;
+        self.sessions = parsed
+            .into_iter()
+            .map(|agent| SessionRow {
+                id: agent.id,
+                title: agent
+                    .title
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| "New session".to_string()),
+                status: agent.status,
+                subtitle: agent
+                    .updated_at
+                    .as_deref()
+                    .map(|at| relative_time_from_ms(at, now_ms))
+                    .unwrap_or_default(),
+            })
+            .collect();
+        // Round 7: a fresh list is the new truth — the last rename commit
+        // is consumed, and an open menu for a session that vanished closes.
+        self.rename_committed = None;
+        if let Some(menu) = &self.row_menu {
+            if !self.sessions.iter().any(|row| row.id == menu.session_id) {
+                self.row_menu = None;
+            }
+        }
+        Ok(count)
+    }
+
     fn outcome(&self, executed: u32) -> TapOutcome {
         TapOutcome {
             executed,
@@ -918,7 +1801,9 @@ impl AppInteractions {
                 self.ring = Some(index);
                 self.last_action = format!("select:{}", control.id);
                 if control.id == "new-session" {
-                    self.thread.clear();
+                    // Round 5 (core use): New Session unbinds the active
+                    // session and clears the thread + status too.
+                    self.begin_new_session();
                     self.text = String::new();
                     self.focus = true;
                 }
@@ -983,24 +1868,13 @@ impl AppInteractions {
         let text_width = column_w - BUBBLE_PADDING_X;
 
         // The display strings first (the measure pass needs &mut self,
-        // so the thread borrow must end before it).
+        // so the thread borrow must end before it). Round 5 (core use):
+        // real transcripts render the message text itself — the demo-era
+        // "You: / Nomic:" prefixes are gone.
         let displays: Vec<(String, &'static str)> = self
             .thread
             .iter()
-            .map(|message| {
-                (
-                    format!(
-                        "{}: {}",
-                        if message.role == "user" {
-                            "You"
-                        } else {
-                            "Nomic"
-                        },
-                        message.text
-                    ),
-                    message.role,
-                )
-            })
+            .map(|message| (message.text.clone(), message.role))
             .collect();
         let mut sized: Vec<(f64, String, &'static str)> = Vec::new();
         for (display, role) in displays {
@@ -1309,6 +2183,211 @@ impl AppInteractions {
                 Z_OVERLAY + 14,
                 Some(w - BUBBLE_PADDING_X),
             ));
+        }
+
+        // Phase 1 (PLT-4026): the woven welcome — the docs-session name
+        // inside the COMPILED welcome copy, rendered through the compiled
+        // donor node itself (same position, size, weight, ink; only the
+        // text changed).
+        if let (Some(name), Some(donor)) = (self.greeting.clone(), self.greeting_donor.clone()) {
+            if !name.is_empty() {
+                if let SceneNode::Text { .. } = donor {
+                    nodes.push(clone_text_node(
+                        &donor,
+                        woven_greeting(&name),
+                        None,
+                        None,
+                        None,
+                        Z_OVERLAY + 40,
+                    ));
+                }
+            }
+        }
+
+        // Phase 1 (PLT-4026): the real Past-sessions rows — v0 list_agents
+        // data rendered through the compiled DESKTOP sidebar row donors:
+        // donor-cloned titles at the compiled positions (first painted row
+        // y, compiled pitch), the compiled "1m"-style timestamps
+        // right-aligned to the compiled edge, and status dots at the
+        // compiled dot positions. Capacity caps at the painted region's
+        // rows — the compile is the layout.
+        if let (Some(donors), false) = (self.session_donors.clone(), self.sessions.is_empty()) {
+            let rows_to_paint: Vec<(usize, SessionRow)> = self
+                .sessions
+                .clone()
+                .into_iter()
+                .enumerate()
+                .take(donors.capacity)
+                .collect();
+            let stamp_donor_text = match &donors.stamp {
+                SceneNode::Text { text, .. } => text.clone(),
+                _ => String::new(),
+            };
+            let stamp_donor_x = match &donors.stamp {
+                SceneNode::Text { x, .. } => *x,
+                _ => 18.0,
+            };
+            let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
+            for (index, row) in rows_to_paint {
+                let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                // Title: the donor's own style, real text, clamped before
+                // the dot column.
+                let max_title_width = Some((donors.dot_center.0 - 26.0).max(40.0));
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    row.title.clone(),
+                    None,
+                    Some(row_y),
+                    max_title_width,
+                    Z_OVERLAY + 41,
+                ));
+                // Round 4 — the Figma either/or: a row paints EITHER a
+                // status dot OR a relative-time stamp, never both. LIVE
+                // statuses (waiting/running/awaiting_tool) paint the dot —
+                // what the session is doing now is the information; terminal
+                // statuses paint the compiled "1m"-style stamp right-aligned
+                // to the compiled edge — when it finished is the information.
+                let live = matches!(row.status.as_str(), "waiting" | "running" | "awaiting_tool");
+                if live {
+                    nodes.push(SceneNode::Circle {
+                        cx: donors.dot_center.0,
+                        cy: row_y + donors.dot_center.1,
+                        radius: donors.dot_radius,
+                        fill_rgba: status_dot_color(&row.status),
+                        stroke_rgba: Rgba::TRANSPARENT,
+                        stroke_width: 0.0,
+                        stroke_align: StrokeAlign::Inside,
+                        z_index: Z_OVERLAY + 43,
+                    });
+                } else if !row.subtitle.is_empty() {
+                    // Timestamp: the donor's own style, the compiled copy
+                    // ("1m"-style), right-aligned to the compiled edge.
+                    let stamp_width = self.measure_width(&row.subtitle).max(1.0);
+                    nodes.push(clone_text_node(
+                        &donors.stamp,
+                        row.subtitle.clone(),
+                        Some((stamp_right_x - stamp_width).max(18.0)),
+                        Some(row_y),
+                        None,
+                        Z_OVERLAY + 42,
+                    ));
+                }
+            }
+        }
+
+        // Phase 1 (PLT-4026): the woven profile name — the docs-session
+        // display name in the compiled profile strip's own node (plain
+        // name, not the woven welcome copy; desktop only — the mobile
+        // compile has no profile strip).
+        if let (Some(name), Some(donor)) = (self.greeting.clone(), self.profile_donor.clone()) {
+            if !name.is_empty() && matches!(donor, SceneNode::Text { .. }) {
+                nodes.push(clone_text_node(
+                    &donor,
+                    name,
+                    None,
+                    None,
+                    None,
+                    Z_OVERLAY + 44,
+                ));
+            }
+        }
+
+        // Round 7 (PLT-4026): the minimal row menu — the same card idiom
+        // as the app's other menus (shadow + white rounded card + option
+        // rows), small, anchored at the long-press point. It paints above
+        // the row band so the either/or right-edge contract is untouched.
+        if self.row_menu.is_some() {
+            let (bx, by, bw, bh) = self.row_menu_box();
+            nodes.push(SceneNode::Shadow {
+                x: bx,
+                y: by,
+                width: bw,
+                height: bh,
+                radius: 10.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: Z_OVERLAY + 45,
+            });
+            nodes.push(rounded(
+                bx,
+                by,
+                bw,
+                bh,
+                10.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_OVERLAY + 46,
+            ));
+            for (label, ox, oy, ow, _) in self.row_menu_option_rects() {
+                nodes.push(text_node(
+                    &label,
+                    ox + 16.0,
+                    oy + 7.0,
+                    BUBBLE_FONT,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 47,
+                    Some(ow - 32.0),
+                ));
+            }
+        }
+
+        // Round 7: the inline rename — an edit card over the row's title
+        // slot, the draft in the row title donor's own style, a caret at
+        // the draft's end while focused (the hidden native input types).
+        if let Some(rename) = self.rename.clone() {
+            if let Some((ex, ey, ew, eh)) = self.rename_row_rect() {
+                nodes.push(rounded(
+                    ex,
+                    ey,
+                    ew,
+                    eh,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 48,
+                ));
+                if let Some(donors) = self.session_donors.clone() {
+                    nodes.push(clone_text_node(
+                        &donors.title,
+                        rename.draft.clone(),
+                        Some(ex),
+                        Some(ey + 5.0),
+                        Some(ew - 12.0),
+                        Z_OVERLAY + 49,
+                    ));
+                } else {
+                    nodes.push(text_node(
+                        &rename.draft,
+                        ex + 8.0,
+                        ey + 6.0,
+                        BUBBLE_FONT,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 49,
+                        Some(ew - 16.0),
+                    ));
+                }
+                if self.focus && self.caret_on {
+                    let advance = if rename.draft.is_empty() {
+                        0.0
+                    } else {
+                        self.measure_width(&rename.draft)
+                    };
+                    let caret_x = (ex + 8.0 + advance).min(ex + ew - 6.0);
+                    nodes.push(SceneNode::Rect {
+                        x: caret_x,
+                        y: ey + 6.0,
+                        width: 2.0,
+                        height: eh - 12.0,
+                        color_rgba: COLOR_TEXT,
+                        z_index: Z_OVERLAY + 50,
+                    });
+                }
+            }
         }
 
         nodes
@@ -1622,4 +2701,389 @@ fn centered_text(
         box_width_px: Some(w),
         box_height_px: Some(h),
     }
+}
+
+// ── Phase 1 (PLT-4026): the data-layer helpers ──────────────────────────────
+
+/// One adopted v0 `list_agents` row, pre-subtitle.
+struct ParsedAgent {
+    id: String,
+    title: Option<String>,
+    status: String,
+    updated_at: Option<String>,
+}
+
+/// Parse the v0 `list_agents` cursor envelope
+/// (`{data: [{id, status, title, updatedAt}], nextCursor}`). Rows without an
+/// id are skipped; `data` must be an array or the envelope is rejected
+/// wholesale (adopting nothing).
+fn parse_agent_rows(v0_json: &str) -> Result<Vec<ParsedAgent>, String> {
+    let value: Value =
+        serde_json::from_str(v0_json).map_err(|err| format!("invalid v0 envelope: {err}"))?;
+    let rows = value
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "list_agents envelope has no data array".to_string())?;
+    let mut agents: Vec<ParsedAgent> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(id) = row.get("id").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if id.is_empty() {
+            continue;
+        }
+        agents.push(ParsedAgent {
+            id: id.to_string(),
+            title: row.get("title").and_then(Value::as_str).map(str::to_string),
+            status: row
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("finished")
+                .to_string(),
+            updated_at: row
+                .get("updatedAt")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        });
+    }
+    Ok(agents)
+}
+
+/// The session status dot palette (the sidebar's status-dot language):
+/// waiting amber, running blue, awaiting_tool purple, finished green,
+/// stopped slate, failed red; unknown statuses read as slate.
+fn status_dot_color(status: &str) -> Rgba {
+    match status {
+        "waiting" => Rgba(245, 158, 11, 255),
+        "running" => Rgba(59, 130, 246, 255),
+        "awaiting_tool" => Rgba(167, 139, 250, 255),
+        "finished" => Rgba(34, 197, 94, 255),
+        "failed" => Rgba(239, 68, 68, 255),
+        _ => Rgba(148, 163, 184, 255),
+    }
+}
+
+/// Clone a compiled text donor with new content — the compiled styling
+/// (position, size, weight, ink, tracking, boxes) rides through unchanged;
+/// only the text (and any explicit x/y/max-width overrides) change. This
+/// is how real data renders "in the Figma frames": the donor IS the frame.
+fn clone_text_node(
+    donor: &SceneNode,
+    text: String,
+    x_override: Option<f64>,
+    y_override: Option<f64>,
+    max_width: Option<f64>,
+    z: i64,
+) -> SceneNode {
+    match donor {
+        SceneNode::Text {
+            x,
+            y,
+            font_family,
+            font_size_px,
+            color_rgba,
+            max_width_px,
+            rotation_deg,
+            line_height_px,
+            letter_spacing_px,
+            font_weight,
+            align_horizontal,
+            align_vertical,
+            ..
+        } => SceneNode::Text {
+            text,
+            x: x_override.unwrap_or(*x),
+            y: y_override.unwrap_or(*y),
+            font_family: font_family.clone(),
+            font_size_px: *font_size_px,
+            color_rgba: *color_rgba,
+            z_index: z,
+            max_width_px: max_width.or(*max_width_px),
+            rotation_deg: *rotation_deg,
+            cache_key: None,
+            line_height_px: *line_height_px,
+            letter_spacing_px: *letter_spacing_px,
+            font_weight: *font_weight,
+            align_horizontal: *align_horizontal,
+            align_vertical: *align_vertical,
+            // The donor's boxes are fit to the DONOR's text ("1m" -> a
+            // 19px clip); new text must never inherit that clip (round 3:
+            // the stamps painted as just "h" without this).
+            box_width_px: None,
+            box_height_px: None,
+        },
+        // Fail closed: a non-text donor never fabricates a node.
+        other => other.clone(),
+    }
+}
+
+/// Whether two scene nodes are the same painted node (byte-level equality —
+/// the mask identifies donors by identity, not geometry).
+fn same_node(a: &SceneNode, b: &SceneNode) -> bool {
+    a == b
+}
+
+/// The profile strip's top edge: the wide rect/shadow band near the frame
+/// bottom (the compiled sidebar's profile row). None when the compile has
+/// no profile strip — the mobile frame, for instance.
+fn profile_strip_top(nodes: &[SceneNode], sidebar_width: f64, frame_height: f64) -> Option<f64> {
+    nodes
+        .iter()
+        .filter_map(|node| match node {
+            SceneNode::Rect { x, y, width, .. }
+            | SceneNode::RoundedRect { x, y, width, .. }
+            | SceneNode::Shadow { x, y, width, .. }
+                if *x <= 1.0 && *width >= sidebar_width * 0.9 && *y >= frame_height - 100.0 =>
+            {
+                Some(*y)
+            }
+            _ => None,
+        })
+        .fold(None::<f64>, |acc, y| match acc {
+            Some(min) if min <= y => Some(min),
+            _ => Some(y),
+        })
+}
+
+/// The compiled profile NAME donor: the text node inside the profile
+/// strip (the wide bottom band), within the sidebar column. None when
+/// the compile has no profile strip.
+fn capture_profile_donor(
+    nodes: &[SceneNode],
+    sidebar_width: f64,
+    frame_height: f64,
+) -> Option<SceneNode> {
+    let profile_top = profile_strip_top(nodes, sidebar_width, frame_height)?;
+    nodes
+        .iter()
+        .find(|node| match node {
+            SceneNode::Text { x, y, .. } => {
+                *x < sidebar_width && *y >= profile_top && *y < frame_height
+            }
+            _ => false,
+        })
+        .cloned()
+}
+
+/// Capture the compiled Past-sessions row donors from a base frame's
+/// sidebar: anchored on the compiled "Past sessions" label, the painted
+/// row titles (x at the label's column), the right-aligned timestamps
+/// (muted ink, right of the titles), and the small status-dot images.
+/// The rows stop where the PROFILE STRIP begins (round 3: the unbounded
+/// sweep masked the profile avatar, chevron, and bell as row dots). Fail
+/// closed: a frame without the compiled label or rows yields None.
+fn capture_session_donors(
+    nodes: &[SceneNode],
+    sidebar_width: f64,
+    frame_height: f64,
+) -> Option<SessionRowDonors> {
+    let label_y = nodes.iter().find_map(|node| match node {
+        SceneNode::Text { text, y, .. } if text == PAST_SESSIONS_LABEL => Some(*y),
+        _ => None,
+    })?;
+    if sidebar_width <= 0.0 {
+        return None;
+    }
+    let profile_top = profile_strip_top(nodes, sidebar_width, frame_height);
+    let in_rows = |node: &SceneNode| -> bool {
+        node_bbox(node)
+            .map(|(x, y, _w, _h)| {
+                x < sidebar_width
+                    && y > label_y + 8.0
+                    && profile_top.map(|top| y < top - 8.0).unwrap_or(true)
+            })
+            .unwrap_or(false)
+    };
+    let mut titles: Vec<&SceneNode> = Vec::new();
+    let mut stamps: Vec<&SceneNode> = Vec::new();
+    let mut dots: Vec<&SceneNode> = Vec::new();
+    for node in nodes.iter() {
+        if !in_rows(node) {
+            continue;
+        }
+        match node {
+            SceneNode::Text { x, color_rgba, .. } => {
+                // Row titles sit at the label's column; timestamps sit
+                // right of them in the compiled muted ink.
+                let muted = color_rgba.0 == 46 && color_rgba.1 == 52 && color_rgba.2 == 48;
+                if *x <= 30.0 {
+                    titles.push(node);
+                } else if muted && *x >= 150.0 {
+                    stamps.push(node);
+                }
+            }
+            SceneNode::Image {
+                width,
+                height,
+                // Status dots are the small images of the row cluster (the
+                // pinned icons and the avatar sit outside it).
+                ..
+            } if *width <= 20.0 && *height <= 20.0 => {
+                dots.push(node);
+            }
+            _ => {}
+        }
+    }
+    let first_title = titles.first().map(|node| (*node).clone())?;
+    let stamp = stamps.first().map(|node| (*node).clone())?;
+    let first_title_y = match &first_title {
+        SceneNode::Text { y, .. } => *y,
+        _ => return None,
+    };
+    let pitch = titles
+        .get(1)
+        .and_then(|node| match node {
+            SceneNode::Text { y, .. } => Some(*y - first_title_y),
+            _ => None,
+        })
+        .map(|delta| delta.max(8.0))
+        .unwrap_or(29.0);
+    let last_title_y = titles.last().and_then(|node| match node {
+        SceneNode::Text { y, .. } => Some(*y),
+        _ => None,
+    })?;
+    let capacity = (((last_title_y - first_title_y) / pitch) as usize + 1).max(1);
+    // The compiled dot position: center of the first small dot image, as a
+    // (cx, y-offset-from-row-title) pair.
+    let dot_center = dots.first().and_then(|dot| match dot {
+        SceneNode::Image {
+            x,
+            y,
+            width,
+            height,
+            ..
+        } => Some((x + width / 2.0, y + height / 2.0 - first_title_y)),
+        _ => None,
+    })?;
+    let dot_radius = dots
+        .first()
+        .and_then(|dot| match dot {
+            SceneNode::Image { width, height, .. } => Some(width.min(*height) / 2.0),
+            _ => None,
+        })
+        .unwrap_or(3.33);
+    let masked = titles
+        .into_iter()
+        .chain(stamps)
+        .chain(dots)
+        .cloned()
+        .collect();
+    Some(SessionRowDonors {
+        title: first_title,
+        stamp,
+        masked,
+        first_title_y,
+        pitch,
+        capacity,
+        dot_center,
+        dot_radius,
+    })
+}
+
+/// Days since the Unix epoch for a civil date (Howard Hinnant's
+/// `days_from_civil`) — no chrono dependency, no panics.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let month_index = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// Parse a UTC ISO-8601 timestamp ("2026-12-14T03:18:53.585Z") to epoch
+/// milliseconds. Anything unparseable yields None (callers render no
+/// subtitle rather than a wrong one); offsets other than `Z` are treated
+/// as UTC — the v0 API always emits UTC `Z` timestamps.
+fn iso8601_to_epoch_ms(text: &str) -> Option<f64> {
+    let text = text.trim();
+    if text.len() < 19 {
+        return None;
+    }
+    let year: i64 = text.get(0..4)?.parse().ok()?;
+    let month: i64 = text.get(5..7)?.parse().ok()?;
+    let day: i64 = text.get(8..10)?.parse().ok()?;
+    let hour: i64 = text.get(11..13)?.parse().ok()?;
+    let minute: i64 = text.get(14..16)?.parse().ok()?;
+    let second: i64 = text.get(17..19)?.parse().ok()?;
+    let mut milliseconds: i64 = 0;
+    if text.get(19..20) == Some(".") {
+        let fraction: String = text[20..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        let padded = format!("{fraction:0<3}");
+        milliseconds = padded.get(0..3)?.parse().ok()?;
+    }
+    let seconds = days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second;
+    Some((seconds * 1_000 + milliseconds) as f64)
+}
+
+/// The compiled timestamp copy ("1m", "10m", "1h", "3d", "1w", "1mo",
+/// "1y" — the Past sessions column's own vocabulary; no "ago"). Ages
+/// under a minute clamp to the compiled granularity's floor.
+fn relative_time_from_ms(updated_at: &str, now_ms: f64) -> String {
+    let Some(then_ms) = iso8601_to_epoch_ms(updated_at) else {
+        return String::new();
+    };
+    let age_seconds = ((now_ms - then_ms) / 1_000.0).max(0.0) as i64;
+    if age_seconds < 60 {
+        "1m".to_string()
+    } else if age_seconds < 3_600 {
+        format!("{}m", age_seconds / 60)
+    } else if age_seconds < 86_400 {
+        format!("{}h", age_seconds / 3_600)
+    } else if age_seconds < 7 * 86_400 {
+        format!("{}d", age_seconds / 86_400)
+    } else if age_seconds < 30 * 86_400 {
+        format!("{}w", age_seconds / (7 * 86_400))
+    } else if age_seconds < 365 * 86_400 {
+        format!("{}mo", age_seconds / (30 * 86_400))
+    } else {
+        format!("{}y", age_seconds / (365 * 86_400))
+    }
+}
+
+// ── Round 5 (core use): the wire message reader ──────────────────────────────
+
+/// Read one wire message (v0 `get_conversation` shape: flat
+/// `{id, type, text}`; watch `session.message` shape: registry payload
+/// `{id, data: {type, response | text | delta}}`) into a thread row.
+/// User rows paint as "user"; assistant, agent.response, and narration
+/// paint as "assistant" (the v0 conversation contract returns narration
+/// as assistant text when nothing else was written); thinking, tool,
+/// compaction, and unknown kinds are skipped — no invented rendering.
+fn wire_message_to_thread(message: &Value) -> Option<ThreadMessage> {
+    let kind = message.get("type").and_then(Value::as_str).or_else(|| {
+        message
+            .get("data")
+            .and_then(|data| data.get("type"))
+            .and_then(Value::as_str)
+    })?;
+    let role: &str = match kind {
+        "user" => "user",
+        "assistant" | "agent.response" | "narration" => "assistant",
+        _ => return None,
+    };
+    let text = message
+        .get("text")
+        .or_else(|| message.get("response"))
+        .or_else(|| message.get("delta"))
+        .or_else(|| {
+            message.get("data").and_then(|data| {
+                data.get("text")
+                    .or_else(|| data.get("response"))
+                    .or_else(|| data.get("delta"))
+            })
+        })
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_default();
+    let id = message
+        .get("id")
+        .or_else(|| message.get("data").and_then(|d| d.get("id")))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Some(ThreadMessage { role, text, id })
 }
