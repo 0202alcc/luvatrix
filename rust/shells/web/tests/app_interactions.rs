@@ -2560,3 +2560,280 @@ fn the_either_or_contract_holds_while_the_row_menu_is_open() {
     }
     assert_eq!(dot_rows.len(), 1, "agent-1 (running) still paints its dot");
 }
+
+// ── Drive slice 1: the drive directory data layer ───────────────────────────
+// The bridge's readBrowserDirectory() output rides into the wasm state as the
+// unwrapped directory page — the React explorer's own read (the provider's
+// {status:'success', value} envelope, unwrapped by the bridge like React's
+// unwrapFilesystemResult): a {target, entries, nextCursor, ancestors,
+// driveSync} page whose rows are the BrowserFileEntry fields the Drive list
+// renders. The row STATUS is the provider's effectiveFileStatus derivation,
+// mirrored shell-side (see the drive row-status tests below).
+
+/// A folder's directory page — the fields the React rows render, in the
+/// server's own order (folders on top by the drive sort defaults).
+fn drive_page() -> String {
+    r#"{
+        "target": {
+            "id": "up-1", "name": "My Uploads", "kind": "directory",
+            "mimeType": "application/vnd.nomic-drive.integration-folder",
+            "path": "/", "parentId": null,
+            "capabilities": {"write": true, "admin": true}
+        },
+        "entries": [
+            {"id": "f-1", "name": "Sites", "kind": "directory",
+             "mimeType": "application/x-directory",
+             "contentUpdatedAt": "2026-12-10T10:00:00.000Z",
+             "path": "/Sites", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true}},
+            {"id": "f-2", "name": "Spec.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 48213,
+             "contentUpdatedAt": "2026-12-13T09:30:00.000Z",
+             "path": "/Spec.pdf", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true},
+             "indexing": {"memberships": ["CHUNK_V2"],
+                          "operations": [{"operation": "ProcessChunksV2",
+                                          "status": "READY", "message": null,
+                                          "updatedAt": "2026-12-13T09:31:00.000Z"}]},
+             "source": {"url": null, "ownerId": null,
+                        "uploader": {"id": "u-1", "name": "Alec",
+                                     "email": "alec@nomic.ai", "image": null}}},
+            {"id": "f-3", "name": "Notes.docx", "kind": "file",
+             "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+             "size": 1024,
+             "contentUpdatedAt": "2026-12-12T08:00:00.000Z",
+             "path": "/Notes.docx", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true},
+             "indexing": {"memberships": [], "operations": []}},
+            {"id": "f-4", "name": "Plan.dwg", "kind": "file",
+             "mimeType": "application/acad", "size": 8192,
+             "contentUpdatedAt": "2026-12-11T12:00:00.000Z",
+             "path": "/Plan.dwg", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true}},
+            {"id": "f-5", "name": "Bundle.zip", "kind": "file",
+             "mimeType": "application/zip", "size": 999,
+             "contentUpdatedAt": "2026-12-09T12:00:00.000Z",
+             "path": "/Bundle.zip", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true}},
+            {"id": "f-6", "name": "Broken.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 10,
+             "contentUpdatedAt": "2026-12-08T12:00:00.000Z",
+             "path": "/Broken.pdf", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true},
+             "indexing": {"memberships": [],
+                          "operations": [{"operation": "ProcessChunksV2",
+                                          "status": "FAILED",
+                                          "message": "{\"errorCode\":\"CORRUPT_FILE\"}",
+                                          "updatedAt": "2026-12-08T12:05:00.000Z"}]}},
+            {"id": "f-7", "name": "Late.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 11,
+             "contentUpdatedAt": "2026-12-08T12:00:00.000Z",
+             "path": "/Late.pdf", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true},
+             "indexing": {"memberships": [],
+                          "operations": [{"operation": "ProcessChunksV2",
+                                          "status": "FAILED", "message": null,
+                                          "updatedAt": "2026-12-08T12:05:00.000Z"}]}},
+            {"id": "f-8", "name": "Busy.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 12,
+             "contentUpdatedAt": "2026-12-08T12:00:00.000Z",
+             "path": "/Busy.pdf", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true},
+             "indexing": {"memberships": [],
+                          "operations": [{"operation": "ProcessChunksV2",
+                                          "status": "RUNNING", "message": null,
+                                          "updatedAt": "2026-12-08T12:05:00.000Z"}]}}
+        ],
+        "nextCursor": null,
+        "ancestors": [],
+        "driveSync": null
+    }"#
+    .to_string()
+}
+
+#[test]
+fn drive_directory_data_adopts_the_rows() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_drive_directory_native(&drive_page())
+        .expect("the directory page adopts");
+    assert_eq!(adopted, 8, "every renderable row adopts");
+    let s = state(&mut d);
+    let rows = s["driveRows"].as_array().expect("the published rows array");
+    assert_eq!(rows.len(), 8);
+    // The folder row: no status (folders carry no Status-column cell).
+    assert_eq!(rows[0]["id"], "f-1");
+    assert_eq!(rows[0]["name"], "Sites");
+    assert_eq!(rows[0]["kind"], "directory");
+    assert!(
+        rows[0]["status"].is_null(),
+        "a folder paints no status, like React's Status column"
+    );
+    // The indexed pdf row: the full field set the React row renders.
+    assert_eq!(rows[1]["id"], "f-2");
+    assert_eq!(rows[1]["kind"], "file");
+    assert_eq!(rows[1]["mimeType"], "application/pdf");
+    assert_eq!(rows[1]["size"], 48213);
+    assert_eq!(rows[1]["updatedAt"], "2026-12-13T09:30:00.000Z");
+    assert_eq!(rows[1]["path"], "/Spec.pdf");
+    assert_eq!(rows[1]["canWrite"], true);
+    assert_eq!(rows[1]["creator"], "Alec");
+    assert_eq!(
+        rows[1]["status"], "indexed",
+        "CHUNK_V2 membership is the UI's Indexed status"
+    );
+    // The docx row with no indexing yet: not-indexed is DATA (React's
+    // "Not indexed" circle), never absence.
+    assert_eq!(rows[2]["status"], "not-indexed");
+    // The DWG row: CAD shows the badge too (React's list badge ops), and
+    // with no operations it reads not-indexed.
+    assert_eq!(rows[3]["status"], "not-indexed");
+    // The zip row: a type agents can't open or attach has NO status.
+    assert!(rows[4]["status"].is_null());
+    // The failed-with-unopenable-code row: React's "Can't open" X.
+    assert_eq!(rows[5]["status"], "unopenable");
+    // A plain FAILED op: still usable, only its indexing failed.
+    assert_eq!(rows[6]["status"], "failed");
+    // A RUNNING op: indexing in flight.
+    assert_eq!(rows[7]["status"], "indexing");
+    // The page's own target (the folder the page sits in).
+    let target = &s["driveTarget"];
+    assert_eq!(target["id"], "up-1");
+    assert_eq!(target["name"], "My Uploads");
+    assert_eq!(target["kind"], "directory");
+    assert_eq!(target["path"], "/");
+}
+
+#[test]
+fn drive_directory_data_skips_unrenderable_rows_and_keeps_the_rest() {
+    let mut d = desktop();
+    let json = r#"{
+        "target": {"id": "t-1", "name": "Root", "kind": "directory", "path": "/"},
+        "entries": [
+            {"name": "No id", "kind": "file"},
+            {"id": "f-ok", "name": "Good row", "kind": "file"},
+            {"id": "f-kind", "name": "Bad kind", "kind": "symlink"},
+            {"id": "f-noname", "kind": "file"}
+        ],
+        "nextCursor": null
+    }"#
+    .to_string();
+    let adopted = d
+        .apply_drive_directory_native(&json)
+        .expect("the page itself parses");
+    assert_eq!(
+        adopted, 1,
+        "rows without an id, a name, or a file/directory kind never render"
+    );
+    let s = state(&mut d);
+    let rows = s["driveRows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], "f-ok");
+}
+
+#[test]
+fn drive_directory_data_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    assert!(d.apply_drive_directory_native("{ not json").is_err());
+    assert!(d.apply_drive_directory_native("[]").is_err());
+    assert!(
+        d.apply_drive_directory_native(r#"{"target": null}"#)
+            .is_err(),
+        "a page without its entries array is not a directory page"
+    );
+    assert!(
+        d.apply_drive_directory_native(r#"{"entries": {}}"#)
+            .is_err(),
+        "entries must be an array"
+    );
+    let s = state(&mut d);
+    assert!(
+        s["driveRows"].as_array().unwrap().is_empty(),
+        "a rejected envelope adopts nothing"
+    );
+}
+
+#[test]
+fn drive_directory_data_adopting_an_empty_page_clears_the_rows() {
+    let mut d = desktop();
+    d.apply_drive_directory_native(&drive_page())
+        .expect("the first page adopts");
+    let json = r#"{"target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"}, "entries": [], "nextCursor": null}"#;
+    let adopted = d
+        .apply_drive_directory_native(json)
+        .expect("an empty page is a valid page");
+    assert_eq!(adopted, 0);
+    let s = state(&mut d);
+    assert!(
+        s["driveRows"].as_array().unwrap().is_empty(),
+        "the fresh page is the new truth: an emptied folder leaves the list"
+    );
+    assert_eq!(s["driveTarget"]["name"], "My Uploads");
+}
+
+#[test]
+fn drive_directory_data_publishes_breadcrumbs_and_cursor_and_sync() {
+    let mut d = desktop();
+    let json = r#"{
+        "target": {"id": "f-1", "name": "Sites", "kind": "directory", "path": "/Sites"},
+        "entries": [],
+        "nextCursor": "c-9",
+        "ancestors": [
+            {"id": "up-1", "name": "My Uploads", "path": "/"},
+            {"id": "f-1", "name": "Sites", "path": "/Sites"}
+        ],
+        "driveSync": {"phase": "syncing",
+                      "currentCrawlStartedAt": "2026-12-14T10:00:00.000Z",
+                      "lastCrawlFinishedAt": null}
+    }"#
+    .to_string();
+    d.apply_drive_directory_native(&json)
+        .expect("the folder page adopts");
+    let s = state(&mut d);
+    let ancestors = s["driveAncestors"]
+        .as_array()
+        .expect("the published ancestors array");
+    assert_eq!(ancestors.len(), 2);
+    assert_eq!(ancestors[0]["name"], "My Uploads");
+    assert_eq!(ancestors[1]["path"], "/Sites");
+    assert_eq!(s["driveNextCursor"], "c-9");
+    assert_eq!(s["driveSync"]["phase"], "syncing");
+}
+
+#[test]
+fn drive_directory_data_leaves_the_at_rest_frame_untouched() {
+    // Drive slice 1: adopting the directory page is a DATA-layer change —
+    // until the drive surface paints, the at-rest frame must stay
+    // byte-identical on both frames (the sessions/tags data-layer
+    // invariant).
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+            .as_array()
+            .unwrap()
+            .clone();
+        ix.apply_drive_directory_native(&drive_page())
+            .expect("the directory page adopts");
+        let composed_frame = ix.compose(base.clone()).expect("compose at rest");
+        let after = composed_nodes(&composed_frame);
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "{frame}: no overlays and no surgery at rest with drive data present"
+        );
+        assert_eq!(ix.overlay_nodes_json(), "[]");
+        for (composed, base) in after.iter().zip(before.iter()) {
+            assert_eq!(
+                &canonical_node(composed),
+                &canonical_node(base),
+                "{frame}: every at-rest node is the base node unchanged"
+            );
+        }
+    }
+}

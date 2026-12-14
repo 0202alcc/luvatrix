@@ -527,6 +527,17 @@ pub struct AppInteractions {
     /// Round 7: the last committed rename (id, title) — the glue's one
     /// observable for the server call. Cleared by the next list adopt.
     rename_committed: Option<(String, String)>,
+    /// Drive slice 1: the explorer's current directory page (the bridge's
+    /// `readBrowserDirectory()` output, the React explorer's own read):
+    /// the page's target (the folder the page sits in), its rows, the
+    /// breadcrumb trail, the pagination cursor, and the drive sync
+    /// summary. State first; the paint follows (desktop first, like the
+    /// sessions rows).
+    drive_target: Option<DriveEntry>,
+    drive_rows: Vec<DriveRow>,
+    drive_ancestors: Vec<DriveBreadcrumb>,
+    drive_next_cursor: Option<String>,
+    drive_sync: Option<DriveSync>,
 }
 
 #[wasm_bindgen]
@@ -850,6 +861,81 @@ impl AppInteractions {
                     "subtitle": s.subtitle,
                 }))
                 .collect::<Vec<_>>(),
+            // Drive slice 1: the explorer's directory page (the bridge's
+            // readBrowserDirectory output — the page's target folder, its
+            // rows in server order, the breadcrumb trail, the pagination
+            // cursor, and the drive sync summary).
+            "driveTarget": match &self.drive_target {
+                Some(target) => json!({
+                    "id": target.id,
+                    "name": target.name,
+                    "kind": match target.kind {
+                        DriveKind::Directory => "directory",
+                        DriveKind::File => "file",
+                    },
+                    "path": target.path,
+                }),
+                None => Value::Null,
+            },
+            "driveRows": self
+                .drive_rows
+                .iter()
+                .map(|row| {
+                    let mut json = json!({
+                        "id": row.id,
+                        "name": row.name,
+                        "kind": match row.kind {
+                            DriveKind::Directory => "directory",
+                            DriveKind::File => "file",
+                        },
+                        "canWrite": row.can_write,
+                    });
+                    // Absence stays absence: a field the entry shape
+                    // carried publishes, one it didn't never invents.
+                    if let Some(mime) = &row.mime_type {
+                        json["mimeType"] = Value::from(mime.clone());
+                    }
+                    if let Some(size) = row.size {
+                        json["size"] = Value::from(size);
+                    }
+                    if let Some(at) = &row.updated_at {
+                        json["updatedAt"] = Value::from(at.clone());
+                    }
+                    if let Some(path) = &row.path {
+                        json["path"] = Value::from(path.clone());
+                    }
+                    if let Some(parent) = &row.parent_id {
+                        json["parentId"] = Value::from(parent.clone());
+                    }
+                    if let Some(creator) = &row.creator {
+                        json["creator"] = Value::from(creator.clone());
+                    }
+                    if let Some(service) = &row.source_service {
+                        json["source"] = Value::from(service.clone());
+                    }
+                    if let Some(status) = row.status {
+                        json["status"] = Value::from(status.as_str());
+                    }
+                    json
+                })
+                .collect::<Vec<_>>(),
+            "driveAncestors": self
+                .drive_ancestors
+                .iter()
+                .map(|crumb| json!({
+                    "id": crumb.id,
+                    "name": crumb.name,
+                    "path": crumb.path,
+                }))
+                .collect::<Vec<_>>(),
+            "driveNextCursor": match &self.drive_next_cursor {
+                Some(cursor) => Value::from(cursor.clone()),
+                None => Value::Null,
+            },
+            "driveSync": match &self.drive_sync {
+                Some(sync) => json!({ "phase": sync.phase }),
+                None => Value::Null,
+            },
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
             "rowMenu": match &self.row_menu {
                 Some(menu) => json!({
@@ -923,6 +1009,17 @@ impl AppInteractions {
     /// past-session rows. A malformed envelope adopts nothing and errors.
     pub fn apply_agent_list(&mut self, v0_json: String, now_ms: f64) -> Result<u32, JsValue> {
         self.apply_agent_list_core(&v0_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Replace the drive area's directory page from the bridge's
+    /// `readBrowserDirectory()` output — the React explorer's own read,
+    /// the unwrapped `{target, entries, nextCursor, ancestors, driveSync}`
+    /// page. Returns the number of rows adopted; an empty entries array
+    /// is a valid page and clears the list. A malformed envelope adopts
+    /// nothing and errors.
+    pub fn apply_drive_directory(&mut self, page_json: String) -> Result<u32, JsValue> {
+        self.apply_drive_directory_core(&page_json)
             .map_err(|err| JsValue::from_str(&err))
     }
 
@@ -1395,6 +1492,11 @@ impl AppInteractions {
             row_menu: None,
             rename: None,
             rename_committed: None,
+            drive_target: None,
+            drive_rows: Vec::new(),
+            drive_ancestors: Vec::new(),
+            drive_next_cursor: None,
+            drive_sync: None,
         }
     }
 }
@@ -1416,6 +1518,12 @@ impl AppInteractions {
     /// error-path tests.
     pub fn apply_agent_list_native(&mut self, v0_json: &str, now_ms: f64) -> Result<u32, String> {
         self.apply_agent_list_core(v0_json, now_ms)
+    }
+
+    /// The drive directory page parse with plain error text, for the
+    /// native error-path tests.
+    pub fn apply_drive_directory_native(&mut self, page_json: &str) -> Result<u32, String> {
+        self.apply_drive_directory_core(page_json)
     }
 
     /// The conversation envelope parse with plain error text.
@@ -1657,6 +1765,40 @@ impl AppInteractions {
                 self.row_menu = None;
             }
         }
+        Ok(count)
+    }
+
+    /// The portable core behind `apply_drive_directory` (String errors).
+    fn apply_drive_directory_core(&mut self, page_json: &str) -> Result<u32, String> {
+        let page = parse_drive_directory(page_json)?;
+        let count = page.entries.len() as u32;
+        self.drive_target = page.target.map(|entry| DriveEntry {
+            id: entry.id,
+            name: entry.name,
+            kind: entry.kind,
+            path: entry.path,
+        });
+        self.drive_rows = page
+            .entries
+            .into_iter()
+            .map(|row| DriveRow {
+                id: row.id,
+                name: row.name,
+                kind: row.kind,
+                mime_type: row.mime_type,
+                size: row.size,
+                updated_at: row.updated_at,
+                path: row.path,
+                parent_id: row.parent_id,
+                can_write: row.can_write,
+                creator: row.creator,
+                source_service: row.source_service,
+                status: row.status,
+            })
+            .collect();
+        self.drive_ancestors = page.ancestors;
+        self.drive_next_cursor = page.next_cursor;
+        self.drive_sync = page.sync;
         Ok(count)
     }
 
@@ -3086,4 +3228,542 @@ fn wire_message_to_thread(message: &Value) -> Option<ThreadMessage> {
         .and_then(Value::as_str)
         .map(str::to_string);
     Some(ThreadMessage { role, text, id })
+}
+
+// ── Drive slice 1: the drive directory data layer ───────────────────────────
+// The bridge's readBrowserDirectory() output (the React explorer's own read,
+// unwrapped by the bridge like React's unwrapFilesystemResult) rides into the
+// wasm state as one directory page. The shapes below mirror drive-next's
+// BrowserDirectoryPage/BrowserFileEntry contract
+// (packages/filesystem/src/{entry,browser-entry}.ts) — only the fields the
+// Drive area renders are carried; absence stays absence.
+
+/// A parsed row's kind — the two kinds the explorer renders.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DriveKind {
+    File,
+    Directory,
+}
+
+/// The row's Status-column value — the provider's `effectiveFileStatus`
+/// derivation, mirrored shell-side from the same server snapshot (no SSE
+/// overlay in the shell): React's "Ready to use"/"Indexed"/"Indexing…"/
+/// "Couldn't index"/"Not indexed"/"Can't open" states.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DriveStatus {
+    Ready,
+    Indexed,
+    Indexing,
+    Failed,
+    NotIndexed,
+    Unopenable,
+}
+
+impl DriveStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            DriveStatus::Ready => "ready",
+            DriveStatus::Indexed => "indexed",
+            DriveStatus::Indexing => "indexing",
+            DriveStatus::Failed => "failed",
+            DriveStatus::NotIndexed => "not-indexed",
+            DriveStatus::Unopenable => "unopenable",
+        }
+    }
+}
+
+/// The page's target — the folder the page sits in (the root page's target
+/// is the drive root; the file page's target is the file itself).
+#[derive(Clone)]
+struct DriveEntry {
+    id: String,
+    name: String,
+    kind: DriveKind,
+    path: Option<String>,
+}
+
+/// One adopted drive row — the BrowserFileEntry fields the Drive list
+/// renders. `status` is derived at adoption (the provider's rule), so the
+/// paint layer never re-derives it.
+#[derive(Clone)]
+struct DriveRow {
+    id: String,
+    name: String,
+    kind: DriveKind,
+    mime_type: Option<String>,
+    size: Option<i64>,
+    updated_at: Option<String>,
+    path: Option<String>,
+    parent_id: Option<String>,
+    can_write: bool,
+    creator: Option<String>,
+    source_service: Option<String>,
+    status: Option<DriveStatus>,
+}
+
+/// One breadcrumb — the ancestor trail the folder page carries.
+#[derive(Clone)]
+struct DriveBreadcrumb {
+    id: String,
+    name: String,
+    path: Option<String>,
+}
+
+/// The drive a page sits in's sync summary (phase only — the shell has no
+/// freshness copy to render yet).
+#[derive(Clone)]
+struct DriveSync {
+    phase: String,
+}
+
+/// One adopted directory page.
+struct ParsedDrivePage {
+    target: Option<DriveEntry>,
+    entries: Vec<ParsedDriveRow>,
+    ancestors: Vec<DriveBreadcrumb>,
+    next_cursor: Option<String>,
+    sync: Option<DriveSync>,
+}
+
+/// One parsed entry — the transport shape before adoption.
+struct ParsedDriveRow {
+    id: String,
+    name: String,
+    kind: DriveKind,
+    mime_type: Option<String>,
+    size: Option<i64>,
+    updated_at: Option<String>,
+    path: Option<String>,
+    parent_id: Option<String>,
+    can_write: bool,
+    creator: Option<String>,
+    source_service: Option<String>,
+    status: Option<DriveStatus>,
+}
+
+/// The drive-next mime taxonomy's shell-side mirror
+/// (packages/operations/src/mime.ts) — only the classifications the Drive
+/// area renders: whether the type is displayable (opens in a viewer), and
+/// whether it shows the list's indexing badge (ingestable documents and
+/// CAD drawings; BIM models are queryable but never indexed, zip/exe and
+/// other unregistered types have no status at all).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MimeCategory {
+    PagedDocument,
+    DocxLike,
+    Spreadsheet,
+    Markdown,
+    TextLike,
+    Bim,
+    Cad,
+    Image,
+    Video,
+    Model,
+}
+
+/// The one kind an unregistered MIME never gets: a React `mimeInfo` call on
+/// an unregistered type throws, and the shell mirrors the *painted* result —
+/// no status, not openable — rather than the throw.
+fn mime_category(mime: &str) -> Option<MimeCategory> {
+    let mime = mime.trim().to_ascii_lowercase();
+    let mime = mime.as_str();
+    const PAGED: &[&str] = &[
+        "application/pdf",
+        "application/msword",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.ms-powerpoint.presentation.macroenabled.12",
+        "application/vnd.openxmlformats-officedocument.presentationml.template",
+        "application/vnd.ms-powerpoint.template.macroenabled.12",
+    ];
+    const DOCX_LIKE: &[&str] = &[
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.ms-word.document.macroenabled.12",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+        "application/vnd.ms-word.template.macroenabled.12",
+    ];
+    const SPREADSHEET: &[&str] = &[
+        "application/vnd.ms-excel",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel.sheet.macroenabled.12",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
+        "application/vnd.ms-excel.template.macroenabled.12",
+    ];
+    const MARKDOWN: &[&str] = &["text/markdown", "text/x-markdown", "application/markdown"];
+    const TEXT_LIKE: &[&str] = &[
+        "application/json",
+        "application/sql",
+        "application/toml",
+        "application/x-bat",
+        "application/x-fishscript",
+        "application/x-httpd-php",
+        "application/x-ipynb+json",
+        "application/x-perl",
+        "application/x-powershell",
+        "application/x-ruby",
+        "application/x-shellscript",
+        "application/x-subrip",
+        "application/xml",
+        "application/xfdf",
+    ];
+    const BIM: &[&str] = &[
+        "application/x-step",
+        "application/x-ifc",
+        "model/ifc",
+        "application/x-ifczip",
+        "application/vnd.autodesk.revit",
+    ];
+    const CAD: &[&str] = &["application/acad", "image/vnd.dxf"];
+    const IMAGE: &[&str] = &[
+        "image/jpeg",
+        "image/jpg",
+        "image/png",
+        "image/gif",
+        "image/webp",
+        "image/svg+xml",
+        "image/bmp",
+        "image/avif",
+    ];
+    const VIDEO: &[&str] = &["video/mp4", "video/quicktime"];
+    const MODEL: &[&str] = &[
+        "model/gltf-binary",
+        "model/gltf+json",
+        "model/obj",
+        "application/vnd.autodesk.fbx",
+        "model/vnd.collada+xml",
+        "model/stl",
+        "model/x-ply",
+        "model/3mf",
+        "image/x-3ds",
+        "model/vrml",
+        "model/vnd.usdz+zip",
+        "model/vnd.usda",
+        "model/vnd.3dm",
+        "model/x-xyz",
+        "model/x-pts",
+    ];
+    let category = if PAGED.contains(&mime) {
+        MimeCategory::PagedDocument
+    } else if DOCX_LIKE.contains(&mime) {
+        MimeCategory::DocxLike
+    } else if SPREADSHEET.contains(&mime) {
+        MimeCategory::Spreadsheet
+    } else if MARKDOWN.contains(&mime) {
+        MimeCategory::Markdown
+    } else if TEXT_LIKE.contains(&mime) {
+        MimeCategory::TextLike
+    } else if BIM.contains(&mime) {
+        MimeCategory::Bim
+    } else if CAD.contains(&mime) {
+        MimeCategory::Cad
+    } else if IMAGE.contains(&mime) {
+        MimeCategory::Image
+    } else if VIDEO.contains(&mime) {
+        MimeCategory::Video
+    } else if MODEL.contains(&mime) {
+        MimeCategory::Model
+    } else if mime.starts_with("text/") {
+        // React's registry: any text/* counts as text-like.
+        MimeCategory::TextLike
+    } else {
+        return None;
+    };
+    Some(category)
+}
+
+/// Whether a type opens in a viewer (React's `isDisplayable`) or — like
+/// BIM models — is still openable through its dedicated route (React's
+/// `isFileContextReady`: openable OR BIM OR CAD).
+fn mime_is_context_ready(category: Option<MimeCategory>) -> bool {
+    match category {
+        Some(
+            MimeCategory::PagedDocument
+            | MimeCategory::DocxLike
+            | MimeCategory::Spreadsheet
+            | MimeCategory::Markdown
+            | MimeCategory::TextLike
+            | MimeCategory::Cad
+            | MimeCategory::Image
+            | MimeCategory::Video
+            | MimeCategory::Model
+            | MimeCategory::Bim,
+        ) => true,
+        None => false,
+    }
+}
+
+/// Whether the type shows the list's indexing badge (React's
+/// `showsDriveIndexingBadge`: ingestable documents and CAD drawings).
+fn mime_shows_indexing_badge(category: Option<MimeCategory>) -> bool {
+    matches!(
+        category,
+        Some(
+            MimeCategory::PagedDocument
+                | MimeCategory::DocxLike
+                | MimeCategory::Spreadsheet
+                | MimeCategory::Cad
+        )
+    )
+}
+
+/// The failure codes for a file no one can open (drive-next
+/// operations/platform/error-codes.ts) — a FAILED operation whose message
+/// carries one of these reads "Can't open", not merely "Couldn't index".
+fn unopenable_error_code(message: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<Value>(message) else {
+        return false;
+    };
+    matches!(
+        value.get("errorCode").and_then(Value::as_str),
+        Some("CORRUPT_FILE") | Some("ENCRYPTED_FILE") | Some("UNSUPPORTED_FILE")
+    )
+}
+
+/// The list's badge operations (React's LIST_BADGE_OPERATIONS) — the two
+/// operations whose statuses collapse into the row's Status cell.
+fn is_badge_operation(operation: &str) -> bool {
+    operation == "ProcessChunksV2" || operation == "CadExtract"
+}
+
+/// The row's status from the same effective state React's
+/// `effectiveFileStatus` reads: openable types only, the unopenable code
+/// first, then the badge collapse (READY aggregate or CHUNK_V2 membership
+/// reads indexed; any RUNNING/REQUESTED reads indexing; any other FAILED
+/// reads failed; a badge-showing type with no operations reads
+/// not-indexed). Folders and non-openable types paint no status.
+fn drive_row_status(
+    kind: DriveKind,
+    mime_type: Option<&str>,
+    indexing: Option<&Value>,
+) -> Option<DriveStatus> {
+    if kind == DriveKind::Directory {
+        return None;
+    }
+    let category = mime_type.and_then(mime_category);
+    if !mime_is_context_ready(category) {
+        return None;
+    }
+    let operations: Vec<(Option<&str>, Option<&str>)> = indexing
+        .and_then(|indexing| indexing.get("operations"))
+        .and_then(Value::as_array)
+        .map(|operations| {
+            operations
+                .iter()
+                .filter_map(|operation| {
+                    let name = operation.get("operation").and_then(Value::as_str)?;
+                    if !is_badge_operation(name) {
+                        return None;
+                    }
+                    Some((
+                        operation.get("status").and_then(Value::as_str),
+                        operation.get("message").and_then(Value::as_str),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    for (status, message) in &operations {
+        if *status == Some("FAILED") {
+            if let Some(message) = message {
+                if unopenable_error_code(message) {
+                    return Some(DriveStatus::Unopenable);
+                }
+            }
+        }
+    }
+    if !mime_shows_indexing_badge(category) {
+        return Some(DriveStatus::Ready);
+    }
+    let mut failed = false;
+    let mut running = false;
+    let mut all_ready = !operations.is_empty();
+    let mut indexed = indexing
+        .and_then(|indexing| indexing.get("memberships"))
+        .and_then(Value::as_array)
+        .is_some_and(|members| {
+            members
+                .iter()
+                .any(|member| member.as_str() == Some("CHUNK_V2"))
+        });
+    for (status, _) in &operations {
+        match *status {
+            Some("READY") => {}
+            Some("FAILED") => {
+                failed = true;
+                all_ready = false;
+            }
+            Some("RUNNING") | Some("REQUESTED") => {
+                running = true;
+                all_ready = false;
+            }
+            _ => all_ready = false,
+        }
+    }
+    if all_ready {
+        indexed = true;
+    }
+    Some(if running {
+        DriveStatus::Indexing
+    } else if failed {
+        DriveStatus::Failed
+    } else if indexed {
+        DriveStatus::Indexed
+    } else {
+        DriveStatus::NotIndexed
+    })
+}
+
+/// Parse the unwrapped directory page. The envelope must be an object
+/// carrying an `entries` array; rows without an id, a name, or a
+/// file/directory kind are skipped (a row without its identity is not the
+/// page's contract); the target, ancestors, cursor, and sync ride when
+/// present. A malformed envelope is rejected wholesale (adopting nothing).
+fn parse_drive_directory(json: &str) -> Result<ParsedDrivePage, String> {
+    let value: Value =
+        serde_json::from_str(json).map_err(|err| format!("invalid drive page: {err}"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "drive page is not an object".to_string())?;
+    let entries_value = object
+        .get("entries")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "drive page has no entries array".to_string())?;
+    let target = object.get("target").and_then(parse_drive_entry);
+    let entries = entries_value
+        .iter()
+        .filter_map(|row| {
+            let id = row.get("id").and_then(Value::as_str).map(str::trim)?;
+            if id.is_empty() {
+                return None;
+            }
+            let name = row.get("name").and_then(Value::as_str).map(str::trim)?;
+            if name.is_empty() {
+                return None;
+            }
+            let kind = match row.get("kind").and_then(Value::as_str) {
+                Some("file") => DriveKind::File,
+                Some("directory") => DriveKind::Directory,
+                _ => return None,
+            };
+            let mime_type = row
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let status = drive_row_status(kind, mime_type.as_deref(), row.get("indexing"));
+            let capabilities = row.get("capabilities");
+            Some(ParsedDriveRow {
+                id: id.to_string(),
+                name: name.to_string(),
+                kind,
+                status,
+                can_write: capabilities
+                    .and_then(|caps| caps.get("write"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                mime_type,
+                size: row.get("size").and_then(Value::as_i64),
+                updated_at: row
+                    .get("contentUpdatedAt")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                path: row.get("path").and_then(Value::as_str).map(str::to_string),
+                parent_id: row
+                    .get("parentId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                creator: row
+                    .get("source")
+                    .and_then(|source| source.get("uploader"))
+                    .and_then(|uploader| {
+                        uploader
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .filter(|name| !name.trim().is_empty())
+                            .or_else(|| uploader.get("email").and_then(Value::as_str))
+                    })
+                    .map(str::to_string),
+                source_service: row
+                    .get("integration")
+                    .and_then(|integration| integration.get("service"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            })
+        })
+        .collect();
+    let ancestors = object
+        .get("ancestors")
+        .and_then(Value::as_array)
+        .map(|ancestors| {
+            ancestors
+                .iter()
+                .filter_map(|crumb| {
+                    let id = crumb.get("id").and_then(Value::as_str).map(str::trim)?;
+                    if id.is_empty() {
+                        return None;
+                    }
+                    let name = crumb.get("name").and_then(Value::as_str).map(str::trim)?;
+                    if name.is_empty() {
+                        return None;
+                    }
+                    Some(DriveBreadcrumb {
+                        id: id.to_string(),
+                        name: name.to_string(),
+                        path: crumb
+                            .get("path")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let next_cursor = object
+        .get("nextCursor")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let sync = object.get("driveSync").and_then(|sync| {
+        let phase = sync.get("phase").and_then(Value::as_str).map(str::trim)?;
+        if phase.is_empty() {
+            return None;
+        }
+        Some(DriveSync {
+            phase: phase.to_string(),
+        })
+    });
+    Ok(ParsedDrivePage {
+        target,
+        entries,
+        ancestors,
+        next_cursor,
+        sync,
+    })
+}
+
+/// Parse the page's target entry (the folder the page sits in, or the
+/// file page's file) — the same minimal fields a row carries. An
+/// unusable target (no id/name/kind) is no target rather than a rejected
+/// page: the entries list stands on its own.
+fn parse_drive_entry(value: &Value) -> Option<DriveEntry> {
+    let id = value.get("id").and_then(Value::as_str).map(str::trim)?;
+    if id.is_empty() {
+        return None;
+    }
+    let name = value.get("name").and_then(Value::as_str).map(str::trim)?;
+    if name.is_empty() {
+        return None;
+    }
+    let kind = match value.get("kind").and_then(Value::as_str) {
+        Some("file") => DriveKind::File,
+        Some("directory") => DriveKind::Directory,
+        _ => return None,
+    };
+    Some(DriveEntry {
+        id: id.to_string(),
+        name: name.to_string(),
+        kind,
+        path: value
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
 }
