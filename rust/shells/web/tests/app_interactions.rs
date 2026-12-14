@@ -2818,10 +2818,11 @@ fn render_pages_upsert_by_page_last_wins() {
 }
 
 #[test]
-fn pdf_data_leaves_the_at_rest_frame_untouched() {
+fn pdf_data_leaves_the_at_rest_frame_untouched_when_closed() {
     // The data layer is DATA until a surface paints: with document and
-    // render data present, the at-rest frame stays byte-identical on both
-    // frames (the same invariant the sessions data layer pins).
+    // render data present but the pages screen CLOSED, the at-rest frame
+    // stays byte-identical on both frames (the same invariant the
+    // sessions data layer pins).
     for frame in ["mobile", "desktop"] {
         let mut ix = AppInteractions::new_native(frame).expect("frame builds");
         register_test_font(&mut ix);
@@ -2838,14 +2839,14 @@ fn pdf_data_leaves_the_at_rest_frame_untouched() {
             .expect("the document opens");
         ix.apply_render_pages_native("fv-1", &render_pages_envelope())
             .expect("the pages adopt");
+        ix.close_pdf_native();
         let composed_frame = ix.compose(base.clone()).expect("compose at rest");
         let after = composed_nodes(&composed_frame);
         assert_eq!(
             after.len(),
             before.len(),
-            "{frame}: no overlays and no surgery at rest with pdf data present"
+            "{frame}: no overlays and no surgery at rest with closed pdf data"
         );
-        assert_eq!(ix.overlay_nodes_json(), "[]");
         for (composed, base) in after.iter().zip(before.iter()) {
             assert_eq!(
                 &canonical_node(composed),
@@ -2853,7 +2854,179 @@ fn pdf_data_leaves_the_at_rest_frame_untouched() {
                 "{frame}: every at-rest node is the base node unchanged"
             );
         }
+        // The DATA survives the close: a producer re-open shows the
+        // already-adopted pages (the render cache), never a blank slate.
+        let s = state(&mut ix);
+        assert_eq!(s["pdf"]["open"], false);
+        assert_eq!(s["pdf"]["fileId"], "f-1");
+        assert_eq!(
+            s["pdf"]["pages"].as_array().unwrap().len(),
+            3,
+            "the adopted pages survive the close"
+        );
     }
+}
+
+// ── PDF viewer phase 3 (Lane A): the pages panel ────────────────────────────
+// No compiled frame defines a PDF surface: the React app's viewer is the
+// Apryse WebViewer modal — out of Lane A's scope by design (the shell
+// links out to it). The panel is the shell's own chrome language (card,
+// border, shadow, header row) with sensible geometry labeled as such —
+// never claims of design fidelity.
+
+#[test]
+fn the_open_pdf_screen_paints_its_panel() {
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        ix.apply_file_info_native("f-1", &file_info_envelope())
+            .expect("the document opens");
+        ix.apply_render_pages_native("fv-1", &render_pages_envelope())
+            .expect("the pages adopt");
+        let nodes = composed_nodes(&ix.compose(base).expect("compose"));
+        // The document's name paints in the panel header.
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == "Site plan.pdf"),
+            "{frame}: the header names the open document"
+        );
+        // The page count rides the header when the document carries one.
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == "12 pages"),
+            "{frame}: the header shows the page count"
+        );
+        // Lane A's deliverable: the link out to the full React viewer.
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == "Open full viewer"),
+            "{frame}: the full-viewer link paints"
+        );
+        // The panel closes (the React modal's own affordance).
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == "Close"),
+            "{frame}: the close affordance paints"
+        );
+        // The first rendered page paints its card.
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == "Page 1"),
+            "{frame}: the first rendered page paints"
+        );
+    }
+}
+
+#[test]
+fn the_pdf_screen_paints_an_erroring_first_page_description() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let errored = r#"{
+        "results": [
+            {"page": 1, "status": "error", "url": null, "desc": "Page 1 out of range (PDF has 0 pages)"}
+        ]
+    }"#
+    .to_string();
+    d.apply_render_pages_native("fv-1", &errored)
+        .expect("the error adopts");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Page 1 out of range (PDF has 0 pages)"),
+        "the first page's error description paints on its card"
+    );
+}
+
+#[test]
+fn the_pdf_link_affordance_publishes_its_intent() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let link = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Open full viewer")
+        .expect("the link paints");
+    let cx = link["x"].as_f64().unwrap() + link["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = link["y"].as_f64().unwrap() + link["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the link tap executes");
+    assert_eq!(outcome.last_action(), "pdf-open-full");
+    let s = state(&mut d);
+    assert_eq!(
+        s["selection"]["pdf-open-full"], "f-1",
+        "the glue's open intent carries the document's file id"
+    );
+}
+
+#[test]
+fn the_pdf_close_affordance_closes_the_screen() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let close = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Close")
+        .expect("the close affordance paints");
+    let cx = close["x"].as_f64().unwrap() + close["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = close["y"].as_f64().unwrap() + close["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the close tap executes");
+    assert_eq!(state(&mut d)["pdf"]["open"], false, "the screen closes");
+}
+
+#[test]
+fn the_open_pdf_screen_absorbs_main_column_taps() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let (x, y) = center(&d, "composer-input");
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.executed(),
+        0,
+        "the panel swallows the covered composer tap"
+    );
+    assert!(
+        state(&mut d)["focus"].is_null(),
+        "the covered composer never focuses through the panel"
+    );
+    // The sidebar stays interactive beside the panel (the React app's
+    // split view: the viewer lives over the main area).
+    let (x, y) = center(&d, "new-session");
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.executed(),
+        1,
+        "the sidebar keeps working beside the panel"
+    );
+}
+
+#[test]
+fn the_open_pdf_screen_covers_the_phone_frame() {
+    let mut d = mobile();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let (x, y) = center(&d, "composer-input");
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.executed(),
+        0,
+        "the phone's panel covers the composer: the tap is swallowed"
+    );
 }
 
 // ── PDF viewer phase 3 (Lane A): the data-driven open ───────────────────────

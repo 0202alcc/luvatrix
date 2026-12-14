@@ -488,6 +488,37 @@ struct PdfDocument {
     pages: Vec<RenderedPage>,
 }
 
+// ── PDF viewer phase 3 (Lane A): the pages panel ────────────────────────────
+// No compiled frame defines a PDF surface: the React app's viewer is the
+// Apryse WebViewer modal — out of Lane A's scope by design (the shell
+// links out to it). The panel is the shell's own chrome language (card,
+// border, shadow, header row) with sensible geometry, labeled as such in
+// the PR — never claims of design fidelity.
+
+const PDF_PANEL_MARGIN: f64 = 24.0;
+const PDF_PANEL_RADIUS: f64 = 12.0;
+const PDF_HEADER_H: f64 = 56.0;
+const PDF_PAGE_GAP: f64 = 24.0;
+/// Letter page aspect (width / height) until a page's own raster binds —
+/// the placeholder card keeps a page's shape.
+const PDF_PAGE_ASPECT: f64 = 612.0 / 792.0;
+const PDF_PAGE_CARD_MAX_W: f64 = 560.0;
+const PDF_LINK_W: f64 = 170.0;
+const PDF_CLOSE_W: f64 = 88.0;
+const PDF_BUTTON_H: f64 = 32.0;
+const PDF_OPEN_VIEWER_LABEL: &str = "Open full viewer";
+const PDF_CLOSE_LABEL: &str = "Close";
+
+/// The open pages panel's geometry: the panel rect, the header's content
+/// row, the two affordance rects, and the first page card. The paint and
+/// the tap hit-testing share this one layout.
+struct PdfLayout {
+    panel: (f64, f64, f64, f64),
+    link: (f64, f64, f64, f64),
+    close: (f64, f64, f64, f64),
+    first_card: (f64, f64, f64, f64),
+}
+
 /// One dispatched event's observable outcome.
 #[wasm_bindgen]
 pub struct TapOutcome {
@@ -660,6 +691,37 @@ impl AppInteractions {
             }
             self.row_menu = None;
             dismissed = true;
+        }
+        // PDF phase 3 (Lane A): the open pages screen owns the area it
+        // covers — its affordances dispatch, other covered taps are
+        // swallowed (the covered composer must not focus through the
+        // panel). Outside the panel (the desktop sidebar) the shell's
+        // own controls keep working, like the React split view.
+        if self.pdf.as_ref().is_some_and(|pdf| pdf.open) {
+            if let Some(layout) = self.pdf_layout() {
+                let (px, py, pw, ph) = layout.panel;
+                if x >= px && x <= px + pw && y >= py && y <= py + ph {
+                    let hits = |rect: (f64, f64, f64, f64)| {
+                        let (rx, ry, rw, rh) = rect;
+                        x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+                    };
+                    if hits(layout.link) {
+                        let file_id = self
+                            .pdf
+                            .as_ref()
+                            .expect("layout implies the document")
+                            .file_id
+                            .clone();
+                        self.set_selection("pdf-open-full".to_string(), Value::from(file_id));
+                        self.last_action = "pdf-open-full".to_string();
+                        return self.outcome(1);
+                    }
+                    if hits(layout.close) {
+                        return self.close_pdf();
+                    }
+                    return self.outcome(0);
+                }
+            }
         }
         for (index, control) in self.spec.controls.iter().enumerate() {
             if !self.control_active(index) || !self.contains(control, x, y) {
@@ -1008,6 +1070,19 @@ impl AppInteractions {
     ) -> Result<u32, JsValue> {
         self.apply_render_pages_core(&file_version_id, &results_json)
             .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Close the open pages screen (the panel's Close affordance, and the
+    /// shell's navigation paths as they land). The document's DATA stays
+    /// published (open=false) so a producer re-open shows the already
+    /// adopted pages — the render cache — never a blank slate.
+    pub fn close_pdf(&mut self) -> TapOutcome {
+        if self.close_pdf_core() {
+            self.last_action = "pdf-close".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
     }
 
     /// Apply one session list-watch frame (`list.status` / `list.title`).
@@ -1379,7 +1454,27 @@ impl AppInteractions {
         self.profile_donor = profile_donor.clone();
 
         let mut kept: Vec<SceneNode> = Vec::with_capacity(document.frame.nodes.len());
+        // PDF phase 3 (Lane A): the open pages panel replaces the main
+        // column's painted nodes wholesale (desktop: everything right of
+        // the sidebar; mobile: the whole frame except the background
+        // clear) — the clear-before-paint rule (text renders in its own
+        // pass, so no shape can mask covered text). The sidebar keeps its
+        // chrome and rows beside the panel, like the React split view.
+        let pdf_screen_open = self.pdf.as_ref().is_some_and(|pdf| pdf.open);
         for node in document.frame.nodes.iter() {
+            if pdf_screen_open && !matches!(node, SceneNode::Clear { .. }) {
+                if self.spec.sidebar_width == 0.0 {
+                    continue;
+                }
+                match node_bbox(node) {
+                    Some((x, _, _, _)) if x >= self.spec.sidebar_width - 2.0 => continue,
+                    Some(_) => {}
+                    // An unplaceable node in a covered frame cannot be
+                    // classified as beside the panel: drop it while the
+                    // panel owns the frame.
+                    None => continue,
+                }
+            }
             if docked && Self::is_welcome(node) {
                 continue;
             }
@@ -1506,6 +1601,11 @@ impl AppInteractions {
     /// The conversation envelope parse with plain error text.
     pub fn apply_conversation_native(&mut self, conversation_json: &str) -> Result<u32, String> {
         self.apply_conversation_core(conversation_json)
+    }
+
+    /// The pdf close with a plain boolean, for the native tests.
+    pub fn close_pdf_native(&mut self) -> bool {
+        self.close_pdf_core()
     }
 
     /// The file-info parse with plain error text, for the native
@@ -1803,6 +1903,13 @@ impl AppInteractions {
             None => true,
         };
         if changed {
+            // The surface switched: open menus and the search field are
+            // the previous surface's transient state (the same rule the
+            // fresh-scan adopt applies to stale selections).
+            self.menu = None;
+            self.row_menu = None;
+            self.search_open = false;
+            self.search = None;
             self.pdf = Some(next);
         }
         Ok(if changed { 1 } else { 0 })
@@ -1834,6 +1941,71 @@ impl AppInteractions {
             }
         }
         Ok(adopted)
+    }
+
+    /// The portable core behind `close_pdf` (a plain boolean).
+    fn close_pdf_core(&mut self) -> bool {
+        match &mut self.pdf {
+            Some(pdf) if pdf.open => {
+                pdf.open = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The open pages panel's shared layout (the paint and the tap
+    /// hit-testing's one source). Desktop: the panel takes the main
+    /// column beside the sidebar; mobile: the whole frame minus a margin.
+    fn pdf_layout(&self) -> Option<PdfLayout> {
+        let pdf = self.pdf.as_ref()?;
+        if !pdf.open {
+            return None;
+        }
+        let (frame_w, frame_h) = (self.spec.width, self.spec.height);
+        let (panel_x, panel_y, panel_w, panel_h) = if self.spec.sidebar_width > 0.0 {
+            (
+                self.spec.sidebar_width + PDF_PANEL_MARGIN,
+                PDF_PANEL_MARGIN,
+                frame_w - self.spec.sidebar_width - 2.0 * PDF_PANEL_MARGIN,
+                frame_h - 2.0 * PDF_PANEL_MARGIN,
+            )
+        } else {
+            (
+                PDF_PANEL_MARGIN,
+                PDF_PANEL_MARGIN,
+                frame_w - 2.0 * PDF_PANEL_MARGIN,
+                frame_h - 2.0 * PDF_PANEL_MARGIN,
+            )
+        };
+        let link = (
+            panel_x + panel_w - PDF_LINK_W - 16.0,
+            panel_y + (PDF_HEADER_H - PDF_BUTTON_H) / 2.0,
+            PDF_LINK_W,
+            PDF_BUTTON_H,
+        );
+        let close = (
+            link.0 - 12.0 - PDF_CLOSE_W,
+            link.1,
+            PDF_CLOSE_W,
+            PDF_BUTTON_H,
+        );
+        // The first page card: the lowest page number the route has
+        // answered, on a letter-shaped card until its own raster binds.
+        let card_w = (panel_w - 2.0 * PDF_PAGE_GAP).min(PDF_PAGE_CARD_MAX_W);
+        let card_h = card_w / PDF_PAGE_ASPECT;
+        let first_card = (
+            panel_x + (panel_w - card_w) / 2.0,
+            panel_y + PDF_HEADER_H + PDF_PAGE_GAP,
+            card_w,
+            card_h,
+        );
+        Some(PdfLayout {
+            panel: (panel_x, panel_y, panel_w, panel_h),
+            link,
+            close,
+            first_card,
+        })
     }
 
     fn outcome(&self, executed: u32) -> TapOutcome {
@@ -2086,6 +2258,124 @@ impl AppInteractions {
 
     fn overlay_nodes(&mut self) -> Vec<SceneNode> {
         let mut nodes: Vec<SceneNode> = Vec::new();
+
+        // PDF phase 3 (Lane A): the open pages panel replaces the chat
+        // overlays wholesale — the panel is the surface now, and the
+        // chat's transient overlays (bubbles, menus, chip) return when
+        // the panel closes.
+        if let Some(layout) = self.pdf_layout() {
+            let pdf = self.pdf.as_ref().expect("layout implies the document");
+            let (px, py, pw, ph) = layout.panel;
+            nodes.push(SceneNode::Shadow {
+                x: px,
+                y: py,
+                width: pw,
+                height: ph,
+                radius: PDF_PANEL_RADIUS,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: Z_OVERLAY + 1,
+            });
+            nodes.push(rounded(
+                px,
+                py,
+                pw,
+                ph,
+                PDF_PANEL_RADIUS,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                Z_OVERLAY,
+            ));
+            // The header: the document's name, its page count.
+            nodes.push(text_node(
+                pdf.file_name.as_deref().unwrap_or("PDF"),
+                px + 20.0,
+                py + 14.0,
+                16.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 4,
+                Some(360.0),
+            ));
+            if let Some(count) = pdf.page_count {
+                nodes.push(text_node(
+                    &format!("{count} pages"),
+                    px + 20.0,
+                    py + 36.0,
+                    12.0,
+                    COLOR_MUTED,
+                    Z_OVERLAY + 4,
+                    Some(200.0),
+                ));
+            }
+            // The full-viewer link (Lane A's deliverable) and the close
+            // affordance — filled buttons in the shell's chrome language.
+            for (rect, fill, label) in [
+                (layout.link, COLOR_ROW_FILL, PDF_OPEN_VIEWER_LABEL),
+                (layout.close, COLOR_WHITE, PDF_CLOSE_LABEL),
+            ] {
+                let (bx, by, bw, bh) = rect;
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    8.0,
+                    fill,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 3,
+                ));
+                nodes.push(centered_text(
+                    label,
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 4,
+                ));
+            }
+            // The first page's card: the lowest page number the route
+            // answered. A raster-bound page paints its raster (the bind
+            // lane); until then the card carries the page's own status.
+            if let Some(page) = pdf.pages.iter().min_by_key(|page| page.page) {
+                let (cx, cy, cw, ch) = layout.first_card;
+                nodes.push(rounded(
+                    cx,
+                    cy,
+                    cw,
+                    ch,
+                    8.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 2,
+                ));
+                let label = match page.status.as_str() {
+                    "error" => page
+                        .desc
+                        .clone()
+                        .unwrap_or_else(|| format!("Page {} failed to render", page.page)),
+                    _ => format!("Page {}", page.page),
+                };
+                nodes.push(centered_text(
+                    &label,
+                    cx,
+                    cy,
+                    cw,
+                    ch,
+                    14.0,
+                    COLOR_MUTED,
+                    Z_OVERLAY + 5,
+                ));
+            }
+            return nodes;
+        }
 
         // The composer mask + typed text / placeholder.
         if let Some(control) = self
