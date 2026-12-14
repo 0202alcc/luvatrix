@@ -1290,7 +1290,15 @@ impl AppInteractions {
             .as_deref()
             .map(|name| !name.is_empty())
             .unwrap_or(false);
-        let replace_sessions = !self.sessions.is_empty() && self.spec.name == "desktop";
+        // Tags slice 3: the tags screen OWNS the compiled row region while
+        // it is open — the sessions rows yield, and the tags rows render
+        // through the same donors. The capture runs for whichever data
+        // owns the region (the donors are the compiled rows themselves).
+        let tags_screen_owns_rows =
+            self.tags_screen && !self.tags.is_empty() && self.spec.name == "desktop";
+        let replace_sessions =
+            !self.tags_screen && !self.sessions.is_empty() && self.spec.name == "desktop";
+        let replace_rows = replace_sessions || tags_screen_owns_rows;
         let input_rect = self
             .spec
             .controls
@@ -1311,7 +1319,7 @@ impl AppInteractions {
         } else {
             None
         };
-        let session_donors = if replace_sessions {
+        let session_donors = if replace_rows {
             capture_session_donors(
                 &document.frame.nodes,
                 self.spec.sidebar_width,
@@ -1370,8 +1378,10 @@ impl AppInteractions {
                 continue;
             }
             // Real rows replace the painted sidebar rows they render
-            // through (the donors are exactly the masked nodes).
-            if replace_sessions
+            // through (the donors are exactly the masked nodes) — the
+            // sessions rows normally, the tags rows while the tags
+            // screen owns the region.
+            if replace_rows
                 && session_donors
                     .as_ref()
                     .is_some_and(|donors| donors.is_donor(node))
@@ -2291,7 +2301,10 @@ impl AppInteractions {
         // right-aligned to the compiled edge, and status dots at the
         // compiled dot positions. Capacity caps at the painted region's
         // rows — the compile is the layout.
-        if let (Some(donors), false) = (self.session_donors.clone(), self.sessions.is_empty()) {
+        if let (Some(donors), false) = (
+            self.session_donors.clone(),
+            self.sessions.is_empty() || self.tags_screen,
+        ) {
             let rows_to_paint: Vec<(usize, SessionRow)> = self
                 .sessions
                 .clone()
@@ -2351,6 +2364,74 @@ impl AppInteractions {
                         None,
                         Z_OVERLAY + 42,
                     ));
+                }
+            }
+        }
+
+        // Tags slice 3: the tags screen renders its rows through the SAME
+        // compiled sidebar donors — title = the tag's name, stamp = the
+        // fileCount (the page's Files column, "0" is data), dot = the
+        // indexed flag (green indexed, slate not — the status-dot
+        // palette's language). Mobile stays state-only (no compiled list
+        // region), the same constraint the sessions data layer documents.
+        if let (Some(donors), true) = (self.session_donors.clone(), self.tags_screen) {
+            let rows_to_paint: Vec<(usize, TagRow)> = self
+                .tags
+                .clone()
+                .into_iter()
+                .enumerate()
+                .take(donors.capacity)
+                .collect();
+            let stamp_donor_text = match &donors.stamp {
+                SceneNode::Text { text, .. } => text.clone(),
+                _ => String::new(),
+            };
+            let stamp_donor_x = match &donors.stamp {
+                SceneNode::Text { x, .. } => *x,
+                _ => 18.0,
+            };
+            let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
+            for (index, tag) in rows_to_paint {
+                let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                let max_title_width = Some((donors.dot_center.0 - 26.0).max(40.0));
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    tag.name.clone(),
+                    None,
+                    Some(row_y),
+                    max_title_width,
+                    Z_OVERLAY + 41,
+                ));
+                // The fileCount rides the compiled stamp slot, right-aligned
+                // to the compiled edge.
+                let count = tag.file_count.to_string();
+                let stamp_width = self.measure_width(&count).max(1.0);
+                nodes.push(clone_text_node(
+                    &donors.stamp,
+                    count,
+                    Some((stamp_right_x - stamp_width).max(18.0)),
+                    Some(row_y),
+                    None,
+                    Z_OVERLAY + 42,
+                ));
+                // The indexed flag paints the row dot: green indexed, slate
+                // not. No flag (the page-scan shape) paints no dot —
+                // absence stays absence.
+                if let Some(indexed) = tag.indexed {
+                    nodes.push(SceneNode::Circle {
+                        cx: donors.dot_center.0,
+                        cy: row_y + donors.dot_center.1,
+                        radius: donors.dot_radius,
+                        fill_rgba: if indexed {
+                            Rgba(34, 197, 94, 255)
+                        } else {
+                            Rgba(148, 163, 184, 255)
+                        },
+                        stroke_rgba: Rgba::TRANSPARENT,
+                        stroke_width: 0.0,
+                        stroke_align: StrokeAlign::Inside,
+                        z_index: Z_OVERLAY + 43,
+                    });
                 }
             }
         }
@@ -2811,6 +2892,7 @@ struct ParsedTag {
 
 /// The stored tags-page row (the paint layer derives display fields —
 /// a formatted date, an indexed badge — without touching the parser).
+#[derive(Clone)]
 struct TagRow {
     id: String,
     name: String,

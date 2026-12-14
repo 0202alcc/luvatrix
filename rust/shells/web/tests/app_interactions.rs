@@ -2823,3 +2823,118 @@ fn tags_page_data_adopts_the_indexed_flag_when_the_action_shape_carries_it() {
         tags[0]
     );
 }
+
+#[test]
+fn the_tags_screen_paints_the_scanned_rows_in_the_compiled_sidebar() {
+    // The compiled sidebar's row region is the frame's list layout: the
+    // tags screen renders through the SAME donor machinery the sessions
+    // rows use — the donors carry the compiled styling, the real data
+    // carries the content (Alec's call: Figma frames for layout, real
+    // data in the frames). Desktop first; mobile stays state-only (no
+    // compiled list region).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let json = r#"[
+        {"id": "t-1", "name": "Sites", "namespace": "user",
+         "fileCount": 7, "indexed": true,
+         "createdAt": "2026-12-01T10:00:00.000Z",
+         "modifiedAt": "2026-12-02T11:00:00.000Z"},
+        {"id": "t-2", "name": "Empty tag", "namespace": "user",
+         "fileCount": 0, "indexed": false,
+         "createdAt": "2026-12-03T09:00:00.000Z",
+         "modifiedAt": "2026-12-03T09:30:00.000Z"}
+    ]"#
+    .to_string();
+    d.apply_tags_page_data_native(&json)
+        .expect("the action shape adopts");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Sites"),
+        "the tag name paints through the compiled title donor: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Empty tag"),
+        "the second row paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "7"),
+        "the fileCount paints in the compiled stamp slot: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "0"),
+        "an empty tag's 0 paints as data: {texts:?}"
+    );
+
+    // The tags screen owns the row region: the compiled session rows
+    // yield while it is open (the donors mask them exactly as the
+    // sessions data layer does).
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains("Habitat House Residential Drawing")),
+        "the compiled session rows yield the region: {texts:?}"
+    );
+
+    // The indexed flag paints as the row dot: green when indexed, slate
+    // when not (the status-dot palette's language).
+    let dots = status_dot_circles(&nodes);
+    assert_eq!(dots.len(), 2, "one dot per tag row: {dots:?}");
+    let greens = dots
+        .iter()
+        .filter(|dot| dot["fill_rgba"] == serde_json::json!([34, 197, 94, 255]))
+        .count();
+    let slates = dots
+        .iter()
+        .filter(|dot| dot["fill_rgba"] == serde_json::json!([148, 163, 184, 255]))
+        .count();
+    assert_eq!(greens, 1, "the indexed tag paints green: {dots:?}");
+    assert_eq!(slates, 1, "the unindexed tag paints slate: {dots:?}");
+
+    // Home returns: the compiled session rows paint again.
+    tap_menu_option(&mut d, "home-pill", "Home");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("Habitat House Residential Drawing")),
+        "the compiled session rows own the region again: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Sites"),
+        "the tags rows leave with the screen: {texts:?}"
+    );
+}
+
+#[test]
+fn the_tags_screen_is_state_only_on_mobile() {
+    // The mobile compile has no list region (the same constraint the
+    // sessions data layer documents): the rows stay in ui_state, the
+    // painted frame gains no tag content. The one added node is the
+    // menu-selection ring the home-pill selection always paints (a
+    // pre-existing affordance, not tags paint).
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_tags_page_data_native(&tags_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut m, "home-pill", "Tags");
+    let base = mapped_mobile_base();
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let after = composed(&mut m, &base);
+    assert_eq!(
+        after.len(),
+        before.len() + 1,
+        "exactly the selection ring is added, no tags paint"
+    );
+    let texts = node_texts(&after);
+    assert!(
+        !texts.iter().any(|t| t == "Sites" || t == "Empty tag"),
+        "no tag content paints on the mobile compile: {texts:?}"
+    );
+}
