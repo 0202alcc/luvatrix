@@ -1430,9 +1430,8 @@ impl AppInteractions {
         let project_detail_owns =
             self.projects_screen && self.project_detail.is_some() && self.spec.name == "desktop";
         let projects_area_owns_rows = projects_list_owns || project_detail_owns;
-        let replace_sessions = !self.projects_screen
-            && !self.sessions.is_empty()
-            && self.spec.name == "desktop";
+        let replace_sessions =
+            !self.projects_screen && !self.sessions.is_empty() && self.spec.name == "desktop";
         let replace_rows = replace_sessions || projects_area_owns_rows;
         let input_rect = self
             .spec
@@ -1902,11 +1901,7 @@ impl AppInteractions {
     }
 
     /// The portable core behind `apply_project_detail` (String errors).
-    fn apply_project_detail_core(
-        &mut self,
-        detail_json: &str,
-        now_ms: f64,
-    ) -> Result<u32, String> {
+    fn apply_project_detail_core(&mut self, detail_json: &str, now_ms: f64) -> Result<u32, String> {
         let parsed = parse_project_detail(detail_json)?;
         let count = parsed.sessions.len() as u32;
         let source_all = parsed.source_all;
@@ -2774,8 +2769,7 @@ impl AppInteractions {
                     SceneNode::Text { x, .. } => *x,
                     _ => 18.0,
                 };
-                let stamp_right_x =
-                    stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
+                let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
                 for (index, session) in rows_to_paint {
                     let row_y = donors.first_title_y + index as f64 * donors.pitch;
                     nodes.push(clone_text_node(
@@ -3711,15 +3705,14 @@ struct ParsedProjectRow {
 /// screen owns the region (the donor carries the compiled label's own
 /// style; only the text changes). None when the frame paints no such
 /// label (mobile).
-fn capture_region_label_donor(
-    nodes: &[SceneNode],
-    sidebar_width: f64,
-) -> Option<SceneNode> {
+fn capture_region_label_donor(nodes: &[SceneNode], sidebar_width: f64) -> Option<SceneNode> {
     if sidebar_width <= 0.0 {
         return None;
     }
     nodes.iter().find_map(|node| match node {
-        SceneNode::Text { text, x, .. } if text == PAST_SESSIONS_LABEL && *x >= 0.0 && *x < sidebar_width => {
+        SceneNode::Text { text, x, .. }
+            if text == PAST_SESSIONS_LABEL && *x >= 0.0 && *x < sidebar_width =>
+        {
             Some(node.clone())
         }
         _ => None,
@@ -3758,7 +3751,10 @@ fn parse_project_detail(json: &str) -> Result<ParsedProjectDetail, String> {
     // array (the React default tab when project sharing is on), else
     // sessions. Neither present (or neither an array) rejects — a shape
     // the action never produces is never invented into rows.
-    let source_all = value.get("allSessions").map(Value::is_array).unwrap_or(false);
+    let source_all = value
+        .get("allSessions")
+        .map(Value::is_array)
+        .unwrap_or(false);
     let rows = value
         .get("allSessions")
         .filter(|v| v.is_array())
@@ -3786,10 +3782,17 @@ fn parse_project_detail(json: &str) -> Result<ParsedProjectDetail, String> {
                 .and_then(Value::as_str)
                 .filter(|u| !u.trim().is_empty())
                 .map(str::to_string);
-            Some(ParsedProjectSession { id: id.to_string(), title, updated_at })
+            Some(ParsedProjectSession {
+                id: id.to_string(),
+                title,
+                updated_at,
+            })
         })
         .collect();
-    Ok(ParsedProjectDetail { sessions: parsed, source_all })
+    Ok(ParsedProjectDetail {
+        sessions: parsed,
+        source_all,
+    })
 }
 
 struct ParsedProjectDetail {

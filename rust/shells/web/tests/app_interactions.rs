@@ -2602,7 +2602,9 @@ fn projects_page_data_adopts_the_scanned_rows() {
         .expect("the scanned array adopts");
     assert_eq!(adopted, 2);
     let s = state(&mut d);
-    let projects = s["projects"].as_array().expect("the published projects array");
+    let projects = s["projects"]
+        .as_array()
+        .expect("the published projects array");
     assert_eq!(projects.len(), 2, "every renderable row publishes");
     assert_eq!(projects[0]["id"], "p-1");
     assert_eq!(projects[0]["name"], "Reservoir retrofit");
@@ -2674,11 +2676,12 @@ fn projects_page_data_skips_unrenderable_rows_and_keeps_the_rest() {
 #[test]
 fn projects_page_data_rejects_malformed_envelopes() {
     let mut d = desktop();
-    assert!(d.apply_projects_page_data_native("{ not json", NOW_MS).is_err());
-    assert!(
-        d.apply_projects_page_data_native(r#"{"projects": []}"#, NOW_MS)
-            .is_err()
-    );
+    assert!(d
+        .apply_projects_page_data_native("{ not json", NOW_MS)
+        .is_err());
+    assert!(d
+        .apply_projects_page_data_native(r#"{"projects": []}"#, NOW_MS)
+        .is_err());
     let s = state(&mut d);
     assert!(
         s["projects"].as_array().unwrap().is_empty(),
@@ -2964,7 +2967,9 @@ fn the_projects_screen_owns_nothing_without_data_or_off_desktop() {
     assert_eq!(m.overlay_nodes_json().matches("rounded_rect").count(), 1);
     let texts = node_texts(&after);
     assert!(
-        !texts.iter().any(|t| t == "Reservoir retrofit" || *t == "Seismic survey 2026" || *t == "Projects"),
+        !texts
+            .iter()
+            .any(|t| t == "Reservoir retrofit" || *t == "Seismic survey 2026" || *t == "Projects"),
         "no project content paints on the mobile compile: {texts:?}"
     );
 }
@@ -3103,7 +3108,10 @@ fn project_detail_adopts_and_opens_the_detail_screen() {
         "the detail screen opens when its data lands"
     );
     let detail = &s["projectDetail"];
-    assert_eq!(detail["id"], "p-1", "the detail carries the selected project");
+    assert_eq!(
+        detail["id"], "p-1",
+        "the detail carries the selected project"
+    );
     let sessions = detail["sessions"].as_array().expect("the detail sessions");
     assert_eq!(sessions.len(), 2);
     assert_eq!(sessions[0]["id"], "s-1");
@@ -3139,7 +3147,8 @@ fn project_detail_paints_from_all_sessions_when_the_shape_carries_it() {
     );
 
     let mine_only = r#"{"sessions": [{"id": "s-9", "title": "Only mine",
-        "updatedAt": "2026-12-14T03:00:00.000Z"}]}"#.to_string();
+        "updatedAt": "2026-12-14T03:00:00.000Z"}]}"#
+        .to_string();
     let mut d2 = desktop();
     d2.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
         .expect("the list adopts");
@@ -3188,7 +3197,8 @@ fn project_detail_rejects_malformed_envelopes() {
     let mut d = desktop();
     assert!(d.apply_project_detail_native("{ not json", NOW_MS).is_err());
     assert!(
-        d.apply_project_detail_native(r#"{"allSessions": "nope"}"#, NOW_MS).is_err(),
+        d.apply_project_detail_native(r#"{"allSessions": "nope"}"#, NOW_MS)
+            .is_err(),
         "neither key an array rejects"
     );
     assert!(
@@ -3220,11 +3230,15 @@ fn a_fresh_list_scan_clears_a_stale_selection_and_detail() {
 
     // A fresh scan without p-1: the selection and the detail drop.
     let fresh = r#"[{"id": "p-2", "name": "Seismic survey 2026",
-        "updatedAt": "2026-12-13T21:00:00.000Z"}]"#.to_string();
+        "updatedAt": "2026-12-13T21:00:00.000Z"}]"#
+        .to_string();
     d.apply_projects_page_data_native(&fresh, NOW_MS)
         .expect("the fresh scan adopts");
     let s = state(&mut d);
-    assert!(s["selectedProjectId"].is_null(), "the dropped project deselects");
+    assert!(
+        s["selectedProjectId"].is_null(),
+        "the dropped project deselects"
+    );
     assert!(s["projectDetail"].is_null(), "the detail closes with it");
     assert_eq!(
         s["screen"], "projects",
@@ -3293,7 +3307,11 @@ fn the_project_detail_paints_the_project_and_its_sessions() {
         "untitled chats carry the React fallback: {texts:?}"
     );
     let stamps: Vec<&String> = texts.iter().filter(|t| *t == "10m" || *t == "1h").collect();
-    assert_eq!(stamps.len(), 2, "both sessions paint their stamps: {texts:?}");
+    assert_eq!(
+        stamps.len(),
+        2,
+        "both sessions paint their stamps: {texts:?}"
+    );
 
     // Home restores the compiled region untouched.
     menu_tap(&mut d, "home-pill", "Home");
@@ -3326,7 +3344,9 @@ fn the_project_detail_paints_reacts_empty_state_when_the_project_has_no_sessions
         "the region label still weaves the project's name: {texts:?}"
     );
     assert!(
-        texts.iter().any(|t| t == "No sessions in this project yet."),
+        texts
+            .iter()
+            .any(|t| t == "No sessions in this project yet."),
         "the all-sessions tab's empty copy paints in the region: {texts:?}"
     );
 }
@@ -3371,7 +3391,11 @@ fn the_project_detail_leaves_the_at_rest_frame_untouched() {
         .expect("the detail adopts");
     let composed_frame = d.compose(base.clone()).expect("compose at rest");
     let after = composed_nodes(&composed_frame);
-    assert_eq!(after.len(), before.len(), "no overlays and no surgery at rest");
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "no overlays and no surgery at rest"
+    );
     assert_eq!(d.overlay_nodes_json(), "[]");
     for (composed, base) in after.iter().zip(before.iter()) {
         assert_eq!(&canonical_node(composed), &canonical_node(base));
@@ -3393,7 +3417,8 @@ fn the_project_detail_stays_state_only_on_mobile() {
     m.apply_project_detail_native(&project_detail_data(), NOW_MS)
         .expect("the detail adopts");
     assert_eq!(
-        state(&mut m)["screen"], "project-detail",
+        state(&mut m)["screen"],
+        "project-detail",
         "the screen state rides on both frames"
     );
     let mbase = mapped_mobile_base();
@@ -3409,7 +3434,9 @@ fn the_project_detail_stays_state_only_on_mobile() {
     );
     let texts = node_texts(&after);
     assert!(
-        !texts.iter().any(|t| t == "Dam instrument readings" || *t == "Reservoir retrofit"),
+        !texts
+            .iter()
+            .any(|t| t == "Dam instrument readings" || *t == "Reservoir retrofit"),
         "no detail content paints on the mobile compile: {texts:?}"
     );
 }
