@@ -584,21 +584,32 @@ export async function attachNomicData({ interactions, presentComposed }) {
 }
 
 // ── Tags slice 3: the scanned tags list ─────────────────────────────────────
-// The tags surface reads the React /tags page's server-rendered list through
-// the invoker's getTagsPageData() (the page's flight scan — no list action
-// exists) and feeds the wasm state's apply_tags_page_data. Writes ride the
-// same invoker (createTag / addFilesToTag / toggleTagIndexed). Soft-degrading
-// like every lane: a missing invoker or a failed scan leaves the painted
-// surface alive.
+// The tags surface reads the tags list through the invoker's getTags() (the
+// listTags action — the Indexed badge's source), falling back to the /tags
+// page's server-rendered flight scan (getTagsPageData) on servers without
+// the action yet, and feeds the wasm state's apply_tags_page_data. Writes
+// ride the same invoker (createTag / addFilesToTag / toggleTagIndexed).
+// Soft-degrading like every lane: a missing invoker or a failed scan leaves
+// the painted surface alive.
 export async function fetchTags(interactions, presentComposed) {
   presentComposed = makePresentComposed(interactions, presentComposed);
   try {
     const actions = await loadServerActions();
-    if (!actions?.getTagsPageData) {
+    if (!actions?.getTags && !actions?.getTagsPageData) {
       stats().tagsSkipped = (stats().tagsSkipped ?? 0) + 1;
       return;
     }
-    const tags = await actions.getTagsPageData();
+    let tags = null;
+    if (actions.getTags) {
+      try {
+        tags = await actions.getTags();
+      } catch {
+        // No listTags action on this server yet — the page scan answers.
+      }
+    }
+    if (!tags && actions.getTagsPageData) {
+      tags = await actions.getTagsPageData();
+    }
     stats().tagsFetches = (stats().tagsFetches ?? 0) + 1;
     const adopted = interactions.apply_tags_page_data(JSON.stringify(tags));
     if (adopted > 0) {

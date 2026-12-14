@@ -456,21 +456,28 @@ def test_rust_boot_and_data_bridge_never_use_xhr():
 
 def test_data_bridge_carries_the_tags_page_scan_lane():
     """Tags slice 3: the data bridge exposes the scanned tags-list lane —
-    a thin caller over the invoker's getTagsPageData (the /tags page
-    flight scan; no list action exists), feeding the wasm state's
-    apply_tags_page_data, soft-degrading when the invoker is absent
-    (grep gate over the shipped source; the behavioral contracts live in
-    the bridge's own wire tests and the wasm state's rust tests)."""
+    a thin caller over the invoker's getTags (the listTags action, the
+    Indexed badge's source) with the /tags page flight scan
+    (getTagsPageData) as the fallback for older servers, feeding the
+    wasm state's apply_tags_page_data, soft-degrading when the invoker
+    is absent (grep gate over the shipped source; the behavioral
+    contracts live in the bridge's own wire tests and the wasm state's
+    rust tests)."""
     bridge = (
         ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
     ).read_text(encoding="utf-8")
-    assert "getTagsPageData" in bridge, "the tags scan lane dials the invoker"
+    assert "getTags" in bridge, "the indexed-flag lane dials the listTags action"
+    assert "getTagsPageData" in bridge, "the page scan stays as the fallback"
     assert "apply_tags_page_data" in bridge, "scanned rows feed the wasm state"
     assert "export async function fetchTags" in bridge, "the lane is exported"
     # The soft-degradation contract: a missing invoker skips, it never throws.
     assert re.search(
-        r"if\s*\(!actions\?\.getTagsPageData\)", bridge
+        r"if\s*\(!actions\?\.getTags\b", bridge
     ), "the optional-chain skip keeps the surface alive without the invoker"
+    # Fallback order: the action first, the page scan only when it declines.
+    assert re.search(
+        r"getTags\(\)[\s\S]*?getTagsPageData\(\)", bridge
+    ), "the action lane rides before the page-scan fallback"
 
 
 def test_build_web_rust_mode_ships_fonts_from_explicit_dirs(tmp_path: Path, monkeypatch):
