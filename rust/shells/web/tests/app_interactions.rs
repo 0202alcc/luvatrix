@@ -3060,16 +3060,17 @@ fn a_tap_on_a_painted_pin_row_targets_the_pinned_session() {
     d.compose(mapped_desktop_base())
         .expect("the mapped frame composes");
 
-    // Pin row 0's painted band targets the PIN (agent-3), exposed through
-    // the combined rows list the glue opens by id.
+    // Recency order paints agent-1 (03:18) ahead of agent-3 (01:00);
+    // pin row 0's painted band targets the PIN that painted there,
+    // exposed through the combined rows list the glue opens by id.
     let (x, y) = painted_row_point(&d, 0);
     let outcome = d.tap(x, y);
     assert_eq!(outcome.last_action(), "select-row:0");
     let s = state(&mut d);
     assert_eq!(s["selection"]["past-row"], 0);
-    assert_eq!(s["rows"][0]["id"], "agent-3", "rows[0] is the first pin");
+    assert_eq!(s["rows"][0]["id"], "agent-1", "rows[0] is the newest pin");
     assert_eq!(s["rows"][0]["kind"], "pin");
-    assert_eq!(s["rows"][1]["id"], "agent-1", "rows[1] is the second pin");
+    assert_eq!(s["rows"][1]["id"], "agent-3", "rows[1] is the older pin");
     assert_eq!(
         s["rows"][2]["id"], "agent-1",
         "rows[2] is the first past row"
@@ -3103,8 +3104,8 @@ fn a_tap_on_a_painted_pin_row_targets_the_pinned_session() {
     assert_eq!(outcome.executed(), 1);
     assert_eq!(
         state(&mut d)["rowMenu"]["sessionId"],
-        "agent-1",
-        "the pin row's menu anchors the pinned session"
+        "agent-3",
+        "the pin row's menu anchors the pinned session that painted there"
     );
 }
 
@@ -3192,9 +3193,9 @@ fn the_combined_rows_list_publishes_in_paint_order() {
     let s = state(&mut d);
     let rows = s["rows"].as_array().expect("rows publishes");
     assert_eq!(rows.len(), 5, "pins first, then every past row");
-    assert_eq!(rows[0]["id"], "agent-3");
+    assert_eq!(rows[0]["id"], "agent-1", "the newest pin leads");
     assert_eq!(rows[0]["kind"], "pin");
-    assert_eq!(rows[1]["id"], "agent-1");
+    assert_eq!(rows[1]["id"], "agent-3");
     assert_eq!(rows[1]["kind"], "pin");
     assert_eq!(rows[2]["id"], "agent-1");
     assert_eq!(rows[2]["kind"], "past");
@@ -3239,9 +3240,11 @@ fn seven_pins() -> String {
         if index > 1 {
             rows.push_str(",\n            ");
         }
-        // Served oldest-first; recency sorting must invert it.
+        // Served newest-first (hour 8-index), so the recency sort keeps
+        // the served order and the page math reads plainly.
         rows.push_str(&format!(
-            r#"{{"itemType": "session", "itemId": "agent-{index}", "title": "Pinned {index}", "sessionStatus": "finished", "updatedAt": "2026-12-14T0{index}:00:00.000Z"}}"#
+            r#"{{"itemType": "session", "itemId": "agent-{index}", "title": "Pinned {index}", "sessionStatus": "finished", "updatedAt": "2026-12-14T0{hour}:00:00.000Z"}}"#,
+            hour = 8 - index,
         ));
     }
     format!(r#"[{rows}]"#)
@@ -3272,9 +3275,11 @@ fn pins_sort_newest_first_among_themselves() {
     // The painted bands carry the sorted order (the compiled row style
     // at the pinned grid: first title y 372, pitch 29).
     let nodes = composed(&mut d, &mapped_desktop_base());
-    for (expected_index, title) in
-        [(0usize, "Resolving pin"), (1, "Newest pin"), (2, "Middle pin")]
-    {
+    for (expected_index, title) in [
+        (0usize, "Resolving pin"),
+        (1, "Newest pin"),
+        (2, "Middle pin"),
+    ] {
         let band = styled_text_nodes(&nodes, title);
         assert_eq!(band.len(), 1, "pin `{title}` paints once");
         assert_eq!(
@@ -3340,9 +3345,15 @@ fn pins_paginate_five_at_a_time_with_show_more_and_show_less() {
     let nodes = composed(&mut d, &mapped_desktop_base());
     let texts = node_texts(&nodes);
     for index in 1..=7 {
-        assert!(texts.contains(&format!("Pinned {index}")), "pin {index} paints");
+        assert!(
+            texts.contains(&format!("Pinned {index}")),
+            "pin {index} paints"
+        );
     }
-    assert!(!texts.iter().any(|t| t == "Show more"), "nothing stays hidden");
+    assert!(
+        !texts.iter().any(|t| t == "Show more"),
+        "nothing stays hidden"
+    );
     assert!(texts.iter().any(|t| t == "Show less"), "Show less paints");
 
     let (x, y) = painted_row_point(&d, 7);
@@ -3354,8 +3365,14 @@ fn pins_paginate_five_at_a_time_with_show_more_and_show_less() {
     );
     let nodes = composed(&mut d, &mapped_desktop_base());
     let texts = node_texts(&nodes);
-    assert!(texts.iter().any(|t| t == "Show more"), "collapsed back to page one");
-    assert!(!texts.iter().any(|t| t == "Show less"), "Show less hides again");
+    assert!(
+        texts.iter().any(|t| t == "Show more"),
+        "collapsed back to page one"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Show less"),
+        "Show less hides again"
+    );
 
     // Exactly one page: no footer at all.
     let pins = r#"[
@@ -3368,8 +3385,14 @@ fn pins_paginate_five_at_a_time_with_show_more_and_show_less() {
     assert_eq!(d.apply_pins(pins.to_string()), 5);
     let nodes = composed(&mut d, &mapped_desktop_base());
     let texts = node_texts(&nodes);
-    assert!(!texts.iter().any(|t| t == "Show more"), "a full page hides the footer");
-    assert!(!texts.iter().any(|t| t == "Show less"), "a full page hides the footer");
+    assert!(
+        !texts.iter().any(|t| t == "Show more"),
+        "a full page hides the footer"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Show less"),
+        "a full page hides the footer"
+    );
 }
 
 #[test]
@@ -3379,6 +3402,8 @@ fn the_pins_footer_publishes_its_page_state() {
     d.apply_agent_list(seven_agent_list(), NOW_MS)
         .expect("v0 envelope parses");
     assert_eq!(d.apply_pins(seven_pins().to_string()), 7);
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
     assert_eq!(state(&mut d)["pinsShown"], 5, "page one is five pins");
 
     let (x, y) = painted_row_point(&d, 5);
@@ -3388,7 +3413,10 @@ fn the_pins_footer_publishes_its_page_state() {
     // them by id).
     let s = state(&mut d);
     let rows = s["rows"].as_array().unwrap();
-    assert_eq!(rows[6]["id"], "agent-7", "the last pin joins the combined rows");
+    assert_eq!(
+        rows[6]["id"], "agent-7",
+        "the last pin joins the combined rows"
+    );
     assert_eq!(rows[6]["kind"], "pin");
 
     let (x, y) = painted_row_point(&d, 7);

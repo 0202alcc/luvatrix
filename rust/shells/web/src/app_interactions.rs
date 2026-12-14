@@ -82,6 +82,10 @@ const HOME_OPTIONS: &[&str] = &["Home", "Projects", "Notifications"];
 
 const MENU_ROW_HEIGHT: f64 = 29.0;
 
+/// Round 10: the pinned section's page size (React's PINS_PAGE_SIZE —
+/// five pins per page; Show more adds a page, Show less collapses).
+const PINS_PAGE_SIZE: usize = 5;
+
 // ── Phase 1 (PLT-4026): the data layer in the COMPILED frames ────────────────
 // The painted at-rest UI IS the Figma compile, so real data renders through
 // donor nodes cloned from the base frame itself: the greeting weaves the
@@ -444,6 +448,17 @@ struct SessionRow {
     kind: SessionKind,
 }
 
+/// Round 10: a pinned row — the pin payload's own fields plus the
+/// updatedAt instant the recency sort reads. A pin whose activity is
+/// still resolving (no updatedAt yet) carries positive infinity so it
+/// sorts first, matching React's pending-row ordering.
+struct PinRow {
+    id: String,
+    title: String,
+    status: String,
+    updated_ms: f64,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SessionKind {
     Background,
@@ -572,7 +587,10 @@ pub struct AppInteractions {
     search_results: Vec<SessionRow>,
     /// Round 8: the pinned section's rows (listPins — session pins only
     /// while the compile has no project-row region).
-    pins: Vec<SessionRow>,
+    pins: Vec<PinRow>,
+    /// Round 10: how many pins the pinned section shows (the page size
+    /// is five; Show more reveals the next five, Show less collapses).
+    pins_shown: usize,
     /// Round 8: the server-provided model picker rows — (label, value)
     /// pairs; the label paints, the value rides the launch paths. None
     /// keeps the compiled demo rows (the fail-soft default while the
@@ -937,7 +955,7 @@ impl AppInteractions {
         let Some(array) = items.as_array() else {
             return 0;
         };
-        let parsed: Vec<SessionRow> = array
+        let mut parsed: Vec<PinRow> = array
             .iter()
             .filter(|item| item.get("itemType").and_then(Value::as_str) == Some("session"))
             .filter_map(|item| {
@@ -951,7 +969,12 @@ impl AppInteractions {
                     .map(|t| t.trim().to_string())
                     .filter(|t| !t.is_empty())
                     .unwrap_or_else(|| "New chat".to_string());
-                Some(SessionRow {
+                let updated_ms = item
+                    .get("updatedAt")
+                    .and_then(Value::as_str)
+                    .and_then(iso8601_to_epoch_ms)
+                    .unwrap_or(f64::INFINITY);
+                Some(PinRow {
                     id,
                     title,
                     status: item
@@ -959,11 +982,15 @@ impl AppInteractions {
                         .and_then(Value::as_str)
                         .unwrap_or("finished")
                         .to_string(),
-                    subtitle: String::new(),
-                    kind: SessionKind::Interactive,
+                    updated_ms,
                 })
             })
             .collect();
+        // Round 10: recency order — a pin whose activity is still
+        // resolving (no updatedAt) sorts first, then newest updatedAt
+        // first (React's comparePrioritizedFirstByRecency for the
+        // sessions group; stable, so ties keep the served order).
+        parsed.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
         let count = parsed.len() as u32;
         self.pins = parsed;
         count
@@ -1244,6 +1271,8 @@ impl AppInteractions {
                     "status": s.status,
                 }))
                 .collect::<Vec<_>>(),
+            // Round 10: the pinned page state — how many pins paint.
+            "pinsShown": self.pins_shown_effective(),
             // Round 9: the combined painted rows — pins first, then the
             // past rows — the order the rows paint in; the glue opens
             // rows[row].id (and dedupes by id, not by index: pins
@@ -1842,6 +1871,7 @@ impl AppInteractions {
             rename_committed: None,
             search_results: Vec::new(),
             pins: Vec::new(),
+            pins_shown: PINS_PAGE_SIZE,
             model_options: None,
             selected_model: "auto".to_string(),
             share_menu: None,
@@ -1927,28 +1957,97 @@ impl AppInteractions {
     }
 
     /// How many past rows the compose paints with the current pins
-    /// (the pinned section takes a header + one band per pin from the
-    /// compiled region's capacity).
+    /// (the pinned section takes a header, its shown pin rows, and any
+    /// pagination footer bands from the compiled region's capacity).
     fn painted_past_count(&self) -> Option<usize> {
         let donors = self.session_donors.as_ref()?;
-        let taken = if self.pins.is_empty() {
-            0
-        } else {
-            self.pins.len() + 1
-        };
+        let taken = self.pinned_bands();
         let capacity = donors.capacity.saturating_sub(taken).max(1);
         Some(self.sessions.len().min(capacity))
     }
 
-    /// The painted y of combined row `index` (pins first, then the past
-    /// rows). Without pins the past rows start directly at the origin;
-    /// with pins they start one band lower (the repainted "Past
-    /// sessions" label takes the band between the pin rows and them).
+    /// The bands the pinned section takes ahead of the past rows: the
+    /// shown pin rows, the section header, and any pagination footer
+    /// bands. Zero when no pins paint.
+    fn pinned_bands(&self) -> usize {
+        if self.pins.is_empty() {
+            return 0;
+        }
+        self.pins_shown_effective() + 1 + self.pins_footer_bands()
+    }
+
+    /// How many pins the pinned section paints (the page state, clamped
+    /// to the pins that exist).
+    fn pins_shown_effective(&self) -> usize {
+        self.pins_shown.min(self.pins.len())
+    }
+
+    /// The pagination footer's bands: "Show more" when pins stay
+    /// hidden, "Show less" when more than a page shows (React's
+    /// SidebarListPagination contract).
+    fn pins_footer_bands(&self) -> usize {
+        if self.pins.is_empty() {
+            return 0;
+        }
+        let shown = self.pins_shown_effective();
+        let can_show_more = self.pins.len() > shown;
+        let can_show_less = shown > PINS_PAGE_SIZE;
+        (can_show_more as usize) + (can_show_less as usize)
+    }
+
+    /// The footer action under a point, when a footer label painted
+    /// there: Some(0) shows more, Some(1) shows less.
+    fn pins_footer_action_at(&self, x: f64, y: f64) -> Option<u8> {
+        if self.pins.is_empty() || self.pins_footer_bands() == 0 {
+            return None;
+        }
+        let control = self.rows_control()?;
+        if !self.contains(control, x, y) {
+            return None;
+        }
+        let (origin, pitch) = self.painted_rows_grid()?;
+        let y_rel = y - origin;
+        if y_rel < 0.0 {
+            return None;
+        }
+        let slot = (y_rel / pitch).floor() as usize;
+        let shown = self.pins_shown_effective();
+        if slot < shown {
+            return None;
+        }
+        let can_show_more = self.pins.len() > shown;
+        let can_show_less = shown > PINS_PAGE_SIZE;
+        let offset = slot - shown;
+        if can_show_more && offset == 0 {
+            return Some(0);
+        }
+        let less_offset = if can_show_more { 1 } else { 0 };
+        if can_show_less && offset == less_offset {
+            return Some(1);
+        }
+        None
+    }
+
+    /// The painted y of combined row `index` (the combined rows list:
+    /// every pin in recency order, then the past rows). A pin row
+    /// paints only while its page shows it; a past row paints below the
+    /// pinned section's bands. Without pins the past rows start
+    /// directly at the origin (the compiled label sits above it).
     fn painted_row_y(&self, index: usize) -> Option<f64> {
         let (origin, pitch) = self.painted_rows_grid()?;
-        let pins = self.pins.len();
-        let shift = if index < pins || pins == 0 { 0 } else { 1 };
-        Some(origin + (index + shift) as f64 * pitch)
+        let pins_total = self.pins.len();
+        if index < pins_total {
+            let shown = self.pins_shown_effective();
+            return (index < shown).then_some(origin + index as f64 * pitch);
+        }
+        let past = index.checked_sub(pins_total)?;
+        let label_band = if pins_total == 0 { 0 } else { 1 };
+        Some(
+            origin
+                + (self.pins_shown_effective() + self.pins_footer_bands() + label_band + past)
+                    as f64
+                    * pitch,
+        )
     }
 
     /// The session id of combined painted row `index` (pins first, then
@@ -1963,10 +2062,13 @@ impl AppInteractions {
     }
 
     /// The combined painted row index under a point, when a rendered row
-    /// is there: pin rows first (their painted bands), then the past
-    /// rows; the section-header and past-label bands are not rows. With
-    /// no compiled donors (a harness that never composed) the rows
-    /// control's own grid stays the mapping — the pre-round-9 behavior.
+    /// is there — the index into the combined rows list (every pin in
+    /// recency order, then the past rows): pin rows first (their painted
+    /// bands), then the pagination footer bands and the repainted
+    /// "Past sessions" label band (neither is a row), then the past
+    /// rows. With no compiled donors (a harness that never composed)
+    /// the rows control's own grid stays the mapping — the pre-round-9
+    /// behavior.
     fn row_index_at(&self, x: f64, y: f64) -> Option<usize> {
         let control = self.rows_control()?;
         if !self.contains(control, x, y) {
@@ -1985,20 +2087,23 @@ impl AppInteractions {
             return None;
         }
         let slot = (y_rel / painted_pitch).floor() as usize;
-        let pins = self.pins.len();
-        if slot < pins {
+        let pins_total = self.pins.len();
+        if pins_total == 0 {
+            // The painted rows start directly at the origin: every slot
+            // is a past row.
+            let painted_past = self.painted_past_count()?;
+            return (slot < painted_past).then_some(slot);
+        }
+        let shown = self.pins_shown_effective();
+        if slot < shown {
             return Some(slot);
         }
-        // With pins, slot `pins` is the repainted "Past sessions" label
-        // band — not a row. Without pins the painted rows start directly
-        // at the origin (the compiled label sits above it).
-        let past = if pins == 0 {
-            slot
-        } else {
-            slot.checked_sub(pins + 1)?
-        };
+        // The footer bands and the repainted "Past sessions" label band
+        // are not rows.
+        let first_past_slot = shown + self.pins_footer_bands() + 1;
+        let past = slot.checked_sub(first_past_slot)?;
         let painted_past = self.painted_past_count()?;
-        (past < painted_past).then_some(pins + past)
+        (past < painted_past).then_some(pins_total + past)
     }
 
     /// The row menu's card rect, anchored at the press point and clamped
@@ -2521,17 +2626,30 @@ impl AppInteractions {
             }
             Kind::Rows(pitch) => {
                 let _ = pitch;
-                match self.row_index_at(x, y) {
-                    Some(row) => {
-                        self.set_selection("past-row".to_string(), Value::from(row as i64));
-                        self.row = Some(row as i64);
-                        self.last_action = format!("select-row:{row}");
+                if let Some(action) = self.pins_footer_action_at(x, y) {
+                    match action {
+                        0 => {
+                            self.pins_shown += PINS_PAGE_SIZE;
+                            self.last_action = "pins-show-more".to_string();
+                        }
+                        _ => {
+                            self.pins_shown = PINS_PAGE_SIZE;
+                            self.last_action = "pins-show-less".to_string();
+                        }
                     }
-                    None => {
-                        // A region hit that names no painted row (the
-                        // section header, the past label, below the
-                        // painted rows) selects nothing — the prior
-                        // selection stands.
+                } else {
+                    match self.row_index_at(x, y) {
+                        Some(row) => {
+                            self.set_selection("past-row".to_string(), Value::from(row as i64));
+                            self.row = Some(row as i64);
+                            self.last_action = format!("select-row:{row}");
+                        }
+                        None => {
+                            // A region hit that names no painted row (the
+                            // section header, the past label, below the
+                            // painted rows) selects nothing — the prior
+                            // selection stands.
+                        }
                     }
                 }
             }
@@ -2939,13 +3057,11 @@ impl AppInteractions {
         // and the whole Past-sessions section shifts below it.
         if let (Some(donors), false) = (self.session_donors.clone(), self.sessions.is_empty()) {
             // The pinned section: "Pinned" in the compiled label's own
-            // style, pin rows in the compiled row style. No pins: no
-            // section, no shift — the compile is the layout.
-            let pinned_shift = if self.pins.is_empty() {
-                0.0
-            } else {
-                (self.pins.len() as f64 + 1.0) * donors.pitch
-            };
+            // style, pin rows in the compiled row style, and (round 10)
+            // the pagination footer's Show more / Show less labels in
+            // the compiled label style. No pins: no section, no shift —
+            // the compile is the layout.
+            let pinned_shift = self.pinned_bands() as f64 * donors.pitch;
             if !self.pins.is_empty() {
                 if matches!(donors.label, SceneNode::Text { .. }) {
                     nodes.push(clone_text_node(
@@ -2957,7 +3073,8 @@ impl AppInteractions {
                         Z_OVERLAY + 52,
                     ));
                 }
-                for (index, pin) in self.pins.iter().enumerate() {
+                let shown = self.pins_shown_effective();
+                for (index, pin) in self.pins.iter().enumerate().take(shown) {
                     let row_y = donors.first_title_y + index as f64 * donors.pitch;
                     nodes.push(clone_text_node(
                         &donors.title,
@@ -2984,6 +3101,38 @@ impl AppInteractions {
                         });
                     }
                 }
+                // The pagination footer: "Show more" when pins stay
+                // hidden, then "Show less" when more than a page shows —
+                // each in the compiled label's own style, on its own
+                // band right below the shown pin rows.
+                let can_show_more = self.pins.len() > shown;
+                let can_show_less = shown > PINS_PAGE_SIZE;
+                let mut footer_slot = shown;
+                if can_show_more {
+                    if let SceneNode::Text { x, y: _, .. } = &donors.label {
+                        nodes.push(clone_text_node(
+                            &donors.label,
+                            "Show more".to_string(),
+                            Some(*x),
+                            Some(donors.first_title_y + footer_slot as f64 * donors.pitch),
+                            None,
+                            Z_OVERLAY + 55,
+                        ));
+                    }
+                    footer_slot += 1;
+                }
+                if can_show_less {
+                    if let SceneNode::Text { x, .. } = &donors.label {
+                        nodes.push(clone_text_node(
+                            &donors.label,
+                            "Show less".to_string(),
+                            Some(*x),
+                            Some(donors.first_title_y + footer_slot as f64 * donors.pitch),
+                            None,
+                            Z_OVERLAY + 55,
+                        ));
+                    }
+                }
                 // The compiled label repaints below the pinned section
                 // (compose masked the painted original).
                 if matches!(donors.label, SceneNode::Text { .. }) {
@@ -2999,14 +3148,7 @@ impl AppInteractions {
                     }
                 }
             }
-            let capacity = donors
-                .capacity
-                .saturating_sub(if self.pins.is_empty() {
-                    0
-                } else {
-                    self.pins.len() + 1
-                })
-                .max(1);
+            let capacity = donors.capacity.saturating_sub(self.pinned_bands()).max(1);
             let rows_to_paint: Vec<(usize, SessionRow)> = self
                 .sessions
                 .clone()
