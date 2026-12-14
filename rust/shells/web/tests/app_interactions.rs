@@ -2876,6 +2876,14 @@ fn pdf_data_leaves_the_at_rest_frame_untouched_when_closed() {
 
 #[test]
 fn the_open_pdf_screen_paints_its_panel() {
+    // Visual spec (Alec's standing rule: the default is whatever the
+    // React app does): the React file viewer is a DOCKED SPLIT PANE
+    // (ResizablePanelGroup, bg-background, the tab strip closes it) —
+    // not a floating modal. The pane is full-bleed with a 36px header
+    // band (h-9): the document's name as a 12px label at the left, the
+    // page indicator at the center (the React header's auto-width center
+    // column), and the actions at the right; a border under the band;
+    // the page viewport starts pt-12 (48px) below the pane top.
     for frame in ["mobile", "desktop"] {
         let mut ix = AppInteractions::new_native(frame).expect("frame builds");
         register_test_font(&mut ix);
@@ -2889,19 +2897,41 @@ fn the_open_pdf_screen_paints_its_panel() {
         ix.apply_render_pages_native("fv-1", &render_pages_envelope())
             .expect("the pages adopt");
         let nodes = composed_nodes(&ix.compose(base).expect("compose"));
-        // The document's name paints in the panel header.
-        assert!(
-            nodes
-                .iter()
-                .any(|n| n["type"] == "text" && n["text"] == "Site plan.pdf"),
-            "{frame}: the header names the open document"
+        // The pane surface: full-bleed over the covered area, square
+        // corners (the split pane's own boundary), z 9000.
+        let pane = nodes
+            .iter()
+            .find(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9000))
+            .expect("{frame}: the pane surface paints");
+        let (pane_x, pane_w, pane_h) = if frame == "mobile" {
+            (0.0, 390.0, 844.0)
+        } else {
+            (256.0, 1664.0, 1080.0)
+        };
+        assert_eq!(
+            pane["x"].as_f64().unwrap(),
+            pane_x,
+            "{frame}: full-bleed left edge"
         );
-        // The page count rides the header when the document carries one.
-        assert!(
-            nodes
-                .iter()
-                .any(|n| n["type"] == "text" && n["text"] == "12 pages"),
-            "{frame}: the header shows the page count"
+        assert_eq!(
+            pane["width"].as_f64().unwrap(),
+            pane_w,
+            "{frame}: full-bleed width"
+        );
+        assert_eq!(
+            pane["height"].as_f64().unwrap(),
+            pane_h,
+            "{frame}: full-height pane"
+        );
+        // The document's name paints in the header at 12px (text-xs).
+        let name = nodes
+            .iter()
+            .find(|n| n["type"] == "text" && n["text"] == "Site plan.pdf")
+            .expect("{frame}: the header names the open document");
+        assert_eq!(
+            name["font_size_px"].as_f64().unwrap(),
+            12.0,
+            "{frame}: the header name is the React text-xs size"
         );
         // Lane A's deliverable: the link out to the full React viewer.
         assert!(
@@ -2910,7 +2940,8 @@ fn the_open_pdf_screen_paints_its_panel() {
                 .any(|n| n["type"] == "text" && n["text"] == "Open full viewer"),
             "{frame}: the full-viewer link paints"
         );
-        // The panel closes (the React modal's own affordance).
+        // The pane closes (the React tab strip's X, as the header's
+        // labeled affordance).
         assert!(
             nodes
                 .iter()
@@ -2924,6 +2955,27 @@ fn the_open_pdf_screen_paints_its_panel() {
                 .any(|n| n["type"] == "text" && n["text"] == "Page 1"),
             "{frame}: the first rendered page paints"
         );
+        // The page indicator rides the header's center column when the
+        // pane is wide enough to carry it (the React grid's responsive
+        // squeeze omits it on narrow panes) — desktop only here.
+        let indicator = nodes
+            .iter()
+            .find(|n| n["type"] == "text" && n["text"] == "Page 1 of 12");
+        if frame == "desktop" {
+            let indicator =
+                indicator.expect("desktop: the page indicator paints at the header's center");
+            let cx = indicator["x"].as_f64().unwrap()
+                + indicator["box_width_px"].as_f64().unwrap() / 2.0;
+            assert!(
+                (cx - (256.0 + 1664.0 / 2.0)).abs() < 1.0,
+                "the indicator centers in the pane, not in the frame"
+            );
+        } else {
+            assert!(
+                indicator.is_none(),
+                "mobile: the narrow pane's header carries no center indicator"
+            );
+        }
     }
 }
 

@@ -512,16 +512,27 @@ struct PdfDocument {
 }
 
 // ── PDF viewer phase 3 (Lane A): the pages panel ────────────────────────────
-// No compiled frame defines a PDF surface: the React app's viewer is the
-// Apryse WebViewer modal — out of Lane A's scope by design (the shell
-// links out to it). The panel is the shell's own chrome language (card,
-// border, shadow, header row) with sensible geometry, labeled as such in
-// the PR — never claims of design fidelity.
+// Visual spec (Alec's standing rule: the default is whatever the React
+// app does — escalate only when React has no answer). The React file
+// viewer is a DOCKED SPLIT PANE (ResizablePanelGroup, bg-background,
+// the tab strip closes it) — not a floating modal — so the pane is
+// full-bleed over the covered area with square corners, and its chrome
+// is FileViewerContainer's: a 36px header band (h-9, px-3) with the
+// document's name as a 12px label at the left, the page indicator at
+// the center, and the actions at the right; a border under the band;
+// the page viewport starts pt-12 (48px) below the pane top. The React
+// modal wrapper's own backdrop never came into play (there is none —
+// the pane docks), so no escalation was needed.
 
-const PDF_PANEL_MARGIN: f64 = 24.0;
-const PDF_PANEL_RADIUS: f64 = 12.0;
-const PDF_HEADER_H: f64 = 56.0;
-const PDF_PAGE_GAP: f64 = 24.0;
+/// The React pane's header band: h-9 (36px) with px-3 (12px) side
+/// insets; its actions are size-sm (32px) controls 8px apart.
+const PDF_HEADER_H: f64 = 36.0;
+const PDF_HEADER_INSET: f64 = 12.0;
+const PDF_ACTION_GAP: f64 = 8.0;
+/// The viewport's top inset under the header (React's pt-12) and the
+/// 16px side padding (px-4).
+const PDF_VIEWPORT_TOP: f64 = 48.0;
+const PDF_VIEWPORT_INSET: f64 = 16.0;
 /// Letter page aspect (width / height) until a page's own raster binds —
 /// the placeholder card keeps a page's shape.
 const PDF_PAGE_ASPECT: f64 = 612.0 / 792.0;
@@ -531,6 +542,10 @@ const PDF_CLOSE_W: f64 = 88.0;
 const PDF_BUTTON_H: f64 = 32.0;
 const PDF_OPEN_VIEWER_LABEL: &str = "Open full viewer";
 const PDF_CLOSE_LABEL: &str = "Close";
+/// The header's center page indicator rides only panes wide enough for
+/// the React grid's three columns to coexist; a narrow pane squeezes it
+/// out (the name truncates and the actions keep the right edge).
+const PDF_INDICATOR_MIN_W: f64 = 720.0;
 
 /// The open pages panel's geometry: the panel rect, the header's content
 /// row, the two affordance rects, and the first page card. The paint and
@@ -2152,8 +2167,9 @@ impl AppInteractions {
     }
 
     /// The open pages panel's shared layout (the paint and the tap
-    /// hit-testing's one source). Desktop: the panel takes the main
-    /// column beside the sidebar; mobile: the whole frame minus a margin.
+    /// hit-testing's one source). The pane docks full-bleed over the
+    /// covered area: desktop takes the main column beside the sidebar
+    /// (the React split view), mobile the whole frame.
     fn pdf_layout(&self) -> Option<PdfLayout> {
         let pdf = self.pdf.as_ref()?;
         if !pdf.open {
@@ -2162,38 +2178,34 @@ impl AppInteractions {
         let (frame_w, frame_h) = (self.spec.width, self.spec.height);
         let (panel_x, panel_y, panel_w, panel_h) = if self.spec.sidebar_width > 0.0 {
             (
-                self.spec.sidebar_width + PDF_PANEL_MARGIN,
-                PDF_PANEL_MARGIN,
-                frame_w - self.spec.sidebar_width - 2.0 * PDF_PANEL_MARGIN,
-                frame_h - 2.0 * PDF_PANEL_MARGIN,
+                self.spec.sidebar_width,
+                0.0,
+                frame_w - self.spec.sidebar_width,
+                frame_h,
             )
         } else {
-            (
-                PDF_PANEL_MARGIN,
-                PDF_PANEL_MARGIN,
-                frame_w - 2.0 * PDF_PANEL_MARGIN,
-                frame_h - 2.0 * PDF_PANEL_MARGIN,
-            )
+            (0.0, 0.0, frame_w, frame_h)
         };
         let link = (
-            panel_x + panel_w - PDF_LINK_W - 16.0,
+            panel_x + panel_w - PDF_LINK_W - PDF_HEADER_INSET,
             panel_y + (PDF_HEADER_H - PDF_BUTTON_H) / 2.0,
             PDF_LINK_W,
             PDF_BUTTON_H,
         );
         let close = (
-            link.0 - 12.0 - PDF_CLOSE_W,
+            link.0 - PDF_ACTION_GAP - PDF_CLOSE_W,
             link.1,
             PDF_CLOSE_W,
             PDF_BUTTON_H,
         );
         // The first page card: the lowest page number the route has
-        // answered, on a letter-shaped card until its own raster binds.
-        let card_w = (panel_w - 2.0 * PDF_PAGE_GAP).min(PDF_PAGE_CARD_MAX_W);
+        // answered, on a letter-shaped card until its own raster binds,
+        // inside the viewport's px-4 / pt-12 insets.
+        let card_w = (panel_w - 2.0 * PDF_VIEWPORT_INSET).min(PDF_PAGE_CARD_MAX_W);
         let card_h = card_w / PDF_PAGE_ASPECT;
         let first_card = (
             panel_x + (panel_w - card_w) / 2.0,
-            panel_y + PDF_HEADER_H + PDF_PAGE_GAP,
+            panel_y + PDF_VIEWPORT_TOP,
             card_w,
             card_h,
         );
@@ -2463,56 +2475,67 @@ impl AppInteractions {
         if let Some(layout) = self.pdf_layout() {
             let pdf = self.pdf.as_ref().expect("layout implies the document");
             let (px, py, pw, ph) = layout.panel;
-            nodes.push(SceneNode::Shadow {
+            // The pane surface: the React split pane's own
+            // bg-background — full-bleed, square corners, no floating
+            // shadow (the pane docks; it does not float).
+            nodes.push(SceneNode::Rect {
                 x: px,
                 y: py,
                 width: pw,
                 height: ph,
-                radius: PDF_PANEL_RADIUS,
-                color_rgba: COLOR_SHADOW,
-                offset_x: 0.0,
-                offset_y: 6.0,
-                blur_radius: 24.0,
-                spread: 0.0,
+                color_rgba: COLOR_WHITE,
+                z_index: Z_OVERLAY,
+            });
+            // The header band's border-b (the React header's own border).
+            nodes.push(SceneNode::Rect {
+                x: px,
+                y: py + PDF_HEADER_H,
+                width: pw,
+                height: 1.0,
+                color_rgba: COLOR_BORDER,
                 z_index: Z_OVERLAY + 1,
             });
-            nodes.push(rounded(
-                px,
-                py,
-                pw,
-                ph,
-                PDF_PANEL_RADIUS,
-                COLOR_WHITE,
-                COLOR_BORDER,
-                1.0,
-                Z_OVERLAY,
-            ));
-            // The header: the document's name, its page count.
+            // The name: the React header's text-xs label at the left,
+            // truncating before the actions column.
+            let name_max =
+                (layout.close.0 - PDF_ACTION_GAP) - (px + PDF_HEADER_INSET) - PDF_HEADER_INSET;
             nodes.push(text_node(
                 pdf.file_name.as_deref().unwrap_or("PDF"),
-                px + 20.0,
-                py + 14.0,
-                16.0,
+                px + PDF_HEADER_INSET,
+                py + (PDF_HEADER_H - 17.0) / 2.0,
+                12.0,
                 COLOR_TEXT,
                 Z_OVERLAY + 4,
-                Some(360.0),
+                Some(name_max),
             ));
-            if let Some(count) = pdf.page_count {
-                nodes.push(text_node(
-                    &format!("{count} pages"),
-                    px + 20.0,
-                    py + 36.0,
-                    12.0,
-                    COLOR_MUTED,
-                    Z_OVERLAY + 4,
-                    Some(200.0),
-                ));
+            // The page indicator at the header's center column (the
+            // React header's auto-width center) — only on panes wide
+            // enough for the three columns to coexist, and only when the
+            // document's page count is known and a page has answered.
+            if pw >= PDF_INDICATOR_MIN_W {
+                if let (Some(count), Some(first)) =
+                    (pdf.page_count, pdf.pages.iter().map(|page| page.page).min())
+                {
+                    nodes.push(centered_text(
+                        &format!("Page {first} of {count}"),
+                        px,
+                        py,
+                        pw,
+                        PDF_HEADER_H,
+                        12.0,
+                        COLOR_MUTED,
+                        Z_OVERLAY + 4,
+                    ));
+                }
             }
-            // The full-viewer link (Lane A's deliverable) and the close
-            // affordance — filled buttons in the shell's chrome language.
-            for (rect, fill, label) in [
-                (layout.link, COLOR_ROW_FILL, PDF_OPEN_VIEWER_LABEL),
-                (layout.close, COLOR_WHITE, PDF_CLOSE_LABEL),
+            // The actions at the right, in the React header's outline
+            // style (a border + foreground label): the full-viewer link
+            // (Lane A's deliverable) and the close affordance (the
+            // React tab strip's X, mapped to the shell's labeled
+            // control).
+            for (rect, label) in [
+                (layout.link, PDF_OPEN_VIEWER_LABEL),
+                (layout.close, PDF_CLOSE_LABEL),
             ] {
                 let (bx, by, bw, bh) = rect;
                 nodes.push(rounded(
@@ -2521,7 +2544,7 @@ impl AppInteractions {
                     bw,
                     bh,
                     8.0,
-                    fill,
+                    COLOR_WHITE,
                     COLOR_BORDER,
                     1.0,
                     Z_OVERLAY + 3,
