@@ -3208,3 +3208,190 @@ fn the_combined_rows_list_publishes_in_paint_order() {
     assert_eq!(rows.len(), 3);
     assert!(rows.iter().all(|r| r["kind"] == "past"));
 }
+
+// ── Round 10 (LUV-119 continuation): the pinned section's order and page ────
+// React's pinned section (packages/components/src/pins/): pins sort by
+// recency of activity — a pin whose activity is still resolving sorts
+// first, then newest updatedAt first — and show five at a time, with a
+// "Show more" / "Show less" footer (SidebarListPagination, page size 5)
+// only when something is hidden or more than a page shows. The shell
+// kept the served order and painted every pin, so a busy sidebar's
+// pinned section could crowd the past list out of the compiled region
+// entirely. This round pins the order and the page.
+
+/// Seven past sessions (the pagination fixtures need more than one page).
+fn seven_agent_list() -> String {
+    let mut rows = String::new();
+    for index in 1..=7 {
+        if index > 1 {
+            rows.push_str(",\n            ");
+        }
+        rows.push_str(&format!(
+            r#"{{"id": "agent-{index}", "status": "finished", "title": "Past session {index}", "updatedAt": "2026-12-14T0{index}:00:00.000Z"}}"#
+        ));
+    }
+    format!(r#"{{"data": [{rows}], "nextCursor": null}}"#)
+}
+
+fn seven_pins() -> String {
+    let mut rows = String::new();
+    for index in 1..=7 {
+        if index > 1 {
+            rows.push_str(",\n            ");
+        }
+        // Served oldest-first; recency sorting must invert it.
+        rows.push_str(&format!(
+            r#"{{"itemType": "session", "itemId": "agent-{index}", "title": "Pinned {index}", "sessionStatus": "finished", "updatedAt": "2026-12-14T0{index}:00:00.000Z"}}"#
+        ));
+    }
+    format!(r#"[{rows}]"#)
+}
+
+#[test]
+fn pins_sort_newest_first_among_themselves() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    // Served order: agent-2 (02:10), agent-1 (03:18), agent-3 (no
+    // updatedAt — its activity is still resolving). The pinned section
+    // sorts: the resolving pin first, then newest first.
+    let pins = r#"[
+            {"itemType": "session", "itemId": "agent-2", "title": "Middle pin", "sessionStatus": "finished", "updatedAt": "2026-12-14T02:10:00.000Z"},
+            {"itemType": "session", "itemId": "agent-1", "title": "Newest pin", "sessionStatus": "running", "updatedAt": "2026-12-14T03:18:53.585Z"},
+            {"itemType": "session", "itemId": "agent-3", "title": "Resolving pin", "sessionStatus": "failed"}
+        ]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 3);
+
+    let s = state(&mut d);
+    let rows = s["rows"].as_array().unwrap();
+    assert_eq!(rows[0]["id"], "agent-3", "a resolving pin sorts first");
+    assert_eq!(rows[1]["id"], "agent-1", "the newest pin sorts next");
+    assert_eq!(rows[2]["id"], "agent-2", "the older pin sorts last");
+
+    // The painted bands carry the sorted order (the compiled row style
+    // at the pinned grid: first title y 372, pitch 29).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    for (expected_index, title) in
+        [(0usize, "Resolving pin"), (1, "Newest pin"), (2, "Middle pin")]
+    {
+        let band = styled_text_nodes(&nodes, title);
+        assert_eq!(band.len(), 1, "pin `{title}` paints once");
+        assert_eq!(
+            band[0]["y"].as_f64(),
+            Some(372.0 + expected_index as f64 * 29.0),
+            "pin `{title}` paints at sorted band {expected_index}"
+        );
+    }
+}
+
+#[test]
+fn pins_paginate_five_at_a_time_with_show_more_and_show_less() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(seven_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    assert_eq!(d.apply_pins(seven_pins().to_string()), 7);
+
+    // First page: five pin rows, a "Show more" footer, no "Show less".
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for index in 1..=5 {
+        assert!(
+            texts.contains(&format!("Pinned {index}")),
+            "page one paints pin {index}: {texts:?}"
+        );
+    }
+    for index in 6..=7 {
+        assert!(
+            !texts.contains(&format!("Pinned {index}")),
+            "pin {index} stays hidden on page one"
+        );
+    }
+    assert!(texts.iter().any(|t| t == "Show more"), "Show more paints");
+    assert!(
+        !texts.iter().any(|t| t == "Show less"),
+        "Show less paints only past the first page"
+    );
+
+    // The past section shifts below the footer (five pins + the header
+    // + the footer band), and the "Show more" band is not a row.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let past_label_y: Vec<f64> = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && n["text"] == "Past sessions")
+        .filter_map(|n| n["y"].as_f64())
+        .collect();
+    assert_eq!(
+        past_label_y,
+        vec![372.0 + 6.0 * 29.0],
+        "the past label sits below the pinned page and its footer"
+    );
+    let (x, y) = painted_row_point(&d, 5);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "pins-show-more",
+        "the Show more band shows the next page"
+    );
+
+    // After Show more: every pin paints, "Show less" replaces "Show
+    // more", and the past section shifts further down.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for index in 1..=7 {
+        assert!(texts.contains(&format!("Pinned {index}")), "pin {index} paints");
+    }
+    assert!(!texts.iter().any(|t| t == "Show more"), "nothing stays hidden");
+    assert!(texts.iter().any(|t| t == "Show less"), "Show less paints");
+
+    let (x, y) = painted_row_point(&d, 7);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "pins-show-less",
+        "the Show less band collapses back to the first page"
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(texts.iter().any(|t| t == "Show more"), "collapsed back to page one");
+    assert!(!texts.iter().any(|t| t == "Show less"), "Show less hides again");
+
+    // Exactly one page: no footer at all.
+    let pins = r#"[
+            {"itemType": "session", "itemId": "agent-1", "title": "Pinned 1", "sessionStatus": "finished", "updatedAt": "2026-12-14T03:00:00.000Z"},
+            {"itemType": "session", "itemId": "agent-2", "title": "Pinned 2", "sessionStatus": "finished", "updatedAt": "2026-12-14T02:00:00.000Z"},
+            {"itemType": "session", "itemId": "agent-3", "title": "Pinned 3", "sessionStatus": "finished", "updatedAt": "2026-12-14T01:00:00.000Z"},
+            {"itemType": "session", "itemId": "agent-4", "title": "Pinned 4", "sessionStatus": "finished", "updatedAt": "2026-12-13T23:00:00.000Z"},
+            {"itemType": "session", "itemId": "agent-5", "title": "Pinned 5", "sessionStatus": "finished", "updatedAt": "2026-12-13T22:00:00.000Z"}
+        ]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 5);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(!texts.iter().any(|t| t == "Show more"), "a full page hides the footer");
+    assert!(!texts.iter().any(|t| t == "Show less"), "a full page hides the footer");
+}
+
+#[test]
+fn the_pins_footer_publishes_its_page_state() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(seven_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    assert_eq!(d.apply_pins(seven_pins().to_string()), 7);
+    assert_eq!(state(&mut d)["pinsShown"], 5, "page one is five pins");
+
+    let (x, y) = painted_row_point(&d, 5);
+    d.tap(x, y);
+    assert_eq!(state(&mut d)["pinsShown"], 7, "Show more reveals the rest");
+    // The combined rows list now names every pin (the glue opens any of
+    // them by id).
+    let s = state(&mut d);
+    let rows = s["rows"].as_array().unwrap();
+    assert_eq!(rows[6]["id"], "agent-7", "the last pin joins the combined rows");
+    assert_eq!(rows[6]["kind"], "pin");
+
+    let (x, y) = painted_row_point(&d, 7);
+    d.tap(x, y);
+    assert_eq!(state(&mut d)["pinsShown"], 5, "Show less collapses back");
+}
