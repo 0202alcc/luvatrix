@@ -2938,3 +2938,31 @@ fn the_tags_screen_is_state_only_on_mobile() {
         "no tag content paints on the mobile compile: {texts:?}"
     );
 }
+
+#[test]
+fn the_tags_screen_relables_the_region_it_owns() {
+    // While the tags rows own the compiled list region, the section
+    // label reads the section's truth: "Tags" (the donor's own style,
+    // the same weave the greeting rides). Home restores the compiled
+    // label.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().filter(|t| **t == "Tags").count() == 1,
+        "the region label reads Tags while the tags screen owns it: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Past sessions"),
+        "the sessions label yields with its rows: {texts:?}"
+    );
+    tap_menu_option(&mut d, "home-pill", "Home");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Past sessions"),
+        "the compiled label returns with its rows: {texts:?}"
+    );
+}

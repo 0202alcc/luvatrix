@@ -106,6 +106,9 @@ struct SessionRowDonors {
     /// the real rows clone their exact compiled styles.
     title: SceneNode,
     stamp: SceneNode,
+    /// The region's section label ("Past sessions") — the tags screen
+    /// weaves its own label through it while it owns the region.
+    label: SceneNode,
     /// Every painted row node the real rows replace (titles, timestamps,
     /// status-dot images) — the exact mask set.
     masked: Vec<SceneNode>,
@@ -1380,11 +1383,19 @@ impl AppInteractions {
             // Real rows replace the painted sidebar rows they render
             // through (the donors are exactly the masked nodes) — the
             // sessions rows normally, the tags rows while the tags
-            // screen owns the region.
+            // screen owns the region. The tags screen also weaves the
+            // region's label (the sessions label yields with its rows).
             if replace_rows
                 && session_donors
                     .as_ref()
                     .is_some_and(|donors| donors.is_donor(node))
+            {
+                continue;
+            }
+            if tags_screen_owns_rows
+                && session_donors
+                    .as_ref()
+                    .is_some_and(|donors| same_node(node, &donors.label))
             {
                 continue;
             }
@@ -2375,6 +2386,16 @@ impl AppInteractions {
         // palette's language). Mobile stays state-only (no compiled list
         // region), the same constraint the sessions data layer documents.
         if let (Some(donors), true) = (self.session_donors.clone(), self.tags_screen) {
+            // The region's label weaves through its own compiled node:
+            // the section reads its truth while the tags rows own it.
+            nodes.push(clone_text_node(
+                &donors.label,
+                "Tags".to_string(),
+                None,
+                None,
+                None,
+                Z_OVERLAY + 40,
+            ));
             let rows_to_paint: Vec<(usize, TagRow)> = self
                 .tags
                 .clone()
@@ -3118,10 +3139,14 @@ fn capture_session_donors(
     sidebar_width: f64,
     frame_height: f64,
 ) -> Option<SessionRowDonors> {
-    let label_y = nodes.iter().find_map(|node| match node {
-        SceneNode::Text { text, y, .. } if text == PAST_SESSIONS_LABEL => Some(*y),
+    let label_node = nodes.iter().find_map(|node| match node {
+        SceneNode::Text { text, .. } if text == PAST_SESSIONS_LABEL => Some(node.clone()),
         _ => None,
     })?;
+    let label_y = match &label_node {
+        SceneNode::Text { y, .. } => *y,
+        _ => return None,
+    };
     if sidebar_width <= 0.0 {
         return None;
     }
@@ -3212,6 +3237,7 @@ fn capture_session_donors(
     Some(SessionRowDonors {
         title: first_title,
         stamp,
+        label: label_node,
         masked,
         first_title_y,
         pitch,
