@@ -530,6 +530,11 @@ pub struct AppInteractions {
     /// Projects slice 1: the scanned projects rows (the bridge's
     /// getProjectsPageData() output), scanned order.
     projects: Vec<ProjectRow>,
+    /// Projects slice 1: the shell's screen — the home-pill's Projects
+    /// destination opens the projects area (list, then a project's
+    /// detail); Home and a new session return to the chat surface. State
+    /// first; the paint follows (desktop first, like the sessions rows).
+    projects_screen: bool,
 }
 
 #[wasm_bindgen]
@@ -812,6 +817,9 @@ impl AppInteractions {
         };
         let state = json!({
             "frame": self.spec.name,
+            // Projects slice 1: the shell's screen — the projects area's
+            // destination owns the surface while it is open.
+            "screen": if self.projects_screen { "projects" } else { "chat" },
             "focus": focus,
             // The observable blink phase (harness surface): true only
             // while focused AND in the blink's on phase.
@@ -1440,6 +1448,7 @@ impl AppInteractions {
             rename: None,
             rename_committed: None,
             projects: Vec::new(),
+            projects_screen: false,
         }
     }
 }
@@ -1840,6 +1849,15 @@ impl AppInteractions {
         if id == "model" {
             self.chip_label = Some(option.to_string());
         }
+        // Projects slice 1: the shell's screen navigation — the home-pill's
+        // Projects destination opens the projects area, the same menu's
+        // Home returns to the chat surface. State first; the paint follows.
+        if id == "home-pill" && option == "Projects" {
+            self.projects_screen = true;
+        }
+        if id == "home-pill" && option == "Home" {
+            self.projects_screen = false;
+        }
         self.ring = Some(menu_index);
         self.last_action = format!("menu-select:{id}:{option}");
     }
@@ -1887,6 +1905,9 @@ impl AppInteractions {
                     // Round 5 (core use): New Session unbinds the active
                     // session and clears the thread + status too.
                     self.begin_new_session();
+                    // Projects slice 1: a new session navigates back into
+                    // the chat surface, wherever the viewer was.
+                    self.projects_screen = false;
                     self.text = String::new();
                     self.focus = true;
                 }

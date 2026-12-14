@@ -2739,3 +2739,101 @@ fn projects_page_data_leaves_the_at_rest_frame_untouched() {
         }
     }
 }
+
+// ── Projects slice 1: the projects screen navigation ────────────────────────
+// React's Projects surface is a first-class destination (the sidebar nav's
+// Projects item → /projects); in the one-app shell the same destination hangs
+// off the home-pill destinations menu's existing Projects option (both
+// frames), the shell's Home returns from it, and a new session navigates back
+// into the chat. The screen is state first: the published ui_state carries
+// `screen` ("chat" | "projects"), the rows ride the data layer, the paint
+// follows.
+
+/// Dispatch one home-pill menu option tap by label (the tags slice's own
+/// helper keeps its name; this one stays projects-scoped).
+fn menu_tap(ix: &mut AppInteractions, control: &str, label: &str) -> String {
+    tap(ix, control);
+    let options = state(ix)["menuOptions"].as_array().unwrap().clone();
+    let option = options
+        .iter()
+        .find(|o| o["label"] == label)
+        .unwrap_or_else(|| panic!("the {label} option exists in the {control} menu"))
+        .clone();
+    ix.tap(
+        option["x"].as_f64().unwrap() + option["width"].as_f64().unwrap() / 2.0,
+        option["y"].as_f64().unwrap() + option["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+
+#[test]
+fn projects_slice_starts_on_the_chat_screen() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(state(&mut d)["screen"], "chat");
+    let mut m = mobile();
+    register_test_font(&mut m);
+    assert_eq!(state(&mut m)["screen"], "chat");
+}
+
+#[test]
+fn the_home_pill_reaches_the_projects_surface() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(
+        menu_tap(&mut d, "home-pill", "Projects"),
+        "menu-select:home-pill:Projects"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "projects",
+        "the Projects destination opens the projects screen"
+    );
+    // The screen carries the adopted rows with it.
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the scanned rows adopt");
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "projects");
+    assert_eq!(s["projects"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn the_projects_screen_is_reachable_on_mobile_too() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    menu_tap(&mut m, "home-pill", "Projects");
+    assert_eq!(
+        state(&mut m)["screen"],
+        "projects",
+        "the destination exists on both frames (state-only paint on mobile, like sessions)"
+    );
+}
+
+#[test]
+fn home_returns_from_the_projects_screen_to_the_chat() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    menu_tap(&mut d, "home-pill", "Projects");
+    assert_eq!(state(&mut d)["screen"], "projects");
+    assert_eq!(
+        menu_tap(&mut d, "home-pill", "Home"),
+        "menu-select:home-pill:Home"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "the shell's Home is the way back"
+    );
+}
+
+#[test]
+fn a_new_session_leaves_the_projects_screen() {
+    // React parity: starting a new chat navigates back into the chat
+    // surface, wherever the viewer was.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    menu_tap(&mut d, "home-pill", "Projects");
+    assert_eq!(state(&mut d)["screen"], "projects");
+    assert_eq!(tap(&mut d, "new-session"), "select:new-session");
+    assert_eq!(state(&mut d)["screen"], "chat");
+}
