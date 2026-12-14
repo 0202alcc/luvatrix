@@ -2560,3 +2560,366 @@ fn the_either_or_contract_holds_while_the_row_menu_is_open() {
     }
     assert_eq!(dot_rows.len(), 1, "agent-1 (running) still paints its dot");
 }
+
+// ── Round 8 (PLT-4026): the five flags through the drive-next invoker ───────
+// Chat search, the pinned section, the model picker, chat sharing, and
+// interactive sessions — the UI authored luvatrix-side; every server
+// call rides the THIN surface (globalThis.__nomicServerActions, served
+// by drive-next as public/nomic-server-actions.js). This batch pins the
+// Rust state contracts the glue drives.
+
+// ── Flag 1: chat search ─────────────────────────────────────────────────────
+
+#[test]
+fn search_results_adopt_and_paint_donor_styled() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    // Open the search field and adopt results from searchSessionsAction.
+    tap(&mut d, "sidebar-search");
+    let results = r#"[{"id": "s-1", "title": "Quarterly planning", "updatedAt": "2026-12-14T03:00:00.000Z"}, {"id": "s-2", "title": null, "updatedAt": "2026-12-14T02:00:00.000Z"}]"#;
+    assert_eq!(d.apply_search_results(results.to_string()), 2);
+
+    let s = state(&mut d);
+    let search = s["searchResults"].as_array().unwrap();
+    assert_eq!(search.len(), 2);
+    assert_eq!(search[0]["id"], "s-1");
+    assert_eq!(search[0]["title"], "Quarterly planning");
+    assert_eq!(search[1]["title"], "New chat", "a null title falls back");
+
+    // The results paint in the compiled row styling under the search box.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let hit = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"].as_str() == Some("Quarterly planning"))
+        .expect("the search result paints");
+    assert!(hit["z_index"].as_i64().unwrap_or(0) > 9043);
+
+    // Selecting a result emits the open intent and closes the search.
+    let rect = s["geometry"]["searchResults"]
+        .as_array()
+        .unwrap()[0]
+        .clone();
+    let outcome = d.tap(rect["x"].as_f64().unwrap() + 40.0, rect["y"].as_f64().unwrap() + 10.0);
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "search-select:s-1");
+    assert_eq!(s["searchOpen"], false, "selecting closes the search");
+    assert_eq!(
+        s["searchResults"].as_array().unwrap().len(),
+        0,
+        "results clear with the search"
+    );
+}
+
+#[test]
+fn search_results_fail_closed_on_garbage() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(d.apply_search_results("not json".to_string()), 0);
+    assert_eq!(d.apply_search_results("{}".to_string()), 0);
+}
+
+// ── Flag 2: the pinned section ──────────────────────────────────────────────
+
+#[test]
+fn pins_adopt_and_paint_a_pinned_section_above_the_past_rows() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let pins = r#"[{"itemType": "session", "itemId": "agent-2", "title": "Seismic survey digest", "sessionStatus": "finished", "updatedAt": "2026-12-14T02:10:00.000Z"}, {"itemType": "project", "itemId": "p-1", "name": "Skunkworks", "updatedAt": "2026-12-14T02:00:00.000Z"}]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 1, "session pins only for now");
+
+    let s = state(&mut d);
+    let pins_state = s["pins"].as_array().unwrap();
+    assert_eq!(pins_state.len(), 1);
+    assert_eq!(pins_state[0]["id"], "agent-2");
+
+    // The compose paints a "Pinned" header + the pinned row, ABOVE the
+    // Past-sessions rows (which shift down to make room).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Pinned"),
+        "the pinned section header paints: {texts:?}"
+    );
+    let past_rows_y = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && n["z_index"].as_i64() == Some(9041))
+        .map(|n| n["y"].as_f64().unwrap_or(0.0))
+        .collect::<Vec<f64>>();
+    let baseline = {
+        let mut d2 = desktop();
+        register_test_font(&mut d2);
+        d2.apply_agent_list(v0_agent_list(), NOW_MS).unwrap();
+        let nodes2 = composed(&mut d2, &mapped_desktop_base());
+        nodes2
+            .iter()
+            .filter(|n| n["type"] == "text" && n["z_index"].as_i64() == Some(9041))
+            .map(|n| n["y"].as_f64().unwrap_or(0.0))
+            .collect::<Vec<f64>>()
+    };
+    assert!(
+        past_rows_y[0] > baseline[0],
+        "the past rows shift below the pinned section: {} vs {}",
+        past_rows_y[0],
+        baseline[0]
+    );
+
+    // An empty pins payload clears the section (the layout returns).
+    assert_eq!(d.apply_pins("[]".to_string()), 0);
+    assert_eq!(state(&mut d)["pins"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn the_row_menu_offers_pin_and_share_alongside_rename_and_delete() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let (x, y) = row_point(&d, 0);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let labels: Vec<String> = state(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(labels, vec!["Rename", "Delete", "Share", "Pin"]);
+
+    // A pinned row flips its last option to Unpin.
+    let pins = r#"[{"itemType": "session", "itemId": "agent-1", "title": "Draft the quarterly report", "sessionStatus": "running", "updatedAt": "2026-12-14T03:18:53.585Z"}]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 1);
+    let (x, y) = row_point(&d, 0);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let labels: Vec<String> = state(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(labels, vec!["Rename", "Delete", "Share", "Unpin"]);
+
+    // Selecting Pin / Unpin emits the intent.
+    let s = state(&mut d);
+    let pin_rect = s["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Unpin")
+        .cloned()
+        .unwrap();
+    let outcome = d.tap(
+        pin_rect["x"].as_f64().unwrap() + 10.0,
+        pin_rect["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["lastAction"], "row-menu-select:agent-1:Unpin");
+}
+
+// ── Flag 3: the model picker ────────────────────────────────────────────────
+
+#[test]
+fn model_options_come_from_the_server_and_flow_to_selection() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let options = r#"{"models": [{"name": "claude-sonnet-5-5"}, {"name": "gpt-6.2"}], "recommended": [], "defaultModel": "claude-sonnet-5-5"}"#;
+    assert!(d.set_model_options(options.to_string()));
+
+    let s = state(&mut d);
+    assert_eq!(s["modelOptions"], serde_json::json!(["Auto", "claude-sonnet-5-5", "gpt-6.2"]));
+    assert_eq!(s["selectedModel"], "auto", "Auto is the initial selection");
+
+    // The model menu lists the real options (not the demo-era constants).
+    tap(&mut d, "model");
+    let s = state(&mut d);
+    let menu_labels: Vec<String> = s["menuOptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(menu_labels, vec!["Auto", "claude-sonnet-5-5", "gpt-6.2"]);
+
+    // Selecting paints the chip and publishes the selection.
+    let gpt = s["menuOptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "gpt-6.2")
+        .cloned()
+        .unwrap();
+    let outcome = d.tap(gpt["x"].as_f64().unwrap() + 10.0, gpt["y"].as_f64().unwrap() + 10.0);
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["chip"], "gpt-6.2");
+    assert_eq!(s["selectedModel"], "gpt-6.2");
+
+    // The demo-era hardcoded model rows are gone.
+    assert_ne!(
+        s["modelOptions"],
+        serde_json::json!(["Auto", "Sonnet 4.5", "Opus 4.5", "Haiku 4.5"])
+    );
+}
+
+#[test]
+fn model_options_absent_means_the_demo_menu_stays() {
+    // Without server options (invoker unserved), the picker keeps its
+    // painted affordance — it never renders an empty menu.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let s = state(&mut d);
+    assert_eq!(
+        s["modelOptions"],
+        serde_json::json!(["Auto", "Sonnet 4.5", "Opus 4.5", "Haiku 4.5"]),
+        "the compiled demo rows are the fail-soft default"
+    );
+}
+
+// ── Flag 4: chat sharing ────────────────────────────────────────────────────
+
+#[test]
+fn the_share_menu_opens_with_the_session_state_and_selects_a_preset() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    // The glue fetches getSessionSharingState, then hands it to Rust.
+    let state_json = r#"{"sessionId": "agent-2", "sharing": {"preset": "PRIVATE"}, "canCollaborate": true, "owner": {"name": "E2E Agent", "email": "agent@drive-e2e.local", "image": null}}"#;
+    assert!(d.open_share_menu(state_json.to_string()));
+
+    let s = state(&mut d);
+    assert_eq!(s["shareMenu"]["sessionId"], "agent-2");
+    assert_eq!(s["shareMenu"]["current"], "PRIVATE");
+    let labels: Vec<String> = s["shareMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Private", "Project (read)", "Project (write)", "Anyone (read)", "Anyone (write)"],
+        "canCollaborate=true unlocks the write levels"
+    );
+
+    // The share card paints above the row band.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"].as_str() == Some("Project (read)")),
+        "the share options paint"
+    );
+
+    // Selecting emits the share intent (the glue maps it to {preset, level}).
+    let share = state(&mut d);
+    let option = share["shareMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Anyone (write)")
+        .cloned()
+        .unwrap();
+    let outcome = d.tap(
+        option["x"].as_f64().unwrap() + 10.0,
+        option["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "share-select:agent-2:ORG:WRITE");
+    assert_eq!(s["shareMenu"], Value::Null, "the share menu closed");
+}
+
+#[test]
+fn share_menu_closes_on_outside_tap_and_collaboration_gates_the_write_levels() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let state_json = r#"{"sessionId": "s-1", "sharing": {"preset": "ORG", "level": "READ"}, "canCollaborate": false, "owner": null}"#;
+    assert!(d.open_share_menu(state_json.to_string()));
+    let s = state(&mut d);
+    let labels: Vec<String> = s["shareMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Private", "Project (read)", "Anyone (read)"],
+        "canCollaborate=false hides the write levels"
+    );
+    assert_eq!(s["shareMenu"]["current"], "ORG", "the current preset is marked");
+
+    let outcome = d.tap(900.0, 200.0);
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["shareMenu"], Value::Null);
+}
+
+// ── Flag 5: interactive sessions ────────────────────────────────────────────
+
+#[test]
+fn chat_history_merges_interactive_rows_marked_by_kind() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let history = r#"{"success": true, "chatHistory": [{"id": "chat-1", "title": "Website revamp", "sessionStatus": "waiting", "updatedAt": "2026-12-14T03:30:00.000Z"}, {"id": "chat-2", "title": null, "sessionStatus": "finished", "updatedAt": "2026-12-14T03:00:00.000Z"}]}"#;
+    assert_eq!(d.merge_chat_history(history.to_string()), 2);
+
+    let s = state(&mut d);
+    let sessions = s["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 5, "3 background + 2 interactive");
+    assert_eq!(sessions[0]["id"], "chat-1", "interactive chats sort first");
+    assert_eq!(sessions[0]["kind"], "interactive");
+    assert_eq!(sessions[1]["kind"], "interactive");
+    assert_eq!(sessions[1]["title"], "New chat", "null title falls back");
+    assert_eq!(sessions[2]["id"], "agent-1");
+    assert_eq!(sessions[2]["kind"], "background");
+
+    // Binding an interactive session publishes its kind (the glue routes
+    // submits to /api/assistant/<id>/submit and stops to /api/assistant/abort).
+    d.bind_session("chat-1".to_string());
+    assert_eq!(state(&mut d)["activeSessionKind"], "interactive");
+    d.bind_session("agent-1".to_string());
+    assert_eq!(state(&mut d)["activeSessionKind"], "background");
+    assert_eq!(
+        state(&mut d)["activeSessionKind"],
+        "background",
+        "binding a background agent flips the kind"
+    );
+}
+
+#[test]
+fn chat_history_merges_updates_existing_rows_and_ignores_garbage() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    // A list-watch title frame may have already added an interactive row;
+    // the merge updates it in place (no duplicate).
+    d.apply_list_frame(
+        "list.title".to_string(),
+        r#"{"sessionId": "chat-1", "title": "Website revamp"}"#.to_string(),
+        NOW_MS,
+    );
+    let history = r#"{"success": true, "chatHistory": [{"id": "chat-1", "title": "Website revamp (v2)", "sessionStatus": "running", "updatedAt": "2026-12-14T03:35:00.000Z"}]}"#;
+    assert_eq!(d.merge_chat_history(history.to_string()), 1);
+    let s = state(&mut d);
+    let sessions = s["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 4, "the pre-announced row merged, not duplicated");
+    assert_eq!(sessions[0]["id"], "chat-1");
+    assert_eq!(sessions[0]["title"], "Website revamp (v2)");
+    assert_eq!(sessions[0]["kind"], "interactive");
+
+    assert_eq!(d.merge_chat_history("not json".to_string()), 0);
+    assert_eq!(d.merge_chat_history(r#"{"success": false}"#.to_string()), 0);
+}
