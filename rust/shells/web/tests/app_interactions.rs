@@ -2968,3 +2968,84 @@ fn the_projects_screen_owns_nothing_without_data_or_off_desktop() {
         "no project content paints on the mobile compile: {texts:?}"
     );
 }
+
+// ── Projects slice 1: the project row tap publishes its selection ───────────
+// The projects screen's rows answer taps the way the sessions rows do: the
+// tapped row publishes its selection (index + the project's id) — the
+// affordance the detail surface hangs off.
+
+#[test]
+fn a_project_row_tap_publishes_the_selected_project() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+
+    // The rows control's first row slot (the compiled region's geometry).
+    let rect = d
+        .control_rect("past-rows".to_string())
+        .expect("the rows control exists on desktop");
+    let (x, y, _w, _h) = (rect[0], rect[1], rect[2], rect[3]);
+    let outcome = d.tap(x + 40.0, y + 10.0);
+    assert_eq!(outcome.last_action(), "select-project-row:0");
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["project-row"], 0);
+    assert_eq!(
+        s["selectedProjectId"], "p-1",
+        "the selection carries the project's id, not just the slot"
+    );
+
+    // The second row selects its own project.
+    let row_pitch = 29.0;
+    let outcome = d.tap(x + 40.0, y + 10.0 + row_pitch);
+    assert_eq!(outcome.last_action(), "select-project-row:1");
+    assert_eq!(state(&mut d)["selectedProjectId"], "p-2");
+}
+
+#[test]
+fn a_project_row_tap_beyond_the_rows_is_dead() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    // Two rows loaded: the third slot (and beyond) is dead. The control
+    // hit itself still reports executed=1 (the shell's re-present
+    // contract) — but it selects nothing and changes no action.
+    let before = state(&mut d)["lastAction"].clone();
+    let outcome = d.tap(rect[0] + 40.0, rect[1] + 10.0 + 2.0 * 29.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["lastAction"], before,
+        "a slot beyond the loaded rows does nothing"
+    );
+    assert!(s["selectedProjectId"].is_null());
+    let _ = outcome;
+}
+
+#[test]
+fn the_sessions_rows_stay_dead_while_the_projects_screen_owns_the_region() {
+    // The region's truth follows its owner: with the projects screen open
+    // the compiled region answers PROJECT taps, never session ones — a
+    // long-press opens no session row menu over projects rows.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS).expect("adopt");
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    let (x, y) = (rect[0] + 40.0, rect[1] + 10.0);
+    let outcome = d.row_menu(x, y);
+    assert_eq!(
+        outcome.executed(),
+        0,
+        "no session row menu over the projects region"
+    );
+    // And the tap itself selects the project, not the session.
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-project-row:0");
+    assert_eq!(state(&mut d)["selectedProjectId"], "p-1");
+}

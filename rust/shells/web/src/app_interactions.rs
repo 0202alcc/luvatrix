@@ -535,6 +535,9 @@ pub struct AppInteractions {
     /// detail); Home and a new session return to the chat surface. State
     /// first; the paint follows (desktop first, like the sessions rows).
     projects_screen: bool,
+    /// Projects slice 1: the tapped project row's project id (the detail
+    /// surface's affordance) — cleared when a fresh scan drops it.
+    selected_project: Option<String>,
     /// Compose-transient: the compiled region-label donor (desktop only —
     /// the "Past sessions" label node the projects list re-weaves while
     /// its screen owns the region).
@@ -893,6 +896,9 @@ impl AppInteractions {
                     row
                 })
                 .collect::<Vec<_>>(),
+            // Projects slice 1: the tapped project row's id (the detail
+            // surface's affordance).
+            "selectedProjectId": self.selected_project,
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
             "rowMenu": match &self.row_menu {
                 Some(menu) => json!({
@@ -1484,6 +1490,7 @@ impl AppInteractions {
             rename_committed: None,
             projects: Vec::new(),
             projects_screen: false,
+            selected_project: None,
             region_label_donor: None,
         }
     }
@@ -1558,7 +1565,7 @@ impl AppInteractions {
             .iter()
             .enumerate()
             .find(|(_, c)| matches!(c.kind, Kind::Rows(_)))?;
-        if self.control_active(index) && !self.projects_screen && !self.sessions.is_empty() {
+        if self.control_active(index) && !self.sessions.is_empty() {
             Some(control)
         } else {
             None
@@ -1567,6 +1574,12 @@ impl AppInteractions {
 
     /// The row index under a point, when a rendered row is there.
     fn row_index_at(&self, x: f64, y: f64) -> Option<usize> {
+        // Projects slice 1: the region's truth follows its owner — while
+        // the projects screen is open the compiled region answers project
+        // taps, never session ones.
+        if self.projects_screen {
+            return None;
+        }
         let control = self.rows_control()?;
         if !self.contains(control, x, y) {
             return None;
@@ -1951,9 +1964,22 @@ impl AppInteractions {
             Kind::Rows(pitch) => {
                 let row = ((y - control.y) / pitch).floor() as i64;
                 if y >= control.y && y <= control.y + control.h && row >= 0 {
-                    self.set_selection("past-row".to_string(), Value::from(row));
-                    self.row = Some(row);
-                    self.last_action = format!("select-row:{row}");
+                    if self.projects_screen {
+                        // Projects slice 1: the projects LIST's rows select
+                        // the tapped project — the selection carries the
+                        // project's id (the detail surface's affordance).
+                        // Slots beyond the loaded rows are dead.
+                        if let Some(project) = self.projects.get(row as usize) {
+                            let id = project.id.clone();
+                            self.set_selection("project-row".to_string(), Value::from(row));
+                            self.selected_project = Some(id);
+                            self.last_action = format!("select-project-row:{row}");
+                        }
+                    } else {
+                        self.set_selection("past-row".to_string(), Value::from(row));
+                        self.row = Some(row);
+                        self.last_action = format!("select-row:{row}");
+                    }
                 }
                 let _ = x;
             }
