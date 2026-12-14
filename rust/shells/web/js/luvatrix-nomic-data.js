@@ -315,6 +315,7 @@ function wireCoreUse(interactions, presentComposed) {
     row: null,
     rowDelete: null,
     rename: null,
+    driveNav: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -564,6 +565,19 @@ function wireCoreUse(interactions, presentComposed) {
       })();
       return;
     }
+    // Drive slice 1: the drive area's fetch trigger — the published
+    // driveNav ({path, seq}, or {id, seq} for the resolve lane). The
+    // dedup keys on path/id:seq, so a re-open or a re-tap retriggers the
+    // fetch (the pdfRequest seq pattern); the closed area publishes null
+    // and fetches nothing.
+    const driveNav = state.driveNav;
+    if (driveNav && driveNav.seq != null) {
+      const key = `${driveNav.path ?? ""}:${driveNav.id ?? ""}:${driveNav.seq}`;
+      if (key !== seen.driveNav) {
+        seen.driveNav = key;
+        void fetchDriveDirectory(driveNav, interactions, presentComposed);
+      }
+    }
     // A pending followup flushes the moment the turn ends.
     const live =
       state.sessionStatus === "waiting" ||
@@ -581,4 +595,56 @@ export async function attachNomicData({ interactions, presentComposed }) {
   openListWatch(interactions, presentComposed);
   wireCoreUse(interactions, presentComposed);
   return { stats: () => stats() };
+}
+
+// ── Drive slice 1: the drive directory lanes ────────────────────────────────
+// The drive area reads the React explorer's own server actions through the
+// invoker: readBrowserDirectory (the provider's every-navigation read) and,
+// for a row whose shape carried no path, resolveExplorerLocation (the same
+// resolve the provider runs before browsing). The FilesystemResult envelope
+// unwraps here like React's unwrapFilesystemResult: only the success status
+// applies; an unavailable target or a failed call leaves the painted surface
+// alive (soft-degrading like every lane).
+export async function fetchDriveDirectory(nav, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.readBrowserDirectory) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    let path = nav?.path ?? null;
+    if (!path && nav?.id) {
+      const resolved = await actions.resolveExplorerLocation(nav.id);
+      if (resolved?.status !== "success") {
+        stats().driveUnavailable = (stats().driveUnavailable ?? 0) + 1;
+        return;
+      }
+      path = resolved.value;
+    }
+    if (!path) {
+      stats().driveUnavailable = (stats().driveUnavailable ?? 0) + 1;
+      return;
+    }
+    const page = await actions.readBrowserDirectory({ path });
+    if (page?.status !== "success") {
+      // React's "Could not open this location" case: the explorer keeps
+      // its painted state; so does the shell.
+      stats().driveUnavailable = (stats().driveUnavailable ?? 0) + 1;
+      return;
+    }
+    stats().driveFetches = (stats().driveFetches ?? 0) + 1;
+    const adopted = interactions.apply_drive_directory(
+      JSON.stringify(page.value),
+      Date.now(),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`drive directory fetch failed: ${error}`);
+    stats().errors += 1;
+  }
 }

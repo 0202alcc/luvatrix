@@ -1200,3 +1200,50 @@ def test_index_pins_the_no_zoom_native_app_surface(tmp_path: Path):
         "multi-touch touchmove must be preventDefault'd non-passively"
     )
     assert "touch-action" in index, "double-tap zoom dies via touch-action"
+
+
+def test_data_bridge_carries_the_drive_directory_lane():
+    """Drive slice 1: the drive area reads the React explorer's own server
+    action through the invoker — readBrowserDirectory (the provider's
+    every-navigation read) with the resolveExplorerLocation lane for a row
+    whose shape carried no path — feeding the wasm state's
+    apply_drive_directory, soft-degrading when the invoker is absent
+    (grep gate over the shipped source; the behavioral contracts live in
+    the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "readBrowserDirectory" in bridge
+    ), "the drive list lane dials the explorer's own read action"
+    assert "resolveExplorerLocation" in bridge, "the pathless row resolves first"
+    assert "apply_drive_directory" in bridge, "the page feeds the wasm state"
+    assert (
+        "export async function fetchDriveDirectory" in bridge
+    ), "the lane is exported"
+    # The soft-degradation contract: a missing invoker skips, it never throws.
+    assert re.search(
+        r"if\s*\(!actions\?\.readBrowserDirectory\)", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+    # The envelope unwrap mirrors React's unwrapFilesystemResult: only the
+    # success status applies (a non-success status skips, never throws).
+    assert re.search(
+        r"status\s*!==\s*['\"]success['\"]", bridge
+    ), "the FilesystemResult envelope unwraps like React's"
+
+
+def test_data_bridge_observes_the_drive_nav_trigger():
+    """Drive slice 1: the core-use observer watches the published driveNav
+    trigger ({path, seq} — or {id, seq} for the resolve lane) and drives
+    the fetch; the dedup keys on path/id:seq so a re-open or a re-tap
+    retriggers the fetch (the pdfRequest seq pattern) (grep gate over the
+    shipped source)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"driveNav[\s\S]{0,500}?fetchDriveDirectory", bridge
+    ), "the published trigger drives the fetch"
+    assert re.search(
+        r"seq[\s\S]{0,200}?fetchDriveDirectory", bridge
+    ), "the dedup keys on the seq so a re-tap retriggers"
