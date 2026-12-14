@@ -1935,15 +1935,18 @@ impl AppInteractions {
                     if self.tags_screen {
                         // Tags slice 3: the tags screen's rows select the
                         // tapped tag — the selection carries the tag's id
-                        // (the detail surface's affordance).
-                        let id = self
-                            .tags
-                            .get(row as usize)
-                            .map(|tag| tag.id.clone())
-                            .unwrap_or_default();
-                        self.set_selection("tag-row".to_string(), Value::from(row));
-                        self.selected_tag = if id.is_empty() { None } else { Some(id) };
-                        self.last_action = format!("select-tag-row:{row}");
+                        // (the detail surface's affordance). The slot
+                        // AFTER the tags is the create affordance; slots
+                        // beyond it are dead.
+                        if row == self.tags.len() as i64 {
+                            self.set_selection("tag-create".to_string(), Value::Bool(true));
+                            self.last_action = "tag-create-intent".to_string();
+                        } else if let Some(tag) = self.tags.get(row as usize) {
+                            let id = tag.id.clone();
+                            self.set_selection("tag-row".to_string(), Value::from(row));
+                            self.selected_tag = Some(id);
+                            self.last_action = format!("select-tag-row:{row}");
+                        }
                     } else {
                         self.set_selection("past-row".to_string(), Value::from(row));
                         self.row = Some(row);
@@ -2488,6 +2491,21 @@ impl AppInteractions {
                         z_index: Z_OVERLAY + 43,
                     });
                 }
+            }
+            // The create affordance trails the rows — the surviving React
+            // surface puts creation on the tags list page itself (the
+            // pre-removal inline path died with the file-row UI).
+            let create_index = self.tags.len();
+            if create_index < donors.capacity {
+                let create_y = donors.first_title_y + create_index as f64 * donors.pitch;
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    "+ New tag".to_string(),
+                    None,
+                    Some(create_y),
+                    Some((donors.dot_center.0 - 26.0).max(40.0)),
+                    Z_OVERLAY + 41,
+                ));
             }
         }
 

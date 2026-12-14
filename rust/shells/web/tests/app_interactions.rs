@@ -2998,3 +2998,46 @@ fn a_tag_row_tap_publishes_the_selected_tag() {
     assert_eq!(outcome.last_action(), "select-tag-row:1");
     assert_eq!(state(&mut d)["selectedTagId"], "t-2");
 }
+
+#[test]
+fn the_tags_screen_offers_the_create_affordance_where_react_puts_it() {
+    // The surviving React tags surface puts creation ON the list page
+    // (the CreateTagDialog button beside the title; the pre-removal
+    // inline path died with the file-row UI in Jul 2026). The shell
+    // mirrors that: a "+ New tag" row trails the tags rows in the
+    // compiled region, and tapping it publishes the create intent —
+    // the same contract the row-tap selection uses.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "+ New tag"),
+        "the create affordance paints as the trailing row: {texts:?}"
+    );
+
+    // Tapping the create row (the slot after the last tag) emits the
+    // intent — not a tag selection.
+    let rect = d
+        .control_rect("past-rows".to_string())
+        .expect("the rows control exists on desktop");
+    let create_y = rect[1] + 10.0 + 2.0 * 29.0;
+    let outcome = d.tap(rect[0] + 40.0, create_y);
+    assert_eq!(outcome.last_action(), "tag-create-intent");
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["tag-create"], true);
+    assert!(
+        s["selectedTagId"].is_null(),
+        "the create intent is not a tag selection"
+    );
+
+    // A dead slot beyond the affordance is a no-op.
+    let outcome = d.tap(rect[0] + 40.0, rect[1] + 10.0 + 4.0 * 29.0);
+    assert_eq!(
+        outcome.last_action(),
+        "tag-create-intent",
+        "out-of-region taps change nothing"
+    );
+}
