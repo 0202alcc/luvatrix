@@ -1104,20 +1104,22 @@ fn assert_caret_shape(caret: &Value) {
     assert_eq!(color[0], 46.0, "caret is ink-dark");
 }
 
-// ── Phase 1 (PLT-4026): the read-only Nomic data layer ──────────────────────
+// ── Phase 1 (PLT-4026): the read-only data layer in the COMPILED frames ─────
 //
-// The real greeting (docs-session display name) replaces the painted
-// "Good evening, Alec" headline; the real Past-sessions rows (v0
-// list_agents) replace the painted static rows with per-status dots;
-// the session list-watch patches rows live. All same-origin, fetch and
-// EventSource only (no XHR anywhere); compose stays byte-identical to
-// the base at rest (no data set).
+// The one-app's painted at-rest UI IS the Figma compile (the parity goldens'
+// mapped frames). Real data must land IN those frames: the greeting weaves
+// the docs-session display name into the compiled welcome copy (same node,
+// same style), and the Past-sessions rows replace the painted sidebar rows
+// on the DESKTOP frame with the compiled row styling (donor-cloned title,
+// right-aligned timestamp, status dot at the compiled dot position). The
+// MOBILE compile has no past-sessions region — real sessions stay
+// state-only there (published, never painted: no placeholder layouts).
+// At rest (no data), compose leaves every frame byte-identical.
 
-/// The mobile base with the real frame's data-bearing art: the painted
-/// greeting headline and three static past-session rows (card + title +
-/// "2m ago" subtitle), matching examples/assistant_native's emitted
-/// scene geometry and styles.
-fn data_mobile_base() -> String {
+/// The real mapped MOBILE frame (goldens-mobile, 390x844): header cluster,
+/// compiled welcome copy, and the composer card cluster — measured from
+/// the mapped scene the parity lane gates.
+fn mapped_mobile_base() -> String {
     r#"{
       "version": 0,
       "frame": {
@@ -1128,60 +1130,87 @@ fn data_mobile_base() -> String {
         "display_height": 844,
         "ts_ns": 0,
         "nodes": [
-          {"type": "clear", "color_rgba": [250, 250, 249, 255]},
-          {"type": "rect", "x": 0, "y": 0, "width": 390, "height": 56, "color_rgba": [255, 255, 255, 255], "z_index": 1},
-          {"type": "text", "text": "Good evening, Alec", "x": 24, "y": 84, "font_family": "Switzer", "font_size_px": 18, "color_rgba": [38, 43, 39, 255], "z_index": 3, "line_height_px": 24, "letter_spacing_px": -0.36, "font_weight": 600, "align_horizontal": "CENTER", "align_vertical": "CENTER", "box_width_px": 342, "box_height_px": 24},
-          {"type": "rounded_rect", "x": 12, "y": 300, "width": 366, "height": 56, "radius": 8, "color_rgba": [255, 255, 255, 255], "z_index": 13},
-          {"type": "text", "text": "Design review notes", "x": 24, "y": 310, "font_family": "Switzer", "font_size_px": 12, "color_rgba": [38, 43, 39, 255], "z_index": 14, "line_height_px": 20, "box_width_px": 320, "box_height_px": 20},
-          {"type": "text", "text": "2m ago", "x": 24, "y": 330, "font_family": "Switzer", "font_size_px": 10, "color_rgba": [46, 52, 48, 153], "z_index": 15, "line_height_px": 16, "box_width_px": 320, "box_height_px": 16},
-          {"type": "rounded_rect", "x": 12, "y": 364, "width": 366, "height": 56, "radius": 8, "color_rgba": [255, 255, 255, 255], "z_index": 16},
-          {"type": "text", "text": "Design review notes", "x": 24, "y": 374, "font_family": "Switzer", "font_size_px": 12, "color_rgba": [38, 43, 39, 255], "z_index": 17, "line_height_px": 20, "box_width_px": 320, "box_height_px": 20},
-          {"type": "text", "text": "2m ago", "x": 24, "y": 394, "font_family": "Switzer", "font_size_px": 10, "color_rgba": [46, 52, 48, 153], "z_index": 18, "line_height_px": 16, "box_width_px": 320, "box_height_px": 16},
-          {"type": "rounded_rect", "x": 12, "y": 428, "width": 366, "height": 56, "radius": 8, "color_rgba": [255, 255, 255, 255], "z_index": 19},
-          {"type": "text", "text": "Design review notes", "x": 24, "y": 438, "font_family": "Switzer", "font_size_px": 12, "color_rgba": [38, 43, 39, 255], "z_index": 20, "line_height_px": 20, "box_width_px": 320, "box_height_px": 20},
-          {"type": "text", "text": "2m ago", "x": 24, "y": 458, "font_family": "Switzer", "font_size_px": 10, "color_rgba": [46, 52, 48, 153], "z_index": 21, "line_height_px": 16, "box_width_px": 320, "box_height_px": 16}
+          {"type": "clear", "color_rgba": [241, 241, 236, 255]},
+          {"type": "rect", "x": 0, "y": 0, "width": 390, "height": 828, "color_rgba": [245, 245, 240, 255], "z_index": 1},
+          {"type": "rect", "x": 0, "y": 0, "width": 390, "height": 56, "color_rgba": [255, 255, 255, 255], "z_index": 2},
+          {"type": "image", "image_id": "mobile-hamburger", "x": 18.0, "y": 23.5, "width": 12.0, "height": 9.0, "z_index": 3},
+          {"type": "rounded_rect", "x": 46, "y": 14, "width": 111, "height": 28, "radius": 8, "color_rgba": [238, 238, 233, 255], "z_index": 4},
+          {"type": "image", "image_id": "mobile-home-icon", "x": 60.0, "y": 21.5, "width": 12.0, "height": 12.5, "z_index": 5},
+          {"type": "text", "text": "Home", "x": 82, "y": 18, "font_family": "Switzer", "font_size_px": 14, "color_rgba": [38, 43, 39, 255], "z_index": 6, "font_weight": 500, "line_height_px": 20, "align_vertical": "CENTER", "box_width_px": 28, "box_height_px": 20},
+          {"type": "text", "text": "Welcome fellow, nice to see you. What’s new?", "x": 16, "y": 316, "font_family": "Switzer", "font_size_px": 16, "color_rgba": [38, 43, 39, 255], "z_index": 8, "font_weight": 500, "line_height_px": 24, "max_width_px": 358},
+          {"type": "shadow", "x": 16, "y": 356, "width": 358, "height": 92, "radius": 20, "color_rgba": [38, 43, 39, 40], "blur_radius": 18, "z_index": 9},
+          {"type": "rounded_rect", "x": 16, "y": 356, "width": 358, "height": 92, "radius": 20, "color_rgba": [255, 255, 255, 255], "z_index": 11},
+          {"type": "text", "text": "Ask Nomic anything...", "x": 28, "y": 368, "font_family": "Switzer", "font_size_px": 14, "color_rgba": [46, 52, 48, 153], "z_index": 12, "font_weight": 400, "line_height_px": 20, "box_width_px": 135, "box_height_px": 20, "align_vertical": "CENTER"},
+          {"type": "image", "image_id": "mobile-plus", "x": 38, "y": 414, "width": 12, "height": 12, "z_index": 13},
+          {"type": "image", "image_id": "mobile-upload", "x": 75.5, "y": 413.5, "width": 12, "height": 12, "z_index": 14},
+          {"type": "image", "image_id": "mobile-ai", "x": 299.9, "y": 415.6, "width": 12.3, "height": 8.7, "z_index": 15},
+          {"type": "rounded_rect", "x": 330, "y": 404, "width": 32, "height": 32, "radius": 8, "color_rgba": [230, 239, 230, 255], "z_index": 16},
+          {"type": "image", "image_id": "mobile-send", "x": 340.5, "y": 413.0, "width": 12.5, "height": 14.0, "z_index": 17}
         ]
       }
     }"#
     .to_string()
 }
 
-fn data_composed(ix: &mut AppInteractions) -> Vec<Value> {
-    let composed = ix.compose(data_mobile_base()).expect("compose runs");
-    composed_nodes(&composed)
+/// The real mapped DESKTOP frame (goldens-desktop, 1920x1080): the sidebar
+/// with its compiled Pinned rows, the "Past sessions" label + painted rows
+/// (title / right-aligned timestamp / status-dot image), the profile row,
+/// and the main column's welcome + composer cluster — measured from the
+/// mapped scene the parity lane gates.
+fn mapped_desktop_base() -> String {
+    r#"{
+      "version": 0,
+      "frame": {
+        "revision": 1,
+        "logical_width": 1920,
+        "logical_height": 1080,
+        "display_width": 1920,
+        "display_height": 1080,
+        "ts_ns": 0,
+        "nodes": [
+          {"type": "clear", "color_rgba": [241, 241, 236, 255]},
+          {"type": "rounded_rect", "x": 0, "y": 0, "width": 256, "height": 1080, "radius": 0, "color_rgba": [245, 245, 240, 255], "z_index": 1},
+          {"type": "text", "text": "Pinned", "x": 18, "y": 156, "font_family": "Switzer", "font_size_px": 12, "color_rgba": [46, 52, 48, 153], "z_index": 2, "font_weight": 500, "line_height_px": 18},
+          {"type": "image", "image_id": "pin-icon-1", "x": 19.5, "y": 188.0, "width": 13.0, "height": 14.0, "z_index": 3},
+          {"type": "text", "text": "Chestnut Hill Reservoir", "x": 40, "y": 185, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 4, "font_weight": 400, "line_height_px": 20},
+          {"type": "image", "image_id": "pin-icon-2", "x": 19.5, "y": 217.0, "width": 13.0, "height": 14.0, "z_index": 5},
+          {"type": "text", "text": "test project", "x": 40, "y": 214, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 6, "font_weight": 400, "line_height_px": 20},
+          {"type": "text", "text": "Past sessions", "x": 18, "y": 343, "font_family": "Switzer", "font_size_px": 12, "color_rgba": [46, 52, 48, 153], "z_index": 13, "font_weight": 500, "line_height_px": 18},
+          {"type": "text", "text": "Habitat House Residential Drawing", "x": 18, "y": 372, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 14, "font_weight": 400, "line_height_px": 20},
+          {"type": "image", "image_id": "dot-yellow", "x": 226.67, "y": 378.67, "width": 6.67, "height": 6.67, "z_index": 15},
+          {"type": "text", "text": "Write a thesis statement for your agreement", "x": 18, "y": 401, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 16, "font_weight": 400, "line_height_px": 20},
+          {"type": "image", "image_id": "dot-green", "x": 226.67, "y": 407.67, "width": 6.67, "height": 6.67, "z_index": 17},
+          {"type": "text", "text": "Analyze the competitive landscape", "x": 18, "y": 430, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 18, "font_weight": 400, "line_height_px": 20},
+          {"type": "text", "text": "1m", "x": 219, "y": 430, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [46, 52, 48, 153], "z_index": 19, "font_weight": 400, "line_height_px": 20},
+          {"type": "text", "text": "Designing Sustainable Cities", "x": 18, "y": 459, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 20, "font_weight": 400, "line_height_px": 20},
+          {"type": "image", "image_id": "dot-red", "x": 222.0, "y": 461.0, "width": 16.0, "height": 16.0, "z_index": 21},
+          {"type": "text", "text": "Innovations in Green Building", "x": 18, "y": 488, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 22, "font_weight": 400, "line_height_px": 20},
+          {"type": "image", "image_id": "dot-yellow-2", "x": 226.67, "y": 494.67, "width": 6.67, "height": 6.67, "z_index": 23},
+          {"type": "shadow", "x": 0, "y": 1028, "width": 256, "height": 52, "radius": 0, "color_rgba": [0, 0, 0, 20], "blur_radius": 0, "z_index": 77},
+          {"type": "rect", "x": 0, "y": 1028, "width": 256, "height": 52, "color_rgba": [238, 238, 233, 255], "z_index": 78},
+          {"type": "image", "image_id": "avatar", "x": 16, "y": 1044, "width": 20, "height": 20, "z_index": 79},
+          {"type": "text", "text": "Andriy Mulyar", "x": 44, "y": 1044, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 80, "font_weight": 400, "line_height_px": 20},
+          {"type": "rect", "x": 256, "y": 0, "width": 1664, "height": 1080, "color_rgba": [255, 255, 255, 255], "z_index": 84},
+          {"type": "rect", "x": 256, "y": 0, "width": 1664, "height": 52, "color_rgba": [255, 255, 255, 255], "z_index": 85},
+          {"type": "rounded_rect", "x": 276, "y": 10, "width": 111, "height": 32, "radius": 8, "color_rgba": [238, 238, 233, 255], "z_index": 86},
+          {"type": "image", "image_id": "home-icon", "x": 290, "y": 19.5, "width": 12.0, "height": 12.5, "z_index": 87},
+          {"type": "text", "text": "Home", "x": 312, "y": 16, "font_family": "Switzer", "font_size_px": 14, "color_rgba": [38, 43, 39, 255], "z_index": 88, "font_weight": 500, "line_height_px": 20, "align_vertical": "CENTER", "box_width_px": 28, "box_height_px": 20},
+          {"type": "text", "text": "Welcome fellow, nice to see you. What’s new?", "x": 844, "y": 424, "font_family": "Switzer", "font_size_px": 24, "color_rgba": [38, 43, 39, 255], "z_index": 90, "font_weight": 600, "line_height_px": 32},
+          {"type": "shadow", "x": 790, "y": 488, "width": 596, "height": 92, "radius": 16, "color_rgba": [38, 43, 39, 40], "blur_radius": 18, "z_index": 91},
+          {"type": "rounded_rect", "x": 790, "y": 488, "width": 596, "height": 92, "radius": 16, "color_rgba": [255, 255, 255, 255], "z_index": 93},
+          {"type": "text", "text": "Ask Nomic anything...", "x": 802, "y": 500, "font_family": "Switzer", "font_size_px": 14, "color_rgba": [46, 52, 48, 153], "z_index": 94, "font_weight": 400, "line_height_px": 20, "box_width_px": 135, "box_height_px": 20, "align_vertical": "CENTER"},
+          {"type": "image", "image_id": "plus-icon", "x": 812, "y": 546, "width": 12, "height": 12, "z_index": 95},
+          {"type": "text", "text": "Integrations/MCPs", "x": 858, "y": 542, "font_family": "Switzer", "font_size_px": 14, "color_rgba": [38, 43, 39, 255], "z_index": 96, "font_weight": 500, "line_height_px": 20},
+          {"type": "text", "text": "Sonnet 4.5", "x": 1230, "y": 542, "font_family": "Switzer", "font_size_px": 14, "color_rgba": [38, 43, 39, 255], "z_index": 98, "font_weight": 500, "line_height_px": 20},
+          {"type": "rounded_rect", "x": 1342, "y": 536, "width": 32, "height": 32, "radius": 8, "color_rgba": [230, 239, 230, 255], "z_index": 100},
+          {"type": "image", "image_id": "send-icon", "x": 1352.5, "y": 545.0, "width": 12.5, "height": 14.0, "z_index": 101}
+        ]
+      }
+    }"#
+    .to_string()
 }
 
-fn node_texts(nodes: &[Value]) -> Vec<String> {
-    nodes
-        .iter()
-        .filter(|n| n["type"] == "text")
-        .map(|n| n["text"].as_str().unwrap_or("").to_string())
-        .collect()
-}
-
-fn row_cards(nodes: &[Value]) -> Vec<Value> {
-    nodes
-        .iter()
-        .filter(|n| {
-            n["type"] == "rounded_rect"
-                && n["width"].as_f64() == Some(366.0)
-                && n["height"].as_f64() == Some(56.0)
-        })
-        .cloned()
-        .collect()
-}
-
-fn row_dots(nodes: &[Value]) -> Vec<Value> {
-    nodes
-        .iter()
-        .filter(|n| n["type"] == "circle" && n["radius"].as_f64() == Some(4.0))
-        .cloned()
-        .collect()
-}
-
-/// 2026-12-14T03:20:00Z — the fixture "now" the relative-time assertions
-/// measure against.
-const NOW_MS: f64 = 1_797_218_400_000.0;
+const NOW_MS: f64 = 1_797_218_400_000.0; // 2026-12-14T03:20:00Z
 
 fn v0_agent_list() -> String {
     r#"{"data":[
@@ -1192,100 +1221,253 @@ fn v0_agent_list() -> String {
         .to_string()
 }
 
-#[test]
-fn set_greeting_replaces_the_painted_headline() {
-    let mut ix = mobile();
-    register_test_font(&mut ix);
-    assert!(ix.set_greeting("E2E Agent".to_string(), 19));
+fn composed(ix: &mut AppInteractions, base: &str) -> Vec<Value> {
+    let text = ix.compose(base.to_string()).expect("compose runs");
+    composed_nodes(&text)
+}
 
-    let nodes = data_composed(&mut ix);
+fn node_texts(nodes: &[Value]) -> Vec<String> {
+    nodes
+        .iter()
+        .filter(|n| n["type"] == "text")
+        .map(|n| n["text"].as_str().unwrap_or("").to_string())
+        .collect()
+}
+
+fn styled_text_nodes<'a>(nodes: &'a [Value], needle: &str) -> Vec<&'a Value> {
+    nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && n["text"].as_str() == Some(needle))
+        .collect()
+}
+
+fn status_dot_circles(nodes: &[Value]) -> Vec<Value> {
+    nodes
+        .iter()
+        .filter(|n| n["type"] == "circle")
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn set_greeting_weaves_the_name_into_the_compiled_welcome() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    assert!(m.set_greeting("E2E Agent".to_string()));
+    let nodes = composed(&mut m, &mapped_mobile_base());
     let texts = node_texts(&nodes);
     assert!(
-        !texts.iter().any(|t| t == "Good evening, Alec"),
-        "the painted headline must be masked: {texts:?}"
+        !texts
+            .iter()
+            .any(|t| t == "Welcome fellow, nice to see you. What’s new?"),
+        "the painted welcome copy must be masked while the real one paints: {texts:?}"
     );
+    let woven = "Welcome fellow, nice to see you, E2E Agent. What’s new?";
+    let donors = styled_text_nodes(&nodes, woven);
+    assert_eq!(donors.len(), 1, "exactly one woven greeting: {texts:?}");
+    // The weave is the COMPILED welcome node: same position, size, weight,
+    // color (measured from the goldens-mobile mapped frame).
+    let greeting = donors[0];
+    assert_eq!(greeting["x"], 16.0, "compiled mobile welcome x");
+    assert_eq!(greeting["y"], 316.0, "compiled mobile welcome y");
+    assert_eq!(greeting["font_size_px"], 16.0, "compiled size");
+    assert_eq!(greeting["font_weight"], 500, "compiled weight");
+    assert_eq!(
+        greeting["color_rgba"],
+        serde_json::json!([38, 43, 39, 255]),
+        "compiled ink"
+    );
+
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.set_greeting("E2E Agent".to_string()));
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let woven = "Welcome fellow, nice to see you, E2E Agent. What’s new?";
+    let donors = styled_text_nodes(&nodes, woven);
+    assert_eq!(donors.len(), 1, "the desktop weave paints once");
+    let greeting = donors[0];
+    assert_eq!(greeting["x"], 844.0, "compiled desktop welcome x");
+    assert_eq!(greeting["y"], 424.0, "compiled desktop welcome y");
+    assert_eq!(greeting["font_size_px"], 24.0, "compiled size");
+    assert_eq!(greeting["font_weight"], 600, "compiled weight");
+}
+
+#[test]
+fn empty_greeting_keeps_the_compiled_copy() {
+    let mut m = mobile();
+    assert!(!m.set_greeting(String::new()));
+    let nodes = composed(&mut m, &mapped_mobile_base());
+    let texts = node_texts(&nodes);
     assert!(
-        texts.iter().any(|t| t == "Good evening, E2E Agent"),
-        "the real greeting must be drawn: {texts:?}"
+        texts
+            .iter()
+            .any(|t| t == "Welcome fellow, nice to see you. What’s new?"),
+        "no name means the compiled copy stays, byte-identical: {texts:?}"
     );
 }
 
 #[test]
-fn greeting_time_of_day_follows_the_browser_hour() {
-    let mut ix = mobile();
-    register_test_font(&mut ix);
-    assert!(ix.set_greeting("E2E Agent".to_string(), 8));
-    let state = state(&mut ix);
-    assert_eq!(state["greeting"], "Good morning, E2E Agent");
-}
-
-#[test]
-fn agent_list_replaces_static_rows_with_real_sessions_and_status_dots() {
-    let mut ix = mobile();
-    register_test_font(&mut ix);
-    let adopted = ix
+fn agent_list_fills_the_compiled_desktop_rows() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let adopted = d
         .apply_agent_list(v0_agent_list(), NOW_MS)
         .expect("v0 envelope parses");
     assert_eq!(adopted, 3);
 
-    let nodes = data_composed(&mut ix);
+    let nodes = composed(&mut d, &mapped_desktop_base());
     let texts = node_texts(&nodes);
-    assert!(
-        !texts.iter().any(|t| t == "2m ago"),
-        "the painted static subtitles must be masked: {texts:?}"
-    );
-    assert!(
-        !texts.iter().any(|t| t == "Design review notes"),
-        "the painted static row titles must be masked: {texts:?}"
-    );
-    for title in [
-        "Draft the quarterly report",
-        "Seismic survey digest",
-        "New session",
+    // The painted rows' titles are masked; the compiled labels and the
+    // pinned rows stay untouched.
+    for painted in [
+        "Habitat House Residential Drawing",
+        "Write a thesis statement for your agreement",
+        "Analyze the competitive landscape",
+        "Designing Sustainable Cities",
+        "Innovations in Green Building",
+        "1m",
     ] {
         assert!(
-            texts.iter().any(|t| t == title),
-            "row title `{title}` must be drawn: {texts:?}"
+            !texts.iter().any(|t| t == painted),
+            "painted row content `{painted}` must be masked: {texts:?}"
         );
     }
-    // Relative-time subtitles from updatedAt (now is 03:20:00Z).
-    assert!(texts.iter().any(|t| t == "1m ago"), "{texts:?}");
-    assert!(texts.iter().any(|t| t == "1h ago"), "{texts:?}");
-
-    assert_eq!(row_cards(&nodes).len(), 3, "three real row cards");
-    let dots = row_dots(&nodes);
-    assert_eq!(dots.len(), 3, "one status dot per row");
+    for chrome in [
+        "Past sessions",
+        "Pinned",
+        "Chestnut Hill Reservoir",
+        "test project",
+        "Andriy Mulyar",
+        "New session",
+        "Sonnet 4.5",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == chrome),
+            "compiled chrome `{chrome}` must stay: {texts:?}"
+        );
+    }
+    // Real rows: compiled row styling (donor-cloned) at the compiled
+    // positions — first row at the first painted row's y, pitch 29.
+    for (title, expected_y) in [
+        ("Draft the quarterly report", 372.0),
+        ("Seismic survey digest", 401.0),
+        ("New session", 430.0),
+    ] {
+        let donors = styled_text_nodes(&nodes, title);
+        assert_eq!(donors.len(), 1, "row `{title}` paints once");
+        let row = donors[0];
+        assert_eq!(row["x"], 18.0, "compiled row title x");
+        assert_eq!(row["y"], expected_y, "compiled row y (pitch 29)");
+        assert_eq!(row["font_size_px"], 13.0, "compiled row size");
+        assert_eq!(row["font_weight"], 400, "compiled row weight");
+        assert_eq!(
+            row["color_rgba"],
+            serde_json::json!([38, 43, 39, 255]),
+            "compiled row ink"
+        );
+    }
+    // Compiled timestamp copy: "1m"-style (no "ago"), muted ink,
+    // right-aligned to the compiled edge.
+    let stamps: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && matches!(n["text"].as_str(), Some("1m") | Some("1h")))
+        .collect();
+    assert_eq!(stamps.len(), 2, "two real timestamps (1m, 1h)");
+    for stamp in &stamps {
+        assert_eq!(
+            stamp["color_rgba"],
+            serde_json::json!([46, 52, 48, 153]),
+            "compiled muted timestamp ink"
+        );
+        let x = stamp["x"].as_f64().unwrap();
+        assert!(
+            (210.0..=240.0).contains(&x),
+            "right-aligned to the compiled edge: x={x}"
+        );
+    }
+    // Status dots: circles at the compiled dot positions, one per row,
+    // in the status colors.
+    let dots = status_dot_circles(&nodes);
+    assert_eq!(dots.len(), 3, "one dot per real row");
     let fills: Vec<String> = dots
         .iter()
         .map(|d| serde_json::to_string(&d["fill_rgba"]).unwrap())
         .collect();
     assert!(
         fills.contains(&"[59,130,246,255]".to_string()),
-        "running=blue"
+        "running=blue: {fills:?}"
     );
     assert!(
         fills.contains(&"[34,197,94,255]".to_string()),
-        "finished=green"
+        "finished=green: {fills:?}"
     );
-    assert!(fills.contains(&"[239,68,68,255]".to_string()), "failed=red");
+    assert!(
+        fills.contains(&"[239,68,68,255]".to_string()),
+        "failed=red: {fills:?}"
+    );
+    for dot in &dots {
+        let cx = dot["cx"].as_f64().unwrap();
+        let cy = dot["cy"].as_f64().unwrap();
+        assert!(
+            (225.0..=235.0).contains(&cx),
+            "dots sit at the compiled dot x: cx={cx}"
+        );
+        assert!(
+            (375.0..=500.0).contains(&cy),
+            "dots sit on their rows: cy={cy}"
+        );
+    }
 }
 
 #[test]
-fn list_watch_patches_rows_live() {
-    let mut ix = mobile();
-    register_test_font(&mut ix);
-    ix.apply_agent_list(v0_agent_list(), NOW_MS)
+fn agent_list_is_state_only_on_mobile_no_compiled_list_region() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    let base = mapped_mobile_base();
+    let composed_frame = m.compose(base.clone()).expect("compose runs");
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let after = composed_nodes(&composed_frame);
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "the mobile compile has no past-sessions region — real sessions are state-only there (no placeholder rows)"
+    );
+    for (a, b) in after.iter().zip(before.iter()) {
+        assert_eq!(
+            &canonical_node(a),
+            &canonical_node(b),
+            "every mobile node is the compiled node unchanged"
+        );
+    }
+    let s = state(&mut m);
+    assert_eq!(
+        s["sessions"].as_array().unwrap().len(),
+        3,
+        "state still published"
+    );
+}
+
+#[test]
+fn list_watch_patches_the_compiled_rows_live() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
         .expect("v0 envelope parses");
 
     let status_frame = r#"{"sessionId": "agent-1", "sessionStatus": "stopped", "updatedAt": "2026-12-14T03:19:30.000Z"}"#;
     assert_eq!(
-        ix.apply_list_frame("list.status".to_string(), status_frame.to_string(), NOW_MS),
+        d.apply_list_frame("list.status".to_string(), status_frame.to_string(), NOW_MS),
         1
     );
-    let nodes = data_composed(&mut ix);
-    let fills: Vec<String> = row_dots(&nodes)
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let fills: Vec<String> = status_dot_circles(&nodes)
         .iter()
-        .map(|d| serde_json::to_string(&d["fill_rgba"]).unwrap())
+        .map(|c| serde_json::to_string(&c["fill_rgba"]).unwrap())
         .collect();
     assert!(
         fills.contains(&"[148,163,184,255]".to_string()),
@@ -1293,24 +1475,29 @@ fn list_watch_patches_rows_live() {
     );
     assert!(
         !fills.contains(&"[59,130,246,255]".to_string()),
-        "the running dot must be replaced: {fills:?}"
+        "the running dot is replaced: {fills:?}"
     );
 
     let title_frame = r#"{"sessionId": "agent-2", "title": "Seismic survey digest v2"}"#;
     assert_eq!(
-        ix.apply_list_frame("list.title".to_string(), title_frame.to_string(), NOW_MS),
+        d.apply_list_frame("list.title".to_string(), title_frame.to_string(), NOW_MS),
         1
     );
-    let texts = node_texts(&data_composed(&mut ix));
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
     assert!(
         texts.iter().any(|t| t == "Seismic survey digest v2"),
-        "the live title must replace the row's: {texts:?}"
+        "the live title replaces the row's: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Seismic survey digest"),
+        "the old title is gone: {texts:?}"
     );
 }
 
 #[test]
 fn list_watch_ignores_unknown_events_and_malformed_payloads() {
-    let mut ix = mobile();
+    let mut ix = desktop();
     ix.apply_agent_list(v0_agent_list(), NOW_MS)
         .expect("v0 envelope parses");
     let before = state(&mut ix)["sessions"].clone();
@@ -1332,7 +1519,7 @@ fn list_watch_ignores_unknown_events_and_malformed_payloads() {
 
 #[test]
 fn agent_list_rejects_malformed_envelopes() {
-    let mut ix = mobile();
+    let mut ix = desktop();
     assert!(ix.apply_agent_list_native("{ not json", NOW_MS).is_err());
     assert!(ix
         .apply_agent_list_native(r#"{"data": {"not": "a list"}}"#, NOW_MS)
@@ -1346,44 +1533,66 @@ fn agent_list_rejects_malformed_envelopes() {
 
 #[test]
 fn ui_state_publishes_greeting_and_sessions() {
-    let mut ix = mobile();
-    register_test_font(&mut ix);
-    ix.set_greeting("E2E Agent".to_string(), 19);
-    ix.apply_agent_list(v0_agent_list(), NOW_MS)
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_greeting("E2E Agent".to_string());
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
         .expect("v0 envelope parses");
 
-    let s = state(&mut ix);
-    assert_eq!(s["greeting"], "Good evening, E2E Agent");
+    let s = state(&mut d);
+    assert_eq!(
+        s["greeting"],
+        "Welcome fellow, nice to see you, E2E Agent. What’s new?"
+    );
     let sessions = s["sessions"].as_array().unwrap();
     assert_eq!(sessions.len(), 3);
     assert_eq!(sessions[0]["id"], "agent-1");
     assert_eq!(sessions[0]["status"], "running");
     assert_eq!(sessions[0]["title"], "Draft the quarterly report");
+    // The compiled timestamp copy: "1m"-style.
+    assert_eq!(sessions[0]["subtitle"], "1m");
+    assert_eq!(sessions[1]["subtitle"], "1h");
     assert_eq!(sessions[2]["title"], "New session");
 }
 
 #[test]
 fn phase1_data_layer_leaves_the_at_rest_frame_untouched() {
-    let mut ix = mobile();
-    register_test_font(&mut ix);
-    let base = data_mobile_base();
-    let composed = ix.compose(base.clone()).expect("compose at rest");
-    let base_nodes: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+    let mut m = mobile();
+    register_test_font(&mut m);
+    let base = mapped_mobile_base();
+    let composed_frame = m.compose(base.clone()).expect("compose at rest");
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
         .as_array()
         .unwrap()
         .clone();
-    let composed = composed_nodes(&composed);
+    let after = composed_nodes(&composed_frame);
     assert_eq!(
-        composed.len(),
-        base_nodes.len(),
+        after.len(),
+        before.len(),
         "no overlays and no surgery at rest (no greeting/session data applied)"
     );
-    assert_eq!(ix.overlay_nodes_json(), "[]");
-    for (composed, base) in composed.iter().zip(base_nodes.iter()) {
+    assert_eq!(m.overlay_nodes_json(), "[]");
+    for (composed, base) in after.iter().zip(before.iter()) {
         assert_eq!(
             &canonical_node(composed),
             &canonical_node(base),
             "every at-rest node is the base node unchanged"
         );
     }
+
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let base = mapped_desktop_base();
+    let composed_frame = d.compose(base.clone()).expect("compose at rest");
+    let after = composed_nodes(&composed_frame);
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "desktop at rest is untouched too"
+    );
+    assert_eq!(d.overlay_nodes_json(), "[]");
 }

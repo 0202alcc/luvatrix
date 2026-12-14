@@ -703,25 +703,15 @@ impl AppInteractions {
     // (no XHR anywhere); these methods own the state and the paint.
 
     /// Store the real greeting: the display name from
-    /// `GET /api/docs-session` plus the browser's local hour. The next
-    /// compose replaces the painted "Good evening, Alec" headline.
-    /// Returns whether the stored greeting changed.
-    pub fn set_greeting(&mut self, name: String, local_hour: u32) -> bool {
-        let part = match local_hour {
-            0..=4 => "Good night",
-            5..=11 => "Good morning",
-            12..=17 => "Good afternoon",
-            _ => "Good evening",
-        };
-        let trimmed = name.trim();
-        let greeting = if trimmed.is_empty() {
-            part.to_string()
-        } else {
-            format!("{part}, {trimmed}")
-        };
-        let changed = self.greeting.as_deref() != Some(greeting.as_str());
+    /// `GET /api/docs-session`. The next compose weaves the name into the
+    /// compiled welcome copy ("Welcome fellow, nice to see you. What's
+    /// new?") in the compiled node's own style. Returns whether the
+    /// stored greeting changed.
+    pub fn set_greeting(&mut self, name: String) -> bool {
+        let trimmed = name.trim().to_string();
+        let changed = self.greeting.as_deref() != Some(trimmed.as_str());
         if changed {
-            self.greeting = Some(greeting);
+            self.greeting = Some(trimmed);
         }
         changed
     }
