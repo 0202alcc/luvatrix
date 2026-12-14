@@ -3347,6 +3347,348 @@ fn closing_the_workflows_screen_clears_its_view_state() {
     assert_eq!(s["workflowsQuery"], "");
 }
 
+// ── Workflows parity: the archived browse mode ──────────────────────────────
+// React's Status filter's Archived selection switches the page into an
+// archived-only mode: the visibility tabs hide, the archived rows load
+// lazily (the listArchivedWorkflows lane), the table's rows lose their Run
+// (archived workflows can't be run — the disabled affordance stays
+// discoverable with React's tooltip copy), the menu offers Unarchive to
+// managers (executing through the bridge's unarchiveWorkflow — no dialog in
+// React), and a row tap names the settings destination (the archived page's
+// own target). The query and the access/category filters still apply; the
+// visibility tab does not (React forces it null in the archived list).
+
+fn archived_workflows_page_data() -> String {
+    r#"[
+        {"id": "wf-old", "name": "Retired checker",
+         "description": "The retired review pass",
+         "workflowClass": "Operations",
+         "isArchived": true, "isAdmin": true, "isOwner": true,
+         "hasReleasedVersion": true, "isNomic": false,
+         "lastActivityAt": "2026-12-10T08:00:00.000Z",
+         "projectId": null},
+        {"id": "wf-old2", "name": "Old bid leveler",
+         "workflowClass": "Preconstruction",
+         "isArchived": true, "isAdmin": false, "isOwner": false,
+         "hasReleasedVersion": true, "isNomic": false,
+         "lastActivityAt": "2026-12-09T08:00:00.000Z",
+         "projectId": null}
+    ]"#
+    .to_string()
+}
+
+#[test]
+fn the_archived_rows_ride_the_same_normalization() {
+    // The archived list's rows normalize exactly like the page scan's
+    // (the same table shape), publish under their own key, and a
+    // malformed envelope adopts nothing.
+    let mut d = desktop();
+    let adopted = d
+        .apply_archived_workflows_page_data_native(
+            &archived_workflows_page_data(),
+            WORKFLOWS_NOW_MS,
+        )
+        .expect("the archived rows adopt");
+    assert_eq!(adopted, 2);
+    let state_value = state(&mut d);
+    let rows = state_value["workflowsArchived"]
+        .as_array()
+        .expect("the archived rows publish");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["id"], "wf-old");
+    assert_eq!(rows[0]["isArchived"], true);
+    assert_eq!(rows[0]["lastActivity"], "3d", "the stamp floors its bucket");
+    assert!(d
+        .apply_archived_workflows_page_data_native("{ not json", WORKFLOWS_NOW_MS)
+        .is_err());
+    let adopted = d
+        .apply_archived_workflows_page_data_native("[]", WORKFLOWS_NOW_MS)
+        .expect("an empty archived list is a valid list");
+    assert_eq!(adopted, 0);
+    assert!(state(&mut d)["workflowsArchived"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn the_archived_mode_switches_the_list_source_and_hides_the_tabs() {
+    // The Status:Archived selection turns the page into the archived
+    // browse mode: the table paints the ARCHIVED rows (the main rows
+    // leave), the visibility tabs hide, and no section header paints
+    // (React's archived view is the table alone).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    d.apply_archived_workflows_page_data_native(&archived_workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("the archived rows adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "status");
+    tap_workflows_option(&mut d, "archived");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Retired checker"),
+        "the archived row paints: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Drawing review"),
+        "the active rows leave with the mode: {texts:?}"
+    );
+    assert!(
+        state(&mut d)["workflowsTabs"]
+            .as_array()
+            .expect("the tabs publish")
+            .is_empty(),
+        "the visibility tabs hide in the archived mode"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "All workflows"),
+        "no section header paints in the archived mode: {texts:?}"
+    );
+    // Toggling the filter off restores the active view.
+    tap_workflows_option(&mut d, "archived");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Drawing review"),
+        "the active rows return: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Retired checker"),
+        "the archived rows leave with the mode: {texts:?}"
+    );
+}
+
+#[test]
+fn the_archived_view_publishes_its_lazy_loading() {
+    // React loads the archived list only while the mode is on (the
+    // hook's lazy read): turning the mode on raises the loading flag,
+    // the adopt clears it.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "status");
+    tap_workflows_option(&mut d, "archived");
+    assert_eq!(
+        state(&mut d)["workflowsArchivedLoading"],
+        true,
+        "the lazy read is in flight"
+    );
+    d.apply_archived_workflows_page_data_native(&archived_workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("the archived rows adopt");
+    assert_eq!(state(&mut d)["workflowsArchivedLoading"], false);
+    // Toggling the mode back on serves the cached rows immediately
+    // (React's stale-while-revalidate: the spinner is the no-cache-yet
+    // state) while the bridge's revalidation refetches.
+    tap_workflows_option(&mut d, "archived");
+    tap_workflows_option(&mut d, "archived");
+    assert_eq!(state(&mut d)["workflowsArchivedLoading"], false);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Retired checker"),
+        "the cached archived rows paint on re-entry: {texts:?}"
+    );
+}
+
+#[test]
+fn the_archived_rows_run_pill_stays_disabled_like_react() {
+    // Archived workflows can't be run: the Run pill paints dimmed and a
+    // tap on it executes nothing (React's disabled button keeps the
+    // affordance discoverable with its tooltip copy).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_archived_workflows_page_data_native(&archived_workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "status");
+    tap_workflows_option(&mut d, "archived");
+    let rows = state(&mut d)["workflowsRows"].as_array().unwrap().clone();
+    assert_eq!(
+        rows[0]["run"]["enabled"], false,
+        "the pill publishes disabled"
+    );
+    let run = rows[0]["run"].clone();
+    d.tap(
+        run["x"].as_f64().unwrap() + run["width"].as_f64().unwrap() / 2.0,
+        run["y"].as_f64().unwrap() + run["height"].as_f64().unwrap() / 2.0,
+    );
+    let s = state(&mut d);
+    assert!(
+        !s["lastAction"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("workflow-run-intent"),
+        "the disabled Run executes nothing"
+    );
+    assert_eq!(
+        s["lastAction"], "workflows-filters-close",
+        "the tap's only effect is dismissing the still-open dropdown (React's outside-click)"
+    );
+    assert_eq!(
+        s["selectedWorkflowId"],
+        Value::Null,
+        "no run intent, no selection"
+    );
+}
+
+#[test]
+fn the_archived_row_tap_names_the_settings_destination() {
+    // React's archived row click routes to the workflow's settings (the
+    // Danger zone's own page) — the shell names the settings intent.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_archived_workflows_page_data_native(&archived_workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "status");
+    tap_workflows_option(&mut d, "archived");
+    assert_eq!(
+        tap_workflows_row(&mut d, 0),
+        "workflow-settings-intent:wf-old"
+    );
+}
+
+#[test]
+fn the_archived_menu_offers_unarchive_to_managers() {
+    // React's archived menu: Unarchive (managers only — executing
+    // straight through, no dialog in React) beside Edit (managers
+    // only); a run-only archived row's menu carries nothing.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_archived_workflows_page_data_native(&archived_workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "status");
+    tap_workflows_option(&mut d, "archived");
+    let rows = state(&mut d)["workflowsRows"].as_array().unwrap().clone();
+    let (x, y) = (
+        rows[0]["x"].as_f64().unwrap() + 200.0,
+        rows[0]["y"].as_f64().unwrap() + rows[0]["height"].as_f64().unwrap() / 2.0,
+    );
+    d.row_menu(x, y);
+    let options: Vec<String> = state(&mut d)["workflowsRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(options, vec!["Unarchive", "Edit"]);
+    // Close the first menu, then the run-only archived row's menu
+    // carries nothing (React renders the dropdown empty).
+    d.tap(960.0, 900.0);
+    let rows = state(&mut d)["workflowsRows"].as_array().unwrap().clone();
+    let (x, y) = (
+        rows[1]["x"].as_f64().unwrap() + 200.0,
+        rows[1]["y"].as_f64().unwrap() + rows[1]["height"].as_f64().unwrap() / 2.0,
+    );
+    d.row_menu(x, y);
+    let options = state(&mut d)["workflowsRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(options.is_empty(), "no powers, no options: {options:?}");
+}
+
+#[test]
+fn the_unarchive_rides_its_one_shot_and_the_refetch_restores() {
+    // The menu's Unarchive publishes the one-shot observable directly
+    // (React's unarchive has no dialog); the row stays until the
+    // refetch, and the fresh archived list both drops the row and
+    // consumes the observable.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_archived_workflows_page_data_native(&archived_workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "status");
+    tap_workflows_option(&mut d, "archived");
+    let rows = state(&mut d)["workflowsRows"].as_array().unwrap().clone();
+    let (x, y) = (
+        rows[0]["x"].as_f64().unwrap() + 200.0,
+        rows[0]["y"].as_f64().unwrap() + rows[0]["height"].as_f64().unwrap() / 2.0,
+    );
+    d.row_menu(x, y);
+    let menu = state(&mut d)["workflowsRowMenu"].clone();
+    let unarchive = menu["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Unarchive")
+        .expect("Unarchive offers to the manager")
+        .clone();
+    d.tap(
+        unarchive["x"].as_f64().unwrap() + unarchive["width"].as_f64().unwrap() / 2.0,
+        unarchive["y"].as_f64().unwrap() + unarchive["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        state(&mut d)["workflowUnarchiveCommitted"],
+        "wf-old",
+        "the one-shot carries the workflow's id"
+    );
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Retired checker"),
+        "the row stays until the refetch"
+    );
+    // The fresh archived list is the new truth: the row leaves and the
+    // observable consumes.
+    d.apply_archived_workflows_page_data_native(
+        r#"[{"id": "wf-old2", "name": "Old bid leveler", "isArchived": true,
+            "isAdmin": false, "isOwner": false, "hasReleasedVersion": true}]"#,
+        WORKFLOWS_NOW_MS,
+    )
+    .expect("the fresh archived list adopts");
+    let s = state(&mut d);
+    assert_eq!(s["workflowUnarchiveCommitted"], Value::Null, "consumed");
+    let names: Vec<String> = s["workflowsArchived"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(!names.contains(&"Retired checker".to_string()));
+}
+
+#[test]
+fn the_archived_view_keeps_the_query_and_the_shared_filters() {
+    // The archived list filters by the query and the access/category
+    // selections; the visibility tab does not apply (React forces it
+    // null in the archived list).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_archived_workflows_page_data_native(&archived_workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_tab(&mut d, "private");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "status");
+    tap_workflows_option(&mut d, "archived");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Retired checker"),
+        "the visibility tab does not narrow the archived list: {texts:?}"
+    );
+    tap_workflows_search(&mut d);
+    d.set_text("old bid".to_string());
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Old bid leveler"),
+        "the query still filters the archived list: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Retired checker"),
+        "the non-matching archived row drops: {texts:?}"
+    );
+}
+
 // ── Workflows parity: the row menu and the execution lanes ──────────────────
 // React's browse table gives every row a primary Run button and an overflow
 // menu: Edit (managers only), Clone (until a version is released it stays
@@ -3642,6 +3984,11 @@ fn overlay_image_ids_carries_the_chrome_glyphs() {
         "icon-check",
         "icon-plus",
         "icon-magnifying-glass",
+        "icon-lock",
+        "icon-users-three",
+        "icon-link-simple",
+        "icon-buildings",
+        "icon-check-ink",
     ] {
         assert!(
             ids.contains(&id.to_string()),

@@ -317,6 +317,8 @@ function wireCoreUse(interactions, presentComposed) {
     rename: null,
     workflowsScreen: null,
     workflowDelete: null,
+    workflowsArchivedView: null,
+    workflowUnarchive: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -611,6 +613,50 @@ function wireCoreUse(interactions, presentComposed) {
     } else if (state.screen !== "workflows" && seen.workflowsScreen !== null) {
       seen.workflowsScreen = null;
     }
+    // Workflows parity: the archived browse mode loads its list lazily —
+    // every mode-on (re)fetches (React's hook revalidates per enable);
+    // leaving the mode resets the watch.
+    if (
+      state.workflowsArchivedView === true &&
+      seen.workflowsArchivedView !== true
+    ) {
+      seen.workflowsArchivedView = true;
+      void fetchArchivedWorkflows(interactions, presentComposed);
+    } else if (
+      state.workflowsArchivedView !== true &&
+      seen.workflowsArchivedView !== null
+    ) {
+      seen.workflowsArchivedView = null;
+    }
+    // Workflows parity: the confirmed unarchive — the one-shot
+    // workflowUnarchiveCommitted observable calls unarchiveWorkflow (no
+    // dialog in React) and refetches BOTH lists (the archived cache
+    // drops the row; the active list regains it). A missing invoker
+    // still refetches; the wasm state consumes the observable on the
+    // next archived adopt either way.
+    const unarchiveCommit = state.workflowUnarchiveCommitted;
+    if (unarchiveCommit && unarchiveCommit !== seen.workflowUnarchive) {
+      seen.workflowUnarchive = unarchiveCommit;
+      stats().workflowUnarchives = (stats().workflowUnarchives ?? 0) + 1;
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions?.unarchiveWorkflow) {
+          stats().workflowUnarchivesSkipped =
+            (stats().workflowUnarchivesSkipped ?? 0) + 1;
+        } else {
+          try {
+            await actions.unarchiveWorkflow(unarchiveCommit);
+            stats().workflowUnarchivesOk =
+              (stats().workflowUnarchivesOk ?? 0) + 1;
+          } catch (error) {
+            console.warn(`unarchive workflow via invoker failed: ${error}`);
+            stats().errors += 1;
+          }
+        }
+        void fetchArchivedWorkflows(interactions, presentComposed);
+        void fetchWorkflows(interactions, presentComposed);
+      })();
+    }
   }, 200);
 }
 
@@ -654,6 +700,38 @@ export async function fetchWorkflows(interactions, presentComposed) {
     }
   } catch (error) {
     console.warn(`workflows scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Workflows parity: the archived browse mode's lazy lane ──────────────────
+// The Status filter's Archived selection switches the page into the
+// archived-only mode; React loads that list lazily (the archived hook's
+// read runs only while the mode is on). The lane dials the invoker's
+// listArchivedWorkflows and feeds the wasm state's
+// apply_archived_workflows_page_data — the same normalization the page
+// scan produces. Soft-degrading like every lane.
+export async function fetchArchivedWorkflows(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.listArchivedWorkflows) {
+      stats().archivedSkipped = (stats().archivedSkipped ?? 0) + 1;
+      return;
+    }
+    const archived = await actions.listArchivedWorkflows();
+    stats().archivedFetches = (stats().archivedFetches ?? 0) + 1;
+    const adopted = interactions.apply_archived_workflows_page_data(
+      JSON.stringify(archived),
+      Date.now(),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`archived workflows fetch failed: ${error}`);
     stats().errors += 1;
   }
 }

@@ -508,6 +508,47 @@ def test_data_bridge_carries_the_workflow_delete_lane():
     ), "the optional-chain skip keeps the surface alive without the invoker"
 
 
+def test_data_bridge_carries_the_archived_lanes():
+    """Workflows parity: the archived browse mode's lazy lane — the
+    Status filter's Archived selection switches the page into the
+    archived-only mode and the bridge dials the invoker's
+    listArchivedWorkflows, feeding the wasm state's
+    apply_archived_workflows_page_data; the confirmed unarchive rides
+    the one-shot workflowUnarchiveCommitted observable through the
+    already-bridged unarchiveWorkflow and refetches both lists;
+    soft-degrading when the invoker is absent (grep gate over the
+    shipped source; the mode's behavioral contracts live in the wasm
+    state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "listArchivedWorkflows" in bridge
+    ), "the archived lane dials the invoker's lazy read"
+    assert (
+        "apply_archived_workflows_page_data" in bridge
+    ), "the archived rows feed the wasm state"
+    assert (
+        "export async function fetchArchivedWorkflows" in bridge
+    ), "the lane is exported"
+    assert re.search(
+        r"if\s*\(!actions\?\.listArchivedWorkflows\b", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+    assert (
+        "workflowsArchivedView" in bridge
+    ), "the mode flip drives the lazy fetch"
+    assert (
+        "workflowUnarchiveCommitted" in bridge
+    ), "the one-shot unarchive observable is observed"
+    assert "unarchiveWorkflow" in bridge, "the confirmed id unarchives"
+    assert re.search(
+        r"unarchiveWorkflow[\s\S]{0,600}?fetchArchivedWorkflows", bridge
+    ), "the unarchive refetches the archived list"
+    assert re.search(
+        r"unarchiveWorkflow[\s\S]{0,600}?fetchWorkflows", bridge
+    ), "the unarchive refetches the active list too"
+
+
 def test_rust_boot_registers_the_overlay_icon_assets():
     """The icon-asset lane: the boot pre-registers the interactions
     layer's own chrome glyphs from the runtime's icon dir before the

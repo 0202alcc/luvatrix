@@ -76,6 +76,11 @@ const OVERLAY_IMAGE_IDS: &[&str] = &[
     "icon-check",
     "icon-plus",
     "icon-magnifying-glass",
+    "icon-lock",
+    "icon-users-three",
+    "icon-link-simple",
+    "icon-buildings",
+    "icon-check-ink",
 ];
 
 // Workflows parity: the browse table's layout constants (React's
@@ -633,9 +638,22 @@ pub struct AppInteractions {
     /// workflowClass values).
     workflows_category: Vec<String>,
     /// Workflows parity: the Status filter's Archived selection — the
-    /// archived browse mode's flag (its list source lands with the
-    /// archived slice).
+    /// archived browse mode's flag; while it is on the table's rows are
+    /// the archived list's.
     workflows_show_archived: bool,
+    /// Workflows parity: the archived rows (the bridge's
+    /// listArchivedWorkflows output — the same normalization the page
+    /// scan produces), loaded lazily while the mode is on.
+    archived: Vec<WorkflowRow>,
+    /// Workflows parity: whether the archived list has loaded at all —
+    /// React's SWR cache: the mode-on shows cached rows immediately
+    /// (stale-while-revalidate); the spinner state is mode-on with no
+    /// cache yet.
+    workflows_archived_loaded: bool,
+    /// Workflows parity: the last confirmed unarchive (one-shot, consumed
+    /// by the next archived adopt; the glue calls unarchiveWorkflow and
+    /// refetches both lists — no dialog in React).
+    workflow_unarchive_committed: Option<String>,
     /// Workflows parity: the delete confirmation's pending workflow id —
     /// React's ConfirmationDialog stands between the menu's Delete and
     /// the commit.
@@ -842,20 +860,32 @@ impl AppInteractions {
                 return self.outcome(1);
             }
             if let Some(index) = self.workflows_run_at(x, y) {
-                if let Some(workflow) = self.workflows_visible().get(index) {
+                // The archived mode's Run stays disabled — React's
+                // disabled button executes nothing (the affordance stays
+                // discoverable; the tooltip copy rides the paint).
+                if !self.workflows_show_archived {
+                    if let Some(workflow) = self.workflows_active_rows().get(index) {
+                        let id = workflow.id.clone();
+                        self.set_selection("workflow-row".to_string(), Value::from(index as i64));
+                        self.selected_workflow = Some(id.clone());
+                        self.last_action = format!("workflow-run-intent:{id}");
+                        return self.outcome(1);
+                    }
+                }
+                return self.outcome(1);
+            }
+            if let Some(index) = self.workflows_row_at(x, y) {
+                if let Some(workflow) = self.workflows_active_rows().get(index) {
                     let id = workflow.id.clone();
                     self.set_selection("workflow-row".to_string(), Value::from(index as i64));
                     self.selected_workflow = Some(id.clone());
-                    self.last_action = format!("workflow-run-intent:{id}");
-                    return self.outcome(1);
-                }
-            }
-            if let Some(index) = self.workflows_row_at(x, y) {
-                if let Some(workflow) = self.workflows_visible().get(index) {
-                    let id = workflow.id.clone();
-                    self.set_selection("workflow-row".to_string(), Value::from(index as i64));
-                    self.selected_workflow = Some(id);
-                    self.last_action = format!("select-workflow-row:{index}");
+                    // React's archived row click routes to the
+                    // workflow's settings (the Danger zone's page).
+                    self.last_action = if self.workflows_show_archived {
+                        format!("workflow-settings-intent:{id}")
+                    } else {
+                        format!("select-workflow-row:{index}")
+                    };
                     return self.outcome(1);
                 }
             }
@@ -1007,7 +1037,7 @@ impl AppInteractions {
         }
         if self.workflows_screen && self.spec.name == "desktop" {
             if let Some(index) = self.workflows_row_at(x, y) {
-                if let Some(workflow) = self.workflows_visible().get(index) {
+                if let Some(workflow) = self.workflows_active_rows().get(index) {
                     let id = workflow.id.clone();
                     self.workflows_row_menu = Some(WorkflowsRowMenu {
                         workflow_id: id,
@@ -1071,7 +1101,9 @@ impl AppInteractions {
         // The workflows surface's structured state, bound before the
         // big literal (the json! macro's recursion budget stays shallow).
         let workflows_rows_json = if self.workflows_screen && self.spec.name == "desktop" {
-            self.workflows_visible()
+            let published = self.workflows_active_rows();
+            let run_enabled = !self.workflows_show_archived;
+            published
                 .iter()
                 .enumerate()
                 .take(WORKFLOWS_TABLE_CAPACITY)
@@ -1084,7 +1116,13 @@ impl AppInteractions {
                         "y": row_y - 2.0,
                         "width": 1620.0,
                         "height": WORKFLOWS_ROW_PITCH,
-                        "run": {"x": rx, "y": ry, "width": rw, "height": rh},
+                        "run": {
+                            "x": rx,
+                            "y": ry,
+                            "width": rw,
+                            "height": rh,
+                            "enabled": run_enabled,
+                        },
                     })
                 })
                 .collect::<Vec<_>>()
@@ -1123,7 +1161,7 @@ impl AppInteractions {
         let workflows_delete_confirm_json = match &self.workflows_delete_confirm {
             Some(id) => {
                 let name = self
-                    .workflows
+                    .workflows_active_rows()
                     .iter()
                     .find(|row| row.id == *id)
                     .map(|row| row.name.clone())
@@ -1296,6 +1334,51 @@ impl AppInteractions {
                 Some((x, y, width, height)) => json!({"x": x, "y": y, "width": width, "height": height}),
                 None => Value::Null,
             },
+            // Workflows parity: the archived browse mode's own state —
+            // the lazily loaded rows, the in-flight flag, and the
+            // unarchive one-shot observable.
+            "workflowsArchived": self
+                .archived
+                .iter()
+                .map(|w| {
+                    let mut row = json!({
+                        "id": w.id,
+                        "name": w.name,
+                        "isArchived": w.is_archived,
+                        "isAdmin": w.is_admin,
+                        "isOwner": w.is_owner,
+                        "hasReleasedVersion": w.has_released_version,
+                        "isNomic": w.is_nomic,
+                        "isOrganizationWide": w.is_organization_wide,
+                        "placements": json!(w.placements),
+                        "hiddenPlacementCount": w.hidden_placement_count,
+                    });
+                    if let Some(description) = &w.description {
+                        row["description"] = Value::from(description.clone());
+                    }
+                    if let Some(inputs) = &w.inputs {
+                        row["inputs"] = Value::from(inputs.clone());
+                    }
+                    if let Some(outputs) = &w.outputs {
+                        row["outputs"] = Value::from(outputs.clone());
+                    }
+                    if let Some(class) = &w.workflow_class {
+                        row["workflowClass"] = Value::from(class.clone());
+                    }
+                    if let Some(at) = &w.last_activity_at {
+                        row["lastActivityAt"] = Value::from(at.clone());
+                    }
+                    if let Some(stamp) = &w.last_activity {
+                        row["lastActivity"] = Value::from(stamp.clone());
+                    }
+                    if let Some(project) = &w.project_id {
+                        row["projectId"] = Value::from(project.clone());
+                    }
+                    row
+                })
+                .collect::<Vec<_>>(),
+            "workflowsArchivedLoading": self.workflows_archived_loading(),
+            "workflowUnarchiveCommitted": self.workflow_unarchive_committed,
             "workflowsTabs": workflows_tabs_json,
             // Workflows parity: the page's search bar rect (the query
             // field's tap target), null while the page is closed.
@@ -1410,6 +1493,21 @@ impl AppInteractions {
         now_ms: f64,
     ) -> Result<u32, JsValue> {
         self.apply_workflows_page_data_core(&workflows_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Replace the archived list from the bridge's
+    /// `listArchivedWorkflows()` output (the same bare array the page
+    /// scan produces). Returns the number of rows adopted; an empty
+    /// array is a valid list and clears it. A malformed envelope adopts
+    /// nothing and errors. The adopt clears the lazy loading flag and
+    /// consumes the unarchive one-shot (the fresh list is the truth).
+    pub fn apply_archived_workflows_page_data(
+        &mut self,
+        workflows_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_archived_workflows_page_data_core(&workflows_json, now_ms)
             .map_err(|err| JsValue::from_str(&err))
     }
 
@@ -1909,6 +2007,9 @@ impl AppInteractions {
             workflows_access_shared: false,
             workflows_category: Vec::new(),
             workflows_show_archived: false,
+            archived: Vec::new(),
+            workflows_archived_loaded: false,
+            workflow_unarchive_committed: None,
             workflows_delete_confirm: None,
             workflow_delete_committed: None,
             greeting_donor: None,
@@ -1938,6 +2039,16 @@ impl AppInteractions {
     /// error-path tests.
     pub fn apply_agent_list_native(&mut self, v0_json: &str, now_ms: f64) -> Result<u32, String> {
         self.apply_agent_list_core(v0_json, now_ms)
+    }
+
+    /// The archived-list parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_archived_workflows_page_data_native(
+        &mut self,
+        workflows_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_archived_workflows_page_data_core(workflows_json, now_ms)
     }
 
     /// The workflows-page parse with plain error text, for the native
@@ -2023,7 +2134,9 @@ impl AppInteractions {
     /// open on the desktop compile (the mobile compile stays
     /// state-only).
     fn workflows_tabs(&mut self) -> Vec<WorkflowsTabRect> {
-        if !(self.workflows_screen && self.spec.name == "desktop") {
+        // React's archived mode hides the visibility tabs.
+        if !(self.workflows_screen && self.spec.name == "desktop" && !self.workflows_show_archived)
+        {
             return Vec::new();
         }
         let mut rects = Vec::with_capacity(WorkflowsVisibility::chips().len());
@@ -2090,7 +2203,10 @@ impl AppInteractions {
             return None;
         }
         let index = index as usize;
-        let visible_count = self.workflows_visible().len().min(WORKFLOWS_TABLE_CAPACITY);
+        let visible_count = self
+            .workflows_active_rows()
+            .len()
+            .min(WORKFLOWS_TABLE_CAPACITY);
         if index >= visible_count {
             return None;
         }
@@ -2120,6 +2236,15 @@ impl AppInteractions {
     /// The archived view's Unarchive lands with the archived slice.
     fn workflows_menu_options(&self, workflow: &WorkflowRow) -> Vec<(&'static str, bool)> {
         let mut options = Vec::new();
+        if self.workflows_show_archived {
+            // React's archived menu: Unarchive beside Edit, both
+            // manager-gated; the run-only rows carry nothing.
+            if workflow.is_admin {
+                options.push(("Unarchive", true));
+                options.push(("Edit", true));
+            }
+            return options;
+        }
         if workflow.is_admin {
             options.push(("Edit", true));
         }
@@ -2164,11 +2289,15 @@ impl AppInteractions {
         let Some(menu) = &self.workflows_row_menu else {
             return Vec::new();
         };
-        let Some(workflow) = self.workflows.iter().find(|row| row.id == menu.workflow_id) else {
+        let Some(workflow) = self
+            .workflows_active_rows()
+            .into_iter()
+            .find(|row| row.id == menu.workflow_id)
+        else {
             return Vec::new();
         };
         let (bx, by, bw, _) = self.workflows_menu_box();
-        self.workflows_menu_options(workflow)
+        self.workflows_menu_options(&workflow)
             .into_iter()
             .enumerate()
             .map(|(i, (label, enabled))| {
@@ -2217,6 +2346,15 @@ impl AppInteractions {
                 self.workflows_row_menu = None;
                 self.workflows_delete_confirm = Some(id);
                 self.last_action = "workflow-delete-confirm".to_string();
+                return;
+            }
+            "Unarchive" => {
+                // React's unarchive executes straight through (no
+                // dialog); the one-shot rides and the row stays until
+                // the refetch.
+                self.workflows_row_menu = None;
+                self.workflow_unarchive_committed = Some(id);
+                self.last_action = "workflow-unarchive-commit".to_string();
                 return;
             }
             _ => {}
@@ -2308,23 +2446,36 @@ impl AppInteractions {
     /// project that is not placed anywhere — organization-wide counts
     /// as placed).
     fn workflow_matches(&self, row: &WorkflowRow) -> bool {
+        self.workflow_matches_gated(row, true)
+    }
+
+    /// The shared gate behind both lists' filters: the query (a
+    /// case-insensitive name substring), the visibility tab (the
+    /// archived list forces it null — React's archived browse ignores
+    /// it), and the access/category filters (React's
+    /// matchesGatedFilters: managed = admin rows, shared = run-only,
+    /// selections OR within the group; the category matches the row's
+    /// own workflowClass).
+    fn workflow_matches_gated(&self, row: &WorkflowRow, apply_visibility: bool) -> bool {
         let query = self.search.as_deref().unwrap_or("").trim();
         if !query.is_empty() && !row.name.to_lowercase().contains(&query.to_lowercase()) {
             return false;
         }
-        match self.workflows_visibility {
-            None => {
-                if row.is_nomic {
-                    return false;
+        if apply_visibility {
+            match self.workflows_visibility {
+                None => {
+                    if row.is_nomic {
+                        return false;
+                    }
                 }
-            }
-            Some(WorkflowsVisibility::Private) => {
-                if row.is_nomic
-                    || row.is_organization_wide
-                    || row.project_id.is_some()
-                    || row.is_placed()
-                {
-                    return false;
+                Some(WorkflowsVisibility::Private) => {
+                    if row.is_nomic
+                        || row.is_organization_wide
+                        || row.project_id.is_some()
+                        || row.is_placed()
+                    {
+                        return false;
+                    }
                 }
             }
         }
@@ -2356,6 +2507,32 @@ impl AppInteractions {
             .filter(|row| self.workflow_matches(row))
             .cloned()
             .collect()
+    }
+
+    /// The lazy archived read's in-flight state (React's spinner): the
+    /// mode is on and the list has never loaded.
+    fn workflows_archived_loading(&self) -> bool {
+        self.workflows_show_archived && !self.workflows_archived_loaded
+    }
+
+    /// The archived list under the current query and the shared access
+    /// and category filters (the visibility tab never applies here).
+    fn workflows_archived_visible(&self) -> Vec<WorkflowRow> {
+        self.archived
+            .iter()
+            .filter(|row| self.workflow_matches_gated(row, false))
+            .cloned()
+            .collect()
+    }
+
+    /// The rows the page's table paints right now: the archived list
+    /// while the archived mode is on, the active list otherwise.
+    fn workflows_active_rows(&self) -> Vec<WorkflowRow> {
+        if self.workflows_show_archived {
+            self.workflows_archived_visible()
+        } else {
+            self.workflows_visible()
+        }
     }
 
     /// The distinct, sorted workflow classes the scanned rows carry —
@@ -2574,6 +2751,9 @@ impl AppInteractions {
         if has_narrowing {
             return "No workflows match the selected filters.".to_string();
         }
+        if self.workflows_show_archived {
+            return "No archived workflows.".to_string();
+        }
         "You don't have any workflows yet.".to_string()
     }
 
@@ -2597,6 +2777,7 @@ impl AppInteractions {
         self.workflows_row_menu = None;
         self.workflows_delete_confirm = None;
         self.workflow_delete_committed = None;
+        self.workflow_unarchive_committed = None;
     }
 
     /// Open the workflows screen the way React mounts the page: a fresh
@@ -2849,6 +3030,53 @@ impl AppInteractions {
         if let Some(id) = &self.workflows_delete_confirm {
             if !self.workflows.iter().any(|row| row.id == *id) {
                 self.workflows_delete_confirm = None;
+            }
+        }
+        Ok(count)
+    }
+
+    /// The portable core behind `apply_archived_workflows_page_data`
+    /// (String errors) — the same parse the page scan rides; a fresh
+    /// archived list is the truth: the unarchive one-shot consumes and
+    /// an open menu for a workflow that left the archive closes.
+    fn apply_archived_workflows_page_data_core(
+        &mut self,
+        workflows_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        let parsed = parse_workflows_page_data(workflows_json)?;
+        let count = parsed.len() as u32;
+        self.archived = parsed
+            .into_iter()
+            .map(|workflow| WorkflowRow {
+                last_activity: workflow
+                    .last_activity_at
+                    .as_deref()
+                    .map(|at| relative_time_from_ms(at, now_ms))
+                    .filter(|stamp| !stamp.is_empty()),
+                id: workflow.id,
+                name: workflow.name,
+                description: workflow.description,
+                inputs: workflow.inputs,
+                outputs: workflow.outputs,
+                workflow_class: workflow.workflow_class,
+                is_archived: workflow.is_archived,
+                is_admin: workflow.is_admin,
+                is_owner: workflow.is_owner,
+                has_released_version: workflow.has_released_version,
+                is_nomic: workflow.is_nomic,
+                is_organization_wide: workflow.is_organization_wide,
+                placements: workflow.placements,
+                hidden_placement_count: workflow.hidden_placement_count,
+                last_activity_at: workflow.last_activity_at,
+                project_id: workflow.project_id,
+            })
+            .collect();
+        self.workflows_archived_loaded = true;
+        self.workflow_unarchive_committed = None;
+        if let Some(menu) = &self.workflows_row_menu {
+            if !self.archived.iter().any(|row| row.id == menu.workflow_id) {
+                self.workflows_row_menu = None;
             }
         }
         Ok(count)
@@ -3519,7 +3747,8 @@ impl AppInteractions {
         // chrome's styles are React-derived. Mobile stays state-only
         // (its page paint is its own slice).
         if self.workflows_screen && self.spec.name == "desktop" {
-            let visible = self.workflows_visible();
+            let archived_mode = self.workflows_show_archived;
+            let active = self.workflows_active_rows();
             let page_x = 276.0;
             let page_right = 1896.0;
             // ── the page header ──
@@ -3661,8 +3890,24 @@ impl AppInteractions {
                     Some(cw - 8.0),
                 ));
             }
-            if visible.is_empty() {
-                let fresh = self.search.as_deref().unwrap_or("").trim().is_empty()
+            let content_rows = if archived_mode {
+                // The archived mode: React's spinner-while-loading paints
+                // no content, and the loaded-empty state names the
+                // archive under the EmptyState's title.
+                if self.workflows_archived_loading() {
+                    None
+                } else {
+                    Some(active.is_empty())
+                }
+            } else {
+                Some(active.is_empty())
+            };
+            if content_rows.is_none() {
+                // React's spinner state: the content area stays blank
+                // while the lazy read is in flight.
+            } else if content_rows == Some(true) {
+                let fresh = !archived_mode
+                    && self.search.as_deref().unwrap_or("").trim().is_empty()
                     && self.workflows_visibility.is_none();
                 if fresh {
                     // React's gallery-first activation headline (the
@@ -3718,25 +3963,29 @@ impl AppInteractions {
                 }
             } else {
                 // ── the section header (React's WorkflowSectionHeader) ──
-                let (title, description) = workflows_section_copy(self.workflows_visibility);
-                nodes.push(text_node(
-                    title,
-                    page_x,
-                    168.0,
-                    18.0,
-                    COLOR_TEXT,
-                    Z_OVERLAY + 50,
-                    None,
-                ));
-                nodes.push(text_node(
-                    description,
-                    page_x,
-                    194.0,
-                    14.0,
-                    COLOR_MUTED,
-                    Z_OVERLAY + 50,
-                    None,
-                ));
+                // The archived mode paints the table alone (React's
+                // archived view carries no section chrome).
+                if !archived_mode {
+                    let (title, description) = workflows_section_copy(self.workflows_visibility);
+                    nodes.push(text_node(
+                        title,
+                        page_x,
+                        168.0,
+                        18.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 50,
+                        None,
+                    ));
+                    nodes.push(text_node(
+                        description,
+                        page_x,
+                        194.0,
+                        14.0,
+                        COLOR_MUTED,
+                        Z_OVERLAY + 50,
+                        None,
+                    ));
+                }
                 // ── the table's column headers ──
                 for (column, cx) in [
                     ("Name", page_x),
@@ -3756,7 +4005,7 @@ impl AppInteractions {
                     ));
                 }
                 // ── the table's rows under the current view state ──
-                for (index, workflow) in visible.iter().enumerate().take(WORKFLOWS_TABLE_CAPACITY) {
+                for (index, workflow) in active.iter().enumerate().take(WORKFLOWS_TABLE_CAPACITY) {
                     let row_y = 264.0 + index as f64 * WORKFLOWS_ROW_PITCH;
                     nodes.push(text_node(
                         &workflow.name,
@@ -3827,15 +4076,22 @@ impl AppInteractions {
                     }
                     // The row's primary Run pill (React's Play
                     // affordance; the label is React's own Run-button
-                    // copy from the gallery cards).
+                    // copy from the gallery cards). The archived mode's
+                    // pill paints dimmed — archived workflows can't be
+                    // run (React's disabled button + tooltip copy).
                     let (rx, ry, rw, rh) = Self::workflows_run_rect(row_y);
+                    let (fill, ink) = if archived_mode {
+                        (COLOR_TRACK, COLOR_MUTED)
+                    } else {
+                        (COLOR_PRIMARY, COLOR_WHITE)
+                    };
                     nodes.push(rounded(
                         rx,
                         ry,
                         rw,
                         rh,
                         8.0,
-                        COLOR_PRIMARY,
+                        fill,
                         Rgba::TRANSPARENT,
                         0.0,
                         Z_OVERLAY + 52,
@@ -3845,7 +4101,7 @@ impl AppInteractions {
                         rx + 18.0,
                         ry + 7.0,
                         13.0,
-                        COLOR_WHITE,
+                        ink,
                         Z_OVERLAY + 53,
                         Some(rw - 24.0),
                     ));
@@ -3917,7 +4173,7 @@ impl AppInteractions {
                     None,
                 ));
                 let name = self
-                    .workflows
+                    .workflows_active_rows()
                     .iter()
                     .find(|row| row.id == id)
                     .map(|row| row.name.clone())
