@@ -3730,12 +3730,11 @@ fn the_delete_dialog_opens_with_react_s_copy_and_defaults_to_move() {
     d.apply_agent_list(v0_agent_list(), NOW_MS)
         .expect("v0 envelope parses");
 
-    assert_eq!(
+    assert!(
         d.open_delete_dialog(
             r#"{"sessionId": "agent-2", "uploads": {"fileIds": ["f-1", "f-2", "f-3"], "itemNoun": "file"}}"#
                 .to_string()
         ),
-        true,
         "the dialog opens on an uploads payload"
     );
     let s = state(&mut d);
@@ -3758,12 +3757,17 @@ fn the_delete_dialog_opens_with_react_s_copy_and_defaults_to_move() {
         "Cancel",
         "Continue",
     ] {
-        assert!(texts.iter().any(|t| t == copy), "`{copy}` paints: {texts:?}");
+        assert!(
+            texts.iter().any(|t| t == copy),
+            "`{copy}` paints: {texts:?}"
+        );
     }
     let card: Vec<&Value> = nodes
         .iter()
         .filter(|n| {
-            n["type"] == "rounded_rect" && n["z_index"].as_i64().unwrap_or(0) > Z_DIALOG_BAND
+            // The dialog's z band: Z_OVERLAY (9000) + 90 — above every
+            // menu card.
+            n["type"] == "rounded_rect" && n["z_index"].as_i64().unwrap_or(0) > 9090
         })
         .collect();
     assert!(!card.is_empty(), "the dialog card paints above the menus");
@@ -3847,7 +3851,10 @@ fn the_delete_dialog_routes_its_choices_and_buttons() {
     assert_eq!(outcome.executed(), 1);
     let s = state(&mut d);
     assert_eq!(s["lastAction"], "delete-continue:agent-3:move");
-    assert!(s["deleteDialog"].is_null(), "the dialog closed on the hand-off");
+    assert!(
+        s["deleteDialog"].is_null(),
+        "the dialog closed on the hand-off"
+    );
 }
 
 #[test]
@@ -3858,13 +3865,10 @@ fn the_delete_dialog_parses_the_noun_and_fails_closed() {
         .expect("v0 envelope parses");
 
     // One folder: the singular noun, React's grammar.
-    assert_eq!(
-        d.open_delete_dialog(
-            r#"{"sessionId": "agent-1", "uploads": {"fileIds": ["f-1"], "itemNoun": "folder"}}"#
-                .to_string()
-        ),
-        true
-    );
+    assert!(d.open_delete_dialog(
+        r#"{"sessionId": "agent-1", "uploads": {"fileIds": ["f-1"], "itemNoun": "folder"}}"#
+            .to_string()
+    ));
     assert_eq!(state(&mut d)["deleteDialog"]["noun"], "folder");
     let nodes = composed(&mut d, &mapped_desktop_base());
     assert!(
@@ -3877,10 +3881,9 @@ fn the_delete_dialog_parses_the_noun_and_fails_closed() {
     assert!(state(&mut d)["deleteDialog"].is_null());
 
     // Garbage and missing-uploads payloads fail closed.
-    assert_eq!(d.open_delete_dialog("not json".to_string()), false);
-    assert_eq!(
-        d.open_delete_dialog(r#"{"sessionId": "agent-1"}"#.to_string()),
-        false,
+    assert!(!d.open_delete_dialog("not json".to_string()));
+    assert!(
+        !d.open_delete_dialog(r#"{"sessionId": "agent-1"}"#.to_string()),
         "no uploads payload opens nothing"
     );
     assert!(state(&mut d)["deleteDialog"].is_null());

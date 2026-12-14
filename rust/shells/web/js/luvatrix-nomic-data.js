@@ -374,6 +374,47 @@ async function refreshPins(actions, interactions, presentComposed) {
   }
 }
 
+// Round 13: the confirmed delete — React's deleteAssistantSession server
+// action first (matching React exactly), the v0 DELETE kept as the
+// fail-soft fallback (the same transport every round used, and the only
+// one when the invoker is unserved). Either way the authoritative
+// refetch repaints; a failed delete keeps the row.
+function deleteSession(sessionId, interactions, presentComposed) {
+  (async () => {
+    const actions = await loadServerActions();
+    if (actions) {
+      try {
+        await actions.invoke("deleteAssistantSession", { sessionId });
+        stats().deletesOk = (stats().deletesOk ?? 0) + 1;
+        await refreshInteractive(interactions, presentComposed);
+        void fetchAgentList(interactions, presentComposed);
+        return;
+      } catch {
+        stats().errors += 1;
+      }
+    }
+    fetch(`/api/v0/agents/${encodeURIComponent(sessionId)}`, {
+      method: "DELETE",
+      credentials: "same-origin",
+    })
+      .then((response) => {
+        if (response.status === 401) {
+          reAuth();
+          return;
+        }
+        if (response.ok) {
+          stats().deletesOk = (stats().deletesOk ?? 0) + 1;
+          void fetchAgentList(interactions, presentComposed);
+        } else {
+          stats().errors += 1;
+        }
+      })
+      .catch(() => {
+        stats().errors += 1;
+      });
+  })();
+}
+
 function wireCoreUse(interactions, presentComposed) {
   const seen = {
     submit: null,
@@ -386,6 +427,8 @@ function wireCoreUse(interactions, presentComposed) {
     searchSelect: null,
     searchQuery: null,
     moveSelect: null,
+    deleteConfirm: null,
+    deleteMove: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -757,8 +800,11 @@ function wireCoreUse(interactions, presentComposed) {
       })();
       return;
     }
-    // Round 7: the row menu's Delete intent — v0 delete_agent, then the
-    // authoritative refetch repaints (a failed delete keeps the row).
+    // Round 13: the row menu's Delete intent — React checks the chat's
+    // uploads first (getSessionUploads): uploads present open the delete
+    // confirmation; uploads null (or a failed/unserved check — the check
+    // is assistant-session-scoped, so v0 rows skip it) deletes
+    // immediately, as before.
     if (
       lastAction.startsWith("row-menu-select:") &&
       lastAction.endsWith(":Delete") &&
@@ -767,25 +813,40 @@ function wireCoreUse(interactions, presentComposed) {
       seen.rowDelete = lastAction;
       const sessionId = lastAction.slice("row-menu-select:".length, -":Delete".length);
       stats().deletes = (stats().deletes ?? 0) + 1;
-      fetch(`/api/v0/agents/${encodeURIComponent(sessionId)}`, {
-        method: "DELETE",
-        credentials: "same-origin",
-      })
-        .then((response) => {
-          if (response.status === 401) {
-            reAuth();
-            return;
+      (async () => {
+        const actions = await loadServerActions();
+        if (actions) {
+          try {
+            const result = await actions.invoke("getSessionUploads", { sessionId });
+            if (result && result.uploads) {
+              interactions.open_delete_dialog(
+                JSON.stringify({ sessionId, uploads: result.uploads }),
+              );
+              presentComposed();
+              return;
+            }
+          } catch {
+            // The check is assistant-session-scoped; a v0 row (or an
+            // unserved action) deletes immediately.
           }
-          if (response.ok) {
-            stats().deletesOk = (stats().deletesOk ?? 0) + 1;
-            void fetchAgentList(interactions, presentComposed);
-          } else {
-            stats().errors += 1;
-          }
-        })
-        .catch(() => {
-          stats().errors += 1;
-        });
+        }
+        deleteSession(sessionId, interactions, presentComposed);
+      })();
+      return;
+    }
+    // Round 13: the delete confirmation's outcomes — the destructive
+    // choice deletes; the move choice hands off to the Drive area's
+    // move-files surface (a reported blocker) and deletes nothing.
+    if (lastAction.startsWith("delete-confirm:") && lastAction !== seen.deleteConfirm) {
+      seen.deleteConfirm = lastAction;
+      deleteSession(lastAction.slice("delete-confirm:".length), interactions, presentComposed);
+      return;
+    }
+    if (lastAction.startsWith("delete-continue:") && lastAction.endsWith(":move") && lastAction !== seen.deleteMove) {
+      seen.deleteMove = lastAction;
+      // The Drive hand-off: the move-files dialog is the Drive area's
+      // surface (PR-lane blocker, reported). Nothing deletes here.
+      stats().moveHandoffs = (stats().moveHandoffs ?? 0) + 1;
       return;
     }
     // Round 12: the Add-to-project card's selection — moveAssistantSession,

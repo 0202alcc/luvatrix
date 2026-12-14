@@ -49,6 +49,10 @@ use wasm_bindgen::prelude::*;
 /// Overlay nodes sit above the base art (the real frames' z stays ~<= 101).
 const Z_OVERLAY: i64 = 9000;
 
+/// Round 13: the delete dialog's z band — above every menu card (the
+/// project card tops out at +77), a modal over all of them.
+const Z_DIALOG_BAND: i64 = Z_OVERLAY + 90;
+
 const COLOR_TEXT: Rgba = Rgba(38, 43, 39, 255);
 const COLOR_MUTED: Rgba = Rgba(163, 163, 154, 255);
 const COLOR_WHITE: Rgba = Rgba(255, 255, 255, 255);
@@ -81,6 +85,9 @@ const HAMBURGER_OPTIONS: &[&str] = &["New chat", "Search chats", "Settings", "Lo
 const HOME_OPTIONS: &[&str] = &["Home", "Projects", "Notifications"];
 
 const MENU_ROW_HEIGHT: f64 = 29.0;
+
+/// A (x, y, w, h) rect in frame coordinates.
+type Rect = (f64, f64, f64, f64);
 
 /// Round 10: the pinned section's page size (React's PINS_PAGE_SIZE —
 /// five pins per page; Show more adds a page, Show less collapses).
@@ -516,6 +523,43 @@ struct ProjectMenu {
     anchor: (f64, f64),
 }
 
+/// Round 13: the delete confirmation's choice (React's radio group;
+/// move is the default).
+#[derive(Clone, Copy, PartialEq)]
+enum DeleteChoice {
+    Move,
+    Delete,
+}
+
+impl DeleteChoice {
+    fn as_str(&self) -> &'static str {
+        match self {
+            DeleteChoice::Move => "move",
+            DeleteChoice::Delete => "delete",
+        }
+    }
+}
+
+/// Round 13: the open delete confirmation — React's DeleteSessionDialog
+/// ("Delete chat?", the count-and-noun description, the Move files /
+/// Delete files choice, Cancel + Continue). Continue on Move files
+/// hands off to the Drive area's move-files surface (a reported
+/// blocker); Continue on Delete files deletes.
+#[derive(Clone)]
+struct DeleteDialog {
+    session_id: String,
+    count: u32,
+    noun: String,
+    choice: DeleteChoice,
+}
+
+/// Round 13: a tap's routed action inside the open delete dialog.
+enum DeleteDialogAction {
+    Choice(DeleteChoice),
+    Cancel,
+    Continue,
+}
+
 /// Round 8: the open chat share menu — the presets the Share dialog
 /// offers, gated by `canCollaborate` (the write levels). The label
 /// carries the (preset, level) the glue maps back to the sharing action.
@@ -617,6 +661,9 @@ pub struct AppInteractions {
     writable_projects: Vec<ProjectOption>,
     /// Round 12: the open Add-to-project card (the row menu's submenu).
     project_menu: Option<ProjectMenu>,
+    /// Round 13: the open delete confirmation (React's
+    /// DeleteSessionDialog), opened by the glue after the uploads check.
+    delete_dialog: Option<DeleteDialog>,
     /// Round 11: the pagination footer's tap zones, captured at the last
     /// compose (the paint owns the geometry; taps follow it): the Show
     /// more zone and the Show less zone, each (x, y, w, h) in frame
@@ -761,6 +808,38 @@ impl AppInteractions {
                 self.last_action = format!("search-select:{id}");
                 return self.outcome(1);
             }
+        }
+        // Round 13: the open delete dialog is the topmost surface — a
+        // choice row selects, the footer buttons confirm or cancel, an
+        // outside tap closes (React's outside dismissal), and nothing
+        // here deletes by itself: the glue acts on the emitted intents.
+        if self.delete_dialog.is_some() {
+            if let Some(action) = self.delete_dialog_action_at(x, y) {
+                match action {
+                    DeleteDialogAction::Choice(choice) => {
+                        if let Some(dialog) = &mut self.delete_dialog {
+                            dialog.choice = choice;
+                        }
+                    }
+                    DeleteDialogAction::Cancel => {
+                        self.delete_dialog = None;
+                    }
+                    DeleteDialogAction::Continue => {
+                        let dialog = self.delete_dialog.take().expect("dialog was open");
+                        self.last_action = match dialog.choice {
+                            DeleteChoice::Delete => {
+                                format!("delete-confirm:{}", dialog.session_id)
+                            }
+                            DeleteChoice::Move => {
+                                format!("delete-continue:{}:move", dialog.session_id)
+                            }
+                        };
+                    }
+                }
+                return self.outcome(1);
+            }
+            self.delete_dialog = None;
+            dismissed = true;
         }
         // Round 12: the open project card routes like the row menu — an
         // option hit executes (a disabled row emits nothing and keeps
@@ -1100,6 +1179,60 @@ impl AppInteractions {
         self.writable_projects.clone()
     }
 
+    /// Round 13 — open the delete confirmation from the glue's uploads
+    /// check (`{sessionId, uploads: {fileIds, itemNoun}}`). React opens
+    /// the dialog only when uploads exist, so an empty or missing
+    /// uploads payload (and garbage) opens nothing — the caller deletes
+    /// immediately instead. Returns whether the dialog opened.
+    pub fn open_delete_dialog(&mut self, state_json: String) -> bool {
+        let Ok(value) = serde_json::from_str::<Value>(&state_json) else {
+            return false;
+        };
+        let Some(session_id) = value
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        else {
+            return false;
+        };
+        let Some(uploads) = value.get("uploads").filter(|uploads| uploads.is_object()) else {
+            return false;
+        };
+        let Some(count) = uploads
+            .get("fileIds")
+            .and_then(Value::as_array)
+            .map(|ids| ids.len() as u32)
+            .filter(|count| *count > 0)
+        else {
+            return false;
+        };
+        let noun = match uploads.get("itemNoun").and_then(Value::as_str) {
+            Some("folder") => {
+                if count == 1 {
+                    "folder"
+                } else {
+                    "folders"
+                }
+            }
+            _ => {
+                if count == 1 {
+                    "file"
+                } else {
+                    "files"
+                }
+            }
+        };
+        self.delete_dialog = Some(DeleteDialog {
+            session_id,
+            count,
+            noun: noun.to_string(),
+            choice: DeleteChoice::Move,
+        });
+        true
+    }
+
     /// Flag 3 — store the server-provided model picker rows
     /// (`getPickerOptions`: `{models: [{value, label}], defaultModel}`).
     /// "Auto" leads the list; each row keeps its served VALUE (what the
@@ -1310,6 +1443,50 @@ impl AppInteractions {
         } else {
             self.focus.then_some("composer").into()
         };
+        // The delete confirmation's value, built outside the big state
+        // macro (the nested json! depth would blow the recursion limit).
+        let delete_dialog_json = match &self.delete_dialog {
+            Some(dialog) => {
+                let (cancel, confirm) = self.delete_dialog_button_rects();
+                let (cx, cy, cw, ch) = cancel;
+                let (fx, fy, fw, fh) = confirm;
+                let confirm_label = if dialog.choice == DeleteChoice::Delete {
+                    "Delete chat"
+                } else {
+                    "Continue"
+                };
+                let choices = self
+                    .delete_dialog_choice_rects()
+                    .into_iter()
+                    .map(|(choice, x, y, w, h)| {
+                        let label = if choice == DeleteChoice::Move {
+                            "Move files"
+                        } else {
+                            "Delete files"
+                        };
+                        json!({
+                            "label": label,
+                            "choice": choice.as_str(),
+                            "x": x,
+                            "y": y,
+                            "width": w,
+                            "height": h,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                json!({
+                    "sessionId": dialog.session_id,
+                    "count": dialog.count,
+                    "noun": dialog.noun,
+                    "choice": dialog.choice.as_str(),
+                    "confirmLabel": confirm_label,
+                    "choices": choices,
+                    "cancel": {"x": cx, "y": cy, "width": cw, "height": ch},
+                    "confirm": {"x": fx, "y": fy, "width": fw, "height": fh},
+                })
+            }
+            None => Value::Null,
+        };
         let state = json!({
             "frame": self.spec.name,
             "focus": focus,
@@ -1431,6 +1608,9 @@ impl AppInteractions {
                 }),
                 None => Value::Null,
             },
+            // Round 13: the delete confirmation — React's dialog copy,
+            // the choice state, and the tappable rects.
+            "deleteDialog": delete_dialog_json,
             "rename": match &self.rename {
                 Some(rename) => json!({
                     "sessionId": rename.session_id,
@@ -1989,6 +2169,7 @@ impl AppInteractions {
             footer_less_rect: None,
             writable_projects: Vec::new(),
             project_menu: None,
+            delete_dialog: None,
             model_options: None,
             selected_model: "auto".to_string(),
             share_menu: None,
@@ -2467,6 +2648,58 @@ impl AppInteractions {
                 })
             })
             .collect()
+    }
+
+    /// The delete dialog's card rect — React's centered modal: a fixed
+    /// size card centered in the frame (the compiled paint has no modal
+    /// donor; the card is built from React's UI, the house pattern).
+    fn delete_dialog_box(&self) -> (f64, f64, f64, f64) {
+        let (width, height) = (320.0, 252.0);
+        let x = ((self.spec.width - width) / 2.0).max(8.0);
+        let y = ((self.spec.height - height) / 2.0).max(8.0);
+        (x, y, width, height)
+    }
+
+    /// The dialog's internal layout: the two choice rows and the two
+    /// footer buttons, as rects in frame coordinates.
+    fn delete_dialog_choice_rects(&self) -> Vec<(DeleteChoice, f64, f64, f64, f64)> {
+        let (dx, dy, dw, _) = self.delete_dialog_box();
+        let row_w = dw - 2.0 * 20.0;
+        vec![
+            (DeleteChoice::Move, dx + 20.0, dy + 74.0, row_w, 52.0),
+            (DeleteChoice::Delete, dx + 20.0, dy + 134.0, row_w, 52.0),
+        ]
+    }
+
+    fn delete_dialog_button_rects(&self) -> (Rect, Rect) {
+        let (dx, dy, dw, _) = self.delete_dialog_box();
+        // Right-aligned footer: Continue at the edge, Cancel to its left.
+        let confirm = (dx + dw - 20.0 - 96.0, dy + 200.0, 96.0, 32.0);
+        let cancel = (dx + dw - 20.0 - 96.0 - 8.0 - 76.0, dy + 200.0, 76.0, 32.0);
+        (cancel, confirm)
+    }
+
+    /// The dialog action under a point: a choice row selects it; the
+    /// footer buttons confirm or cancel.
+    fn delete_dialog_action_at(&self, x: f64, y: f64) -> Option<DeleteDialogAction> {
+        for (choice, rx, ry, rw, rh) in self.delete_dialog_choice_rects() {
+            if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
+                return Some(DeleteDialogAction::Choice(choice));
+            }
+        }
+        let (cancel, confirm) = self.delete_dialog_button_rects();
+        if Self::rect_contains(confirm, x, y) {
+            return Some(DeleteDialogAction::Continue);
+        }
+        if Self::rect_contains(cancel, x, y) {
+            return Some(DeleteDialogAction::Cancel);
+        }
+        None
+    }
+
+    fn rect_contains(rect: (f64, f64, f64, f64), x: f64, y: f64) -> bool {
+        let (rx, ry, rw, rh) = rect;
+        x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
     }
 
     /// Execute one row menu option: Rename opens the inline edit seeded
@@ -3714,6 +3947,155 @@ impl AppInteractions {
                     Some(ow - 32.0),
                 ));
             }
+        }
+
+        // Round 13: the delete confirmation — React's modal, built from
+        // React's UI (no compiled modal donor): the centered card, the
+        // title, the count-and-noun description, the two bordered
+        // choice rows (the selected one rings), and the right-aligned
+        // footer buttons (Cancel; Continue, destructive red on the
+        // Delete files choice).
+        if let Some(dialog) = self.delete_dialog.clone() {
+            let (dx, dy, dw, dh) = self.delete_dialog_box();
+            nodes.push(SceneNode::Shadow {
+                x: dx,
+                y: dy,
+                width: dw,
+                height: dh,
+                radius: 16.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 8.0,
+                blur_radius: 32.0,
+                spread: 0.0,
+                z_index: Z_DIALOG_BAND,
+            });
+            nodes.push(rounded(
+                dx,
+                dy,
+                dw,
+                dh,
+                16.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_DIALOG_BAND + 1,
+            ));
+            nodes.push(text_node(
+                "Delete chat?",
+                dx + 20.0,
+                dy + 20.0,
+                16.0,
+                COLOR_TEXT,
+                Z_DIALOG_BAND + 2,
+                Some(dw - 40.0),
+            ));
+            nodes.push(text_node(
+                &format!("This chat has {} uploaded {}.", dialog.count, dialog.noun),
+                dx + 20.0,
+                dy + 46.0,
+                13.0,
+                COLOR_MUTED,
+                Z_DIALOG_BAND + 2,
+                Some(dw - 40.0),
+            ));
+            for (choice, rx, ry, rw, rh) in self.delete_dialog_choice_rects() {
+                let selected = dialog.choice == choice;
+                nodes.push(rounded(
+                    rx,
+                    ry,
+                    rw,
+                    rh,
+                    8.0,
+                    if selected {
+                        COLOR_ROW_FILL
+                    } else {
+                        COLOR_WHITE
+                    },
+                    COLOR_BORDER,
+                    1.0,
+                    Z_DIALOG_BAND + 3,
+                ));
+                let (label, sub) = match choice {
+                    DeleteChoice::Move => (
+                        "Move files",
+                        "Choose a folder to keep them in; only the chat is deleted.",
+                    ),
+                    DeleteChoice::Delete => {
+                        ("Delete files", "The files are deleted along with the chat.")
+                    }
+                };
+                nodes.push(text_node(
+                    label,
+                    rx + 12.0,
+                    ry + 8.0,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_DIALOG_BAND + 4,
+                    Some(rw - 24.0),
+                ));
+                nodes.push(text_node(
+                    sub,
+                    rx + 12.0,
+                    ry + 28.0,
+                    11.0,
+                    COLOR_MUTED,
+                    Z_DIALOG_BAND + 4,
+                    Some(rw - 24.0),
+                ));
+            }
+            let (cancel, confirm) = self.delete_dialog_button_rects();
+            let (cx, cy, cw, ch) = cancel;
+            nodes.push(rounded(
+                cx,
+                cy,
+                cw,
+                ch,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                Z_DIALOG_BAND + 3,
+            ));
+            nodes.push(text_node(
+                "Cancel",
+                cx + 12.0,
+                cy + 7.0,
+                13.0,
+                COLOR_TEXT,
+                Z_DIALOG_BAND + 4,
+                Some(cw - 24.0),
+            ));
+            let (fx, fy, fw, fh) = confirm;
+            let destructive = dialog.choice == DeleteChoice::Delete;
+            nodes.push(rounded(
+                fx,
+                fy,
+                fw,
+                fh,
+                8.0,
+                if destructive {
+                    Rgba(239, 68, 68, 255)
+                } else {
+                    COLOR_TEXT
+                },
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_DIALOG_BAND + 3,
+            ));
+            nodes.push(text_node(
+                if destructive {
+                    "Delete chat"
+                } else {
+                    "Continue"
+                },
+                fx + 12.0,
+                fy + 7.0,
+                13.0,
+                COLOR_WHITE,
+                Z_DIALOG_BAND + 4,
+                Some(fw - 24.0),
+            ));
         }
 
         nodes
