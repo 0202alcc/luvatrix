@@ -1103,3 +1103,287 @@ fn assert_caret_shape(caret: &Value) {
     let color = caret["color_rgba"].as_array().unwrap();
     assert_eq!(color[0], 46.0, "caret is ink-dark");
 }
+
+// ── Phase 1 (PLT-4026): the read-only Nomic data layer ──────────────────────
+//
+// The real greeting (docs-session display name) replaces the painted
+// "Good evening, Alec" headline; the real Past-sessions rows (v0
+// list_agents) replace the painted static rows with per-status dots;
+// the session list-watch patches rows live. All same-origin, fetch and
+// EventSource only (no XHR anywhere); compose stays byte-identical to
+// the base at rest (no data set).
+
+/// The mobile base with the real frame's data-bearing art: the painted
+/// greeting headline and three static past-session rows (card + title +
+/// "2m ago" subtitle), matching examples/assistant_native's emitted
+/// scene geometry and styles.
+fn data_mobile_base() -> String {
+    r#"{
+      "version": 0,
+      "frame": {
+        "revision": 1,
+        "logical_width": 390,
+        "logical_height": 844,
+        "display_width": 390,
+        "display_height": 844,
+        "ts_ns": 0,
+        "nodes": [
+          {"type": "clear", "color_rgba": [250, 250, 249, 255]},
+          {"type": "rect", "x": 0, "y": 0, "width": 390, "height": 56, "color_rgba": [255, 255, 255, 255], "z_index": 1},
+          {"type": "text", "text": "Good evening, Alec", "x": 24, "y": 84, "font_family": "Switzer", "font_size_px": 18, "color_rgba": [38, 43, 39, 255], "z_index": 3, "line_height_px": 24, "letter_spacing_px": -0.36, "font_weight": 600, "align_horizontal": "CENTER", "align_vertical": "CENTER", "box_width_px": 342, "box_height_px": 24},
+          {"type": "rounded_rect", "x": 12, "y": 300, "width": 366, "height": 56, "radius": 8, "color_rgba": [255, 255, 255, 255], "z_index": 13},
+          {"type": "text", "text": "Design review notes", "x": 24, "y": 310, "font_family": "Switzer", "font_size_px": 12, "color_rgba": [38, 43, 39, 255], "z_index": 14, "line_height_px": 20, "box_width_px": 320, "box_height_px": 20},
+          {"type": "text", "text": "2m ago", "x": 24, "y": 330, "font_family": "Switzer", "font_size_px": 10, "color_rgba": [46, 52, 48, 153], "z_index": 15, "line_height_px": 16, "box_width_px": 320, "box_height_px": 16},
+          {"type": "rounded_rect", "x": 12, "y": 364, "width": 366, "height": 56, "radius": 8, "color_rgba": [255, 255, 255, 255], "z_index": 16},
+          {"type": "text", "text": "Design review notes", "x": 24, "y": 374, "font_family": "Switzer", "font_size_px": 12, "color_rgba": [38, 43, 39, 255], "z_index": 17, "line_height_px": 20, "box_width_px": 320, "box_height_px": 20},
+          {"type": "text", "text": "2m ago", "x": 24, "y": 394, "font_family": "Switzer", "font_size_px": 10, "color_rgba": [46, 52, 48, 153], "z_index": 18, "line_height_px": 16, "box_width_px": 320, "box_height_px": 16},
+          {"type": "rounded_rect", "x": 12, "y": 428, "width": 366, "height": 56, "radius": 8, "color_rgba": [255, 255, 255, 255], "z_index": 19},
+          {"type": "text", "text": "Design review notes", "x": 24, "y": 438, "font_family": "Switzer", "font_size_px": 12, "color_rgba": [38, 43, 39, 255], "z_index": 20, "line_height_px": 20, "box_width_px": 320, "box_height_px": 20},
+          {"type": "text", "text": "2m ago", "x": 24, "y": 458, "font_family": "Switzer", "font_size_px": 10, "color_rgba": [46, 52, 48, 153], "z_index": 21, "line_height_px": 16, "box_width_px": 320, "box_height_px": 16}
+        ]
+      }
+    }"#
+    .to_string()
+}
+
+fn data_composed(ix: &mut AppInteractions) -> Vec<Value> {
+    let composed = ix.compose(data_mobile_base()).expect("compose runs");
+    composed_nodes(&composed)
+}
+
+fn node_texts(nodes: &[Value]) -> Vec<String> {
+    nodes
+        .iter()
+        .filter(|n| n["type"] == "text")
+        .map(|n| n["text"].as_str().unwrap_or("").to_string())
+        .collect()
+}
+
+fn row_cards(nodes: &[Value]) -> Vec<Value> {
+    nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "rounded_rect"
+                && n["width"].as_f64() == Some(366.0)
+                && n["height"].as_f64() == Some(56.0)
+        })
+        .cloned()
+        .collect()
+}
+
+fn row_dots(nodes: &[Value]) -> Vec<Value> {
+    nodes
+        .iter()
+        .filter(|n| n["type"] == "circle" && n["radius"].as_f64() == Some(4.0))
+        .cloned()
+        .collect()
+}
+
+const NOW_MS: f64 = 1_797_222_400_000.0; // 2026-12-14T03:20:00Z
+
+fn v0_agent_list() -> String {
+    r#"{"data":[
+            {"id": "agent-1", "status": "running", "title": "Draft the quarterly report", "updatedAt": "2026-12-14T03:18:53.585Z"},
+            {"id": "agent-2", "status": "finished", "title": "Seismic survey digest", "updatedAt": "2026-12-14T02:10:00.000Z"},
+            {"id": "agent-3", "status": "failed", "title": null}
+        ], "nextCursor": null}"#
+        .to_string()
+}
+
+#[test]
+fn set_greeting_replaces_the_painted_headline() {
+    let mut ix = mobile();
+    register_test_font(&mut ix);
+    assert!(ix.set_greeting("E2E Agent".to_string(), 19));
+
+    let nodes = data_composed(&mut ix);
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t == "Good evening, Alec"),
+        "the painted headline must be masked: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Good evening, E2E Agent"),
+        "the real greeting must be drawn: {texts:?}"
+    );
+}
+
+#[test]
+fn greeting_time_of_day_follows_the_browser_hour() {
+    let mut ix = mobile();
+    register_test_font(&mut ix);
+    assert!(ix.set_greeting("E2E Agent".to_string(), 8));
+    let state = state(&mut ix);
+    assert_eq!(state["greeting"], "Good morning, E2E Agent");
+}
+
+#[test]
+fn agent_list_replaces_static_rows_with_real_sessions_and_status_dots() {
+    let mut ix = mobile();
+    register_test_font(&mut ix);
+    let adopted = ix
+        .apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    assert_eq!(adopted, 3);
+
+    let nodes = data_composed(&mut ix);
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t == "2m ago"),
+        "the painted static subtitles must be masked: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Design review notes"),
+        "the painted static row titles must be masked: {texts:?}"
+    );
+    for title in [
+        "Draft the quarterly report",
+        "Seismic survey digest",
+        "New session",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == title),
+            "row title `{title}` must be drawn: {texts:?}"
+        );
+    }
+    // Relative-time subtitles from updatedAt (now is 03:20:00Z).
+    assert!(texts.iter().any(|t| t == "1m ago"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "1h ago"), "{texts:?}");
+
+    assert_eq!(row_cards(&nodes).len(), 3, "three real row cards");
+    let dots = row_dots(&nodes);
+    assert_eq!(dots.len(), 3, "one status dot per row");
+    let fills: Vec<String> = dots
+        .iter()
+        .map(|d| serde_json::to_string(&d["fill_rgba"]).unwrap())
+        .collect();
+    assert!(
+        fills.contains(&"[59,130,246,255]".to_string()),
+        "running=blue"
+    );
+    assert!(
+        fills.contains(&"[34,197,94,255]".to_string()),
+        "finished=green"
+    );
+    assert!(fills.contains(&"[239,68,68,255]".to_string()), "failed=red");
+}
+
+#[test]
+fn list_watch_patches_rows_live() {
+    let mut ix = mobile();
+    register_test_font(&mut ix);
+    ix.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let status_frame = r#"{"sessionId": "agent-1", "sessionStatus": "stopped", "updatedAt": "2026-12-14T03:19:30.000Z"}"#;
+    assert_eq!(
+        ix.apply_list_frame("list.status".to_string(), status_frame.to_string(), NOW_MS),
+        1
+    );
+    let nodes = data_composed(&mut ix);
+    let fills: Vec<String> = row_dots(&nodes)
+        .iter()
+        .map(|d| serde_json::to_string(&d["fill_rgba"]).unwrap())
+        .collect();
+    assert!(
+        fills.contains(&"[148,163,184,255]".to_string()),
+        "stopped=slate after the live frame: {fills:?}"
+    );
+    assert!(
+        !fills.contains(&"[59,130,246,255]".to_string()),
+        "the running dot must be replaced: {fills:?}"
+    );
+
+    let title_frame = r#"{"sessionId": "agent-2", "title": "Seismic survey digest v2"}"#;
+    assert_eq!(
+        ix.apply_list_frame("list.title".to_string(), title_frame.to_string(), NOW_MS),
+        1
+    );
+    let texts = node_texts(&data_composed(&mut ix));
+    assert!(
+        texts.iter().any(|t| t == "Seismic survey digest v2"),
+        "the live title must replace the row's: {texts:?}"
+    );
+}
+
+#[test]
+fn list_watch_ignores_unknown_events_and_malformed_payloads() {
+    let mut ix = mobile();
+    ix.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    let before = state(&mut ix)["sessions"].clone();
+    assert_eq!(
+        ix.apply_list_frame(
+            "list.section".to_string(),
+            r#"{"sessionId": "agent-1"}"#.to_string(),
+            NOW_MS
+        ),
+        0
+    );
+    assert_eq!(
+        ix.apply_list_frame("list.status".to_string(), "{ not json".to_string(), NOW_MS),
+        0
+    );
+    let after = state(&mut ix)["sessions"].clone();
+    assert_eq!(before, after, "ignored frames must not touch the rows");
+}
+
+#[test]
+fn agent_list_rejects_malformed_envelopes() {
+    let mut ix = mobile();
+    assert!(ix
+        .apply_agent_list("{ not json".to_string(), NOW_MS)
+        .is_err());
+    assert!(ix
+        .apply_agent_list(r#"{"data": {"not": "a list"}}"#.to_string(), NOW_MS)
+        .is_err());
+    let s = state(&mut ix);
+    assert!(
+        s["sessions"].as_array().unwrap().is_empty(),
+        "a rejected envelope adopts nothing"
+    );
+}
+
+#[test]
+fn ui_state_publishes_greeting_and_sessions() {
+    let mut ix = mobile();
+    register_test_font(&mut ix);
+    ix.set_greeting("E2E Agent".to_string(), 19);
+    ix.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let s = state(&mut ix);
+    assert_eq!(s["greeting"], "Good evening, E2E Agent");
+    let sessions = s["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 3);
+    assert_eq!(sessions[0]["id"], "agent-1");
+    assert_eq!(sessions[0]["status"], "running");
+    assert_eq!(sessions[0]["title"], "Draft the quarterly report");
+    assert_eq!(sessions[2]["title"], "New session");
+}
+
+#[test]
+fn phase1_data_layer_leaves_the_at_rest_frame_untouched() {
+    let mut ix = mobile();
+    register_test_font(&mut ix);
+    let base = data_mobile_base();
+    let composed = ix.compose(base.clone()).expect("compose at rest");
+    let base_nodes: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let composed = composed_nodes(&composed);
+    assert_eq!(
+        composed.len(),
+        base_nodes.len(),
+        "no overlays and no surgery at rest (no greeting/session data applied)"
+    );
+    assert_eq!(ix.overlay_nodes_json(), "[]");
+    for (composed, base) in composed.iter().zip(base_nodes.iter()) {
+        assert_eq!(
+            &canonical_node(composed),
+            &canonical_node(base),
+            "every at-rest node is the base node unchanged"
+        );
+    }
+}

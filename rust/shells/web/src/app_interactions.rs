@@ -376,6 +376,16 @@ struct ThreadMessage {
     text: String,
 }
 
+/// Phase 1 (PLT-4026): one Past-sessions row from v0 `list_agents`
+/// (`{id, status, title, updatedAt}`), rendered with a per-status dot and
+/// a relative-time subtitle.
+struct SessionRow {
+    id: String,
+    title: String,
+    status: String,
+    subtitle: String,
+}
+
 /// One dispatched event's observable outcome.
 #[wasm_bindgen]
 pub struct TapOutcome {
@@ -417,6 +427,13 @@ pub struct AppInteractions {
     /// The blink phase for the composer caret: on while focused (reset
     /// on focus), flipped by `toggle_caret` every ~500ms by the glue.
     caret_on: bool,
+    /// Phase 1 (PLT-4026): the real greeting text from
+    /// `GET /api/docs-session` (replaces the painted "Good evening, Alec"
+    /// headline once set).
+    greeting: Option<String>,
+    /// Phase 1 (PLT-4026): the real Past-sessions rows from v0
+    /// `list_agents`, live-patched by the session list-watch stream.
+    sessions: Vec<SessionRow>,
 }
 
 #[wasm_bindgen]
@@ -641,6 +658,35 @@ impl AppInteractions {
         self.compose_core(&base_json)
             .map_err(|err| JsValue::from_str(&err))
     }
+
+    // ── Phase 1 (PLT-4026): the read-only Nomic data layer ─────────────────
+    // All same-origin, driven by the shipped glue with fetch/EventSource
+    // (no XHR anywhere); these methods own the state and the paint.
+
+    /// Store the real greeting: the display name from
+    /// `GET /api/docs-session` plus the browser's local hour. The next
+    /// compose replaces the painted "Good evening, Alec" headline.
+    pub fn set_greeting(&mut self, name: String, local_hour: u32) -> bool {
+        let _ = (name, local_hour);
+        false
+    }
+
+    /// Replace the session list from the v0 `list_agents` envelope
+    /// (`{data: [{id, status, title, updatedAt}], nextCursor}`). Returns
+    /// the number of rows adopted. The next compose replaces the painted
+    /// past-session rows.
+    pub fn apply_agent_list(&mut self, v0_json: String, now_ms: f64) -> Result<u32, JsValue> {
+        let _ = (v0_json, now_ms);
+        Ok(0)
+    }
+
+    /// Apply one session list-watch frame (`list.status` / `list.title`).
+    /// Returns 1 when a row changed, 0 otherwise (unknown events and
+    /// malformed payloads are ignored, never fatal).
+    pub fn apply_list_frame(&mut self, event: String, data_json: String, now_ms: f64) -> u32 {
+        let _ = (event, data_json, now_ms);
+        0
+    }
 }
 
 impl AppInteractions {
@@ -756,6 +802,8 @@ impl AppInteractions {
             ring: None,
             row: None,
             caret_on: false,
+            greeting: None,
+            sessions: Vec::new(),
         }
     }
 }
