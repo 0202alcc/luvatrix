@@ -561,6 +561,13 @@ impl AppInteractions {
         self.outcome(2)
     }
 
+    /// Toggle the caret's blink phase (the glue drives this every ~500ms
+    /// while the composer is focused; the caret draws only in the on
+    /// phase). Stub for the red test — the caret does not render yet.
+    pub fn toggle_caret(&mut self) -> TapOutcome {
+        self.outcome(0)
+    }
+
     /// The current UI state plus the effective geometry manifest (frame
     /// coordinates): `focus`, `text`, `lastAction`, `menu` +
     /// `menuOptions` rects, `selection`, `search`, `searchOpen`,
