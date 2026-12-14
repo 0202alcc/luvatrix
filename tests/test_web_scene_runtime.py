@@ -454,6 +454,46 @@ def test_rust_boot_and_data_bridge_never_use_xhr():
         assert "fetch(" in source or "EventSource" in source, f"{name} uses async APIs"
 
 
+def test_data_bridge_carries_the_pdf_render_pages_lane():
+    """PDF viewer phase 3 (Lane A): the data bridge exposes the
+    render-pages lane — resolve the document through the file-info lane
+    (``GET /api/file-info?fileId=…``, the version id + page count the
+    render route keys on), then render the first page window through
+    ``POST /api/files/render-pages`` (the drive-next render route, #11357
+    — a plain same-origin API route, no server action), feeding the wasm
+    state's apply_file_info and apply_render_pages; soft-degrading
+    without throwing, and riding the shared reAuth on a 401 (grep gate
+    over the shipped source; the behavioral contracts live in the wasm
+    state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "export async function fetchPdfPages" in bridge
+    ), "the render-pages lane is exported"
+    assert (
+        "/api/file-info?" in bridge
+    ), "the document resolves through the file-info lane (the route keys on its version id)"
+    assert (
+        "/api/files/render-pages" in bridge
+    ), "the pages render through the drive-next render route"
+    assert (
+        "apply_file_info" in bridge
+    ), "the resolved document feeds the wasm state first"
+    assert (
+        "apply_render_pages" in bridge
+    ), "the render results feed the wasm state second"
+    # The route's per-call page cap (max 20): the window stays inside it.
+    assert re.search(
+        r"PDF_PAGE_WINDOW\s*=\s*20", bridge
+    ), "the first page window respects the route's 20-page cap"
+    # The 401 contract: an expired session bounces through /login, the
+    # same reAuth every data lane rides.
+    assert re.search(
+        r"export async function fetchPdfPages[\s\S]{0,2500}?reAuth\(\)", bridge
+    ), "the lane rides the shared reAuth on a 401"
+
+
 def test_build_web_rust_mode_ships_fonts_from_explicit_dirs(tmp_path: Path, monkeypatch):
     """Fonts ride the FFL boundary: the Rust mode copies fonts from the
     explicit ``LUVATRIX_FONT_DIRS`` (app-embedded at build time, never

@@ -573,6 +573,94 @@ function wireCoreUse(interactions, presentComposed) {
   }, 200);
 }
 
+// ── PDF viewer phase 3 (Lane A): the render-pages lane ──────────────────────
+// The drive-next render route (POST /api/files/render-pages, #11357) is a
+// PLAIN same-origin API route — no server action, no invoker. The document
+// resolves through the file-info lane first (GET /api/file-info?fileId=…,
+// the same read the invoker's phase-1 getFileVersionId makes): its
+// fileVersion.id keys the render route, pageCount bounds the first page
+// window, and view reports the permission the route gates on. The rasters
+// are presigned S3 urls — cross-origin by design (the React app loads them
+// the same way), never proxied through app state.
+//
+// Soft-degrading like every lane: a failed resolve or render leaves the
+// painted surface alive, and the shared reAuth handles an expired session.
+
+const PDF_PAGE_WINDOW = 20;
+
+export async function fetchPdfPages(fileId, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const id = String(fileId ?? "").trim();
+    if (!id) {
+      stats().pdfSkipped = (stats().pdfSkipped ?? 0) + 1;
+      return;
+    }
+    // 1. The document: the version id the render route keys on, the page
+    // count the viewer paginates over, the permission view.
+    const infoResponse = await fetch(
+      `/api/file-info?fileId=${encodeURIComponent(id)}`,
+      { credentials: "same-origin" },
+    );
+    if (infoResponse.status === 401) {
+      reAuth();
+      return;
+    }
+    if (!infoResponse.ok) {
+      stats().errors += 1;
+      return;
+    }
+    const info = await infoResponse.json();
+    const versionId = String(info?.fileVersion?.id ?? "").trim();
+    if (!versionId) {
+      stats().errors += 1;
+      return;
+    }
+    const opened = interactions.apply_file_info(id, JSON.stringify(info));
+    if (opened > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+
+    // 2. The first page window (the route caps a call at 20 pages; the
+    // remaining pages ride later windows at their own dpi).
+    const pageCount = Number(info?.fileVersion?.pageCount);
+    const window = Number.isFinite(pageCount) && pageCount > 0
+      ? Math.min(Math.trunc(pageCount), PDF_PAGE_WINDOW)
+      : PDF_PAGE_WINDOW;
+    const pages = Array.from({ length: window }, (_, index) => index + 1);
+    const renderResponse = await fetch("/api/files/render-pages", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fileVersionId: versionId, pages, dpi: 72, format: "jpg" }),
+    });
+    if (renderResponse.status === 401) {
+      reAuth();
+      return;
+    }
+    if (!renderResponse.ok) {
+      stats().errors += 1;
+      return;
+    }
+    const envelope = await renderResponse.json();
+    stats().pdfFetches = (stats().pdfFetches ?? 0) + 1;
+    const adopted = interactions.apply_render_pages(
+      versionId,
+      JSON.stringify(envelope),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`pdf render-pages failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
 export async function attachNomicData({ interactions, presentComposed }) {
   presentComposed = makePresentComposed(interactions, presentComposed);
   publish(interactions);
