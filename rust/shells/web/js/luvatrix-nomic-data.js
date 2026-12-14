@@ -315,6 +315,7 @@ function wireCoreUse(interactions, presentComposed) {
     row: null,
     rowDelete: null,
     rename: null,
+    tagRow: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -498,6 +499,23 @@ function wireCoreUse(interactions, presentComposed) {
         void openSession(session.id);
       }
     }
+    // Tags slice 3: a tapped tag row fetches its detail — the detail
+    // screen opens when the data lands (apply_tag_detail drives the
+    // transition).
+    const tagRow = state.selection?.["tag-row"];
+    if (
+      state.screen === "tags" &&
+      tagRow !== undefined &&
+      tagRow !== null &&
+      tagRow !== seen.tagRow
+    ) {
+      seen.tagRow = tagRow;
+      const tagId = state.selectedTagId;
+      if (tagId) {
+        stats().tagDetailFetches = (stats().tagDetailFetches ?? 0) + 1;
+        void fetchTagDetail(tagId, interactions, presentComposed);
+      }
+    }
     // Round 7: the row menu's Delete intent — v0 delete_agent, then the
     // authoritative refetch repaints (a failed delete keeps the row).
     if (
@@ -619,6 +637,33 @@ export async function fetchTags(interactions, presentComposed) {
     }
   } catch (error) {
     console.warn(`tags scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Tags slice 3: the tag detail lane ───────────────────────────────────────
+// A tapped tag row fetches its detail through the invoker's getTagDetail
+// (the getTag action — the same query shape the React detail page renders)
+// and feeds the wasm state's apply_tag_detail; the detail screen opens
+// when the data lands. Soft-degrading like every lane.
+export async function fetchTagDetail(tagId, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getTagDetail) {
+      stats().tagDetailSkipped = (stats().tagDetailSkipped ?? 0) + 1;
+      return;
+    }
+    const detail = await actions.getTagDetail(tagId);
+    stats().tagDetailFetches = (stats().tagDetailFetches ?? 0) + 1;
+    const adopted = interactions.apply_tag_detail(JSON.stringify(detail));
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`tag detail failed: ${error}`);
     stats().errors += 1;
   }
 }

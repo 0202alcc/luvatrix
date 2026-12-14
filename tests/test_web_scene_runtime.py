@@ -480,6 +480,27 @@ def test_data_bridge_carries_the_tags_page_scan_lane():
     ), "the action lane rides before the page-scan fallback"
 
 
+def test_data_bridge_carries_the_tag_detail_lane():
+    """Tags slice 3: the detail lane — a tapped tag row fetches its
+    detail through the invoker's getTagDetail and feeds the wasm
+    state's apply_tag_detail (the detail screen opens when the data
+    lands); soft-degrading when the invoker is absent (grep gate over
+    the shipped source; the behavioral contracts live in the bridge's
+    wire tests and the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert "getTagDetail" in bridge, "the detail lane dials the invoker"
+    assert "apply_tag_detail" in bridge, "the detail feeds the wasm state"
+    assert (
+        "export async function fetchTagDetail" in bridge
+    ), "the detail lane is exported"
+    # The observer wiring: the tapped tag row triggers the fetch.
+    assert re.search(
+        r'tag-row[\s\S]{0,400}?fetchTagDetail', bridge
+    ), "the tapped tag row drives the detail fetch"
+
+
 def test_build_web_rust_mode_ships_fonts_from_explicit_dirs(tmp_path: Path, monkeypatch):
     """Fonts ride the FFL boundary: the Rust mode copies fonts from the
     explicit ``LUVATRIX_FONT_DIRS`` (app-embedded at build time, never
