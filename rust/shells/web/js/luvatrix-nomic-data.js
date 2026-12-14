@@ -17,6 +17,16 @@
 const STATE_KEY = "__luvatrixAppUIState";
 const STATS_KEY = "__luvatrixNomicData";
 
+// Stability: a 401 on the primary APIs means the wos-session expired —
+// bounce through the product's /login round trip (the drive-next route
+// honors a same-site returnTo), which walks the middleware through AuthKit
+// and lands back on the app signed in. No credential handling in app code.
+function reAuth() {
+  stats().reAuths = (stats().reAuths ?? 0) + 1;
+  const path = `${globalThis.location.pathname}${globalThis.location.search}`;
+  globalThis.location.href = `/login?returnTo=${encodeURIComponent(path)}`;
+}
+
 function stats() {
   if (!globalThis[STATS_KEY]) {
     globalThis[STATS_KEY] = { frames: 0, lastFrameMs: 0, errors: 0 };
@@ -41,6 +51,10 @@ function makePresentComposed(interactions, presentComposed) {
 async function fetchGreeting(interactions, presentComposed) {
   try {
     const response = await fetch("/api/docs-session", { credentials: "same-origin" });
+    if (response.status === 401) {
+      reAuth();
+      return;
+    }
     if (!response.ok) {
       stats().errors += 1;
       return;
@@ -62,6 +76,10 @@ async function fetchAgentList(interactions, presentComposed) {
     const response = await fetch("/api/v0/agents?limit=50", {
       credentials: "same-origin",
     });
+    if (response.status === 401) {
+      reAuth();
+      return;
+    }
     if (!response.ok) {
       stats().errors += 1;
       return;
@@ -81,6 +99,17 @@ async function fetchAgentList(interactions, presentComposed) {
 function openListWatch(interactions, presentComposed) {
   try {
     const source = new EventSource("/api/sessions/watch/list?kind=user");
+    // Stability: the wire only streams deltas — the client seeds the list.
+    // Every (re)connect reseeds (the watch may have missed frames while
+    // down), and errors trigger an immediate recovery poll so a dead
+    // stream never leaves the sidebar stale beyond one poll.
+    source.onopen = () => {
+      stats().listWatchOpens = (stats().listWatchOpens ?? 0) + 1;
+      void fetchAgentList(interactions, presentComposed);
+    };
+    source.onerror = () => {
+      stats().errors += 1; // EventSource reconnects on its own.
+    };
     for (const eventName of ["list.status", "list.title", "heartbeat"]) {
       source.addEventListener(eventName, (event) => {
         const data = stats();
@@ -97,9 +126,6 @@ function openListWatch(interactions, presentComposed) {
         }
       });
     }
-    source.onerror = () => {
-      stats().errors += 1; // EventSource reconnects on its own.
-    };
   } catch {
     stats().errors += 1;
   }
@@ -139,6 +165,31 @@ function sseUrl(sessionId) {
   return `/api/sessions/watch?sessionId=${encodeURIComponent(sessionId)}`;
 }
 
+// Stability: resync the active session's thread from the authoritative
+// conversation endpoint (used when a watch stream (re)connects — the
+// stream may have missed frames while down).
+async function resyncConversation(sessionId, interactions, presentComposed) {
+  try {
+    const state = readState();
+    if (state?.activeSession !== sessionId) return;
+    const response = await fetch(
+      `/api/v0/agents/${encodeURIComponent(sessionId)}/conversation`,
+      { credentials: "same-origin" },
+    );
+    if (response.status === 401) {
+      reAuth();
+      return;
+    }
+    if (!response.ok) return;
+    const painted = interactions.apply_conversation(await response.text());
+    if (painted > 0) {
+      await presentComposed();
+    }
+  } catch {
+    stats().errors += 1;
+  }
+}
+
 class SessionWatch {
   constructor(sessionId, interactions, presentComposed, onFallback) {
     this.sessionId = sessionId;
@@ -171,6 +222,12 @@ class SessionWatch {
     if (this.usingSse) return;
     this.usingSse = true;
     const source = new EventSource(sseUrl(this.sessionId));
+    // Stability: on (re)connect, resync the thread from the authoritative
+    // conversation (the stream may have missed frames while down).
+    source.onopen = () => {
+      stats().sessionWatchOpens = (stats().sessionWatchOpens ?? 0) + 1;
+      void resyncConversation(this.sessionId, this.interactions, this.presentComposed);
+    };
     this.es = source;
     for (const name of [
       "session.snapshot",
