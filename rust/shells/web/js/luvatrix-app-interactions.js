@@ -131,6 +131,17 @@ export function attachAppInteractions(env) {
     dispatchTap(event);
   });
 
+  // Touch taps on the canvas must not steal the hidden input's focus:
+  // Chromium's touchend default action focuses the tapped node (the
+  // canvas), which blurs the composer and kills the caret on
+  // Chromium-based touch devices. iOS keeps the programmatic focus from
+  // the user-gesture handler; this makes touch behavior uniform. The
+  // glue reads pointerup, so suppressing the touchend default (synthetic
+  // clicks/focus) has no other effect.
+  canvas.addEventListener("touchend", (event) => event.preventDefault(), {
+    passive: false,
+  });
+
   input.addEventListener("input", () => {
     interactions.set_text(input.value);
     publish();
