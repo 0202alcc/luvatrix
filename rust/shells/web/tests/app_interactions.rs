@@ -4066,3 +4066,46 @@ fn the_rename_capture_paints_the_edit_card_over_the_row() {
         "the row's title yields to the edit card (one painted instance at most): {texts:?}"
     );
 }
+
+#[test]
+fn starting_a_session_from_the_drive_menu_navigates_back_into_the_chat() {
+    // React's startChatWithFile: the menu's Start session routes to
+    // /assistant?fileIds=<id> — the chat surface, wherever the viewer
+    // was. The drive area closes with the navigation (the same rule a
+    // new session follows); the bridge's create-and-bind observable
+    // carries the file id.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let start = options
+        .iter()
+        .find(|o| o["label"] == "Start session")
+        .expect("the openable row offers Start session")
+        .clone();
+    let outcome = d.drive_row_menu(
+        start["x"].as_f64().unwrap() + start["width"].as_f64().unwrap() / 2.0,
+        start["y"].as_f64().unwrap() + start["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-menu:f-up:Start session",
+        "the bridge's create-and-bind observable carries the file id"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "chat",
+        "the navigation lands in the chat surface (React parity)"
+    );
+    assert!(
+        s["driveRowMenu"].is_null() && s["driveNav"].is_null(),
+        "the drive area closed with the navigation"
+    );
+}

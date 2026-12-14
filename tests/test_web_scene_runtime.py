@@ -1247,3 +1247,75 @@ def test_data_bridge_observes_the_drive_nav_trigger():
     assert re.search(
         r"seq[\s\S]{0,200}?fetchDriveDirectory", bridge
     ), "the dedup keys on the seq so a re-tap retriggers"
+
+
+def test_data_bridge_carries_the_drive_mutation_lanes():
+    """Drive slice 2: the row menu's actions ride the invoker — the
+    confirmed delete calls deleteFileAction, the rename commit calls
+    renameFile, Start session calls createAssistantSession with the file
+    attached, Index/Relaunch call their actions — and every mutation
+    refetches the current directory page so the paint returns to the
+    truth (grep gate over the shipped source; the behavioral contracts
+    live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    # The chains are two hops: the observer's action branch names its lane
+    # function, and the lane dials the action.
+    assert re.search(
+        r"Delete confirmed[\s\S]{0,200}?driveDelete\(", bridge
+    ), "the confirmed delete's branch drives the delete lane"
+    assert re.search(
+        r"async function driveDelete[\s\S]{0,300}?actions\.deleteFile\(",
+        bridge,
+    ), "the delete lane dials the delete action"
+    assert re.search(
+        r"driveRenameCommitted[\s\S]{0,300}?driveRename\(", bridge
+    ), "the rename commit's branch drives the rename lane"
+    assert re.search(
+        r"async function driveRename[\s\S]{0,300}?actions\.renameFile\(",
+        bridge,
+    ), "the rename lane dials the rename action"
+    assert re.search(
+        r"Start session[\s\S]{0,200}?driveStartSession\(", bridge
+    ), "Start session's branch drives the session lane"
+    assert re.search(
+        r"async function driveStartSession[\s\S]{0,300}?createAssistantSession\(",
+        bridge,
+    ), "the session lane creates the session with the file attached"
+    assert re.search(
+        r"fileIds:\s*\[", bridge
+    ), "the file rides the create payload (the Drive Start-session flow)"
+    # The index lanes dispatch by the action's exact server-side name.
+    assert re.search(
+        r"runDriveIndex\(\s*['\"]indexDocument['\"]", bridge
+    ), "the index item dials the index action"
+    assert re.search(
+        r"runDriveIndex\(\s*['\"]relaunchIndexing['\"]", bridge
+    ), "the relaunch item dials the relaunch action"
+    assert re.search(
+        r"/api/download\?", bridge
+    ), "Download rides the same GET lane React's use-file-download drives"
+    assert re.search(
+        r"fetchDriveDirectory\(", bridge
+    ), "the mutations refetch the current page so the paint returns to the truth"
+
+
+def test_data_bridge_adopts_the_personal_uploads_folder_id():
+    """Drive slice 2: the capability rule's own input — the bridge fetches
+    the invoker's getPersonalUploadsFolderId (the React provider's
+    mount-time read) and adopts it into the wasm state, soft-degrading
+    when the invoker is absent (grep gate over the shipped source)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "getPersonalUploadsFolderId" in bridge
+    ), "the capability lane dials the uploads-root read"
+    assert (
+        "set_personal_uploads_folder_id" in bridge
+    ), "the id adopts into the wasm state"
+    assert re.search(
+        r"getPersonalUploadsFolderId[\s\S]{0,300}?set_personal_uploads_folder_id",
+        bridge,
+    ), "the fetch feeds the adoption"

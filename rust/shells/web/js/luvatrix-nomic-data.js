@@ -316,6 +316,8 @@ function wireCoreUse(interactions, presentComposed) {
     rowDelete: null,
     rename: null,
     driveNav: null,
+    driveMenu: null,
+    driveRename: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -578,6 +580,51 @@ function wireCoreUse(interactions, presentComposed) {
         void fetchDriveDirectory(driveNav, interactions, presentComposed);
       }
     }
+    // Drive slice 2: the row menu's actions — every item acts (the
+    // no-inert rule), and every mutation refetches the current directory
+    // page so the paint returns to the truth. The menu's own observable
+    // keys are the state's drive-menu:<fileId>:<action> strings.
+    const menuAction = String(state.lastAction ?? "");
+    if (menuAction.startsWith("drive-menu:") && menuAction !== seen.driveMenu) {
+      seen.driveMenu = menuAction;
+      const fileId = menuAction.slice("drive-menu:".length, menuAction.lastIndexOf(":"));
+      const action = menuAction.slice(menuAction.lastIndexOf(":") + 1);
+      if (action === "Download") {
+        void driveDownload(fileId);
+      } else if (action === "Start session") {
+        void driveStartSession(fileId, interactions, presentComposed);
+      } else if (action === "Index") {
+        void driveIndexDocument(fileId, interactions, presentComposed);
+      } else if (action === "Relaunch") {
+        void driveRelaunchIndexing(fileId, interactions, presentComposed);
+      } else if (action === "Delete confirmed") {
+        void driveDelete(fileId, interactions, presentComposed);
+      } else if (action.startsWith("Open in ")) {
+        const rows = Array.isArray(state.driveRows) ? state.driveRows : [];
+        const row = rows.find((entry) => entry.id === fileId);
+        if (row?.sourceUrl) {
+          stats().driveSourceOpens = (stats().driveSourceOpens ?? 0) + 1;
+          globalThis.open(row.sourceUrl, "_blank", "noopener");
+        }
+      }
+    }
+    // Drive slice 2: the rename commit — the one-shot observable calls
+    // actions.renameFile and refetches (the optimistic paint stays local
+    // until the truth lands).
+    const renameCommit = state.driveRenameCommitted;
+    if (
+      renameCommit?.fileId &&
+      renameCommit.name &&
+      `${renameCommit.fileId}:${renameCommit.name}` !== seen.driveRename
+    ) {
+      seen.driveRename = `${renameCommit.fileId}:${renameCommit.name}`;
+      void driveRename(
+        renameCommit.fileId,
+        renameCommit.name,
+        interactions,
+        presentComposed,
+      );
+    }
     // A pending followup flushes the moment the turn ends.
     const live =
       state.sessionStatus === "waiting" ||
@@ -591,6 +638,7 @@ export async function attachNomicData({ interactions, presentComposed }) {
   presentComposed = makePresentComposed(interactions, presentComposed);
   publish(interactions);
   await fetchGreeting(interactions, presentComposed);
+  await fetchPersonalUploadsFolderId(interactions);
   await fetchAgentList(interactions, presentComposed);
   openListWatch(interactions, presentComposed);
   wireCoreUse(interactions, presentComposed);
@@ -607,6 +655,7 @@ export async function attachNomicData({ interactions, presentComposed }) {
 // alive (soft-degrading like every lane).
 export async function fetchDriveDirectory(nav, interactions, presentComposed) {
   presentComposed = makePresentComposed(interactions, presentComposed);
+  lastDriveFetch = nav;
   try {
     const actions = await loadServerActions();
     if (!actions?.readBrowserDirectory) {
@@ -645,6 +694,180 @@ export async function fetchDriveDirectory(nav, interactions, presentComposed) {
     }
   } catch (error) {
     console.warn(`drive directory fetch failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Drive slice 2: the row menu's write lanes ───────────────────────────────
+// The same actions the React row menu and its dialogs call, through the
+// invoker; every mutation refetches the current directory page (the
+// driveNav key the observer already dedups on — a manual refetch bumps
+// nothing, it just re-runs the same read).
+
+/** The drive area's current fetch (re-run after mutations). */
+let lastDriveFetch = null;
+
+function refetchDriveDirectory(interactions, presentComposed) {
+  if (!lastDriveFetch) return;
+  void fetchDriveDirectory(lastDriveFetch, interactions, presentComposed);
+}
+
+/** Download a stored file's original — the same GET lane React's
+ * use-file-download drives: the route answers {url}, and the browser
+ * saves it from a new tab (PDF.js can't replace the page). */
+async function driveDownload(fileId) {
+  try {
+    const response = await fetch(`/api/download?fileId=${encodeURIComponent(fileId)}`, {
+      headers: { Accept: "application/json" },
+      credentials: "same-origin",
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok) {
+      stats().errors += 1;
+      console.warn(
+        typeof body?.error === "string"
+          ? body.error
+          : `download failed (${response.status})`,
+      );
+      return;
+    }
+    if (typeof body?.url !== "string" || body.url.length === 0) {
+      stats().errors += 1;
+      return;
+    }
+    stats().driveDownloads = (stats().driveDownloads ?? 0) + 1;
+    const link = document.createElement("a");
+    link.href = body.url;
+    link.target = "_blank"; // PDF.js opens even attachments in place of the page
+    link.rel = "noopener";
+    document.body.append(link);
+    link.click();
+    link.remove();
+  } catch (error) {
+    console.warn(`download failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** Start a session with the file attached — createAssistantSessionAction
+ * with fileIds (the Drive Start-session flow); the created session binds
+ * into the chat surface the navigation already landed on. */
+async function driveStartSession(fileId, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.createAssistantSession) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const envelope = await actions.createAssistantSession({ fileIds: [fileId] });
+    const id = envelope?.data?.id;
+    if (!id) {
+      stats().errors += 1;
+      return;
+    }
+    stats().driveSessions = (stats().driveSessions ?? 0) + 1;
+    interactions.bind_session(id);
+    await presentComposed();
+    await fetchAgentList(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`start session failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** Index a document or folder (the Index dialog's confirm path — the
+ * action returns VOID, so resolution itself is the success signal). The
+ * page refetches so the status dots return to the truth. */
+async function driveIndexDocument(fileId, interactions, presentComposed) {
+  await runDriveIndex("indexDocument", fileId, interactions, presentComposed);
+}
+
+/** Relaunch a file's failed indexing operations. The page refetches the
+ * same way. */
+async function driveRelaunchIndexing(fileId, interactions, presentComposed) {
+  await runDriveIndex("relaunchIndexing", fileId, interactions, presentComposed);
+}
+
+/** The shared index lane: dial the action, count it, refetch. */
+async function runDriveIndex(action, fileId, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.[action]) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    await actions[action](fileId);
+    stats().driveIndexes = (stats().driveIndexes ?? 0) + 1;
+    refetchDriveDirectory(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`${action} failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** Delete a file/folder (soft) after the menu's confirmation step — the
+ * React menu's handleDelete rule: a partial folder delete answers
+ * {success: false} with deletedCount > 0 and still refetches (the rows
+ * that did delete must leave the list). */
+async function driveDelete(fileId, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.deleteFile) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const result = await actions.deleteFile(fileId);
+    const deleted = result?.success === true || (result?.deletedCount ?? 0) > 0;
+    if (deleted) {
+      stats().driveDeletes = (stats().driveDeletes ?? 0) + 1;
+    } else {
+      stats().errors += 1;
+    }
+    refetchDriveDirectory(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`delete failed: ${error}`);
+    stats().errors += 1;
+    refetchDriveDirectory(interactions, presentComposed);
+  }
+}
+
+/** Commit a rename — actions.renameFile, then the refetch (the React
+ * menu's optimistic setFiles is the refetch here: the truth lands and
+ * repaints). */
+async function driveRename(fileId, name, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.renameFile) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    await actions.renameFile(fileId, name);
+    stats().driveRenames = (stats().driveRenames ?? 0) + 1;
+    refetchDriveDirectory(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`rename failed: ${error}`);
+    stats().errors += 1;
+    refetchDriveDirectory(interactions, presentComposed);
+  }
+}
+
+// ── Drive slice 2: the capability lane ──────────────────────────────────────
+// The row-menu capability rule's own input: the viewer's personal uploads
+// folder id, fetched once at attach (the React provider's mount-time
+// read) and adopted into the wasm state. Soft-degrading like every lane.
+async function fetchPersonalUploadsFolderId(interactions) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getPersonalUploadsFolderId) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const envelope = await actions.getPersonalUploadsFolderId();
+    if (envelope?.status !== "success") return;
+    const id = typeof envelope.value === "string" ? envelope.value : "";
+    interactions.set_personal_uploads_folder_id(id);
+  } catch (error) {
+    console.warn(`personal uploads read failed: ${error}`);
     stats().errors += 1;
   }
 }

@@ -2698,6 +2698,17 @@ impl AppInteractions {
             }
             "Start session" => {
                 self.last_action = format!("drive-menu:{id}:Start session");
+                // React's startChatWithFile routes to
+                // /assistant?fileIds=<id> — the chat surface, wherever
+                // the viewer was. The drive area closes with the
+                // navigation (the same rule a new session follows); the
+                // bridge's create-and-bind lands the session in the chat.
+                self.drive_screen = false;
+                self.drive_nav = None;
+                self.drive_file = None;
+                self.drive_row_menu = None;
+                self.drive_rename = None;
+                self.drive_rename_committed = None;
             }
             "Delete" => {
                 // React's ConfirmationDialog: the menu re-renders as the
