@@ -1318,14 +1318,15 @@ fn agent_list_fills_the_compiled_desktop_rows() {
     let nodes = composed(&mut d, &mapped_desktop_base());
     let texts = node_texts(&nodes);
     // The painted rows' titles are masked; the compiled labels and the
-    // pinned rows stay untouched.
+    // pinned rows stay untouched. (The painted timestamps share their copy
+    // with the real rows' stamps — the title masking plus the stamp
+    // presence assertions below carry the contract.)
     for painted in [
         "Habitat House Residential Drawing",
         "Write a thesis statement for your agreement",
         "Analyze the competitive landscape",
         "Designing Sustainable Cities",
         "Innovations in Green Building",
-        "1m",
     ] {
         assert!(
             !texts.iter().any(|t| t == painted),

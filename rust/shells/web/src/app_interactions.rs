@@ -83,31 +83,50 @@ const HOME_OPTIONS: &[&str] = &["Home", "Projects", "Notifications"];
 
 const MENU_ROW_HEIGHT: f64 = 29.0;
 
-// ── Phase 1 (PLT-4026): the read-only data overlays ─────────────────────────
-// Geometry measured from the mobile slice's own emitted scene
-// (examples/assistant_native/generated/scene.json): the greeting headline's
-// box, and the static past-session row cluster the real rows replace.
-// Desktop fails closed — its scene is not committed yet, so real data is
-// state-only there (published, never painted).
-const GREETING_MASK: (f64, f64, f64, f64) = (24.0, 78.0, 342.0, 36.0);
-const GREETING_POS: (f64, f64) = (24.0, 84.0);
-const GREETING_FONT: f64 = 18.0;
-const GREETING_SPACING: f64 = -0.36;
-const GREETING_BOX: (f64, f64) = (342.0, 24.0);
-const SESSIONS_MASK: (f64, f64, f64, f64) = (8.0, 294.0, 374.0, 196.0);
-const SESSION_ROW_FIRST_Y: f64 = 300.0;
-const SESSION_ROW_PITCH: f64 = 64.0;
-/// Rows that fit between the mask and the docked composer card.
-const SESSION_ROW_MAX: usize = 6;
-const SESSION_CARD: (f64, f64, f64, f64) = (12.0, 366.0, 56.0, 8.0);
-const SESSION_DOT_CX: f64 = 30.0;
-const SESSION_DOT_RADIUS: f64 = 4.0;
-const SESSION_TEXT_X: f64 = 44.0;
-const SESSION_TEXT_BOX_W: f64 = 300.0;
-const SESSION_TITLE_FONT: f64 = 12.0;
-const SESSION_TITLE_WEIGHT: i64 = 500;
-const SESSION_SUBTITLE_FONT: f64 = 10.0;
-const SESSION_SUBTITLE_COLOR: Rgba = Rgba(46, 52, 48, 153);
+// ── Phase 1 (PLT-4026): the data layer in the COMPILED frames ────────────────
+// The painted at-rest UI IS the Figma compile, so real data renders through
+// donor nodes cloned from the base frame itself: the greeting weaves the
+// docs-session name into the compiled welcome copy, and the Past-sessions
+// rows replace the painted DESKTOP sidebar rows in the compiled row
+// styling. No hand-measured styles — the donors carry them. The MOBILE
+// compile has no past-sessions region: sessions stay state-only there.
+
+/// The compiled welcome copy's weave point: "Welcome fellow, nice to see
+/// you. What's new?" becomes "…nice to see you, {name}. What's new?".
+const WELCOME_WEAVE_HEAD: &str = "Welcome fellow, nice to see you";
+const WELCOME_WEAVE_TAIL: &str = ". What’s new?";
+
+/// The compiled sidebar anchor texts the donors derive from.
+const PAST_SESSIONS_LABEL: &str = "Past sessions";
+
+/// Donor nodes captured from the base frame at compose time — the compiled
+/// styling real data renders through. Recomputed per compose; never stale.
+#[derive(Clone)]
+struct SessionRowDonors {
+    /// Style donors: the first painted row's title and timestamp nodes —
+    /// the real rows clone their exact compiled styles.
+    title: SceneNode,
+    stamp: SceneNode,
+    /// Every painted row node the real rows replace (titles, timestamps,
+    /// status-dot images) — the exact mask set.
+    masked: Vec<SceneNode>,
+    first_title_y: f64,
+    pitch: f64,
+    capacity: usize,
+    /// (cx, y-offset-from-row-title): the compiled status-dot position.
+    dot_center: (f64, f64),
+    dot_radius: f64,
+}
+
+impl SessionRowDonors {
+    fn is_donor(&self, node: &SceneNode) -> bool {
+        self.masked.iter().any(|donor| donor == node)
+    }
+}
+
+fn woven_greeting(name: &str) -> String {
+    format!("{WELCOME_WEAVE_HEAD}, {name}{WELCOME_WEAVE_TAIL}")
+}
 
 const BUBBLE_FONT: f64 = 13.0;
 const BUBBLE_LINE_HEIGHT: f64 = 19.0;
@@ -405,7 +424,8 @@ struct ThreadMessage {
 
 /// Phase 1 (PLT-4026): one Past-sessions row from v0 `list_agents`
 /// (`{id, status, title, updatedAt}`), rendered with a per-status dot and
-/// a relative-time subtitle.
+/// the compiled relative-time timestamp.
+#[derive(Clone)]
 struct SessionRow {
     id: String,
     title: String,
@@ -455,12 +475,18 @@ pub struct AppInteractions {
     /// on focus), flipped by `toggle_caret` every ~500ms by the glue.
     caret_on: bool,
     /// Phase 1 (PLT-4026): the real greeting text from
-    /// `GET /api/docs-session` (replaces the painted "Good evening, Alec"
-    /// headline once set).
+    /// `GET /api/docs-session` — woven into the compiled welcome copy at
+    /// the next compose (None until the docs-session name lands).
     greeting: Option<String>,
     /// Phase 1 (PLT-4026): the real Past-sessions rows from v0
     /// `list_agents`, live-patched by the session list-watch stream.
     sessions: Vec<SessionRow>,
+    /// Compose-transient: the compiled welcome node cloned at the last
+    /// compose (the donor the woven greeting renders through).
+    greeting_donor: Option<SceneNode>,
+    /// Compose-transient: the compiled sidebar row donors captured at the
+    /// last compose (desktop only; mobile has no compiled list region).
+    session_donors: Option<SessionRowDonors>,
 }
 
 #[wasm_bindgen]
@@ -666,7 +692,11 @@ impl AppInteractions {
             "chip": self.chip_label,
             "thread": self.thread.iter().map(|m| json!({"role": m.role, "text": m.text})).collect::<Vec<_>>(),
             // Phase 1 (PLT-4026): the read-only data layer's live state.
-            "greeting": self.greeting,
+            "greeting": self
+                .greeting
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .map(woven_greeting),
             "sessions": self
                 .sessions
                 .iter()
@@ -709,6 +739,12 @@ impl AppInteractions {
     /// stored greeting changed.
     pub fn set_greeting(&mut self, name: String) -> bool {
         let trimmed = name.trim().to_string();
+        if trimmed.is_empty() {
+            // An empty name means no data: clear any stored greeting so
+            // the compiled copy paints unchanged.
+            let changed = self.greeting.take().is_some();
+            return changed;
+        }
         let changed = self.greeting.as_deref() != Some(trimmed.as_str());
         if changed {
             self.greeting = Some(trimmed);
@@ -847,18 +883,43 @@ impl AppInteractions {
         // of the frame), so a shape mask can never hide painted text. When
         // an overlay replaces a painted label — the chip label after a
         // model pick, the composer placeholder while focused/typing, the
-        // Phase 1 greeting headline and the static past-session rows — the
-        // painted node is REMOVED and the overlay paints once.
+        // Phase 1 woven welcome, the painted sidebar rows — the painted
+        // node is REMOVED and the overlay paints once.
         let replace_chip = self.chip_label.is_some();
         let replace_input = self.focus || !self.text.is_empty();
-        let replace_greeting = self.greeting.is_some() && self.spec.name == "mobile";
-        let replace_sessions = !self.sessions.is_empty() && self.spec.name == "mobile";
+        let weave_greeting = self
+            .greeting
+            .as_deref()
+            .map(|name| !name.is_empty())
+            .unwrap_or(false);
+        let replace_sessions = !self.sessions.is_empty() && self.spec.name == "desktop";
         let input_rect = self
             .spec
             .controls
             .iter()
             .find(|c| matches!(c.kind, Kind::Input))
             .map(|c| (c.x, c.y, c.w, c.h));
+
+        // Phase 1 donor capture (before any masking): the compiled nodes
+        // the real data renders through — the welcome text (either frame)
+        // and, on desktop, the painted "Past sessions" row anchors.
+        let greeting_donor = if weave_greeting {
+            document
+                .frame
+                .nodes
+                .iter()
+                .find(|node| Self::is_welcome(node))
+                .cloned()
+        } else {
+            None
+        };
+        let session_donors = if replace_sessions {
+            capture_session_donors(&document.frame.nodes, self.spec.sidebar_width)
+        } else {
+            None
+        };
+        self.greeting_donor = greeting_donor.clone();
+        self.session_donors = session_donors.clone();
 
         let mut kept: Vec<SceneNode> = Vec::with_capacity(document.frame.nodes.len());
         for node in document.frame.nodes.iter() {
@@ -878,10 +939,22 @@ impl AppInteractions {
             {
                 continue;
             }
-            if replace_greeting && Self::is_text_inside(node, GREETING_MASK, 8.0) {
+            // The woven welcome replaces its painted donor (same node,
+            // same style — only the text changes).
+            if weave_greeting
+                && greeting_donor
+                    .as_ref()
+                    .is_some_and(|donor| same_node(node, donor))
+            {
                 continue;
             }
-            if replace_sessions && Self::is_node_inside(node, SESSIONS_MASK, 4.0) {
+            // Real rows replace the painted sidebar rows they render
+            // through (the donors are exactly the masked nodes).
+            if replace_sessions
+                && session_donors
+                    .as_ref()
+                    .is_some_and(|donors| donors.is_donor(node))
+            {
                 continue;
             }
             kept.push(node.clone());
@@ -932,6 +1005,8 @@ impl AppInteractions {
             caret_on: false,
             greeting: None,
             sessions: Vec::new(),
+            greeting_donor: None,
+            session_donors: None,
         }
     }
 }
@@ -1516,66 +1591,87 @@ impl AppInteractions {
             ));
         }
 
-        // Phase 1 (PLT-4026): the real greeting headline — the
-        // docs-session display name, in the painted headline's own style
-        // (the painted node was removed above).
-        if let Some(greeting) = self.greeting.clone() {
-            if self.spec.name == "mobile" {
-                nodes.push(greeting_styled_text(&greeting, Z_OVERLAY + 40));
+        // Phase 1 (PLT-4026): the woven welcome — the docs-session name
+        // inside the COMPILED welcome copy, rendered through the compiled
+        // donor node itself (same position, size, weight, ink; only the
+        // text changed).
+        if let (Some(name), Some(donor)) = (self.greeting.clone(), self.greeting_donor.clone()) {
+            if !name.is_empty() {
+                if let SceneNode::Text { .. } = donor {
+                    nodes.push(clone_text_node(
+                        &donor,
+                        woven_greeting(&name),
+                        None,
+                        None,
+                        None,
+                        Z_OVERLAY + 40,
+                    ));
+                }
             }
         }
 
-        // Phase 1 (PLT-4026): the real past-session rows — v0 list_agents
-        // data with per-status dots and relative-time subtitles, in the
-        // painted rows' own card geometry (the painted cluster was
-        // removed above).
-        if !self.sessions.is_empty() && self.spec.name == "mobile" {
-            for (index, row) in self.sessions.iter().enumerate().take(SESSION_ROW_MAX) {
-                let y = SESSION_ROW_FIRST_Y + index as f64 * SESSION_ROW_PITCH;
-                let (card_x, card_w, card_h, card_radius) = SESSION_CARD;
-                nodes.push(rounded(
-                    card_x,
-                    y,
-                    card_w,
-                    card_h,
-                    card_radius,
-                    COLOR_WHITE,
-                    Rgba::TRANSPARENT,
-                    0.0,
+        // Phase 1 (PLT-4026): the real Past-sessions rows — v0 list_agents
+        // data rendered through the compiled DESKTOP sidebar row donors:
+        // donor-cloned titles at the compiled positions (first painted row
+        // y, compiled pitch), the compiled "1m"-style timestamps
+        // right-aligned to the compiled edge, and status dots at the
+        // compiled dot positions. Capacity caps at the painted region's
+        // rows — the compile is the layout.
+        if let (Some(donors), false) = (self.session_donors.clone(), self.sessions.is_empty()) {
+            let rows_to_paint: Vec<(usize, SessionRow)> = self
+                .sessions
+                .clone()
+                .into_iter()
+                .enumerate()
+                .take(donors.capacity)
+                .collect();
+            let stamp_donor_text = match &donors.stamp {
+                SceneNode::Text { text, .. } => text.clone(),
+                _ => String::new(),
+            };
+            let stamp_donor_x = match &donors.stamp {
+                SceneNode::Text { x, .. } => *x,
+                _ => 18.0,
+            };
+            let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
+            for (index, row) in rows_to_paint {
+                let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                // Title: the donor's own style, real text, clamped before
+                // the dot column.
+                let max_title_width = Some((donors.dot_center.0 - 26.0).max(40.0));
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    row.title.clone(),
+                    None,
+                    Some(row_y),
+                    max_title_width,
                     Z_OVERLAY + 41,
                 ));
+                // Timestamp: the donor's own style, the compiled copy
+                // ("1m"-style), right-aligned to the compiled edge.
+                if !row.subtitle.is_empty() {
+                    let stamp_width = self.measure_width(&row.subtitle).max(1.0);
+                    nodes.push(clone_text_node(
+                        &donors.stamp,
+                        row.subtitle.clone(),
+                        Some((stamp_right_x - stamp_width).max(18.0)),
+                        Some(row_y),
+                        None,
+                        Z_OVERLAY + 42,
+                    ));
+                }
+                // Status dot: a filled circle at the compiled dot
+                // position, in the row's status color.
                 nodes.push(SceneNode::Circle {
-                    cx: SESSION_DOT_CX,
-                    cy: y + card_h / 2.0,
-                    radius: SESSION_DOT_RADIUS,
+                    cx: donors.dot_center.0,
+                    cy: row_y + donors.dot_center.1,
+                    radius: donors.dot_radius,
                     fill_rgba: status_dot_color(&row.status),
                     stroke_rgba: Rgba::TRANSPARENT,
                     stroke_width: 0.0,
                     stroke_align: StrokeAlign::Inside,
-                    z_index: Z_OVERLAY + 42,
+                    z_index: Z_OVERLAY + 43,
                 });
-                nodes.push(session_row_text(
-                    &row.title,
-                    SESSION_TEXT_X,
-                    y + 10.0,
-                    SESSION_TITLE_FONT,
-                    SESSION_TITLE_WEIGHT,
-                    20.0,
-                    COLOR_TEXT,
-                    Z_OVERLAY + 43,
-                ));
-                if !row.subtitle.is_empty() {
-                    nodes.push(session_row_text(
-                        &row.subtitle,
-                        SESSION_TEXT_X,
-                        y + 30.0,
-                        SESSION_SUBTITLE_FONT,
-                        400,
-                        16.0,
-                        SESSION_SUBTITLE_COLOR,
-                        Z_OVERLAY + 44,
-                    ));
-                }
             }
         }
 
@@ -1755,19 +1851,6 @@ impl AppInteractions {
             }
             _ => false,
         }
-    }
-
-    /// Any node whose bounding box lies inside `rect` padded by `pad` —
-    /// the painted art the Phase 1 data overlays replace (row cards and
-    /// their texts alike; text nodes classify by their left edge).
-    fn is_node_inside(node: &SceneNode, (rx, ry, rw, rh): (f64, f64, f64, f64), pad: f64) -> bool {
-        let Some((x, y, w, h)) = node_bbox(node) else {
-            return false;
-        };
-        x >= rx - pad
-            && x + w <= rx + rw + pad
-            && y >= ry - pad
-            && (h == 0.0 || y + h <= ry + rh + pad)
     }
 
     fn is_sidebar_node(node: &SceneNode, sidebar_width: f64) -> bool {
@@ -1965,63 +2048,167 @@ fn status_dot_color(status: &str) -> Rgba {
     }
 }
 
-/// The real greeting in the painted headline's own style (18px Switzer,
-/// weight 600, tracking -0.36, 342x24 box, centered) at the painted
-/// position.
-fn greeting_styled_text(content: &str, z: i64) -> SceneNode {
-    SceneNode::Text {
-        text: content.to_string(),
-        x: GREETING_POS.0,
-        y: GREETING_POS.1,
-        font_family: FONT_FAMILY.to_string(),
-        font_size_px: GREETING_FONT,
-        color_rgba: COLOR_TEXT,
-        z_index: z,
-        max_width_px: None,
-        rotation_deg: 0.0,
-        cache_key: None,
-        line_height_px: Some(GREETING_BOX.1),
-        letter_spacing_px: GREETING_SPACING,
-        font_weight: 600,
-        align_horizontal: AlignHorizontal::Center,
-        align_vertical: AlignVertical::Center,
-        box_width_px: Some(GREETING_BOX.0),
-        box_height_px: Some(GREETING_BOX.1),
+/// Clone a compiled text donor with new content — the compiled styling
+/// (position, size, weight, ink, tracking, boxes) rides through unchanged;
+/// only the text (and any explicit x/y/max-width overrides) change. This
+/// is how real data renders "in the Figma frames": the donor IS the frame.
+fn clone_text_node(
+    donor: &SceneNode,
+    text: String,
+    x_override: Option<f64>,
+    y_override: Option<f64>,
+    max_width: Option<f64>,
+    z: i64,
+) -> SceneNode {
+    match donor {
+        SceneNode::Text {
+            x,
+            y,
+            font_family,
+            font_size_px,
+            color_rgba,
+            max_width_px,
+            rotation_deg,
+            line_height_px,
+            letter_spacing_px,
+            font_weight,
+            align_horizontal,
+            align_vertical,
+            box_width_px,
+            box_height_px,
+            ..
+        } => SceneNode::Text {
+            text,
+            x: x_override.unwrap_or(*x),
+            y: y_override.unwrap_or(*y),
+            font_family: font_family.clone(),
+            font_size_px: *font_size_px,
+            color_rgba: *color_rgba,
+            z_index: z,
+            max_width_px: max_width.or(*max_width_px),
+            rotation_deg: *rotation_deg,
+            cache_key: None,
+            line_height_px: *line_height_px,
+            letter_spacing_px: *letter_spacing_px,
+            font_weight: *font_weight,
+            align_horizontal: *align_horizontal,
+            align_vertical: *align_vertical,
+            box_width_px: *box_width_px,
+            box_height_px: *box_height_px,
+        },
+        // Fail closed: a non-text donor never fabricates a node.
+        other => other.clone(),
     }
 }
 
-/// One session-row text in the painted rows' own style (left-aligned,
-/// vertically centered in its line box).
-#[allow(clippy::too_many_arguments)]
-fn session_row_text(
-    content: &str,
-    x: f64,
-    y: f64,
-    size: f64,
-    weight: i64,
-    line_height: f64,
-    color: Rgba,
-    z: i64,
-) -> SceneNode {
-    SceneNode::Text {
-        text: content.to_string(),
-        x,
-        y,
-        font_family: FONT_FAMILY.to_string(),
-        font_size_px: size,
-        color_rgba: color,
-        z_index: z,
-        max_width_px: Some(SESSION_TEXT_BOX_W),
-        rotation_deg: 0.0,
-        cache_key: None,
-        line_height_px: Some(line_height),
-        letter_spacing_px: 0.0,
-        font_weight: weight,
-        align_horizontal: AlignHorizontal::Left,
-        align_vertical: AlignVertical::Center,
-        box_width_px: Some(SESSION_TEXT_BOX_W),
-        box_height_px: Some(line_height),
+/// Whether two scene nodes are the same painted node (byte-level equality —
+/// the mask identifies donors by identity, not geometry).
+fn same_node(a: &SceneNode, b: &SceneNode) -> bool {
+    a == b
+}
+
+/// Capture the compiled Past-sessions row donors from a base frame's
+/// sidebar: anchored on the compiled "Past sessions" label, the painted
+/// row titles (x at the label's column), the right-aligned timestamps
+/// (muted ink, right of the titles), and the small status-dot images.
+/// Fail closed: a frame without the compiled label or rows yields None.
+fn capture_session_donors(nodes: &[SceneNode], sidebar_width: f64) -> Option<SessionRowDonors> {
+    let label_y = nodes.iter().find_map(|node| match node {
+        SceneNode::Text { text, y, .. } if text == PAST_SESSIONS_LABEL => Some(*y),
+        _ => None,
+    })?;
+    if sidebar_width <= 0.0 {
+        return None;
     }
+    let in_rows = |node: &SceneNode| -> bool {
+        node_bbox(node)
+            .map(|(x, y, _w, _h)| x < sidebar_width && y > label_y + 8.0)
+            .unwrap_or(false)
+    };
+    let mut titles: Vec<&SceneNode> = Vec::new();
+    let mut stamps: Vec<&SceneNode> = Vec::new();
+    let mut dots: Vec<&SceneNode> = Vec::new();
+    for node in nodes.iter() {
+        if !in_rows(node) {
+            continue;
+        }
+        match node {
+            SceneNode::Text { x, color_rgba, .. } => {
+                // Row titles sit at the label's column; timestamps sit
+                // right of them in the compiled muted ink.
+                let muted = color_rgba.0 == 46 && color_rgba.1 == 52 && color_rgba.2 == 48;
+                if *x <= 30.0 {
+                    titles.push(node);
+                } else if muted && *x >= 150.0 {
+                    stamps.push(node);
+                }
+            }
+            SceneNode::Image {
+                width,
+                height,
+                // Status dots are the small images of the row cluster (the
+                // pinned icons and the avatar sit outside it).
+                ..
+            } if *width <= 20.0 && *height <= 20.0 => {
+                dots.push(node);
+            }
+            _ => {}
+        }
+    }
+    let first_title = titles.first().map(|node| (*node).clone())?;
+    let stamp = stamps.first().map(|node| (*node).clone())?;
+    let first_title_y = match &first_title {
+        SceneNode::Text { y, .. } => *y,
+        _ => return None,
+    };
+    let pitch = titles
+        .get(1)
+        .and_then(|node| match node {
+            SceneNode::Text { y, .. } => Some(*y - first_title_y),
+            _ => None,
+        })
+        .map(|delta| delta.max(8.0))
+        .unwrap_or(29.0);
+    let last_title_y = titles.last().and_then(|node| match node {
+        SceneNode::Text { y, .. } => Some(*y),
+        _ => None,
+    })?;
+    let capacity = (((last_title_y - first_title_y) / pitch) as usize + 1).max(1);
+    // The compiled dot position: center of the first small dot image, as a
+    // (cx, y-offset-from-row-title) pair.
+    let dot_center = dots.first().and_then(|dot| match dot {
+        SceneNode::Image {
+            x,
+            y,
+            width,
+            height,
+            ..
+        } => Some((x + width / 2.0, y + height / 2.0 - first_title_y)),
+        _ => None,
+    })?;
+    let dot_radius = dots
+        .first()
+        .and_then(|dot| match dot {
+            SceneNode::Image { width, height, .. } => Some(width.min(*height) / 2.0),
+            _ => None,
+        })
+        .unwrap_or(3.33);
+    let masked = titles
+        .into_iter()
+        .chain(stamps)
+        .chain(dots)
+        .cloned()
+        .collect();
+    Some(SessionRowDonors {
+        title: first_title,
+        stamp,
+        masked,
+        first_title_y,
+        pitch,
+        capacity,
+        dot_center,
+        dot_radius,
+    })
 }
 
 /// Days since the Unix epoch for a civil date (Howard Hinnant's
@@ -2064,19 +2251,27 @@ fn iso8601_to_epoch_ms(text: &str) -> Option<f64> {
     Some((seconds * 1_000 + milliseconds) as f64)
 }
 
-/// The relative-time subtitle ("2m ago"), matching the painted rows' copy.
+/// The compiled timestamp copy ("1m", "10m", "1h", "3d", "1w", "1mo",
+/// "1y" — the Past sessions column's own vocabulary; no "ago"). Ages
+/// under a minute clamp to the compiled granularity's floor.
 fn relative_time_from_ms(updated_at: &str, now_ms: f64) -> String {
     let Some(then_ms) = iso8601_to_epoch_ms(updated_at) else {
         return String::new();
     };
     let age_seconds = ((now_ms - then_ms) / 1_000.0).max(0.0) as i64;
     if age_seconds < 60 {
-        format!("{age_seconds}s ago")
+        "1m".to_string()
     } else if age_seconds < 3_600 {
-        format!("{}m ago", age_seconds / 60)
+        format!("{}m", age_seconds / 60)
     } else if age_seconds < 86_400 {
-        format!("{}h ago", age_seconds / 3_600)
+        format!("{}h", age_seconds / 3_600)
+    } else if age_seconds < 7 * 86_400 {
+        format!("{}d", age_seconds / 86_400)
+    } else if age_seconds < 30 * 86_400 {
+        format!("{}w", age_seconds / (7 * 86_400))
+    } else if age_seconds < 365 * 86_400 {
+        format!("{}mo", age_seconds / (30 * 86_400))
     } else {
-        format!("{}d ago", age_seconds / 86_400)
+        format!("{}y", age_seconds / (365 * 86_400))
     }
 }
