@@ -957,7 +957,10 @@ fn caret_blinks_at_the_insertion_point_while_focused() {
     // Focused, empty text: the caret sits at the placeholder's text origin.
     tap(&mut m, "composer-input");
     let focused = caret_nodes(&m.overlay_nodes_json());
-    assert!(!focused.is_empty(), "the caret renders while focused (empty text)");
+    assert!(
+        !focused.is_empty(),
+        "the caret renders while focused (empty text)"
+    );
 
     let painted: Value = representative_mobile_base_parsed();
     let placeholder_x = painted["frame"]["nodes"]
@@ -974,7 +977,7 @@ fn caret_blinks_at_the_insertion_point_while_focused() {
         "empty-field caret sits at the text origin: {:?}",
         caret
     );
-    assert_caret_shape(&caret);
+    assert_caret_shape(caret);
 
     // Focused with typed text: the caret advances past the typed ink.
     m.insert_text("hello".to_string());
@@ -987,7 +990,7 @@ fn caret_blinks_at_the_insertion_point_while_focused() {
         "the caret advances past typed ink: {:?}",
         caret
     );
-    assert_caret_shape(&caret);
+    assert_caret_shape(caret);
 
     // The blink: toggle_caret flips visibility, and it comes back.
     m.toggle_caret();

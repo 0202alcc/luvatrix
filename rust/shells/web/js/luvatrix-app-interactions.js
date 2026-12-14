@@ -153,6 +153,18 @@ export function attachAppInteractions(env) {
     presentComposed();
   });
 
+  // The caret blink: the composer is drawn in-canvas, so the blink is a
+  // re-present driven here every 500ms while the composer is focused
+  // (Rust owns the caret's position and phase; the page only ticks it).
+  setInterval(() => {
+    const state = globalThis[STATE_KEY];
+    if (state && state.focus === "composer") {
+      interactions.toggle_caret();
+      publish();
+      presentComposed();
+    }
+  }, 500);
+
   publish();
   return {
     interactions,

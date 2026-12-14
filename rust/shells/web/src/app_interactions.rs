@@ -414,6 +414,9 @@ pub struct AppInteractions {
     last_action: String,
     ring: Option<usize>,
     row: Option<i64>,
+    /// The blink phase for the composer caret: on while focused (reset
+    /// on focus), flipped by `toggle_caret` every ~500ms by the glue.
+    caret_on: bool,
 }
 
 #[wasm_bindgen]
@@ -504,6 +507,7 @@ impl AppInteractions {
     /// that is what actually opens the iOS soft keyboard).
     pub fn focus_composer(&mut self) -> TapOutcome {
         self.focus = true;
+        self.caret_on = true;
         self.last_action = "focus".to_string();
         self.outcome(1)
     }
@@ -563,9 +567,10 @@ impl AppInteractions {
 
     /// Toggle the caret's blink phase (the glue drives this every ~500ms
     /// while the composer is focused; the caret draws only in the on
-    /// phase). Stub for the red test — the caret does not render yet.
+    /// phase).
     pub fn toggle_caret(&mut self) -> TapOutcome {
-        self.outcome(0)
+        self.caret_on = !self.caret_on;
+        self.outcome(1)
     }
 
     /// The current UI state plus the effective geometry manifest (frame
@@ -727,6 +732,7 @@ impl AppInteractions {
             last_action: String::new(),
             ring: None,
             row: None,
+            caret_on: false,
         }
     }
 }
@@ -859,6 +865,7 @@ impl AppInteractions {
         match control.kind {
             Kind::Input => {
                 self.focus = true;
+                self.caret_on = true;
                 self.last_action = "focus".to_string();
             }
             Kind::Submit => {
@@ -909,6 +916,21 @@ impl AppInteractions {
 // ── internal: overlays and geometry ─────────────────────────────────────────
 
 impl AppInteractions {
+    /// The ink advance of one display string at the placeholder's own
+    /// style (14px Switzer), measured with the runtime's layout pass
+    /// when fonts are registered, else the conservative estimate.
+    fn measure_width(&mut self, text: &str) -> f64 {
+        if self.have_font && !text.is_empty() {
+            let probe = text_node(text, 0.0, 0.0, PLACEHOLDER_FONT, COLOR_TEXT, 0, None);
+            if let Ok(Some(layout)) = layout_scene_node(&probe, (1.0, 1.0), &mut self.fonts) {
+                if let Some((x0, _, x1, _)) = layout.ink_box() {
+                    return (x1 - x0).max(0.0);
+                }
+            }
+        }
+        text.chars().count() as f64 * PLACEHOLDER_FONT * 0.55
+    }
+
     /// Wrapped-line count for one display string, measured with the
     /// runtime's own layout pass when fonts are registered (so drawn text
     /// fits the emitted rects), else a conservative estimate.
@@ -1028,6 +1050,24 @@ impl AppInteractions {
                     color,
                     Z_OVERLAY + 1,
                 ));
+                // The caret: a thin dark bar at the insertion point,
+                // visible only while FOCUSED, in the blink's on phase.
+                if self.focus && self.caret_on {
+                    let typed = self.text.clone();
+                    let advance = if typed.is_empty() {
+                        0.0
+                    } else {
+                        self.measure_width(&typed)
+                    };
+                    nodes.push(SceneNode::Rect {
+                        x: px + advance + self.collapse_shift(),
+                        y: py + 3.0 + self.dock_shift(),
+                        width: 2.0,
+                        height: 14.0,
+                        color_rgba: PLACEHOLDER_TYPED_COLOR,
+                        z_index: Z_OVERLAY + 15,
+                    });
+                }
             }
         }
 
