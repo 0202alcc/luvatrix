@@ -2953,3 +2953,233 @@ fn chat_history_merges_updates_existing_rows_and_ignores_garbage() {
     assert_eq!(d.merge_chat_history("not json".to_string()), 0);
     assert_eq!(d.merge_chat_history(r#"{"success": false}"#.to_string()), 0);
 }
+
+// ── Round 9 (LUV-119 continuation): the painted rows own the taps ───────────
+// The rows control's static grid (control y 333) sits one label-band above
+// the compiled rows' painted grid (first title y 372 on the mapped desktop
+// frame): a tap on a VISIBLE row selected the row below it, a long-press
+// menu'd the wrong session, and the pinned section's shifted rows made the
+// offset worse (painted past row j landed on combined row pins+2+j). Pin
+// rows had no identity at all — a tap on a pin row fell through to the
+// past-row grid and opened whichever session the stale grid named.
+//
+// This round pins the painted truth: a tap or long-press targets the row
+// that PAINTED under the pointer — the combined painted list (pin rows
+// first, then the past rows; the "Pinned" header and the "Past sessions"
+// label bands are not rows) — the persistent highlight paints on the
+// selected row's painted band, and ui_state exposes that combined `rows`
+// list (id + kind) so the glue opens the chat that rendered.
+
+/// A tap point on the painted row band `index` of the combined painted
+/// rows (the mapped desktop frame's own geometry: first title y 372,
+/// pitch 29). Compose must have run — this is the runtime-realistic path.
+fn painted_row_point(_ix: &AppInteractions, index: usize) -> (f64, f64) {
+    (120.0, 372.0 + index as f64 * 29.0 + 14.0)
+}
+
+#[test]
+fn a_tap_on_a_painted_past_row_selects_that_row() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.compose(mapped_desktop_base()).expect("the mapped frame composes");
+
+    // The first painted row's band selects row 0 — the row whose title
+    // painted there, not the row the stale control grid named.
+    let (x, y) = painted_row_point(&d, 0);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "select-row:0",
+        "the first painted row selects row 0"
+    );
+    assert_eq!(state(&mut d)["selection"]["past-row"], 0);
+
+    // A lower painted row selects its own index too.
+    let (x, y) = painted_row_point(&d, 2);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-row:2");
+    assert_eq!(state(&mut d)["selection"]["past-row"], 2);
+
+    // The section-header band above the rows is not a row: the prior
+    // selection stands (the tap executes — a control region was hit —
+    // but names no row).
+    d.tap(120.0, 343.0 + 9.0);
+    assert_eq!(
+        state(&mut d)["selection"]["past-row"],
+        2,
+        "the label band selects nothing"
+    );
+}
+
+#[test]
+fn a_long_press_on_a_painted_row_menus_that_row() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.compose(mapped_desktop_base()).expect("the mapped frame composes");
+
+    // The second painted row's band menus ITS session (agent-2), not the
+    // session one grid slot down.
+    let (x, y) = painted_row_point(&d, 1);
+    let outcome = d.row_menu(x, y);
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(
+        state(&mut d)["rowMenu"]["sessionId"],
+        "agent-2",
+        "the menu anchors the session that painted under the press"
+    );
+
+    // The label band opens no menu.
+    let outcome = d.row_menu(120.0, 343.0 + 9.0);
+    assert_eq!(outcome.executed(), 0, "the label band is not a row");
+    assert_eq!(state(&mut d)["rowMenu"], Value::Null);
+}
+
+#[test]
+fn a_tap_on_a_painted_pin_row_targets_the_pinned_session() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    // Pins deliberately NOT in list-head order: the pinned rows paint
+    // their own sessions regardless of where those sessions sit in the
+    // past list.
+    let pins = r#"[
+            {"itemType": "session", "itemId": "agent-3", "title": "Untitled chat", "sessionStatus": "failed", "updatedAt": "2026-12-14T01:00:00.000Z"},
+            {"itemType": "session", "itemId": "agent-1", "title": "Draft the quarterly report", "sessionStatus": "running", "updatedAt": "2026-12-14T03:18:53.585Z"}
+        ]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 2);
+    d.compose(mapped_desktop_base()).expect("the mapped frame composes");
+
+    // Pin row 0's painted band targets the PIN (agent-3), exposed through
+    // the combined rows list the glue opens by id.
+    let (x, y) = painted_row_point(&d, 0);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-row:0");
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["past-row"], 0);
+    assert_eq!(s["rows"][0]["id"], "agent-3", "rows[0] is the first pin");
+    assert_eq!(s["rows"][0]["kind"], "pin");
+    assert_eq!(s["rows"][1]["id"], "agent-1", "rows[1] is the second pin");
+    assert_eq!(s["rows"][2]["id"], "agent-1", "rows[2] is the first past row");
+    assert_eq!(s["rows"][2]["kind"], "past");
+
+    // The pinned section's header band is not a row; the past label band
+    // (below the pin rows) is not either — the first PAST row paints one
+    // band below it (painted index pins + 1).
+    d.tap(120.0, 343.0 + 9.0);
+    assert_eq!(state(&mut d)["selection"]["past-row"], 0, "the pinned header band changes nothing");
+    let (x, y) = painted_row_point(&d, 2 + 1);
+    d.tap(x, y);
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["past-row"], 3, "the first painted past row is combined row 3");
+    assert_eq!(s["rows"][3]["id"], "agent-1", "the past list restarts under the pinned section");
+
+    // A long-press on a pin row menus the pinned session.
+    let (x, y) = painted_row_point(&d, 1);
+    let outcome = d.row_menu(x, y);
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(
+        state(&mut d)["rowMenu"]["sessionId"],
+        "agent-1",
+        "the pin row's menu anchors the pinned session"
+    );
+}
+
+#[test]
+fn the_row_highlight_paints_on_the_painted_band() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.compose(mapped_desktop_base()).expect("the mapped frame composes");
+
+    // Select the third painted row; the highlight paints on ITS band.
+    let (x, y) = painted_row_point(&d, 2);
+    d.tap(x, y);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let highlights: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "rounded_rect"
+                && n["y"].as_f64() == Some(372.0 + 2.0 * 29.0)
+                && n["fill_rgba"]
+                    .as_array()
+                    .map(|c| c.first() == Some(&serde_json::json!(107)))
+                    .unwrap_or(false)
+        })
+        .collect();
+    assert_eq!(
+        highlights.len(),
+        1,
+        "the highlight paints on the selected row's painted band: {highlights:?}"
+    );
+
+    // With pins, the past rows shift — the highlight follows the painted
+    // band of the combined row (pin rows first, then the header shift).
+    let pins = r#"[{"itemType": "session", "itemId": "agent-2", "title": "Seismic survey digest", "sessionStatus": "finished", "updatedAt": "2026-12-14T02:10:00.000Z"}]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 1);
+    let (x, y) = painted_row_point(&d, 2);
+    d.tap(x, y);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let highlights: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "rounded_rect"
+                && n["y"].as_f64() == Some(372.0 + 3.0 * 29.0)
+                && n["fill_rgba"]
+                    .as_array()
+                    .map(|c| c.first() == Some(&serde_json::json!(107)))
+                    .unwrap_or(false)
+        })
+        .collect();
+    assert_eq!(
+        highlights.len(),
+        1,
+        "the highlight follows the shifted painted band: {highlights:?}"
+    );
+}
+
+#[test]
+fn the_combined_rows_list_publishes_in_paint_order() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.compose(mapped_desktop_base()).expect("the mapped frame composes");
+
+    // No pins: the combined list is the past list — ids and kinds line up.
+    let s = state(&mut d);
+    let rows = s["rows"].as_array().expect("rows publishes");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["id"], "agent-1");
+    assert_eq!(rows[0]["kind"], "past");
+
+    // With pins: pin rows first (their served order), then the past rows.
+    let pins = r#"[
+            {"itemType": "session", "itemId": "agent-3", "title": "Untitled chat", "sessionStatus": "failed", "updatedAt": "2026-12-14T01:00:00.000Z"},
+            {"itemType": "session", "itemId": "agent-1", "title": "Draft the quarterly report", "sessionStatus": "running", "updatedAt": "2026-12-14T03:18:53.585Z"}
+        ]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 2);
+    let s = state(&mut d);
+    let rows = s["rows"].as_array().expect("rows publishes");
+    assert_eq!(rows.len(), 5, "pins first, then every past row");
+    assert_eq!(rows[0]["id"], "agent-3");
+    assert_eq!(rows[0]["kind"], "pin");
+    assert_eq!(rows[1]["id"], "agent-1");
+    assert_eq!(rows[1]["kind"], "pin");
+    assert_eq!(rows[2]["id"], "agent-1");
+    assert_eq!(rows[2]["kind"], "past");
+    assert_eq!(rows[4]["id"], "agent-3");
+    assert_eq!(rows[4]["kind"], "past");
+
+    // An empty pins payload collapses back to the past list.
+    assert_eq!(d.apply_pins("[]".to_string()), 0);
+    let s = state(&mut d);
+    let rows = s["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|r| r["kind"] == "past"));
+}
