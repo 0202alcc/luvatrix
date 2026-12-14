@@ -933,3 +933,63 @@ fn overlay_placeholder_matches_the_painted_placeholder_style() {
         }
     }
 }
+
+// ── outside-tap dismissal (Alec's Dec 13 5:50p real-iPhone catch, bug 2) ────
+//
+// A button toggles ON, but tapping elsewhere must toggle it OFF or
+// dismiss it — matching Figma and real-app behavior. Two contracts:
+// the open search field (a real toggle) must close on any tap outside
+// itself, and an outside tap on an open menu must both close the menu
+// AND count as an executed action so the canvas actually re-presents
+// (the real-iPhone bug: the state closed but the canvas still showed
+// the open menu, so the tap visibly did nothing).
+
+#[test]
+fn an_outside_tap_dismisses_the_open_search_and_repaints() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+    assert_eq!(state(&mut d)["searchOpen"], true);
+
+    // A tap on empty main content (no control, no option) dismisses.
+    let outcome = d.tap(1087.0, 300.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["searchOpen"], false,
+        "an outside tap closes the open search field"
+    );
+    assert_eq!(s["search"], serde_json::Value::Null);
+    assert!(
+        outcome.executed() > 0,
+        "the dismissal re-presents (executed > 0), else the canvas keeps showing the open toggle"
+    );
+
+    // Re-open, then tap another control: the search still dismisses.
+    tap(&mut d, "sidebar-search");
+    assert_eq!(state(&mut d)["searchOpen"], true);
+    let outcome = d.tap(330.0, 26.0); // the Home pill
+    let s = state(&mut d);
+    assert_eq!(
+        s["searchOpen"], false,
+        "tapping another control closes the open search field"
+    );
+    assert_eq!(s["lastAction"], "menu-open:home-pill");
+    assert!(outcome.executed() > 0);
+}
+
+#[test]
+fn an_outside_tap_dismisses_the_open_menu_and_repaints() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    tap(&mut m, "hamburger");
+    assert_eq!(state(&mut m)["menu"], "hamburger");
+
+    // A tap on empty main content closes the menu AND re-presents.
+    let outcome = m.tap(195.0, 200.0);
+    let s = state(&mut m);
+    assert_eq!(s["menu"], serde_json::Value::Null, "the menu closes");
+    assert!(
+        outcome.executed() > 0,
+        "the dismissal re-presents (executed > 0), else the canvas keeps showing the open menu"
+    );
+}
