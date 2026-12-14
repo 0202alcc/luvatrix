@@ -1375,29 +1375,39 @@ fn agent_list_fills_the_compiled_desktop_rows() {
             "compiled row ink"
         );
     }
-    // Compiled timestamp copy: "1m"-style (no "ago"), muted ink,
-    // right-aligned to the compiled edge.
+    // Round 4 — the Figma either/or contract: a row paints EITHER a
+    // status dot (live statuses: waiting/running/awaiting_tool) OR a
+    // relative-time stamp (terminal statuses), never both.
+    //
+    // agent-1 is RUNNING -> the live dot, no stamp.
+    // agent-2 is FINISHED -> the "1h" stamp, no dot.
+    // agent-3 is FAILED with no updatedAt -> no right-edge element.
     let stamps: Vec<&Value> = nodes
         .iter()
         .filter(|n| n["type"] == "text" && matches!(n["text"].as_str(), Some("1m") | Some("1h")))
         .collect();
-    assert_eq!(stamps.len(), 2, "two real timestamps (1m, 1h)");
-    for stamp in &stamps {
-        assert_eq!(
-            stamp["color_rgba"],
-            serde_json::json!([46, 52, 48, 153]),
-            "compiled muted timestamp ink"
-        );
-        let x = stamp["x"].as_f64().unwrap();
-        assert!(
-            (210.0..=240.0).contains(&x),
-            "right-aligned to the compiled edge: x={x}"
-        );
-    }
-    // Status dots: circles at the compiled dot positions, one per row,
-    // in the status colors.
+    assert_eq!(
+        stamps.len(),
+        1,
+        "only the terminal row's stamp paints (either/or): {:?}",
+        stamps
+            .iter()
+            .map(|s| s["text"].as_str())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(stamps[0]["text"], "1h", "the finished row's stamp");
+    assert_eq!(
+        stamps[0]["color_rgba"],
+        serde_json::json!([46, 52, 48, 153]),
+        "compiled muted timestamp ink"
+    );
+    let stamp_x = stamps[0]["x"].as_f64().unwrap();
+    assert!(
+        (210.0..=240.0).contains(&stamp_x),
+        "right-aligned to the compiled edge: x={stamp_x}"
+    );
     let dots = status_dot_circles(&nodes);
-    assert_eq!(dots.len(), 3, "one dot per real row");
+    assert_eq!(dots.len(), 1, "only the live row's dot paints (either/or)");
     let fills: Vec<String> = dots
         .iter()
         .map(|d| serde_json::to_string(&d["fill_rgba"]).unwrap())
@@ -1405,14 +1415,6 @@ fn agent_list_fills_the_compiled_desktop_rows() {
     assert!(
         fills.contains(&"[59,130,246,255]".to_string()),
         "running=blue: {fills:?}"
-    );
-    assert!(
-        fills.contains(&"[34,197,94,255]".to_string()),
-        "finished=green: {fills:?}"
-    );
-    assert!(
-        fills.contains(&"[239,68,68,255]".to_string()),
-        "failed=red: {fills:?}"
     );
     for dot in &dots {
         let cx = dot["cx"].as_f64().unwrap();
@@ -1473,18 +1475,24 @@ fn list_watch_patches_the_compiled_rows_live() {
         d.apply_list_frame("list.status".to_string(), status_frame.to_string(), NOW_MS),
         1
     );
+    // Round 4: the live frame flips the either/or — agent-1 goes RUNNING
+    // (dot) -> STOPPED (terminal), so its dot disappears and its stamp
+    // appears ("1m"; 30s clamps to the compiled granularity's floor).
     let nodes = composed(&mut d, &mapped_desktop_base());
-    let fills: Vec<String> = status_dot_circles(&nodes)
-        .iter()
-        .map(|c| serde_json::to_string(&c["fill_rgba"]).unwrap())
-        .collect();
+    let dots = status_dot_circles(&nodes);
     assert!(
-        fills.contains(&"[148,163,184,255]".to_string()),
-        "stopped=slate after the live frame: {fills:?}"
+        dots.is_empty(),
+        "the running dot is gone once the row is terminal (either/or): {dots:?}"
     );
-    assert!(
-        !fills.contains(&"[59,130,246,255]".to_string()),
-        "the running dot is replaced: {fills:?}"
+    let flipped_stamps: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && n["text"].as_str() == Some("1m"))
+        .collect();
+    assert_eq!(
+        flipped_stamps.len(),
+        1,
+        "the stopped row's stamp appears: {:?}",
+        node_texts(&nodes)
     );
 
     let title_frame = r#"{"sessionId": "agent-2", "title": "Seismic survey digest v2"}"#;
@@ -1622,28 +1630,27 @@ fn full_stamps_paint_without_the_donor_box() {
     d.apply_agent_list(v0_agent_list(), NOW_MS)
         .expect("v0 envelope parses");
     let nodes = composed(&mut d, &mapped_desktop_base());
-    // The compiled stamp donors carry a box fit to their 2-char text
-    // ("1m" -> box_width 19); the real stamps ("1h" here) must not
-    // inherit that clip — the full value paints.
-    for stamp_text in ["1m", "1h"] {
-        let stamps: Vec<&Value> = nodes
-            .iter()
-            .filter(|n| n["type"] == "text" && n["text"].as_str() == Some(stamp_text))
-            .collect();
+    // Round 4: only the TERMINAL rows' stamps paint (either/or). The
+    // compiled stamp donors carry a box fit to their 2-char text
+    // ("1m" -> box_width 19); the real stamps must not inherit that
+    // clip — the full value paints.
+    let stamps: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && matches!(n["text"].as_str(), Some("1m") | Some("1h")))
+        .collect();
+    assert_eq!(
+        stamps.len(),
+        1,
+        "only the finished row's stamp paints (either/or)"
+    );
+    for stamp in &stamps {
         assert!(
-            !stamps.is_empty(),
-            "stamp `{stamp_text}` paints: {:#?}",
-            node_texts(&nodes)
+            stamp
+                .get("box_width_px")
+                .map(Value::is_null)
+                .unwrap_or(true),
+            "the stamp must not inherit the donor's clip box: {stamp:#?}"
         );
-        for stamp in stamps {
-            assert!(
-                stamp
-                    .get("box_width_px")
-                    .map(Value::is_null)
-                    .unwrap_or(true),
-                "stamp `{stamp_text}` must not inherit the donor's clip box: {stamp:#?}"
-            );
-        }
     }
 }
 
@@ -1667,9 +1674,9 @@ fn profile_strip_stays_painted_when_sessions_land() {
             "compiled profile icon `{icon}` must survive the row masking: {image_ids:?}"
         );
     }
-    // The status dots still mask-and-paint exactly the row dot donors.
+    // Round 4: the either/or contract — only the LIVE row paints a dot.
     let dots = status_dot_circles(&nodes);
-    assert_eq!(dots.len(), 3, "one status dot per real row");
+    assert_eq!(dots.len(), 1, "only the live row's dot paints (either/or)");
     // The row dot donors are masked (by id), the profile icons are not.
     assert!(
         !image_ids.iter().any(|id| id == "dot-yellow"),
@@ -1750,4 +1757,113 @@ fn ui_state_publishes_the_profile_name() {
     assert!(d.set_greeting(String::new()));
     let s = state(&mut d);
     assert!(s["profileName"].is_null(), "no name -> no profile weave");
+}
+
+// ── Round 4 (PLT-4026): the Figma either/or contract ────────────────────────
+//
+// The compiled sidebar never paints a status dot AND a time stamp on the
+// same row — the golden shows one or the other (Alec's 10:55p directive:
+// "Figma shows either a dot or a time, never both"). The rule, stated for
+// Alec's veto: LIVE statuses (waiting / running / awaiting_tool) paint the
+// dot — what the session is doing now is the information; terminal statuses
+// (finished / stopped / failed) paint the relative-time stamp — when it
+// finished is the information.
+
+fn v0_status_list() -> String {
+    r#"{"data":[
+            {"id": "row-waiting", "status": "waiting", "title": "Waiting row", "updatedAt": "2026-12-14T03:19:00.000Z"},
+            {"id": "row-running", "status": "running", "title": "Running row", "updatedAt": "2026-12-14T03:19:30.000Z"},
+            {"id": "row-awaiting", "status": "awaiting_tool", "title": "Awaiting row", "updatedAt": "2026-12-14T03:10:00.000Z"},
+            {"id": "row-finished", "status": "finished", "title": "Finished row", "updatedAt": "2026-12-14T02:20:00.000Z"},
+            {"id": "row-stopped", "status": "stopped", "title": "Stopped row", "updatedAt": "2026-12-13T03:20:00.000Z"}
+        ], "nextCursor": null}"#
+        .to_string()
+}
+
+#[test]
+fn rows_paint_either_a_dot_or_a_stamp_never_both() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_status_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let dots = status_dot_circles(&nodes);
+    assert_eq!(
+        dots.len(),
+        3,
+        "exactly the three LIVE rows paint dots (waiting, running, awaiting_tool)"
+    );
+    let dot_cys: Vec<f64> = dots.iter().map(|c| c["cy"].as_f64().unwrap()).collect();
+    for (index, cy) in dot_cys.iter().enumerate() {
+        let expected = 372.0 + index as f64 * 29.0 + 6.67;
+        assert!(
+            (cy - expected).abs() < 1.5,
+            "dot {index} sits on its row: cy={cy}, expected ≈ {expected}"
+        );
+    }
+    // The terminal rows (finished -> "1h", stopped -> "1d") paint stamps
+    // at their own row positions, in the compiled muted ink.
+    let stamps: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && matches!(n["text"].as_str(), Some("1h") | Some("1d")))
+        .collect();
+    assert_eq!(stamps.len(), 2, "the two terminal rows' stamps paint");
+    let mut stamp_ys: Vec<f64> = stamps.iter().map(|s| s["y"].as_f64().unwrap()).collect();
+    stamp_ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(stamp_ys[0], 488.0, "the finished row's stamp (row 3)");
+    assert_eq!(stamp_ys[1], 517.0, "the stopped row's stamp (row 4)");
+    // NEVER BOTH: the dot count + stamp count equals the row count, and
+    // no dot shares a row with a stamp.
+    assert_eq!(
+        dots.len() + stamps.len(),
+        5,
+        "every row paints exactly one right-edge element"
+    );
+    for cy in &dot_cys {
+        for stamp in &stamps {
+            let stamp_y = stamp["y"].as_f64().unwrap();
+            assert!(
+                (cy - stamp_y).abs() > 4.0,
+                "no dot shares a row with a stamp: cy={cy}, stamp y={stamp_y}"
+            );
+        }
+    }
+}
+
+#[test]
+fn live_frame_flips_the_right_edge_element() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_status_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    // waiting -> finished: the dot drops, the stamp appears.
+    let frame = r#"{"sessionId": "row-waiting", "sessionStatus": "finished", "updatedAt": "2026-12-14T02:00:00.000Z"}"#;
+    assert_eq!(
+        d.apply_list_frame("list.status".to_string(), frame.to_string(), NOW_MS),
+        1
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let dots = status_dot_circles(&nodes);
+    assert_eq!(dots.len(), 2, "the waiting row's dot dropped");
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "1h"),
+        "the finished flip paints the stamp: {texts:?}"
+    );
+
+    // finished -> running: the stamp drops, the dot returns.
+    let frame = r#"{"sessionId": "row-finished", "sessionStatus": "running"}"#;
+    assert_eq!(
+        d.apply_list_frame("list.status".to_string(), frame.to_string(), NOW_MS),
+        1
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let dots = status_dot_circles(&nodes);
+    assert_eq!(dots.len(), 3, "the running flip paints the dot back");
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t == "1h"),
+        "the flip-back removes the stamp (never both): {texts:?}"
+    );
 }
