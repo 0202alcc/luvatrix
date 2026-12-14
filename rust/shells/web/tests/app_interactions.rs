@@ -2806,10 +2806,22 @@ fn model_options_absent_means_the_demo_menu_stays() {
     );
 }
 
-// ── Flag 4: chat sharing ────────────────────────────────────────────────────
+// ── Flag 4: chat sharing — round 14 rebuilds it as React's dialog ───────────
+// Divergence check verdict: the round-8 share card diverged from React's
+// full share surface (packages/components/src/assistant/
+// session-sharing-controls.tsx SessionShareView): React's copy is
+// "Share session" framing, a General access SELECT whose choices carry
+// labels AND descriptions ("Everyone at your organization can view" —
+// never "Anyone (read)"), the write choice DISABLED (not hidden) while
+// !canCollaborate, and a Copy link + Done footer. Standing rule: React
+// is the default — the card is rebuilt as React's modal, centered in
+// the main column. React's choice icons (Lock/UsersThree/LinkSimple/
+// Buildings) are not in the compiled capture: the interim paints the
+// labeled rows without them (documented deviation; the glyphs are
+// reported for the icon-asset lane, PR #447).
 
 #[test]
-fn the_share_menu_opens_with_the_session_state_and_selects_a_preset() {
+fn the_share_dialog_opens_with_react_s_framing_and_choices() {
     let mut d = desktop();
     register_test_font(&mut d);
     d.apply_agent_list(v0_agent_list(), NOW_MS)
@@ -2817,83 +2829,288 @@ fn the_share_menu_opens_with_the_session_state_and_selects_a_preset() {
 
     // The glue fetches getSessionSharingState, then hands it to Rust.
     let state_json = r#"{"sessionId": "agent-2", "sharing": {"preset": "PRIVATE"}, "canCollaborate": true, "owner": {"name": "E2E Agent", "email": "agent@drive-e2e.local", "image": null}}"#;
-    assert!(d.open_share_menu(state_json.to_string()));
+    assert!(
+        d.open_share_dialog(state_json.to_string()),
+        "the dialog opens on the sharing state"
+    );
 
     let s = state(&mut d);
-    assert_eq!(s["shareMenu"]["sessionId"], "agent-2");
-    assert_eq!(s["shareMenu"]["current"], "PRIVATE");
-    let labels: Vec<String> = s["shareMenu"]["options"]
-        .as_array()
-        .unwrap()
+    let dialog = &s["shareDialog"];
+    assert_eq!(dialog["sessionId"], "agent-2");
+    assert_eq!(dialog["preset"], "PRIVATE");
+    assert_eq!(dialog["level"], "READ", "a private session reads as READ");
+    assert_eq!(dialog["canCollaborate"], true);
+    assert_eq!(dialog["optionsOpen"], false, "the select starts closed");
+    assert_eq!(
+        dialog["trigger"]["label"], "Private",
+        "the trigger reads the current choice"
+    );
+    assert_eq!(
+        dialog["trigger"]["description"], "Only you can access this session."
+    );
+
+    // React's framing copy paints, centered in the main column.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for copy in [
+        "Share session",
+        "Choose who can access this session and what they can do.",
+        "General access",
+        "Private",
+        "Only you can access this session.",
+        "Copy link",
+        "Done",
+    ] {
+        assert!(texts.iter().any(|t| t == copy), "`{copy}` paints: {texts:?}");
+    }
+    let card: Vec<&Value> = nodes
         .iter()
-        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .filter(|n| {
+            n["type"] == "rounded_rect" && n["z_index"].as_i64().unwrap_or(0) > 9090
+        })
+        .collect();
+    assert!(!card.is_empty(), "the dialog card paints above the menus");
+    assert!(
+        card[0]["x"].as_f64().unwrap() >= 256.0,
+        "the dialog centers in the main column"
+    );
+}
+
+#[test]
+fn the_share_select_opens_react_s_choice_rows_and_maps_selections() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let state_json = r#"{"sessionId": "agent-2", "sharing": {"preset": "PRIVATE"}, "canCollaborate": true, "owner": null}"#;
+    assert!(d.open_share_dialog(state_json.to_string()));
+
+    // Tapping the trigger opens the select's choice rows: React's
+    // dedicated-instance set for a home session — Private, the org view
+    // choice, and the org chat choice (canCollaborate unlocks it).
+    let trigger = state(&mut d)["shareDialog"]["trigger"].clone();
+    d.tap(
+        trigger["x"].as_f64().unwrap() + 10.0,
+        trigger["y"].as_f64().unwrap() + 10.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(s["shareDialog"]["optionsOpen"], true);
+    let choices = s["shareDialog"]["choices"].as_array().unwrap();
+    let labels: Vec<&str> = choices
+        .iter()
+        .filter_map(|c| c["label"].as_str())
         .collect();
     assert_eq!(
         labels,
         vec![
             "Private",
-            "Project (read)",
-            "Project (write)",
-            "Anyone (read)",
-            "Anyone (write)"
+            "Everyone at your organization can view",
+            "Everyone at your organization can chat"
         ],
-        "canCollaborate=true unlocks the write levels"
+        "React's dedicated choices, in React's order"
     );
+    assert_eq!(
+        choices[1]["description"],
+        "Anyone in your org can view this session and its uploads."
+    );
+    assert_eq!(
+        choices[2]["description"],
+        "Anyone in your org can view and send messages in this session."
+    );
+    assert_eq!(choices[0]["disabled"], false);
+    assert_eq!(choices[2]["disabled"], false, "canCollaborate unlocks chat");
 
-    // The share card paints above the row band.
+    // The dialog paints the choice descriptions (React's two-line rows).
     let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
     assert!(
-        nodes
+        texts
             .iter()
-            .any(|n| n["type"] == "text" && n["text"].as_str() == Some("Project (read)")),
-        "the share options paint"
+            .any(|t| t == "Anyone in your org can view and send messages in this session."),
+        "the choice descriptions paint"
     );
 
-    // Selecting emits the share intent (the glue maps it to {preset, level}).
-    let share = state(&mut d);
-    let option = share["shareMenu"]["options"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|o| o["label"] == "Anyone (write)")
-        .cloned()
-        .unwrap();
+    // Selecting the chat choice emits the round-8 intent shape (the
+    // glue's updateSessionSharing contract is unchanged), closes the
+    // dropdown, and KEEPS the dialog open with the optimistic state.
+    let choice = choices[2].clone();
     let outcome = d.tap(
-        option["x"].as_f64().unwrap() + 10.0,
-        option["y"].as_f64().unwrap() + 10.0,
+        choice["x"].as_f64().unwrap() + 10.0,
+        choice["y"].as_f64().unwrap() + 10.0,
     );
     assert_eq!(outcome.executed(), 1);
     let s = state(&mut d);
     assert_eq!(s["lastAction"], "share-select:agent-2:ORG:WRITE");
-    assert_eq!(s["shareMenu"], Value::Null, "the share menu closed");
+    assert_eq!(
+        s["shareDialog"]["optionsOpen"], false,
+        "the select closes on a selection"
+    );
+    assert!(
+        !s["shareDialog"].is_null(),
+        "the dialog stays open, like React's"
+    );
+    assert_eq!(
+        s["shareDialog"]["trigger"]["label"],
+        "Everyone at your organization can chat",
+        "the trigger reads the optimistic choice"
+    );
 }
 
 #[test]
-fn share_menu_closes_on_outside_tap_and_collaboration_gates_the_write_levels() {
+fn collaboration_gates_the_write_choice_disabled_not_hidden() {
     let mut d = desktop();
     register_test_font(&mut d);
-    let state_json = r#"{"sessionId": "s-1", "sharing": {"preset": "ORG", "level": "READ"}, "canCollaborate": false, "owner": null}"#;
-    assert!(d.open_share_menu(state_json.to_string()));
-    let s = state(&mut d);
-    let labels: Vec<String> = s["shareMenu"]["options"]
-        .as_array()
-        .unwrap()
+    // Current ORG:WRITE with canCollaborate=false: React still offers
+    // the write choice (showWrite passes on the current level) but
+    // DISABLED — the shell's round-8 card HID it.
+    let state_json = r#"{"sessionId": "s-1", "sharing": {"preset": "ORG", "level": "WRITE"}, "canCollaborate": false, "owner": null}"#;
+    assert!(d.open_share_dialog(state_json.to_string()));
+    let trigger = state(&mut d)["shareDialog"]["trigger"].clone();
+    d.tap(
+        trigger["x"].as_f64().unwrap() + 10.0,
+        trigger["y"].as_f64().unwrap() + 10.0,
+    );
+    let choices = state(&mut d)["shareDialog"]["choices"].as_array().unwrap();
+    let labels: Vec<&str> = choices
         .iter()
-        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .filter_map(|c| c["label"].as_str())
         .collect();
     assert_eq!(
         labels,
-        vec!["Private", "Project (read)", "Anyone (read)"],
-        "canCollaborate=false hides the write levels"
+        vec![
+            "Private",
+            "Everyone at your organization can view",
+            "Everyone at your organization can chat"
+        ],
+        "the write choice stays visible on a write session"
     );
+    assert_eq!(choices[2]["disabled"], true, "disabled while !canCollaborate");
+    assert_eq!(choices[1]["disabled"], false, "the view choice stays open");
+
+    // A tap on the disabled row emits nothing and keeps the dropdown.
+    let before = state(&mut d)["lastAction"].clone();
+    let outcome = d.tap(
+        choices[2]["x"].as_f64().unwrap() + 10.0,
+        choices[2]["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1, "the dropdown region was hit");
     assert_eq!(
-        s["shareMenu"]["current"], "ORG",
-        "the current preset is marked"
+        state(&mut d)["lastAction"],
+        before,
+        "a disabled choice emits no intent"
+    );
+    assert_eq!(state(&mut d)["shareDialog"]["optionsOpen"], true);
+
+    // The current choice rings in the open dropdown (React's selected item).
+    let current = &choices[1];
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let rings: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "rounded_rect"
+                && n["y"].as_f64() == current["y"].as_f64()
+                && n["fill_rgba"]
+                    .as_array()
+                    .map(|c| c.first() == Some(&serde_json::json!(107)))
+                    .unwrap_or(false)
+        })
+        .collect();
+    assert_eq!(rings.len(), 1, "the current choice's row rings: {rings:?}");
+}
+
+#[test]
+fn the_share_dialog_footer_copies_and_done_closes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let state_json = r#"{"sessionId": "agent-2", "sharing": {"preset": "PRIVATE"}, "canCollaborate": true, "owner": null}"#;
+    assert!(d.open_share_dialog(state_json.to_string()));
+
+    // Copy link emits its intent (the glue writes the clipboard and
+    // reports back); the label flips to Copied and reverts.
+    let copy = state(&mut d)["shareDialog"]["copyLink"].clone();
+    let outcome = d.tap(
+        copy["x"].as_f64().unwrap() + 10.0,
+        copy["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["lastAction"], "share-copy:agent-2");
+    assert_eq!(
+        state(&mut d)["shareDialog"]["copied"], false,
+        "the flip waits for the glue's report"
+    );
+    d.set_share_link_copied(true);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        node_texts(&nodes).iter().any(|t| t == "Copied"),
+        "the button reads Copied after the copy lands"
+    );
+    d.set_share_link_copied(false);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        node_texts(&nodes).iter().any(|t| t == "Copy link"),
+        "the button reverts after React's two seconds"
     );
 
+    // Done closes the dialog without an intent.
+    let before = state(&mut d)["lastAction"].clone();
+    let done = state(&mut d)["shareDialog"]["done"].clone();
+    let outcome = d.tap(
+        done["x"].as_f64().unwrap() + 10.0,
+        done["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], before, "Done emits no intent");
+    assert!(s["shareDialog"].is_null(), "Done closed the dialog");
+
+    // An outside tap closes a reopened dialog too.
+    assert!(d.open_share_dialog(state_json.to_string()));
     let outcome = d.tap(900.0, 200.0);
     assert_eq!(outcome.executed(), 1);
-    assert_eq!(state(&mut d)["shareMenu"], Value::Null);
+    assert!(state(&mut d)["shareDialog"].is_null());
+}
+
+#[test]
+fn the_share_dialog_reads_sandbox_copy_when_the_instance_is_self_serve() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_self_serve_mode(true);
+    let state_json = r#"{"sessionId": "s-1", "sharing": {"preset": "ORG", "level": "READ"}, "canCollaborate": true, "owner": null}"#;
+    assert!(d.open_share_dialog(state_json.to_string()));
+    let trigger = state(&mut d)["shareDialog"]["trigger"].clone();
+    d.tap(
+        trigger["x"].as_f64().unwrap() + 10.0,
+        trigger["y"].as_f64().unwrap() + 10.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(s["shareDialog"]["selfServe"], true);
+    let choices = s["shareDialog"]["choices"].as_array().unwrap();
+    let labels: Vec<&str> = choices
+        .iter()
+        .filter_map(|c| c["label"].as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            "Private",
+            "Anyone with the link can view",
+            "Anyone with the link can chat"
+        ],
+        "React's sandbox copy"
+    );
+    assert_eq!(
+        choices[1]["description"],
+        "Anyone signed in with the link can view this session."
+    );
+    assert_eq!(
+        choices[2]["description"],
+        "Anyone signed in with the link can view and send messages."
+    );
+
+    // And the dedicated copy returns when the mode flips back.
+    d.set_self_serve_mode(false);
+    let s = state(&mut d);
+    assert_eq!(s["shareDialog"]["selfServe"], false);
+    let choices = s["shareDialog"]["choices"].as_array().unwrap();
+    assert_eq!(choices[1]["label"], "Everyone at your organization can view");
 }
 
 // ── Flag 5: interactive sessions ────────────────────────────────────────────
