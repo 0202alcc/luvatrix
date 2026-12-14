@@ -2560,3 +2560,298 @@ fn the_either_or_contract_holds_while_the_row_menu_is_open() {
     }
     assert_eq!(dot_rows.len(), 1, "agent-1 (running) still paints its dot");
 }
+
+// ── PDF viewer phase 3 (Lane A): the render-pages data layer ────────────────
+// The drive-next render route (POST /api/files/render-pages) answers
+// {results: [{page, status, url?, desc?}]} — the open document's pages
+// rasterized through the pdf-jobs fleet, cached at deterministic keys. The
+// file-info lane (GET /api/file-info?fileId=…) names the document first: the
+// version id the route keys on, the page count the viewer paginates over,
+// and the permission view the route gates on.
+
+fn file_info_envelope() -> String {
+    r#"{
+        "file": {"name": "Site plan.pdf", "mimeType": "application/pdf"},
+        "fileVersion": {"id": "fv-1", "size": 1024, "pageCount": 12, "shortId": "abc"},
+        "pageImageUrl": null,
+        "view": "full"
+    }"#
+    .to_string()
+}
+
+fn render_pages_envelope() -> String {
+    r#"{
+        "results": [
+            {"page": 1, "status": "rendered", "url": "https://s3.test/render-72-1.jpg"},
+            {"page": 2, "status": "cached", "url": "https://s3.test/render-72-2.jpg"},
+            {"page": 3, "status": "error", "url": null,
+             "desc": "Page 3 out of range (PDF has 2 pages)"}
+        ]
+    }"#
+    .to_string()
+}
+
+#[test]
+fn file_info_opens_the_pdf_document_slot() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the file-info envelope adopts");
+    assert_eq!(adopted, 1, "a first adopt changes the document");
+    let s = state(&mut d);
+    let pdf = s["pdf"]
+        .as_object()
+        .expect("the open pdf document publishes");
+    assert_eq!(pdf["fileId"], "f-1");
+    assert_eq!(pdf["fileName"], "Site plan.pdf");
+    assert_eq!(pdf["fileVersionId"], "fv-1");
+    assert_eq!(pdf["pageCount"], 12);
+    assert_eq!(pdf["view"], "full");
+    assert_eq!(
+        pdf["pages"].as_array().unwrap().len(),
+        0,
+        "no render results yet"
+    );
+}
+
+#[test]
+fn file_info_readopting_the_same_document_is_a_no_op() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the first adopt");
+    let adopted = d
+        .apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the re-adopt parses");
+    assert_eq!(adopted, 0, "an identical document re-adopt changes nothing");
+}
+
+#[test]
+fn file_info_without_a_version_id_rejects() {
+    let mut d = desktop();
+    assert!(d.apply_file_info_native("f-1", "{ not json").is_err());
+    // The version id is the route's key: an envelope without one is not a
+    // document the render lane can serve.
+    assert!(d
+        .apply_file_info_native("f-1", r#"{"file": {"name": "x.pdf"}}"#)
+        .is_err());
+    let s = state(&mut d);
+    assert!(s["pdf"].is_null(), "a rejected envelope opens no document");
+}
+
+#[test]
+fn file_info_without_a_file_id_rejects() {
+    let mut d = desktop();
+    assert!(d.apply_file_info_native("", &file_info_envelope()).is_err());
+}
+
+#[test]
+fn file_info_adopting_a_new_version_clears_stale_pages() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the first adopt");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    // A re-upload makes a NEW version: its rasters live at different keys,
+    // so the old pages are stale the moment the version changes.
+    let reuploaded = file_info_envelope().replace("fv-1", "fv-2");
+    d.apply_file_info_native("f-1", &reuploaded)
+        .expect("the new version adopts");
+    let s = state(&mut d);
+    let pdf = s["pdf"].as_object().unwrap();
+    assert_eq!(pdf["fileVersionId"], "fv-2");
+    assert_eq!(
+        pdf["pages"].as_array().unwrap().len(),
+        0,
+        "a new version's pages are unknown until the route renders them"
+    );
+}
+
+#[test]
+fn file_info_reopening_the_same_version_keeps_adopted_pages() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the first adopt");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the re-open adopts");
+    let s = state(&mut d);
+    assert_eq!(
+        s["pdf"]["pages"].as_array().unwrap().len(),
+        3,
+        "the cache is the point: a re-open of the same version keeps its pages"
+    );
+}
+
+#[test]
+fn render_pages_adopt_the_route_results() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let adopted = d
+        .apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the render results adopt");
+    assert_eq!(adopted, 3, "every well-formed result row adopts");
+    let pages = state(&mut d)["pdf"]["pages"].as_array().unwrap().clone();
+    assert_eq!(pages[0]["page"], 1);
+    assert_eq!(pages[0]["status"], "rendered");
+    assert_eq!(pages[0]["url"], "https://s3.test/render-72-1.jpg");
+    assert_eq!(
+        pages[1]["status"], "cached",
+        "a cache hit is its own status"
+    );
+    assert_eq!(pages[2]["status"], "error");
+    assert_eq!(
+        pages[2]["desc"], "Page 3 out of range (PDF has 2 pages)",
+        "an error page carries the route's description"
+    );
+    assert!(
+        pages[2]["url"].is_null(),
+        "an error page carries no raster url"
+    );
+}
+
+#[test]
+fn render_pages_skip_rows_without_page_or_status() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let json = r#"{
+        "results": [
+            {"status": "rendered", "url": "https://s3.test/no-page.jpg"},
+            {"page": 2},
+            {"page": 3, "status": "rendered", "url": "https://s3.test/render-72-3.jpg"}
+        ]
+    }"#
+    .to_string();
+    let adopted = d
+        .apply_render_pages_native("fv-1", &json)
+        .expect("the envelope itself parses");
+    assert_eq!(
+        adopted, 1,
+        "a row without a page, and a row without a status, never render"
+    );
+    let pages = state(&mut d)["pdf"]["pages"].as_array().unwrap().clone();
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0]["page"], 3);
+}
+
+#[test]
+fn render_pages_without_an_open_document_reject() {
+    let mut d = desktop();
+    let error = d
+        .apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect_err("no document is open");
+    assert!(
+        error.contains("no open pdf document"),
+        "the error names the missing document: {error}"
+    );
+}
+
+#[test]
+fn render_pages_for_a_stale_version_reject() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let error = d
+        .apply_render_pages_native("fv-OTHER", &render_pages_envelope())
+        .expect_err("the render raced a version switch");
+    assert!(
+        error.contains("different file version"),
+        "the error names the stale race: {error}"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["pdf"]["pages"].as_array().unwrap().len(),
+        0,
+        "a rejected stale response adopts nothing"
+    );
+}
+
+#[test]
+fn render_pages_malformed_envelope_rejects() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    assert!(d.apply_render_pages_native("fv-1", "{ not json").is_err());
+    assert!(d
+        .apply_render_pages_native("fv-1", r#"{"results": "no array"}"#)
+        .is_err());
+    let s = state(&mut d);
+    assert_eq!(
+        s["pdf"]["pages"].as_array().unwrap().len(),
+        0,
+        "a rejected envelope adopts nothing"
+    );
+}
+
+#[test]
+fn render_pages_upsert_by_page_last_wins() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the first batch adopts");
+    // A second call renders page 1 again at a higher dpi (a zoom re-render
+    // must not collide) and adds page 4; untouched pages stay.
+    let second = r#"{
+        "results": [
+            {"page": 1, "status": "rendered", "url": "https://s3.test/render-144-1.jpg"},
+            {"page": 4, "status": "rendered", "url": "https://s3.test/render-72-4.jpg"}
+        ]
+    }"#
+    .to_string();
+    let adopted = d
+        .apply_render_pages_native("fv-1", &second)
+        .expect("the second batch adopts");
+    assert_eq!(adopted, 2);
+    let pages = state(&mut d)["pdf"]["pages"].as_array().unwrap().clone();
+    assert_eq!(pages.len(), 4, "untouched pages stay adopted");
+    let page1 = pages
+        .iter()
+        .find(|p| p["page"] == 1)
+        .expect("page 1 is present");
+    assert_eq!(
+        page1["url"], "https://s3.test/render-144-1.jpg",
+        "the freshest render of a page wins (the zoom lane)"
+    );
+}
+
+#[test]
+fn pdf_data_leaves_the_at_rest_frame_untouched() {
+    // The data layer is DATA until a surface paints: with document and
+    // render data present, the at-rest frame stays byte-identical on both
+    // frames (the same invariant the sessions data layer pins).
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+            .as_array()
+            .unwrap()
+            .clone();
+        ix.apply_file_info_native("f-1", &file_info_envelope())
+            .expect("the document opens");
+        ix.apply_render_pages_native("fv-1", &render_pages_envelope())
+            .expect("the pages adopt");
+        let composed_frame = ix.compose(base.clone()).expect("compose at rest");
+        let after = composed_nodes(&composed_frame);
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "{frame}: no overlays and no surgery at rest with pdf data present"
+        );
+        assert_eq!(ix.overlay_nodes_json(), "[]");
+        for (composed, base) in after.iter().zip(before.iter()) {
+            assert_eq!(
+                &canonical_node(composed),
+                &canonical_node(base),
+                "{frame}: every at-rest node is the base node unchanged"
+            );
+        }
+    }
+}

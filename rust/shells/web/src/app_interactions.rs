@@ -456,6 +456,34 @@ struct RenameEdit {
 /// The row menu's options, in paint order.
 const ROW_MENU_OPTIONS: &[&str] = &["Rename", "Delete"];
 
+/// PDF viewer phase 3 (Lane A): one rendered page of the open document —
+/// the render route's per-page result, passed through verbatim. The
+/// statuses are the route's (`rendered` / `cached` / `error`); `url` rides
+/// the rendered and cached rows, `desc` the errors.
+#[derive(Clone)]
+struct RenderedPage {
+    page: u64,
+    status: String,
+    url: Option<String>,
+    desc: Option<String>,
+}
+
+/// PDF viewer phase 3 (Lane A): the open PDF document — the file the
+/// Drive surface named (fileId), the version the render route keys on
+/// (fileVersionId), the page count the viewer paginates over, and the
+/// permission view (`full` / `blur`) the route gates on. Rendered pages
+/// upsert by page number: a zoom re-render replaces its page, untouched
+/// pages stay.
+#[derive(Clone)]
+struct PdfDocument {
+    file_id: String,
+    file_name: Option<String>,
+    file_version_id: String,
+    page_count: Option<u64>,
+    view: Option<String>,
+    pages: Vec<RenderedPage>,
+}
+
 /// One dispatched event's observable outcome.
 #[wasm_bindgen]
 pub struct TapOutcome {
@@ -527,6 +555,9 @@ pub struct AppInteractions {
     /// Round 7: the last committed rename (id, title) — the glue's one
     /// observable for the server call. Cleared by the next list adopt.
     rename_committed: Option<(String, String)>,
+    /// PDF viewer phase 3 (Lane A): the open document and its rendered
+    /// pages (None until a file-info adopt names one).
+    pdf: Option<PdfDocument>,
 }
 
 #[wasm_bindgen]
@@ -850,6 +881,29 @@ impl AppInteractions {
                     "subtitle": s.subtitle,
                 }))
                 .collect::<Vec<_>>(),
+            // PDF viewer phase 3 (Lane A): the open document and its
+            // rendered pages (None until a file-info adopt names one).
+            "pdf": self.pdf.as_ref().map(|pdf| {
+                json!({
+                    "fileId": pdf.file_id,
+                    "fileName": pdf.file_name,
+                    "fileVersionId": pdf.file_version_id,
+                    "pageCount": pdf.page_count,
+                    "view": pdf.view,
+                    "pages": pdf
+                        .pages
+                        .iter()
+                        .map(|p| {
+                            json!({
+                                "page": p.page,
+                                "status": p.status,
+                                "url": p.url,
+                                "desc": p.desc,
+                            })
+                        })
+                        .collect::<Vec<_>>(),
+                })
+            }),
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
             "rowMenu": match &self.row_menu {
                 Some(menu) => json!({
@@ -923,6 +977,31 @@ impl AppInteractions {
     /// past-session rows. A malformed envelope adopts nothing and errors.
     pub fn apply_agent_list(&mut self, v0_json: String, now_ms: f64) -> Result<u32, JsValue> {
         self.apply_agent_list_core(&v0_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Open (or refresh) the PDF document slot from the file-info lane
+    /// (`GET /api/file-info?fileId=…`): the version id the render route
+    /// keys on, the page count the viewer paginates over, and the
+    /// permission view the route gates on. A different version id clears
+    /// the adopted pages (its rasters live at different keys); reopening
+    /// the SAME version keeps them — the cache is the point of a
+    /// re-open. Returns 1 when the document changed, 0 when identical.
+    pub fn apply_file_info(&mut self, file_id: String, info_json: String) -> Result<u32, JsValue> {
+        self.apply_file_info_core(&file_id, &info_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt one render route response (`POST /api/files/render-pages`):
+    /// the open document's rendered pages, upserted by page number. A
+    /// response for a version other than the open document's is a stale
+    /// race and errors. A malformed envelope adopts nothing and errors.
+    pub fn apply_render_pages(
+        &mut self,
+        file_version_id: String,
+        results_json: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_render_pages_core(&file_version_id, &results_json)
             .map_err(|err| JsValue::from_str(&err))
     }
 
@@ -1395,6 +1474,7 @@ impl AppInteractions {
             row_menu: None,
             rename: None,
             rename_committed: None,
+            pdf: None,
         }
     }
 }
@@ -1421,6 +1501,26 @@ impl AppInteractions {
     /// The conversation envelope parse with plain error text.
     pub fn apply_conversation_native(&mut self, conversation_json: &str) -> Result<u32, String> {
         self.apply_conversation_core(conversation_json)
+    }
+
+    /// The file-info parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_file_info_native(
+        &mut self,
+        file_id: &str,
+        info_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_file_info_core(file_id, info_json)
+    }
+
+    /// The render-pages parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_render_pages_native(
+        &mut self,
+        file_version_id: &str,
+        results_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_render_pages_core(file_version_id, results_json)
     }
 }
 
@@ -1658,6 +1758,73 @@ impl AppInteractions {
             }
         }
         Ok(count)
+    }
+
+    /// The portable core behind `apply_file_info` (String errors).
+    fn apply_file_info_core(&mut self, file_id: &str, info_json: &str) -> Result<u32, String> {
+        let parsed = parse_file_info(file_id, info_json)?;
+        // A re-open of the SAME version keeps its adopted pages (the
+        // render cache is the point); any other change starts the new
+        // document's page list empty.
+        let pages_kept = match &self.pdf {
+            Some(existing)
+                if existing.file_id == parsed.file_id
+                    && existing.file_version_id == parsed.file_version_id =>
+            {
+                existing.pages.clone()
+            }
+            _ => Vec::new(),
+        };
+        let next = PdfDocument {
+            file_id: parsed.file_id,
+            file_name: parsed.file_name,
+            file_version_id: parsed.file_version_id,
+            page_count: parsed.page_count,
+            view: parsed.view,
+            pages: pages_kept,
+        };
+        let changed = match &self.pdf {
+            Some(existing) => {
+                existing.file_id != next.file_id
+                    || existing.file_name != next.file_name
+                    || existing.file_version_id != next.file_version_id
+                    || existing.page_count != next.page_count
+                    || existing.view != next.view
+            }
+            None => true,
+        };
+        if changed {
+            self.pdf = Some(next);
+        }
+        Ok(if changed { 1 } else { 0 })
+    }
+
+    /// The portable core behind `apply_render_pages` (String errors).
+    fn apply_render_pages_core(
+        &mut self,
+        file_version_id: &str,
+        results_json: &str,
+    ) -> Result<u32, String> {
+        let parsed = parse_render_pages(results_json)?;
+        let document = self
+            .pdf
+            .as_mut()
+            .ok_or_else(|| "render-pages results arrived with no open pdf document".to_string())?;
+        if document.file_version_id != file_version_id {
+            return Err(format!(
+                "render-pages results are for a different file version (open {}, results {file_version_id})",
+                document.file_version_id
+            ));
+        }
+        let mut adopted = 0u32;
+        for row in parsed {
+            adopted += 1;
+            match document.pages.iter_mut().find(|page| page.page == row.page) {
+                Some(existing) => *existing = row,
+                None => document.pages.push(row),
+            }
+        }
+        Ok(adopted)
     }
 
     fn outcome(&self, executed: u32) -> TapOutcome {
@@ -2711,6 +2878,108 @@ struct ParsedAgent {
     title: Option<String>,
     status: String,
     updated_at: Option<String>,
+}
+
+/// PDF viewer phase 3 (Lane A): the file-info envelope's document fields,
+/// pre-slot.
+struct ParsedFileInfo {
+    file_id: String,
+    file_name: Option<String>,
+    file_version_id: String,
+    page_count: Option<u64>,
+    view: Option<String>,
+}
+
+/// Parse the file-info envelope (`GET /api/file-info?fileId=…` →
+/// `{file: {…}, fileVersion: {id, pageCount, …}, pageImageUrl, view}`).
+/// The version id is the render route's key: an envelope without one is
+/// rejected wholesale (adopting nothing). A blank file id never opens.
+fn parse_file_info(file_id: &str, json: &str) -> Result<ParsedFileInfo, String> {
+    let file_id = file_id.trim().to_string();
+    if file_id.is_empty() {
+        return Err("file-info requires the file id it resolved".to_string());
+    }
+    let value: Value =
+        serde_json::from_str(json).map_err(|err| format!("invalid file-info envelope: {err}"))?;
+    let version = value
+        .get("fileVersion")
+        .ok_or_else(|| "file-info envelope has no fileVersion".to_string())?;
+    let file_version_id = version
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| "file-info envelope has no fileVersion id".to_string())?
+        .to_string();
+    let file_name = value
+        .get("file")
+        .and_then(|file| file.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .filter(|name| !name.trim().is_empty());
+    let page_count = version.get("pageCount").and_then(Value::as_u64);
+    let view = value
+        .get("view")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|view| !view.is_empty())
+        .map(str::to_string);
+    Ok(ParsedFileInfo {
+        file_id,
+        file_name,
+        file_version_id,
+        page_count,
+        view,
+    })
+}
+
+/// Parse the render route's envelope (`POST /api/files/render-pages` →
+/// `{results: [{page, status, url?, desc?}]}`). Rows without a whole
+/// 1-based page number or a non-blank status never render; everything
+/// else passes through verbatim (the route owns the statuses).
+fn parse_render_pages(json: &str) -> Result<Vec<RenderedPage>, String> {
+    let value: Value = serde_json::from_str(json)
+        .map_err(|err| format!("invalid render-pages envelope: {err}"))?;
+    let results = value
+        .get("results")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "render-pages envelope has no results array".to_string())?;
+    let mut pages: Vec<RenderedPage> = Vec::with_capacity(results.len());
+    for row in results {
+        let Some(page) = row
+            .get("page")
+            .and_then(Value::as_u64)
+            .filter(|page| *page >= 1)
+        else {
+            continue;
+        };
+        let Some(status) = row
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|status| !status.is_empty())
+        else {
+            continue;
+        };
+        let url = row
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .map(str::to_string);
+        let desc = row
+            .get("desc")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .filter(|desc| !desc.trim().is_empty());
+        pages.push(RenderedPage {
+            page,
+            status: status.to_string(),
+            url,
+            desc,
+        });
+    }
+    Ok(pages)
 }
 
 /// Parse the v0 `list_agents` cursor envelope
