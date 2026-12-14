@@ -69,7 +69,6 @@ const PLACEHOLDER_TYPED_COLOR: Rgba = Rgba(46, 52, 48, 255);
 const PLACEHOLDER_LINE_HEIGHT: f64 = 20.0;
 const PLACEHOLDER_BOX: (f64, f64) = (135.0, 20.0);
 
-const STUB_REPLY: &str = "This is a local stub response (demo wiring — no backend).";
 const PLACEHOLDER: &str = "Ask Nomic anything...";
 const SEARCH_PLACEHOLDER: &str = "Search...";
 const WELCOME_PREFIX: &str = "Welcome fellow";
@@ -420,6 +419,10 @@ const DESKTOP_SPEC: FrameSpec = FrameSpec {
 struct ThreadMessage {
     role: &'static str,
     text: String,
+    /// The persisted message id when the wire carries one — live deltas
+    /// and upserts key on it (the final `session.message` replaces the
+    /// in-flight bubble, never duplicates it).
+    id: Option<String>,
 }
 
 /// Phase 1 (PLT-4026): one Past-sessions row from v0 `list_agents`
@@ -462,6 +465,12 @@ pub struct AppInteractions {
     focus: bool,
     text: String,
     thread: Vec<ThreadMessage>,
+    /// Round 5 (core use): the active v0 session (launched or opened);
+    /// watch frames for any other session are ignored.
+    active_session: Option<String>,
+    /// The active session's lifecycle status (the session watch's
+    /// session.status frames own it).
+    session_status: Option<String>,
     menu: Option<usize>,
     selection: Vec<(String, Value)>,
     search_open: bool,
@@ -638,25 +647,21 @@ impl AppInteractions {
     }
 
     /// Enter and the send button share this path. An empty composer is a
-    /// recorded no-op (nothing is sent).
+    /// recorded no-op (nothing is sent). The reply arrives through the
+    /// session watch frames — submit appends only the user row and the
+    /// glue sends the returned draft (launch on the first turn, followup
+    /// after).
     pub fn submit(&mut self) -> TapOutcome {
-        let value = self.text.trim().to_string();
-        if value.is_empty() {
-            self.last_action = "submit-blocked-empty".to_string();
-            return self.outcome(0);
+        match self.submit_draft() {
+            Some(value) => {
+                self.last_action = format!("submit:{value}");
+                self.outcome(1)
+            }
+            None => {
+                self.last_action = "submit-blocked-empty".to_string();
+                self.outcome(0)
+            }
         }
-        self.thread.push(ThreadMessage {
-            role: "user",
-            text: value.clone(),
-        });
-        self.thread.push(ThreadMessage {
-            role: "assistant",
-            text: STUB_REPLY.to_string(),
-        });
-        self.last_action = format!("submit:{value}");
-        self.text = String::new();
-        // The first send docks the composer and hides the welcome headline.
-        self.outcome(2)
     }
 
     /// Toggle the caret's blink phase (the glue drives this every ~500ms
@@ -694,7 +699,14 @@ impl AppInteractions {
             "searchOpen": self.search_open,
             "collapsed": self.collapsed,
             "chip": self.chip_label,
-            "thread": self.thread.iter().map(|m| json!({"role": m.role, "text": m.text})).collect::<Vec<_>>(),
+            "thread": self
+                .thread
+                .iter()
+                .map(|m| json!({"role": m.role, "text": m.text}))
+                .collect::<Vec<_>>(),
+            // Round 5 (core use): the active v0 session + its status.
+            "activeSession": self.active_session,
+            "sessionStatus": self.session_status,
             // Phase 1 (PLT-4026): the read-only data layer's live state.
             "greeting": self
                 .greeting
@@ -853,27 +865,51 @@ impl AppInteractions {
 
     // ── Round 5 (core use): the v0 chat loop state machine ────────────────
     // The wasm layer owns state; the glue owns I/O (launch/followup
-    // fetches, the watch stream). Stubs until the green commit.
+    // fetches, the watch stream).
 
     /// New Session: clears the thread and unbinds the active session.
     /// Returns whether there was state to clear.
     pub fn begin_new_session(&mut self) -> bool {
-        false
+        let had = !self.thread.is_empty()
+            || self.active_session.is_some()
+            || self.session_status.is_some();
+        self.thread.clear();
+        self.active_session = None;
+        self.session_status = None;
+        had
     }
 
     /// Binds the active session (after launch returns the new id, or an
     /// open takes an existing one). Returns whether the binding changed.
     pub fn bind_session(&mut self, id: String) -> bool {
-        let _ = id;
-        false
+        let trimmed = id.trim().to_string();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let changed = self.active_session.as_deref() != Some(trimmed.as_str());
+        if changed {
+            self.active_session = Some(trimmed);
+        }
+        changed
     }
 
     /// Take the composer's draft for sending: appends the user row to the
     /// thread, clears the draft, and returns the prompt text for the glue
-    /// (launch on first turn, followup after). None when the draft is
+    /// (launch on the first turn, followup after). None when the draft is
     /// empty.
     pub fn submit_draft(&mut self) -> Option<String> {
-        None
+        let value = self.text.trim().to_string();
+        if value.is_empty() {
+            return None;
+        }
+        self.thread.push(ThreadMessage {
+            role: "user",
+            text: value.clone(),
+            id: None,
+        });
+        self.text = String::new();
+        // The first send docks the composer and hides the welcome headline.
+        Some(value)
     }
 
     /// Adopt a v0 `get_conversation` envelope (open a past session):
@@ -887,8 +923,138 @@ impl AppInteractions {
     /// Apply one SESSION watch frame (snapshot / message / live / status /
     /// title) for the active session. Returns 1 when state changed.
     pub fn apply_watch_frame(&mut self, event: String, data_json: String) -> u32 {
-        let _ = (event, data_json);
-        0
+        let Ok(data) = serde_json::from_str::<Value>(&data_json) else {
+            return 0;
+        };
+        // Frames for any session other than the active one never apply.
+        let Some(active) = self.active_session.clone() else {
+            return 0;
+        };
+        if data
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(|id| id != active)
+            .unwrap_or(false)
+        {
+            return 0;
+        }
+        match event.as_str() {
+            "session.snapshot" => {
+                let Some(messages) = data.get("messages").and_then(Value::as_array) else {
+                    return 0;
+                };
+                let thread: Vec<ThreadMessage> =
+                    messages.iter().filter_map(wire_message_to_thread).collect();
+                let changed = thread.len() != self.thread.len()
+                    || thread
+                        .iter()
+                        .zip(self.thread.iter())
+                        .any(|(a, b)| a.text != b.text || a.role != b.role);
+                if !changed {
+                    return 0;
+                }
+                let painted = thread.len() as u32;
+                self.thread = thread;
+                if let Some(status) = data.get("sessionStatus").and_then(Value::as_str) {
+                    self.session_status = Some(status.to_string());
+                    self.set_row_status(&active, status, None);
+                }
+                if let Some(title) = data.get("title").and_then(Value::as_str) {
+                    self.set_row_title(&active, title);
+                }
+                painted
+            }
+            "session.message" => {
+                let Some(message) = data.get("message") else {
+                    return 0;
+                };
+                let Some(entry) = wire_message_to_thread(message) else {
+                    return 0;
+                };
+                // Upsert by persisted id: the final replaces the in-flight
+                // bubble, never duplicates it.
+                let existing = entry
+                    .id
+                    .as_deref()
+                    .and_then(|id| self.thread.iter().position(|m| m.id.as_deref() == Some(id)));
+                match existing {
+                    Some(index) => {
+                        let changed = self.thread[index].text != entry.text;
+                        self.thread[index] = entry;
+                        u32::from(changed)
+                    }
+                    None => {
+                        self.thread.push(entry);
+                        1
+                    }
+                }
+            }
+            "session.live" => {
+                let delta = data
+                    .get("msg")
+                    .filter(|msg| {
+                        msg.get("type").and_then(Value::as_str) == Some("agent.response.delta")
+                    })
+                    .and_then(|msg| msg.get("delta"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let Some(delta) = delta else {
+                    return 0;
+                };
+                let frame_id = data.get("id").and_then(Value::as_str).map(str::to_string);
+                // The in-flight bubble: the last assistant row when its id
+                // matches the frame's (or it has no id yet); else a new row.
+                let matches_in_flight = |m: &ThreadMessage| {
+                    m.role == "assistant"
+                        && match (&frame_id, &m.id) {
+                            (Some(frame), Some(existing)) => frame == existing,
+                            (Some(_), None) => true,
+                            (None, _) => true,
+                        }
+                };
+                if let Some(index) = self.thread.iter().rposition(matches_in_flight) {
+                    self.thread[index].text.push_str(&delta);
+                    if let Some(id) = frame_id {
+                        self.thread[index].id = Some(id);
+                    }
+                } else {
+                    self.thread.push(ThreadMessage {
+                        role: "assistant",
+                        text: delta,
+                        id: frame_id,
+                    });
+                }
+                1
+            }
+            "session.status" => {
+                let Some(status) = data
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                else {
+                    return 0;
+                };
+                let changed = self.session_status.as_deref() != Some(status.as_str());
+                self.session_status = Some(status.clone());
+                // The sidebar row follows: the session watch is the only
+                // live signal for background agents (the list-watch frames
+                // interactive sessions only).
+                self.set_row_status(&active, &status, None);
+                u32::from(changed)
+            }
+            "session.title" => {
+                let Some(title) = data
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                else {
+                    return 0;
+                };
+                self.set_row_title(&active, &title);
+                1
+            }
+            _ => 0,
+        }
     }
 }
 
@@ -1074,6 +1240,8 @@ impl AppInteractions {
             ring: None,
             row: None,
             caret_on: false,
+            active_session: None,
+            session_status: None,
             greeting: None,
             sessions: Vec::new(),
             greeting_donor: None,
@@ -1111,12 +1279,57 @@ impl AppInteractions {
 // ── internal: state machine ─────────────────────────────────────────────────
 
 impl AppInteractions {
+    /// Update a sidebar row's status (and subtitle when given) by session
+    /// id — the session watch's own frames keep the active session's row
+    /// live (the list-watch frames interactive sessions only).
+    fn set_row_status(&mut self, session_id: &str, status: &str, subtitle: Option<String>) {
+        if let Some(row) = self.sessions.iter_mut().find(|row| row.id == session_id) {
+            row.status = status.to_string();
+            if let Some(subtitle) = subtitle {
+                if !subtitle.is_empty() {
+                    row.subtitle = subtitle;
+                }
+            }
+        }
+    }
+
+    /// Retitle a sidebar row by session id.
+    fn set_row_title(&mut self, session_id: &str, title: &str) {
+        if let Some(row) = self.sessions.iter_mut().find(|row| row.id == session_id) {
+            row.title = title.to_string();
+        }
+    }
+
     /// The portable core behind `apply_conversation` (String errors).
     fn apply_conversation_core(&mut self, conversation_json: &str) -> Result<u32, String> {
-        let _ = conversation_json;
-        // Stub: behavioral (Ok(0)) so the wasm wrapper never constructs a
-        // JsValue off-wasm in the red state; the green commit implements.
-        Ok(0)
+        let value: Value = serde_json::from_str(conversation_json)
+            .map_err(|err| format!("invalid conversation envelope: {err}"))?;
+        let data = value
+            .get("data")
+            .ok_or_else(|| "conversation envelope has no data object".to_string())?;
+        let id = data
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| "conversation envelope has no session id".to_string())?
+            .to_string();
+        let messages = data
+            .get("messages")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "conversation envelope has no messages array".to_string())?;
+        let thread: Vec<ThreadMessage> =
+            messages.iter().filter_map(wire_message_to_thread).collect();
+        let painted = thread.len() as u32;
+        self.bind_session(id.clone());
+        if let Some(status) = data.get("status").and_then(Value::as_str) {
+            self.session_status = Some(status.to_string());
+        }
+        if let Some(title) = data.get("title").and_then(Value::as_str) {
+            self.set_row_title(&id, title);
+        }
+        self.thread = thread;
+        Ok(painted)
     }
 
     /// The portable core behind `apply_agent_list` (String errors).
@@ -1283,7 +1496,9 @@ impl AppInteractions {
                 self.ring = Some(index);
                 self.last_action = format!("select:{}", control.id);
                 if control.id == "new-session" {
-                    self.thread.clear();
+                    // Round 5 (core use): New Session unbinds the active
+                    // session and clears the thread + status too.
+                    self.begin_new_session();
                     self.text = String::new();
                     self.focus = true;
                 }
@@ -1348,24 +1563,13 @@ impl AppInteractions {
         let text_width = column_w - BUBBLE_PADDING_X;
 
         // The display strings first (the measure pass needs &mut self,
-        // so the thread borrow must end before it).
+        // so the thread borrow must end before it). Round 5 (core use):
+        // real transcripts render the message text itself — the demo-era
+        // "You: / Nomic:" prefixes are gone.
         let displays: Vec<(String, &'static str)> = self
             .thread
             .iter()
-            .map(|message| {
-                (
-                    format!(
-                        "{}: {}",
-                        if message.role == "user" {
-                            "You"
-                        } else {
-                            "Nomic"
-                        },
-                        message.text
-                    ),
-                    message.role,
-                )
-            })
+            .map(|message| (message.text.clone(), message.role))
             .collect();
         let mut sized: Vec<(f64, String, &'static str)> = Vec::new();
         for (display, role) in displays {
@@ -2436,4 +2640,47 @@ fn relative_time_from_ms(updated_at: &str, now_ms: f64) -> String {
     } else {
         format!("{}y", age_seconds / (365 * 86_400))
     }
+}
+
+// ── Round 5 (core use): the wire message reader ──────────────────────────────
+
+/// Read one wire message (v0 `get_conversation` shape: flat
+/// `{id, type, text}`; watch `session.message` shape: registry payload
+/// `{id, data: {type, response | text | delta}}`) into a thread row.
+/// User rows paint as "user"; assistant, agent.response, and narration
+/// paint as "assistant" (the v0 conversation contract returns narration
+/// as assistant text when nothing else was written); thinking, tool,
+/// compaction, and unknown kinds are skipped — no invented rendering.
+fn wire_message_to_thread(message: &Value) -> Option<ThreadMessage> {
+    let kind = message.get("type").and_then(Value::as_str).or_else(|| {
+        message
+            .get("data")
+            .and_then(|data| data.get("type"))
+            .and_then(Value::as_str)
+    })?;
+    let role: &str = match kind {
+        "user" => "user",
+        "assistant" | "agent.response" | "narration" => "assistant",
+        _ => return None,
+    };
+    let text = message
+        .get("text")
+        .or_else(|| message.get("response"))
+        .or_else(|| message.get("delta"))
+        .or_else(|| {
+            message.get("data").and_then(|data| {
+                data.get("text")
+                    .or_else(|| data.get("response"))
+                    .or_else(|| data.get("delta"))
+            })
+        })
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_default();
+    let id = message
+        .get("id")
+        .or_else(|| message.get("data").and_then(|d| d.get("id")))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Some(ThreadMessage { role, text, id })
 }
