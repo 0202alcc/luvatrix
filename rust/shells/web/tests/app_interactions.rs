@@ -2560,3 +2560,182 @@ fn the_either_or_contract_holds_while_the_row_menu_is_open() {
     }
     assert_eq!(dot_rows.len(), 1, "agent-1 (running) still paints its dot");
 }
+
+// ── Projects slice 1: the scanned projects data layer ───────────────────────
+// The bridge's getProjectsPageData() output rides into the wasm state as a
+// JSON array — the same normalization the /projects flight scan produces
+// ({id, name, description, projectNumber, createdAt, updatedAt, imageUrl,
+// integration, members}); the compact compiled row renders the React table's
+// NAME and LAST-UPDATED columns, and the rest publishes for the detail
+// surface.
+
+fn projects_page_data() -> String {
+    r#"[
+        {"id": "p-1", "name": "Chestnut Hill Reservoir",
+         "description": "Dam retrofit scope documents",
+         "projectNumber": "1042",
+         "createdAt": "2026-11-02T10:00:00.000Z",
+         "updatedAt": "2026-12-14T03:14:00.000Z",
+         "imageUrl": null,
+         "integration": null,
+         "members": [
+            {"id": "u-1", "name": "Alec", "email": "alec@nomic.ai", "image": null,
+             "permission": "ADMIN"}
+         ]},
+        {"id": "p-2", "name": "Seismic survey 2026",
+         "description": null,
+         "projectNumber": null,
+         "createdAt": "2026-12-10T09:00:00.000Z",
+         "updatedAt": "2026-12-13T21:00:00.000Z",
+         "imageUrl": null,
+         "integration": "autodesk",
+         "members": []}
+    ]"#
+    .to_string()
+}
+
+#[test]
+fn projects_page_data_adopts_the_scanned_rows() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the scanned array adopts");
+    assert_eq!(adopted, 2);
+    let s = state(&mut d);
+    let projects = s["projects"].as_array().expect("the published projects array");
+    assert_eq!(projects.len(), 2, "every renderable row publishes");
+    assert_eq!(projects[0]["id"], "p-1");
+    assert_eq!(projects[0]["name"], "Chestnut Hill Reservoir");
+    assert_eq!(projects[0]["description"], "Dam retrofit scope documents");
+    assert_eq!(projects[0]["projectNumber"], "1042");
+    assert_eq!(projects[0]["integration"], Value::Null);
+    assert_eq!(projects[0]["updatedAt"], "2026-12-14T03:14:00.000Z");
+    assert_eq!(
+        projects[0]["memberCount"], 1,
+        "the member stack publishes as a count, not a payload"
+    );
+    assert_eq!(projects[1]["id"], "p-2");
+    assert_eq!(projects[1]["integration"], "autodesk");
+    assert_eq!(projects[1]["memberCount"], 0);
+    assert!(
+        projects[1]["description"].is_null(),
+        "a missing description stays absent, never an empty string"
+    );
+}
+
+#[test]
+fn projects_page_data_rides_the_relative_updated_stamp() {
+    // The compact row's stamp slot carries the React table's Last-updated
+    // column: the compiled relative-time stamp, computed from the scanned
+    // updatedAt (the sessions data layer's own rule).
+    let mut d = desktop();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    let s = state(&mut d);
+    let projects = s["projects"].as_array().unwrap();
+    assert_eq!(
+        projects[0]["updatedStamp"], "6m",
+        "03:14 against 03:20 reads 6m"
+    );
+    assert_eq!(
+        projects[1]["updatedStamp"], "6h",
+        "Dec 13 21:00 against Dec 14 03:20 reads 6h"
+    );
+}
+
+#[test]
+fn projects_page_data_skips_unrenderable_rows_and_keeps_the_rest() {
+    let mut d = desktop();
+    let json = r#"[
+        {"name": "No id", "updatedAt": "2026-12-13T21:00:00.000Z"},
+        {"id": "p-ok", "name": "Good row", "updatedAt": "2026-12-13T21:00:00.000Z"},
+        {"id": "", "name": "Blank id"},
+        {"id": "p-noname", "name": "  "},
+        {"id": "p-noupdate", "name": "No stamp"}
+    ]"#
+    .to_string();
+    let adopted = d
+        .apply_projects_page_data_native(&json, NOW_MS)
+        .expect("the array itself parses");
+    assert_eq!(
+        adopted, 2,
+        "a row without an id, a blank id, and a blank name never render"
+    );
+    let s = state(&mut d);
+    let projects = s["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 2);
+    assert_eq!(projects[0]["id"], "p-ok");
+    assert_eq!(
+        projects[1]["updatedStamp"], "",
+        "a row without updatedAt publishes an empty stamp"
+    );
+}
+
+#[test]
+fn projects_page_data_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    assert!(d.apply_projects_page_data_native("{ not json", NOW_MS).is_err());
+    assert!(
+        d.apply_projects_page_data_native(r#"{"projects": []}"#, NOW_MS)
+            .is_err()
+    );
+    let s = state(&mut d);
+    assert!(
+        s["projects"].as_array().unwrap().is_empty(),
+        "a rejected envelope adopts nothing"
+    );
+}
+
+#[test]
+fn projects_page_data_adopting_an_empty_list_clears_the_rows() {
+    let mut d = desktop();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the first scan adopts");
+    let adopted = d
+        .apply_projects_page_data_native("[]", NOW_MS)
+        .expect("an empty scan is a valid scan");
+    assert_eq!(adopted, 0);
+    let s = state(&mut d);
+    assert!(
+        s["projects"].as_array().unwrap().is_empty(),
+        "the fresh scan is the new truth: a deleted project leaves the list"
+    );
+}
+
+#[test]
+fn projects_page_data_leaves_the_at_rest_frame_untouched() {
+    // Projects slice 1: adopting the scanned rows is a DATA-layer change —
+    // until the projects surface paints, the at-rest frame must stay
+    // byte-identical on both frames (the same invariant the sessions and
+    // tags data layers pin).
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+            .as_array()
+            .unwrap()
+            .clone();
+        ix.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+            .expect("the scanned rows adopt");
+        let composed_frame = ix.compose(base.clone()).expect("compose at rest");
+        let after = composed_nodes(&composed_frame);
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "{frame}: no overlays and no surgery at rest with projects data present"
+        );
+        assert_eq!(ix.overlay_nodes_json(), "[]");
+        for (composed, base) in after.iter().zip(before.iter()) {
+            assert_eq!(
+                &canonical_node(composed),
+                &canonical_node(base),
+                "{frame}: every at-rest node is the base node unchanged"
+            );
+        }
+    }
+}

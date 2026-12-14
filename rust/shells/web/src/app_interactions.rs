@@ -527,6 +527,9 @@ pub struct AppInteractions {
     /// Round 7: the last committed rename (id, title) — the glue's one
     /// observable for the server call. Cleared by the next list adopt.
     rename_committed: Option<(String, String)>,
+    /// Projects slice 1: the scanned projects rows (the bridge's
+    /// getProjectsPageData() output), scanned order.
+    projects: Vec<ProjectRow>,
 }
 
 #[wasm_bindgen]
@@ -850,6 +853,34 @@ impl AppInteractions {
                     "subtitle": s.subtitle,
                 }))
                 .collect::<Vec<_>>(),
+            // Projects slice 1: the scanned projects rows (the compact
+            // row's name + relative stamp render; the rest publishes for
+            // the detail surface).
+            "projects": self
+                .projects
+                .iter()
+                .map(|p| {
+                    let mut row = json!({
+                        "id": p.id,
+                        "name": p.name,
+                        "updatedStamp": p.updated_stamp,
+                        "memberCount": p.member_count,
+                    });
+                    if let Some(description) = &p.description {
+                        row["description"] = Value::from(description.clone());
+                    }
+                    if let Some(number) = &p.project_number {
+                        row["projectNumber"] = Value::from(number.clone());
+                    }
+                    if let Some(updated_at) = &p.updated_at {
+                        row["updatedAt"] = Value::from(updated_at.clone());
+                    }
+                    if let Some(integration) = &p.integration {
+                        row["integration"] = Value::from(integration.clone());
+                    }
+                    row
+                })
+                .collect::<Vec<_>>(),
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
             "rowMenu": match &self.row_menu {
                 Some(menu) => json!({
@@ -1062,6 +1093,19 @@ impl AppInteractions {
     /// text + narration; thinking/tool skip). Returns the painted rows.
     pub fn apply_conversation(&mut self, conversation_json: String) -> Result<u32, JsValue> {
         self.apply_conversation_core(&conversation_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Projects slice 1: adopt the scanned projects rows (the bridge's
+    /// getProjectsPageData() output). The relative-updated stamp computes
+    /// at adopt time against the caller's now (the sessions data layer's
+    /// rule). Returns the renderable row count.
+    pub fn apply_projects_page_data(
+        &mut self,
+        projects_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_projects_page_data_core(&projects_json, now_ms)
             .map_err(|err| JsValue::from_str(&err))
     }
 
@@ -1395,6 +1439,7 @@ impl AppInteractions {
             row_menu: None,
             rename: None,
             rename_committed: None,
+            projects: Vec::new(),
         }
     }
 }
@@ -1421,6 +1466,16 @@ impl AppInteractions {
     /// The conversation envelope parse with plain error text.
     pub fn apply_conversation_native(&mut self, conversation_json: &str) -> Result<u32, String> {
         self.apply_conversation_core(conversation_json)
+    }
+
+    /// The projects-page parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_projects_page_data_native(
+        &mut self,
+        projects_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_projects_page_data_core(projects_json, now_ms)
     }
 }
 
@@ -1627,6 +1682,34 @@ impl AppInteractions {
         }
         self.thread = thread;
         Ok(painted)
+    }
+
+    /// The portable core behind `apply_projects_page_data` (String errors).
+    fn apply_projects_page_data_core(
+        &mut self,
+        projects_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        let parsed = parse_projects_page_data(projects_json)?;
+        let count = parsed.len() as u32;
+        self.projects = parsed
+            .into_iter()
+            .map(|row| ProjectRow {
+                id: row.id,
+                name: row.name,
+                description: row.description,
+                project_number: row.project_number,
+                updated_stamp: row
+                    .updated_at
+                    .as_deref()
+                    .map(|at| relative_time_from_ms(at, now_ms))
+                    .unwrap_or_default(),
+                updated_at: row.updated_at,
+                integration: row.integration,
+                member_count: row.member_count,
+            })
+            .collect();
+        Ok(count)
     }
 
     /// The portable core behind `apply_agent_list` (String errors).
@@ -3086,4 +3169,96 @@ fn wire_message_to_thread(message: &Value) -> Option<ThreadMessage> {
         .and_then(Value::as_str)
         .map(str::to_string);
     Some(ThreadMessage { role, text, id })
+}
+
+// ── Projects slice 1: the scanned projects data layer ───────────────────────
+// The /projects page server-renders the viewer's projects (ProjectsDataTable's
+// `projects` prop; no list action exists). The bridge's getProjectsPageData()
+// page scan rides the same normalized shape in: {id, name, description,
+// projectNumber, createdAt, updatedAt, imageUrl, integration, members}. The
+// compact compiled sidebar row renders the React table's NAME and LAST-UPDATED
+// columns (title + stamp slots); description, number, integration, and the
+// member stack's size publish for the detail surface.
+
+/// One scanned project row: the list's renderable state.
+#[derive(Clone)]
+struct ProjectRow {
+    id: String,
+    name: String,
+    description: Option<String>,
+    project_number: Option<String>,
+    updated_at: Option<String>,
+    /// The relative-time stamp computed from `updated_at` at adopt time
+    /// (the sessions data layer's own rule).
+    updated_stamp: String,
+    /// The integration slug (null = a native Nomic project).
+    integration: Option<String>,
+    member_count: usize,
+}
+
+fn parse_projects_page_data(json: &str) -> Result<Vec<ParsedProjectRow>, String> {
+    let value: Value =
+        serde_json::from_str(json).map_err(|err| format!("projects envelope: {err}"))?;
+    let rows = value
+        .as_array()
+        .ok_or_else(|| "projects envelope: not an array".to_string())?;
+    let parsed = rows
+        .iter()
+        .filter_map(|row| {
+            let id = row.get("id").and_then(Value::as_str)?;
+            if id.trim().is_empty() {
+                return None;
+            }
+            let name = row.get("name").and_then(Value::as_str)?;
+            if name.trim().is_empty() {
+                return None;
+            }
+            let description = row
+                .get("description")
+                .and_then(Value::as_str)
+                .filter(|d| !d.trim().is_empty())
+                .map(str::to_string);
+            let project_number = row
+                .get("projectNumber")
+                .and_then(Value::as_str)
+                .filter(|n| !n.trim().is_empty())
+                .map(str::to_string);
+            let updated_at = row
+                .get("updatedAt")
+                .and_then(Value::as_str)
+                .filter(|u| !u.trim().is_empty())
+                .map(str::to_string);
+            let integration = row
+                .get("integration")
+                .and_then(Value::as_str)
+                .filter(|i| !i.trim().is_empty())
+                .map(str::to_string);
+            let member_count = row
+                .get("members")
+                .and_then(Value::as_array)
+                .map(|members| members.len())
+                .unwrap_or(0);
+            Some(ParsedProjectRow {
+                id: id.to_string(),
+                name: name.to_string(),
+                description,
+                project_number,
+                updated_at,
+                integration,
+                member_count,
+            })
+        })
+        .collect();
+    Ok(parsed)
+}
+
+/// The parse's intermediate row (before the relative stamp exists).
+struct ParsedProjectRow {
+    id: String,
+    name: String,
+    description: Option<String>,
+    project_number: Option<String>,
+    updated_at: Option<String>,
+    integration: Option<String>,
+    member_count: usize,
 }
