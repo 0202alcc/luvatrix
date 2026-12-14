@@ -492,7 +492,13 @@ struct MoveNav {
 /// explorer instance; the list's rows stay put), the viewed destination,
 /// the create-folder capture, and the root it browses in.
 struct MovePicker {
-    file_id: String,
+    /// The carried files (React's fileIds[]): one for the row menu's Move,
+    /// the session's uploads for the delete flow's hand-off.
+    file_ids: Vec<String>,
+    /// The pending session-move request (the delete flow's hand-off): the
+    /// session whose uploads the bridge is fetching. Clears when the
+    /// uploads land (the pdfRequest rule — a failed fetch leaves it).
+    session_move: Option<(String, u64)>,
     nav: Option<MoveNav>,
     rows: Vec<DriveRow>,
     target: Option<DriveEntry>,
@@ -630,6 +636,7 @@ pub struct AppInteractions {
     move_projects: Vec<MoveProjectRoot>,
     move_root_menu: Option<(f64, f64)>,
     move_create_committed: Option<(String, String)>,
+    move_seq: u64,
     /// Drive slice 2: the last committed drive rename (file id, name) —
     /// the glue's one-shot observable for actions.renameFile. Consumed by
     /// the next submit; cleared by the next page adopt.
@@ -1799,8 +1806,11 @@ impl AppInteractions {
         // Drive slice 1: the drive area owns the compiled row region while
         // it is open — the sessions rows yield, and the drive list renders
         // through the same donors (the donors are the compiled rows
-        // themselves). The capture runs for the owning data.
-        let drive_area_owns_rows = self.drive_screen && self.spec.name == "desktop";
+        // themselves). The capture runs for the owning data (the move
+        // picker owns it too — the delete flow's hand-off opens it without
+        // the drive screen).
+        let drive_area_owns_rows =
+            (self.drive_screen || self.move_picker.is_some()) && self.spec.name == "desktop";
         let replace_sessions =
             !self.drive_screen && !self.sessions.is_empty() && self.spec.name == "desktop";
         let replace_rows = replace_sessions || drive_area_owns_rows;
@@ -1974,6 +1984,7 @@ impl AppInteractions {
             move_projects: Vec::new(),
             move_root_menu: None,
             move_create_committed: None,
+            move_seq: 0,
             pdf_request: None,
             pdf_seq: 0,
         }
@@ -2013,6 +2024,18 @@ impl AppInteractions {
     /// tests.
     pub fn request_pdf_native(&mut self, file_id: &str) -> Result<u32, String> {
         self.request_pdf_core(file_id)
+    }
+
+    /// The session-move hand-off with plain error text, for the native
+    /// error-path tests.
+    pub fn begin_session_move_native(&mut self, session_id: &str) -> Result<u32, String> {
+        self.begin_session_move_core(session_id)
+    }
+
+    /// The uploads fill with plain error text, for the native error-path
+    /// tests.
+    pub fn fill_move_session_uploads_native(&mut self, uploads_json: &str) -> Result<u32, String> {
+        self.fill_move_session_uploads_core(uploads_json)
     }
 
     /// The writable-projects parse with plain error text, for the native
@@ -2407,6 +2430,64 @@ impl AppInteractions {
         Ok(count)
     }
 
+    /// The portable core behind `begin_session_move` (String errors).
+    fn begin_session_move_core(&mut self, session_id: &str) -> Result<u32, String> {
+        let id = session_id.trim();
+        if id.is_empty() {
+            return Err("session move needs a session id".to_string());
+        }
+        self.move_seq += 1;
+        self.move_picker = Some(MovePicker {
+            file_ids: Vec::new(),
+            session_move: Some((id.to_string(), self.move_seq)),
+            nav: Some(MoveNav {
+                path: None,
+                id: Some("upload".to_string()),
+                project_id: None,
+                seq: 1,
+            }),
+            rows: Vec::new(),
+            target: None,
+            ancestors: Vec::new(),
+            creating: None,
+        });
+        self.drive_row_menu = None;
+        self.drive_rename = None;
+        self.drive_rename_committed = None;
+        self.last_action = format!("drive-move-session-open:{id}");
+        Ok(self.move_seq as u32)
+    }
+
+    /// The portable core behind `fill_move_session_uploads` (String
+    /// errors).
+    fn fill_move_session_uploads_core(&mut self, uploads_json: &str) -> Result<u32, String> {
+        let value: Value = serde_json::from_str(uploads_json)
+            .map_err(|err| format!("invalid uploads envelope: {err}"))?;
+        let rows = value
+            .as_array()
+            .ok_or_else(|| "uploads data is not an array".to_string())?;
+        let ids: Vec<String> = rows
+            .iter()
+            .filter_map(|row| {
+                let id = row
+                    .get("id")
+                    .or_else(|| row.get("fileId"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)?;
+                if id.is_empty() {
+                    return None;
+                }
+                Some(id.to_string())
+            })
+            .collect();
+        let count = ids.len() as u32;
+        if let Some(picker) = self.move_picker.as_mut() {
+            picker.file_ids = ids;
+            picker.session_move = None;
+        }
+        Ok(count)
+    }
+
     /// The portable core behind `apply_move_directory` (String errors) —
     /// the list's parse, feeding the picker's own page (a separate
     /// explorer instance; the list's rows stay put). A fresh page is the
@@ -2605,7 +2686,8 @@ impl AppInteractions {
     /// bridge's resolve lane.
     fn open_move_picker(&mut self, file_id: String) {
         self.move_picker = Some(MovePicker {
-            file_id,
+            file_ids: vec![file_id],
+            session_move: None,
             nav: Some(MoveNav {
                 path: None,
                 id: Some("upload".to_string()),
@@ -2621,6 +2703,29 @@ impl AppInteractions {
         self.drive_rename = None;
         self.drive_rename_committed = None;
         self.last_action = "drive-move-open".to_string();
+    }
+
+    /// Open the move picker for a SESSION's uploads (the Assistant area's
+    /// delete dialog handing off — React's delete-session dialog routing
+    /// the move choice to the Drive area's move-files surface). The
+    /// picker opens pending: the request publishes as
+    /// driveMove.sessionMove {sessionId, seq} (the pdfRequest seq
+    /// pattern — deliberately NOT a selection key), and the bridge fills
+    /// the carried files through the uploads lane. Returns the request's
+    /// seq.
+    pub fn begin_session_move(&mut self, session_id: String) -> Result<u32, JsValue> {
+        self.begin_session_move_core(&session_id)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Fill the pending session move with the session's uploads (the
+    /// bridge's getSessionUploads output). Returns the number of files
+    /// carried; rows without an id are skipped (an upload without its
+    /// identity is not one the dialog can move). A malformed envelope
+    /// adopts nothing and errors.
+    pub fn fill_move_session_uploads(&mut self, uploads_json: String) -> Result<u32, JsValue> {
+        self.fill_move_session_uploads_core(&uploads_json)
+            .map_err(|err| JsValue::from_str(&err))
     }
 
     /// The move picker's painted rows — the layout the paint and the tap
@@ -3202,20 +3307,26 @@ impl AppInteractions {
             }
             "Move here" => {
                 // React's destinationFolderId: the explicit selection,
-                // else the folder currently viewed in the picker.
+                // else the folder currently viewed in the picker. React's
+                // handleMove guard: nothing carried commits nothing (the
+                // button is inert with fileIds empty).
                 let Some(picker) = self.move_picker.as_ref() else {
                     return;
                 };
+                if picker.file_ids.is_empty() {
+                    self.last_action = "drive-move-blocked".to_string();
+                    return;
+                }
                 let destination = picker
                     .target
                     .as_ref()
                     .map(|target| target.id.clone())
                     .unwrap_or_default();
-                let file_id = picker.file_id.clone();
+                let file_ids = picker.file_ids.join(",");
                 self.move_picker = None;
                 self.move_root_menu = None;
                 self.move_create_committed = None;
-                self.last_action = format!("drive-move-commit:{file_id}:{destination}");
+                self.last_action = format!("drive-move-commit:{file_ids}:{destination}");
             }
             _ => {
                 // The trail crumbs sit between the root row and the page
@@ -3343,7 +3454,11 @@ impl AppInteractions {
             return Value::Null;
         };
         let mut json = json!({
-            "fileId": picker.file_id,
+            "files": picker
+                .file_ids
+                .iter()
+                .map(|id| Value::from(id.clone()))
+                .collect::<Vec<_>>(),
             "rows": picker
                 .rows
                 .iter()
@@ -3410,15 +3525,23 @@ impl AppInteractions {
         if let Some(draft) = &picker.creating {
             json["creating"] = Value::from(draft.clone());
         }
+        if let Some((session_id, seq)) = &picker.session_move {
+            json["sessionMove"] = json!({
+                "sessionId": session_id,
+                "seq": seq,
+            });
+        }
         json
     }
 
     /// The moved item's display name, from the list's own rows (the
-    /// picker carries only the id; the list is the name's source).
+    /// picker carries only the id; the list is the name's source). The
+    /// single-file case only — the plural title carries the count.
     fn drive_rows_picked_name(&self, picker: &MovePicker) -> Option<String> {
+        let file_id = picker.file_ids.first()?;
         self.drive_rows
             .iter()
-            .find(|row| row.id == picker.file_id)
+            .find(|row| row.id == file_id.as_str())
             .map(|row| row.name.clone())
     }
 
@@ -3937,9 +4060,13 @@ impl AppInteractions {
             self.move_picker.is_some() && self.spec.name == "desktop",
         ) {
             let title = match &self.move_picker {
-                Some(picker) => match self.drive_rows_picked_name(picker) {
-                    Some(name) => format!("Move {name} to folder"),
-                    None => "Move to folder".to_string(),
+                Some(picker) => match picker.file_ids.len() {
+                    0 => "Move to folder".to_string(),
+                    1 => match self.drive_rows_picked_name(picker) {
+                        Some(name) => format!("Move {name} to folder"),
+                        None => "Move file to folder".to_string(),
+                    },
+                    count => format!("Move {count} files to folder"),
                 },
                 None => "Move to folder".to_string(),
             };

@@ -4280,8 +4280,8 @@ fn the_row_menu_move_opens_the_picker_on_my_drive() {
         "the menu closes into the picker"
     );
     assert_eq!(
-        s["driveMove"]["fileId"], "f-up",
-        "the picker carries the item being moved"
+        s["driveMove"]["files"][0], "f-up",
+        "the picker carries the item being moved (React's fileIds[])"
     );
     // React's dialog opens on My Drive: the fetch trigger points at the
     // uploads root for the bridge to resolve.
@@ -4499,4 +4499,141 @@ fn the_move_picker_captures_a_new_folder_and_moves() {
         "the picker closes back into the drive list"
     );
     assert!(s["driveMove"].is_null());
+}
+
+// ── Drive slice 3: the assistant delete flow's Move hand-off ────────────────
+// The Assistant area's delete dialog (PR #444's round 13) emits
+// delete-continue:{sessionId}:move — React's delete-session dialog handing
+// the session's uploads to the Drive area's move-files dialog. The shell's
+// contract: the glue observes the intent, opens the move picker in its
+// session mode (the request publishing as driveMove.sessionMove — the
+// pdfRequest seq pattern), fetches the session's uploads through the same
+// getSessionUploads lane the delete check rides, and fills the picker's
+// carried files. React's MoveFilesDialog takes fileIds[]: the title reads
+// the plural grammar, and the commit moves every carried id.
+
+#[test]
+fn the_session_move_handoff_opens_the_pending_picker() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let seq = d
+        .begin_session_move_native("s-1")
+        .expect("the hand-off opens the picker");
+    assert_eq!(seq, 1);
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "drive-move");
+    assert_eq!(s["driveMove"]["sessionMove"]["sessionId"], "s-1");
+    assert_eq!(s["driveMove"]["sessionMove"]["seq"], 1);
+    assert_eq!(
+        s["driveMove"]["nav"]["id"], "upload",
+        "the picker browses from My Drive (React's dialog default) while the uploads fill"
+    );
+    assert_eq!(
+        s["driveMove"]["files"].as_array().unwrap().len(),
+        0,
+        "the carried files wait for the uploads lane"
+    );
+    // A second hand-off bumps the seq (the retrigger rule).
+    let seq = d.begin_session_move_native("s-1").expect("the re-handoff");
+    assert_eq!(seq, 2);
+}
+
+#[test]
+fn the_session_uploads_fill_the_picker_with_the_plural_title() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.begin_session_move_native("s-1")
+        .expect("the hand-off opens the picker");
+    let filled = d
+        .fill_move_session_uploads_native(
+            r#"[{"id": "f-a", "name": "A.pdf"}, {"id": "f-b", "name": "B.pdf"}]"#,
+        )
+        .expect("the uploads fill");
+    assert_eq!(filled, 2);
+    let s = state(&mut d);
+    assert!(
+        s["driveMove"]["sessionMove"].is_null(),
+        "the pending request clears when its files land (the pdfRequest rule)"
+    );
+    let files = s["driveMove"]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(
+        files[0], "f-a",
+        "the carried files publish as the ids React's fileIds[] carries"
+    );
+    // The paint: React's plural title grammar.
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Move 2 files to folder"),
+        "React's plural dialog title: {texts:?}"
+    );
+    // The Move-here commit carries every carried id (React's fileIds[]).
+    let slots = state(&mut d)["driveMovePage"].as_array().unwrap().clone();
+    let move_slot = slots
+        .iter()
+        .position(|row| row == "Move here")
+        .expect("the Move-here affordance is among the painted rows");
+    let (x, y) = row_point(&d, move_slot);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-move-commit:f-a,f-b:up-1",
+        "the multi-file commit carries the comma-joined ids (uuids carry no colons)"
+    );
+}
+
+#[test]
+fn the_uploads_fill_skips_idless_rows_and_a_single_upload_reads_singular() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.begin_session_move_native("s-1")
+        .expect("the hand-off opens the picker");
+    // A row without an id is not an upload the dialog can move.
+    let filled = d
+        .fill_move_session_uploads_native(r#"[{"name": "No id"}, {"id": "f-ok"}]"#)
+        .expect("the uploads parse");
+    assert_eq!(filled, 1, "the id-less row never rides the move");
+    assert_eq!(state(&mut d)["driveMove"]["files"][0], "f-ok");
+    // One carried file: React's singular title.
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Move file to folder"),
+        "React's singular dialog title: {texts:?}"
+    );
+}
+
+#[test]
+fn an_empty_carried_move_is_a_recorded_no_op() {
+    // React's handleMove: fileIds.length === 0 returns before the call —
+    // the button is inert with nothing carried.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.begin_session_move_native("s-1")
+        .expect("the hand-off opens the picker");
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+    let slots = state(&mut d)["driveMovePage"].as_array().unwrap().clone();
+    let move_slot = slots
+        .iter()
+        .position(|row| row == "Move here")
+        .expect("the Move-here affordance paints even while pending");
+    let (x, y) = row_point(&d, move_slot);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.executed(), 1, "the tap lands");
+    assert_eq!(
+        outcome.last_action(),
+        "drive-move-blocked",
+        "nothing commits with nothing carried (React's guard)"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "drive-move",
+        "the picker stays open (nothing moved, nothing deleted)"
+    );
 }

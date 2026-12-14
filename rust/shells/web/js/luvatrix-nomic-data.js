@@ -322,6 +322,7 @@ function wireCoreUse(interactions, presentComposed) {
     moveEnsure: null,
     moveCreate: null,
     moveCommit: null,
+    deleteMoveHandoff: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -687,6 +688,24 @@ function wireCoreUse(interactions, presentComposed) {
       const moveFileId = moveRest.slice(0, moveSeparator);
       const moveDestination = moveRest.slice(moveSeparator + 1);
       void driveMoveCommit(moveFileId, moveDestination, interactions, presentComposed);
+    }
+    // Drive slice 3: the Assistant delete flow's Move hand-off —
+    // delete-continue:{sessionId}:move hands the session's uploads to the
+    // Drive area's move-files surface (React's delete-session dialog
+    // routing the move choice there). The picker opens in its session
+    // mode and the uploads fill it through the same lane the delete
+    // check rides.
+    if (
+      lastAction.startsWith("delete-continue:") &&
+      lastAction.endsWith(":move") &&
+      lastAction !== seen.deleteMoveHandoff
+    ) {
+      seen.deleteMoveHandoff = lastAction;
+      void driveSessionMove(
+        lastAction.slice("delete-continue:".length, -":move".length),
+        interactions,
+        presentComposed,
+      );
     }
     // A pending followup flushes the moment the turn ends.
     const live =
@@ -1087,5 +1106,33 @@ async function driveMoveCommit(fileId, destination, interactions, presentCompose
     console.warn(`move failed: ${error}`);
     stats().errors += 1;
     refetchDriveDirectory(interactions, presentComposed);
+  }
+}
+
+/** The delete flow's Move hand-off: open the picker's session mode, then
+ * fetch the session's uploads through the same getSessionUploads lane the
+ * delete check rides and fill the carried files. A failed fetch leaves
+ * the picker pending (the request stays published — the pdfRequest
+ * rule). */
+async function driveSessionMove(sessionId, interactions, presentComposed) {
+  try {
+    interactions.begin_session_move(sessionId);
+    await presentComposed();
+    const actions = await loadServerActions();
+    if (!actions) {
+      stats().moveHandoffsSkipped = (stats().moveHandoffsSkipped ?? 0) + 1;
+      return;
+    }
+    const result = await actions.invoke("getSessionUploads", { sessionId });
+    if (result?.uploads) {
+      const filled = interactions.fill_move_session_uploads(
+        JSON.stringify(result.uploads),
+      );
+      stats().moveHandoffFiles = (stats().moveHandoffFiles ?? 0) + filled;
+      await presentComposed();
+    }
+  } catch (error) {
+    console.warn(`session move hand-off failed: ${error}`);
+    stats().errors += 1;
   }
 }

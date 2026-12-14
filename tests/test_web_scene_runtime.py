@@ -1368,3 +1368,25 @@ def test_data_bridge_carries_the_move_picker_lanes():
     assert re.search(
         r"moveFiles\([\s\S]{0,400}?refetchDriveDirectory", bridge
     ), "the move refetches the list so the moved item leaves it"
+
+
+def test_data_bridge_consumes_the_delete_flow_move_handoff():
+    """Drive slice 3: the Assistant delete dialog's Move choice hands off
+    through delete-continue:{sessionId}:move — the glue opens the move
+    picker's session mode, fetches the session's uploads through the same
+    getSessionUploads lane the delete check rides, and fills the carried
+    files (grep gate over the shipped source; the behavioral contracts
+    live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"delete-continue:[\s\S]{0,300}?driveSessionMove\(", bridge
+    ), "the hand-off intent's branch drives the session-move lane"
+    assert re.search(
+        r"async function driveSessionMove[\s\S]{0,300}?begin_session_move\(",
+        bridge,
+    ), "the lane opens the picker's session mode"
+    assert re.search(
+        r"getSessionUploads[\s\S]{0,400}?fill_move_session_uploads\(", bridge
+    ), "the session's uploads land in the picker"
