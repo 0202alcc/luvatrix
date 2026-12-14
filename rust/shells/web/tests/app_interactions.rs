@@ -2171,12 +2171,12 @@ fn row_menu_opens_on_a_long_pressed_rendered_row() {
         .iter()
         .filter_map(|o| o["label"].as_str())
         .collect();
-    // Round 8 grew the menu: Share and the pinned toggle joined the
-    // round-7 Rename/Delete base.
+    // Round 12: the menu is React's owner menu, in React's order — the
+    // pin toggle leads, then Share, Rename, Add to project, Delete.
     assert_eq!(
         options,
-        vec!["Rename", "Delete", "Share", "Pin"],
-        "the minimal row menu: Rename + Delete + Share + the pin toggle"
+        vec!["Pin", "Share", "Rename", "Add to project", "Delete"],
+        "React's owner menu, in React's order"
     );
 
     // The menu paints: a small card (shadow + white rounded rect) with
@@ -3515,4 +3515,181 @@ fn the_footer_paints_react_s_one_row_and_splits_its_tap() {
         "the lone band's left zone shows more"
     );
     assert_eq!(state(&mut d)["pinsShown"], 10);
+}
+
+// ── Round 12 (LUV-119 continuation): the row menu is React's owner menu ─────
+// Standing rule (Alec): React features aren't deferred unless truly
+// blocked — build them as test-first slices, matching React exactly.
+// React's SessionActionMenu (owner view) is, in order: Pin (or Unpin),
+// Share, Rename, Add to project (a submenu of the viewer's writable
+// projects), Delete. The shell had Rename/Delete/Share/Pin in its own
+// order and no Add-to-project at all. The home surface's sessions are
+// never in a project (React's own global history is projectId-scoped
+// out), so the "No Project" row never applies here; zero writable
+// projects renders the disabled "No projects available" row, exactly
+// React's copy.
+
+#[test]
+fn the_row_menu_carries_react_s_owner_order() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    // An unpinned row's menu, in React's owner order.
+    let (x, y) = row_point(&d, 1);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let options: Vec<String> = state(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|o| o["label"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(
+        options,
+        vec![
+            "Pin".to_string(),
+            "Share".to_string(),
+            "Rename".to_string(),
+            "Add to project".to_string(),
+            "Delete".to_string()
+        ],
+        "React's owner menu, in React's order"
+    );
+
+    // A pinned row leads with Unpin (the same toggle, React's order).
+    let pins = r#"[{"itemType": "session", "itemId": "agent-2", "title": "Seismic survey digest", "sessionStatus": "finished", "updatedAt": "2026-12-14T02:10:00.000Z"}]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 1);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let options: Vec<String> = state(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|o| o["label"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(
+        options.first(),
+        Some(&"Unpin".to_string()),
+        "the pinned row's menu leads with Unpin"
+    );
+}
+
+#[test]
+fn add_to_project_opens_the_project_card_with_the_adopted_rows() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    assert_eq!(
+        d.apply_writable_projects(
+            r#"[{"id": "p-1", "name": "Skunkworks"}, {"id": "p-2", "name": "Atlas"}]"#.to_string()
+        ),
+        2,
+        "both writable projects adopt"
+    );
+
+    // Open the row menu and choose Add to project: the project card
+    // opens on the menu's session, listing the adopted rows in their
+    // served order.
+    let (x, y) = row_point(&d, 1);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let option = state(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Add to project")
+        .cloned()
+        .expect("Add to project is published with its rect");
+    let outcome = d.tap(
+        option["x"].as_f64().unwrap() + 10.0,
+        option["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["rowMenu"], Value::Null, "the row menu closed into the card");
+    let card = &s["projectMenu"];
+    assert_eq!(card["sessionId"], "agent-2", "the card carries the row's session");
+    let rows = card["options"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["id"], "p-1");
+    assert_eq!(rows[0]["name"], "Skunkworks");
+    assert_eq!(rows[0]["current"], false, "home sessions are never in a project");
+    assert_eq!(rows[0]["disabled"], false);
+    assert_eq!(rows[1]["name"], "Atlas");
+
+    // The card paints the project names in the menu card idiom, above
+    // the rows band.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    for name in ["Skunkworks", "Atlas"] {
+        let painted = styled_text_nodes(&nodes, name);
+        assert_eq!(painted.len(), 1, "`{name}` paints once");
+        assert!(
+            painted[0]["z_index"].as_i64().unwrap_or(0) > 9043,
+            "the card paints above the rows band"
+        );
+    }
+    assert!(
+        !node_texts(&nodes).iter().any(|t| t == "No Project"),
+        "the No Project row never applies on the home surface"
+    );
+
+    // Selecting a project row emits the move intent and closes the card.
+    let rect = state(&mut d)["projectMenu"]["options"][0].clone();
+    let outcome = d.tap(
+        rect["x"].as_f64().unwrap() + 10.0,
+        rect["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "move-select:agent-2:p-1");
+    assert_eq!(s["projectMenu"], Value::Null, "the card closed on selection");
+}
+
+#[test]
+fn the_project_card_fails_closed_on_empty_and_garbage() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    // Garbage adopts nothing and leaves any prior list intact.
+    assert_eq!(d.apply_writable_projects("not json".to_string()), 0);
+    assert_eq!(d.apply_writable_projects("{}".to_string()), 0);
+
+    // Zero writable projects: React's exact disabled placeholder row.
+    let (x, y) = row_point(&d, 0);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let option = state(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Add to project")
+        .cloned()
+        .expect("Add to project is published");
+    d.tap(
+        option["x"].as_f64().unwrap() + 10.0,
+        option["y"].as_f64().unwrap() + 10.0,
+    );
+    let s = state(&mut d);
+    let rows = s["projectMenu"]["options"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "the placeholder row is the only row");
+    assert_eq!(rows[0]["name"], "No projects available");
+    assert_eq!(rows[0]["disabled"], true, "React's placeholder is disabled");
+
+    // A tap on the disabled row emits nothing and keeps the card open.
+    let rect = rows[0].clone();
+    let before = state(&mut d)["lastAction"].clone();
+    d.tap(
+        rect["x"].as_f64().unwrap() + 10.0,
+        rect["y"].as_f64().unwrap() + 10.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["lastAction"], before,
+        "a disabled row emits no intent"
+    );
+    assert!(
+        !s["projectMenu"].is_null(),
+        "the card stays open on a disabled row"
+    );
 }
