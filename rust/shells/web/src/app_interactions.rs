@@ -493,7 +493,28 @@ struct RenameEdit {
 
 /// The row menu's base options, in paint order. Round 8 appends Share and
 /// Pin/Unpin dynamically (the pinned set decides Pin vs Unpin).
-const ROW_MENU_BASE_OPTIONS: &[&str] = &["Rename", "Delete", "Share"];
+const ROW_MENU_BASE_OPTIONS: &[&str] = &["Share", "Rename", "Add to project", "Delete"];
+
+/// Round 12: the Add-to-project card — the row menu's submenu (React's
+/// MoveToProjectMenu): the viewer's writable projects, each row its
+/// name; the current project's row is disabled and checked. The home
+/// surface's sessions are never in a project (React's global history is
+/// projectId-scoped out), so `current` stays false here and the
+/// "No Project" row never applies.
+#[derive(Clone)]
+struct ProjectOption {
+    id: String,
+    name: String,
+    current: bool,
+    disabled: bool,
+}
+
+#[derive(Clone)]
+struct ProjectMenu {
+    session_id: String,
+    options: Vec<ProjectOption>,
+    anchor: (f64, f64),
+}
 
 /// Round 8: the open chat share menu — the presets the Share dialog
 /// offers, gated by `canCollaborate` (the write levels). The label
@@ -591,6 +612,11 @@ pub struct AppInteractions {
     /// Round 10: how many pins the pinned section shows (the page size
     /// is five; Show more reveals the next five, Show less collapses).
     pins_shown: usize,
+    /// Round 12: the viewer's writable projects (getWritableProjects) —
+    /// the Add-to-project card's rows, in their served order.
+    writable_projects: Vec<ProjectOption>,
+    /// Round 12: the open Add-to-project card (the row menu's submenu).
+    project_menu: Option<ProjectMenu>,
     /// Round 11: the pagination footer's tap zones, captured at the last
     /// compose (the paint owns the geometry; taps follow it): the Show
     /// more zone and the Show less zone, each (x, y, w, h) in frame
@@ -736,6 +762,24 @@ impl AppInteractions {
                 return self.outcome(1);
             }
         }
+        // Round 12: the open project card routes like the row menu — an
+        // option hit executes (a disabled row emits nothing and keeps
+        // the card open), an outside tap closes and keeps going.
+        if self.project_menu.is_some() {
+            if let Some(option) = self.project_menu_option_at(x, y) {
+                if !option.disabled {
+                    let session_id = self
+                        .project_menu
+                        .take()
+                        .map(|menu| menu.session_id)
+                        .unwrap_or_default();
+                    self.last_action = format!("move-select:{}:{}", session_id, option.id);
+                }
+                return self.outcome(1);
+            }
+            self.project_menu = None;
+            dismissed = true;
+        }
         for (index, control) in self.spec.controls.iter().enumerate() {
             if !self.control_active(index) || !self.contains(control, x, y) {
                 continue;
@@ -856,6 +900,9 @@ impl AppInteractions {
             self.cancel_rename();
             return self.outcome(1);
         }
+        // Round 12: a long-press dismisses the open project card first —
+        // one gesture, one menu (React closes the submenu likewise).
+        self.project_menu = None;
         if self.row_menu.is_some() {
             if let Some(option) = self.row_menu_option_at(x, y) {
                 self.execute_row_menu_option(&option);
@@ -1000,6 +1047,57 @@ impl AppInteractions {
         let count = parsed.len() as u32;
         self.pins = parsed;
         count
+    }
+
+    /// Round 12 — adopt `getWritableProjects`
+    /// (`[{id, name, rootFolderFileId}]`) — the Add-to-project card's
+    /// rows, in their served order. Returns the adopted count;
+    /// fail-closed: garbage adopts nothing and leaves the list intact.
+    pub fn apply_writable_projects(&mut self, projects_json: String) -> u32 {
+        let Ok(items) = serde_json::from_str::<Value>(&projects_json) else {
+            return 0;
+        };
+        let Some(array) = items.as_array() else {
+            return 0;
+        };
+        let parsed: Vec<ProjectOption> = array
+            .iter()
+            .filter_map(|item| {
+                let id = item.get("id")?.as_str()?.trim().to_string();
+                if id.is_empty() {
+                    return None;
+                }
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| id.clone());
+                Some(ProjectOption {
+                    id,
+                    name,
+                    current: false,
+                    disabled: false,
+                })
+            })
+            .collect();
+        let count = parsed.len() as u32;
+        self.writable_projects = parsed;
+        count
+    }
+
+    /// The Add-to-project card's options: the adopted writable projects;
+    /// none adopted renders React's exact disabled placeholder row.
+    fn project_menu_options(&self) -> Vec<ProjectOption> {
+        if self.writable_projects.is_empty() {
+            return vec![ProjectOption {
+                id: String::new(),
+                name: "No projects available".to_string(),
+                current: false,
+                disabled: true,
+            }];
+        }
+        self.writable_projects.clone()
     }
 
     /// Flag 3 — store the server-provided model picker rows
@@ -1321,6 +1419,15 @@ impl AppInteractions {
                 Some(menu) => json!({
                     "sessionId": menu.session_id,
                     "options": self.row_menu_options_json(),
+                }),
+                None => Value::Null,
+            },
+            // Round 12: the Add-to-project card — the row menu's
+            // submenu over the adopted writable projects.
+            "projectMenu": match &self.project_menu {
+                Some(menu) => json!({
+                    "sessionId": menu.session_id,
+                    "options": self.project_menu_options_json(),
                 }),
                 None => Value::Null,
             },
@@ -1880,6 +1987,8 @@ impl AppInteractions {
             pins_shown: PINS_PAGE_SIZE,
             footer_more_rect: None,
             footer_less_rect: None,
+            writable_projects: Vec::new(),
+            project_menu: None,
             model_options: None,
             selected_model: "auto".to_string(),
             share_menu: None,
@@ -2073,7 +2182,10 @@ impl AppInteractions {
         };
         let Some((origin, painted_pitch)) = self.painted_rows_grid() else {
             let index = ((y - control.y) / pitch).floor() as usize;
-            return (index < self.sessions.len()).then_some(index);
+            // The fallback grid indexes the past rows; the combined rows
+            // list puts every pin ahead of them, so the combined index
+            // carries the pin offset (combined_row_id reads this space).
+            return (index < self.sessions.len()).then_some(self.pins.len() + index);
         };
         let y_rel = y - origin;
         if y_rel < 0.0 {
@@ -2121,22 +2233,24 @@ impl AppInteractions {
         (x, y, width, height)
     }
 
-    /// Round 8: the row menu's options — the Rename/Delete base, Share,
-    /// then Pin or Unpin by the pinned set.
+    /// Round 12: the row menu's options — React's owner menu, in React's
+    /// order: the pin toggle leads, then Share, Rename, Add to project,
+    /// Delete.
     fn row_menu_options(&self) -> Vec<String> {
-        let mut options: Vec<String> = ROW_MENU_BASE_OPTIONS
-            .iter()
-            .map(|option| option.to_string())
-            .collect();
-        let Some(menu) = &self.row_menu else {
-            return options;
-        };
-        let pinned = self.pins.iter().any(|pin| pin.id == menu.session_id);
-        options.push(if pinned {
-            "Unpin".to_string()
-        } else {
-            "Pin".to_string()
-        });
+        let mut options: Vec<String> = Vec::new();
+        if let Some(menu) = &self.row_menu {
+            let pinned = self.pins.iter().any(|pin| pin.id == menu.session_id);
+            options.push(if pinned {
+                "Unpin".to_string()
+            } else {
+                "Pin".to_string()
+            });
+        }
+        options.extend(
+            ROW_MENU_BASE_OPTIONS
+                .iter()
+                .map(|option| option.to_string()),
+        );
         options
     }
 
@@ -2279,6 +2393,82 @@ impl AppInteractions {
             .collect()
     }
 
+    /// The Add-to-project card's rect — the row menu's card idiom,
+    /// anchored where the menu was, clamped in frame (and inside the
+    /// sidebar's width band on desktop).
+    fn project_menu_box(&self) -> (f64, f64, f64, f64) {
+        let width = 180.0;
+        let height = self
+            .project_menu
+            .as_ref()
+            .map(|menu| menu.options.len() as f64 * MENU_ROW_HEIGHT + 12.0)
+            .unwrap_or(64.0);
+        let sidebar = self.spec.sidebar_width;
+        let max_x = if sidebar > 0.0 {
+            (sidebar - width - 8.0).max(8.0)
+        } else {
+            (self.spec.width - width - 8.0).max(8.0)
+        };
+        let Some(menu) = &self.project_menu else {
+            return (0.0, 0.0, width, height);
+        };
+        let x = menu.anchor.0.clamp(8.0, max_x);
+        let y = menu
+            .anchor
+            .1
+            .clamp(8.0, (self.spec.height - height - 8.0).max(8.0));
+        (x, y, width, height)
+    }
+
+    /// The card's option rows with their rects (frame coordinates).
+    fn project_menu_option_rects(&self) -> Vec<(ProjectOption, f64, f64, f64, f64)> {
+        let (bx, by, bw, _) = self.project_menu_box();
+        let options = self
+            .project_menu
+            .as_ref()
+            .map(|menu| menu.options.clone())
+            .unwrap_or_default();
+        options
+            .into_iter()
+            .enumerate()
+            .map(|(i, option)| {
+                (
+                    option,
+                    bx,
+                    by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    bw,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
+    }
+
+    fn project_menu_option_at(&self, x: f64, y: f64) -> Option<ProjectOption> {
+        self.project_menu_option_rects()
+            .into_iter()
+            .find(|(_, ox, oy, ow, oh)| x >= *ox && x <= ox + ow && y >= *oy && y <= oy + oh)
+            .map(|(option, _, _, _, _)| option)
+    }
+
+    /// The card's options with rects, for ui_state (harness clicks).
+    fn project_menu_options_json(&self) -> Vec<Value> {
+        self.project_menu_option_rects()
+            .into_iter()
+            .map(|(option, x, y, w, h)| {
+                json!({
+                    "id": option.id,
+                    "name": option.name,
+                    "current": option.current,
+                    "disabled": option.disabled,
+                    "x": x,
+                    "y": y,
+                    "width": w,
+                    "height": h,
+                })
+            })
+            .collect()
+    }
+
     /// Execute one row menu option: Rename opens the inline edit seeded
     /// with the row's current title; Delete emits the delete intent (the
     /// row stays until the authoritative refetch repaints — a failed
@@ -2321,6 +2511,17 @@ impl AppInteractions {
             }
             "Share" => {
                 self.last_action = format!("row-menu-select:{id}:Share");
+            }
+            "Add to project" => {
+                // Round 12: the row menu closes into the project card —
+                // the adopted writable projects (or React's disabled
+                // placeholder when none).
+                self.project_menu = Some(ProjectMenu {
+                    session_id: id.clone(),
+                    options: self.project_menu_options(),
+                    anchor: menu.anchor,
+                });
+                self.last_action = format!("row-menu-select:{id}:Add to project");
             }
             "Pin" | "Unpin" => {
                 self.last_action = format!("row-menu-select:{id}:{option}");
@@ -3466,6 +3667,52 @@ impl AppInteractions {
                         Z_OVERLAY + 73,
                     ));
                 }
+            }
+        }
+
+        // Round 12: the Add-to-project card — the row menu's card idiom
+        // over the adopted writable projects (or React's disabled
+        // placeholder); the topmost menu band.
+        if self.project_menu.is_some() {
+            let (bx, by, bw, bh) = self.project_menu_box();
+            nodes.push(SceneNode::Shadow {
+                x: bx,
+                y: by,
+                width: bw,
+                height: bh,
+                radius: 10.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: Z_OVERLAY + 75,
+            });
+            nodes.push(rounded(
+                bx,
+                by,
+                bw,
+                bh,
+                10.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_OVERLAY + 76,
+            ));
+            for (option, ox, oy, ow, _) in self.project_menu_option_rects() {
+                nodes.push(text_node(
+                    &option.name,
+                    ox + 16.0,
+                    oy + 7.0,
+                    BUBBLE_FONT,
+                    if option.disabled {
+                        COLOR_MUTED
+                    } else {
+                        COLOR_TEXT
+                    },
+                    Z_OVERLAY + 77,
+                    Some(ow - 32.0),
+                ));
             }
         }
 

@@ -351,6 +351,15 @@ async function wireFlags(interactions, presentComposed) {
     // No picker options this deploy — the compiled demo rows stay.
     stats().errors += 1;
   }
+  // Round 12: the Add-to-project card's rows — getWritableProjects
+  // (React loads them through its project-list provider; the card opens
+  // later from the row menu, so no re-present rides this).
+  try {
+    const projects = await actions.invoke("getWritableProjects", {});
+    interactions.apply_writable_projects(JSON.stringify(projects ?? []));
+  } catch {
+    stats().errors += 1;
+  }
   await refreshInteractive(interactions, presentComposed);
 }
 
@@ -376,6 +385,7 @@ function wireCoreUse(interactions, presentComposed) {
     share: null,
     searchSelect: null,
     searchQuery: null,
+    moveSelect: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -776,6 +786,31 @@ function wireCoreUse(interactions, presentComposed) {
         .catch(() => {
           stats().errors += 1;
         });
+      return;
+    }
+    // Round 12: the Add-to-project card's selection — moveAssistantSession,
+    // then the authoritative refreshes (the moved chat leaves the home
+    // list; React drives the same sidebar refresh).
+    if (lastAction.startsWith("move-select:") && lastAction !== seen.moveSelect) {
+      seen.moveSelect = lastAction;
+      const parts = lastAction.split(":"); // move-select <sessionId> <projectId>
+      const sessionId = parts[1];
+      const projectId = parts[2] === "null" ? null : parts.slice(2).join(":");
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions) {
+          stats().movesSkipped = (stats().movesSkipped ?? 0) + 1;
+          return;
+        }
+        try {
+          await actions.invoke("moveAssistantSession", { sessionId, projectId });
+          stats().movesOk = (stats().movesOk ?? 0) + 1;
+          await refreshInteractive(interactions, presentComposed);
+          void fetchAgentList(interactions, presentComposed);
+        } catch {
+          stats().errors += 1;
+        }
+      })();
       return;
     }
     // Round 7: the rename commit — the row already adopted the title

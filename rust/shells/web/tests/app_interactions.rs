@@ -2698,9 +2698,12 @@ fn the_row_menu_offers_pin_and_share_alongside_rename_and_delete() {
         .iter()
         .map(|o| o["label"].as_str().unwrap_or("").to_string())
         .collect();
-    assert_eq!(labels, vec!["Rename", "Delete", "Share", "Pin"]);
+    assert_eq!(
+        labels,
+        vec!["Pin", "Share", "Rename", "Add to project", "Delete"]
+    );
 
-    // A pinned row flips its last option to Unpin.
+    // A pinned row flips its FIRST option to Unpin.
     let pins = r#"[{"itemType": "session", "itemId": "agent-1", "title": "Draft the quarterly report", "sessionStatus": "running", "updatedAt": "2026-12-14T03:18:53.585Z"}]"#;
     assert_eq!(d.apply_pins(pins.to_string()), 1);
     let (x, y) = row_point(&d, 0);
@@ -2711,7 +2714,10 @@ fn the_row_menu_offers_pin_and_share_alongside_rename_and_delete() {
         .iter()
         .map(|o| o["label"].as_str().unwrap_or("").to_string())
         .collect();
-    assert_eq!(labels, vec!["Rename", "Delete", "Share", "Unpin"]);
+    assert_eq!(
+        labels,
+        vec!["Unpin", "Share", "Rename", "Add to project", "Delete"]
+    );
 
     // Selecting Pin / Unpin emits the intent.
     let s = state(&mut d);
@@ -3606,14 +3612,24 @@ fn add_to_project_opens_the_project_card_with_the_adopted_rows() {
     );
     assert_eq!(outcome.executed(), 1);
     let s = state(&mut d);
-    assert_eq!(s["rowMenu"], Value::Null, "the row menu closed into the card");
+    assert_eq!(
+        s["rowMenu"],
+        Value::Null,
+        "the row menu closed into the card"
+    );
     let card = &s["projectMenu"];
-    assert_eq!(card["sessionId"], "agent-2", "the card carries the row's session");
+    assert_eq!(
+        card["sessionId"], "agent-2",
+        "the card carries the row's session"
+    );
     let rows = card["options"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["id"], "p-1");
     assert_eq!(rows[0]["name"], "Skunkworks");
-    assert_eq!(rows[0]["current"], false, "home sessions are never in a project");
+    assert_eq!(
+        rows[0]["current"], false,
+        "home sessions are never in a project"
+    );
     assert_eq!(rows[0]["disabled"], false);
     assert_eq!(rows[1]["name"], "Atlas");
 
@@ -3642,7 +3658,11 @@ fn add_to_project_opens_the_project_card_with_the_adopted_rows() {
     assert_eq!(outcome.executed(), 1);
     let s = state(&mut d);
     assert_eq!(s["lastAction"], "move-select:agent-2:p-1");
-    assert_eq!(s["projectMenu"], Value::Null, "the card closed on selection");
+    assert_eq!(
+        s["projectMenu"],
+        Value::Null,
+        "the card closed on selection"
+    );
 }
 
 #[test]
@@ -3684,10 +3704,7 @@ fn the_project_card_fails_closed_on_empty_and_garbage() {
         rect["y"].as_f64().unwrap() + 10.0,
     );
     let s = state(&mut d);
-    assert_eq!(
-        s["lastAction"], before,
-        "a disabled row emits no intent"
-    );
+    assert_eq!(s["lastAction"], before, "a disabled row emits no intent");
     assert!(
         !s["projectMenu"].is_null(),
         "the card stays open on a disabled row"
