@@ -862,14 +862,22 @@ impl AppInteractions {
             "tags": self
                 .tags
                 .iter()
-                .map(|t| json!({
-                    "id": t.id,
-                    "name": t.name,
-                    "namespace": t.namespace,
-                    "fileCount": t.file_count,
-                    "createdAt": t.created_at,
-                    "modifiedAt": t.modified_at,
-                }))
+                .map(|t| {
+                    let mut row = json!({
+                        "id": t.id,
+                        "name": t.name,
+                        "namespace": t.namespace,
+                        "fileCount": t.file_count,
+                        "createdAt": t.created_at,
+                        "modifiedAt": t.modified_at,
+                    });
+                    // The indexed flag publishes only when the shape
+                    // carried it — absence stays absence.
+                    if let Some(indexed) = t.indexed {
+                        row["indexed"] = Value::from(indexed);
+                    }
+                    row
+                })
                 .collect::<Vec<_>>(),
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
             "rowMenu": match &self.row_menu {
@@ -1710,6 +1718,7 @@ impl AppInteractions {
                 name: tag.name,
                 namespace: tag.namespace,
                 file_count: tag.file_count,
+                indexed: tag.indexed,
                 created_at: tag.created_at,
                 modified_at: tag.modified_at,
             })
@@ -2784,25 +2793,30 @@ struct ParsedAgent {
     updated_at: Option<String>,
 }
 
-/// One adopted tags-page row — the bridge's `getTagsPageData()` output
-/// shape ({id, name, namespace, fileCount, createdAt, modifiedAt}); the
-/// fileCount is the /tags flight scan's `_count.files`, so 0 is data.
+/// One adopted tags-page row — the bridge's tags-list shape
+/// ({id, name, namespace, fileCount, [indexed], createdAt,
+/// modifiedAt}); the fileCount is the /tags flight scan's
+/// `_count.files`, so 0 is data. `indexed` rides only the action
+/// shape (getTags) — the page scan carries no flag, and absence stays
+/// absence.
 struct ParsedTag {
     id: String,
     name: String,
     namespace: String,
     file_count: i64,
+    indexed: Option<bool>,
     created_at: Option<String>,
     modified_at: Option<String>,
 }
 
-/// The stored tags-page row (the paint layer may derive display fields —
+/// The stored tags-page row (the paint layer derives display fields —
 /// a formatted date, an indexed badge — without touching the parser).
 struct TagRow {
     id: String,
     name: String,
     namespace: String,
     file_count: i64,
+    indexed: Option<bool>,
     created_at: Option<String>,
     modified_at: Option<String>,
 }
@@ -2844,6 +2858,7 @@ fn parse_tags_page_data(json: &str) -> Result<Vec<ParsedTag>, String> {
                 .unwrap_or("user")
                 .to_string(),
             file_count,
+            indexed: row.get("indexed").and_then(Value::as_bool),
             created_at: row
                 .get("createdAt")
                 .and_then(Value::as_str)

@@ -2787,3 +2787,39 @@ fn a_new_session_leaves_the_tags_screen() {
     assert_eq!(tap(&mut d, "new-session"), "select:new-session");
     assert_eq!(state(&mut d)["screen"], "chat");
 }
+
+#[test]
+fn tags_page_data_adopts_the_indexed_flag_when_the_action_shape_carries_it() {
+    // The listTags action's shape (the bridge's getTags()) carries the
+    // indexed flag; the /tags page scan's shape does not — both adopt,
+    // and the flag publishes only when present.
+    let mut d = desktop();
+    let json = r#"[
+        {"id": "t-1", "name": "Sites", "namespace": "user",
+         "fileCount": 7, "indexed": true,
+         "createdAt": "2026-12-01T10:00:00.000Z",
+         "modifiedAt": "2026-12-02T11:00:00.000Z"},
+        {"id": "t-2", "name": "Empty tag", "namespace": "user",
+         "fileCount": 0, "indexed": false,
+         "createdAt": "2026-12-03T09:00:00.000Z",
+         "modifiedAt": "2026-12-03T09:30:00.000Z"}
+    ]"#
+    .to_string();
+    d.apply_tags_page_data_native(&json)
+        .expect("the action shape adopts");
+    let tags = state(&mut d)["tags"].as_array().unwrap().clone();
+    assert_eq!(tags[0]["indexed"], true);
+    assert_eq!(tags[1]["indexed"], false);
+
+    // The page-scan shape (no indexed key) publishes no flag — the key
+    // is absent, never a guessed false.
+    let mut m = mobile();
+    m.apply_tags_page_data_native(&tags_page_data())
+        .expect("the scan shape adopts");
+    let tags = state(&mut m)["tags"].as_array().unwrap().clone();
+    assert!(
+        tags[0].get("indexed").is_none(),
+        "no indexed key in, no indexed key out: {:?}",
+        tags[0]
+    );
+}
