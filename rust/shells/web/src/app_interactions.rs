@@ -525,10 +525,13 @@ struct PdfDocument {
 // the pane docks), so no escalation was needed.
 
 /// The React pane's header band: h-9 (36px) with px-3 (12px) side
-/// insets; its actions are size-sm (32px) controls 8px apart.
+/// insets; its actions are size-sm (32px) controls 8px apart; the page
+/// navigation's step buttons are the React ghost icons' size-7 (28px).
 const PDF_HEADER_H: f64 = 36.0;
 const PDF_HEADER_INSET: f64 = 12.0;
 const PDF_ACTION_GAP: f64 = 8.0;
+const PDF_NAV_BTN: f64 = 28.0;
+const PDF_NAV_GAP: f64 = 4.0;
 /// The viewport's top inset under the header (React's pt-12) and the
 /// 16px side padding (px-4).
 const PDF_VIEWPORT_TOP: f64 = 48.0;
@@ -545,18 +548,17 @@ const PDF_CLOSE_W: f64 = 88.0;
 const PDF_BUTTON_H: f64 = 32.0;
 const PDF_OPEN_VIEWER_LABEL: &str = "Open full viewer";
 const PDF_CLOSE_LABEL: &str = "Close";
-/// The header's center page indicator rides only panes wide enough for
-/// the React grid's three columns to coexist; a narrow pane squeezes it
-/// out (the name truncates and the actions keep the right edge).
-const PDF_INDICATOR_MIN_W: f64 = 720.0;
 
 /// The open pages panel's geometry: the panel rect, the header's content
-/// row, and the two affordance rects. The paint and the tap hit-testing
-/// share this one layout; the page cards come from the stack helper.
+/// row, the two affordance rects, and the page navigation's step rects.
+/// The paint and the tap hit-testing share this one layout; the page
+/// cards come from the stack helper.
 struct PdfLayout {
     panel: (f64, f64, f64, f64),
     link: (f64, f64, f64, f64),
     close: (f64, f64, f64, f64),
+    prev: (f64, f64, f64, f64),
+    next: (f64, f64, f64, f64),
 }
 
 /// One stacked page card in frame coordinates: (page, x, y, width,
@@ -774,6 +776,12 @@ impl AppInteractions {
                     if hits(layout.close) {
                         return self.close_pdf();
                     }
+                    if hits(layout.prev) {
+                        return self.pdf_step_tap(-1);
+                    }
+                    if hits(layout.next) {
+                        return self.pdf_step_tap(1);
+                    }
                     return self.outcome(0);
                 }
             }
@@ -950,6 +958,8 @@ impl AppInteractions {
     /// expand affordance, and every control's effective rect).
     pub fn ui_state_json(&mut self) -> String {
         let bubbles = self.thread_bubbles();
+        let pdf_scroll_value = self.pdf_scroll;
+        let pdf_current_page_value = self.pdf_current_page();
         let mut selection = Map::new();
         for (key, value) in &self.selection {
             selection.insert(key.clone(), value.clone());
@@ -1012,8 +1022,8 @@ impl AppInteractions {
                     "pageCount": pdf.page_count,
                     "view": pdf.view,
                     "open": pdf.open,
-                    "scroll": self.pdf_scroll,
-                    "currentPage": self.pdf_current_page(),
+                    "scroll": pdf_scroll_value,
+                    "currentPage": pdf_current_page_value,
                     "pages": pdf
                         .pages
                         .iter()
@@ -2189,17 +2199,16 @@ impl AppInteractions {
         Ok(self.pdf_request_seq as u64)
     }
 
-    /// The open pages panel's shared layout (the paint and the tap
-    /// hit-testing's one source). The pane docks full-bleed over the
-    /// covered area: desktop takes the main column beside the sidebar
+    /// The open pane's full-bleed panel rect (the geometry that needs no
+    /// measurement): desktop takes the main column beside the sidebar
     /// (the React split view), mobile the whole frame.
-    fn pdf_layout(&self) -> Option<PdfLayout> {
+    fn pdf_panel_rect(&self) -> Option<(f64, f64, f64, f64)> {
         let pdf = self.pdf.as_ref()?;
         if !pdf.open {
             return None;
         }
         let (frame_w, frame_h) = (self.spec.width, self.spec.height);
-        let (panel_x, panel_y, panel_w, panel_h) = if self.spec.sidebar_width > 0.0 {
+        Some(if self.spec.sidebar_width > 0.0 {
             (
                 self.spec.sidebar_width,
                 0.0,
@@ -2208,7 +2217,16 @@ impl AppInteractions {
             )
         } else {
             (0.0, 0.0, frame_w, frame_h)
-        };
+        })
+    }
+
+    /// The open pages panel's shared layout (the paint and the tap
+    /// hit-testing's one source): the full-bleed panel rect, the two
+    /// action rects, and the page navigation's step rects (measured —
+    /// the React ghost step buttons around the page readout, the group
+    /// centered in the pane).
+    fn pdf_layout(&mut self) -> Option<PdfLayout> {
+        let (panel_x, panel_y, panel_w, panel_h) = self.pdf_panel_rect()?;
         let link = (
             panel_x + panel_w - PDF_LINK_W - PDF_HEADER_INSET,
             panel_y + (PDF_HEADER_H - PDF_BUTTON_H) / 2.0,
@@ -2221,10 +2239,40 @@ impl AppInteractions {
             PDF_CLOSE_W,
             PDF_BUTTON_H,
         );
+        // The page navigation: the React ghost step buttons (28px
+        // squares) around the page readout, the group centered in the
+        // pane. The readout's width is measured from its own strings;
+        // the document's fields extract before the mutable calls.
+        let page_count = self.pdf.as_ref().and_then(|pdf| pdf.page_count);
+        let current = self.pdf_current_page();
+        let count_text = page_count
+            .map(|count| format!("/ {count}"))
+            .unwrap_or_default();
+        let num_w = current
+            .map(|page| self.measure_width(&page.to_string()))
+            .unwrap_or(0.0);
+        let count_w = if count_text.is_empty() {
+            0.0
+        } else {
+            self.measure_width(&count_text)
+        };
+        let group_w =
+            PDF_NAV_BTN + PDF_NAV_GAP + num_w + PDF_NAV_GAP + count_w + PDF_NAV_GAP + PDF_NAV_BTN;
+        let group_x = panel_x + (panel_w - group_w) / 2.0;
+        let nav_y = panel_y + (PDF_HEADER_H - PDF_NAV_BTN) / 2.0;
+        let prev = (group_x, nav_y, PDF_NAV_BTN, PDF_NAV_BTN);
+        let next = (
+            group_x + group_w - PDF_NAV_BTN,
+            nav_y,
+            PDF_NAV_BTN,
+            PDF_NAV_BTN,
+        );
         Some(PdfLayout {
             panel: (panel_x, panel_y, panel_w, panel_h),
             link,
             close,
+            prev,
+            next,
         })
     }
 
@@ -2269,14 +2317,20 @@ impl AppInteractions {
         (cards, stack_height, max_scroll)
     }
 
-    /// The page currently in view — the topmost page the viewport's top
-    /// edge has reached (the WebViewer getCurrentPage analog): the last
-    /// card whose top sits at or above the edge; in the stack's gaps
-    /// that is the page scrolled just past.
-    fn pdf_current_page(&self) -> Option<u64> {
-        let layout = self.pdf_layout()?;
-        let (cards, _, _) = self.pdf_stack(layout.panel);
-        let viewport_top = layout.panel.1 + PDF_VIEWPORT_TOP;
+    /// The page currently in view (the WebViewer getCurrentPage
+    /// analog): the last card whose top sits at or above the viewport's
+    /// top edge — in the stack's gaps, the page scrolled just past —
+    /// except at the stack's END, where the viewport cannot scroll
+    /// further and the LAST page is the one in view (the same rule
+    /// WebViewer applies at the document's end).
+    fn pdf_current_page(&mut self) -> Option<u64> {
+        let panel = self.pdf_panel_rect()?;
+        let (cards, _, max_scroll) = self.pdf_stack(panel);
+        let at_end = max_scroll > 0.0 && (self.pdf_scroll - max_scroll).abs() <= f64::EPSILON;
+        if at_end {
+            return cards.last().map(|(page, ..)| *page);
+        }
+        let viewport_top = panel.1 + PDF_VIEWPORT_TOP;
         cards
             .iter()
             .rev()
@@ -2289,13 +2343,10 @@ impl AppInteractions {
     /// offset clamps to `[0, max_scroll]`; only a real move reports
     /// changed.
     fn scroll_pdf_core(&mut self, dy: f64) -> bool {
-        if !self.pdf.as_ref().is_some_and(|pdf| pdf.open) {
-            return false;
-        }
-        let Some(layout) = self.pdf_layout() else {
+        let Some(panel) = self.pdf_panel_rect() else {
             return false;
         };
-        let (_, _, max_scroll) = self.pdf_stack(layout.panel);
+        let (_, _, max_scroll) = self.pdf_stack(panel);
         let next = (self.pdf_scroll + dy).clamp(0.0, max_scroll);
         let changed = (next - self.pdf_scroll).abs() > f64::EPSILON;
         if changed {
@@ -2314,6 +2365,54 @@ impl AppInteractions {
         } else {
             self.outcome(0)
         }
+    }
+
+    /// Scroll so the page's card tops the viewport (the React goToPage
+    /// semantics), clamped to the stack's extent; an unanswered page
+    /// rides to the stack's end (the fetch-more lane fills it in).
+    fn pdf_go_to_page_core(&mut self, page: u64) {
+        let Some(panel) = self.pdf_panel_rect() else {
+            return;
+        };
+        let (cards, _, max_scroll) = self.pdf_stack(panel);
+        let viewport_top = panel.1 + PDF_VIEWPORT_TOP;
+        let target = match cards.iter().find(|(candidate, ..)| *candidate == page) {
+            Some(&(_, _, y, _, _)) => ((y + self.pdf_scroll) - viewport_top).clamp(0.0, max_scroll),
+            // Beyond the answered stack: the viewport rides to its end.
+            None => max_scroll,
+        };
+        self.pdf_scroll = target;
+    }
+
+    /// The nav's step taps (the React step semantics: ±1 page, clamped
+    /// to 1..pageCount, disabled at the document's ends).
+    fn pdf_step_tap(&mut self, direction: i64) -> TapOutcome {
+        let Some(current) = self.pdf_current_page() else {
+            return self.outcome(0);
+        };
+        let page_count = self.pdf.as_ref().and_then(|pdf| pdf.page_count);
+        let last_answered = self
+            .pdf
+            .as_ref()
+            .and_then(|pdf| pdf.pages.iter().map(|page| page.page).max());
+        let can_step = match direction {
+            -1 => current > 1,
+            _ => match page_count {
+                Some(count) => current < count,
+                None => last_answered.is_some_and(|last| current < last),
+            },
+        };
+        if !can_step {
+            return self.outcome(0);
+        }
+        let target = if direction < 0 {
+            current - 1
+        } else {
+            current + 1
+        };
+        self.pdf_go_to_page_core(target);
+        self.last_action = format!("pdf-page:{target}");
+        self.outcome(1)
     }
 
     fn outcome(&self, executed: u32) -> TapOutcome {
@@ -2572,7 +2671,11 @@ impl AppInteractions {
         // chat's transient overlays (bubbles, menus, chip) return when
         // the panel closes.
         if let Some(layout) = self.pdf_layout() {
-            let pdf = self.pdf.as_ref().expect("layout implies the document");
+            let pdf = self
+                .pdf
+                .as_ref()
+                .expect("layout implies the document")
+                .clone();
             let (px, py, pw, ph) = layout.panel;
             // The pane surface: the React split pane's own
             // bg-background — full-bleed, square corners, no floating
@@ -2595,9 +2698,11 @@ impl AppInteractions {
                 z_index: Z_OVERLAY + 1,
             });
             // The name: the React header's text-xs label at the left,
-            // truncating before the actions column.
+            // truncating before the nearest center/right column (the
+            // nav's step buttons on a narrow pane, else the actions).
+            let name_edge = layout.prev.0.min(layout.close.0);
             let name_max =
-                (layout.close.0 - PDF_ACTION_GAP) - (px + PDF_HEADER_INSET) - PDF_HEADER_INSET;
+                (name_edge - PDF_ACTION_GAP) - (px + PDF_HEADER_INSET) - PDF_HEADER_INSET;
             nodes.push(text_node(
                 pdf.file_name.as_deref().unwrap_or("PDF"),
                 px + PDF_HEADER_INSET,
@@ -2607,25 +2712,86 @@ impl AppInteractions {
                 Z_OVERLAY + 4,
                 Some(name_max),
             ));
-            // The page indicator at the header's center column (the
-            // React header's auto-width center) — only on panes wide
-            // enough for the three columns to coexist, and only when the
-            // document's page count is known and a page has answered.
-            if pw >= PDF_INDICATOR_MIN_W {
-                if let (Some(count), Some(first)) =
-                    (pdf.page_count, pdf.pages.iter().map(|page| page.page).min())
-                {
+            // The page navigation at the header's center column (the
+            // React header grid's auto-width center): the caret step
+            // buttons around the page readout. DEVIATION (documented):
+            // React paints Phosphor CaretLeft/CaretRight icons — the
+            // compiled capture carries no such glyphs, so the interim
+            // paints text stand-ins ("<"/">") with the exact step
+            // behavior; the icon-asset lane (PR #447) replaces them.
+            // The readout matches React's composite read shape: the
+            // current page in the foreground, "/ N" muted (the input's
+            // editability rides the pending input-machinery decision).
+            let current = self.pdf_current_page();
+            if let Some(current) = current {
+                let page_count = pdf.page_count;
+                let count_text = page_count
+                    .map(|count| format!("/ {count}"))
+                    .unwrap_or_default();
+                let can_step_back = current > 1;
+                let can_step_forward = match page_count {
+                    Some(count) => current < count,
+                    None => pdf
+                        .pages
+                        .iter()
+                        .map(|page| page.page)
+                        .max()
+                        .is_some_and(|last| current < last),
+                };
+                let step_color = |enabled| if enabled { COLOR_TEXT } else { COLOR_MUTED };
+                // The back caret.
+                let (bx, by, bw, bh) = layout.prev;
+                nodes.push(centered_text(
+                    "<",
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    14.0,
+                    step_color(can_step_back),
+                    Z_OVERLAY + 4,
+                ));
+                // The readout: the number, then the muted "/ N" beside
+                // it — each in its measured box so the composite's
+                // geometry (and the hit-testing) read true.
+                let num_text = current.to_string();
+                let num_w = self.measure_width(&num_text);
+                let num_x = layout.prev.0 + layout.prev.2 + PDF_NAV_GAP;
+                nodes.push(centered_text(
+                    &num_text,
+                    num_x,
+                    py,
+                    num_w,
+                    PDF_HEADER_H,
+                    12.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 4,
+                ));
+                if !count_text.is_empty() {
+                    let count_w = self.measure_width(&count_text);
                     nodes.push(centered_text(
-                        &format!("Page {first} of {count}"),
-                        px,
+                        &count_text,
+                        num_x + num_w + PDF_NAV_GAP,
                         py,
-                        pw,
+                        count_w,
                         PDF_HEADER_H,
                         12.0,
                         COLOR_MUTED,
                         Z_OVERLAY + 4,
                     ));
                 }
+                // The forward caret.
+                let (bx, by, bw, bh) = layout.next;
+                nodes.push(centered_text(
+                    ">",
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    14.0,
+                    step_color(can_step_forward),
+                    Z_OVERLAY + 4,
+                ));
             }
             // The actions at the right, in the React header's outline
             // style (a border + foreground label): the full-viewer link

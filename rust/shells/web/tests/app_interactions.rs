@@ -2955,27 +2955,41 @@ fn the_open_pdf_screen_paints_its_panel() {
                 .any(|n| n["type"] == "text" && n["text"] == "Page 1"),
             "{frame}: the first rendered page paints"
         );
-        // The page indicator rides the header's center column when the
-        // pane is wide enough to carry it (the React grid's responsive
-        // squeeze omits it on narrow panes) — desktop only here.
-        let indicator = nodes
-            .iter()
-            .find(|n| n["type"] == "text" && n["text"] == "Page 1 of 12");
-        if frame == "desktop" {
-            let indicator =
-                indicator.expect("desktop: the page indicator paints at the header's center");
-            let cx = indicator["x"].as_f64().unwrap()
-                + indicator["box_width_px"].as_f64().unwrap() / 2.0;
-            assert!(
-                (cx - (256.0 + 1664.0 / 2.0)).abs() < 1.0,
-                "the indicator centers in the pane, not in the frame"
-            );
-        } else {
-            assert!(
-                indicator.is_none(),
-                "mobile: the narrow pane's header carries no center indicator"
-            );
-        }
+        // The page navigation rides the header's center column on BOTH
+        // frames (the React header grid's auto-width center column):
+        // the caret step controls (React's CaretLeft/CaretRight — the
+        // capture lacks those glyphs, so the interim paints text
+        // stand-ins with the exact step behavior) around the "X / Y"
+        // page readout (React's number input + muted "/ N" span; the
+        // input's editability rides the pending input-machinery
+        // decision).
+        let glyph = |text: &str| {
+            nodes
+                .iter()
+                .find(|n| n["type"] == "text" && n["text"] == text)
+        };
+        assert!(
+            glyph("<").is_some() && glyph(">").is_some(),
+            "{frame}: the caret step controls paint"
+        );
+        let page_num = glyph("1").expect("{frame}: the current page number paints");
+        let page_total = glyph("/ 12").expect("{frame}: the muted page total paints");
+        // The nav centers in the pane: the caret flanks' outer edges sit
+        // equidistant from the pane's center (the composite's true
+        // symmetry statement).
+        let back = glyph("<").unwrap();
+        let forward = glyph(">").unwrap();
+        let back_left = back["x"].as_f64().unwrap();
+        let forward_right =
+            forward["x"].as_f64().unwrap() + forward["box_width_px"].as_f64().unwrap();
+        let pane_center = pane_x + pane_w / 2.0;
+        let left_gap = pane_center - back_left;
+        let right_gap = forward_right - pane_center;
+        assert!(
+            (left_gap - right_gap).abs() < 1.0,
+            "{frame}: the nav composite centers in the pane ({left_gap} vs {right_gap})"
+        );
+        let _ = (&page_num, &page_total);
     }
 }
 
@@ -3526,4 +3540,166 @@ fn the_current_page_tracks_the_topmost_visible_page() {
     // Back to the top: page 1 again.
     d.scroll_pdf_native(-800.0);
     assert_eq!(state(&mut d)["pdf"]["currentPage"], 1);
+}
+
+// ── PDF viewer phase 3 (Lane A): the page navigation ────────────────────────
+// React's PageNavigationControls: caret-step buttons around an editable
+// "page / count" input, steps clamped to 1..pageCount, the step buttons
+// disabled at the document's ends. The capture lacks the caret glyphs
+// (the reported icon gap), so the interim paints text stand-ins with the
+// exact step behavior; the input's editability rides the pending
+// input-machinery decision (the same one the tags lane flagged), so the
+// readout paints as the React composite's read shape ("X" foreground +
+// "/ Y" muted).
+
+#[test]
+fn the_nav_step_gates_follow_the_current_page() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    let glyphs = |d: &mut AppInteractions| {
+        let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+        (
+            nodes
+                .iter()
+                .find(|n| n["type"] == "text" && n["text"] == "<")
+                .expect("the back caret paints")["color_rgba"]
+                .clone(),
+            nodes
+                .iter()
+                .find(|n| n["type"] == "text" && n["text"] == ">")
+                .expect("the forward caret paints")["color_rgba"]
+                .clone(),
+        )
+    };
+    // At page 1: the back caret is disabled (muted, the React ghost's
+    // disabled read), the forward caret enabled (foreground).
+    let (back, forward) = glyphs(&mut d);
+    assert_eq!(
+        back,
+        serde_json::json!([163, 163, 154, 255]),
+        "page 1: the back caret is muted"
+    );
+    assert_eq!(
+        forward,
+        serde_json::json!([38, 43, 39, 255]),
+        "page 1: the forward caret is foreground"
+    );
+    // At the LAST page of the DOCUMENT (pageCount 12, 4 answered): the
+    // forward caret stays enabled — the document continues past the
+    // answered stack (the fetch-more lane fills it).
+    d.scroll_pdf_native(100000.0);
+    let (_, forward) = glyphs(&mut d);
+    assert_eq!(
+        forward,
+        serde_json::json!([38, 43, 39, 255]),
+        "current 4 of 12: the forward caret stays enabled"
+    );
+}
+
+#[test]
+fn the_step_controls_page_through_the_document() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    let caret_center = |d: &mut AppInteractions, text: &str| {
+        let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+        let glyph = nodes
+            .iter()
+            .find(|n| n["type"] == "text" && n["text"] == text)
+            .unwrap_or_else(|| panic!("the {text} caret paints"))
+            .clone();
+        (
+            glyph["x"].as_f64().unwrap() + glyph["box_width_px"].as_f64().unwrap() / 2.0,
+            glyph["y"].as_f64().unwrap() + glyph["box_height_px"].as_f64().unwrap() / 2.0,
+        )
+    };
+    // At page 1 the back caret is disabled: the tap is a no-op.
+    let (x, y) = caret_center(&mut d, "<");
+    assert_eq!(
+        d.tap(x, y).executed(),
+        0,
+        "page 1: the back step is disabled"
+    );
+    // The forward step pages to 2: the stack scrolls so page 2 tops the
+    // viewport, and the current page follows.
+    let (x, y) = caret_center(&mut d, ">");
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.executed(), 1, "the forward step executes");
+    assert_eq!(outcome.last_action(), "pdf-page:2");
+    assert_eq!(state(&mut d)["pdf"]["currentPage"], 2);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let page2_label = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Page 2")
+        .expect("page 2's card paints");
+    assert_eq!(
+        page2_label["y"].as_f64().unwrap(),
+        48.0,
+        "page 2's card tops the viewport after the step (its centered label's box top rides the card)"
+    );
+    // The back step returns to page 1 (the stack's top).
+    let (x, y) = caret_center(&mut d, "<");
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["pdf"]["currentPage"], 1);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let page1_label = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Page 1")
+        .expect("page 1's card paints");
+    assert_eq!(page1_label["y"].as_f64().unwrap(), 48.0);
+}
+
+#[test]
+fn stepping_past_the_answered_stack_rides_to_its_end() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // Walk to the answered stack's end (page 4 of 12).
+    for _ in 0..3 {
+        let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+        let glyph = nodes
+            .iter()
+            .find(|n| n["type"] == "text" && n["text"] == ">")
+            .expect("the forward caret paints")
+            .clone();
+        let x = glyph["x"].as_f64().unwrap() + glyph["box_width_px"].as_f64().unwrap() / 2.0;
+        let y = glyph["y"].as_f64().unwrap() + glyph["box_height_px"].as_f64().unwrap() / 2.0;
+        d.tap(x, y);
+    }
+    assert_eq!(state(&mut d)["pdf"]["currentPage"], 4);
+    // One more step: page 5 is beyond the answered stack — the tap still
+    // executes (the document continues), the viewport rides to the
+    // stack's end, and the current page stays on the last ANSWERED page
+    // until the fetch-more lane fills the gap.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let glyph = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == ">")
+        .expect("the forward caret paints")
+        .clone();
+    let x = glyph["x"].as_f64().unwrap() + glyph["box_width_px"].as_f64().unwrap() / 2.0;
+    let y = glyph["y"].as_f64().unwrap() + glyph["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.executed(),
+        1,
+        "the document continues past the answered stack"
+    );
+    assert_eq!(outcome.last_action(), "pdf-page:5");
+    assert_eq!(
+        state(&mut d)["pdf"]["currentPage"],
+        4,
+        "the current page reads the last answered page until page 5 lands"
+    );
+    // The scroll sits at its clamp (the stack's end at the viewport bottom).
+    let scroll = state(&mut d)["pdf"]["scroll"].as_f64().unwrap();
+    assert!(scroll > 0.0, "the viewport rode to the stack's end");
 }
