@@ -542,7 +542,10 @@ function wireCoreUse(interactions, presentComposed) {
     }
     // Projects slice 1: the create capture's one-shot commit — the
     // committed name creates the project (the React create action's
-    // payload) and the list refetches so the new project paints.
+    // payload), and Projects slice 5 mirrors React's post-create
+    // redirect: the fresh list adopts first (the region label's source of
+    // truth), then the created project opens its detail by id and its
+    // sessions fetch.
     if (
       state.projectCreateCommitted &&
       state.projectCreateCommitted !== seen.projectCreateCommit
@@ -556,9 +559,20 @@ function wireCoreUse(interactions, presentComposed) {
           return;
         }
         try {
-          await actions.createProject({ name: state.projectCreateCommitted });
+          const created = await actions.createProject({
+            name: state.projectCreateCommitted,
+          });
           stats().projectCreatesOk = (stats().projectCreatesOk ?? 0) + 1;
-          void fetchProjects(interactions, presentComposed);
+          const newId = created?.id;
+          if (newId) {
+            await fetchProjects(interactions, presentComposed);
+            if (interactions.open_project_detail(newId)) {
+              await presentComposed();
+              void fetchProjectDetail(newId, interactions, presentComposed);
+            }
+          } else {
+            void fetchProjects(interactions, presentComposed);
+          }
         } catch (error) {
           console.warn(`create project via server action failed: ${error}`);
           stats().errors += 1;

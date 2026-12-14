@@ -1289,6 +1289,21 @@ impl AppInteractions {
             .map_err(|err| JsValue::from_str(&err))
     }
 
+    /// Projects slice 5: open a project's detail by id (the bridge's
+    /// post-create redirect: the created project opens the way a tapped
+    /// row does). Succeeds only when the scanned list carries the id —
+    /// the shell never invents a project surface for an unknown id.
+    /// Returns whether the selection moved.
+    pub fn open_project_detail(&mut self, project_id: String) -> bool {
+        let id = project_id.trim().to_string();
+        if id.is_empty() || !self.projects.iter().any(|p| p.id == id) {
+            return false;
+        }
+        self.selected_project = Some(id);
+        self.project_detail = None;
+        true
+    }
+
     /// Projects slice 1: adopt one project's detail (the bridge's
     /// getProjectSessions(projectId) output). The detail screen opens when
     /// its data lands — the same data-driven transition the tag detail

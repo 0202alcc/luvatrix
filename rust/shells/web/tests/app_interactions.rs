@@ -3972,3 +3972,85 @@ fn the_search_lives_on_the_projects_list_only() {
         "no active search control at rest"
     );
 }
+
+// ── Projects slice 5: the created project opens its detail ──────────────────
+// React's create wizard redirects to the new project's page when the
+// create lands. The shell mirrors it: the bridge creates the project
+// (createProject → {id}), refetches the list (the new row is the truth the
+// region label reads), then opens the new project's detail by id — the
+// same detail surface a row tap opens, driven by data instead of a tap.
+
+#[test]
+fn the_created_project_opens_its_detail_by_id() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    assert_eq!(state(&mut d)["screen"], "projects");
+
+    // The bridge's post-create sequence: the fresh list adopts first (the
+    // created row is in it), then the detail opens by id.
+    let fresh = r#"[
+        {"id": "p-1", "name": "Reservoir retrofit",
+         "updatedAt": "2026-12-14T03:14:00.000Z"},
+        {"id": "p-2", "name": "Seismic survey 2026",
+         "updatedAt": "2026-12-13T21:00:00.000Z"},
+        {"id": "p-new", "name": "Waterline retrofit",
+         "updatedAt": "2026-12-14T03:19:00.000Z"}
+    ]"#
+    .to_string();
+    d.apply_projects_page_data_native(&fresh, NOW_MS)
+        .expect("the refetch adopts");
+    assert!(
+        d.open_project_detail("p-new".to_string()),
+        "the created project opens by id"
+    );
+    assert_eq!(state(&mut d)["selectedProjectId"], "p-new");
+
+    let detail = r#"{"allSessions": [], "sessions": []}"#.to_string();
+    d.apply_project_detail_native(&detail, NOW_MS)
+        .expect("the created project's empty detail adopts");
+    assert_eq!(state(&mut d)["screen"], "project-detail");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Waterline retrofit"),
+        "the region label reads the created project's name: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "No sessions in this project yet."),
+        "the created project's empty copy paints: {texts:?}"
+    );
+}
+
+#[test]
+fn open_project_detail_fails_closed_for_unknown_ids() {
+    // An id the list does not carry opens nothing (the shell never
+    // invents a project surface for an unknown id).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    assert!(!d.open_project_detail("p-gone".to_string()));
+    assert_eq!(state(&mut d)["screen"], "projects");
+    assert!(state(&mut d)["selectedProjectId"].is_null());
+}
+
+#[test]
+fn a_tapped_row_and_the_created_open_agree_on_the_selection() {
+    // The row tap and the post-create open drive the SAME selection —
+    // the detail surface's single entry contract.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    assert_eq!(state(&mut d)["selectedProjectId"], "p-1");
+    assert!(d.open_project_detail("p-2".to_string()));
+    assert_eq!(state(&mut d)["selectedProjectId"], "p-2");
+}

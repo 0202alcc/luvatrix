@@ -1297,3 +1297,21 @@ def test_data_bridge_opens_a_project_session_from_the_detail():
     assert re.search(
         r"selectedProjectSessionId[\s\S]{0,400}?openSession\(", bridge
     ), "the tapped session row rides the bridge's open-session flow"
+
+
+def test_data_bridge_redirects_the_created_project_to_its_detail():
+    """Projects slice 5: React's create wizard redirects to the new
+    project's page — the bridge's create lane follows with the fresh
+    list (the region label's source of truth), opens the created
+    project's detail by id, and fetches its sessions; a create without
+    an id still refetches the list (grep gate over the shipped source;
+    the open-by-id contract lives in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"createProject[\s\S]{0,600}?open_project_detail", bridge
+    ), "the create lane opens the created project by id"
+    assert re.search(
+        r"open_project_detail[\s\S]{0,300}?fetchProjectDetail", bridge
+    ), "the opened detail fetches its sessions"
