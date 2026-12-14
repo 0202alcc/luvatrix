@@ -2692,3 +2692,98 @@ fn tags_page_data_adopting_an_empty_list_clears_the_rows() {
         "the fresh scan is the new truth: a deleted tag leaves the list"
     );
 }
+
+// ── Tags slice 3: the tags screen navigation ────────────────────────────────
+// React's surviving Tags surface lives under the dev tools navigation
+// (/dev → Tags card → /dev/tags); in the one-app shell the same destination
+// hangs off the home-pill destinations menu (both frames), the shell's Home
+// returns from it, and a new session navigates back into the chat. The
+// screen is state first: the published ui_state carries `screen` ("chat" |
+// "tags") and the tags rows ride the data layer; the paint follows.
+
+fn tap_menu_option(ix: &mut AppInteractions, control: &str, label: &str) -> String {
+    tap(ix, control);
+    let options = state(ix)["menuOptions"].as_array().unwrap().clone();
+    let option = options
+        .iter()
+        .find(|o| o["label"] == label)
+        .unwrap_or_else(|| panic!("the {label} option exists in the {control} menu"))
+        .clone();
+    ix.tap(
+        option["x"].as_f64().unwrap() + option["width"].as_f64().unwrap() / 2.0,
+        option["y"].as_f64().unwrap() + option["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+
+#[test]
+fn the_chat_screen_is_the_default() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(state(&mut d)["screen"], "chat");
+    let mut m = mobile();
+    register_test_font(&mut m);
+    assert_eq!(state(&mut m)["screen"], "chat");
+}
+
+#[test]
+fn the_home_pill_reaches_the_tags_surface() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(
+        tap_menu_option(&mut d, "home-pill", "Tags"),
+        "menu-select:home-pill:Tags"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "tags",
+        "the Tags destination opens the tags screen"
+    );
+    // The screen carries the adopted rows with it.
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("the scanned rows adopt");
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "tags");
+    assert_eq!(s["tags"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn the_tags_screen_is_reachable_on_mobile_too() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    tap_menu_option(&mut m, "home-pill", "Tags");
+    assert_eq!(
+        state(&mut m)["screen"],
+        "tags",
+        "the destination exists on both frames (state-only paint on mobile, like sessions)"
+    );
+}
+
+#[test]
+fn home_returns_from_the_tags_screen_to_the_chat() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    assert_eq!(state(&mut d)["screen"], "tags");
+    assert_eq!(
+        tap_menu_option(&mut d, "home-pill", "Home"),
+        "menu-select:home-pill:Home"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "the shell's Home is the way back"
+    );
+}
+
+#[test]
+fn a_new_session_leaves_the_tags_screen() {
+    // React parity: starting a new chat navigates back into the chat
+    // surface, wherever the viewer was.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    assert_eq!(state(&mut d)["screen"], "tags");
+    assert_eq!(tap(&mut d, "new-session"), "select:new-session");
+    assert_eq!(state(&mut d)["screen"], "chat");
+}

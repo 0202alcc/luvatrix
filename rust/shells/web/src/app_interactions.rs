@@ -78,7 +78,7 @@ const PLUS_OPTIONS: &[&str] = &["Upload file", "Take photo", "Add from Drive"];
 const INTEGRATIONS_OPTIONS: &[&str] = &["Integrations/MCPs", "Connect MCP", "Manage tools"];
 const MODEL_OPTIONS: &[&str] = &["Sonnet 4.5", "Opus 4.5", "Haiku 4.5"];
 const HAMBURGER_OPTIONS: &[&str] = &["New chat", "Search chats", "Settings", "Log out"];
-const HOME_OPTIONS: &[&str] = &["Home", "Projects", "Notifications"];
+const HOME_OPTIONS: &[&str] = &["Home", "Projects", "Notifications", "Tags"];
 
 const MENU_ROW_HEIGHT: f64 = 29.0;
 
@@ -513,6 +513,10 @@ pub struct AppInteractions {
     /// Tags slice 3: the scanned /tags page rows (the bridge's
     /// `getTagsPageData()` output), newest-modified order as scanned.
     tags: Vec<TagRow>,
+    /// Tags slice 3: the shell's screen — the hamburger's Tags destination
+    /// opens it, Home and New chat return to the chat surface. State first;
+    /// the paint follows (desktop first, like the sessions rows).
+    tags_screen: bool,
     /// Compose-transient: the compiled welcome node cloned at the last
     /// compose (the donor the woven greeting renders through).
     greeting_donor: Option<SceneNode>,
@@ -812,6 +816,7 @@ impl AppInteractions {
         };
         let state = json!({
             "frame": self.spec.name,
+            "screen": if self.tags_screen { "tags" } else { "chat" },
             "focus": focus,
             // The observable blink phase (harness surface): true only
             // while focused AND in the blink's on phase.
@@ -1416,6 +1421,7 @@ impl AppInteractions {
             greeting: None,
             sessions: Vec::new(),
             tags: Vec::new(),
+            tags_screen: false,
             greeting_donor: None,
             session_donors: None,
             profile_donor: None,
@@ -1808,6 +1814,17 @@ impl AppInteractions {
         if id == "model" {
             self.chip_label = Some(option.to_string());
         }
+        // Tags slice 3: the shell's screen navigation — the home-pill's
+        // Tags destination opens the tags screen; the same menu's Home
+        // and a new session return to the chat surface (React parity:
+        // starting a new chat navigates back into the chat, wherever
+        // the viewer was).
+        if id == "home-pill" && option == "Tags" {
+            self.tags_screen = true;
+        }
+        if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
+            self.tags_screen = false;
+        }
         self.ring = Some(menu_index);
         self.last_action = format!("menu-select:{id}:{option}");
     }
@@ -1855,6 +1872,9 @@ impl AppInteractions {
                     // Round 5 (core use): New Session unbinds the active
                     // session and clears the thread + status too.
                     self.begin_new_session();
+                    // Tags slice 3: a new session navigates back into the
+                    // chat surface, wherever the viewer was.
+                    self.tags_screen = false;
                     self.text = String::new();
                     self.focus = true;
                 }
