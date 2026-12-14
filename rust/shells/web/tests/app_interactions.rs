@@ -263,7 +263,10 @@ fn submit_blocked_when_composer_is_empty() {
 }
 
 #[test]
-fn submit_appends_user_and_stub_reply_to_the_thread() {
+fn submit_appends_only_the_user_row_and_returns_the_prompt() {
+    // Round 5 (core use): the reply arrives through the session watch
+    // frames — submit appends ONLY the user row and hands the text to
+    // the glue (launch/followup). The stub reply is gone.
     let mut m = mobile();
     register_test_font(&mut m);
     tap(&mut m, "composer-input");
@@ -271,15 +274,15 @@ fn submit_appends_user_and_stub_reply_to_the_thread() {
     assert_eq!(m.submit().last_action(), "submit:What can Nomic do?");
 
     let thread = state(&mut m)["thread"].as_array().unwrap().clone();
-    assert_eq!(thread.len(), 2);
+    assert_eq!(thread.len(), 1, "the user row only — no stub reply");
     assert_eq!(thread[0]["role"], "user");
     assert_eq!(thread[0]["text"], "What can Nomic do?");
-    assert_eq!(thread[1]["role"], "assistant");
     assert_eq!(state(&mut m)["text"], "");
+    assert_eq!(m.submit_draft(), None, "an empty draft submits nothing");
 
     m.insert_text("Second message".to_string());
     assert_eq!(m.submit().last_action(), "submit:Second message");
-    assert_eq!(state(&mut m)["thread"].as_array().unwrap().len(), 4);
+    assert_eq!(state(&mut m)["thread"].as_array().unwrap().len(), 2);
 }
 
 #[test]
@@ -290,7 +293,11 @@ fn send_button_submits_and_blocks_like_enter() {
     tap(&mut d, "composer-input");
     d.insert_text("Desktop hello".to_string());
     assert_eq!(tap(&mut d, "send"), "submit:Desktop hello");
-    assert_eq!(state(&mut d)["thread"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        state(&mut d)["thread"].as_array().unwrap().len(),
+        1,
+        "the user row only — the reply arrives via the watch frames"
+    );
 }
 
 // ── menu states ──────────────────────────────────────────────────────────────
@@ -443,11 +450,29 @@ fn new_session_clears_the_thread_and_focuses_the_composer() {
     tap(&mut d, "composer-input");
     d.insert_text("hello".to_string());
     d.submit();
-    assert_eq!(state(&mut d)["thread"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        state(&mut d)["thread"].as_array().unwrap().len(),
+        1,
+        "the user row only"
+    );
+    d.bind_session("agent-launch-id".to_string());
+    assert_eq!(
+        state(&mut d)["activeSession"],
+        "agent-launch-id",
+        "a launched session binds"
+    );
 
     assert_eq!(tap(&mut d, "new-session"), "select:new-session");
     let s = state(&mut d);
     assert_eq!(s["thread"].as_array().unwrap().len(), 0);
+    assert!(
+        s["activeSession"].is_null(),
+        "New Session unbinds the active session"
+    );
+    assert!(
+        s["sessionStatus"].is_null(),
+        "New Session clears the session status"
+    );
     assert_eq!(s["text"], "");
     assert_eq!(s["focus"], "composer");
 }
@@ -546,8 +571,15 @@ fn the_thread_fills_the_main_column_above_the_docked_composer_on_both_frames() {
         tap(&mut ix, "composer-input");
         ix.insert_text("What can Nomic do?".to_string());
         ix.submit();
+        ix.bind_session("agent-1".to_string());
         ix.insert_text("Second message".to_string());
         ix.submit();
+        // Round 5 (core use): the replies arrive through the session
+        // watch frames — two `session.message` finals complete the thread.
+        let reply = r#"{"sessionId": "agent-1", "message": {"id": "m-final", "createdAt": "2026-12-14T03:20:00.000Z", "type": "assistant", "text": "I reviewed the standards and summarized them."}}"#;
+        ix.apply_watch_frame("session.message".to_string(), reply.to_string());
+        let reply = r#"{"sessionId": "agent-1", "message": {"id": "m-final-2", "createdAt": "2026-12-14T03:21:00.000Z", "type": "assistant", "text": "Second reply landed."}}"#;
+        ix.apply_watch_frame("session.message".to_string(), reply.to_string());
         assert_eq!(
             state(&mut ix)["thread"].as_array().unwrap().len(),
             4,
@@ -1881,5 +1913,226 @@ fn live_frame_flips_the_right_edge_element() {
     assert!(
         (flip_cy - expected).abs() < 1.5,
         "the flip-back dot sits on its row: cy={flip_cy}, expected ≈ {expected}"
+    );
+}
+
+// ── Round 5 (core use): open/transcript, new session, send, stream ───────────
+//
+// The real v0 chat loop through the compiled frames: a past session opens
+// with its transcript (v0 get_conversation), the composer's first submit
+// launches (POST /api/v0/agents), follow-ups go to followup, and the
+// session watch frames stream the reply into the thread. The wasm layer
+// owns the state machine; the glue owns I/O.
+
+fn conversation_envelope() -> String {
+    r#"{"data": {
+        "id": "agent-open", "status": "finished", "title": "Quarterly report",
+        "updatedAt": "2026-12-14T02:00:00.000Z",
+        "messages": [
+            {"id": "m1", "createdAt": "2026-12-14T01:58:00.000Z", "type": "user", "text": "Draft the quarterly report"},
+            {"id": "m2", "createdAt": "2026-12-14T01:59:00.000Z", "type": "assistant", "text": "Done — the draft covers Q3 and Q4."},
+            {"id": "m3", "createdAt": "2026-12-14T01:59:30.000Z", "type": "narration", "text": "Reviewed the figures first."},
+            {"id": "m4", "createdAt": "2026-12-14T01:59:10.000Z", "type": "thinking", "redacted": true},
+            {"id": "m5", "createdAt": "2026-12-14T01:59:20.000Z", "type": "tool", "toolName": "run_python", "status": "completed"}
+        ]
+    }, "nextCursor": null}"#
+        .to_string()
+}
+
+#[test]
+fn apply_conversation_binds_the_session_and_paints_the_transcript() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let painted = d
+        .apply_conversation(conversation_envelope())
+        .expect("conversation envelope parses");
+    assert_eq!(
+        painted, 3,
+        "user + assistant + narration paint; thinking/tool skip"
+    );
+
+    let s = state(&mut d);
+    assert_eq!(s["activeSession"], "agent-open");
+    assert_eq!(s["sessionStatus"], "finished");
+    let thread = s["thread"].as_array().unwrap().clone();
+    assert_eq!(thread.len(), 3);
+    assert_eq!(thread[0]["role"], "user");
+    assert_eq!(thread[0]["text"], "Draft the quarterly report");
+    assert_eq!(thread[1]["role"], "assistant");
+    assert_eq!(thread[1]["text"], "Done — the draft covers Q3 and Q4.");
+    // Narration is progress text, not an answer — it paints as assistant
+    // per the v0 conversation contract.
+    assert_eq!(thread[2]["role"], "assistant");
+    assert_eq!(thread[2]["text"], "Reviewed the figures first.");
+
+    // The thread paints in the composed frame and the welcome hides (the
+    // real-chat layout: composer docks, bubbles fill the column).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t.starts_with("Welcome fellow")),
+        "a loaded transcript docks the composer and hides the welcome: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Draft the quarterly report"),
+        "the transcript's user row paints"
+    );
+}
+
+#[test]
+fn apply_conversation_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    assert!(d.apply_conversation_native("{ not json").is_err());
+    assert!(d
+        .apply_conversation_native(r#"{"data": {"id": "s1"}}"#)
+        .is_err());
+    assert!(state(&mut d)["thread"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn watch_live_deltas_stream_into_the_in_flight_assistant_bubble() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    tap(&mut m, "composer-input");
+    m.insert_text("Hello".to_string());
+    m.submit();
+    m.bind_session("agent-live".to_string());
+
+    let live = |delta: &str| {
+        format!(
+            r#"{{"sessionId": "agent-live", "id": "m-stream", "msg": {{"type": "agent.response.delta", "delta": {delta:?}}}}}"#
+        )
+    };
+    assert_eq!(
+        m.apply_watch_frame("session.live".to_string(), live("Hel")),
+        1
+    );
+    assert_eq!(
+        m.apply_watch_frame("session.live".to_string(), live("lo world")),
+        1
+    );
+    let thread = state(&mut m)["thread"].as_array().unwrap().clone();
+    assert_eq!(
+        thread.len(),
+        2,
+        "the user row + one in-flight assistant bubble"
+    );
+    assert_eq!(thread[1]["role"], "assistant");
+    assert_eq!(thread[1]["text"], "Hello world", "the deltas accumulate");
+
+    // The final message upserts BY ID: the in-flight bubble (id m-stream)
+    // is replaced by the authoritative text, not appended beside it.
+    let final_frame = r#"{"sessionId": "agent-live", "message": {"id": "m-stream", "createdAt": "2026-12-14T03:20:00.000Z", "data": {"type": "agent.response", "response": "Hello world — final."}}}"#;
+    assert_eq!(
+        m.apply_watch_frame("session.message".to_string(), final_frame.to_string()),
+        1
+    );
+    let thread = state(&mut m)["thread"].as_array().unwrap().clone();
+    assert_eq!(thread.len(), 2, "the upsert replaces, never duplicates");
+    assert_eq!(thread[1]["text"], "Hello world — final.");
+
+    // The registry-shaped payload (data.type / data.response) and the flat
+    // v0 shape (type / text) are both readable.
+    let flat = r#"{"sessionId": "agent-live", "message": {"id": "m-extra", "createdAt": "2026-12-14T03:21:00.000Z", "type": "assistant", "text": "Flat shape."}}"#;
+    assert_eq!(
+        m.apply_watch_frame("session.message".to_string(), flat.to_string()),
+        1
+    );
+    let thread = state(&mut m)["thread"].as_array().unwrap().clone();
+    assert_eq!(thread.len(), 3);
+    assert_eq!(thread[2]["text"], "Flat shape.");
+}
+
+#[test]
+fn watch_snapshot_replaces_the_thread() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_conversation(conversation_envelope())
+        .expect("conversation envelope parses");
+    let snapshot = r#"{"sessionId": "agent-open", "messages": [
+            {"id": "s1", "createdAt": "2026-12-14T03:00:00.000Z", "type": "user", "text": "Fresh"},
+            {"id": "s2", "createdAt": "2026-12-14T03:01:00.000Z", "type": "assistant", "text": "Snapshot reply"}
+        ], "activeRunnerJobs": [], "sessionStatus": "running", "title": "Fresh title"}"#;
+    assert_eq!(
+        d.apply_watch_frame("session.snapshot".to_string(), snapshot.to_string()),
+        2
+    );
+    let s = state(&mut d);
+    assert_eq!(s["sessionStatus"], "running");
+    assert_eq!(s["thread"].as_array().unwrap().len(), 2);
+    assert_eq!(s["thread"].as_array().unwrap()[0]["text"], "Fresh");
+}
+
+#[test]
+fn watch_status_and_title_update_the_session_and_its_sidebar_row() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.bind_session("agent-1".to_string());
+    assert_eq!(state(&mut d)["sessionStatus"], Value::Null);
+
+    // The session watch's status frames are the ONLY live signal for
+    // background agents (the list-watch frames interactive sessions
+    // only) — the active session's sidebar row updates from them.
+    let frame = r#"{"sessionId": "agent-1", "status": "finished"}"#;
+    assert_eq!(
+        d.apply_watch_frame("session.status".to_string(), frame.to_string()),
+        1
+    );
+    let s = state(&mut d);
+    assert_eq!(s["sessionStatus"], "finished");
+    let rows = s["sessions"].as_array().unwrap().clone();
+    assert_eq!(rows[0]["status"], "finished", "the sidebar row follows");
+    assert_eq!(rows[0]["title"], "Draft the quarterly report");
+
+    let frame = r#"{"sessionId": "agent-1", "title": "Quarterly report v2"}"#;
+    assert_eq!(
+        d.apply_watch_frame("session.title".to_string(), frame.to_string()),
+        1
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["sessions"].as_array().unwrap()[0]["title"],
+        "Quarterly report v2",
+        "the title frame retitles the sidebar row"
+    );
+}
+
+#[test]
+fn watch_frames_for_other_sessions_are_ignored() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.bind_session("agent-1".to_string());
+    let before = state(&mut d)["thread"].clone();
+    for (event, frame) in [
+        (
+            "session.status",
+            r#"{"sessionId": "agent-2", "status": "failed"}"#,
+        ),
+        (
+            "session.title",
+            r#"{"sessionId": "agent-2", "title": "Nope"}"#,
+        ),
+        (
+            "session.live",
+            r#"{"sessionId": "agent-2", "msg": {"type": "agent.response.delta", "delta": "x"}}"#,
+        ),
+    ] {
+        assert_eq!(
+            d.apply_watch_frame(event.to_string(), frame.to_string()),
+            0,
+            "frames for other sessions never touch the active one"
+        );
+    }
+    let after = state(&mut d);
+    assert_eq!(before, after["thread"]);
+    assert_eq!(after["sessionStatus"], Value::Null);
+    assert_eq!(
+        after["sessions"].as_array().unwrap()[1]["status"],
+        "finished",
+        "agent-2's sidebar row is untouched"
     );
 }

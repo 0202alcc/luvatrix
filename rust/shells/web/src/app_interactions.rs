@@ -850,6 +850,46 @@ impl AppInteractions {
             _ => 0,
         }
     }
+
+    // ── Round 5 (core use): the v0 chat loop state machine ────────────────
+    // The wasm layer owns state; the glue owns I/O (launch/followup
+    // fetches, the watch stream). Stubs until the green commit.
+
+    /// New Session: clears the thread and unbinds the active session.
+    /// Returns whether there was state to clear.
+    pub fn begin_new_session(&mut self) -> bool {
+        false
+    }
+
+    /// Binds the active session (after launch returns the new id, or an
+    /// open takes an existing one). Returns whether the binding changed.
+    pub fn bind_session(&mut self, id: String) -> bool {
+        let _ = id;
+        false
+    }
+
+    /// Take the composer's draft for sending: appends the user row to the
+    /// thread, clears the draft, and returns the prompt text for the glue
+    /// (launch on first turn, followup after). None when the draft is
+    /// empty.
+    pub fn submit_draft(&mut self) -> Option<String> {
+        None
+    }
+
+    /// Adopt a v0 `get_conversation` envelope (open a past session):
+    /// binds the session, paints the transcript (user rows + assistant
+    /// text + narration; thinking/tool skip). Returns the painted rows.
+    pub fn apply_conversation(&mut self, conversation_json: String) -> Result<u32, JsValue> {
+        self.apply_conversation_core(&conversation_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Apply one SESSION watch frame (snapshot / message / live / status /
+    /// title) for the active session. Returns 1 when state changed.
+    pub fn apply_watch_frame(&mut self, event: String, data_json: String) -> u32 {
+        let _ = (event, data_json);
+        0
+    }
 }
 
 impl AppInteractions {
@@ -1061,11 +1101,24 @@ impl AppInteractions {
     pub fn apply_agent_list_native(&mut self, v0_json: &str, now_ms: f64) -> Result<u32, String> {
         self.apply_agent_list_core(v0_json, now_ms)
     }
+
+    /// The conversation envelope parse with plain error text.
+    pub fn apply_conversation_native(&mut self, conversation_json: &str) -> Result<u32, String> {
+        self.apply_conversation_core(conversation_json)
+    }
 }
 
 // ── internal: state machine ─────────────────────────────────────────────────
 
 impl AppInteractions {
+    /// The portable core behind `apply_conversation` (String errors).
+    fn apply_conversation_core(&mut self, conversation_json: &str) -> Result<u32, String> {
+        let _ = conversation_json;
+        // Stub: behavioral (Ok(0)) so the wasm wrapper never constructs a
+        // JsValue off-wasm in the red state; the green commit implements.
+        Ok(0)
+    }
+
     /// The portable core behind `apply_agent_list` (String errors).
     fn apply_agent_list_core(&mut self, v0_json: &str, now_ms: f64) -> Result<u32, String> {
         let parsed = parse_agent_rows(v0_json)?;
