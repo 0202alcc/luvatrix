@@ -2907,15 +2907,18 @@ fn the_projects_screen_owns_nothing_without_data_or_off_desktop() {
         .unwrap()
         .clone();
 
-    // Open with no data: nothing paints but the pill's own tap-feedback
-    // ring (the menu-select's item highlight — shell behavior since the
-    // item ring landed). The compiled region stands untouched.
+    // Open with no data: the hero owns the main column (the React empty
+    // state shows immediately; the scan swaps it for rows when it lands)
+    // plus the pill's own tap-feedback ring.
     menu_tap(&mut d, "home-pill", "Projects");
     let nodes = composed(&mut d, &base);
+    // The welcome headline is REPLACED by the hero's headline (the same
+    // donor, the same weave the greeting rides): base - welcome + ring +
+    // hero headline + hero CTA.
     assert_eq!(
         nodes.len(),
-        at_rest.len() + 1,
-        "no rows, no ownership: only the pill's tap ring paints"
+        at_rest.len() - 1 + 3,
+        "the hero (headline + CTA) plus the pill's tap ring"
     );
     let texts = node_texts(&nodes);
     assert!(
@@ -2924,18 +2927,18 @@ fn the_projects_screen_owns_nothing_without_data_or_off_desktop() {
     );
     assert!(
         texts.iter().any(|t| t == "Past sessions"),
-        "the compiled label stands while the empty screen owns nothing"
+        "the compiled label stands while the hero owns the main column"
     );
 
-    // An empty scan adopts (a valid scan) and still owns nothing.
+    // An empty scan adopts (a valid scan) — the hero stands.
     d.apply_projects_page_data_native("[]", NOW_MS)
         .expect("an empty scan is a valid scan");
     let nodes = composed(&mut d, &base);
-    assert_eq!(nodes.len(), at_rest.len() + 1);
+    assert_eq!(nodes.len(), at_rest.len() - 1 + 3);
     let texts = node_texts(&nodes);
     assert!(
-        texts.iter().any(|t| t == "Past sessions"),
-        "the compiled label stands while the empty scan owns nothing"
+        texts.iter().any(|t| t == "Projects") && texts.iter().any(|t| t == "New project"),
+        "the hero paints over the empty scan: {texts:?}"
     );
 
     // The chat surface with rows loaded keeps the sessions paint.
@@ -3657,4 +3660,119 @@ fn the_projects_list_stays_dead_to_session_selections() {
     let s = state(&mut d);
     assert!(s["selectedProjectSessionId"].is_null());
     assert_eq!(s["screen"], "projects");
+}
+
+// ── Projects slice 3: the empty-projects hero ────────────────────────────────
+// React's /projects with no projects renders a centered hero in the main
+// column: the "Projects" headline, the description line, and the "New
+// project" CTA. The shell paints the hero only while the projects screen
+// owns the main column with an empty scan — the headline weaves through the
+// compiled welcome donor's own style (the main column's compiled headline;
+// the same weave the greeting rides), and the CTA rides the row donors'
+// title style. The sidebar keeps its compiled rows the whole time.
+
+#[test]
+fn the_empty_projects_screen_paints_the_hero_in_the_main_column() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native("[]", NOW_MS)
+        .expect("an empty scan is a valid scan");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Projects"),
+        "the hero's headline paints in the main column: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "New project"),
+        "the hero's CTA paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Past sessions"),
+        "the sidebar keeps its compiled rows while the hero owns the main column: {texts:?}"
+    );
+
+    // The hero's CTA opens the create capture (the same intent the list's
+    // trailing affordance opens) — React's hero CTA is the button.
+    let (cta_x, cta_y) = d
+        .control_rect("projects-hero-cta".to_string())
+        .map(|r| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0))
+        .expect("the hero CTA is an active control while the hero paints");
+    let outcome = d.tap(cta_x, cta_y);
+    assert_eq!(outcome.last_action(), "project-create-intent");
+    let s = state(&mut d);
+    assert_eq!(s["focus"], "project-create");
+
+    d.insert_text("Hero project".to_string());
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "project-create-commit");
+    assert_eq!(state(&mut d)["projectCreateCommitted"], "Hero project");
+
+    // Mobile carries the same hero (the compiled welcome weave exists on
+    // both frames; the CTA rides its own frame's rect).
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_projects_page_data_native("[]", NOW_MS)
+        .expect("an empty scan is a valid scan");
+    menu_tap(&mut m, "home-pill", "Projects");
+    let texts = node_texts(&composed(&mut m, &mapped_mobile_base()));
+    assert!(
+        texts.iter().any(|t| t == "Projects") && texts.iter().any(|t| t == "New project"),
+        "the hero paints on mobile's main column too: {texts:?}"
+    );
+    let (mcta_x, mcta_y) = m
+        .control_rect("projects-hero-cta".to_string())
+        .map(|r| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0))
+        .expect("the hero CTA is active on mobile while the hero paints");
+    assert_eq!(
+        m.tap(mcta_x, mcta_y).last_action(),
+        "project-create-intent",
+        "the hero's CTA opens the capture on mobile too"
+    );
+}
+
+#[test]
+fn the_hero_leaves_when_the_list_has_rows_or_the_screen_closes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let base = mapped_desktop_base();
+    let at_rest: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+
+    // Empty scan + open: the hero is up.
+    d.apply_projects_page_data_native("[]", NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(texts.iter().any(|t| t == "Projects"));
+
+    // Rows land (a refetch after creation): the hero leaves, the list owns
+    // the sidebar region again.
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the refetch lands");
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(
+        !texts.iter().any(|t| t == "New project"),
+        "the hero's CTA leaves with the empty state: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Reservoir retrofit"),
+        "the rows paint through the region: {texts:?}"
+    );
+
+    // Home: the welcome headline returns, the hero is gone.
+    menu_tap(&mut d, "home-pill", "Home");
+    let nodes = composed(&mut d, &base);
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t.starts_with("Welcome fellow")),
+        "the compiled welcome returns on chat: {texts:?}"
+    );
+    assert_eq!(
+        nodes.len(),
+        at_rest.len() + 1,
+        "chat after the projects round-trip paints only the pill's tap ring"
+    );
 }

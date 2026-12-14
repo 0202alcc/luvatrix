@@ -249,6 +249,19 @@ const MOBILE_CONTROLS: &[Control] = &[
         in_card: true,
         main_column: true,
     },
+    // Projects slice 3: the empty-projects hero's CTA (the React empty
+    // state's button). Its paint defines its region; it is active only
+    // while the hero owns the main column.
+    Control {
+        id: "projects-hero-cta",
+        kind: Kind::Item,
+        x: 16.0,
+        y: 332.0,
+        w: 140.0,
+        h: 28.0,
+        in_card: false,
+        main_column: true,
+    },
 ];
 
 const DESKTOP_CONTROLS: &[Control] = &[
@@ -380,6 +393,19 @@ const DESKTOP_CONTROLS: &[Control] = &[
         w: 32.0,
         h: 32.0,
         in_card: true,
+        main_column: true,
+    },
+    // Projects slice 3: the empty-projects hero's CTA (the React empty
+    // state's button). Its paint defines its region; it is active only
+    // while the hero owns the main column.
+    Control {
+        id: "projects-hero-cta",
+        kind: Kind::Item,
+        x: 836.0,
+        y: 476.0,
+        w: 140.0,
+        h: 32.0,
+        in_card: false,
         main_column: true,
     },
 ];
@@ -1436,6 +1462,14 @@ impl AppInteractions {
             && self.spec.name == "desktop";
         let project_detail_owns =
             self.projects_screen && self.project_detail.is_some() && self.spec.name == "desktop";
+        // Projects slice 3: the empty scan's hero owns the MAIN column
+        // (the React empty state) — the sidebar keeps its compiled rows.
+        let projects_hero_owns =
+            self.projects_screen && self.project_detail.is_none() && self.projects.is_empty();
+        // The hero's headline weaves through the compiled welcome donor,
+        // so the welcome is captured for the hero exactly as the greeting
+        // captures it.
+        let weave_hero = projects_hero_owns;
         let projects_area_owns_rows = projects_list_owns || project_detail_owns;
         let replace_sessions =
             !self.projects_screen && !self.sessions.is_empty() && self.spec.name == "desktop";
@@ -1450,7 +1484,7 @@ impl AppInteractions {
         // Phase 1 donor capture (before any masking): the compiled nodes
         // the real data renders through — the welcome text (either frame)
         // and, on desktop, the painted "Past sessions" row anchors.
-        let greeting_donor = if weave_greeting {
+        let greeting_donor = if weave_greeting || weave_hero {
             document
                 .frame
                 .nodes
@@ -1511,8 +1545,9 @@ impl AppInteractions {
                 continue;
             }
             // The woven welcome replaces its painted donor (same node,
-            // same style — only the text changes).
-            if weave_greeting
+            // same style — only the text changes). The hero's headline
+            // weaves through the same donor.
+            if (weave_greeting || weave_hero)
                 && greeting_donor
                     .as_ref()
                     .is_some_and(|donor| same_node(node, donor))
@@ -1997,6 +2032,13 @@ impl AppInteractions {
 
     fn control_active(&self, index: usize) -> bool {
         let control = &self.spec.controls[index];
+        if control.id == "projects-hero-cta" {
+            // Projects slice 3: the hero's CTA is live only while the
+            // hero owns the main column — never at rest, never with rows.
+            return self.projects_screen
+                && self.project_detail.is_none()
+                && self.projects.is_empty();
+        }
         !(self.collapsed && !control.main_column && self.spec.sidebar_width > 0.0)
     }
 
@@ -2121,6 +2163,18 @@ impl AppInteractions {
                 self.set_selection(control.id.to_string(), Value::Bool(true));
                 self.ring = Some(index);
                 self.last_action = format!("select:{}", control.id);
+                if control.id == "projects-hero-cta" {
+                    // Projects slice 3: the hero's CTA opens the same
+                    // name capture the list's trailing affordance opens.
+                    if self.project_create.is_none() {
+                        self.project_create = Some(String::new());
+                        self.focus = true;
+                        self.caret_on = true;
+                    }
+                    self.set_selection("project-create".to_string(), Value::Bool(true));
+                    self.last_action = "project-create-intent".to_string();
+                    return;
+                }
                 if control.id == "new-session" {
                     // Round 5 (core use): New Session unbinds the active
                     // session and clears the thread + status too.
@@ -2560,8 +2614,12 @@ impl AppInteractions {
         // inside the COMPILED welcome copy, rendered through the compiled
         // donor node itself (same position, size, weight, ink; only the
         // text changed).
+        // The greeting yields while the projects hero owns the main
+        // column (both weave through the same compiled welcome donor).
+        let hero_owns_main =
+            self.projects_screen && self.project_detail.is_none() && self.projects.is_empty();
         if let (Some(name), Some(donor)) = (self.greeting.clone(), self.greeting_donor.clone()) {
-            if !name.is_empty() {
+            if !name.is_empty() && !hero_owns_main {
                 if let SceneNode::Text { .. } = donor {
                     nodes.push(clone_text_node(
                         &donor,
@@ -2817,6 +2875,44 @@ impl AppInteractions {
                         ));
                     }
                 }
+            }
+        }
+
+        // Projects slice 3: the empty-projects hero — the React empty
+        // state's headline and CTA, woven through the compiled welcome
+        // donor's own style (the main column's compiled headline; the same
+        // weave the greeting rides). The CTA rides the donor's style too —
+        // the compile defines no button style for this state, so the shell
+        // presents the CTA as headline-styled text over its own hit rect
+        // (a sensible visible state, not a claimed design fidelity). The
+        // sidebar keeps its compiled rows the whole time.
+        if let (Some(donor), true) = (self.greeting_donor.clone(), hero_owns_main) {
+            if let SceneNode::Text { y, .. } = &donor {
+                // The CTA sits below the headline: desktop's main column
+                // has room; mobile's compiled card starts right below the
+                // welcome block, so its CTA tucks just above the card.
+                let cta_offset = if self.spec.name == "mobile" {
+                    20.0
+                } else {
+                    62.0
+                };
+                let cta_y = *y + cta_offset;
+                nodes.push(clone_text_node(
+                    &donor,
+                    "Projects".to_string(),
+                    None,
+                    None,
+                    None,
+                    Z_OVERLAY + 40,
+                ));
+                nodes.push(clone_text_node(
+                    &donor,
+                    "New project".to_string(),
+                    None,
+                    Some(cta_y),
+                    None,
+                    Z_OVERLAY + 41,
+                ));
             }
         }
 
