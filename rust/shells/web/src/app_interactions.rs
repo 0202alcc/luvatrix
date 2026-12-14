@@ -485,6 +485,11 @@ impl AppInteractions {
                 return self.outcome(1);
             }
         }
+        // An outside-tap dismissal counts as an executed action: the page
+        // only re-presents on executed > 0, and a dismissal that does not
+        // re-present leaves the stale open toggle on the canvas (the
+        // real-iPhone bug).
+        let mut dismissed = false;
         if let Some(menu_index) = self.menu {
             if let Some(option) = self.menu_option_at(menu_index, x, y) {
                 self.select_menu_option(menu_index, &option);
@@ -492,15 +497,30 @@ impl AppInteractions {
             }
             // Outside the menu: close it, then keep dispatching the tap.
             self.menu = None;
+            dismissed = true;
         }
         for (index, control) in self.spec.controls.iter().enumerate() {
             if !self.control_active(index) || !self.contains(control, x, y) {
                 continue;
             }
+            // Tapping anywhere that is not the search control itself
+            // dismisses the open search field (real-app behavior). The
+            // control hit itself reports executed=1, which re-presents.
+            if self.search_open && control.id != "sidebar-search" {
+                self.search_open = false;
+                self.search = None;
+            }
             self.dispatch(index, x, y);
             return self.outcome(1);
         }
-        self.outcome(0)
+        // A complete miss dismisses the open search field too.
+        if self.search_open {
+            self.search_open = false;
+            self.search = None;
+            self.last_action = "search-close".to_string();
+            dismissed = true;
+        }
+        self.outcome(if dismissed { 1 } else { 0 })
     }
 
     /// Focus the composer (the glue focuses the hidden native input —
