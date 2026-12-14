@@ -3789,3 +3789,186 @@ fn the_hero_leaves_when_the_list_has_rows_or_the_screen_closes() {
         "chat after the projects round-trip paints only the pill's tap ring"
     );
 }
+
+// ── Projects slice 4: the list's search input (React's toolbar) ─────────────
+// React's /projects renders a always-visible search input above the table
+// (the MagnifyingGlass icon, the "Search projects..." placeholder, h-9,
+// rounded-md, the 1px --border) that live-filters by name OR project
+// number, case-insensitively; an all-filtered-out list shows "No projects
+// found."; the query resets when the page unmounts. The shell paints the
+// input chrome only while the projects list owns its region (the compiled
+// band above the compiled rows), focuses it on tap, and keeps the typed
+// query across an outside tap (React keeps the input's value on blur).
+
+#[test]
+fn the_projects_list_paints_reacts_search_input_above_the_rows() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Search projects..."),
+        "the input's placeholder paints: {texts:?}"
+    );
+    // The input chrome: a white rounded rect with the 1px --border
+    // (#E1E1E1) at the control's rect.
+    let input = d
+        .control_rect("projects-search".to_string())
+        .expect("the search control exists while the list owns the region");
+    let chrome = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "rounded_rect"
+                && n["x"] == input[0]
+                && n["y"] == input[1]
+                && n["width"] == input[2]
+        })
+        .expect("the input's chrome paints at the control's rect");
+    assert_eq!(chrome["height"], input[3]);
+    assert_eq!(
+        chrome["stroke_rgba"],
+        serde_json::json!([225, 225, 225, 255]),
+        "the border is React's --border (#E1E1E1)"
+    );
+
+    // At rest the chrome never paints.
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    d2.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    let texts = node_texts(&composed(&mut d2, &mapped_desktop_base()));
+    assert!(
+        !texts.iter().any(|t| t == "Search projects..."),
+        "no search chrome at rest: {texts:?}"
+    );
+}
+
+#[test]
+fn the_search_input_focuses_and_filters_live() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let (sx, sy) = d
+        .control_rect("projects-search".to_string())
+        .map(|r| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0))
+        .expect("the search control");
+    let outcome = d.tap(sx, sy);
+    assert_eq!(outcome.last_action(), "projects-search-focus");
+    assert_eq!(state(&mut d)["focus"], "projects-search");
+
+    // Typing filters by name, case-insensitively.
+    d.insert_text("seis".to_string());
+    let s = state(&mut d);
+    assert_eq!(s["projectsQuery"], "seis");
+    let visible: Vec<&Value> = s["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["visible"] == true)
+        .collect();
+    assert_eq!(
+        visible.len(),
+        1,
+        "only the name match stays visible: {:?}",
+        visible
+            .iter()
+            .map(|p| p["name"].clone())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(visible[0]["name"], "Seismic survey 2026");
+    // The paint follows the filter.
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        !texts.iter().any(|t| t == "Reservoir retrofit"),
+        "the filtered-out row leaves the region: {texts:?}"
+    );
+
+    // The project number matches too (React matches name OR number).
+    d.set_text("1042".to_string());
+    let s = state(&mut d);
+    let visible: Vec<&Value> = s["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["visible"] == true)
+        .collect();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0]["id"], "p-1", "1042 matches p-1 by its number");
+
+    // A query that matches nothing paints React's empty-filter copy.
+    d.set_text("zzz".to_string());
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No projects found."),
+        "the all-filtered-out copy paints: {texts:?}"
+    );
+}
+
+#[test]
+fn an_outside_tap_keeps_the_query_and_leaving_resets_it() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let (sx, sy) = d
+        .control_rect("projects-search".to_string())
+        .map(|r| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0))
+        .unwrap();
+    d.tap(sx, sy);
+    d.insert_text("reservoir".to_string());
+    assert_eq!(state(&mut d)["projectsQuery"], "reservoir");
+
+    // React keeps the input's value on blur; the shell keeps the query.
+    d.tap(960.0, 300.0);
+    let s = state(&mut d);
+    assert!(
+        s["focus"].is_null() || s["focus"] == "composer",
+        "the input unfocuses on an outside tap"
+    );
+    assert_eq!(
+        s["projectsQuery"], "reservoir",
+        "the query persists across the blur (React keeps the input's value)"
+    );
+
+    // Leaving the screen resets the query (React unmounts the input).
+    menu_tap(&mut d, "home-pill", "Home");
+    assert_eq!(
+        state(&mut d)["projectsQuery"],
+        "",
+        "the query resets with the page (React's local state unmounts)"
+    );
+}
+
+#[test]
+fn the_search_lives_on_the_projects_list_only() {
+    // The detail screen owns the region while it is open: no search chrome
+    // paints over it and the control goes inactive.
+    let (mut d, base) = open_project_detail();
+    // control_rect reports the baked rect for any known id; the CONTROL's
+    // activity is the hit-test surface.
+    let rect = d.control_rect("projects-search".to_string()).unwrap();
+    assert!(
+        d.hit_test(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
+            .is_none(),
+        "the detail owns the region: the search control is inactive"
+    );
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(
+        !texts.iter().any(|t| t == "Search projects..."),
+        "no search chrome over the detail: {texts:?}"
+    );
+    // And at rest the control is never active either.
+    let d2 = desktop();
+    let rect2 = d2.control_rect("projects-search".to_string()).unwrap();
+    assert!(
+        d2.hit_test(rect2[0] + rect2[2] / 2.0, rect2[1] + rect2[3] / 2.0)
+            .is_none(),
+        "no active search control at rest"
+    );
+}

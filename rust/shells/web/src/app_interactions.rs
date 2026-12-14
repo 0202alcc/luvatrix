@@ -147,6 +147,9 @@ enum Kind {
     Collapse,
     Item,
     Rows(f64),
+    /// Projects slice 4: the projects list's always-visible search input
+    /// (React's toolbar input; taps focus it, typing filters the rows).
+    ProjectsSearch,
 }
 
 #[derive(Clone, Copy)]
@@ -403,6 +406,18 @@ const DESKTOP_CONTROLS: &[Control] = &[
         in_card: false,
         main_column: true,
     },
+    // Projects slice 4: the list's search input (React's toolbar: px-6
+    // inset, h-9, max-w-sm). Active only while the list owns the region.
+    Control {
+        id: "projects-search",
+        kind: Kind::ProjectsSearch,
+        x: 280.0,
+        y: 64.0,
+        w: 384.0,
+        h: 36.0,
+        in_card: false,
+        main_column: true,
+    },
 ];
 
 const MOBILE_SPEC: FrameSpec = FrameSpec {
@@ -574,6 +589,12 @@ pub struct AppInteractions {
     /// consumed by the next submit; the glue creates the project and
     /// refetches the list).
     project_create_committed: Option<String>,
+    /// Projects slice 4: the projects list's search query (React's input
+    /// value) and its focus. The query persists across an outside tap
+    /// (React keeps the input's value on blur) and resets when the screen
+    /// is left (React unmounts the input).
+    projects_search: String,
+    projects_search_focus: bool,
     /// Compose-transient: the compiled region-label donor (desktop only —
     /// the "Past sessions" label node the projects list re-weaves while
     /// its screen owns the region).
@@ -688,6 +709,11 @@ impl AppInteractions {
             // Tapping anywhere that is not the search control itself
             // dismisses the open search field (real-app behavior). The
             // control hit itself reports executed=1, which re-presents.
+            // Projects slice 4: the projects search's FOCUS drops the same
+            // way; its query stays (React keeps the input's value).
+            if self.projects_search_focus && control.id != "projects-search" {
+                self.projects_search_focus = false;
+            }
             if self.search_open && control.id != "sidebar-search" {
                 self.search_open = false;
                 self.search = None;
@@ -696,6 +722,9 @@ impl AppInteractions {
             return self.outcome(1);
         }
         // A complete miss dismisses the open search field too.
+        if self.projects_search_focus {
+            self.projects_search_focus = false;
+        }
         if self.search_open {
             self.search_open = false;
             self.search = None;
@@ -729,6 +758,9 @@ impl AppInteractions {
             let draft = self.project_create.get_or_insert_with(String::new);
             draft.push_str(&text);
             self.last_action = "project-create-type".to_string();
+        } else if self.projects_search_focus {
+            self.projects_search.push_str(&text);
+            self.last_action = "projects-search-type".to_string();
         } else if self.search_open {
             let search = self.search.get_or_insert_with(String::new);
             search.push_str(&text);
@@ -748,6 +780,9 @@ impl AppInteractions {
         } else if self.project_create.is_some() {
             self.project_create = Some(text);
             self.last_action = "project-create-type".to_string();
+        } else if self.projects_search_focus {
+            self.projects_search = text;
+            self.last_action = "projects-search-type".to_string();
         } else if self.search_open {
             self.search = Some(text);
             self.last_action = format!("search:{}", self.search.clone().unwrap_or_default());
@@ -903,6 +938,8 @@ impl AppInteractions {
             Value::from("row-rename")
         } else if self.project_create.is_some() {
             Value::from("project-create")
+        } else if self.projects_search_focus {
+            Value::from("projects-search")
         } else {
             self.focus.then_some("composer").into()
         };
@@ -965,11 +1002,13 @@ impl AppInteractions {
                 .projects
                 .iter()
                 .map(|p| {
+                    let visible = self.project_is_visible(p);
                     let mut row = json!({
                         "id": p.id,
                         "name": p.name,
                         "updatedStamp": p.updated_stamp,
                         "memberCount": p.member_count,
+                        "visible": visible,
                     });
                     if let Some(description) = &p.description {
                         row["description"] = Value::from(description.clone());
@@ -986,6 +1025,9 @@ impl AppInteractions {
                     row
                 })
                 .collect::<Vec<_>>(),
+            // Projects slice 4: the list's search query (React's input
+            // value).
+            "projectsQuery": self.projects_search,
             // Projects slice 1: the tapped project row's id (the detail
             // surface's affordance).
             "selectedProjectId": self.selected_project,
@@ -1640,6 +1682,8 @@ impl AppInteractions {
             project_create: None,
             project_create_committed: None,
             selected_project_session: None,
+            projects_search: String::new(),
+            projects_search_focus: false,
             region_label_donor: None,
         }
     }
@@ -2027,6 +2071,14 @@ impl AppInteractions {
 
     fn control_active(&self, index: usize) -> bool {
         let control = &self.spec.controls[index];
+        if control.id == "projects-search" {
+            // Projects slice 4: the search input lives only while the
+            // projects LIST owns its region (rows loaded, no detail).
+            return self.projects_screen
+                && self.project_detail.is_none()
+                && !self.projects.is_empty()
+                && self.spec.name == "desktop";
+        }
         if control.id == "projects-hero-cta" {
             // Projects slice 3: the hero's CTA is live only while the
             // hero owns the main column — never at rest, never with rows
@@ -2111,11 +2163,15 @@ impl AppInteractions {
             self.projects_screen = false;
             self.project_detail = None;
             self.project_create = None;
+            self.projects_search = String::new();
+            self.projects_search_focus = false;
         }
         if id == "hamburger" && option == "New chat" {
             self.projects_screen = false;
             self.project_detail = None;
             self.project_create = None;
+            self.projects_search = String::new();
+            self.projects_search_focus = false;
         }
         self.ring = Some(menu_index);
         self.last_action = format!("menu-select:{id}:{option}");
@@ -2156,6 +2212,13 @@ impl AppInteractions {
                 self.collapsed = true;
                 self.last_action = "sidebar-collapse".to_string();
             }
+            Kind::ProjectsSearch => {
+                // Projects slice 4: the input focuses on tap; the query
+                // persists across later outside taps (React keeps the
+                // input's value on blur).
+                self.projects_search_focus = true;
+                self.last_action = "projects-search-focus".to_string();
+            }
             Kind::Item => {
                 self.set_selection(control.id.to_string(), Value::Bool(true));
                 self.ring = Some(index);
@@ -2181,6 +2244,8 @@ impl AppInteractions {
                     self.projects_screen = false;
                     self.project_detail = None;
                     self.project_create = None;
+                    self.projects_search = String::new();
+                    self.projects_search_focus = false;
                     self.text = String::new();
                     self.focus = true;
                 }
@@ -2215,7 +2280,8 @@ impl AppInteractions {
                         // the tapped project — the selection carries the
                         // project's id (the detail surface's affordance).
                         // Slots beyond the loaded rows are dead.
-                        if row == self.projects.len() as i64 {
+                        let visible = self.visible_projects();
+                        if row == visible.len() as i64 {
                             // The create affordance opens the name capture
                             // — the composer owns the keystrokes from here.
                             if self.project_create.is_none() {
@@ -2225,7 +2291,7 @@ impl AppInteractions {
                             }
                             self.set_selection("project-create".to_string(), Value::Bool(true));
                             self.last_action = "project-create-intent".to_string();
-                        } else if let Some(project) = self.projects.get(row as usize) {
+                        } else if let Some(project) = visible.get(row as usize) {
                             let id = project.id.clone();
                             self.set_selection("project-row".to_string(), Value::from(row));
                             self.selected_project = Some(id);
@@ -2714,6 +2780,52 @@ impl AppInteractions {
             && self.project_detail.is_none()
             && !self.projects.is_empty()
             && self.spec.name == "desktop";
+        // Projects slice 4: the search input's chrome paints with the list
+        // (React's always-visible toolbar input). The typed value paints
+        // in the input's own foreground ink when present; the placeholder
+        // rides React's muted-foreground ink otherwise.
+        if projects_list_owns {
+            let (sx, sy, sw, sh) = self
+                .spec
+                .controls
+                .iter()
+                .find(|c| c.id == "projects-search")
+                .map(|c| (c.x, c.y, c.w, c.h))
+                .unwrap_or((280.0, 64.0, 384.0, 36.0));
+            nodes.push(rounded(
+                sx,
+                sy,
+                sw,
+                sh,
+                8.0,
+                COLOR_WHITE,
+                Rgba(225, 225, 225, 255),
+                1.0,
+                Z_OVERLAY + 44,
+            ));
+            let query = self.projects_search.clone();
+            if query.is_empty() {
+                nodes.push(text_node(
+                    "Search projects...",
+                    sx + 36.0,
+                    sy + 10.0,
+                    14.0,
+                    Rgba(130, 133, 131, 255),
+                    Z_OVERLAY + 45,
+                    Some(sw - 48.0),
+                ));
+            } else {
+                nodes.push(text_node(
+                    &query,
+                    sx + 36.0,
+                    sy + 10.0,
+                    14.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 45,
+                    Some(sw - 48.0),
+                ));
+            }
+        }
         if let (Some(donors), Some(label_donor), true) = (
             self.session_donors.clone(),
             self.region_label_donor.clone(),
@@ -2727,9 +2839,10 @@ impl AppInteractions {
                 None,
                 Z_OVERLAY + 40,
             ));
-            let rows_to_paint: Vec<(usize, ProjectRow)> = self
-                .projects
-                .clone()
+            // Owned clones: the paint's measure_width borrows self mutably
+            // while the rows borrow it immutably.
+            let visible: Vec<ProjectRow> = self.visible_projects().into_iter().cloned().collect();
+            let rows_to_paint: Vec<(usize, ProjectRow)> = visible
                 .into_iter()
                 .enumerate()
                 .take(donors.capacity)
@@ -2771,12 +2884,24 @@ impl AppInteractions {
                     ));
                 }
             }
-            // The create affordance trails the rows — the React list page
-            // puts creation in its header ("New project", the plus icon)
-            // and the empty state carries the same CTA; the compiled region
-            // renders it as the trailing row (the tags list's own idiom).
-            let create_index = self.projects.len();
-            if create_index < donors.capacity {
+            // The create affordance trails the VISIBLE rows — the React
+            // list page puts creation in its header ("New project", the
+            // plus icon) and the empty state carries the same CTA; the
+            // compiled region renders it as the trailing row (the tags
+            // list's own idiom). A query that filters everything out paints
+            // React's empty-filter copy instead.
+            let create_index = self.visible_projects().len();
+            if create_index == 0 {
+                // React's table's own empty-filter row, verbatim.
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    "No projects found.".to_string(),
+                    None,
+                    Some(donors.first_title_y),
+                    Some((donors.dot_center.0 - 26.0).max(40.0)),
+                    Z_OVERLAY + 41,
+                ));
+            } else if create_index < donors.capacity {
                 let create_y = donors.first_title_y + create_index as f64 * donors.pitch;
                 nodes.push(clone_text_node(
                     &donors.title,
@@ -3940,4 +4065,43 @@ struct ParsedProjectSession {
     id: String,
     title: String,
     updated_at: Option<String>,
+}
+
+// ── Projects slice 4: the list's search filter ──────────────────────────────
+// React's /projects search matches a project's name OR its project number,
+// case-insensitively; the matched rows are the table's visible ones.
+
+impl AppInteractions {
+    /// The projects rows the search leaves visible, in scanned order (an
+    /// empty query is every row).
+    fn visible_projects(&self) -> Vec<&ProjectRow> {
+        let query = self.projects_search.to_lowercase();
+        if query.is_empty() {
+            return self.projects.iter().collect();
+        }
+        self.projects
+            .iter()
+            .filter(|p| {
+                p.name.to_lowercase().contains(&query)
+                    || p.project_number
+                        .as_deref()
+                        .map(|n| n.to_lowercase().contains(&query))
+                        .unwrap_or(false)
+            })
+            .collect()
+    }
+
+    /// One row's search visibility (the published flag's source).
+    fn project_is_visible(&self, row: &ProjectRow) -> bool {
+        let query = self.projects_search.to_lowercase();
+        if query.is_empty() {
+            return true;
+        }
+        row.name.to_lowercase().contains(&query)
+            || row
+                .project_number
+                .as_deref()
+                .map(|n| n.to_lowercase().contains(&query))
+                .unwrap_or(false)
+    }
 }
