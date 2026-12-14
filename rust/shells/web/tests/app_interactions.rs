@@ -1181,7 +1181,7 @@ fn mapped_desktop_base() -> String {
           {"type": "text", "text": "Write a thesis statement for your agreement", "x": 18, "y": 401, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 16, "font_weight": 400, "line_height_px": 20},
           {"type": "image", "image_id": "dot-green", "x": 226.67, "y": 407.67, "width": 6.67, "height": 6.67, "z_index": 17},
           {"type": "text", "text": "Analyze the competitive landscape", "x": 18, "y": 430, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 18, "font_weight": 400, "line_height_px": 20},
-          {"type": "text", "text": "1m", "x": 219, "y": 430, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [46, 52, 48, 153], "z_index": 19, "font_weight": 400, "line_height_px": 20},
+          {"type": "text", "text": "1m", "x": 219, "y": 430, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [46, 52, 48, 153], "z_index": 19, "font_weight": 400, "line_height_px": 20, "box_width_px": 19, "box_height_px": 16, "align_vertical": "CENTER"},
           {"type": "text", "text": "Designing Sustainable Cities", "x": 18, "y": 459, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 20, "font_weight": 400, "line_height_px": 20},
           {"type": "image", "image_id": "dot-red", "x": 222.0, "y": 461.0, "width": 16.0, "height": 16.0, "z_index": 21},
           {"type": "text", "text": "Innovations in Green Building", "x": 18, "y": 488, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 22, "font_weight": 400, "line_height_px": 20},
@@ -1596,4 +1596,150 @@ fn phase1_data_layer_leaves_the_at_rest_frame_untouched() {
         "desktop at rest is untouched too"
     );
     assert_eq!(d.overlay_nodes_json(), "[]");
+}
+
+// ── Round 3 (PLT-4026): the visible gaps in the data-landed render ──────────
+//
+// Alec's 9:07p go: the desktop sidebar's relative-time stamps clipped to
+// just "h" (the donor stamp's box, fit to the compiled 2-char text, rode
+// through the clone), and the profile row lost its compiled avatar and
+// bell (the donor capture swept every small image below the "Past
+// sessions" label — including the profile strip's icons — and masked
+// them all as row dots) while the name stayed the compiled placeholder.
+
+#[test]
+fn full_stamps_paint_without_the_donor_box() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    // The compiled stamp donors carry a box fit to their 2-char text
+    // ("1m" -> box_width 19); the real stamps ("1h" here) must not
+    // inherit that clip — the full value paints.
+    for stamp_text in ["1m", "1h"] {
+        let stamps: Vec<&Value> = nodes
+            .iter()
+            .filter(|n| n["type"] == "text" && n["text"].as_str() == Some(stamp_text))
+            .collect();
+        assert!(
+            !stamps.is_empty(),
+            "stamp `{stamp_text}` paints: {:#?}",
+            node_texts(&nodes)
+        );
+        for stamp in stamps {
+            assert!(
+                stamp
+                    .get("box_width_px")
+                    .map(Value::is_null)
+                    .unwrap_or(true),
+                "stamp `{stamp_text}` must not inherit the donor's clip box: {stamp:#?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn profile_strip_stays_painted_when_sessions_land() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    // The profile strip's compiled icons survive: the avatar, the
+    // chevron, and the bell are NOT row dots and must never be masked.
+    let image_ids: Vec<String> = nodes
+        .iter()
+        .filter(|n| n["type"] == "image")
+        .map(|n| n["image_id"].as_str().unwrap_or("").to_string())
+        .collect();
+    for icon in ["avatar", "profile-chevron", "bell"] {
+        assert!(
+            image_ids.iter().any(|id| id == icon),
+            "compiled profile icon `{icon}` must survive the row masking: {image_ids:?}"
+        );
+    }
+    // The status dots still mask-and-paint exactly the row dot donors.
+    let dots = status_dot_circles(&nodes);
+    assert_eq!(dots.len(), 3, "one status dot per real row");
+    // The row dot donors are masked (by id), the profile icons are not.
+    assert!(
+        !image_ids.iter().any(|id| id == "dot-yellow"),
+        "the row dot donors stay masked: {image_ids:?}"
+    );
+}
+
+#[test]
+fn set_greeting_weaves_the_profile_name_into_the_compiled_strip() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.set_greeting("E2E Agent".to_string()));
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    // The profile name is the plain docs-session name (not the woven
+    // welcome copy), in the compiled profile node's own style.
+    let profile = styled_text_nodes(&nodes, "E2E Agent");
+    assert_eq!(
+        profile.len(),
+        1,
+        "exactly one plain profile name paints: {texts:?}"
+    );
+    let row = profile[0];
+    assert_eq!(row["x"], 44.0, "compiled profile name x");
+    assert_eq!(row["y"], 1044.0, "compiled profile name y");
+    assert_eq!(row["font_size_px"], 13.0, "compiled profile size");
+    assert!(
+        !texts.iter().any(|t| t == "Andriy Mulyar"),
+        "the compiled placeholder name is masked: {texts:?}"
+    );
+    // The compiled avatar and bell still paint beside it.
+    let image_ids: Vec<String> = nodes
+        .iter()
+        .filter(|n| n["type"] == "image")
+        .map(|n| n["image_id"].as_str().unwrap_or("").to_string())
+        .collect();
+    for icon in ["avatar", "bell"] {
+        assert!(
+            image_ids.iter().any(|id| id == icon),
+            "compiled `{icon}` paints beside the woven name: {image_ids:?}"
+        );
+    }
+    // The greeting weave still lands too.
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Welcome fellow, nice to see you, E2E Agent. What’s new?"),
+        "the woven welcome still paints: {texts:?}"
+    );
+
+    // Mobile: no compiled profile strip exists — the name lands in the
+    // greeting only, everything else stays untouched.
+    let mut m = mobile();
+    register_test_font(&mut m);
+    assert!(m.set_greeting("E2E Agent".to_string()));
+    let nodes = composed(&mut m, &mapped_mobile_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "E2E Agent") == false,
+        "mobile has no profile strip — the plain name never paints there: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Welcome fellow, nice to see you, E2E Agent. What’s new?"),
+        "the mobile weave still paints"
+    );
+}
+
+#[test]
+fn ui_state_publishes_the_profile_name() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_greeting("E2E Agent".to_string());
+    let s = state(&mut d);
+    assert_eq!(s["profileName"], "E2E Agent");
+    // An empty name clears both weaves.
+    assert!(d.set_greeting(String::new()));
+    let s = state(&mut d);
+    assert!(s["profileName"].is_null(), "no name -> no profile weave");
 }
