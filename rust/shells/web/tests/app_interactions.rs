@@ -1190,6 +1190,9 @@ fn mapped_desktop_base() -> String {
           {"type": "rect", "x": 0, "y": 1028, "width": 256, "height": 52, "color_rgba": [238, 238, 233, 255], "z_index": 78},
           {"type": "image", "image_id": "avatar", "x": 16, "y": 1044, "width": 20, "height": 20, "z_index": 79},
           {"type": "text", "text": "Andriy Mulyar", "x": 44, "y": 1044, "font_family": "Switzer", "font_size_px": 13, "color_rgba": [38, 43, 39, 255], "z_index": 80, "font_weight": 400, "line_height_px": 20},
+          {"type": "image", "image_id": "profile-chevron", "x": 136.5, "y": 1051.5, "width": 11.0, "height": 6.0, "z_index": 81},
+          {"type": "image", "image_id": "bell", "x": 224.0, "y": 1047.5, "width": 12.0, "height": 13.0, "z_index": 82},
+          {"type": "circle", "cx": 235.0, "cy": 1049.0, "radius": 3.0, "fill_rgba": [72, 129, 109, 255], "stroke_rgba": [0, 0, 0, 0], "stroke_width": 0.0, "stroke_align": "INSIDE", "z_index": 83},
           {"type": "rect", "x": 256, "y": 0, "width": 1664, "height": 1080, "color_rgba": [255, 255, 255, 255], "z_index": 84},
           {"type": "rect", "x": 256, "y": 0, "width": 1664, "height": 52, "color_rgba": [255, 255, 255, 255], "z_index": 85},
           {"type": "rounded_rect", "x": 276, "y": 10, "width": 111, "height": 32, "radius": 8, "color_rgba": [238, 238, 233, 255], "z_index": 86},
@@ -1241,10 +1244,15 @@ fn styled_text_nodes<'a>(nodes: &'a [Value], needle: &str) -> Vec<&'a Value> {
         .collect()
 }
 
+/// The painted status dots in the ROWS region — the compiled profile
+/// strip's presence circle (y >= 1020 in the desktop golden) is chrome,
+/// not a row dot.
 fn status_dot_circles(nodes: &[Value]) -> Vec<Value> {
     nodes
         .iter()
-        .filter(|n| n["type"] == "circle")
+        .filter(|n| {
+            n["type"] == "circle" && n["cy"].as_f64().map(|cy| cy < 1000.0).unwrap_or(false)
+        })
         .cloned()
         .collect()
 }
@@ -1720,7 +1728,7 @@ fn set_greeting_weaves_the_profile_name_into_the_compiled_strip() {
     let nodes = composed(&mut m, &mapped_mobile_base());
     let texts = node_texts(&nodes);
     assert!(
-        texts.iter().any(|t| t == "E2E Agent") == false,
+        !texts.iter().any(|t| t == "E2E Agent"),
         "mobile has no profile strip — the plain name never paints there: {texts:?}"
     );
     assert!(

@@ -487,6 +487,10 @@ pub struct AppInteractions {
     /// Compose-transient: the compiled sidebar row donors captured at the
     /// last compose (desktop only; mobile has no compiled list region).
     session_donors: Option<SessionRowDonors>,
+    /// Compose-transient: the compiled profile NAME donor (desktop only —
+    /// the wide bottom strip's text node; the docs-session name weaves
+    /// through it the same way the greeting does).
+    profile_donor: Option<SceneNode>,
 }
 
 #[wasm_bindgen]
@@ -697,6 +701,10 @@ impl AppInteractions {
                 .as_deref()
                 .filter(|name| !name.is_empty())
                 .map(woven_greeting),
+            "profileName": self
+                .greeting
+                .as_deref()
+                .filter(|name| !name.is_empty()),
             "sessions": self
                 .sessions
                 .iter()
@@ -914,12 +922,26 @@ impl AppInteractions {
             None
         };
         let session_donors = if replace_sessions {
-            capture_session_donors(&document.frame.nodes, self.spec.sidebar_width)
+            capture_session_donors(
+                &document.frame.nodes,
+                self.spec.sidebar_width,
+                self.spec.height,
+            )
+        } else {
+            None
+        };
+        let profile_donor = if weave_greeting {
+            capture_profile_donor(
+                &document.frame.nodes,
+                self.spec.sidebar_width,
+                self.spec.height,
+            )
         } else {
             None
         };
         self.greeting_donor = greeting_donor.clone();
         self.session_donors = session_donors.clone();
+        self.profile_donor = profile_donor.clone();
 
         let mut kept: Vec<SceneNode> = Vec::with_capacity(document.frame.nodes.len());
         for node in document.frame.nodes.iter() {
@@ -943,6 +965,15 @@ impl AppInteractions {
             // same style — only the text changes).
             if weave_greeting
                 && greeting_donor
+                    .as_ref()
+                    .is_some_and(|donor| same_node(node, donor))
+            {
+                continue;
+            }
+            // The woven profile name replaces its painted donor the same
+            // way (desktop only — no compiled strip, no weave).
+            if weave_greeting
+                && profile_donor
                     .as_ref()
                     .is_some_and(|donor| same_node(node, donor))
             {
@@ -1007,6 +1038,7 @@ impl AppInteractions {
             sessions: Vec::new(),
             greeting_donor: None,
             session_donors: None,
+            profile_donor: None,
         }
     }
 }
@@ -1675,6 +1707,23 @@ impl AppInteractions {
             }
         }
 
+        // Phase 1 (PLT-4026): the woven profile name — the docs-session
+        // display name in the compiled profile strip's own node (plain
+        // name, not the woven welcome copy; desktop only — the mobile
+        // compile has no profile strip).
+        if let (Some(name), Some(donor)) = (self.greeting.clone(), self.profile_donor.clone()) {
+            if !name.is_empty() && matches!(donor, SceneNode::Text { .. }) {
+                nodes.push(clone_text_node(
+                    &donor,
+                    name,
+                    None,
+                    None,
+                    None,
+                    Z_OVERLAY + 44,
+                ));
+            }
+        }
+
         nodes
     }
 
@@ -2074,8 +2123,6 @@ fn clone_text_node(
             font_weight,
             align_horizontal,
             align_vertical,
-            box_width_px,
-            box_height_px,
             ..
         } => SceneNode::Text {
             text,
@@ -2093,8 +2140,11 @@ fn clone_text_node(
             font_weight: *font_weight,
             align_horizontal: *align_horizontal,
             align_vertical: *align_vertical,
-            box_width_px: *box_width_px,
-            box_height_px: *box_height_px,
+            // The donor's boxes are fit to the DONOR's text ("1m" -> a
+            // 19px clip); new text must never inherit that clip (round 3:
+            // the stamps painted as just "h" without this).
+            box_width_px: None,
+            box_height_px: None,
         },
         // Fail closed: a non-text donor never fabricates a node.
         other => other.clone(),
@@ -2107,12 +2157,60 @@ fn same_node(a: &SceneNode, b: &SceneNode) -> bool {
     a == b
 }
 
+/// The profile strip's top edge: the wide rect/shadow band near the frame
+/// bottom (the compiled sidebar's profile row). None when the compile has
+/// no profile strip — the mobile frame, for instance.
+fn profile_strip_top(nodes: &[SceneNode], sidebar_width: f64, frame_height: f64) -> Option<f64> {
+    nodes
+        .iter()
+        .filter_map(|node| match node {
+            SceneNode::Rect { x, y, width, .. }
+            | SceneNode::RoundedRect { x, y, width, .. }
+            | SceneNode::Shadow { x, y, width, .. }
+                if *x <= 1.0 && *width >= sidebar_width * 0.9 && *y >= frame_height - 100.0 =>
+            {
+                Some(*y)
+            }
+            _ => None,
+        })
+        .fold(None::<f64>, |acc, y| match acc {
+            Some(min) if min <= y => Some(min),
+            _ => Some(y),
+        })
+}
+
+/// The compiled profile NAME donor: the text node inside the profile
+/// strip (the wide bottom band), within the sidebar column. None when
+/// the compile has no profile strip.
+fn capture_profile_donor(
+    nodes: &[SceneNode],
+    sidebar_width: f64,
+    frame_height: f64,
+) -> Option<SceneNode> {
+    let profile_top = profile_strip_top(nodes, sidebar_width, frame_height)?;
+    nodes
+        .iter()
+        .find(|node| match node {
+            SceneNode::Text { x, y, .. } => {
+                *x < sidebar_width && *y >= profile_top && *y < frame_height
+            }
+            _ => false,
+        })
+        .cloned()
+}
+
 /// Capture the compiled Past-sessions row donors from a base frame's
 /// sidebar: anchored on the compiled "Past sessions" label, the painted
 /// row titles (x at the label's column), the right-aligned timestamps
 /// (muted ink, right of the titles), and the small status-dot images.
-/// Fail closed: a frame without the compiled label or rows yields None.
-fn capture_session_donors(nodes: &[SceneNode], sidebar_width: f64) -> Option<SessionRowDonors> {
+/// The rows stop where the PROFILE STRIP begins (round 3: the unbounded
+/// sweep masked the profile avatar, chevron, and bell as row dots). Fail
+/// closed: a frame without the compiled label or rows yields None.
+fn capture_session_donors(
+    nodes: &[SceneNode],
+    sidebar_width: f64,
+    frame_height: f64,
+) -> Option<SessionRowDonors> {
     let label_y = nodes.iter().find_map(|node| match node {
         SceneNode::Text { text, y, .. } if text == PAST_SESSIONS_LABEL => Some(*y),
         _ => None,
@@ -2120,9 +2218,14 @@ fn capture_session_donors(nodes: &[SceneNode], sidebar_width: f64) -> Option<Ses
     if sidebar_width <= 0.0 {
         return None;
     }
+    let profile_top = profile_strip_top(nodes, sidebar_width, frame_height);
     let in_rows = |node: &SceneNode| -> bool {
         node_bbox(node)
-            .map(|(x, y, _w, _h)| x < sidebar_width && y > label_y + 8.0)
+            .map(|(x, y, _w, _h)| {
+                x < sidebar_width
+                    && y > label_y + 8.0
+                    && profile_top.map(|top| y < top - 8.0).unwrap_or(true)
+            })
             .unwrap_or(false)
     };
     let mut titles: Vec<&SceneNode> = Vec::new();
