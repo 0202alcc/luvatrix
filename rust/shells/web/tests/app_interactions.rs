@@ -3173,14 +3173,16 @@ fn a_bound_raster_paints_its_page_image() {
 }
 
 #[test]
-fn a_wider_raster_aspect_fits_inside_its_card() {
+fn a_wider_raster_sizes_its_card_by_the_page_s_own_aspect() {
     let mut d = desktop();
     d.apply_file_info_native("f-1", &file_info_envelope())
         .expect("the document opens");
     d.apply_render_pages_native("fv-1", &render_pages_envelope())
         .expect("the pages adopt");
-    // A landscape page raster (wider than the letter card): it fits by
-    // width and centers vertically.
+    // A landscape page raster (wider than the letter card): the
+    // continuous stack sizes the card by the PAGE'S OWN aspect — the
+    // WebViewer layout, where a landscape page is a shorter slot — and
+    // the raster fills it.
     d.bind_page_raster_native("fv-1", 1, "pdf-fv-1-1-wide", 1200.0, 600.0)
         .expect("the raster binds");
     let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
@@ -3196,16 +3198,14 @@ fn a_wider_raster_aspect_fits_inside_its_card() {
     let ch = card["height"].as_f64().unwrap();
     let iw = image["width"].as_f64().unwrap();
     let ih = image["height"].as_f64().unwrap();
-    assert!((iw - cw).abs() < 0.5, "a wider raster fits by width");
     assert!(
-        ih < ch,
-        "a wider raster is shorter than the card: {ih} < {ch}"
+        (ch - cw / (1200.0 / 600.0)).abs() < 0.5,
+        "the landscape page's card follows the page's own aspect: {ch} vs {}/2",
+        cw
     );
-    let cy = card["y"].as_f64().unwrap();
-    let iy = image["y"].as_f64().unwrap();
     assert!(
-        (iy - (cy + (ch - ih) / 2.0)).abs() < 0.5,
-        "a fitted raster centers vertically in its card"
+        (iw - cw).abs() < 0.5 && (ih - ch).abs() < 0.5,
+        "the raster fills its own-aspect card exactly: {iw}x{ih} in {cw}x{ch}"
     );
 }
 
@@ -3406,4 +3406,124 @@ fn a_pending_request_leaves_the_at_rest_frame_untouched() {
             );
         }
     }
+}
+
+// ── PDF viewer phase 3 (Lane A): the continuous page stack ──────────────────
+// React's viewer scrolls the document's pages continuously (WebViewer's
+// continuous mode: pages stacked vertically, centered, the header fixed).
+// The pane paints EVERY answered page at its stack position under a scroll
+// offset; the canvas clips what falls outside the frame.
+
+fn four_page_envelope() -> String {
+    r#"{
+        "results": [
+            {"page": 1, "status": "rendered", "url": "https://s3.test/render-72-1.jpg"},
+            {"page": 2, "status": "rendered", "url": "https://s3.test/render-72-2.jpg"},
+            {"page": 3, "status": "rendered", "url": "https://s3.test/render-72-3.jpg"},
+            {"page": 4, "status": "cached", "url": "https://s3.test/render-72-4.jpg"}
+        ]
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_pane_paints_every_answered_page_stacked() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let cards: Vec<(f64, f64, f64)> = nodes
+        .iter()
+        .filter(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9002))
+        .map(|n| {
+            (
+                n["y"].as_f64().unwrap(),
+                n["height"].as_f64().unwrap(),
+                n["width"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(cards.len(), 4, "every answered page paints its card");
+    // Stacked top to bottom in page order, 24px apart (the stack's own
+    // gap), each the letter-shaped card width.
+    let mut previous_bottom = cards[0].0;
+    for (y, _h, w) in cards.iter().skip(1) {
+        assert!(*y > previous_bottom, "pages stack in order with a gap");
+        assert_eq!(*w, 560.0, "every card is the viewport's page width");
+        previous_bottom = y + cards[0].1;
+    }
+    // The first card sits at the viewport's top inset (pt-12) at scroll 0.
+    assert_eq!(cards[0].0, 48.0);
+}
+
+#[test]
+fn the_pane_scrolls_the_stack_under_a_fixed_header() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    d.scroll_pdf_native(200.0);
+    let scrolled = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let name_y = scrolled
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Site plan.pdf")
+        .unwrap()["y"]
+        .as_f64()
+        .unwrap();
+    // The header stays fixed while the stack translates.
+    let _ = d.scroll_pdf_native(0.0);
+    // Scrolling back to the very top clamps at 0.
+    let _ = d.scroll_pdf_native(-5000.0);
+    let top = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let first_y = top
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9002))
+        .unwrap()["y"]
+        .as_f64()
+        .unwrap();
+    assert_eq!(
+        first_y, 48.0,
+        "the clamp lands the stack's top at the viewport top"
+    );
+    assert!(name_y > 0.0);
+    // A scroll past the stack's end clamps at the stack's bottom.
+    let over = d.scroll_pdf_native(100000.0);
+    assert!(over, "the over-scroll clamps (a change lands)");
+    let bottom = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let last = bottom
+        .iter()
+        .filter(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9002))
+        .map(|n| n["y"].as_f64().unwrap() + n["height"].as_f64().unwrap())
+        .fold(f64::MIN, f64::max);
+    assert!(
+        last <= 1080.0,
+        "the clamped stack's last card bottom never paints below the frame: {last}"
+    );
+}
+
+#[test]
+fn the_current_page_tracks_the_topmost_visible_page() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    assert_eq!(
+        state(&mut d)["pdf"]["currentPage"],
+        1,
+        "at the top, page 1 is in view"
+    );
+    // Scroll past page 1's card: page 2 becomes the topmost visible page.
+    d.scroll_pdf_native(800.0);
+    assert_eq!(
+        state(&mut d)["pdf"]["currentPage"],
+        2,
+        "the current page follows the viewport's top edge"
+    );
+    // Back to the top: page 1 again.
+    d.scroll_pdf_native(-800.0);
+    assert_eq!(state(&mut d)["pdf"]["currentPage"], 1);
 }

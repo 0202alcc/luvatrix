@@ -533,6 +533,9 @@ const PDF_ACTION_GAP: f64 = 8.0;
 /// 16px side padding (px-4).
 const PDF_VIEWPORT_TOP: f64 = 48.0;
 const PDF_VIEWPORT_INSET: f64 = 16.0;
+/// The continuous stack's gap between page cards (the WebViewer
+/// continuous layout's inter-page margin).
+const PDF_STACK_GAP: f64 = 24.0;
 /// Letter page aspect (width / height) until a page's own raster binds —
 /// the placeholder card keeps a page's shape.
 const PDF_PAGE_ASPECT: f64 = 612.0 / 792.0;
@@ -548,14 +551,17 @@ const PDF_CLOSE_LABEL: &str = "Close";
 const PDF_INDICATOR_MIN_W: f64 = 720.0;
 
 /// The open pages panel's geometry: the panel rect, the header's content
-/// row, the two affordance rects, and the first page card. The paint and
-/// the tap hit-testing share this one layout.
+/// row, and the two affordance rects. The paint and the tap hit-testing
+/// share this one layout; the page cards come from the stack helper.
 struct PdfLayout {
     panel: (f64, f64, f64, f64),
     link: (f64, f64, f64, f64),
     close: (f64, f64, f64, f64),
-    first_card: (f64, f64, f64, f64),
 }
+
+/// One stacked page card in frame coordinates: (page, x, y, width,
+/// height), scroll-applied.
+type PdfCards = Vec<(u64, f64, f64, f64, f64)>;
 
 /// One dispatched event's observable outcome.
 #[wasm_bindgen]
@@ -637,6 +643,11 @@ pub struct AppInteractions {
     /// The request seq's counter — monotonic for the state's lifetime,
     /// so a re-tap of the same file always reads as a new request.
     pdf_request_seq: u32,
+    /// The open pane's scroll offset over the page stack (0 = the
+    /// stack's top at the viewport top). React's viewer scrolls
+    /// continuously; the offset persists across a Close/re-open of the
+    /// same version (the restored view) and resets with the version.
+    pdf_scroll: f64,
 }
 
 #[wasm_bindgen]
@@ -1001,6 +1012,8 @@ impl AppInteractions {
                     "pageCount": pdf.page_count,
                     "view": pdf.view,
                     "open": pdf.open,
+                    "scroll": self.pdf_scroll,
+                    "currentPage": self.pdf_current_page(),
                     "pages": pdf
                         .pages
                         .iter()
@@ -1669,6 +1682,7 @@ impl AppInteractions {
             pdf: None,
             pdf_request: None,
             pdf_request_seq: 0,
+            pdf_scroll: 0.0,
         }
     }
 }
@@ -1730,6 +1744,11 @@ impl AppInteractions {
         height: f64,
     ) -> Result<u32, String> {
         self.bind_page_raster_f64_core(file_version_id, page, asset_id, width, height)
+    }
+
+    /// The scroll with a plain boolean, for the native tests.
+    pub fn scroll_pdf_native(&mut self, dy: f64) -> bool {
+        self.scroll_pdf_core(dy)
     }
 
     /// The file-info parse with plain error text, for the native
@@ -1993,16 +2012,20 @@ impl AppInteractions {
     fn apply_file_info_core(&mut self, file_id: &str, info_json: &str) -> Result<u32, String> {
         let parsed = parse_file_info(file_id, info_json)?;
         // A re-open of the SAME version keeps its adopted pages (the
-        // render cache is the point); any other change starts the new
-        // document's page list empty.
-        let pages_kept = match &self.pdf {
+        // render cache is the point) and its scroll offset (the React
+        // viewer's restored view); any other change starts the new
+        // document's page list empty, back at the top.
+        let same_document = matches!(
+            &self.pdf,
             Some(existing)
                 if existing.file_id == parsed.file_id
-                    && existing.file_version_id == parsed.file_version_id =>
-            {
-                existing.pages.clone()
-            }
-            _ => Vec::new(),
+                    && existing.file_version_id == parsed.file_version_id
+        );
+        let pages_kept = if same_document {
+            self.pdf.as_ref().expect("checked above").pages.clone()
+        } else {
+            self.pdf_scroll = 0.0;
+            Vec::new()
         };
         let next = PdfDocument {
             file_id: parsed.file_id,
@@ -2198,23 +2221,99 @@ impl AppInteractions {
             PDF_CLOSE_W,
             PDF_BUTTON_H,
         );
-        // The first page card: the lowest page number the route has
-        // answered, on a letter-shaped card until its own raster binds,
-        // inside the viewport's px-4 / pt-12 insets.
-        let card_w = (panel_w - 2.0 * PDF_VIEWPORT_INSET).min(PDF_PAGE_CARD_MAX_W);
-        let card_h = card_w / PDF_PAGE_ASPECT;
-        let first_card = (
-            panel_x + (panel_w - card_w) / 2.0,
-            panel_y + PDF_VIEWPORT_TOP,
-            card_w,
-            card_h,
-        );
         Some(PdfLayout {
             panel: (panel_x, panel_y, panel_w, panel_h),
             link,
             close,
-            first_card,
         })
+    }
+
+    /// The open stack's page cards in frame coordinates
+    /// `(page, x, y, w, h)`, scroll-applied and in page order, plus
+    /// `(stack_height, max_scroll)`. The card width is the viewport's
+    /// shared width; each card's height follows its page's own aspect (a
+    /// bound raster's, else the letter default) — the WebViewer
+    /// continuous layout, centered in the pane.
+    fn pdf_stack(&self, panel: (f64, f64, f64, f64)) -> (PdfCards, f64, f64) {
+        let Some(pdf) = self.pdf.as_ref() else {
+            return (Vec::new(), 0.0, 0.0);
+        };
+        let card_w = (panel.2 - 2.0 * PDF_VIEWPORT_INSET).min(PDF_PAGE_CARD_MAX_W);
+        let mut ordered: Vec<&RenderedPage> = pdf.pages.iter().collect();
+        ordered.sort_by_key(|page| page.page);
+        let mut cards = Vec::with_capacity(ordered.len());
+        let mut cursor = panel.1 + PDF_VIEWPORT_TOP;
+        for page in ordered {
+            let aspect = page
+                .raster
+                .as_ref()
+                .map(|raster| raster.width / raster.height)
+                .unwrap_or(PDF_PAGE_ASPECT);
+            let height = card_w / aspect;
+            cards.push((
+                page.page,
+                panel.0 + (panel.2 - card_w) / 2.0,
+                cursor,
+                card_w,
+                height,
+            ));
+            cursor += height + PDF_STACK_GAP;
+        }
+        let stack_height = (cursor - PDF_STACK_GAP) - (panel.1 + PDF_VIEWPORT_TOP);
+        let viewport_height = panel.3 - PDF_VIEWPORT_TOP;
+        let max_scroll = (stack_height - viewport_height).max(0.0);
+        let scroll = self.pdf_scroll.clamp(0.0, max_scroll);
+        for card in &mut cards {
+            card.2 -= scroll;
+        }
+        (cards, stack_height, max_scroll)
+    }
+
+    /// The page currently in view — the topmost page the viewport's top
+    /// edge has reached (the WebViewer getCurrentPage analog): the last
+    /// card whose top sits at or above the edge; in the stack's gaps
+    /// that is the page scrolled just past.
+    fn pdf_current_page(&self) -> Option<u64> {
+        let layout = self.pdf_layout()?;
+        let (cards, _, _) = self.pdf_stack(layout.panel);
+        let viewport_top = layout.panel.1 + PDF_VIEWPORT_TOP;
+        cards
+            .iter()
+            .rev()
+            .find(|(_, _, y, ..)| *y <= viewport_top)
+            .or_else(|| cards.first())
+            .map(|(page, ..)| *page)
+    }
+
+    /// The portable core behind `scroll_pdf` (a plain boolean): the
+    /// offset clamps to `[0, max_scroll]`; only a real move reports
+    /// changed.
+    fn scroll_pdf_core(&mut self, dy: f64) -> bool {
+        if !self.pdf.as_ref().is_some_and(|pdf| pdf.open) {
+            return false;
+        }
+        let Some(layout) = self.pdf_layout() else {
+            return false;
+        };
+        let (_, _, max_scroll) = self.pdf_stack(layout.panel);
+        let next = (self.pdf_scroll + dy).clamp(0.0, max_scroll);
+        let changed = (next - self.pdf_scroll).abs() > f64::EPSILON;
+        if changed {
+            self.pdf_scroll = next;
+        }
+        changed
+    }
+
+    /// Scroll the open pane's page stack (the glue's wheel lane). A
+    /// closed or absent pane never scrolls; the offset clamps to the
+    /// stack's extent.
+    pub fn scroll_pdf(&mut self, dy: f64) -> TapOutcome {
+        if self.scroll_pdf_core(dy) {
+            self.last_action = "pdf-scroll".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
     }
 
     fn outcome(&self, executed: u32) -> TapOutcome {
@@ -2560,11 +2659,14 @@ impl AppInteractions {
                     Z_OVERLAY + 4,
                 ));
             }
-            // The first page's card: the lowest page number the route
-            // answered. A raster-bound page paints its raster (the bind
-            // lane); until then the card carries the page's own status.
-            if let Some(page) = pdf.pages.iter().min_by_key(|page| page.page) {
-                let (cx, cy, cw, ch) = layout.first_card;
+            // The continuous stack: every answered page paints at its
+            // stack position (the WebViewer continuous layout), the
+            // canvas clipping what falls outside the frame. A
+            // raster-bound page paints its raster aspect-fit into its
+            // card; until then the card carries the page's own status
+            // text.
+            let (cards, _, _) = self.pdf_stack(layout.panel);
+            for (page, cx, cy, cw, ch) in cards {
                 nodes.push(rounded(
                     cx,
                     cy,
@@ -2576,7 +2678,8 @@ impl AppInteractions {
                     1.0,
                     Z_OVERLAY + 2,
                 ));
-                match &page.raster {
+                let page_data = pdf.pages.iter().find(|candidate| candidate.page == page);
+                match page_data.and_then(|candidate| candidate.raster.as_ref()) {
                     Some(raster) => {
                         let scale = (cw / raster.width).min(ch / raster.height);
                         let (dw, dh) = (raster.width * scale, raster.height * scale);
@@ -2590,12 +2693,11 @@ impl AppInteractions {
                         });
                     }
                     None => {
-                        let label = match page.status.as_str() {
-                            "error" => page
-                                .desc
-                                .clone()
-                                .unwrap_or_else(|| format!("Page {} failed to render", page.page)),
-                            _ => format!("Page {}", page.page),
+                        let label = match page_data.map(|candidate| candidate.status.as_str()) {
+                            Some("error") => page_data
+                                .and_then(|candidate| candidate.desc.clone())
+                                .unwrap_or_else(|| format!("Page {page} failed to render")),
+                            _ => format!("Page {page}"),
                         };
                         nodes.push(centered_text(
                             &label,

@@ -616,6 +616,34 @@ def test_glue_fetches_the_pdf_producer_request():
     ), "the raster seam rides into the fetch"
 
 
+def test_interactions_glue_maps_wheel_to_the_pdf_scroll():
+    """PDF phase 3 (Lane A): React's viewer scrolls the document with
+    the wheel; the shell's canvas owns that gesture — the interactions
+    glue listens for wheel events, gated on the open pdf pane, converts
+    the CSS-pixel delta to frame space (the fitted canvas transform) and
+    dispatches scroll_pdf, re-presenting only on a real move (grep gate
+    over the shipped glue; the scroll's behavioral contracts live in the
+    wasm state's rust tests)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r'addEventListener\(\s*"wheel"', glue
+    ), "the canvas owns the wheel gesture"
+    assert re.search(
+        r'addEventListener\(\s*"wheel"[\s\S]{0,600}?scroll_pdf', glue
+    ), "the wheel dispatches the pane's scroll"
+    assert re.search(
+        r"wheel[\s\S]{0,400}?pdf\?\.open", glue
+    ), "the wheel only scrolls the open pdf pane"
+    assert re.search(
+        r"wheel[\s\S]{0,700}?passive: false", glue
+    ), "the wheel listener prevents the page's own scroll (passive: false)"
+    assert re.search(
+        r"deltaY[\s\S]{0,300}?scale", glue
+    ), "the CSS-pixel delta converts to frame space via the canvas scale"
+
+
 def test_build_web_rust_mode_ships_fonts_from_explicit_dirs(tmp_path: Path, monkeypatch):
     """Fonts ride the FFL boundary: the Rust mode copies fonts from the
     explicit ``LUVATRIX_FONT_DIRS`` (app-embedded at build time, never
