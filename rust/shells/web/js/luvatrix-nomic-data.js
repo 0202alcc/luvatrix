@@ -315,6 +315,9 @@ function wireCoreUse(interactions, presentComposed) {
     row: null,
     rowDelete: null,
     rename: null,
+    projectRow: null,
+    projectCreateCommit: null,
+    screen: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -498,6 +501,61 @@ function wireCoreUse(interactions, presentComposed) {
         void openSession(session.id);
       }
     }
+    // Projects slice 1: entering the projects screen fetches the scanned
+    // list (the fresh truth on every entry, like the list-watch's
+    // reseed); the screen opens list-first, the paint follows the data.
+    if (state.screen !== seen.screen) {
+      const enteredProjects =
+        state.screen === "projects" && seen.screen !== "projects";
+      seen.screen = state.screen;
+      if (enteredProjects) {
+        stats().projectsFetches = (stats().projectsFetches ?? 0) + 1;
+        void fetchProjects(interactions, presentComposed);
+      }
+    }
+    // Projects slice 1: a tapped project row fetches its detail — the
+    // detail screen opens when the data lands (apply_project_detail
+    // drives the transition).
+    const projectRow = state.selection?.["project-row"];
+    if (
+      state.screen === "projects" &&
+      projectRow !== undefined &&
+      projectRow !== null &&
+      projectRow !== seen.projectRow
+    ) {
+      seen.projectRow = projectRow;
+      const projectId = state.selectedProjectId;
+      if (projectId) {
+        stats().projectDetailFetches = (stats().projectDetailFetches ?? 0) + 1;
+        void fetchProjectDetail(projectId, interactions, presentComposed);
+      }
+    }
+    // Projects slice 1: the create capture's one-shot commit — the
+    // committed name creates the project (the React create action's
+    // payload) and the list refetches so the new project paints.
+    if (
+      state.projectCreateCommitted &&
+      state.projectCreateCommitted !== seen.projectCreateCommit
+    ) {
+      seen.projectCreateCommit = state.projectCreateCommitted;
+      stats().projectCreates = (stats().projectCreates ?? 0) + 1;
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions?.createProject) {
+          stats().projectCreatesSkipped = (stats().projectCreatesSkipped ?? 0) + 1;
+          return;
+        }
+        try {
+          await actions.createProject({ name: state.projectCreateCommitted });
+          stats().projectCreatesOk = (stats().projectCreatesOk ?? 0) + 1;
+          void fetchProjects(interactions, presentComposed);
+        } catch (error) {
+          console.warn(`create project via server action failed: ${error}`);
+          stats().errors += 1;
+          void fetchProjects(interactions, presentComposed);
+        }
+      })();
+    }
     // Round 7: the row menu's Delete intent — v0 delete_agent, then the
     // authoritative refetch repaints (a failed delete keeps the row).
     if (
@@ -581,4 +639,68 @@ export async function attachNomicData({ interactions, presentComposed }) {
   openListWatch(interactions, presentComposed);
   wireCoreUse(interactions, presentComposed);
   return { stats: () => stats() };
+}
+
+// ── Projects slice 1: the scanned projects list ─────────────────────────────
+// The projects surface reads the viewer's projects through the invoker's
+// getProjectsPageData() — the /projects page's server-rendered `projects`
+// prop (the same flight scan mechanism the tags list and the model picker
+// read; the list page has no list action). Feeds the wasm state's
+// apply_projects_page_data (the relative stamps compute there, against the
+// caller's now). Soft-degrading like every lane: a missing invoker or a
+// failed scan leaves the painted surface alive.
+export async function fetchProjects(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getProjectsPageData) {
+      stats().projectsSkipped = (stats().projectsSkipped ?? 0) + 1;
+      return;
+    }
+    const projects = await actions.getProjectsPageData();
+    stats().projectsFetches = (stats().projectsFetches ?? 0) + 1;
+    const adopted = interactions.apply_projects_page_data(
+      JSON.stringify(projects),
+      Date.now(),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`projects scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Projects slice 1: the project detail lane ───────────────────────────────
+// A tapped project row fetches its detail through the invoker's
+// getProjectSessions (the project provider's own load — {allSessions,
+// sessions}, the same query shape the React project page renders) and feeds
+// the wasm state's apply_project_detail; the detail screen opens when the
+// data lands. Soft-degrading like every lane.
+export async function fetchProjectDetail(projectId, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getProjectSessions) {
+      stats().projectDetailSkipped = (stats().projectDetailSkipped ?? 0) + 1;
+      return;
+    }
+    const detail = await actions.getProjectSessions(projectId);
+    stats().projectDetailFetches = (stats().projectDetailFetches ?? 0) + 1;
+    const adopted = interactions.apply_project_detail(
+      JSON.stringify(detail),
+      Date.now(),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`project detail failed: ${error}`);
+    stats().errors += 1;
+  }
 }
