@@ -3710,3 +3710,178 @@ fn the_project_card_fails_closed_on_empty_and_garbage() {
         "the card stays open on a disabled row"
     );
 }
+
+// ── Round 13 (LUV-119 continuation): the delete flow checks the uploads ─────
+// React's Delete menu item runs getSessionUploads first: uploads null
+// deletes immediately; uploads present open the DeleteSessionDialog —
+// "Delete chat?", the count-and-noun description, the Move files /
+// Delete files radio choice (move is the default), and Cancel plus a
+// footer button that reads Continue until the choice is Delete files,
+// where it reads the destructive "Delete chat". Continue on Delete
+// files deletes; Continue on Move files opens the Drive move-files
+// dialog — that surface is the Drive area's (a reported blocker), so
+// the shell emits the intent for it and deletes nothing. Cancel or an
+// outside tap deletes nothing.
+
+#[test]
+fn the_delete_dialog_opens_with_react_s_copy_and_defaults_to_move() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    assert_eq!(
+        d.open_delete_dialog(
+            r#"{"sessionId": "agent-2", "uploads": {"fileIds": ["f-1", "f-2", "f-3"], "itemNoun": "file"}}"#
+                .to_string()
+        ),
+        true,
+        "the dialog opens on an uploads payload"
+    );
+    let s = state(&mut d);
+    let dialog = &s["deleteDialog"];
+    assert_eq!(dialog["sessionId"], "agent-2");
+    assert_eq!(dialog["count"], 3);
+    assert_eq!(dialog["noun"], "files");
+    assert_eq!(dialog["choice"], "move", "move is the default choice");
+
+    // The card paints React's exact copy, centered in the main column.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for copy in [
+        "Delete chat?",
+        "This chat has 3 uploaded files.",
+        "Move files",
+        "Choose a folder to keep them in; only the chat is deleted.",
+        "Delete files",
+        "The files are deleted along with the chat.",
+        "Cancel",
+        "Continue",
+    ] {
+        assert!(texts.iter().any(|t| t == copy), "`{copy}` paints: {texts:?}");
+    }
+    let card: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "rounded_rect" && n["z_index"].as_i64().unwrap_or(0) > Z_DIALOG_BAND
+        })
+        .collect();
+    assert!(!card.is_empty(), "the dialog card paints above the menus");
+    let card_x = card[0]["x"].as_f64().unwrap();
+    assert!(
+        card_x >= 256.0,
+        "the dialog centers in the main column, not the sidebar: x={card_x}"
+    );
+}
+
+#[test]
+fn the_delete_dialog_routes_its_choices_and_buttons() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.open_delete_dialog(
+        r#"{"sessionId": "agent-2", "uploads": {"fileIds": ["f-1"], "itemNoun": "file"}}"#
+            .to_string(),
+    );
+
+    // The choice rows are tappable: selecting Delete files flips the
+    // choice and the footer button's label.
+    let s = state(&mut d);
+    let rows = s["deleteDialog"]["choices"].as_array().unwrap();
+    let delete_row = rows
+        .iter()
+        .find(|r| r["label"] == "Delete files")
+        .cloned()
+        .expect("the Delete files row is published with its rect");
+    d.tap(
+        delete_row["x"].as_f64().unwrap() + 10.0,
+        delete_row["y"].as_f64().unwrap() + 10.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(s["deleteDialog"]["choice"], "delete");
+    assert_eq!(
+        s["deleteDialog"]["confirmLabel"], "Delete chat",
+        "the destructive choice renames the footer button"
+    );
+
+    // Continue on the destructive choice emits the delete intent and
+    // closes the dialog.
+    let confirm = s["deleteDialog"]["confirm"].clone();
+    let outcome = d.tap(
+        confirm["x"].as_f64().unwrap() + 10.0,
+        confirm["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "delete-confirm:agent-2");
+    assert!(s["deleteDialog"].is_null(), "the dialog closed on confirm");
+
+    // Cancel closes without any intent.
+    d.open_delete_dialog(
+        r#"{"sessionId": "agent-2", "uploads": {"fileIds": ["f-1"], "itemNoun": "file"}}"#
+            .to_string(),
+    );
+    let before = state(&mut d)["lastAction"].clone();
+    let cancel = state(&mut d)["deleteDialog"]["cancel"].clone();
+    d.tap(
+        cancel["x"].as_f64().unwrap() + 10.0,
+        cancel["y"].as_f64().unwrap() + 10.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], before, "Cancel emits no intent");
+    assert!(s["deleteDialog"].is_null(), "Cancel closed the dialog");
+
+    // Continue on the default move choice emits the Drive hand-off
+    // intent (the move-files surface is the Drive area's) and deletes
+    // nothing.
+    d.open_delete_dialog(
+        r#"{"sessionId": "agent-3", "uploads": {"fileIds": ["f-1", "f-2"], "itemNoun": "folder"}}"#
+            .to_string(),
+    );
+    let confirm = state(&mut d)["deleteDialog"]["confirm"].clone();
+    let outcome = d.tap(
+        confirm["x"].as_f64().unwrap() + 10.0,
+        confirm["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "delete-continue:agent-3:move");
+    assert!(s["deleteDialog"].is_null(), "the dialog closed on the hand-off");
+}
+
+#[test]
+fn the_delete_dialog_parses_the_noun_and_fails_closed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    // One folder: the singular noun, React's grammar.
+    assert_eq!(
+        d.open_delete_dialog(
+            r#"{"sessionId": "agent-1", "uploads": {"fileIds": ["f-1"], "itemNoun": "folder"}}"#
+                .to_string()
+        ),
+        true
+    );
+    assert_eq!(state(&mut d)["deleteDialog"]["noun"], "folder");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        node_texts(&nodes)
+            .iter()
+            .any(|t| t == "This chat has 1 uploaded folder."),
+        "the singular folder copy paints"
+    );
+    d.tap(10.0, 10.0); // outside tap closes (React's outside dismissal)
+    assert!(state(&mut d)["deleteDialog"].is_null());
+
+    // Garbage and missing-uploads payloads fail closed.
+    assert_eq!(d.open_delete_dialog("not json".to_string()), false);
+    assert_eq!(
+        d.open_delete_dialog(r#"{"sessionId": "agent-1"}"#.to_string()),
+        false,
+        "no uploads payload opens nothing"
+    );
+    assert!(state(&mut d)["deleteDialog"].is_null());
+}
