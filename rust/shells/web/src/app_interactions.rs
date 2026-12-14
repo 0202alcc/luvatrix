@@ -457,6 +457,15 @@ struct RenameEdit {
     draft: String,
 }
 
+/// Drive slice 2: the inline rename capture on a drive row — the hidden
+/// native input types into `draft` while this is set (composer and search
+/// untouched; the tag-create pattern's input-context shape).
+#[derive(Clone)]
+struct DriveRenameEdit {
+    file_id: String,
+    draft: String,
+}
+
 /// Drive slice 2: the open drive row menu — the file id (never the index:
 /// the list can refetch underneath an open menu, and the row resolves by
 /// id), the anchor point, and the delete confirmation step (React's
@@ -578,6 +587,12 @@ pub struct AppInteractions {
     /// Drive slice 2: the open drive row menu (the file id + the anchor
     /// point + the delete-confirm step).
     drive_row_menu: Option<DriveRowMenu>,
+    /// Drive slice 2: the active inline rename capture on a drive row.
+    drive_rename: Option<DriveRenameEdit>,
+    /// Drive slice 2: the last committed drive rename (file id, name) —
+    /// the glue's one-shot observable for actions.renameFile. Consumed by
+    /// the next submit; cleared by the next page adopt.
+    drive_rename_committed: Option<(String, String)>,
     /// Drive slice 1: the pending full-viewer request (the PDF lane's
     /// producer contract) — {fileId, seq} with the state's monotonic
     /// counter; deliberately NOT a selection key, so a re-tap of the same
@@ -698,6 +713,13 @@ impl AppInteractions {
             self.dispatch(index, x, y);
             return self.outcome(1);
         }
+        // Drive slice 2: an open drive rename capture swallows the next
+        // tap the same way — an edit abandoned by tapping away must not
+        // rename anything or trigger anything else.
+        if self.drive_rename.is_some() {
+            self.cancel_drive_rename();
+            return self.outcome(1);
+        }
         // A complete miss dismisses the open search field too.
         if self.search_open {
             self.search_open = false;
@@ -728,6 +750,9 @@ impl AppInteractions {
         if let Some(rename) = self.rename.as_mut() {
             rename.draft.push_str(&text);
             self.last_action = "rename-type".to_string();
+        } else if let Some(rename) = self.drive_rename.as_mut() {
+            rename.draft.push_str(&text);
+            self.last_action = "drive-rename-type".to_string();
         } else if self.search_open {
             let search = self.search.get_or_insert_with(String::new);
             search.push_str(&text);
@@ -744,6 +769,9 @@ impl AppInteractions {
         if let Some(rename) = self.rename.as_mut() {
             rename.draft = text;
             self.last_action = "rename-type".to_string();
+        } else if let Some(rename) = self.drive_rename.as_mut() {
+            rename.draft = text;
+            self.last_action = "drive-rename-type".to_string();
         } else if self.search_open {
             self.search = Some(text);
             self.last_action = format!("search:{}", self.search.clone().unwrap_or_default());
@@ -764,6 +792,21 @@ impl AppInteractions {
         if let Some((_, _)) = self.rename_committed.take() {
             // The previous commit is consumed by the next submit (one-shot
             // semantics for the glue's observer).
+        }
+        // Drive slice 2: the same one-shot rule for the drive rename.
+        self.drive_rename_committed.take();
+        if let Some(rename) = self.drive_rename.take() {
+            let name = rename.draft.trim().to_string();
+            if name.is_empty() {
+                // An empty draft cancels — a blank name never commits.
+                self.focus = false;
+                self.last_action = "drive-rename-cancel".to_string();
+                return self.outcome(1);
+            }
+            self.drive_rename_committed = Some((rename.file_id, name));
+            self.focus = false;
+            self.last_action = "drive-rename-commit".to_string();
+            return self.outcome(1);
         }
         if let Some(rename) = self.rename.take() {
             let title = rename.draft.trim().to_string();
@@ -870,6 +913,18 @@ impl AppInteractions {
         }
         self.focus = false;
         self.last_action = "rename-cancel".to_string();
+        self.outcome(1)
+    }
+
+    /// Cancel the open drive rename capture (Escape / blur / a tap away /
+    /// an empty commit). The row keeps its name; the commit observable
+    /// stays null. A no-op when nothing captures.
+    pub fn cancel_drive_rename(&mut self) -> TapOutcome {
+        if self.drive_rename.take().is_none() {
+            return self.outcome(0);
+        }
+        self.focus = false;
+        self.last_action = "drive-rename-cancel".to_string();
         self.outcome(1)
     }
 
@@ -1129,6 +1184,22 @@ impl AppInteractions {
                 Some(menu) => json!({
                     "fileId": menu.file_id,
                     "options": self.drive_menu_options_json(),
+                }),
+                None => Value::Null,
+            },
+            // Drive slice 2: the open rename capture and its one-shot
+            // commit observable (the glue's actions.renameFile trigger).
+            "driveRename": match &self.drive_rename {
+                Some(rename) => json!({
+                    "fileId": rename.file_id,
+                    "draft": rename.draft,
+                }),
+                None => Value::Null,
+            },
+            "driveRenameCommitted": match &self.drive_rename_committed {
+                Some((file_id, name)) => json!({
+                    "fileId": file_id,
+                    "name": name,
                 }),
                 None => Value::Null,
             },
@@ -1748,6 +1819,8 @@ impl AppInteractions {
             drive_seq: 0,
             personal_uploads_folder_id: None,
             drive_row_menu: None,
+            drive_rename: None,
+            drive_rename_committed: None,
             pdf_request: None,
             pdf_seq: 0,
         }
@@ -1980,6 +2053,31 @@ impl AppInteractions {
         Some((18.0, control.y + index as f64 * pitch - 5.0, 200.0, 28.0))
     }
 
+    /// The rect of the drive row being renamed (the edit card's slot),
+    /// from the compiled donors when present, else the control geometry.
+    fn drive_rename_row_rect(&self) -> Option<(f64, f64, f64, f64)> {
+        let rename = self.drive_rename.as_ref()?;
+        let index = self
+            .drive_rows
+            .iter()
+            .position(|row| row.id == rename.file_id)?;
+        if let Some(donors) = &self.session_donors {
+            let y = donors.first_title_y + index as f64 * donors.pitch;
+            let width = (donors.dot_center.0 - 26.0).max(40.0);
+            let title_x = match &donors.title {
+                SceneNode::Text { x, .. } => *x,
+                _ => 18.0,
+            };
+            return Some((title_x, y - 5.0, width, 28.0));
+        }
+        let control = self.rows_control()?;
+        let pitch = match control.kind {
+            Kind::Rows(pitch) => pitch,
+            _ => 29.0,
+        };
+        Some((18.0, control.y + index as f64 * pitch - 5.0, 200.0, 28.0))
+    }
+
     /// The portable core behind `apply_conversation` (String errors).
     fn apply_conversation_core(&mut self, conversation_json: &str) -> Result<u32, String> {
         let value: Value = serde_json::from_str(conversation_json)
@@ -2083,6 +2181,10 @@ impl AppInteractions {
         self.drive_ancestors = page.ancestors;
         self.drive_next_cursor = page.next_cursor;
         self.drive_sync = page.sync;
+        // A fresh page is the new truth: the rename capture and its
+        // one-shot commit clear with it (the sessions list's own rule).
+        self.drive_rename = None;
+        self.drive_rename_committed = None;
         Ok(count)
     }
 
@@ -2214,6 +2316,8 @@ impl AppInteractions {
             self.drive_nav = None;
             self.drive_file = None;
             self.drive_row_menu = None;
+            self.drive_rename = None;
+            self.drive_rename_committed = None;
         }
     }
 
@@ -2310,6 +2414,8 @@ impl AppInteractions {
                     self.drive_nav = None;
                     self.drive_file = None;
                     self.drive_row_menu = None;
+                    self.drive_rename = None;
+                    self.drive_rename_committed = None;
                 }
                 if control.id == "drive" {
                     // Drive slice 1: the sidebar's Drive destination opens
@@ -2443,6 +2549,9 @@ impl AppInteractions {
         ) {
             options.push("Download".to_string());
         }
+        if self.drive_row_manage(row) {
+            options.push("Rename".to_string());
+        }
         if row.kind == DriveKind::Directory || context_ready {
             options.push("Start session".to_string());
         }
@@ -2568,6 +2677,24 @@ impl AppInteractions {
             }
             "Download" => {
                 self.last_action = format!("drive-menu:{id}:Download");
+            }
+            "Rename" => {
+                // React's RenameFileDialog: the capture opens seeded with
+                // the row's current name, the composer owning the
+                // keystrokes from here.
+                let draft = self
+                    .drive_rows
+                    .iter()
+                    .find(|row| row.id == id)
+                    .map(|row| row.name.clone())
+                    .unwrap_or_default();
+                self.drive_rename = Some(DriveRenameEdit {
+                    file_id: id.clone(),
+                    draft,
+                });
+                self.focus = true;
+                self.caret_on = true;
+                self.last_action = format!("drive-menu:{id}:Rename");
             }
             "Start session" => {
                 self.last_action = format!("drive-menu:{id}:Start session");
@@ -3181,6 +3308,16 @@ impl AppInteractions {
                 let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
                 for (index, row) in rows_to_paint {
                     let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                    // Drive slice 2: the row under an open rename capture
+                    // yields its title slot to the edit card (the sessions
+                    // rename's own rule).
+                    if self
+                        .drive_rename
+                        .as_ref()
+                        .is_some_and(|rename| rename.file_id == row.id)
+                    {
+                        continue;
+                    }
                     nodes.push(clone_text_node(
                         &donors.title,
                         row.name.clone(),
@@ -3210,6 +3347,47 @@ impl AppInteractions {
                             stroke_width: 0.0,
                             stroke_align: StrokeAlign::Inside,
                             z_index: Z_OVERLAY + 43,
+                        });
+                    }
+                }
+            }
+        }
+
+        // Drive slice 2: the rename capture — an edit card over the
+        // edited row's title slot, the draft in the row title donor's own
+        // style, a caret at the draft's end while focused (the hidden
+        // native input types; the sessions rename's own idiom).
+        if let Some(rename) = self.drive_rename.clone() {
+            if let Some((ex, ey, ew, eh)) = self.drive_rename_row_rect() {
+                nodes.push(rounded(
+                    ex,
+                    ey,
+                    ew,
+                    eh,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 48,
+                ));
+                if let Some(donors) = self.session_donors.clone() {
+                    nodes.push(clone_text_node(
+                        &donors.title,
+                        rename.draft.clone(),
+                        Some(ex + 6.0),
+                        Some(ey + 5.0),
+                        Some((ew - 12.0).max(20.0)),
+                        Z_OVERLAY + 49,
+                    ));
+                    if self.focus && self.caret_on {
+                        let advance = self.measure_width(&rename.draft);
+                        nodes.push(SceneNode::Rect {
+                            x: ex + 6.0 + advance,
+                            y: ey + 5.0,
+                            width: 2.0,
+                            height: 16.0,
+                            color_rgba: COLOR_TEXT,
+                            z_index: Z_OVERLAY + 50,
                         });
                     }
                 }

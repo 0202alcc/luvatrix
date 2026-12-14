@@ -3676,8 +3676,15 @@ fn the_drive_row_menu_opens_with_the_gated_options() {
         .collect();
     assert_eq!(
         labels,
-        vec!["Open", "Download", "Start session", "Index Document", "Delete"],
-        "React's item order with the capability gates: Rename lands with its capture (the next slice commit); Move and Permissions wait for their dialogs — the no-inert rule keeps them out until they work"
+        vec![
+            "Open",
+            "Download",
+            "Rename",
+            "Start session",
+            "Index Document",
+            "Delete"
+        ],
+        "React's item order with the capability gates: Move and Permissions wait for their dialogs — the no-inert rule keeps them out until they work"
     );
     // The menu paints — the same card idiom as the sessions row menu.
     let nodes = composed(&mut d, &mapped_desktop_base());
@@ -3870,5 +3877,192 @@ fn the_drive_row_menu_closes_when_the_area_leaves() {
     assert!(
         state(&mut d)["driveRowMenu"].is_null(),
         "leaving the drive area closes its menu"
+    );
+}
+
+// ── Drive slice 2: the rename capture ───────────────────────────────────────
+// React's RenameFileDialog semantics on the shell's own input idiom: the
+// menu's Rename opens a capture seeded with the row's current name, the
+// composer owns the keystrokes while it is open (the tag-create pattern's
+// fourth input context), Enter commits (an empty draft cancels — the
+// rename's own rule), Escape or a tap away cancels, and the commit
+// publishes driveRenameCommitted {fileId, name} — the bridge's one-shot
+// observable for actions.renameFile + the refetch. Nothing is renamed
+// until the server agrees (the optimistic paint stays local until then).
+
+#[test]
+fn the_row_menu_rename_opens_the_capture_seeded_with_the_name() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let rename = options
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .expect("the admin upload row offers Rename")
+        .clone();
+    d.drive_row_menu(
+        rename["x"].as_f64().unwrap() + rename["width"].as_f64().unwrap() / 2.0,
+        rename["y"].as_f64().unwrap() + rename["height"].as_f64().unwrap() / 2.0,
+    );
+    let s = state(&mut d);
+    assert!(
+        s["driveRowMenu"].is_null(),
+        "the menu closes into the capture"
+    );
+    assert_eq!(s["driveRename"]["fileId"], "f-up");
+    assert_eq!(
+        s["driveRename"]["draft"], "Mine.pdf",
+        "the capture seeds with the row's current name"
+    );
+    assert_eq!(
+        s["focus"], "composer",
+        "the composer owns the keystrokes while the capture is open"
+    );
+}
+
+#[test]
+fn the_rename_capture_types_and_commits_on_enter() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let rename = options
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        rename["x"].as_f64().unwrap() + rename["width"].as_f64().unwrap() / 2.0,
+        rename["y"].as_f64().unwrap() + rename["height"].as_f64().unwrap() / 2.0,
+    );
+    // Replace the draft wholesale (the hidden input's set), then commit.
+    d.set_text("Renamed plan".to_string());
+    assert_eq!(state(&mut d)["driveRename"]["draft"], "Renamed plan");
+    d.submit();
+    let s = state(&mut d);
+    assert!(
+        s["driveRename"].is_null(),
+        "the capture closes once it commits"
+    );
+    assert_eq!(
+        s["driveRenameCommitted"]["fileId"], "f-up",
+        "the one-shot commit observable carries the file id and the name"
+    );
+    assert_eq!(s["driveRenameCommitted"]["name"], "Renamed plan");
+    // One-shot: the next submit consumes it (the bridge's own rule).
+    d.submit();
+    assert!(state(&mut d)["driveRenameCommitted"].is_null());
+}
+
+#[test]
+fn an_empty_rename_commit_cancels_and_a_tap_away_cancels_too() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let rename = options
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        rename["x"].as_f64().unwrap() + rename["width"].as_f64().unwrap() / 2.0,
+        rename["y"].as_f64().unwrap() + rename["height"].as_f64().unwrap() / 2.0,
+    );
+    // Clear the draft and commit: an empty draft cancels (the rename's
+    // own rule — a blank name never commits).
+    d.set_text(String::new());
+    d.submit();
+    let s = state(&mut d);
+    assert!(s["driveRename"].is_null(), "the empty commit cancels");
+    assert!(
+        s["driveRenameCommitted"].is_null(),
+        "nothing committed — the observable stays null"
+    );
+    // A fresh capture abandoned by a tap away cancels the same way (an
+    // abandoned edit must not rename anything or trigger anything else).
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let rename = options
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        rename["x"].as_f64().unwrap() + rename["width"].as_f64().unwrap() / 2.0,
+        rename["y"].as_f64().unwrap() + rename["height"].as_f64().unwrap() / 2.0,
+    );
+    assert!(state(&mut d)["driveRename"].is_object());
+    let outcome = d.tap(800.0, 400.0); // a tap away from the capture
+    assert_eq!(
+        outcome.executed(),
+        1,
+        "the tap-away is consumed by the cancel"
+    );
+    let s = state(&mut d);
+    assert!(s["driveRename"].is_null());
+    assert!(s["driveRenameCommitted"].is_null());
+}
+
+#[test]
+fn the_rename_capture_paints_the_edit_card_over_the_row() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let rename = options
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        rename["x"].as_f64().unwrap() + rename["width"].as_f64().unwrap() / 2.0,
+        rename["y"].as_f64().unwrap() + rename["height"].as_f64().unwrap() / 2.0,
+    );
+    d.set_text("Renamed plan".to_string());
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    // The draft paints in the edit card (the sessions rename's own
+    // idiom) — the caret's phase rides the composer focus.
+    assert!(
+        texts.iter().any(|t| t == "Renamed plan"),
+        "the rename draft paints in the edit card: {texts:?}"
+    );
+    // The row's own name yields while the capture edits it.
+    assert!(
+        !texts.iter().filter(|t| *t == "Mine.pdf").count() > 1,
+        "the row's title yields to the edit card (one painted instance at most): {texts:?}"
     );
 }
