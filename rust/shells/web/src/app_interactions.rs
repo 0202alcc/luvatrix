@@ -4236,17 +4236,19 @@ fn parse_drive_entry(value: &Value) -> Option<DriveEntry> {
     })
 }
 
-/// The drive row's dot color — the sessions dot palette's language, mapped
-/// from React's Status column (whose icons these dots stand in for): the
-/// ready/indexed check is accent green, indexing is the in-progress amber,
-/// failed and unopenable are the attention red, not-indexed is the muted
-/// slate.
+/// The drive row's dot color — the status ICON COLORS React's Status
+/// column itself paints (Alec's strict-parity call and standing rule: the
+/// default is whatever React does): the ready/indexed check is accent
+/// green, and the spinner, the warning triangle, the X, and the empty
+/// circle all ride React's text-muted-foreground — the muted slate. React's
+/// drive status column never paints red.
 fn drive_status_dot_color(status: DriveStatus) -> Rgba {
     match status {
         DriveStatus::Ready | DriveStatus::Indexed => Rgba(34, 197, 94, 255),
-        DriveStatus::Indexing => Rgba(245, 158, 11, 255),
-        DriveStatus::Failed | DriveStatus::Unopenable => Rgba(239, 68, 68, 255),
-        DriveStatus::NotIndexed => Rgba(148, 163, 184, 255),
+        DriveStatus::Indexing
+        | DriveStatus::Failed
+        | DriveStatus::NotIndexed
+        | DriveStatus::Unopenable => Rgba(148, 163, 184, 255),
     }
 }
 

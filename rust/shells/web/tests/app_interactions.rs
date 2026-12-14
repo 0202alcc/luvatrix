@@ -2971,9 +2971,12 @@ fn reopening_the_drive_screen_refetches_the_root() {
 // hand-measured geometry): the name in the compiled title slot, the
 // relative-time stamp in the compiled stamp slot (React's Last Updated
 // column, the compiled "1m"-style copy), and the status as the row dot —
-// the dot palette the sessions rows already speak, mapped from React's
-// Status column (ready/indexed green, indexing amber, failed and
-// unopenable red, not-indexed slate; a row with no status paints no dot).
+// the status ICON COLORS React's Status column itself paints (Alec's
+// standing rule: the default is whatever React does): ready/indexed
+// accent green, indexing/not-indexed/failed/unopenable the muted slate
+// React's own icon classes paint (the warning triangle and the X are
+// muted — "only a file no one can open reads as a problem", and even
+// that reads muted). A row with no status paints no dot.
 // The region label weaves the destination ("Drive" at the root — the React
 // header's root label). The relative time is computed at adoption (the
 // sessions rows' own rule), so apply_drive_directory takes now_ms like
@@ -3195,8 +3198,12 @@ fn mobile_stays_state_only_under_the_drive_screen() {
 #[test]
 fn the_drive_status_palette_paints_every_state() {
     // The full Status-column palette on one page that fits the compiled
-    // region: indexed (green), indexing (amber), failed (red),
-    // unopenable (red), not-indexed (slate).
+    // region, in the status ICON COLORS React's Status column itself
+    // paints (Alec's strict-parity call): indexed accent green, and
+    // indexing/failed/unopenable/not-indexed all in the muted slate
+    // React's own icon classes paint — the warning triangle and the X are
+    // text-muted-foreground, so React's drive status column never paints
+    // red.
     let mut d = desktop();
     register_test_font(&mut d);
     let page = r#"{
@@ -3246,13 +3253,11 @@ fn the_drive_status_palette_paints_every_state() {
         "every visible status-carrying row paints a dot"
     );
     assert!(dots.contains(&(34, 197, 94)), "indexed green");
-    assert!(dots.contains(&(245, 158, 11)), "indexing amber");
     assert_eq!(
-        dots.iter().filter(|c| **c == (239, 68, 68)).count(),
-        2,
-        "failed and unopenable red"
+        dots.iter().filter(|c| **c == (148, 163, 184)).count(),
+        4,
+        "indexing, failed, unopenable, and not-indexed all paint React's muted slate"
     );
-    assert!(dots.contains(&(148, 163, 184)), "not-indexed slate");
 }
 
 // ── Drive slice 1: the row taps — folder navigation and the file page ───────
