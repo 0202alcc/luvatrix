@@ -1646,6 +1646,44 @@ fn phase1_data_layer_leaves_the_at_rest_frame_untouched() {
     assert_eq!(d.overlay_nodes_json(), "[]");
 }
 
+#[test]
+fn tags_page_data_leaves_the_at_rest_frame_untouched() {
+    // Tags slice 3: adopting the scanned rows is a DATA-layer change —
+    // until the tags surface paints, the at-rest frame must stay
+    // byte-identical on both frames (the same invariant the sessions
+    // data layer pins).
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+            .as_array()
+            .unwrap()
+            .clone();
+        ix.apply_tags_page_data_native(&tags_page_data())
+            .expect("the scanned rows adopt");
+        let composed_frame = ix.compose(base.clone()).expect("compose at rest");
+        let after = composed_nodes(&composed_frame);
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "{frame}: no overlays and no surgery at rest with tags data present"
+        );
+        assert_eq!(ix.overlay_nodes_json(), "[]");
+        for (composed, base) in after.iter().zip(before.iter()) {
+            assert_eq!(
+                &canonical_node(composed),
+                &canonical_node(base),
+                "{frame}: every at-rest node is the base node unchanged"
+            );
+        }
+    }
+}
+
 // ── Round 3 (PLT-4026): the visible gaps in the data-landed render ──────────
 //
 // Alec's 9:07p go: the desktop sidebar's relative-time stamps clipped to
