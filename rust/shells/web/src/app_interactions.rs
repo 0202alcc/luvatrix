@@ -459,13 +459,26 @@ const ROW_MENU_OPTIONS: &[&str] = &["Rename", "Delete"];
 /// PDF viewer phase 3 (Lane A): one rendered page of the open document —
 /// the render route's per-page result, passed through verbatim. The
 /// statuses are the route's (`rendered` / `cached` / `error`); `url` rides
-/// the rendered and cached rows, `desc` the errors.
+/// the rendered and cached rows, `desc` the errors. `raster` is the
+/// decoded asset bound to the page (the bridge's asset-table entry; the
+/// paint emits its image node and the placeholder yields).
 #[derive(Clone)]
 struct RenderedPage {
     page: u64,
     status: String,
     url: Option<String>,
     desc: Option<String>,
+    raster: Option<PdfRaster>,
+}
+
+/// The decoded raster bound to a page: the synthetic asset id the
+/// runtime's image nodes reference, plus the raster's pixel dimensions
+/// (the aspect-fit's inputs).
+#[derive(Clone)]
+struct PdfRaster {
+    asset_id: String,
+    width: f64,
+    height: f64,
 }
 
 /// PDF viewer phase 3 (Lane A): the open PDF document — the file the
@@ -966,6 +979,13 @@ impl AppInteractions {
                                 "status": p.status,
                                 "url": p.url,
                                 "desc": p.desc,
+                                "raster": p.raster.as_ref().map(|raster| {
+                                    json!({
+                                        "assetId": raster.asset_id,
+                                        "width": raster.width,
+                                        "height": raster.height,
+                                    })
+                                }),
                             })
                         })
                         .collect::<Vec<_>>(),
@@ -1083,6 +1103,23 @@ impl AppInteractions {
         } else {
             self.outcome(0)
         }
+    }
+
+    /// Bind one decoded page raster (the bridge's asset-table entry) to
+    /// its page: the paint emits the asset's image node, aspect-fit into
+    /// the page card, and the placeholder yields. A bind for another
+    /// version is a stale race and errors; a bind for a page the route
+    /// never answered binds nothing (fail soft).
+    pub fn bind_page_raster(
+        &mut self,
+        file_version_id: String,
+        page: f64,
+        asset_id: String,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, JsValue> {
+        self.bind_page_raster_core(&file_version_id, page as u64, &asset_id, width, height)
+            .map_err(|err| JsValue::from_str(&err))
     }
 
     /// Apply one session list-watch frame (`list.status` / `list.title`).
@@ -1608,6 +1645,18 @@ impl AppInteractions {
         self.close_pdf_core()
     }
 
+    /// The raster bind with plain error text, for the native tests.
+    pub fn bind_page_raster_native(
+        &mut self,
+        file_version_id: &str,
+        page: u64,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, String> {
+        self.bind_page_raster_core(file_version_id, page, asset_id, width, height)
+    }
+
     /// The file-info parse with plain error text, for the native
     /// error-path tests.
     pub fn apply_file_info_native(
@@ -1933,14 +1982,66 @@ impl AppInteractions {
             ));
         }
         let mut adopted = 0u32;
-        for row in parsed {
+        for mut row in parsed {
             adopted += 1;
             match document.pages.iter_mut().find(|page| page.page == row.page) {
-                Some(existing) => *existing = row,
+                Some(existing) => {
+                    // A raster belongs to its page until a new bind
+                    // replaces it: a data refetch never blanks a bound
+                    // page (the paint falls back only when the raster
+                    // itself is gone).
+                    row.raster = existing.raster.take();
+                    *existing = row;
+                }
                 None => document.pages.push(row),
             }
         }
         Ok(adopted)
+    }
+
+    /// The portable core behind `bind_page_raster` (String errors).
+    fn bind_page_raster_core(
+        &mut self,
+        file_version_id: &str,
+        page: u64,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, String> {
+        let asset_id = asset_id.trim();
+        if asset_id.is_empty() {
+            return Err("a raster bind requires its asset id".to_string());
+        }
+        if !(width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0) {
+            return Err("a raster bind requires positive finite dimensions".to_string());
+        }
+        let document = self
+            .pdf
+            .as_mut()
+            .ok_or_else(|| "a raster bind arrived with no open pdf document".to_string())?;
+        if document.file_version_id != file_version_id {
+            return Err(format!(
+                "a raster bind is for a different file version (open {}, bind {file_version_id})",
+                document.file_version_id
+            ));
+        }
+        match document
+            .pages
+            .iter_mut()
+            .find(|candidate| candidate.page == page)
+        {
+            Some(existing) => {
+                existing.raster = Some(PdfRaster {
+                    asset_id: asset_id.to_string(),
+                    width,
+                    height,
+                });
+                Ok(1)
+            }
+            // A page the route never answered has no slot to bind into:
+            // fail soft (the next adopt re-syncs the page list).
+            None => Ok(0),
+        }
     }
 
     /// The portable core behind `close_pdf` (a plain boolean).
@@ -2356,23 +2457,39 @@ impl AppInteractions {
                     1.0,
                     Z_OVERLAY + 2,
                 ));
-                let label = match page.status.as_str() {
-                    "error" => page
-                        .desc
-                        .clone()
-                        .unwrap_or_else(|| format!("Page {} failed to render", page.page)),
-                    _ => format!("Page {}", page.page),
-                };
-                nodes.push(centered_text(
-                    &label,
-                    cx,
-                    cy,
-                    cw,
-                    ch,
-                    14.0,
-                    COLOR_MUTED,
-                    Z_OVERLAY + 5,
-                ));
+                match &page.raster {
+                    Some(raster) => {
+                        let scale = (cw / raster.width).min(ch / raster.height);
+                        let (dw, dh) = (raster.width * scale, raster.height * scale);
+                        nodes.push(SceneNode::Image {
+                            image_id: raster.asset_id.clone(),
+                            x: cx + (cw - dw) / 2.0,
+                            y: cy + (ch - dh) / 2.0,
+                            width: dw,
+                            height: dh,
+                            z_index: Z_OVERLAY + 4,
+                        });
+                    }
+                    None => {
+                        let label = match page.status.as_str() {
+                            "error" => page
+                                .desc
+                                .clone()
+                                .unwrap_or_else(|| format!("Page {} failed to render", page.page)),
+                            _ => format!("Page {}", page.page),
+                        };
+                        nodes.push(centered_text(
+                            &label,
+                            cx,
+                            cy,
+                            cw,
+                            ch,
+                            14.0,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 5,
+                        ));
+                    }
+                }
             }
             return nodes;
         }
@@ -3276,6 +3393,7 @@ fn parse_render_pages(json: &str) -> Result<Vec<RenderedPage>, String> {
             status: status.to_string(),
             url,
             desc,
+            raster: None,
         });
     }
     Ok(pages)

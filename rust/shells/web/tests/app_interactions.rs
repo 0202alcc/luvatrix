@@ -3064,3 +3064,183 @@ fn file_info_for_another_document_switches_the_open_screen() {
     assert_eq!(pdf["fileVersionId"], "fv-9");
     assert_eq!(pdf["open"], true);
 }
+
+// ── PDF viewer phase 3 (Lane A): the bound page rasters ─────────────────────
+// The decoded raster rides the runtime's asset table: the bridge fetches
+// the route's presigned url, decodes it, inserts the asset under a
+// deterministic synthetic id, and binds it to its page (asset id + pixel
+// dims). A bound page paints its raster aspect-fit into the card; the
+// placeholder yields.
+
+#[test]
+fn a_bound_raster_paints_its_page_image() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let bound = d
+        .bind_page_raster_native("fv-1", 1, "pdf-fv-1-1-72", 612.0, 792.0)
+        .expect("the raster binds");
+    assert_eq!(bound, 1);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let image = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "pdf-fv-1-1-72")
+        .expect("the bound raster paints as an image node");
+    // Aspect-fit into the card: the raster's own aspect (612:792) matches
+    // the letter card's, so it fills the card exactly.
+    let card = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9002))
+        .expect("the page card paints");
+    let (cx, cy, cw, ch) = (
+        card["x"].as_f64().unwrap(),
+        card["y"].as_f64().unwrap(),
+        card["width"].as_f64().unwrap(),
+        card["height"].as_f64().unwrap(),
+    );
+    let (ix, iy, iw, ih) = (
+        image["x"].as_f64().unwrap(),
+        image["y"].as_f64().unwrap(),
+        image["width"].as_f64().unwrap(),
+        image["height"].as_f64().unwrap(),
+    );
+    assert!(
+        (iw - cw).abs() < 0.5 && (ih - ch).abs() < 0.5,
+        "a same-aspect raster fills its card: {iw}x{ih} in {cw}x{ch}"
+    );
+    assert!((ix - cx).abs() < 0.5 && (iy - cy).abs() < 0.5);
+    // The placeholder yields to the raster.
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Page 1"),
+        "a bound page never paints its placeholder"
+    );
+}
+
+#[test]
+fn a_wider_raster_aspect_fits_inside_its_card() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    // A landscape page raster (wider than the letter card): it fits by
+    // width and centers vertically.
+    d.bind_page_raster_native("fv-1", 1, "pdf-fv-1-1-wide", 1200.0, 600.0)
+        .expect("the raster binds");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let image = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "pdf-fv-1-1-wide")
+        .expect("the bound raster paints");
+    let card = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9002))
+        .expect("the page card paints");
+    let cw = card["width"].as_f64().unwrap();
+    let ch = card["height"].as_f64().unwrap();
+    let iw = image["width"].as_f64().unwrap();
+    let ih = image["height"].as_f64().unwrap();
+    assert!((iw - cw).abs() < 0.5, "a wider raster fits by width");
+    assert!(
+        ih < ch,
+        "a wider raster is shorter than the card: {ih} < {ch}"
+    );
+    let cy = card["y"].as_f64().unwrap();
+    let iy = image["y"].as_f64().unwrap();
+    assert!(
+        (iy - (cy + (ch - ih) / 2.0)).abs() < 0.5,
+        "a fitted raster centers vertically in its card"
+    );
+}
+
+#[test]
+fn a_raster_bind_for_a_stale_version_rejects() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let error = d
+        .bind_page_raster_native("fv-OTHER", 1, "pdf-x", 612.0, 792.0)
+        .expect_err("the bind raced a version switch");
+    assert!(
+        error.contains("different file version"),
+        "the error names the stale race: {error}"
+    );
+}
+
+#[test]
+fn a_raster_bind_for_an_unadopted_page_binds_nothing() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let bound = d
+        .bind_page_raster_native("fv-1", 9, "pdf-fv-1-9-72", 612.0, 792.0)
+        .expect("the bind itself is well-formed");
+    assert_eq!(
+        bound, 0,
+        "a page the route never answered has no slot to bind into"
+    );
+    let s = state(&mut d);
+    assert!(
+        s["pdf"]["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["page"] != 9),
+        "no phantom page appears"
+    );
+}
+
+#[test]
+fn a_raster_bind_without_dimensions_or_asset_rejects() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    assert!(
+        d.bind_page_raster_native("fv-1", 1, "", 612.0, 792.0)
+            .is_err(),
+        "an empty asset id never binds"
+    );
+    assert!(
+        d.bind_page_raster_native("fv-1", 1, "pdf-fv-1-1-72", 0.0, 792.0)
+            .is_err(),
+        "a zero-width raster never binds"
+    );
+    assert!(
+        d.bind_page_raster_native("fv-1", 1, "pdf-fv-1-1-72", 612.0, -1.0)
+            .is_err(),
+        "a negative-height raster never binds"
+    );
+}
+
+#[test]
+fn a_page_rerender_preserves_its_bound_raster_until_rebound() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    d.bind_page_raster_native("fv-1", 1, "pdf-fv-1-1-72", 612.0, 792.0)
+        .expect("the raster binds");
+    // The same page rides a fresh envelope (a re-open's refetch): its
+    // bound raster survives — the raster belongs to the page until a new
+    // bind replaces it.
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the refetch adopts");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "image" && n["image_id"] == "pdf-fv-1-1-72"),
+        "the bound raster survives a page's data refetch"
+    );
+}
