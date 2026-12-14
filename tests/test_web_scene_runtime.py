@@ -454,6 +454,25 @@ def test_rust_boot_and_data_bridge_never_use_xhr():
         assert "fetch(" in source or "EventSource" in source, f"{name} uses async APIs"
 
 
+def test_data_bridge_carries_the_tags_page_scan_lane():
+    """Tags slice 3: the data bridge exposes the scanned tags-list lane —
+    a thin caller over the invoker's getTagsPageData (the /tags page
+    flight scan; no list action exists), feeding the wasm state's
+    apply_tags_page_data, soft-degrading when the invoker is absent
+    (grep gate over the shipped source; the behavioral contracts live in
+    the bridge's own wire tests and the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert "getTagsPageData" in bridge, "the tags scan lane dials the invoker"
+    assert "apply_tags_page_data" in bridge, "scanned rows feed the wasm state"
+    assert "export async function fetchTags" in bridge, "the lane is exported"
+    # The soft-degradation contract: a missing invoker skips, it never throws.
+    assert re.search(
+        r"if\s*\(!actions\?\.getTagsPageData\)", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+
+
 def test_build_web_rust_mode_ships_fonts_from_explicit_dirs(tmp_path: Path, monkeypatch):
     """Fonts ride the FFL boundary: the Rust mode copies fonts from the
     explicit ``LUVATRIX_FONT_DIRS`` (app-embedded at build time, never

@@ -582,3 +582,32 @@ export async function attachNomicData({ interactions, presentComposed }) {
   wireCoreUse(interactions, presentComposed);
   return { stats: () => stats() };
 }
+
+// ── Tags slice 3: the scanned tags list ─────────────────────────────────────
+// The tags surface reads the React /tags page's server-rendered list through
+// the invoker's getTagsPageData() (the page's flight scan — no list action
+// exists) and feeds the wasm state's apply_tags_page_data. Writes ride the
+// same invoker (createTag / addFilesToTag / toggleTagIndexed). Soft-degrading
+// like every lane: a missing invoker or a failed scan leaves the painted
+// surface alive.
+export async function fetchTags(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getTagsPageData) {
+      stats().tagsSkipped = (stats().tagsSkipped ?? 0) + 1;
+      return;
+    }
+    const tags = await actions.getTagsPageData();
+    stats().tagsFetches = (stats().tagsFetches ?? 0) + 1;
+    const adopted = interactions.apply_tags_page_data(JSON.stringify(tags));
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`tags scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
