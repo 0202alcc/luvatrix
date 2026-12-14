@@ -3419,6 +3419,9 @@ fn the_pins_footer_publishes_its_page_state() {
     );
     assert_eq!(rows[6]["kind"], "pin");
 
+    // The glue re-presents after every executed tap; the footer's tap
+    // zones are the last compose's paint, so re-present before the next.
+    composed(&mut d, &mapped_desktop_base());
     let (x, y) = painted_row_point(&d, 7);
     d.tap(x, y);
     assert_eq!(state(&mut d)["pinsShown"], 5, "Show less collapses back");
@@ -3458,7 +3461,8 @@ fn the_footer_paints_react_s_one_row_and_splits_its_tap() {
     d.apply_agent_list(seven_agent_list(), NOW_MS)
         .expect("v0 envelope parses");
     assert_eq!(d.apply_pins(twelve_pins().to_string()), 12);
-    d.compose(mapped_desktop_base()).expect("the mapped frame composes");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
 
     // Page one: "Show more" alone on its one footer band (nothing to
     // show less yet) — at the band right below the five pin rows.
@@ -3494,11 +3498,21 @@ fn the_footer_paints_react_s_one_row_and_splits_its_tap() {
     // more's stretch) is Show less — it collapses back to page one.
     let band_y = 372.0 + 10.0 * 29.0 + 14.0;
     let outcome = d.tap(200.0, band_y);
-    assert_eq!(outcome.last_action(), "pins-show-less", "the right zone shows less");
+    assert_eq!(
+        outcome.last_action(),
+        "pins-show-less",
+        "the right zone shows less"
+    );
     assert_eq!(state(&mut d)["pinsShown"], 5);
 
-    // And the left side of the lone-label band is Show more again.
+    // And the left side of the lone-label band is Show more again (the
+    // re-present after the collapse repaints the footer zones).
+    composed(&mut d, &mapped_desktop_base());
     let outcome = d.tap(30.0, 372.0 + 5.0 * 29.0 + 14.0);
-    assert_eq!(outcome.last_action(), "pins-show-more", "the lone band's left zone shows more");
+    assert_eq!(
+        outcome.last_action(),
+        "pins-show-more",
+        "the lone band's left zone shows more"
+    );
     assert_eq!(state(&mut d)["pinsShown"], 10);
 }

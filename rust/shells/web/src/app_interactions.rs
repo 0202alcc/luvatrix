@@ -591,6 +591,12 @@ pub struct AppInteractions {
     /// Round 10: how many pins the pinned section shows (the page size
     /// is five; Show more reveals the next five, Show less collapses).
     pins_shown: usize,
+    /// Round 11: the pagination footer's tap zones, captured at the last
+    /// compose (the paint owns the geometry; taps follow it): the Show
+    /// more zone and the Show less zone, each (x, y, w, h) in frame
+    /// coordinates, when that label painted.
+    footer_more_rect: Option<(f64, f64, f64, f64)>,
+    footer_less_rect: Option<(f64, f64, f64, f64)>,
     /// Round 8: the server-provided model picker rows — (label, value)
     /// pairs; the label paints, the value rides the launch paths. None
     /// keeps the compiled demo rows (the fail-soft default while the
@@ -1872,6 +1878,8 @@ impl AppInteractions {
             search_results: Vec::new(),
             pins: Vec::new(),
             pins_shown: PINS_PAGE_SIZE,
+            footer_more_rect: None,
+            footer_less_rect: None,
             model_options: None,
             selected_model: "auto".to_string(),
             share_menu: None,
@@ -1982,9 +1990,10 @@ impl AppInteractions {
         self.pins_shown.min(self.pins.len())
     }
 
-    /// The pagination footer's bands: "Show more" when pins stay
-    /// hidden, "Show less" when more than a page shows (React's
-    /// SidebarListPagination contract).
+    /// The pagination footer's bands: React paints ONE row (Show more
+    /// stretching from the left, Show less right after it; a lone label
+    /// takes the whole row), so the footer takes one band whenever
+    /// either label applies — nothing when neither does.
     fn pins_footer_bands(&self) -> usize {
         if self.pins.is_empty() {
             return 0;
@@ -1992,37 +2001,21 @@ impl AppInteractions {
         let shown = self.pins_shown_effective();
         let can_show_more = self.pins.len() > shown;
         let can_show_less = shown > PINS_PAGE_SIZE;
-        (can_show_more as usize) + (can_show_less as usize)
+        (can_show_more || can_show_less) as usize
     }
 
     /// The footer action under a point, when a footer label painted
-    /// there: Some(0) shows more, Some(1) shows less.
+    /// there: Some(0) shows more, Some(1) shows less. The zones are the
+    /// rects the last compose captured — the paint owns the geometry.
     fn pins_footer_action_at(&self, x: f64, y: f64) -> Option<u8> {
-        if self.pins.is_empty() || self.pins_footer_bands() == 0 {
-            return None;
-        }
-        let control = self.rows_control()?;
-        if !self.contains(control, x, y) {
-            return None;
-        }
-        let (origin, pitch) = self.painted_rows_grid()?;
-        let y_rel = y - origin;
-        if y_rel < 0.0 {
-            return None;
-        }
-        let slot = (y_rel / pitch).floor() as usize;
-        let shown = self.pins_shown_effective();
-        if slot < shown {
-            return None;
-        }
-        let can_show_more = self.pins.len() > shown;
-        let can_show_less = shown > PINS_PAGE_SIZE;
-        let offset = slot - shown;
-        if can_show_more && offset == 0 {
+        let hit = |rect: &(f64, f64, f64, f64)| {
+            let (rx, ry, rw, rh) = *rect;
+            x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+        };
+        if self.footer_more_rect.as_ref().is_some_and(hit) {
             return Some(0);
         }
-        let less_offset = if can_show_more { 1 } else { 0 };
-        if can_show_less && offset == less_offset {
+        if self.footer_less_rect.as_ref().is_some_and(hit) {
             return Some(1);
         }
         None
@@ -3060,7 +3053,11 @@ impl AppInteractions {
             // style, pin rows in the compiled row style, and (round 10)
             // the pagination footer's Show more / Show less labels in
             // the compiled label style. No pins: no section, no shift —
-            // the compile is the layout.
+            // the compile is the layout. The footer's tap zones reset
+            // every compose so a section that stops painting leaves no
+            // stale zones behind.
+            self.footer_more_rect = None;
+            self.footer_less_rect = None;
             let pinned_shift = self.pinned_bands() as f64 * donors.pitch;
             if !self.pins.is_empty() {
                 if matches!(donors.label, SceneNode::Text { .. }) {
@@ -3101,33 +3098,74 @@ impl AppInteractions {
                         });
                     }
                 }
-                // The pagination footer: "Show more" when pins stay
-                // hidden, then "Show less" when more than a page shows —
-                // each in the compiled label's own style, on its own
-                // band right below the shown pin rows.
+                // The pagination footer (round 11): React's ONE row —
+                // "Show more" stretches from the left, "Show less" sits
+                // right after it (auto width), and a lone label takes
+                // the whole row. Each label paints in the compiled
+                // label's own style on the band right below the shown
+                // pin rows; the band's tap zones are captured here so
+                // the taps follow the paint.
                 let can_show_more = self.pins.len() > shown;
                 let can_show_less = shown > PINS_PAGE_SIZE;
-                let mut footer_slot = shown;
-                if can_show_more {
-                    if let SceneNode::Text { x, y: _, .. } = &donors.label {
+                if can_show_more || can_show_less {
+                    let band_y = donors.first_title_y + shown as f64 * donors.pitch;
+                    let (control_x, control_w) = {
+                        let control = self
+                            .spec
+                            .controls
+                            .iter()
+                            .find(|c| matches!(c.kind, Kind::Rows(_)))
+                            .map(|c| (c.x, c.w))
+                            .unwrap_or((0.0, self.spec.sidebar_width));
+                        (control.0, control.1)
+                    };
+                    let label_x = match &donors.label {
+                        SceneNode::Text { x, .. } => *x,
+                        _ => 18.0,
+                    };
+                    let mut less_x = label_x;
+                    if can_show_more {
+                        let more_width = self.measure_width("Show more");
+                        if can_show_less {
+                            less_x = label_x + more_width + 12.0;
+                            // The more-zone stretches to just short of
+                            // the Show less ink (React's flex-1); the
+                            // 6px midline belongs to neither label.
+                            self.footer_more_rect = Some((
+                                control_x,
+                                band_y,
+                                (less_x - 6.0 - control_x).max(0.0),
+                                donors.pitch,
+                            ));
+                            self.footer_less_rect = Some((
+                                less_x - 6.0,
+                                band_y,
+                                (control_x + control_w - (less_x - 6.0)).max(0.0),
+                                donors.pitch,
+                            ));
+                        } else {
+                            self.footer_more_rect =
+                                Some((control_x, band_y, control_w, donors.pitch));
+                        }
                         nodes.push(clone_text_node(
                             &donors.label,
                             "Show more".to_string(),
-                            Some(*x),
-                            Some(donors.first_title_y + footer_slot as f64 * donors.pitch),
+                            Some(label_x),
+                            Some(band_y),
                             None,
                             Z_OVERLAY + 55,
                         ));
                     }
-                    footer_slot += 1;
-                }
-                if can_show_less {
-                    if let SceneNode::Text { x, .. } = &donors.label {
+                    if can_show_less {
+                        if !can_show_more {
+                            self.footer_less_rect =
+                                Some((control_x, band_y, control_w, donors.pitch));
+                        }
                         nodes.push(clone_text_node(
                             &donors.label,
                             "Show less".to_string(),
-                            Some(*x),
-                            Some(donors.first_title_y + footer_slot as f64 * donors.pitch),
+                            Some(less_x),
+                            Some(band_y),
                             None,
                             Z_OVERLAY + 55,
                         ));
