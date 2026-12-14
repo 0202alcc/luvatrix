@@ -190,24 +190,42 @@ async function main() {
     status.textContent = `wasm ${backend} renderer | adapter ${runtime.adapter_name()}`;
     status.dataset.ready = "true";
 
-    // The app-native layer: interactions + the Phase 1 data bridge, only
-    // for the Nomic app frames (fail closed otherwise — the static scene
-    // stays as rendered).
+    // The app-native layer: the FULL interactions glue (canvas taps, the
+    // hidden native composer input with Enter/caret, the menus) plus the
+    // data bridge — only for the Nomic app frames (fail closed otherwise —
+    // the static scene stays as rendered).
     const frameName = frameNameForScene(scene);
     if (frameName && typeof wasmModule.AppInteractions === "function") {
-      const interactions = new wasmModule.AppInteractions(frameName);
-      for (const font of fonts) {
-        interactions.set_font_bytes(font.name, font.bytes);
-      }
-      globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
-      async function presentComposed() {
-        await present(interactions.compose(baseSceneJson));
-        globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
-      }
+      const fontEntries = fonts.map((font) => ({
+        name: font.name,
+        bytes: font.bytes,
+      }));
+      const { attachAppInteractions } = await import(
+        new URL("runtime/luvatrix-app-interactions.js", document.baseURI)
+          .href
+      );
+      const app = attachAppInteractions({
+        wasm: wasmModule,
+        frame: frameName,
+        canvas,
+        getBaseJson: () => baseSceneJson,
+        repaint: async (base, interactions) => {
+          if (!runtime || !base) return;
+          await present(interactions.compose(base));
+        },
+        runtime,
+        fonts: fontEntries,
+      });
+      globalThis[STATE_KEY] = JSON.parse(
+        app.interactions.ui_state_json(),
+      );
       const { attachNomicData } = await import(
         new URL("runtime/luvatrix-nomic-data.js", document.baseURI).href
       );
-      await attachNomicData({ interactions, presentComposed });
+      await attachNomicData({
+        interactions: app.interactions,
+        presentComposed: app.presentComposed,
+      });
     }
   } catch (error) {
     fail(status, `rust boot failed (${error.message || error})`);

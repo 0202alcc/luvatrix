@@ -95,10 +95,333 @@ function openListWatch(interactions, presentComposed) {
   }
 }
 
+// ── Round 5 (core use): the v0 chat loop ─────────────────────────────────────
+//
+// The wasm layer owns the state machine; this module owns the I/O the
+// frames demand. It OBSERVES the published ui_state (the interactions glue
+// republishes after every dispatch) and reacts:
+//
+// - a submit ("submit:<text>") → launch (first turn) or followup (after);
+// - an empty submit while the session is live ("submit-blocked-empty") →
+//   stop_agent (the React app's send-becomes-stop affordance);
+// - the hamburger menu's "Log out" → POST /api/docs-session/sign-out;
+// - the plus menu's "Upload file" → a hidden file input; the image rides
+//   the next prompt as an inline base64 image (max 4, the v0 contract);
+// - a Past-sessions row selection → open the session: get_conversation
+//   paints the transcript, and the per-session watch (WebSocket, SSE
+//   fallback) streams the frames into the wasm layer.
+
+function readState() {
+  return globalThis[STATE_KEY] ?? null;
+}
+
+function watchUrl(sessionId) {
+  const proto = globalThis.location.protocol === "https:" ? "wss:" : "ws:";
+  const params = new URLSearchParams({
+    sessionId,
+    selectedLeafId: sessionId,
+    includeSubagents: "true",
+  });
+  return `${proto}//${globalThis.location.host}/api/sessions/watch/ws?${params}`;
+}
+
+function sseUrl(sessionId) {
+  return `/api/sessions/watch?sessionId=${encodeURIComponent(sessionId)}`;
+}
+
+class SessionWatch {
+  constructor(sessionId, interactions, presentComposed, onFallback) {
+    this.sessionId = sessionId;
+    this.interactions = interactions;
+    this.presentComposed = presentComposed;
+    this.onFallback = onFallback;
+    this.closed = false;
+    this.usingSse = false;
+    this.openWebSocket();
+  }
+
+  openWebSocket() {
+    let ws;
+    try {
+      ws = new WebSocket(watchUrl(this.sessionId));
+    } catch {
+      this.openSse();
+      return;
+    }
+    this.ws = ws;
+    ws.onmessage = (event) => this.ingest(event.data);
+    ws.onerror = () => {};
+    ws.onclose = () => {
+      if (this.closed) return;
+      this.openSse();
+    };
+  }
+
+  openSse() {
+    if (this.usingSse) return;
+    this.usingSse = true;
+    const source = new EventSource(sseUrl(this.sessionId));
+    this.es = source;
+    for (const name of [
+      "session.snapshot",
+      "session.message",
+      "session.live",
+      "session.status",
+      "session.title",
+    ]) {
+      source.addEventListener(name, (event) => this.ingest(event.data, name));
+    }
+    source.onerror = () => {
+      // EventSource reconnects on its own; count and move on.
+      stats().errors += 1;
+    };
+  }
+
+  ingest(raw, fallbackName) {
+    stats().frames += 1;
+    stats().lastFrameMs = Date.now();
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    const event = parsed.event || fallbackName;
+    if (parsed.event === "heartbeat" || parsed.event === undefined) return;
+    try {
+      const changed = this.interactions.apply_watch_frame(
+        event,
+        JSON.stringify(parsed.data ?? {}),
+      );
+      if (changed > 0) {
+        this.presentComposed();
+      } else {
+        publish(this.interactions);
+      }
+    } catch (error) {
+      console.warn(`watch frame ${event} failed: ${error}`);
+      stats().errors += 1;
+    }
+  }
+
+  close() {
+    this.closed = true;
+    if (this.ws) this.ws.close();
+    if (this.es) this.es.close();
+  }
+}
+
+function base64Image(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result);
+      const comma = dataUrl.indexOf(",");
+      resolve({ media_type: file.type, data: dataUrl.slice(comma + 1) });
+    };
+    reader.onerror = () => reject(new Error("image read failed"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function wireCoreUse(interactions, presentComposed) {
+  const seen = { submit: null, blocked: null, menu: null, row: null };
+  const pending = { followup: null, images: [] };
+  let sessionWatch = null;
+
+  const openSession = async (sessionId) => {
+    try {
+      const response = await fetch(
+        `/api/v0/agents/${encodeURIComponent(sessionId)}/conversation`,
+        { credentials: "same-origin" },
+      );
+      if (!response.ok) {
+        stats().errors += 1;
+        return;
+      }
+      const painted = interactions.apply_conversation(await response.text());
+      if (painted > 0) {
+        await presentComposed();
+      }
+      if (sessionWatch) sessionWatch.close();
+      sessionWatch = new SessionWatch(
+        sessionId,
+        interactions,
+        presentComposed,
+      );
+    } catch (error) {
+      console.warn(`open session failed: ${error}`);
+      stats().errors += 1;
+    }
+  };
+
+  const sendPrompt = async (text) => {
+    const state = readState();
+    const active = state?.activeSession ?? null;
+    const images = pending.images.splice(0, pending.images.length);
+    const prompt = { text };
+    if (images.length > 0) prompt.images = images;
+    const live =
+      state?.sessionStatus === "waiting" ||
+      state?.sessionStatus === "running" ||
+      state?.sessionStatus === "awaiting_tool";
+    if (active && live) {
+      // v0 followup only accepts terminal agents; hold the prompt until
+      // the running turn ends (the status frame triggers the flush).
+      pending.followup = { sessionId: active, prompt };
+      return;
+    }
+    try {
+      if (active) {
+        const response = await fetch(
+          `/api/v0/agents/${encodeURIComponent(active)}/followup`,
+          {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ prompt }),
+          },
+        );
+        if (!response.ok) stats().errors += 1;
+        // The watch stream (still open on the terminal session) drives
+        // the reply; a fresh snapshot arrives on the next open.
+      } else {
+        const response = await fetch("/api/v0/agents", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt }),
+        });
+        if (!response.ok) {
+          stats().errors += 1;
+          return;
+        }
+        const envelope = await response.json();
+        const id = envelope?.data?.id;
+        if (!id) return;
+        interactions.bind_session(id);
+        await presentComposed();
+        if (sessionWatch) sessionWatch.close();
+        sessionWatch = new SessionWatch(id, interactions, presentComposed);
+        await fetchAgentList(interactions, presentComposed);
+      }
+    } catch (error) {
+      console.warn(`send failed: ${error}`);
+      stats().errors += 1;
+    }
+  };
+
+  const flushPendingFollowup = () => {
+    if (!pending.followup) return;
+    const { sessionId, prompt } = pending.followup;
+    pending.followup = null;
+    fetch(`/api/v0/agents/${encodeURIComponent(sessionId)}/followup`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt }),
+    }).catch(() => {
+      stats().errors += 1;
+    });
+  };
+
+  const stopAgent = () => {
+    const state = readState();
+    const active = state?.activeSession;
+    if (!active) return;
+    fetch(`/api/v0/agents/${encodeURIComponent(active)}/stop`, {
+      method: "POST",
+      credentials: "same-origin",
+    }).catch(() => {
+      stats().errors += 1;
+    });
+  };
+
+  const signOut = async () => {
+    try {
+      await fetch("/api/docs-session/sign-out", {
+        method: "POST",
+        credentials: "same-origin",
+      });
+    } finally {
+      globalThis.location.reload();
+    }
+  };
+
+  const fileInput = document.createElement("input");
+  fileInput.type = "file";
+  fileInput.accept = "image/png,image/jpeg,image/webp,image/gif";
+  fileInput.multiple = true;
+  fileInput.style.display = "none";
+  document.body.appendChild(fileInput);
+  fileInput.addEventListener("change", async () => {
+    for (const file of fileInput.files ?? []) {
+      if (pending.images.length >= 4) break;
+      try {
+        const image = await base64Image(file);
+        pending.images.push(image);
+        interactions.set_text(`[image: ${file.name}]`);
+        await presentComposed();
+      } catch (error) {
+        console.warn(`image attach failed: ${error}`);
+      }
+    }
+    fileInput.value = "";
+  });
+
+  setInterval(() => {
+    const state = readState();
+    if (!state) return;
+    const lastAction = String(state.lastAction ?? "");
+
+    if (lastAction.startsWith("submit:") && lastAction !== seen.submit) {
+      seen.submit = lastAction;
+      void sendPrompt(lastAction.slice("submit:".length));
+      return;
+    }
+    if (
+      lastAction === "submit-blocked-empty" &&
+      lastAction !== seen.blocked
+    ) {
+      seen.blocked = lastAction;
+      const live =
+        state.sessionStatus === "waiting" ||
+        state.sessionStatus === "running" ||
+        state.sessionStatus === "awaiting_tool";
+      if (live) stopAgent();
+      return;
+    }
+    if (lastAction.startsWith("menu-select:") && lastAction !== seen.menu) {
+      seen.menu = lastAction;
+      if (lastAction.endsWith("Log out")) {
+        void signOut();
+      } else if (lastAction.includes("plus:")) {
+        fileInput.click();
+      }
+      return;
+    }
+    const row = state.selection?.["past-row"];
+    if (row !== undefined && row !== null && row !== seen.row) {
+      seen.row = row;
+      const session = state.sessions?.[row];
+      if (session?.id) {
+        void openSession(session.id);
+      }
+    }
+    // A pending followup flushes the moment the turn ends.
+    const live =
+      state.sessionStatus === "waiting" ||
+      state.sessionStatus === "running" ||
+      state.sessionStatus === "awaiting_tool";
+    if (!live) flushPendingFollowup();
+  }, 200);
+}
+
 export async function attachNomicData({ interactions, presentComposed }) {
   publish(interactions);
   await fetchGreeting(interactions, presentComposed);
   await fetchAgentList(interactions, presentComposed);
   openListWatch(interactions, presentComposed);
+  wireCoreUse(interactions, presentComposed);
   return { stats: () => stats() };
 }
