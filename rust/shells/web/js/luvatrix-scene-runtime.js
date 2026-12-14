@@ -191,13 +191,22 @@ export async function installFonts(runtime, fonts, baseUrl) {
 // the runtime's bounded asset table.
 export async function fetchImageAssetRgba(url) {
   const bytes = await fetchBounded(url, ASSET_MAX_BYTES);
+  return decodeImageBytesRgba(bytes);
+}
+
+// Decode already-fetched image bytes to RGBA (the pdf lane's raster
+// path): Blob → objectURL → Image → canvas readback. The bytes' origin
+// is the CALLER's business — the scene resource fetches above stay
+// same-origin by design, while the pdf lane's rasters arrive cross-origin
+// (presigned urls, loaded the same way the React app loads them).
+export async function decodeImageBytesRgba(bytes) {
   const blob = new Blob([bytes]);
   const objectUrl = URL.createObjectURL(blob);
   try {
     const image = await new Promise((resolve, reject) => {
       const element = new Image();
       element.onload = () => resolve(element);
-      element.onerror = () => reject(new SceneRuntimeError(`image decode failed: ${url}`));
+      element.onerror = () => reject(new SceneRuntimeError(`image decode failed`));
       element.src = objectUrl;
     });
     const canvas = document.createElement("canvas");

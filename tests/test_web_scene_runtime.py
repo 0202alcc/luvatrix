@@ -521,6 +521,77 @@ def test_glue_opens_the_full_react_viewer_for_the_pdf_link():
     )
 
 
+def test_scene_runtime_glue_decodes_fetched_image_bytes():
+    """PDF phase 3 (Lane A): a decode-only helper exists beside the
+    fetch+decode one — the raster lane's bytes arrive cross-origin (the
+    presigned render urls, loaded the same way the React app loads
+    them), and the glue's own fetch lane stays same-origin by design
+    (assertSameOrigin). The fetch+decode helper delegates to it so the
+    decode path is shared (grep gate over the shipped glue)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-scene-runtime.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "export async function decodeImageBytesRgba" in glue
+    ), "the decode-only helper is exported"
+    assert re.search(
+        r"export async function fetchImageAssetRgba[\s\S]{0,600}?decodeImageBytesRgba", glue
+    ), "the fetch+decode helper delegates its decode to the shared helper"
+
+
+def test_rust_boot_exposes_the_runtime_raster_seam_to_the_data_bridge():
+    """PDF phase 3 (Lane A): the boot hands the data bridge a
+    runtime-asset seam — insertImageAsset(bytes, id) decodes the bridge
+    -fetched raster bytes and inserts the asset into the runtime's asset
+    table under the DETERMINISTIC synthetic id, then registers the id
+    with the wire prep's loaded set so the composed image node passes
+    through instead of dropping (grep gate over the shipped boot)."""
+    boot = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-rust-boot.js"
+    ).read_text(encoding="utf-8")
+    assert "insertImageAsset" in boot, "the seam exists in the boot"
+    assert (
+        "decodeImageBytesRgba" in boot
+    ), "the decode rides the runtime glue's shared helper"
+    assert "insert_asset" in boot, "the asset joins the runtime's table"
+    assert re.search(
+        r"loadedAssets\.set\(\s*id,", boot
+    ), "the synthetic id joins the wire prep's loaded set"
+    assert re.search(
+        r"attachNomicData\(\{[\s\S]{0,300}?insertImageAsset", boot
+    ), "the seam rides into the data bridge"
+
+
+def test_data_bridge_binds_the_pdf_page_rasters():
+    """PDF phase 3 (Lane A): the bridge binds each rendered page's
+    raster — it fetches the route's presigned url itself (credentials
+    omitted: the url's own signature authenticates), hands the bytes to
+    the boot's asset seam under a deterministic per-(version, page, dpi)
+    id, and binds the decoded raster to its page; a failed raster leaves
+    the placeholder card, and a boot without the seam degrades soft
+    (grep gate over the shipped source; the bind's behavioral contracts
+    live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert "bind_page_raster" in bridge, "the decoded raster binds to its page"
+    assert re.search(
+        r"pdf-\$\{versionId\}-\$\{page\}", bridge
+    ), "the raster id is deterministic per (version, page, dpi)"
+    assert re.search(
+        r'await fetch\(\s*url,\s*\{\s*credentials: "omit"\s*\}\s*\)', bridge
+    ), "the presigned url fetch carries no credentials (the signature authenticates)"
+    assert re.search(
+        r"insertImageAsset\([\s\S]{0,300}?bind_page_raster", bridge
+    ), "the asset inserts before the bind"
+    assert (
+        "pdfRasterFailures" in bridge
+    ), "a failed raster counts and leaves the placeholder card"
+    assert (
+        "typeof insertImageAsset" in bridge
+    ), "a boot without the seam degrades soft (placeholders stay)"
+
+
 def test_build_web_rust_mode_ships_fonts_from_explicit_dirs(tmp_path: Path, monkeypatch):
     """Fonts ride the FFL boundary: the Rust mode copies fonts from the
     explicit ``LUVATRIX_FONT_DIRS`` (app-embedded at build time, never

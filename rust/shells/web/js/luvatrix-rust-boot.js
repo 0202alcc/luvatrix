@@ -180,6 +180,25 @@ async function main() {
     }
     const wirePrep = makeWirePrep(loadedAssets);
 
+    // PDF phase 3 (Lane A): the runtime-asset seam for the data bridge's
+    // raster lane. The bridge fetches a rendered page's presigned url
+    // ITSELF (cross-origin by design — the scene resource fetches above
+    // stay same-origin); this seam decodes the bytes and inserts the
+    // asset into the runtime's table under the DETERMINISTIC synthetic
+    // id, then registers the id with the wire prep's loaded set so the
+    // composed image node passes through instead of dropping.
+    async function insertImageAsset(bytes, id) {
+      const existing = loadedAssets.get(id);
+      if (existing) {
+        return existing;
+      }
+      const rgba = await glue.decodeImageBytesRgba(bytes);
+      await runtime.insert_asset(id, rgba.width, rgba.height, rgba.bytes);
+      const entry = { synthetic: id, width: rgba.width, height: rgba.height };
+      loadedAssets.set(id, entry);
+      return entry;
+    }
+
     const ctx = canvas.getContext("2d");
     async function present(sceneJson) {
       await runtime.present_scene(wirePrep(sceneJson));
@@ -225,6 +244,7 @@ async function main() {
       await attachNomicData({
         interactions: app.interactions,
         presentComposed: app.presentComposed,
+        insertImageAsset,
       });
     }
   } catch (error) {

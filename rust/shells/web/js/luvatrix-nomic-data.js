@@ -604,7 +604,12 @@ function wireCoreUse(interactions, presentComposed) {
 
 const PDF_PAGE_WINDOW = 20;
 
-export async function fetchPdfPages(fileId, interactions, presentComposed) {
+export async function fetchPdfPages(
+  fileId,
+  interactions,
+  presentComposed,
+  insertImageAsset,
+) {
   presentComposed = makePresentComposed(interactions, presentComposed);
   try {
     const id = String(fileId ?? "").trim();
@@ -667,6 +672,61 @@ export async function fetchPdfPages(fileId, interactions, presentComposed) {
       JSON.stringify(envelope),
     );
     if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+
+    // 3. The rasters: each rendered page's presigned url is fetched here
+    // (credentials omitted — the url's own signature authenticates), the
+    // bytes decode through the boot's asset seam, and the decoded raster
+    // binds to its page so the paint emits the image node. A failed
+    // raster leaves the placeholder card; a boot without the seam
+    // degrades soft (the placeholders stay).
+    if (typeof insertImageAsset !== "function") {
+      return;
+    }
+    const dpi = 72;
+    let bound = 0;
+    const results = Array.isArray(envelope?.results) ? envelope.results : [];
+    for (const result of results) {
+      const page = Number(result?.page);
+      const url = typeof result?.url === "string" ? result.url : "";
+      const renderable =
+        result?.status === "rendered" || result?.status === "cached";
+      if (!Number.isInteger(page) || page < 1 || !renderable || !url) {
+        continue;
+      }
+      try {
+        const rasterResponse = await fetch(url, { credentials: "omit" });
+        if (!rasterResponse.ok) {
+          stats().pdfRasterFailures = (stats().pdfRasterFailures ?? 0) + 1;
+          continue;
+        }
+        const bytes = await rasterResponse.arrayBuffer();
+        const raster = await insertImageAsset(
+          bytes,
+          `pdf-${versionId}-${page}-r${dpi}`,
+        );
+        if (!raster) {
+          stats().pdfRasterFailures = (stats().pdfRasterFailures ?? 0) + 1;
+          continue;
+        }
+        interactions.bind_page_raster(
+          versionId,
+          page,
+          raster.synthetic,
+          raster.width,
+          raster.height,
+        );
+        bound += 1;
+      } catch (error) {
+        console.warn(`pdf raster failed: ${error}`);
+        stats().pdfRasterFailures = (stats().pdfRasterFailures ?? 0) + 1;
+      }
+    }
+    stats().pdfRasters = (stats().pdfRasters ?? 0) + bound;
+    if (bound > 0) {
       await presentComposed();
     } else {
       publish(interactions);
