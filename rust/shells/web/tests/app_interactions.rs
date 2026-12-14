@@ -3680,11 +3680,12 @@ fn the_drive_row_menu_opens_with_the_gated_options() {
             "Open",
             "Download",
             "Rename",
+            "Move",
             "Start session",
             "Index Document",
             "Delete"
         ],
-        "React's item order with the capability gates: Move and Permissions wait for their dialogs — the no-inert rule keeps them out until they work"
+        "React's item order with the capability gates (Permissions waits for its sharing surface — the no-inert rule keeps it out until it works)"
     );
     // The menu paints — the same card idiom as the sessions row menu.
     let nodes = composed(&mut d, &mapped_desktop_base());
@@ -4203,4 +4204,299 @@ fn the_root_page_paints_no_trail_and_its_rows_own_the_region() {
         "select-drive-row:0",
         "the root page's rows own the region from slot 0 (no trail to skip)"
     );
+}
+
+// ── Drive slice 3: the move picker ──────────────────────────────────────────
+// React's MoveFilesDialog (the row menu's Move → the folder picker): a
+// folder-browsing explorer instance of its own, opened from My Drive (the
+// uploads root — React's dialog default), with the root switcher's writable
+// projects (the DriveRootBrowser dropdown), folders-only destination
+// selection (file rows render disabled), the inline create-folder capture
+// (the new folder auto-selects), and the Move commit riding moveFiles. The
+// shell's mapping: a sub-screen of the drive area painting through the same
+// donors — the picker's label weaves React's dialog title, the root row
+// opens the root-switch menu (the shell's menu idiom for React's dropdown),
+// the trail crumbs navigate within the root, folder rows navigate in (the
+// destination follows the view, React's own fallback rule), the create and
+// Move-here affordances trail the rows.
+
+fn writable_projects() -> String {
+    r#"[
+        {"id": "p-1", "name": "Reservoir retrofit", "rootFolderFileId": "pf-1"},
+        {"id": "p-2", "name": "Seismic survey", "rootFolderFileId": null}
+    ]"#
+    .to_string()
+}
+
+fn move_page() -> String {
+    r#"{
+        "target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"},
+        "entries": [
+            {"id": "d-1", "name": "Sites", "kind": "directory",
+             "path": "/Sites", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true}},
+            {"id": "f-2", "name": "Spec.pdf", "kind": "file", "mimeType": "application/pdf",
+             "path": "/Spec.pdf", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true,
+                              "download": {"kind": "allowed"}}}
+        ],
+        "nextCursor": null,
+        "ancestors": []
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_row_menu_move_opens_the_picker_on_my_drive() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    d.apply_move_projects_native(&writable_projects())
+        .expect("the projects adopt");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let move_item = options
+        .iter()
+        .find(|o| o["label"] == "Move")
+        .expect("the manage-capable row offers Move")
+        .clone();
+    d.drive_row_menu(
+        move_item["x"].as_f64().unwrap() + move_item["width"].as_f64().unwrap() / 2.0,
+        move_item["y"].as_f64().unwrap() + move_item["height"].as_f64().unwrap() / 2.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "drive-move",
+        "the menu's Move opens the picker sub-screen"
+    );
+    assert!(
+        s["driveRowMenu"].is_null(),
+        "the menu closes into the picker"
+    );
+    assert_eq!(
+        s["driveMove"]["fileId"], "f-up",
+        "the picker carries the item being moved"
+    );
+    // React's dialog opens on My Drive: the fetch trigger points at the
+    // uploads root for the bridge to resolve.
+    assert_eq!(s["driveMove"]["nav"]["id"], "upload");
+    assert_eq!(s["driveMove"]["nav"]["seq"], 1);
+    // The root switcher's projects ride the state (React's dropdown rows).
+    let projects = s["driveMove"]["projects"]
+        .as_array()
+        .expect("the writable projects publish");
+    assert_eq!(projects.len(), 2);
+    assert_eq!(projects[0]["name"], "Reservoir retrofit");
+}
+
+#[test]
+fn the_move_picker_adopts_its_own_directory_page() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the list page adopts");
+    d.apply_move_projects_native(&writable_projects())
+        .expect("the projects adopt");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let move_item = options
+        .iter()
+        .find(|o| o["label"] == "Move")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        move_item["x"].as_f64().unwrap() + move_item["width"].as_f64().unwrap() / 2.0,
+        move_item["y"].as_f64().unwrap() + move_item["height"].as_f64().unwrap() / 2.0,
+    );
+    // The picker's own page lands (a separate explorer instance — the
+    // list's rows stay put underneath).
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+    let s = state(&mut d);
+    assert_eq!(s["driveMove"]["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        s["driveMove"]["target"]["name"], "My Uploads",
+        "the picker's own target (React's dialog fileId fallback)"
+    );
+    // The list's rows were untouched by the picker's adopt.
+    assert_eq!(s["driveRows"].as_array().unwrap().len(), 4);
+    // The paint: the picker's rows render through the same donors, the
+    // dialog title weaves the label.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Move Mine.pdf to folder"),
+        "React's dialog title weaves the label: {texts:?}"
+    );
+    assert!(texts.iter().any(|t| t == "Sites"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Spec.pdf"), "{texts:?}");
+    // The trailing affordances: Create folder and Move here.
+    assert!(texts.iter().any(|t| t == "+ Create folder"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Move here"), "{texts:?}");
+}
+
+#[test]
+fn the_move_picker_navigates_folders_and_switches_roots() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the list page adopts");
+    d.apply_move_projects_native(&writable_projects())
+        .expect("the projects adopt");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let move_item = options
+        .iter()
+        .find(|o| o["label"] == "Move")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        move_item["x"].as_f64().unwrap() + move_item["width"].as_f64().unwrap() / 2.0,
+        move_item["y"].as_f64().unwrap() + move_item["height"].as_f64().unwrap() / 2.0,
+    );
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+
+    // A folder row tap navigates INTO it (the destination follows the
+    // view — React's own fallback rule); the fetch trigger re-points.
+    let (x, y) = row_point(&d, 1); // slot 0 is the root row, slot 1 is Sites
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-drive-row:0");
+    let s = state(&mut d);
+    assert_eq!(s["driveMove"]["nav"]["path"], "/Sites");
+    assert_eq!(s["driveMove"]["nav"]["seq"], 2);
+
+    // The root row opens the root-switch menu (React's dropdown, the
+    // shell's menu idiom): My Drive + the writable projects.
+    let (x, y) = row_point(&d, 0);
+    d.tap(x, y);
+    let s = state(&mut d);
+    let labels: Vec<String> = s["driveMoveRootMenu"]["options"]
+        .as_array()
+        .expect("the root switch menu publishes")
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["My Drive", "Reservoir retrofit", "Seismic survey"]
+    );
+
+    // Switching to a project re-points at its root folder id (a null
+    // folder id means the bridge creates it first — ensureProjectRootFolder).
+    let options = s["driveMoveRootMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let project = options
+        .iter()
+        .find(|o| o["label"] == "Reservoir retrofit")
+        .unwrap()
+        .clone();
+    d.tap(
+        project["x"].as_f64().unwrap() + project["width"].as_f64().unwrap() / 2.0,
+        project["y"].as_f64().unwrap() + project["height"].as_f64().unwrap() / 2.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveMove"]["nav"]["id"], "pf-1",
+        "the project root resolves by its root folder id"
+    );
+    assert_eq!(
+        s["driveMove"]["nav"]["projectId"], "p-1",
+        "the project scope rides the read (the project namespace)"
+    );
+}
+
+#[test]
+fn the_move_picker_captures_a_new_folder_and_moves() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the list page adopts");
+    d.apply_move_projects_native(&writable_projects())
+        .expect("the projects adopt");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let move_item = options
+        .iter()
+        .find(|o| o["label"] == "Move")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        move_item["x"].as_f64().unwrap() + move_item["width"].as_f64().unwrap() / 2.0,
+        move_item["y"].as_f64().unwrap() + move_item["height"].as_f64().unwrap() / 2.0,
+    );
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+
+    // The create affordance opens the name capture (the composer owns the
+    // keystrokes); Enter commits the observable (an empty draft cancels —
+    // the rename capture's own rule).
+    let slots = state(&mut d)["driveMovePage"]
+        .as_array()
+        .expect("the picker's painted rows publish")
+        .clone();
+    let create_slot = slots
+        .iter()
+        .position(|row| row == "+ Create folder")
+        .expect("the create affordance is among the painted rows");
+    let (x, y) = row_point(&d, create_slot);
+    d.tap(x, y);
+    assert_eq!(state(&mut d)["driveMove"]["creating"], "");
+    d.set_text("Fresh folder".to_string());
+    d.submit();
+    let s = state(&mut d);
+    assert!(
+        s["driveMove"]["creating"].is_null(),
+        "the capture closes once it commits"
+    );
+    assert_eq!(
+        s["driveMoveCreate"]["name"], "Fresh folder",
+        "the one-shot observable carries the new folder's name"
+    );
+    // The parent rides for the bridge's createFolder call.
+    assert_eq!(s["driveMoveCreate"]["parentId"], "up-1");
+
+    // The Move-here affordance commits with the viewed folder as the
+    // destination (React's destinationFolderId fallback rule).
+    let slots = state(&mut d)["driveMovePage"].as_array().unwrap().clone();
+    let move_slot = slots
+        .iter()
+        .position(|row| row == "Move here")
+        .expect("the Move-here affordance is among the painted rows");
+    let (x, y) = row_point(&d, move_slot);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-move-commit:f-up:up-1",
+        "the commit observable carries the item and the destination folder"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "drive",
+        "the picker closes back into the drive list"
+    );
+    assert!(s["driveMove"].is_null());
 }

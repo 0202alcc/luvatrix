@@ -318,6 +318,10 @@ function wireCoreUse(interactions, presentComposed) {
     driveNav: null,
     driveMenu: null,
     driveRename: null,
+    moveNav: null,
+    moveEnsure: null,
+    moveCreate: null,
+    moveCommit: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -625,6 +629,65 @@ function wireCoreUse(interactions, presentComposed) {
         presentComposed,
       );
     }
+    // Drive slice 3: the move picker's own browse — the published
+    // driveMove.nav trigger ({path|id, projectId?, seq}), the resolve
+    // lane scoped when a project root is in play.
+    const moveState = state.driveMove;
+    if (moveState?.nav && moveState.nav.seq != null) {
+      const nav = moveState.nav;
+      const key = `${nav.path ?? ""}:${nav.id ?? ""}:${nav.projectId ?? ""}:${nav.seq}`;
+      if (key !== seen.moveNav) {
+        seen.moveNav = key;
+        void fetchMoveDirectory(nav, interactions, presentComposed);
+      }
+    }
+    // The ensure lane: a project root the viewer never opened has no
+    // folder yet — ensureProjectRootFolder creates it, then the picker
+    // reads the new root in the project's namespace.
+    const moveEnsureAction = String(state.lastAction ?? "");
+    if (
+      moveEnsureAction.startsWith("drive-move-ensure:") &&
+      moveEnsureAction !== seen.moveEnsure
+    ) {
+      seen.moveEnsure = moveEnsureAction;
+      void driveEnsureProjectRoot(
+        moveEnsureAction.slice("drive-move-ensure:".length),
+        interactions,
+        presentComposed,
+      );
+    }
+    // The create-folder lane: the one-shot capture commit dials
+    // createFolder under the viewed folder and refetches the picker's
+    // page (React's dialog auto-selects the new folder; the destination
+    // follows the view here).
+    const moveCreateState = state.driveMoveCreate;
+    if (
+      moveCreateState?.parentId &&
+      moveCreateState.name &&
+      `${moveCreateState.parentId}:${moveCreateState.name}` !== seen.moveCreate
+    ) {
+      seen.moveCreate = `${moveCreateState.parentId}:${moveCreateState.name}`;
+      void driveCreateFolder(
+        moveCreateState.parentId,
+        moveCreateState.name,
+        interactions,
+        presentComposed,
+      );
+    }
+    // The move commit lane: moveFiles with the item and the destination,
+    // then the list refetches so the moved item leaves it.
+    const moveCommitAction = String(state.lastAction ?? "");
+    if (
+      moveCommitAction.startsWith("drive-move-commit:") &&
+      moveCommitAction !== seen.moveCommit
+    ) {
+      seen.moveCommit = moveCommitAction;
+      const moveRest = moveCommitAction.slice("drive-move-commit:".length);
+      const moveSeparator = moveRest.lastIndexOf(":");
+      const moveFileId = moveRest.slice(0, moveSeparator);
+      const moveDestination = moveRest.slice(moveSeparator + 1);
+      void driveMoveCommit(moveFileId, moveDestination, interactions, presentComposed);
+    }
     // A pending followup flushes the moment the turn ends.
     const live =
       state.sessionStatus === "waiting" ||
@@ -639,6 +702,7 @@ export async function attachNomicData({ interactions, presentComposed }) {
   publish(interactions);
   await fetchGreeting(interactions, presentComposed);
   await fetchPersonalUploadsFolderId(interactions);
+  await fetchWritableProjects(interactions);
   await fetchAgentList(interactions, presentComposed);
   openListWatch(interactions, presentComposed);
   wireCoreUse(interactions, presentComposed);
@@ -706,6 +770,9 @@ export async function fetchDriveDirectory(nav, interactions, presentComposed) {
 
 /** The drive area's current fetch (re-run after mutations). */
 let lastDriveFetch = null;
+
+/** The move picker's current fetch (re-run after its mutations). */
+let lastMoveFetch = null;
 
 function refetchDriveDirectory(interactions, presentComposed) {
   if (!lastDriveFetch) return;
@@ -869,5 +936,156 @@ async function fetchPersonalUploadsFolderId(interactions) {
   } catch (error) {
     console.warn(`personal uploads read failed: ${error}`);
     stats().errors += 1;
+  }
+}
+
+// ── Drive slice 3: the move picker's lanes ──────────────────────────────────
+// The picker is the drive lanes' second consumer: its own browse rides the
+// same readBrowserDirectory read (the project scope riding both the resolve
+// and the read), the root switcher's rows ride getWritableProjects, the
+// create capture dials createFolder, and the commit dials moveFiles — every
+// mutation refetching the page it mutated.
+
+/** The writable projects for the root switcher (React's dialog fetches
+ * them on mount). */
+async function fetchWritableProjects(interactions) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getWritableProjects) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const envelope = await actions.getWritableProjects();
+    if (envelope?.status !== "success") return;
+    stats().moveFetches = (stats().moveFetches ?? 0) + 1;
+    interactions.apply_move_projects(JSON.stringify(envelope.value));
+  } catch (error) {
+    console.warn(`writable projects read failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** The picker's directory page: resolve an id location first (scoped when
+ * a project root is in play), then read the page (scoped the same way),
+ * and feed the wasm state's picker. */
+export async function fetchMoveDirectory(nav, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  lastMoveFetch = nav;
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.readBrowserDirectory) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const scope = nav?.projectId ? { projectId: nav.projectId } : {};
+    let path = nav?.path ?? null;
+    if (!path && nav?.id) {
+      const resolved = await actions.resolveExplorerLocation(nav.id, scope);
+      if (resolved?.status !== "success") {
+        stats().driveUnavailable = (stats().driveUnavailable ?? 0) + 1;
+        return;
+      }
+      path = resolved.value;
+    }
+    if (!path) {
+      stats().driveUnavailable = (stats().driveUnavailable ?? 0) + 1;
+      return;
+    }
+    const page = await actions.readBrowserDirectory({ ...scope, path });
+    if (page?.status !== "success") {
+      stats().driveUnavailable = (stats().driveUnavailable ?? 0) + 1;
+      return;
+    }
+    stats().moveFetches = (stats().moveFetches ?? 0) + 1;
+    const adopted = interactions.apply_move_directory(
+      JSON.stringify(page.value),
+      Date.now(),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`move directory fetch failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** A project root the viewer never opened: ensureProjectRootFolder
+ * creates it, then the picker reads the new root in the project's
+ * namespace. */
+async function driveEnsureProjectRoot(projectId, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.ensureProjectRootFolder) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const result = await actions.ensureProjectRootFolder({ projectId });
+    const folderId = result?.folderId;
+    if (!folderId) {
+      stats().errors += 1;
+      return;
+    }
+    await fetchMoveDirectory(
+      { id: folderId, projectId, seq: Date.now() },
+      interactions,
+      presentComposed,
+    );
+  } catch (error) {
+    console.warn(`ensure project root failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** The create-folder capture's commit: createFolder under the viewed
+ * folder, then the picker's page refetches (the new folder lands in the
+ * list; the destination follows the view). */
+async function driveCreateFolder(parentId, name, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.createFolder) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    await actions.createFolder(parentId, name);
+    stats().moveCreates = (stats().moveCreates ?? 0) + 1;
+    refetchMoveDirectory(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`create folder failed: ${error}`);
+    stats().errors += 1;
+    refetchMoveDirectory(interactions, presentComposed);
+  }
+}
+
+/** The picker's own refetch (the last move fetch re-runs). */
+function refetchMoveDirectory(interactions, presentComposed) {
+  if (!lastMoveFetch) return;
+  void fetchMoveDirectory(lastMoveFetch, interactions, presentComposed);
+}
+
+/** The Move-here commit: moveFiles with the item and the destination
+ * folder, then the LIST refetches so the moved item leaves it (the picker
+ * is already closed by the state's own arm). */
+async function driveMoveCommit(fileId, destination, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.moveFiles) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const result = await actions.moveFiles([fileId], destination);
+    if (result?.success === false) {
+      stats().errors += 1;
+      console.warn(String(result.error ?? "the move failed"));
+      return;
+    }
+    stats().moveCommits = (stats().moveCommits ?? 0) + 1;
+    refetchDriveDirectory(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`move failed: ${error}`);
+    stats().errors += 1;
+    refetchDriveDirectory(interactions, presentComposed);
   }
 }

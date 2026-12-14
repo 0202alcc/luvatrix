@@ -466,6 +466,40 @@ struct DriveRenameEdit {
     draft: String,
 }
 
+/// Drive slice 3: one writable project root (the move picker's root
+/// switcher rows — React's DriveRootBrowser dropdown): a null folder id
+/// means the project root gets created on first open (the picker then
+/// rides the bridge's ensureProjectRootFolder lane).
+#[derive(Clone)]
+struct MoveProjectRoot {
+    id: String,
+    name: String,
+    root_folder_file_id: Option<String>,
+}
+
+/// Drive slice 3: the move picker's fetch trigger — the location to read
+/// (a path, or an id for the resolve lane), the project scope it browses
+/// in (None = the viewer namespace), and the monotonic seq.
+struct MoveNav {
+    path: Option<String>,
+    id: Option<String>,
+    project_id: Option<String>,
+    seq: u64,
+}
+
+/// Drive slice 3: the open move picker — React's MoveFilesDialog as a
+/// sub-screen: the item being moved, its own directory page (a separate
+/// explorer instance; the list's rows stay put), the viewed destination,
+/// the create-folder capture, and the root it browses in.
+struct MovePicker {
+    file_id: String,
+    nav: Option<MoveNav>,
+    rows: Vec<DriveRow>,
+    target: Option<DriveEntry>,
+    ancestors: Vec<DriveBreadcrumb>,
+    creating: Option<String>,
+}
+
 /// Drive slice 2: the open drive row menu — the file id (never the index:
 /// the list can refetch underneath an open menu, and the row resolves by
 /// id), the anchor point, and the delete confirmation step (React's
@@ -589,6 +623,13 @@ pub struct AppInteractions {
     drive_row_menu: Option<DriveRowMenu>,
     /// Drive slice 2: the active inline rename capture on a drive row.
     drive_rename: Option<DriveRenameEdit>,
+    /// Drive slice 3: the open move picker (React's MoveFilesDialog as a
+    /// sub-screen) and its writable-project roots; the create-folder
+    /// capture's one-shot commit rides beside them.
+    move_picker: Option<MovePicker>,
+    move_projects: Vec<MoveProjectRoot>,
+    move_root_menu: Option<(f64, f64)>,
+    move_create_committed: Option<(String, String)>,
     /// Drive slice 2: the last committed drive rename (file id, name) —
     /// the glue's one-shot observable for actions.renameFile. Consumed by
     /// the next submit; cleared by the next page adopt.
@@ -675,6 +716,24 @@ impl AppInteractions {
             self.cancel_rename();
             return self.outcome(1);
         }
+        // Drive slice 2: an open drive rename capture swallows the next
+        // tap the same way — an edit abandoned by tapping away must not
+        // rename anything or trigger anything else.
+        if self.drive_rename.is_some() {
+            self.cancel_drive_rename();
+            return self.outcome(1);
+        }
+        // Drive slice 3: the move picker's root-switch menu — a tap on an
+        // option switches the root; a tap anywhere else closes it.
+        if self.move_root_menu.is_some() {
+            if let Some(option) = self.move_root_option_at(x, y) {
+                self.execute_move_root_option(&option);
+                return self.outcome(1);
+            }
+            self.move_root_menu = None;
+            self.last_action = "drive-move-root-close".to_string();
+            return self.outcome(1);
+        }
         // An outside-tap dismissal counts as an executed action: the page
         // only re-presents on executed > 0, and a dismissal that does not
         // re-present leaves the stale open toggle on the canvas (the
@@ -713,13 +772,6 @@ impl AppInteractions {
             self.dispatch(index, x, y);
             return self.outcome(1);
         }
-        // Drive slice 2: an open drive rename capture swallows the next
-        // tap the same way — an edit abandoned by tapping away must not
-        // rename anything or trigger anything else.
-        if self.drive_rename.is_some() {
-            self.cancel_drive_rename();
-            return self.outcome(1);
-        }
         // A complete miss dismisses the open search field too.
         if self.search_open {
             self.search_open = false;
@@ -753,6 +805,18 @@ impl AppInteractions {
         } else if let Some(rename) = self.drive_rename.as_mut() {
             rename.draft.push_str(&text);
             self.last_action = "drive-rename-type".to_string();
+        } else if self
+            .move_picker
+            .as_mut()
+            .is_some_and(|picker| picker.creating.is_some())
+        {
+            let draft = self
+                .move_picker
+                .as_mut()
+                .and_then(|picker| picker.creating.as_mut())
+                .unwrap();
+            draft.push_str(&text);
+            self.last_action = "drive-move-create-type".to_string();
         } else if self.search_open {
             let search = self.search.get_or_insert_with(String::new);
             search.push_str(&text);
@@ -772,6 +836,18 @@ impl AppInteractions {
         } else if let Some(rename) = self.drive_rename.as_mut() {
             rename.draft = text;
             self.last_action = "drive-rename-type".to_string();
+        } else if self
+            .move_picker
+            .as_mut()
+            .is_some_and(|picker| picker.creating.is_some())
+        {
+            let draft = self
+                .move_picker
+                .as_mut()
+                .and_then(|picker| picker.creating.as_mut())
+                .unwrap();
+            *draft = text;
+            self.last_action = "drive-move-create-type".to_string();
         } else if self.search_open {
             self.search = Some(text);
             self.last_action = format!("search:{}", self.search.clone().unwrap_or_default());
@@ -806,6 +882,30 @@ impl AppInteractions {
             self.drive_rename_committed = Some((rename.file_id, name));
             self.focus = false;
             self.last_action = "drive-rename-commit".to_string();
+            return self.outcome(1);
+        }
+        // Drive slice 3: the move picker's create-folder capture owns
+        // Enter the same way — the commit (an empty draft cancels), the
+        // one-shot observable carrying the parent folder's id.
+        self.move_create_committed.take();
+        if let Some(draft) = self
+            .move_picker
+            .as_mut()
+            .and_then(|picker| picker.creating.take())
+        {
+            let name = draft.trim().to_string();
+            self.focus = false;
+            if name.is_empty() {
+                self.last_action = "drive-move-create-cancel".to_string();
+                return self.outcome(1);
+            }
+            let parent = self
+                .move_picker
+                .as_ref()
+                .and_then(|picker| picker.target.as_ref().map(|t| t.id.clone()))
+                .unwrap_or_default();
+            self.move_create_committed = Some((parent, name));
+            self.last_action = "drive-move-create-commit".to_string();
             return self.outcome(1);
         }
         if let Some(rename) = self.rename.take() {
@@ -1095,7 +1195,9 @@ impl AppInteractions {
             // destination opens the drive area; Home and a new session
             // return to the chat surface. The drive fetch trigger rides
             // beside it ({path, seq}; null while the area is closed).
-            "screen": if self.drive_file.is_some() {
+            "screen": if self.move_picker.is_some() {
+                "drive-move"
+            } else if self.drive_file.is_some() {
                 "drive-file"
             } else if self.drive_screen {
                 "drive"
@@ -1199,6 +1301,35 @@ impl AppInteractions {
             "driveRenameCommitted": match &self.drive_rename_committed {
                 Some((file_id, name)) => json!({
                     "fileId": file_id,
+                    "name": name,
+                }),
+                None => Value::Null,
+            },
+            // Drive slice 3: the move picker's live state (the item, the
+            // fetch trigger, its own page's rows/target/trail, the create
+            // capture, the writable roots) and the painted row list the
+            // tap dispatch reads.
+            "driveMove": self.drive_move_json(),
+            "driveMovePage": self
+                .move_picker_rows()
+                .into_iter()
+                .map(Value::from)
+                .collect::<Vec<_>>(),
+            "driveMoveRootMenu": match &self.move_root_menu {
+                Some(_) => json!({
+                    "options": self
+                        .move_root_option_rects()
+                        .into_iter()
+                        .map(|(label, x, y, w, h)| {
+                            json!({"label": label, "x": x, "y": y, "width": w, "height": h})
+                        })
+                        .collect::<Vec<_>>(),
+                }),
+                None => Value::Null,
+            },
+            "driveMoveCreate": match &self.move_create_committed {
+                Some((parent, name)) => json!({
+                    "parentId": parent,
                     "name": name,
                 }),
                 None => Value::Null,
@@ -1307,6 +1438,24 @@ impl AppInteractions {
         now_ms: f64,
     ) -> Result<u32, JsValue> {
         self.apply_drive_directory_core(&page_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the move picker's writable-project roots (the bridge's
+    /// `getWritableProjects()` output — React's DriveRootBrowser
+    /// dropdown rows). Returns the number of roots adopted; a malformed
+    /// envelope adopts nothing and errors.
+    pub fn apply_move_projects(&mut self, projects_json: String) -> Result<u32, JsValue> {
+        self.apply_move_projects_core(&projects_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Replace the move picker's directory page from the bridge's
+    /// `readBrowserDirectory()` output for the picker's own browse (the
+    /// same unwrapped page shape the list rides). Returns the number of
+    /// rows adopted. A malformed envelope adopts nothing and errors.
+    pub fn apply_move_directory(&mut self, page_json: String, now_ms: f64) -> Result<u32, JsValue> {
+        self.apply_move_directory_core(&page_json, now_ms)
             .map_err(|err| JsValue::from_str(&err))
     }
 
@@ -1821,6 +1970,10 @@ impl AppInteractions {
             drive_row_menu: None,
             drive_rename: None,
             drive_rename_committed: None,
+            move_picker: None,
+            move_projects: Vec::new(),
+            move_root_menu: None,
+            move_create_committed: None,
             pdf_request: None,
             pdf_seq: 0,
         }
@@ -1860,6 +2013,22 @@ impl AppInteractions {
     /// tests.
     pub fn request_pdf_native(&mut self, file_id: &str) -> Result<u32, String> {
         self.request_pdf_core(file_id)
+    }
+
+    /// The writable-projects parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_move_projects_native(&mut self, projects_json: &str) -> Result<u32, String> {
+        self.apply_move_projects_core(projects_json)
+    }
+
+    /// The move picker's page parse with plain error text, for the
+    /// native error-path tests.
+    pub fn apply_move_directory_native(
+        &mut self,
+        page_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_move_directory_core(page_json, now_ms)
     }
 
     /// The personal-uploads id setter for the native test surface.
@@ -2202,6 +2371,91 @@ impl AppInteractions {
         Ok(self.pdf_seq as u32)
     }
 
+    /// The portable core behind `apply_move_projects` (String errors).
+    fn apply_move_projects_core(&mut self, projects_json: &str) -> Result<u32, String> {
+        let value: Value = serde_json::from_str(projects_json)
+            .map_err(|err| format!("invalid move projects envelope: {err}"))?;
+        let rows = value
+            .as_array()
+            .ok_or_else(|| "move projects data is not an array".to_string())?;
+        let mut projects: Vec<MoveProjectRoot> = Vec::with_capacity(rows.len());
+        for row in rows {
+            let Some(id) = row.get("id").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if id.is_empty() {
+                continue;
+            }
+            let Some(name) = row.get("name").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            projects.push(MoveProjectRoot {
+                id: id.to_string(),
+                name: name.to_string(),
+                root_folder_file_id: row
+                    .get("rootFolderFileId")
+                    .and_then(Value::as_str)
+                    .filter(|folder| !folder.trim().is_empty())
+                    .map(str::to_string),
+            });
+        }
+        let count = projects.len() as u32;
+        self.move_projects = projects;
+        Ok(count)
+    }
+
+    /// The portable core behind `apply_move_directory` (String errors) —
+    /// the list's parse, feeding the picker's own page (a separate
+    /// explorer instance; the list's rows stay put). A fresh page is the
+    /// new truth: the create capture and its commit clear with it.
+    fn apply_move_directory_core(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
+        let page = parse_drive_directory(page_json)?;
+        let count = page.entries.len() as u32;
+        let Some(picker) = self.move_picker.as_mut() else {
+            return Ok(0);
+        };
+        picker.target = page.target.map(|entry| DriveEntry {
+            id: entry.id,
+            name: entry.name,
+            kind: entry.kind,
+            path: entry.path,
+        });
+        picker.rows = page
+            .entries
+            .into_iter()
+            .map(|row| DriveRow {
+                stamp: row
+                    .updated_at
+                    .as_deref()
+                    .map(|at| relative_time_from_ms(at, now_ms))
+                    .unwrap_or_default(),
+                id: row.id,
+                name: row.name,
+                kind: row.kind,
+                mime_type: row.mime_type,
+                size: row.size,
+                updated_at: row.updated_at,
+                path: row.path,
+                parent_id: row.parent_id,
+                can_write: row.can_write,
+                can_admin: row.can_admin,
+                download: row.download,
+                creator: row.creator,
+                source_service: row.source_service,
+                source_url: row.source_url,
+                status: row.status,
+                indexing_failed: row.indexing_failed,
+            })
+            .collect();
+        picker.ancestors = page.ancestors;
+        picker.creating = None;
+        self.move_create_committed = None;
+        Ok(count)
+    }
+
     fn outcome(&self, executed: u32) -> TapOutcome {
         TapOutcome {
             executed,
@@ -2318,6 +2572,9 @@ impl AppInteractions {
             self.drive_row_menu = None;
             self.drive_rename = None;
             self.drive_rename_committed = None;
+            self.move_picker = None;
+            self.move_root_menu = None;
+            self.move_create_committed = None;
         }
     }
 
@@ -2339,6 +2596,85 @@ impl AppInteractions {
             path: Some("/".to_string()),
             id: None,
             seq: self.drive_seq,
+        });
+    }
+
+    /// Open the move picker for one file (React's MoveFilesDialog): the
+    /// picker browses from My Drive — the uploads root, the dialog's own
+    /// default — and the fetch trigger carries the uploads slug for the
+    /// bridge's resolve lane.
+    fn open_move_picker(&mut self, file_id: String) {
+        self.move_picker = Some(MovePicker {
+            file_id,
+            nav: Some(MoveNav {
+                path: None,
+                id: Some("upload".to_string()),
+                project_id: None,
+                seq: 1,
+            }),
+            rows: Vec::new(),
+            target: None,
+            ancestors: Vec::new(),
+            creating: None,
+        });
+        self.drive_row_menu = None;
+        self.drive_rename = None;
+        self.drive_rename_committed = None;
+        self.last_action = "drive-move-open".to_string();
+    }
+
+    /// The move picker's painted rows — the layout the paint and the tap
+    /// dispatch share so they can never drift: the root row (React's
+    /// dropdown trigger), the trail crumbs, the page's rows (folders
+    /// navigate, files render dead — React's folders-only selection), and
+    /// the create/Move-here affordances.
+    fn move_picker_rows(&self) -> Vec<String> {
+        let Some(picker) = &self.move_picker else {
+            return Vec::new();
+        };
+        let mut rows = vec!["My Drive".to_string()];
+        let parents = picker.ancestors.len().saturating_sub(1);
+        for crumb in picker.ancestors.iter().take(parents) {
+            rows.push(crumb.name.clone());
+        }
+        for row in &picker.rows {
+            rows.push(row.name.clone());
+        }
+        rows.push("+ Create folder".to_string());
+        rows.push("Move here".to_string());
+        rows
+    }
+
+    /// Navigate the move picker (React's picker navigation): a path
+    /// re-points directly, an id resolves through the bridge's resolve
+    /// lane — with the project scope riding when the picker browses a
+    /// project's tree (the caller supplies the scope; the within-tree
+    /// callers pass the picker's current one).
+    fn navigate_move_picker(&mut self, path: Option<String>, id: Option<String>) {
+        let project_id = self
+            .move_picker
+            .as_ref()
+            .and_then(|picker| picker.nav.as_ref())
+            .and_then(|nav| nav.project_id.clone());
+        self.navigate_move_picker_scoped(path, id, project_id);
+    }
+
+    /// The scoped form — a root switch sets the scope it switches to.
+    fn navigate_move_picker_scoped(
+        &mut self,
+        path: Option<String>,
+        id: Option<String>,
+        project_id: Option<String>,
+    ) {
+        let Some(picker) = self.move_picker.as_mut() else {
+            return;
+        };
+        let seq = picker.nav.as_ref().map(|nav| nav.seq).unwrap_or(0) + 1;
+        picker.nav = Some(MoveNav {
+            path,
+            id,
+            project_id,
+            seq,
         });
     }
 
@@ -2441,6 +2777,9 @@ impl AppInteractions {
                     self.drive_row_menu = None;
                     self.drive_rename = None;
                     self.drive_rename_committed = None;
+                    self.move_picker = None;
+                    self.move_root_menu = None;
+                    self.move_create_committed = None;
                 }
                 if control.id == "drive" {
                     // Drive slice 1: the sidebar's Drive destination opens
@@ -2455,6 +2794,20 @@ impl AppInteractions {
                     // while the drive screen owns the region — a folder
                     // navigates into the folder, a file opens the file
                     // page. The slots beyond the adopted rows are dead.
+                    // Drive slice 3: the move picker's rows answer taps
+                    // while the picker owns the region — the root row
+                    // opens the root-switch menu, the trail crumbs
+                    // navigate, folder rows navigate in (the destination
+                    // follows the view), file rows are dead (React's
+                    // folders-only selection), and the affordances act.
+                    if self.move_picker.is_some() {
+                        let rows = self.move_picker_rows();
+                        let Some(text) = rows.get(row as usize) else {
+                            return;
+                        };
+                        self.dispatch_move_picker_row(row as usize, text);
+                        return;
+                    }
                     if self.drive_screen && self.drive_file.is_none() {
                         // Drive slice 3: the breadcrumb trail's rows sit
                         // above the file rows; a crumb tap navigates to
@@ -2586,6 +2939,7 @@ impl AppInteractions {
         }
         if self.drive_row_manage(row) {
             options.push("Rename".to_string());
+            options.push("Move".to_string());
         }
         if row.kind == DriveKind::Directory || context_ready {
             options.push("Start session".to_string());
@@ -2663,6 +3017,53 @@ impl AppInteractions {
             .collect()
     }
 
+    /// The move picker's root-switch menu box — the row menu's card
+    /// idiom, anchored at the root row.
+    fn move_root_menu_box(&self) -> (f64, f64, f64, f64) {
+        let width = 140.0;
+        // My Drive + the writable projects.
+        let count = self.move_projects.len() + 1;
+        let height = count as f64 * MENU_ROW_HEIGHT + 12.0;
+        let Some((ax, ay)) = self.move_root_menu else {
+            return (0.0, 0.0, width, height);
+        };
+        let sidebar = self.spec.sidebar_width;
+        let max_x = if sidebar > 0.0 {
+            (sidebar - width - 8.0).max(8.0)
+        } else {
+            (self.spec.width - width - 8.0).max(8.0)
+        };
+        let x = ax.clamp(8.0, max_x);
+        let y = ay.clamp(8.0, (self.spec.height - height - 8.0).max(8.0));
+        (x, y, width, height)
+    }
+
+    fn move_root_option_rects(&self) -> Vec<(String, f64, f64, f64, f64)> {
+        let (bx, by, bw, _) = self.move_root_menu_box();
+        let mut labels = vec!["My Drive".to_string()];
+        labels.extend(self.move_projects.iter().map(|p| p.name.clone()));
+        labels
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| {
+                (
+                    label,
+                    bx,
+                    by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    bw,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
+    }
+
+    fn move_root_option_at(&self, x: f64, y: f64) -> Option<String> {
+        self.move_root_option_rects()
+            .into_iter()
+            .find(|(_, ox, oy, ow, oh)| x >= *ox && x <= ox + ow && y >= *oy && y <= oy + oh)
+            .map(|(label, _, _, _, _)| label)
+    }
+
     /// The drive menu's options with rects, for ui_state (harness clicks).
     fn drive_menu_options_json(&self) -> Vec<Value> {
         self.drive_menu_option_rects()
@@ -2712,6 +3113,12 @@ impl AppInteractions {
             }
             "Download" => {
                 self.last_action = format!("drive-menu:{id}:Download");
+            }
+            "Move" => {
+                // React's MoveFilesDialog: the picker opens carrying the
+                // item, browsing from My Drive (the uploads root — the
+                // dialog's own default root).
+                self.open_move_picker(id);
             }
             "Rename" => {
                 // React's RenameFileDialog: the capture opens seeded with
@@ -2770,6 +3177,130 @@ impl AppInteractions {
         }
     }
 
+    /// Dispatch one painted move-picker row (the shared layout function
+    /// keeps the paint and the taps aligned). Every affordance acts (the
+    /// no-inert rule).
+    fn dispatch_move_picker_row(&mut self, row: usize, text: &str) {
+        match text {
+            "My Drive" => {
+                // React's root trigger: the dropdown opens (the shell's
+                // menu idiom) at the row's press point.
+                let (x, y) = self.move_picker_anchor(row);
+                self.move_root_menu = Some((x, y));
+                self.last_action = "drive-move-root-open".to_string();
+            }
+            "+ Create folder" => {
+                let Some(picker) = self.move_picker.as_mut() else {
+                    return;
+                };
+                if picker.creating.is_none() {
+                    picker.creating = Some(String::new());
+                    self.focus = true;
+                    self.caret_on = true;
+                }
+                self.last_action = "drive-move-create-intent".to_string();
+            }
+            "Move here" => {
+                // React's destinationFolderId: the explicit selection,
+                // else the folder currently viewed in the picker.
+                let Some(picker) = self.move_picker.as_ref() else {
+                    return;
+                };
+                let destination = picker
+                    .target
+                    .as_ref()
+                    .map(|target| target.id.clone())
+                    .unwrap_or_default();
+                let file_id = picker.file_id.clone();
+                self.move_picker = None;
+                self.move_root_menu = None;
+                self.move_create_committed = None;
+                self.last_action = format!("drive-move-commit:{file_id}:{destination}");
+            }
+            _ => {
+                // The trail crumbs sit between the root row and the page
+                // rows; a crumb navigates to its own entry, a folder row
+                // navigates in, a file row is dead (React's folders-only
+                // selection).
+                let Some(picker) = self.move_picker.as_ref() else {
+                    return;
+                };
+                let parents = picker.ancestors.len().saturating_sub(1);
+                if row > 0 && row <= parents {
+                    let crumb = &picker.ancestors[row - 1];
+                    let path = crumb.path.clone();
+                    let id = crumb.id.clone();
+                    self.navigate_move_picker(path, Some(id));
+                    self.last_action = format!("select-drive-crumb:{row}");
+                    return;
+                }
+                let page_row = row - 1 - parents;
+                if let Some(entry) = picker.rows.get(page_row) {
+                    if entry.kind != DriveKind::Directory {
+                        // React's move-dialog rows: documents render
+                        // disabled — a tap is a recorded no-op.
+                        self.last_action = "drive-move-blocked".to_string();
+                        return;
+                    }
+                    let path = entry.path.clone();
+                    let id = entry.id.clone();
+                    self.navigate_move_picker(path, Some(id));
+                    self.last_action = format!("select-drive-row:{page_row}");
+                }
+            }
+        }
+    }
+
+    /// The painted y of one move-picker row (the root menu's anchor).
+    fn move_picker_anchor(&self, row: usize) -> (f64, f64) {
+        if let (Some(donors), true) = (self.session_donors.clone(), self.spec.name == "desktop") {
+            return (18.0, donors.first_title_y + row as f64 * donors.pitch);
+        }
+        let control = self
+            .spec
+            .controls
+            .iter()
+            .find(|c| matches!(c.kind, Kind::Rows(_)));
+        if let Some(control) = control {
+            return (18.0, control.y + row as f64 * 29.0);
+        }
+        (18.0, 333.0)
+    }
+
+    /// Dispatch the move picker's root-switch menu (React's dropdown): My
+    /// Drive re-points at the uploads root; a project at its root folder
+    /// id — or, when the project has no folder yet, the ensure observable
+    /// the bridge resolves before navigating.
+    fn execute_move_root_option(&mut self, option: &str) {
+        self.move_root_menu = None;
+        if option == "My Drive" {
+            self.navigate_move_picker(None, Some("upload".to_string()));
+            self.last_action = "drive-move-root:upload".to_string();
+            return;
+        }
+        let Some(project) = self
+            .move_projects
+            .iter()
+            .find(|project| project.name == option)
+            .cloned()
+        else {
+            self.last_action = "drive-move-root-close".to_string();
+            return;
+        };
+        match project.root_folder_file_id {
+            Some(folder_id) => {
+                self.navigate_move_picker_scoped(None, Some(folder_id), Some(project.id.clone()));
+                self.last_action = format!("drive-move-root:{}", project.id);
+            }
+            None => {
+                // The project has no root folder yet: the bridge creates
+                // it (ensureProjectRootFolder) and then points the picker
+                // at the new folder.
+                self.last_action = format!("drive-move-ensure:{}", project.id);
+            }
+        }
+    }
+
     /// The manage group's live block for one drive row — React's
     /// getFileCapabilities rule: rename/move/delete/share are blocked when
     /// the file is owned by a connected integration (the crawler owns it;
@@ -2803,6 +3334,92 @@ impl AppInteractions {
             rows.push(("", Some(crumb)));
         }
         rows
+    }
+
+    /// The move picker's published state — the helper keeps the ui_state
+    /// assembly small (serde_json's json! recursion budget is finite).
+    fn drive_move_json(&self) -> Value {
+        let Some(picker) = &self.move_picker else {
+            return Value::Null;
+        };
+        let mut json = json!({
+            "fileId": picker.file_id,
+            "rows": picker
+                .rows
+                .iter()
+                .map(|row| {
+                    json!({
+                        "id": row.id,
+                        "name": row.name,
+                        "kind": match row.kind {
+                            DriveKind::Directory => "directory",
+                            DriveKind::File => "file",
+                        },
+                    })
+                })
+                .collect::<Vec<_>>(),
+            "target": match &picker.target {
+                Some(target) => json!({
+                    "id": target.id,
+                    "name": target.name,
+                    "path": target.path,
+                }),
+                None => Value::Null,
+            },
+            "projects": self
+                .move_projects
+                .iter()
+                .map(|project| {
+                    let mut json = json!({
+                        "id": project.id,
+                        "name": project.name,
+                    });
+                    if let Some(folder) = &project.root_folder_file_id {
+                        json["rootFolderFileId"] = Value::from(folder.clone());
+                    }
+                    json
+                })
+                .collect::<Vec<_>>(),
+        });
+        json["ancestors"] = Value::from(
+            picker
+                .ancestors
+                .iter()
+                .map(|crumb| {
+                    json!({
+                        "id": crumb.id,
+                        "name": crumb.name,
+                        "path": crumb.path,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        );
+        if let Some(nav) = &picker.nav {
+            let mut nav_json = json!({ "seq": nav.seq });
+            if let Some(path) = &nav.path {
+                nav_json["path"] = Value::from(path.clone());
+            }
+            if let Some(id) = &nav.id {
+                nav_json["id"] = Value::from(id.clone());
+            }
+            if let Some(project) = &nav.project_id {
+                nav_json["projectId"] = Value::from(project.clone());
+            }
+            json["nav"] = nav_json;
+        }
+        if let Some(draft) = &picker.creating {
+            json["creating"] = Value::from(draft.clone());
+        }
+        json
+    }
+
+    /// The moved item's display name, from the list's own rows (the
+    /// picker carries only the id; the list is the name's source).
+    fn drive_rows_picked_name(&self, picker: &MovePicker) -> Option<String> {
+        self.drive_rows
+            .iter()
+            .find(|row| row.id == picker.file_id)
+            .map(|row| row.name.clone())
     }
 
     /// The drive region's label — the React header's title: "Drive" at
@@ -3309,9 +3926,185 @@ impl AppInteractions {
         // state-only (no compiled list region), the same constraint the
         // sessions data layer documents. An empty page paints React's
         // empty-folder copy.
+        // Drive slice 3: the move picker owns the region while it is
+        // open — React's dialog as a sub-screen painting through the same
+        // donors: the label weaves the dialog's title, the root row and
+        // the trail crumbs ride the label's muted style, the page's rows
+        // ride the title style (folders navigate, files render dead), and
+        // the create/Move-here affordances trail.
         if let (Some(donors), true) = (
             self.session_donors.clone(),
-            self.drive_screen && self.spec.name == "desktop",
+            self.move_picker.is_some() && self.spec.name == "desktop",
+        ) {
+            let title = match &self.move_picker {
+                Some(picker) => match self.drive_rows_picked_name(picker) {
+                    Some(name) => format!("Move {name} to folder"),
+                    None => "Move to folder".to_string(),
+                },
+                None => "Move to folder".to_string(),
+            };
+            nodes.push(clone_text_node(
+                &donors.label,
+                title,
+                None,
+                None,
+                None,
+                Z_OVERLAY + 40,
+            ));
+            let rows = self.move_picker_rows();
+            let stamp_donor_text = match &donors.stamp {
+                SceneNode::Text { text, .. } => text.clone(),
+                _ => String::new(),
+            };
+            let stamp_donor_x = match &donors.stamp {
+                SceneNode::Text { x, .. } => *x,
+                _ => 18.0,
+            };
+            let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
+            for (index, text) in rows.iter().enumerate().take(donors.capacity) {
+                let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                let is_chrome = index == 0
+                    || *text == "+ Create folder"
+                    || *text == "Move here"
+                    || index
+                        < 1 + self
+                            .move_picker
+                            .as_ref()
+                            .map(|picker| picker.ancestors.len().saturating_sub(1))
+                            .unwrap_or(0);
+                let donor = if is_chrome {
+                    &donors.label
+                } else {
+                    &donors.title
+                };
+                nodes.push(clone_text_node(
+                    donor,
+                    text.clone(),
+                    None,
+                    Some(row_y),
+                    Some((donors.dot_center.0 - 26.0).max(40.0)),
+                    Z_OVERLAY + 41,
+                ));
+                if !is_chrome {
+                    // The page rows carry their relative-time stamps (the
+                    // React picker's rows render the full list row).
+                    let page_row = index
+                        - 1
+                        - self
+                            .move_picker
+                            .as_ref()
+                            .map(|picker| picker.ancestors.len().saturating_sub(1))
+                            .unwrap_or(0);
+                    let stamp = self
+                        .move_picker
+                        .as_ref()
+                        .and_then(|picker| picker.rows.get(page_row))
+                        .map(|row| row.stamp.clone())
+                        .unwrap_or_default();
+                    if !stamp.is_empty() {
+                        let stamp_width = self.measure_width(&stamp).max(1.0);
+                        nodes.push(clone_text_node(
+                            &donors.stamp,
+                            stamp,
+                            Some((stamp_right_x - stamp_width).max(18.0)),
+                            Some(row_y),
+                            None,
+                            Z_OVERLAY + 42,
+                        ));
+                    }
+                }
+            }
+            // The root-switch menu paints (the card idiom) when open.
+            if self.move_root_menu.is_some() {
+                let (bx, by, bw, bh) = self.move_root_menu_box();
+                nodes.push(SceneNode::Shadow {
+                    x: bx,
+                    y: by,
+                    width: bw,
+                    height: bh,
+                    radius: 10.0,
+                    color_rgba: COLOR_SHADOW,
+                    offset_x: 0.0,
+                    offset_y: 6.0,
+                    blur_radius: 24.0,
+                    spread: 0.0,
+                    z_index: Z_OVERLAY + 45,
+                });
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    10.0,
+                    COLOR_WHITE,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    Z_OVERLAY + 46,
+                ));
+                for (label, ox, oy, ow, _) in self.move_root_option_rects() {
+                    nodes.push(text_node(
+                        &label,
+                        ox + 16.0,
+                        oy + 7.0,
+                        BUBBLE_FONT,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 47,
+                        Some(ow - 32.0),
+                    ));
+                }
+            }
+            // The create-folder capture paints (the edit card idiom) with
+            // the caret while focused.
+            if let Some(draft) = self
+                .move_picker
+                .as_ref()
+                .and_then(|picker| picker.creating.clone())
+            {
+                let create_slot = self
+                    .move_picker_rows()
+                    .iter()
+                    .position(|row| row == "+ Create folder")
+                    .unwrap_or(0);
+                let (cx, cy, cw, ch) = {
+                    let y = donors.first_title_y + create_slot as f64 * donors.pitch - 5.0;
+                    (18.0, y, (donors.dot_center.0 - 26.0).max(40.0), 28.0)
+                };
+                nodes.push(rounded(
+                    cx,
+                    cy,
+                    cw,
+                    ch,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 48,
+                ));
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    draft.clone(),
+                    Some(cx + 6.0),
+                    Some(cy + 5.0),
+                    Some((cw - 12.0).max(20.0)),
+                    Z_OVERLAY + 49,
+                ));
+                if self.focus && self.caret_on {
+                    let advance = self.measure_width(&draft);
+                    nodes.push(SceneNode::Rect {
+                        x: cx + 6.0 + advance,
+                        y: cy + 5.0,
+                        width: 2.0,
+                        height: 16.0,
+                        color_rgba: COLOR_TEXT,
+                        z_index: Z_OVERLAY + 50,
+                    });
+                }
+            }
+        }
+
+        if let (Some(donors), true) = (
+            self.session_donors.clone(),
+            self.drive_screen && self.spec.name == "desktop" && self.move_picker.is_none(),
         ) {
             // The region label weaves the destination: "Drive" at the
             // root, the folder's name on a folder page, the file's name

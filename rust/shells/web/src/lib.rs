@@ -25,6 +25,11 @@
 //! port commission) — the latter two compiled on every target so native
 //! tests exercise them.
 
+// The ui_state assembly's json! invocations are one deep literal; the
+// drive area's additions pushed the macro's expansion past serde_json's
+// default budget.
+#![recursion_limit = "256"]
+
 pub mod app_interactions;
 pub mod shell;
 

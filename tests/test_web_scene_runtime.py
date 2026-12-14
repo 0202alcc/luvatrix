@@ -1319,3 +1319,52 @@ def test_data_bridge_adopts_the_personal_uploads_folder_id():
         r"getPersonalUploadsFolderId[\s\S]{0,300}?set_personal_uploads_folder_id",
         bridge,
     ), "the fetch feeds the adoption"
+
+
+def test_data_bridge_carries_the_move_picker_lanes():
+    """Drive slice 3: the move picker rides the invoker — the picker's own
+    browse (readBrowserDirectory with the resolve lane, the project scope
+    riding both), the writable-projects root rows, the ensure lane for a
+    project without its root folder yet, the create-folder lane, and the
+    move commit lane (moveFiles) refetching the list so the moved item
+    leaves it (grep gate over the shipped source; the behavioral
+    contracts live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "getWritableProjects" in bridge
+    ), "the root switcher's rows dial the writable-projects read"
+    assert (
+        "apply_move_projects" in bridge
+    ), "the roots adopt into the wasm state"
+    assert (
+        "apply_move_directory" in bridge
+    ), "the picker's own page feeds the wasm state"
+    assert re.search(
+        r"projectId", bridge
+    ), "the project scope rides the picker's reads (the project namespace)"
+    assert re.search(
+        r"drive-move-ensure:[\s\S]{0,200}?driveEnsureProjectRoot\(", bridge
+    ), "the ensure intent's branch drives the ensure lane"
+    assert re.search(
+        r"async function driveEnsureProjectRoot[\s\S]{0,300}?ensureProjectRootFolder\(",
+        bridge,
+    ), "the ensure lane dials the ensure action"
+    assert re.search(
+        r"driveMoveCreate[\s\S]{0,300}?driveCreateFolder\(", bridge
+    ), "the create capture's field drives the create lane"
+    assert re.search(
+        r"async function driveCreateFolder[\s\S]{0,300}?actions\.createFolder\(",
+        bridge,
+    ), "the create lane dials the create action"
+    assert re.search(
+        r"drive-move-commit:[\s\S]{0,300}?driveMoveCommit\(", bridge
+    ), "the commit intent's branch drives the move lane"
+    assert re.search(
+        r"async function driveMoveCommit[\s\S]{0,300}?actions\.moveFiles\(",
+        bridge,
+    ), "the move lane dials the move action"
+    assert re.search(
+        r"moveFiles\([\s\S]{0,400}?refetchDriveDirectory", bridge
+    ), "the move refetches the list so the moved item leaves it"
