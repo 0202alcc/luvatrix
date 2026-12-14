@@ -316,6 +316,7 @@ function wireCoreUse(interactions, presentComposed) {
     rowDelete: null,
     rename: null,
     projectRow: null,
+    projectSession: null,
     projectCreateCommit: null,
     screen: null,
   };
@@ -529,6 +530,15 @@ function wireCoreUse(interactions, presentComposed) {
         stats().projectDetailFetches = (stats().projectDetailFetches ?? 0) + 1;
         void fetchProjectDetail(projectId, interactions, presentComposed);
       }
+    }
+    // Projects slice 2: a tapped project-session row opens its session —
+    // the same open-session flow the sidebar rows ride (the transcript
+    // paints, the watch streams), now scoped by the project detail.
+    const projectSessionId = state.selectedProjectSessionId;
+    if (projectSessionId && projectSessionId !== seen.projectSession) {
+      seen.projectSession = projectSessionId;
+      stats().projectSessionOpens = (stats().projectSessionOpens ?? 0) + 1;
+      void openSession(projectSessionId);
     }
     // Projects slice 1: the create capture's one-shot commit — the
     // committed name creates the project (the React create action's

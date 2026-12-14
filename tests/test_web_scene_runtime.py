@@ -1279,3 +1279,21 @@ def test_data_bridge_carries_the_project_create_lane():
     assert re.search(
         r"createProject[\s\S]{0,400}?fetchProjects", bridge
     ), "the list refetches so the new project paints"
+
+
+def test_data_bridge_opens_a_project_session_from_the_detail():
+    """Projects slice 2: the detail's session rows open their session
+    through the bridge's existing open-session flow (the same
+    get_conversation + watch lane the sidebar rows ride) — the wasm
+    state's selectedProjectSessionId is the affordance; soft-degrading
+    like every lane (grep gate over the shipped source; the selection's
+    contracts live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "selectedProjectSessionId" in bridge
+    ), "the session selection is the affordance the bridge observes"
+    assert re.search(
+        r"selectedProjectSessionId[\s\S]{0,400}?openSession\(", bridge
+    ), "the tapped session row rides the bridge's open-session flow"

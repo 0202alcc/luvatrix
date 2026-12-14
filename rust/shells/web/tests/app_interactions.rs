@@ -3576,3 +3576,85 @@ fn the_create_affordance_lives_on_the_projects_list_only() {
         "the detail screen carries no create affordance: {texts:?}"
     );
 }
+
+// ── Projects slice 2: a project's session opens from the detail ─────────────
+// React's project detail opens a chat at /projects/{id}/assistant/{id}: the
+// session card IS the affordance. The shell mirrors it on the compiled
+// region: a detail row tap publishes the session selection and returns to
+// the chat surface (the shell's session view), where the bridge's existing
+// open-session flow paints the transcript and streams the watch. The
+// session-id selection self-clears when the detail re-adopts fresh data.
+
+#[test]
+fn a_project_session_row_tap_publishes_the_session_and_returns_to_chat() {
+    let (mut d, _base) = open_project_detail();
+
+    // The rows control's first row slot (the compiled region's geometry).
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    let outcome = d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    assert_eq!(outcome.last_action(), "select-project-session:0");
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["project-session-row"], 0);
+    assert_eq!(
+        s["selectedProjectSessionId"], "s-1",
+        "the selection carries the session's id for the bridge's open flow"
+    );
+    assert_eq!(
+        s["screen"], "chat",
+        "opening a project session returns to the chat surface (the session view)"
+    );
+    assert!(
+        s["projectDetail"].is_null(),
+        "the detail sub-screen closes — the shell keeps one active surface, like every other navigation"
+    );
+}
+
+#[test]
+fn a_project_session_row_tap_beyond_the_rows_is_dead() {
+    let (mut d, _base) = open_project_detail();
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    let before = state(&mut d)["lastAction"].clone();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0 + 3.0 * 29.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["lastAction"], before,
+        "a slot beyond the loaded sessions does nothing"
+    );
+    assert!(s["selectedProjectSessionId"].is_null());
+}
+
+#[test]
+fn a_fresh_detail_adoption_clears_a_stale_session_selection() {
+    let (mut d, _base) = open_project_detail();
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    assert_eq!(state(&mut d)["selectedProjectSessionId"], "s-1");
+
+    // The fresh detail is the new truth: the re-adopt clears the session
+    // selection (and stays on the detail screen).
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("the re-adopt lands");
+    let s = state(&mut d);
+    assert!(
+        s["selectedProjectSessionId"].is_null(),
+        "the stale session selection drops with the fresh detail"
+    );
+    assert_eq!(s["screen"], "project-detail");
+}
+
+#[test]
+fn the_projects_list_stays_dead_to_session_selections() {
+    // Only the DETAIL's rows open sessions; the projects list's rows
+    // select projects (their own contract) and never a session id.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    let outcome = d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    assert_eq!(outcome.last_action(), "select-project-row:0");
+    let s = state(&mut d);
+    assert!(s["selectedProjectSessionId"].is_null());
+    assert_eq!(s["screen"], "projects");
+}

@@ -545,6 +545,10 @@ pub struct AppInteractions {
     /// context, mirroring the inline rename — the composer owns the
     /// keystrokes while it is open).
     project_create: Option<String>,
+    /// Projects slice 2: the tapped project-session row's session id (the
+    /// bridge's open-session affordance) — cleared when the detail
+    /// re-adopts fresh data.
+    selected_project_session: Option<String>,
     /// Projects slice 1: the last committed project name (one-shot,
     /// consumed by the next submit; the glue creates the project and
     /// refetches the list).
@@ -974,6 +978,9 @@ impl AppInteractions {
                 Some(name) => Value::from(name.clone()),
                 None => Value::Null,
             },
+            // Projects slice 2: the tapped project-session row's id (the
+            // bridge's open-session affordance).
+            "selectedProjectSessionId": self.selected_project_session,
             // Projects slice 1: the adopted project detail (null until the
             // detail's data lands).
             "projectDetail": match &self.project_detail {
@@ -1602,6 +1609,7 @@ impl AppInteractions {
             project_detail: None,
             project_create: None,
             project_create_committed: None,
+            selected_project_session: None,
             region_label_donor: None,
         }
     }
@@ -1905,6 +1913,7 @@ impl AppInteractions {
         let parsed = parse_project_detail(detail_json)?;
         let count = parsed.sessions.len() as u32;
         let source_all = parsed.source_all;
+        self.selected_project_session = None;
         self.project_detail = Some(ProjectDetail {
             sessions: parsed
                 .sessions
@@ -2129,11 +2138,27 @@ impl AppInteractions {
                 let row = ((y - control.y) / pitch).floor() as i64;
                 if y >= control.y && y <= control.y + control.h && row >= 0 {
                     if self.projects_screen && self.project_detail.is_some() {
-                        // The detail screen owns the region while it is
-                        // open: its rows carry no destination state yet
-                        // (opening a project session is the session-open
-                        // flow, not the projects slice).
-                        let _ = row;
+                        // Projects slice 2: the detail's rows open their
+                        // session the way React's project page does — the
+                        // selection carries the session's id (the bridge's
+                        // open-session affordance) and the shell returns
+                        // to the chat surface (the session view). Slots
+                        // beyond the loaded sessions are dead.
+                        if let Some(session) = self
+                            .project_detail
+                            .as_ref()
+                            .and_then(|d| d.sessions.get(row as usize))
+                        {
+                            let id = session.id.clone();
+                            self.set_selection("project-session-row".to_string(), Value::from(row));
+                            self.selected_project_session = Some(id);
+                            // The shell returns to the chat surface (the
+                            // session view) — React leaves the project
+                            // page for the project's session page.
+                            self.projects_screen = false;
+                            self.project_detail = None;
+                            self.last_action = format!("select-project-session:{row}");
+                        }
                     } else if self.projects_screen {
                         // Projects slice 1: the projects LIST's rows select
                         // the tapped project — the selection carries the
