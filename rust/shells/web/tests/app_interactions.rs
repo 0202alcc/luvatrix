@@ -1179,7 +1179,9 @@ fn row_dots(nodes: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-const NOW_MS: f64 = 1_797_222_400_000.0; // 2026-12-14T03:20:00Z
+/// 2026-12-14T03:20:00Z — the fixture "now" the relative-time assertions
+/// measure against.
+const NOW_MS: f64 = 1_797_218_400_000.0;
 
 fn v0_agent_list() -> String {
     r#"{"data":[
@@ -1331,11 +1333,9 @@ fn list_watch_ignores_unknown_events_and_malformed_payloads() {
 #[test]
 fn agent_list_rejects_malformed_envelopes() {
     let mut ix = mobile();
+    assert!(ix.apply_agent_list_native("{ not json", NOW_MS).is_err());
     assert!(ix
-        .apply_agent_list("{ not json".to_string(), NOW_MS)
-        .is_err());
-    assert!(ix
-        .apply_agent_list(r#"{"data": {"not": "a list"}}"#.to_string(), NOW_MS)
+        .apply_agent_list_native(r#"{"data": {"not": "a list"}}"#, NOW_MS)
         .is_err());
     let s = state(&mut ix);
     assert!(

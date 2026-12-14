@@ -82,6 +82,33 @@ const HAMBURGER_OPTIONS: &[&str] = &["New chat", "Search chats", "Settings", "Lo
 const HOME_OPTIONS: &[&str] = &["Home", "Projects", "Notifications"];
 
 const MENU_ROW_HEIGHT: f64 = 29.0;
+
+// ── Phase 1 (PLT-4026): the read-only data overlays ─────────────────────────
+// Geometry measured from the mobile slice's own emitted scene
+// (examples/assistant_native/generated/scene.json): the greeting headline's
+// box, and the static past-session row cluster the real rows replace.
+// Desktop fails closed — its scene is not committed yet, so real data is
+// state-only there (published, never painted).
+const GREETING_MASK: (f64, f64, f64, f64) = (24.0, 78.0, 342.0, 36.0);
+const GREETING_POS: (f64, f64) = (24.0, 84.0);
+const GREETING_FONT: f64 = 18.0;
+const GREETING_SPACING: f64 = -0.36;
+const GREETING_BOX: (f64, f64) = (342.0, 24.0);
+const SESSIONS_MASK: (f64, f64, f64, f64) = (8.0, 294.0, 374.0, 196.0);
+const SESSION_ROW_FIRST_Y: f64 = 300.0;
+const SESSION_ROW_PITCH: f64 = 64.0;
+/// Rows that fit between the mask and the docked composer card.
+const SESSION_ROW_MAX: usize = 6;
+const SESSION_CARD: (f64, f64, f64, f64) = (12.0, 366.0, 56.0, 8.0);
+const SESSION_DOT_CX: f64 = 30.0;
+const SESSION_DOT_RADIUS: f64 = 4.0;
+const SESSION_TEXT_X: f64 = 44.0;
+const SESSION_TEXT_BOX_W: f64 = 300.0;
+const SESSION_TITLE_FONT: f64 = 12.0;
+const SESSION_TITLE_WEIGHT: i64 = 500;
+const SESSION_SUBTITLE_FONT: f64 = 10.0;
+const SESSION_SUBTITLE_COLOR: Rgba = Rgba(46, 52, 48, 153);
+
 const BUBBLE_FONT: f64 = 13.0;
 const BUBBLE_LINE_HEIGHT: f64 = 19.0;
 const BUBBLE_GAP: f64 = 4.0;
@@ -638,6 +665,18 @@ impl AppInteractions {
             "collapsed": self.collapsed,
             "chip": self.chip_label,
             "thread": self.thread.iter().map(|m| json!({"role": m.role, "text": m.text})).collect::<Vec<_>>(),
+            // Phase 1 (PLT-4026): the read-only data layer's live state.
+            "greeting": self.greeting,
+            "sessions": self
+                .sessions
+                .iter()
+                .map(|s| json!({
+                    "id": s.id,
+                    "title": s.title,
+                    "status": s.status,
+                    "subtitle": s.subtitle,
+                }))
+                .collect::<Vec<_>>(),
             "geometry": self.geometry_json(&bubbles),
         });
         serde_json::to_string(&state).expect("ui state serializes")
@@ -666,26 +705,116 @@ impl AppInteractions {
     /// Store the real greeting: the display name from
     /// `GET /api/docs-session` plus the browser's local hour. The next
     /// compose replaces the painted "Good evening, Alec" headline.
+    /// Returns whether the stored greeting changed.
     pub fn set_greeting(&mut self, name: String, local_hour: u32) -> bool {
-        let _ = (name, local_hour);
-        false
+        let part = match local_hour {
+            0..=4 => "Good night",
+            5..=11 => "Good morning",
+            12..=17 => "Good afternoon",
+            _ => "Good evening",
+        };
+        let trimmed = name.trim();
+        let greeting = if trimmed.is_empty() {
+            part.to_string()
+        } else {
+            format!("{part}, {trimmed}")
+        };
+        let changed = self.greeting.as_deref() != Some(greeting.as_str());
+        if changed {
+            self.greeting = Some(greeting);
+        }
+        changed
     }
 
     /// Replace the session list from the v0 `list_agents` envelope
     /// (`{data: [{id, status, title, updatedAt}], nextCursor}`). Returns
     /// the number of rows adopted. The next compose replaces the painted
-    /// past-session rows.
+    /// past-session rows. A malformed envelope adopts nothing and errors.
     pub fn apply_agent_list(&mut self, v0_json: String, now_ms: f64) -> Result<u32, JsValue> {
-        let _ = (v0_json, now_ms);
-        Ok(0)
+        self.apply_agent_list_core(&v0_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
     }
 
     /// Apply one session list-watch frame (`list.status` / `list.title`).
-    /// Returns 1 when a row changed, 0 otherwise (unknown events and
-    /// malformed payloads are ignored, never fatal).
+    /// Returns 1 when a row changed (a frame for an unknown session adopts
+    /// a new row, matching the wire's new-session announcements), 0
+    /// otherwise. Unknown events and malformed payloads are ignored,
+    /// never fatal.
     pub fn apply_list_frame(&mut self, event: String, data_json: String, now_ms: f64) -> u32 {
-        let _ = (event, data_json, now_ms);
-        0
+        let Ok(data) = serde_json::from_str::<Value>(&data_json) else {
+            return 0;
+        };
+        let Some(session_id) = data
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+        else {
+            return 0;
+        };
+        match event.as_str() {
+            "list.status" => {
+                let status = data
+                    .get("sessionStatus")
+                    .and_then(Value::as_str)
+                    .unwrap_or("finished")
+                    .to_string();
+                let subtitle = data
+                    .get("updatedAt")
+                    .and_then(Value::as_str)
+                    .map(|at| relative_time_from_ms(at, now_ms))
+                    .unwrap_or_default();
+                match self.sessions.iter().position(|row| row.id == session_id) {
+                    Some(index) => {
+                        let row = &mut self.sessions[index];
+                        let changed = row.status != status
+                            || (!subtitle.is_empty() && row.subtitle != subtitle);
+                        row.status = status;
+                        if !subtitle.is_empty() {
+                            row.subtitle = subtitle;
+                        }
+                        u32::from(changed)
+                    }
+                    None => {
+                        self.sessions.push(SessionRow {
+                            id: session_id,
+                            title: "New session".to_string(),
+                            status,
+                            subtitle,
+                        });
+                        1
+                    }
+                }
+            }
+            "list.title" => {
+                let title = data
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or("New session")
+                    .to_string();
+                match self.sessions.iter().position(|row| row.id == session_id) {
+                    Some(index) => {
+                        let row = &mut self.sessions[index];
+                        let changed = row.title != title;
+                        row.title = title;
+                        u32::from(changed)
+                    }
+                    None => {
+                        self.sessions.push(SessionRow {
+                            id: session_id,
+                            title,
+                            status: "finished".to_string(),
+                            subtitle: String::new(),
+                        });
+                        1
+                    }
+                }
+            }
+            _ => 0,
+        }
     }
 }
 
@@ -727,10 +856,13 @@ impl AppInteractions {
         // in a separate pass AFTER all shapes (headless.rs splits text out
         // of the frame), so a shape mask can never hide painted text. When
         // an overlay replaces a painted label — the chip label after a
-        // model pick, the composer placeholder while focused/typing — the
-        // painted text node is REMOVED and the overlay paints once.
+        // model pick, the composer placeholder while focused/typing, the
+        // Phase 1 greeting headline and the static past-session rows — the
+        // painted node is REMOVED and the overlay paints once.
         let replace_chip = self.chip_label.is_some();
         let replace_input = self.focus || !self.text.is_empty();
+        let replace_greeting = self.greeting.is_some() && self.spec.name == "mobile";
+        let replace_sessions = !self.sessions.is_empty() && self.spec.name == "mobile";
         let input_rect = self
             .spec
             .controls
@@ -754,6 +886,12 @@ impl AppInteractions {
                     .map(|rect| Self::is_text_inside(node, rect, 8.0))
                     .unwrap_or(false)
             {
+                continue;
+            }
+            if replace_greeting && Self::is_text_inside(node, GREETING_MASK, 8.0) {
+                continue;
+            }
+            if replace_sessions && Self::is_node_inside(node, SESSIONS_MASK, 4.0) {
                 continue;
             }
             kept.push(node.clone());
@@ -820,11 +958,40 @@ impl AppInteractions {
     pub fn compose_native(&mut self, base_json: &str) -> Result<String, String> {
         self.compose_core(base_json)
     }
+
+    /// The v0 envelope parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_agent_list_native(&mut self, v0_json: &str, now_ms: f64) -> Result<u32, String> {
+        self.apply_agent_list_core(v0_json, now_ms)
+    }
 }
 
 // ── internal: state machine ─────────────────────────────────────────────────
 
 impl AppInteractions {
+    /// The portable core behind `apply_agent_list` (String errors).
+    fn apply_agent_list_core(&mut self, v0_json: &str, now_ms: f64) -> Result<u32, String> {
+        let parsed = parse_agent_rows(v0_json)?;
+        let count = parsed.len() as u32;
+        self.sessions = parsed
+            .into_iter()
+            .map(|agent| SessionRow {
+                id: agent.id,
+                title: agent
+                    .title
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| "New session".to_string()),
+                status: agent.status,
+                subtitle: agent
+                    .updated_at
+                    .as_deref()
+                    .map(|at| relative_time_from_ms(at, now_ms))
+                    .unwrap_or_default(),
+            })
+            .collect();
+        Ok(count)
+    }
+
     fn outcome(&self, executed: u32) -> TapOutcome {
         TapOutcome {
             executed,
@@ -1359,6 +1526,69 @@ impl AppInteractions {
             ));
         }
 
+        // Phase 1 (PLT-4026): the real greeting headline — the
+        // docs-session display name, in the painted headline's own style
+        // (the painted node was removed above).
+        if let Some(greeting) = self.greeting.clone() {
+            if self.spec.name == "mobile" {
+                nodes.push(greeting_styled_text(&greeting, Z_OVERLAY + 40));
+            }
+        }
+
+        // Phase 1 (PLT-4026): the real past-session rows — v0 list_agents
+        // data with per-status dots and relative-time subtitles, in the
+        // painted rows' own card geometry (the painted cluster was
+        // removed above).
+        if !self.sessions.is_empty() && self.spec.name == "mobile" {
+            for (index, row) in self.sessions.iter().enumerate().take(SESSION_ROW_MAX) {
+                let y = SESSION_ROW_FIRST_Y + index as f64 * SESSION_ROW_PITCH;
+                let (card_x, card_w, card_h, card_radius) = SESSION_CARD;
+                nodes.push(rounded(
+                    card_x,
+                    y,
+                    card_w,
+                    card_h,
+                    card_radius,
+                    COLOR_WHITE,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    Z_OVERLAY + 41,
+                ));
+                nodes.push(SceneNode::Circle {
+                    cx: SESSION_DOT_CX,
+                    cy: y + card_h / 2.0,
+                    radius: SESSION_DOT_RADIUS,
+                    fill_rgba: status_dot_color(&row.status),
+                    stroke_rgba: Rgba::TRANSPARENT,
+                    stroke_width: 0.0,
+                    stroke_align: StrokeAlign::Inside,
+                    z_index: Z_OVERLAY + 42,
+                });
+                nodes.push(session_row_text(
+                    &row.title,
+                    SESSION_TEXT_X,
+                    y + 10.0,
+                    SESSION_TITLE_FONT,
+                    SESSION_TITLE_WEIGHT,
+                    20.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 43,
+                ));
+                if !row.subtitle.is_empty() {
+                    nodes.push(session_row_text(
+                        &row.subtitle,
+                        SESSION_TEXT_X,
+                        y + 30.0,
+                        SESSION_SUBTITLE_FONT,
+                        400,
+                        16.0,
+                        SESSION_SUBTITLE_COLOR,
+                        Z_OVERLAY + 44,
+                    ));
+                }
+            }
+        }
+
         nodes
     }
 
@@ -1537,6 +1767,19 @@ impl AppInteractions {
         }
     }
 
+    /// Any node whose bounding box lies inside `rect` padded by `pad` —
+    /// the painted art the Phase 1 data overlays replace (row cards and
+    /// their texts alike; text nodes classify by their left edge).
+    fn is_node_inside(node: &SceneNode, (rx, ry, rw, rh): (f64, f64, f64, f64), pad: f64) -> bool {
+        let Some((x, y, w, h)) = node_bbox(node) else {
+            return false;
+        };
+        x >= rx - pad
+            && x + w <= rx + rw + pad
+            && y >= ry - pad
+            && (h == 0.0 || y + h <= ry + rh + pad)
+    }
+
     fn is_sidebar_node(node: &SceneNode, sidebar_width: f64) -> bool {
         if sidebar_width <= 0.0 {
             return false;
@@ -1669,5 +1912,181 @@ fn centered_text(
         align_vertical: AlignVertical::Center,
         box_width_px: Some(w),
         box_height_px: Some(h),
+    }
+}
+
+// ── Phase 1 (PLT-4026): the data-layer helpers ──────────────────────────────
+
+/// One adopted v0 `list_agents` row, pre-subtitle.
+struct ParsedAgent {
+    id: String,
+    title: Option<String>,
+    status: String,
+    updated_at: Option<String>,
+}
+
+/// Parse the v0 `list_agents` cursor envelope
+/// (`{data: [{id, status, title, updatedAt}], nextCursor}`). Rows without an
+/// id are skipped; `data` must be an array or the envelope is rejected
+/// wholesale (adopting nothing).
+fn parse_agent_rows(v0_json: &str) -> Result<Vec<ParsedAgent>, String> {
+    let value: Value =
+        serde_json::from_str(v0_json).map_err(|err| format!("invalid v0 envelope: {err}"))?;
+    let rows = value
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "list_agents envelope has no data array".to_string())?;
+    let mut agents: Vec<ParsedAgent> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(id) = row.get("id").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if id.is_empty() {
+            continue;
+        }
+        agents.push(ParsedAgent {
+            id: id.to_string(),
+            title: row.get("title").and_then(Value::as_str).map(str::to_string),
+            status: row
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("finished")
+                .to_string(),
+            updated_at: row
+                .get("updatedAt")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        });
+    }
+    Ok(agents)
+}
+
+/// The session status dot palette (the sidebar's status-dot language):
+/// waiting amber, running blue, awaiting_tool purple, finished green,
+/// stopped slate, failed red; unknown statuses read as slate.
+fn status_dot_color(status: &str) -> Rgba {
+    match status {
+        "waiting" => Rgba(245, 158, 11, 255),
+        "running" => Rgba(59, 130, 246, 255),
+        "awaiting_tool" => Rgba(167, 139, 250, 255),
+        "finished" => Rgba(34, 197, 94, 255),
+        "failed" => Rgba(239, 68, 68, 255),
+        _ => Rgba(148, 163, 184, 255),
+    }
+}
+
+/// The real greeting in the painted headline's own style (18px Switzer,
+/// weight 600, tracking -0.36, 342x24 box, centered) at the painted
+/// position.
+fn greeting_styled_text(content: &str, z: i64) -> SceneNode {
+    SceneNode::Text {
+        text: content.to_string(),
+        x: GREETING_POS.0,
+        y: GREETING_POS.1,
+        font_family: FONT_FAMILY.to_string(),
+        font_size_px: GREETING_FONT,
+        color_rgba: COLOR_TEXT,
+        z_index: z,
+        max_width_px: None,
+        rotation_deg: 0.0,
+        cache_key: None,
+        line_height_px: Some(GREETING_BOX.1),
+        letter_spacing_px: GREETING_SPACING,
+        font_weight: 600,
+        align_horizontal: AlignHorizontal::Center,
+        align_vertical: AlignVertical::Center,
+        box_width_px: Some(GREETING_BOX.0),
+        box_height_px: Some(GREETING_BOX.1),
+    }
+}
+
+/// One session-row text in the painted rows' own style (left-aligned,
+/// vertically centered in its line box).
+#[allow(clippy::too_many_arguments)]
+fn session_row_text(
+    content: &str,
+    x: f64,
+    y: f64,
+    size: f64,
+    weight: i64,
+    line_height: f64,
+    color: Rgba,
+    z: i64,
+) -> SceneNode {
+    SceneNode::Text {
+        text: content.to_string(),
+        x,
+        y,
+        font_family: FONT_FAMILY.to_string(),
+        font_size_px: size,
+        color_rgba: color,
+        z_index: z,
+        max_width_px: Some(SESSION_TEXT_BOX_W),
+        rotation_deg: 0.0,
+        cache_key: None,
+        line_height_px: Some(line_height),
+        letter_spacing_px: 0.0,
+        font_weight: weight,
+        align_horizontal: AlignHorizontal::Left,
+        align_vertical: AlignVertical::Center,
+        box_width_px: Some(SESSION_TEXT_BOX_W),
+        box_height_px: Some(line_height),
+    }
+}
+
+/// Days since the Unix epoch for a civil date (Howard Hinnant's
+/// `days_from_civil`) — no chrono dependency, no panics.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let month_index = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// Parse a UTC ISO-8601 timestamp ("2026-12-14T03:18:53.585Z") to epoch
+/// milliseconds. Anything unparseable yields None (callers render no
+/// subtitle rather than a wrong one); offsets other than `Z` are treated
+/// as UTC — the v0 API always emits UTC `Z` timestamps.
+fn iso8601_to_epoch_ms(text: &str) -> Option<f64> {
+    let text = text.trim();
+    if text.len() < 19 {
+        return None;
+    }
+    let year: i64 = text.get(0..4)?.parse().ok()?;
+    let month: i64 = text.get(5..7)?.parse().ok()?;
+    let day: i64 = text.get(8..10)?.parse().ok()?;
+    let hour: i64 = text.get(11..13)?.parse().ok()?;
+    let minute: i64 = text.get(14..16)?.parse().ok()?;
+    let second: i64 = text.get(17..19)?.parse().ok()?;
+    let mut milliseconds: i64 = 0;
+    if text.get(19..20) == Some(".") {
+        let fraction: String = text[20..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        let padded = format!("{fraction:0<3}");
+        milliseconds = padded.get(0..3)?.parse().ok()?;
+    }
+    let seconds = days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second;
+    Some((seconds * 1_000 + milliseconds) as f64)
+}
+
+/// The relative-time subtitle ("2m ago"), matching the painted rows' copy.
+fn relative_time_from_ms(updated_at: &str, now_ms: f64) -> String {
+    let Some(then_ms) = iso8601_to_epoch_ms(updated_at) else {
+        return String::new();
+    };
+    let age_seconds = ((now_ms - then_ms) / 1_000.0).max(0.0) as i64;
+    if age_seconds < 60 {
+        format!("{age_seconds}s ago")
+    } else if age_seconds < 3_600 {
+        format!("{}m ago", age_seconds / 60)
+    } else if age_seconds < 86_400 {
+        format!("{}h ago", age_seconds / 3_600)
+    } else {
+        format!("{}d ago", age_seconds / 86_400)
     }
 }
