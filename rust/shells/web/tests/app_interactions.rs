@@ -3250,3 +3250,165 @@ fn home_leaves_the_detail_for_the_chat() {
         "Home is the way back to the chat surface from anywhere"
     );
 }
+
+// ── Projects slice 1: the detail screen paints ───────────────────────────────
+// The region label weaves the project's own name (from the scanned list —
+// the same weave the greeting rides), and the project's sessions render
+// through the row donors (title in the title slot, the relative updated
+// stamp in the stamp slot — the React card's own fields). An empty project
+// paints React's empty-state copy in the region. Mobile stays state-only.
+
+fn open_project_detail() -> (AppInteractions, String) {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("the detail adopts");
+    (d, mapped_desktop_base())
+}
+
+#[test]
+fn the_project_detail_paints_the_project_and_its_sessions() {
+    let (mut d, base) = open_project_detail();
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(
+        texts.iter().filter(|t| **t == "Reservoir retrofit").count() == 1,
+        "the region label weaves the project's own name: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Past sessions"),
+        "the sessions label yields with its rows: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Dam instrument readings"),
+        "the project's sessions paint: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Untitled conversation"),
+        "untitled chats carry the React fallback: {texts:?}"
+    );
+    let stamps: Vec<&String> = texts.iter().filter(|t| *t == "10m" || *t == "1h").collect();
+    assert_eq!(stamps.len(), 2, "both sessions paint their stamps: {texts:?}");
+
+    // Home restores the compiled region untouched.
+    menu_tap(&mut d, "home-pill", "Home");
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(
+        texts.iter().any(|t| t == "Past sessions"),
+        "the compiled label returns: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Dam instrument readings"),
+        "the detail paint leaves with its screen"
+    );
+}
+
+#[test]
+fn the_project_detail_paints_reacts_empty_state_when_the_project_has_no_sessions() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_project_detail_native(r#"{"allSessions": [], "sessions": []}"#, NOW_MS)
+        .expect("an empty project is a valid project");
+    assert_eq!(state(&mut d)["screen"], "project-detail");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Reservoir retrofit"),
+        "the region label still weaves the project's name: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "No sessions in this project yet."),
+        "the all-sessions tab's empty copy paints in the region: {texts:?}"
+    );
+}
+
+#[test]
+fn the_project_detail_empty_copy_follows_the_painted_source() {
+    // A shape without allSessions paints from the mine scope, and its
+    // empty copy is React's own for that tab.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_project_detail_native(r#"{"sessions": []}"#, NOW_MS)
+        .expect("an empty mine scope is a valid scope");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "No sessions yet. Start a conversation to get started."),
+        "the mine tab's empty copy paints in the region: {texts:?}"
+    );
+}
+
+#[test]
+fn the_project_detail_leaves_the_at_rest_frame_untouched() {
+    // Adopting a detail while the chat surface is active is a DATA-layer
+    // change only — the at-rest frame stays byte-identical (the same
+    // invariant every data layer pins).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let base = mapped_desktop_base();
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("the detail adopts");
+    let composed_frame = d.compose(base.clone()).expect("compose at rest");
+    let after = composed_nodes(&composed_frame);
+    assert_eq!(after.len(), before.len(), "no overlays and no surgery at rest");
+    assert_eq!(d.overlay_nodes_json(), "[]");
+    for (composed, base) in after.iter().zip(before.iter()) {
+        assert_eq!(&canonical_node(composed), &canonical_node(base));
+    }
+}
+
+#[test]
+fn the_project_detail_stays_state_only_on_mobile() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut m, "home-pill", "Projects");
+    let rect = m.control_rect("past-rows".to_string());
+    assert!(
+        rect.is_none(),
+        "mobile has no rows control: the detail opens state-only"
+    );
+    m.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("the detail adopts");
+    assert_eq!(
+        state(&mut m)["screen"], "project-detail",
+        "the screen state rides on both frames"
+    );
+    let mbase = mapped_mobile_base();
+    let before: Vec<Value> = serde_json::from_str::<Value>(&mbase).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let after = composed(&mut m, &mbase);
+    assert_eq!(
+        after.len(),
+        before.len() + 1,
+        "mobile paints nothing but the pill's tap ring"
+    );
+    let texts = node_texts(&after);
+    assert!(
+        !texts.iter().any(|t| t == "Dam instrument readings" || *t == "Reservoir retrofit"),
+        "no detail content paints on the mobile compile: {texts:?}"
+    );
+}

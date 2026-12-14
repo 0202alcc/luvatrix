@@ -1357,9 +1357,13 @@ impl AppInteractions {
         // sessions rows yield, and the region's label weaves the section's
         // truth. The capture runs for the owning data (the donors are the
         // compiled rows themselves).
-        let projects_area_owns_rows = self.projects_screen
+        let projects_list_owns = self.projects_screen
+            && self.project_detail.is_none()
             && !self.projects.is_empty()
             && self.spec.name == "desktop";
+        let project_detail_owns =
+            self.projects_screen && self.project_detail.is_some() && self.spec.name == "desktop";
+        let projects_area_owns_rows = projects_list_owns || project_detail_owns;
         let replace_sessions = !self.projects_screen
             && !self.sessions.is_empty()
             && self.spec.name == "desktop";
@@ -1836,9 +1840,11 @@ impl AppInteractions {
         now_ms: f64,
     ) -> Result<u32, String> {
         let parsed = parse_project_detail(detail_json)?;
-        let count = parsed.len() as u32;
+        let count = parsed.sessions.len() as u32;
+        let source_all = parsed.source_all;
         self.project_detail = Some(ProjectDetail {
             sessions: parsed
+                .sessions
                 .into_iter()
                 .map(|row| ProjectSessionRow {
                     id: row.id,
@@ -1850,6 +1856,7 @@ impl AppInteractions {
                         .unwrap_or_default(),
                 })
                 .collect(),
+            source_all,
         });
         Ok(count)
     }
@@ -2541,10 +2548,14 @@ impl AppInteractions {
         // updated stamp in the stamp slot (the React table's Name and
         // Last-updated columns). Mobile stays state-only (no compiled list
         // region), the same constraint the sessions data layer documents.
+        let projects_list_owns = self.projects_screen
+            && self.project_detail.is_none()
+            && !self.projects.is_empty()
+            && self.spec.name == "desktop";
         if let (Some(donors), Some(label_donor), true) = (
             self.session_donors.clone(),
             self.region_label_donor.clone(),
-            self.projects_screen && !self.projects.is_empty(),
+            projects_list_owns,
         ) {
             nodes.push(clone_text_node(
                 &label_donor,
@@ -2596,6 +2607,93 @@ impl AppInteractions {
                         None,
                         Z_OVERLAY + 42,
                     ));
+                }
+            }
+        }
+
+        // Projects slice 1: the DETAIL screen — the region label weaves the
+        // project's own name (the scanned list's row for the selection; the
+        // list is the label's source of truth), and the project's sessions
+        // render through the row donors (title in the title slot, the
+        // relative updated stamp in the stamp slot — the React card's own
+        // fields). An empty project paints the React empty-state copy for
+        // the scope the shape painted from.
+        let project_detail_owns =
+            self.projects_screen && self.project_detail.is_some() && self.spec.name == "desktop";
+        if let (Some(donors), Some(label_donor), Some(detail), true) = (
+            self.session_donors.clone(),
+            self.region_label_donor.clone(),
+            self.project_detail.clone(),
+            project_detail_owns,
+        ) {
+            let label = self
+                .selected_project
+                .as_ref()
+                .and_then(|id| self.projects.iter().find(|p| &p.id == id))
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| "Projects".to_string());
+            nodes.push(clone_text_node(
+                &label_donor,
+                label,
+                None,
+                None,
+                None,
+                Z_OVERLAY + 40,
+            ));
+            if detail.sessions.is_empty() {
+                // React's ActivityFeed empty states, verbatim per tab.
+                let empty = if detail.source_all {
+                    "No sessions in this project yet."
+                } else {
+                    "No sessions yet. Start a conversation to get started."
+                };
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    empty.to_string(),
+                    None,
+                    Some(donors.first_title_y),
+                    Some((donors.dot_center.0 - 26.0).max(40.0)),
+                    Z_OVERLAY + 41,
+                ));
+            } else {
+                let rows_to_paint: Vec<(usize, ProjectSessionRow)> = detail
+                    .sessions
+                    .clone()
+                    .into_iter()
+                    .enumerate()
+                    .take(donors.capacity)
+                    .collect();
+                let stamp_donor_text = match &donors.stamp {
+                    SceneNode::Text { text, .. } => text.clone(),
+                    _ => String::new(),
+                };
+                let stamp_donor_x = match &donors.stamp {
+                    SceneNode::Text { x, .. } => *x,
+                    _ => 18.0,
+                };
+                let stamp_right_x =
+                    stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
+                for (index, session) in rows_to_paint {
+                    let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                    nodes.push(clone_text_node(
+                        &donors.title,
+                        session.title.clone(),
+                        None,
+                        Some(row_y),
+                        Some((donors.dot_center.0 - 26.0).max(40.0)),
+                        Z_OVERLAY + 41,
+                    ));
+                    if !session.updated_stamp.is_empty() {
+                        let stamp_width = self.measure_width(&session.updated_stamp).max(1.0);
+                        nodes.push(clone_text_node(
+                            &donors.stamp,
+                            session.updated_stamp.clone(),
+                            Some((stamp_right_x - stamp_width).max(18.0)),
+                            Some(row_y),
+                            None,
+                            Z_OVERLAY + 42,
+                        ));
+                    }
                 }
             }
         }
@@ -3539,19 +3637,25 @@ struct ProjectSessionRow {
     updated_stamp: String,
 }
 
-/// The adopted detail: the open project's sessions (the painted source).
+/// The adopted detail: the open project's sessions and which scope the
+/// shape painted from (the React tabs' empty copies differ per scope).
 #[derive(Clone)]
 struct ProjectDetail {
     sessions: Vec<ProjectSessionRow>,
+    /// True when the shape carried allSessions (the React default tab
+    /// when project sharing is enabled); false when it painted from the
+    /// mine scope.
+    source_all: bool,
 }
 
-fn parse_project_detail(json: &str) -> Result<Vec<ParsedProjectSession>, String> {
+fn parse_project_detail(json: &str) -> Result<ParsedProjectDetail, String> {
     let value: Value =
         serde_json::from_str(json).map_err(|err| format!("project detail envelope: {err}"))?;
     // The painted source: allSessions when the shape carries it as an
     // array (the React default tab when project sharing is on), else
     // sessions. Neither present (or neither an array) rejects — a shape
     // the action never produces is never invented into rows.
+    let source_all = value.get("allSessions").map(Value::is_array).unwrap_or(false);
     let rows = value
         .get("allSessions")
         .filter(|v| v.is_array())
@@ -3582,7 +3686,12 @@ fn parse_project_detail(json: &str) -> Result<Vec<ParsedProjectSession>, String>
             Some(ParsedProjectSession { id: id.to_string(), title, updated_at })
         })
         .collect();
-    Ok(parsed)
+    Ok(ParsedProjectDetail { sessions: parsed, source_all })
+}
+
+struct ParsedProjectDetail {
+    sessions: Vec<ParsedProjectSession>,
+    source_all: bool,
 }
 
 struct ParsedProjectSession {
