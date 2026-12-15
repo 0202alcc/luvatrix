@@ -6046,3 +6046,158 @@ fn enter_opens_the_highlighted_and_bare_enter_submits_the_query() {
     let outcome = d.submit();
     assert_eq!(outcome.last_action(), "drive-search-empty");
 }
+
+/// An integration-scoped directory page — the google-drive root folder's
+/// page: the target's path carries the integration slug as its second
+/// segment, and the page seeds the availableIntegrations the provider
+/// matches the scope against (the same seed React's provider reads its
+/// set from).
+fn drive_page_scoped() -> String {
+    r#"{
+        "target": {
+            "id": "gd-root", "name": "Google Drive", "kind": "directory",
+            "mimeType": "application/vnd.nomic-drive.integration-folder",
+            "path": "/google-drive", "parentId": null,
+            "integration": {"id": "int-gd", "service": "google-drive"},
+            "capabilities": {"write": true, "admin": true}
+        },
+        "entries": [
+            {"id": "gdf-1", "name": "Q4 sites", "kind": "directory",
+             "mimeType": "application/x-directory",
+             "contentUpdatedAt": "2026-12-10T10:00:00.000Z",
+             "path": "/google-drive/Q4 sites", "parentId": "gd-root",
+             "capabilities": {"write": true, "admin": true}}
+        ],
+        "availableIntegrations": [
+            {"id": "int-gd", "service": "google-drive"}
+        ],
+        "ancestors": [],
+        "nextCursor": null
+    }"#
+    .to_string()
+}
+
+/// A page whose path's second segment names NO seeded integration — the
+/// unmatched-scope case (a project scope, a set that has not loaded).
+fn drive_page_unmatched_scope() -> String {
+    r#"{
+        "target": {
+            "id": "proj-root", "name": "My Project", "kind": "directory",
+            "mimeType": "application/x-directory",
+            "path": "/my-project", "parentId": null,
+            "capabilities": {"write": true, "admin": true}
+        },
+        "entries": [],
+        "availableIntegrations": [
+            {"id": "int-gd", "service": "google-drive"}
+        ],
+        "ancestors": [],
+        "nextCursor": null
+    }"#
+    .to_string()
+}
+
+/// A slug-carrying path whose page seeds NO availableIntegrations — the
+/// set-not-loaded-yet case React's provider rides (the header builds a
+/// pending Select option, but the search bar's integrationService stays
+/// null until the set matches).
+fn drive_page_slug_without_seed() -> String {
+    r#"{
+        "target": {
+            "id": "gd-root", "name": "Google Drive", "kind": "directory",
+            "mimeType": "application/vnd.nomic-drive.integration-folder",
+            "path": "/google-drive", "parentId": null,
+            "integration": {"id": "int-gd", "service": "google-drive"},
+            "capabilities": {"write": true, "admin": true}
+        },
+        "entries": [],
+        "ancestors": [],
+        "nextCursor": null
+    }"#
+    .to_string()
+}
+
+#[test]
+fn a_scoped_drive_submit_appends_the_tab_slug() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page_scoped(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec draft".to_string());
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "drive-search-submit:spec draft\tgoogle-drive",
+        "the scoped submit carries the integration slug (the driveSearchSubmitIntent contract: the consumer splits at the LAST tab)"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "drive",
+        "the /search page's routing is the other PR's — the shell stays put"
+    );
+}
+
+#[test]
+fn an_unmatched_path_segment_keeps_the_submit_unscoped() {
+    // React's currentIntegration rule: the path's second segment scopes
+    // the submit only when it matches the page's availableIntegrations —
+    // a segment naming no integration submits unscoped, byte-identical
+    // to the query-only publish.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page_unmatched_scope(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec draft".to_string());
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "drive-search-submit:spec draft",
+        "no matched integration — the query-only form stays byte-identical"
+    );
+}
+
+#[test]
+fn a_slug_without_a_seeded_set_keeps_the_submit_unscoped() {
+    // The set-not-loaded-yet case: a slug-carrying path with no seeded
+    // availableIntegrations never invents a scope (React's header passes
+    // currentIntegration?.service — null until the set matches).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page_slug_without_seed(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec draft".to_string());
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "drive-search-submit:spec draft",
+        "no seeded set — the query-only form stays byte-identical"
+    );
+}
+
+#[test]
+fn the_target_folders_own_integration_scopes_the_submit() {
+    // React's first arm: currentIntegration also matches the current
+    // folder's OWN integration id, independent of the path's segment.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let mut page = drive_page_scoped();
+    // Strip the slug from the path: the id arm alone must scope.
+    page = page.replace("\"path\": \"/google-drive\"", "\"path\": \"/folders\"");
+    d.apply_drive_directory_native(&page, NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec draft".to_string());
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "drive-search-submit:spec draft\tgoogle-drive",
+        "the target folder's integration id scopes the submit (React's OR rule)"
+    );
+}

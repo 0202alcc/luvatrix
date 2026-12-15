@@ -744,6 +744,11 @@ pub struct AppInteractions {
     drive_ancestors: Vec<DriveBreadcrumb>,
     drive_next_cursor: Option<String>,
     drive_sync: Option<DriveSync>,
+    /// The adopted page's availableIntegrations seed — the provider's
+    /// scope-match set (React seeds its set from the page the same way).
+    /// Drives the scoped search submit's slug and the /search Select's
+    /// slug→id resolution; a page that seeds nothing leaves it empty.
+    drive_integrations: Vec<DriveIntegration>,
     /// Drive slice 1: the open file page's file (the tapped file row's
     /// own data — the page's target IS the file, the same truth the list
     /// row came from). Some while the file sub-screen is open.
@@ -1238,7 +1243,22 @@ impl AppInteractions {
                 self.last_action = "drive-search-empty".to_string();
                 return self.outcome(1);
             }
-            self.last_action = format!("drive-search-submit:{query}");
+            // React's scoped submit (FileSearchBar.handleSearch): the
+            // header hands the bar the current integration's service, so a
+            // scoped submit carries it — the driveSearchSubmitIntent
+            // contract (the dev-alec producer composer): the trimmed
+            // query, then the TAB-slug suffix when the drive screen is
+            // scoped; the consumer splits at the LAST tab (a trimmed query
+            // can never end in one). Unscoped stays byte-identical to the
+            // pre-suffix publish.
+            let mut intent = format!("drive-search-submit:{query}");
+            if let Some(slug) =
+                drive_scope_slug(self.drive_target.as_ref(), &self.drive_integrations)
+            {
+                intent.push('\t');
+                intent.push_str(&slug);
+            }
+            self.last_action = intent;
             return self.outcome(1);
         }
         // Drive slice 7: the list-level create capture owns Enter the same
@@ -1506,6 +1526,17 @@ impl AppInteractions {
                 }),
                 None => Value::Null,
             },
+            // The adopted page's availableIntegrations seed — the set the
+            // scoped search submit's slug validates against, published so
+            // the /search page's Select can resolve a slug to its
+            // integration id without a further invoker lane.
+            "driveIntegrations": self
+                .drive_integrations
+                .iter()
+                .map(|integration| {
+                    json!({"id": integration.id, "service": integration.service})
+                })
+                .collect::<Vec<_>>(),
             "driveRows": self
                 .drive_rows
                 .iter()
@@ -2648,6 +2679,7 @@ impl AppInteractions {
             drive_ancestors: Vec::new(),
             drive_next_cursor: None,
             drive_sync: None,
+            drive_integrations: Vec::new(),
             drive_file: None,
             drive_screen: false,
             drive_nav: None,
@@ -3058,7 +3090,10 @@ impl AppInteractions {
             name: entry.name,
             kind: entry.kind,
             path: entry.path,
+            source_id: entry.source_id,
+            source_service: entry.source_service,
         });
+        self.drive_integrations = page.available_integrations;
         self.drive_rows = page
             .entries
             .into_iter()
@@ -3501,6 +3536,8 @@ impl AppInteractions {
             name: entry.name,
             kind: entry.kind,
             path: entry.path,
+            source_id: entry.source_id,
+            source_service: entry.source_service,
         });
         picker.rows = page
             .entries
@@ -7667,6 +7704,22 @@ struct DriveEntry {
     name: String,
     kind: DriveKind,
     path: Option<String>,
+    /// The target's own integration identity (the BrowserEntry's
+    /// integration.{id,service}) — the currentIntegration match's first
+    /// arm (the provider's `integration.id === currentFile?.integration?.id`).
+    source_id: Option<String>,
+    source_service: Option<String>,
+}
+
+/// One page-seeded available integration — the directory page's
+/// availableIntegrations, the set React's provider seeds its scope
+/// matching from before any browserIntegrations fallback. The fields the
+/// currentIntegration match reads, and the id the /search Select's
+/// slug→integrationId resolution needs.
+#[derive(Clone)]
+struct DriveIntegration {
+    id: String,
+    service: String,
 }
 
 /// The drive area's fetch trigger — the path to read (None = the bridge
@@ -7762,6 +7815,9 @@ struct ParsedDrivePage {
     ancestors: Vec<DriveBreadcrumb>,
     next_cursor: Option<String>,
     sync: Option<DriveSync>,
+    /// The page's availableIntegrations seed (the provider's scope-match
+    /// set); absent from the transport is an empty set, never an error.
+    available_integrations: Vec<DriveIntegration>,
 }
 
 /// One parsed entry — the transport shape before adoption.
@@ -8208,12 +8264,42 @@ fn parse_drive_directory(json: &str) -> Result<ParsedDrivePage, String> {
             phase: phase.to_string(),
         })
     });
+    let available_integrations = object
+        .get("availableIntegrations")
+        .and_then(Value::as_array)
+        .map(|integrations| {
+            integrations
+                .iter()
+                .filter_map(|integration| {
+                    let id = integration
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)?;
+                    if id.is_empty() {
+                        return None;
+                    }
+                    let service = integration
+                        .get("service")
+                        .and_then(Value::as_str)
+                        .map(str::trim)?;
+                    if service.is_empty() {
+                        return None;
+                    }
+                    Some(DriveIntegration {
+                        id: id.to_string(),
+                        service: service.to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(ParsedDrivePage {
         target,
         entries,
         ancestors,
         next_cursor,
         sync,
+        available_integrations,
     })
 }
 
@@ -8235,6 +8321,7 @@ fn parse_drive_entry(value: &Value) -> Option<DriveEntry> {
         Some("directory") => DriveKind::Directory,
         _ => return None,
     };
+    let integration = value.get("integration");
     Some(DriveEntry {
         id: id.to_string(),
         name: name.to_string(),
@@ -8243,7 +8330,52 @@ fn parse_drive_entry(value: &Value) -> Option<DriveEntry> {
             .get("path")
             .and_then(Value::as_str)
             .map(str::to_string),
+        source_id: integration
+            .and_then(|integration| integration.get("id"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        source_service: integration
+            .and_then(|integration| integration.get("service"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
     })
+}
+
+/// The drive screen's integration scope — React's currentIntegration
+/// derivation (file-explorer-provider.tsx): the current folder path's
+/// second segment is the integration slug, matched against the page's
+/// availableIntegrations by service, OR by the target folder's own
+/// integration id; the matched service is what the header hands the
+/// search bar (drive-header-bar.tsx searchBarProps.integrationService),
+/// so it is what the scoped submit's suffix carries. No match (the root,
+/// a project scope, a page that seeded no integrations) is React's
+/// unscoped submit — the publish stays byte-identical. The segment reads
+/// raw (the server paths are not URL-encoded the way React's routed
+/// paths are, so there is nothing to decode).
+fn drive_scope_slug(
+    target: Option<&DriveEntry>,
+    integrations: &[DriveIntegration],
+) -> Option<String> {
+    let target = target?;
+    let slug = target.path.as_deref().and_then(drive_path_slug);
+    integrations
+        .iter()
+        .find(|integration| {
+            Some(integration.service.as_str()) == slug
+                || target.source_id.as_deref() == Some(integration.id.as_str())
+        })
+        .map(|integration| integration.service.clone())
+}
+
+/// React's integrationSlug derivation (file-explorer-provider.tsx): the
+/// drive path's second segment — `/google-drive/…` scopes to
+/// google-drive; the root `/` splits to an empty second segment and
+/// scopes to nothing.
+fn drive_path_slug(path: &str) -> Option<&str> {
+    let mut segments = path.split('/');
+    segments.next()?;
+    let slug = segments.next()?;
+    (!slug.is_empty()).then_some(slug)
 }
 
 /// The drive row's dot color — the status ICON COLORS React's Status
