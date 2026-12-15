@@ -81,6 +81,11 @@ const OVERLAY_IMAGE_IDS: &[&str] = &[
     "icon-link-simple",
     "icon-buildings",
     "icon-check-ink",
+    "icon-caret-left",
+    "icon-caret-right",
+    "icon-caret-up",
+    "icon-minus",
+    "icon-x",
 ];
 
 // Workflows parity: the browse table's layout constants (React's

@@ -3989,6 +3989,11 @@ fn overlay_image_ids_carries_the_chrome_glyphs() {
         "icon-link-simple",
         "icon-buildings",
         "icon-check-ink",
+        "icon-caret-left",
+        "icon-caret-right",
+        "icon-caret-up",
+        "icon-minus",
+        "icon-x",
     ] {
         assert!(
             ids.contains(&id.to_string()),
