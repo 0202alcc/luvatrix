@@ -2641,3 +2641,52 @@ def test_data_bridge_codes_routes_match_reacts_url_flow():
     assert 'params.set("jurisdiction", request.jurisdiction)' in body
     assert 'String(request.codeYear)' in body, "the year stringifies like the URL"
     assert 'return query ? `/codes?${query}` : "/codes";' in body
+
+
+def _wasm_bindgen_impl_app_interactions_spans(source: str) -> list[str]:
+    """The spans of every `#[wasm_bindgen] impl AppInteractions` block,
+    brace-matched (wasm-bindgen exports exactly these blocks' methods)."""
+    spans: list[str] = []
+    for match in re.finditer(r"#\[wasm_bindgen\]\s*impl AppInteractions \{", source):
+        depth = 1
+        index = match.end()
+        while depth and index < len(source):
+            char = source[index]
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+            index += 1
+        spans.append(source[match.start():index])
+    return spans
+
+
+def test_codes_page_scan_adopters_are_wasm_exported():
+    """Codes parity: the bridge dials the wasm `AppInteractions` instance
+    directly (`interactions.apply_codes_*_page_data`), and wasm-bindgen
+    exports only the methods inside a `#[wasm_bindgen]`-attributed impl
+    block — an adopter in a plain impl block is invisible to the bridge,
+    the page scans would soft-degrade into empty pages forever, and every
+    text gate stays green (the adopters' `_native` twins test the logic,
+    not the export). The gate brace-matches the attributed impl spans and
+    requires each adopter the bridge actually calls inside one."""
+    source = (
+        ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    spans = _wasm_bindgen_impl_app_interactions_spans(source)
+    assert spans, "the AppInteractions wasm-bindgen impl block is missing"
+    called = set(re.findall(r"interactions\.(apply_codes_\w+)", bridge))
+    assert called == {
+        "apply_codes_explorer_page_data",
+        "apply_codes_documents_page_data",
+        "apply_codes_model_codes_page_data",
+    }, f"the bridge's codes adopters drifted from the gate's contract: {sorted(called)}"
+    for name in sorted(called):
+        assert any(f"pub fn {name}(" in span for span in spans), (
+            f"{name} is called by the bridge but sits outside every "
+            "#[wasm_bindgen] impl AppInteractions block — wasm-bindgen does "
+            "not export it, the scan would soft-degrade into an empty page"
+        )

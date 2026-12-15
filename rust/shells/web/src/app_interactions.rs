@@ -5562,6 +5562,38 @@ impl AppInteractions {
         self.apply_archived_workflows_page_data_core(&workflows_json, now_ms)
             .map_err(|err| JsValue::from_str(&err))
     }
+
+    /// Adopt the explorer page's scanned props (the bridge's
+    /// `/codes?params` flight scan — the CodesQueryExplorer client
+    /// component's own props). Returns the number of jurisdictions
+    /// adopted. A malformed envelope adopts nothing and errors.
+    pub fn apply_codes_explorer_page_data(
+        &mut self,
+        explorer_json: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_codes_explorer_page_data_core(&explorer_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the documents page's scanned props. Returns the number of
+    /// documents adopted. A malformed envelope adopts nothing and errors.
+    pub fn apply_codes_documents_page_data(
+        &mut self,
+        documents_json: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_codes_documents_page_data_core(&documents_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the model-codes page's scanned props. Returns the number of
+    /// model codes adopted. A malformed envelope adopts nothing and errors.
+    pub fn apply_codes_model_codes_page_data(
+        &mut self,
+        model_codes_json: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_codes_model_codes_page_data_core(&model_codes_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
 }
 impl AppInteractions {
     /// The portable core behind the wasm constructor (String errors, so
@@ -21815,17 +21847,6 @@ fn parse_codes_model_codes_page_data(json: &str) -> Result<CodesModelCodesData, 
 }
 
 impl AppInteractions {
-    /// Adopt the explorer page's scanned props (the bridge's
-    /// `/codes?params` flight scan — the CodesQueryExplorer client
-    /// component's own props). Returns the number of jurisdictions
-    /// adopted. A malformed envelope adopts nothing and errors.
-    pub fn apply_codes_explorer_page_data(
-        &mut self,
-        explorer_json: String,
-    ) -> Result<u32, JsValue> {
-        self.apply_codes_explorer_page_data_core(&explorer_json)
-            .map_err(|err| JsValue::from_str(&err))
-    }
     /// The portable core behind `apply_codes_explorer_page_data` (String
     /// errors, the native tests' seam).
     pub fn apply_codes_explorer_page_data_native(
@@ -21841,15 +21862,6 @@ impl AppInteractions {
         Ok(count)
     }
 
-    /// Adopt the documents page's scanned props. Returns the number of
-    /// documents adopted. A malformed envelope adopts nothing and errors.
-    pub fn apply_codes_documents_page_data(
-        &mut self,
-        documents_json: String,
-    ) -> Result<u32, JsValue> {
-        self.apply_codes_documents_page_data_core(&documents_json)
-            .map_err(|err| JsValue::from_str(&err))
-    }
     /// The portable core behind `apply_codes_documents_page_data`.
     pub fn apply_codes_documents_page_data_native(
         &mut self,
@@ -21867,15 +21879,6 @@ impl AppInteractions {
         Ok(count)
     }
 
-    /// Adopt the model-codes page's scanned props. Returns the number of
-    /// model codes adopted. A malformed envelope adopts nothing and errors.
-    pub fn apply_codes_model_codes_page_data(
-        &mut self,
-        model_codes_json: String,
-    ) -> Result<u32, JsValue> {
-        self.apply_codes_model_codes_page_data_core(&model_codes_json)
-            .map_err(|err| JsValue::from_str(&err))
-    }
     /// The portable core behind `apply_codes_model_codes_page_data`.
     pub fn apply_codes_model_codes_page_data_native(
         &mut self,
