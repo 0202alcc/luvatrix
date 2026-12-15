@@ -148,11 +148,6 @@ export function attachAppInteractions(env) {
       } else if (state.focus === "search-dialog") {
         // Round 17: the search dialog's input takes the keyboard
         // (React's autoFocus).
-      } else if (state.focus === "search-dialog") {
-        // Round 17: the search dialog's input takes the keyboard
-        // (React's autoFocus).
-        input.focus({ preventScroll: true });
-        input.value = state.searchDialog?.query || "";
       } else if (state.focus === "pdf-edit") {
         // PDF phase 3 (Lane A): the pdf fields' edit context (the house
         // input pattern) takes the keyboard, seeded from the published
@@ -160,6 +155,8 @@ export function attachAppInteractions(env) {
         input.focus({ preventScroll: true });
         input.value = state.pdfEdit?.draft || "";
         input.select();
+        input.focus({ preventScroll: true });
+        input.value = state.searchDialog?.query || "";
       } else if (state.searchPage?.barOpen) {
         // Global-search parity: the results page's header bar binds the
         // live query (React's controlled input).
@@ -180,9 +177,6 @@ export function attachAppInteractions(env) {
     }
   }
 
-  // The double-tap lane (the select/open model): the second tap of a
-  // double-click — the same point within React's dblclick window — dials
-  // the wasm surface's double_tap instead of a second tap.
   // Round 7 (PLT-4026): a LONG-PRESS (>= 450ms, < 8px drift) opens the
   // minimal row menu instead of tapping; right-click does the same on
   // desktop mice. The Rust layer owns what opens (it fails closed where
