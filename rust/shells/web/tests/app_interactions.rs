@@ -4361,3 +4361,48 @@ fn visibility_adoption_fails_closed() {
         "the adopted list survives a garbage re-adopt"
     );
 }
+
+// ── Round 16 (LUV-119 continuation): the pinned row's live title ────────────
+// React's pinned rows read the chat history's live title, so a rename
+// (or any title event) shows on the pinned row the moment it lands.
+// The shell painted the pin payload's title until the next listPins
+// load — a renamed pinned chat read stale in the sidebar.
+
+#[test]
+fn a_title_event_updates_the_pinned_rows_title_live() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    let pins = r#"[{"itemType": "session", "itemId": "agent-2", "title": "Seismic survey digest", "sessionStatus": "finished", "updatedAt": "2026-12-14T02:10:00.000Z"}]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 1);
+
+    // The watch stream's title event (the same event a rename rides).
+    d.bind_session("agent-2".to_string());
+    let frame = r#"{"sessionId": "agent-2", "title": "Seismic survey digest (renamed)"}"#;
+    assert_eq!(d.apply_watch_frame("session.title".to_string(), frame.to_string()), 1);
+
+    // The pinned row paints the live title, and the state carries it.
+    assert_eq!(state(&mut d)["pins"][0]["title"], "Seismic survey digest (renamed)");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let painted = styled_text_nodes(&nodes, "Seismic survey digest (renamed)");
+    assert_eq!(painted.len(), 2, "the past row AND its pinned row paint the live title");
+    let ys: Vec<f64> = painted
+        .iter()
+        .filter_map(|n| n["y"].as_f64())
+        .collect();
+    assert!(
+        ys.contains(&372.0),
+        "the first pinned band carries the live title: {ys:?}"
+    );
+
+    // The same through the conversation envelope (a session open's
+    // authoritative title).
+    let conversation = r#"{"data": {"id": "agent-2", "title": "Renamed from the conversation", "messages": []}}"#;
+    assert_eq!(d.apply_conversation(conversation.to_string()).unwrap_or(0), 0);
+    assert_eq!(
+        state(&mut d)["pins"][0]["title"],
+        "Renamed from the conversation",
+        "the conversation's title reaches the pin row"
+    );
+}
