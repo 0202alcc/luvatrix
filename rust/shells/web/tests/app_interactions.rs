@@ -4377,14 +4377,20 @@ fn the_zoom_edit_commits_clamped_like_react() {
     d.submit();
     let s = state(&mut d);
     assert_eq!(s["pdfEdit"], Value::Null, "the edit closed");
-    assert!((s["pdf"]["zoom"].as_f64().unwrap() - 1.5).abs() < 1e-9, "150% committed");
+    assert!(
+        (s["pdf"]["zoom"].as_f64().unwrap() - 1.5).abs() < 1e-9,
+        "150% committed"
+    );
     assert_eq!(s["lastAction"], "pdf-zoom:150%");
     // Past the route's ceiling: clamped (1000% → the 416% ceiling).
     d.open_pdf_zoom_edit();
     d.set_text("1000".to_string());
     d.submit();
     let zoom = state(&mut d)["pdf"]["zoom"].as_f64().unwrap();
-    assert!((zoom - 300.0 / 72.0).abs() < 1e-6, "the commit clamps to the route's ceiling");
+    assert!(
+        (zoom - 300.0 / 72.0).abs() < 1e-6,
+        "the commit clamps to the route's ceiling"
+    );
     assert_eq!(state(&mut d)["lastAction"], "pdf-zoom:417%");
     // parseFloat semantics: a decimal works.
     d.open_pdf_zoom_edit();
