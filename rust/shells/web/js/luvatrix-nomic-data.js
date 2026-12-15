@@ -626,6 +626,12 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     tagCreateCommit: null,
     searchSubmit: null,
     searchRequest: null,
+    paletteRequest: null,
+    paletteTimer: null,
+    paletteGeneration: 0,
+    statusWatch: null,
+    searchCreate: null,
+    searchHeaderSession: null,
     driveIntegrations: null,
     searchSuggestions: null,
     searchOpenSession: null,
@@ -684,6 +690,7 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     pdfOpenFull: null,
     pdfRequest: null,
     pdfEnsure: null,
+    cadRequest: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -1372,6 +1379,24 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
         );
       }
     }
+    // CAD viewers parity: the Drive file row's drawing request — the
+    // pdfRequest seq pattern. The dedup keys on fileId:seq: a re-tap of
+    // the same file bumps the seq, so a repeat re-fetches after a Close.
+    // A failed fetch leaves the request published (the pdf rule), and the
+    // pane opens when the document's data lands.
+    const cadRequest = state.cadRequest;
+    if (cadRequest?.fileId) {
+      const cadKey = `${cadRequest.fileId}:${cadRequest.seq}`;
+      if (cadKey !== seen.cadRequest) {
+        seen.cadRequest = cadKey;
+        void fetchCadDrawing(
+          cadRequest.fileId,
+          interactions,
+          presentComposed,
+          insertImageAsset,
+        );
+      }
+    }
     // PDF viewer second pass: the page comparison's overlay fetch — the
     // citation lane's producer names the comparison (the apply contract
     // carries the React shape); the bridge renders the OVERLAY page
@@ -1734,6 +1759,60 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
         interactions.apply_search_integrations(integrationsKey);
         presentComposed();
       }
+    }
+    // Global-search second pass: the ⌘K palette's typeahead (React's
+    // GlobalFileSearchDialog): the 250ms debounce with the generation
+    // discard, the limit-10 query-only read, the hits landing in the
+    // palette's list.
+    const paletteState = state.filePalette;
+    if (paletteState?.open && paletteState.request && paletteState.request.seq != null) {
+      const paletteKey = `${paletteState.request.query}:${paletteState.request.seq}`;
+      if (paletteKey !== seen.paletteRequest) {
+        seen.paletteRequest = paletteKey;
+        if (paletteTimer) clearTimeout(paletteTimer);
+        const generation = ++paletteGeneration;
+        paletteTimer = setTimeout(() => {
+          void fetchPaletteResults(
+            paletteState.request.query,
+            generation,
+            interactions,
+            presentComposed,
+          );
+        }, 250);
+      }
+    }
+    // The live indexing watch (React's useFileIndexingWatch on the search
+    // page): the SSE over the visible ids' scope; the file.status events
+    // merge last-writer-wins and the rows repaint live.
+    const statusWatch = state.searchPage?.statusWatch;
+    if (statusWatch !== seen.statusWatch) {
+      seen.statusWatch = statusWatch;
+      reopenFileStatusWatch(statusWatch, interactions, presentComposed);
+    }
+    // The band's create-folder commit: createFolder under the drive root,
+    // then the page refetches (React's dialog's refresh).
+    const searchCreate = state.searchPage?.createCommitted;
+    if (
+      searchCreate?.name &&
+      `${searchCreate.parentFileId}:${searchCreate.name}` !== seen.searchCreate
+    ) {
+      seen.searchCreate = `${searchCreate.parentFileId}:${searchCreate.name}`;
+      void searchCreateFolder(searchCreate.parentFileId, searchCreate.name, interactions, presentComposed);
+      return;
+    }
+    // The header's Start session: createAssistantSession with the uploads
+    // root attached (the Drive slice's Start-session mapping).
+    if (
+      lastAction.startsWith("search-header-start-session:") &&
+      lastAction !== seen.searchHeaderSession
+    ) {
+      seen.searchHeaderSession = lastAction;
+      void searchStartSession(
+        lastAction.slice("search-header-start-session:".length),
+        interactions,
+        presentComposed,
+      );
+      return;
     }
     // The results fetch trigger (React's performSearch parameters); the
     // dedup keys on the whole contract plus the seq, so a re-toggle or a
@@ -2442,6 +2521,103 @@ const SEARCH_SUGGESTIONS_LIMIT = 10;
 let searchSuggestionsTimer = null;
 let searchSuggestionsGeneration = 0;
 
+const PALETTE_DEBOUNCE_MS = 250;
+const PALETTE_RESULT_LIMIT = 10;
+let paletteTimer = null;
+let paletteGeneration = 0;
+let fileStatusWatch = null;
+
+/** The ⌘K palette's read: React's GlobalFileSearchDialog — the debounced
+ * limit-10, query-only read; a stale generation's response is discarded. */
+async function fetchPaletteResults(query, generation, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const params = new URLSearchParams({
+      query,
+      limit: String(PALETTE_RESULT_LIMIT),
+    });
+    const response = await fetch(`/api/files/search?${params.toString()}`, {
+      credentials: "same-origin",
+    });
+    if (generation !== paletteGeneration) return;
+    if (response.status === 401) {
+      reAuth();
+      return;
+    }
+    if (!response.ok) {
+      stats().errors += 1;
+      interactions.palette_fetch_failed();
+      publish(interactions);
+      return;
+    }
+    const data = await response.json();
+    stats().paletteSearches = (stats().paletteSearches ?? 0) + 1;
+    interactions.apply_palette_results(JSON.stringify(data), Date.now());
+    await presentComposed();
+  } catch (error) {
+    console.warn(`file palette failed: ${error}`);
+    stats().errors += 1;
+    interactions.palette_fetch_failed();
+    publish(interactions);
+  }
+}
+
+/** The live indexing watch (React's useFileIndexingWatch): the SSE over
+ * the visible ids' scope; each file.status envelope merges
+ * last-writer-wins and the rows repaint. A null scope closes the stream. */
+function reopenFileStatusWatch(scope, interactions, presentComposed) {
+  if (fileStatusWatch) {
+    fileStatusWatch.close();
+    fileStatusWatch = null;
+  }
+  if (!scope) return;
+  try {
+    const source = new EventSource(
+      `/api/files/watch?ids=${encodeURIComponent(scope)}`,
+    );
+    source.addEventListener("file.status", (event) => {
+      try {
+        const envelope = JSON.parse(event.data);
+        interactions.apply_search_status_envelope(JSON.stringify(envelope));
+        presentComposed();
+      } catch {
+        // Ignore malformed payloads (React's safeParse rule).
+      }
+    });
+    source.onerror = () => {
+      stats().errors += 1; // EventSource reconnects on its own.
+    };
+    fileStatusWatch = source;
+    stats().statusWatches = (stats().statusWatches ?? 0) + 1;
+  } catch (error) {
+    console.warn(`file status watch failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** The band's create-folder commit: createFolder under the drive root, then
+ * the page refetches so the paint returns to the truth. */
+async function searchCreateFolder(parentFileId, name, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.createFolder) {
+      stats().searchSkipped = (stats().searchSkipped ?? 0) + 1;
+      interactions.refresh_search();
+      publish(interactions);
+      return;
+    }
+    await actions.createFolder(parentFileId || null, name);
+    stats().searchCreates = (stats().searchCreates ?? 0) + 1;
+    interactions.refresh_search();
+    publish(interactions);
+  } catch (error) {
+    console.warn(`search create folder failed: ${error}`);
+    stats().errors += 1;
+    interactions.refresh_search();
+    publish(interactions);
+  }
+}
+
 /** The results page's fetch: React's performSearch parameters — the empty
  * `query` is omitted (the API schema is min(1).optional(); `query=` 422s). */
 async function fetchSearchPage(request, interactions, presentComposed) {
@@ -2807,6 +2983,279 @@ async function ensurePdfPages(
     );
   } catch (error) {
     console.warn(`pdf ensure failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── CAD viewers parity: the drawing pane's lanes ────────────────────────────
+// React mounts the DwgViewer for a CAD file's page (file-explorer-view.tsx:
+// kind file + mimeInfo.isCad + latestFileVersionId); the shell cannot run
+// the mlightcad embed (React's own client-side parse+render), and there is
+// NO server-side raster route for CAD (render-pages excludes CAD mimes and
+// pdfium cannot read raw DWG). The pane paints the drawing's OWN embedded
+// preview image instead — what AutoCAD saved into the file — parsed from
+// the same raw source bytes React's embed downloads
+// (operations/src/cad/dwg-preview-image.ts, ported below).
+
+const DWG_PREVIEW_SENTINEL = [
+  0x1f, 0x25, 0x6d, 0x07, 0xd4, 0x36, 0x28, 0x28, 0x9d, 0x57, 0xca, 0x3f, 0x9d,
+  0x44, 0x10, 0x2b,
+];
+const DWG_PREVIEW_ADDRESS_OFFSET = 0x0d;
+const DWG_PREVIEW_HEADER_BYTES = 16 + 4 + 1;
+const DWG_PREVIEW_ENTRY_BYTES = 9;
+const DWG_PREVIEW_CODE_BMP = 2;
+const DWG_PREVIEW_CODE_PNG = 6;
+const DWG_PREVIEW_MAX_BYTES = 8 * 1024 * 1024;
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const DIB_BITMAPINFOHEADER_BYTES = 40;
+
+function dwgBytesStartWith(bytes, prefix) {
+  return prefix.every((byte, index) => bytes[index] === byte);
+}
+
+function dwgDataView(bytes) {
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+/**
+ * The drawing's embedded preview, PNG when the file has one (2013 and
+ * later), else the DIB. Null when the bytes are not a DWG or saved no
+ * preview, as files written by most non-Autodesk tools do (and DXF
+ * carries none at all). The port of readDwgPreviewImage.
+ */
+export async function readDwgPreviewImage(read) {
+  const head = await read(0, DWG_PREVIEW_ADDRESS_OFFSET + 4);
+  if (
+    head.length < DWG_PREVIEW_ADDRESS_OFFSET + 4 ||
+    String.fromCharCode(...head.subarray(0, 4)) !== "AC10"
+  ) {
+    return null;
+  }
+  const address = dwgDataView(head).getUint32(DWG_PREVIEW_ADDRESS_OFFSET, true);
+  if (address === 0) return null;
+
+  const directory = await read(
+    address,
+    address + DWG_PREVIEW_HEADER_BYTES + 255 * DWG_PREVIEW_ENTRY_BYTES,
+  );
+  if (
+    directory.length < DWG_PREVIEW_HEADER_BYTES ||
+    !dwgBytesStartWith(directory, DWG_PREVIEW_SENTINEL)
+  ) {
+    return null;
+  }
+  const entryCount = directory[DWG_PREVIEW_HEADER_BYTES - 1];
+  const entries = dwgDataView(directory);
+  const images = new Map();
+  for (let index = 0; index < entryCount; index++) {
+    const offset = DWG_PREVIEW_HEADER_BYTES + index * DWG_PREVIEW_ENTRY_BYTES;
+    if (offset + DWG_PREVIEW_ENTRY_BYTES > directory.length) break;
+    images.set(directory[offset], {
+      start: entries.getUint32(offset + 1, true),
+      size: entries.getUint32(offset + 5, true),
+    });
+  }
+
+  const readImage = async (code) => {
+    const image = images.get(code);
+    if (!image || image.size === 0 || image.size > DWG_PREVIEW_MAX_BYTES) {
+      return null;
+    }
+    const bytes = await read(image.start, image.start + image.size);
+    return bytes.length === image.size ? bytes : null;
+  };
+
+  const png = await readImage(DWG_PREVIEW_CODE_PNG);
+  if (png && dwgBytesStartWith(png, PNG_SIGNATURE)) {
+    return { format: "png", bytes: png };
+  }
+  const dib = await readImage(DWG_PREVIEW_CODE_BMP);
+  if (
+    dib &&
+    dib.length >= DIB_BITMAPINFOHEADER_BYTES &&
+    dwgDataView(dib).getUint32(0, true) >= DIB_BITMAPINFOHEADER_BYTES
+  ) {
+    return { format: "dib", bytes: dib };
+  }
+  return null;
+}
+
+/**
+ * Re-head a DIB (a BITMAPINFOHEADER and pixels, without the BMP file
+ * header) into a BMP file so the browser's decode lane can read it
+ * through the boot's asset seam. Uncompressed (BI_RGB) DIBs of 1, 4, 8,
+ * 24 or 32 bpp are the forms AutoCAD writes.
+ */
+export function dibToBmp(dib) {
+  const headerSize = dwgDataView(dib).getUint32(0, true);
+  const bitCount = dwgDataView(dib).getUint16(14, true);
+  const colorsUsed = dwgDataView(dib).getUint32(32, true);
+  const paletteSize = bitCount <= 8 ? colorsUsed || 1 << bitCount : 0;
+  const pixelOffset = 14 + headerSize + paletteSize * 4;
+  const bmp = new Uint8Array(14 + dib.length);
+  bmp[0] = 0x42; // "B"
+  bmp[1] = 0x4d; // "M"
+  const view = dwgDataView(bmp);
+  view.setUint32(2, bmp.length, true);
+  view.setUint32(10, pixelOffset, true);
+  bmp.set(dib, 14);
+  return bmp;
+}
+
+// The drawing fetch: the document (file-info), the source url (the
+// invoker's getDwgSourceUrl — the presigned url to the RAW drawing bytes,
+// NOT a converted PDF), the raw bytes, the embedded preview, the decode,
+// the bind. React's load states map: a null url → unavailable, a thrown
+// fetch → error, a resolved source → ready.
+export async function fetchCadDrawing(
+  fileId,
+  interactions,
+  presentComposed,
+  insertImageAsset,
+) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const id = String(fileId ?? "").trim();
+    if (!id) {
+      stats().cadSkipped = (stats().cadSkipped ?? 0) + 1;
+      return;
+    }
+    // 1. The document: the version id the source lane keys on, the name
+    // the chrome paints.
+    const infoResponse = await fetch(
+      `/api/file-info?fileId=${encodeURIComponent(id)}`,
+      { credentials: "same-origin" },
+    );
+    if (infoResponse.status === 401) {
+      reAuth();
+      return;
+    }
+    if (!infoResponse.ok) {
+      stats().errors += 1;
+      return;
+    }
+    const info = await infoResponse.json();
+    const versionId = String(info?.fileVersion?.id ?? "").trim();
+    if (!versionId) {
+      // React's versionless mount (file-explorer-view.tsx's else-branch):
+      // the file page paints "This file is not ready to view yet" — the
+      // still-indexing upload's state. No pane opens; the copy is the
+      // surface.
+      interactions.apply_cad_not_ready(id);
+      await presentComposed();
+      return;
+    }
+    const opened = interactions.apply_cad_info(id, JSON.stringify(info));
+    if (opened > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+
+    // 2. The save gate rides its own lane (the drawing's own read).
+    void fetchCadCanSave(id, interactions);
+
+    // 3. The source: the presigned url to the raw bytes. A missing
+    // invoker degrades soft — the pane stays open on its empty viewport
+    // (the url is the embed's input, and the shell has no embed).
+    const actions = await loadServerActions();
+    if (!actions?.getDwgSourceUrl) {
+      stats().cadSourceSkipped = (stats().cadSourceSkipped ?? 0) + 1;
+      return;
+    }
+    let sourceUrl;
+    try {
+      sourceUrl = await actions.getDwgSourceUrl({
+        fileId: id,
+        fileVersionId: versionId,
+      });
+    } catch {
+      await interactions.apply_cad_source(versionId, "error");
+      await presentComposed();
+      return;
+    }
+    if (!sourceUrl) {
+      await interactions.apply_cad_source(versionId, "unavailable");
+      await presentComposed();
+      return;
+    }
+
+    // 4. The raw bytes (the url's own signature authenticates).
+    const sourceResponse = await fetch(sourceUrl, { credentials: "omit" });
+    if (sourceResponse.status === 401) {
+      reAuth();
+      return;
+    }
+    if (!sourceResponse.ok) {
+      stats().cadSourceFailures = (stats().cadSourceFailures ?? 0) + 1;
+      await interactions.apply_cad_source(versionId, "error");
+      await presentComposed();
+      return;
+    }
+    const sourceBytes = await sourceResponse.arrayBuffer();
+    const preview = await readDwgPreviewImage((start, end) =>
+      Promise.resolve(new Uint8Array(sourceBytes.slice(start, end))),
+    );
+    if (!preview) {
+      // No embedded preview (DXF carries none; most non-Autodesk tools
+      // save none): the drawing still opened — the pane stays on its
+      // empty viewport (reported).
+      await interactions.apply_cad_source(versionId, "ready");
+      await presentComposed();
+      return;
+    }
+    const imageBytes =
+      preview.format === "png" ? preview.bytes : dibToBmp(preview.bytes);
+    if (typeof insertImageAsset !== "function") {
+      // A boot without the asset seam degrades soft (the pdf rule).
+      await interactions.apply_cad_source(versionId, "ready");
+      await presentComposed();
+      return;
+    }
+    let raster = null;
+    try {
+      raster = await insertImageAsset(imageBytes, `cad-${versionId}-preview`);
+    } catch (error) {
+      console.warn(`cad preview decode failed: ${error}`);
+      stats().cadRasterFailures = (stats().cadRasterFailures ?? 0) + 1;
+    }
+    if (raster) {
+      interactions.bind_cad_preview(
+        versionId,
+        raster.synthetic,
+        raster.width,
+        raster.height,
+      );
+      stats().cadDrawings = (stats().cadDrawings ?? 0) + 1;
+    } else {
+      stats().cadRasterFailures = (stats().cadRasterFailures ?? 0) + 1;
+    }
+    await interactions.apply_cad_source(versionId, "ready");
+    await presentComposed();
+  } catch (error) {
+    console.warn(`cad drawing fetch failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// The save gate: the drawing's own canWrite read (getCadCanSave), keyed
+// to the open file; the Save button renders only when it grants.
+export async function fetchCadCanSave(fileId, interactions) {
+  try {
+    const id = String(fileId ?? "").trim();
+    if (!id) {
+      return;
+    }
+    const actions = await loadServerActions();
+    if (!actions?.getCadCanSave) {
+      return;
+    }
+    const allowed = await actions.getCadCanSave({ fileId: id });
+    interactions.apply_cad_can_save(id, Boolean(allowed));
+    publish(interactions);
+  } catch (error) {
+    console.warn(`cad canSave failed: ${error}`);
     stats().errors += 1;
   }
 }

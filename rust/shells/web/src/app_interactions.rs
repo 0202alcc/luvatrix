@@ -1756,6 +1756,40 @@ struct PdfLayout {
     download: (f64, f64, f64, f64),
 }
 
+// ── CAD viewers parity: the drawing pane's chrome ───────────────────────────
+// The pane is FileViewerContainer (packages/components/src/
+// file-viewer-container.tsx) with the DwgFreeViewer viewportClassName:
+// the same 36px header band (h-9) with px-3 (12px) side insets, but the
+// viewport's own class is px-0 overflow-hidden pt-[35px] — the drawing
+// area is full-bleed under a 35px top inset (the pdf pane's pt-12/px-4
+// does not apply here). The header actions are the React size-xs row
+// (h-7, 28px): the Save button (rendered only when canSave grants) and
+// the shell's labeled Close (the React tab strip's X mapped the pdf
+// lane's way), 8px apart (the pdf lane's action gap). The xs buttons
+// carry fixed widths (the pdf lane's measured-vs-fixed tradeoff: the
+// fixed widths keep the tap targets testable without a font).
+const CAD_HEADER_H: f64 = 36.0;
+const CAD_HEADER_INSET: f64 = 12.0;
+const CAD_VIEWPORT_TOP: f64 = 35.0;
+const CAD_ACTION_GAP: f64 = 8.0;
+const CAD_BUTTON_H: f64 = 28.0;
+const CAD_CLOSE_W: f64 = 88.0;
+const CAD_SAVE_W: f64 = 88.0;
+/// The disabled Save's surface-disabled wash (React's
+/// `disabled:bg-surface-disabled`): the muted gray at half alpha over the
+/// white header, with the border transparent (the disabled outline's own
+/// override) and the muted text (text-disabled).
+const COLOR_SAVE_DISABLED_WASH: Rgba = Rgba(163, 163, 154, 128);
+
+/// The CAD pane's shared layout (the paint and the tap hit-testing's one
+/// source): the full-bleed panel rect, the Save affordance when canSave
+/// grants, and the Close control.
+struct CadLayout {
+    panel: (f64, f64, f64, f64),
+    save: Option<(f64, f64, f64, f64)>,
+    close: (f64, f64, f64, f64),
+}
+
 /// One stacked page card in frame coordinates: (page, x, y, width,
 /// height), scroll-applied.
 type PdfCards = Vec<(u64, f64, f64, f64, f64)>;
@@ -2074,6 +2108,16 @@ pub struct AppInteractions {
     drive_rename_committed: Option<(String, String)>,
     pdf_request: Option<PdfRequest>,
     pdf_seq: u64,
+    /// CAD viewers parity: the pending drawing request (the pdfRequest
+    /// seq pattern) and the open drawing pane's data (None until a
+    /// file-info adopt names one).
+    cad_request: Option<CadRequest>,
+    cad_seq: u64,
+    cad: Option<CadDocument>,
+    /// The file whose file-info resolved with NO version id (the lane's
+    /// not-ready adopt): the file page paints React's not-ready copy for
+    /// it until the same file's adopt names a version.
+    cad_not_ready: Option<String>,
     /// Round 8: the pinned section's rows (listPins — session pins only
     /// while the compile has no project-row region).
     pins: Vec<PinRow>,
@@ -2193,6 +2237,25 @@ pub struct AppInteractions {
     search_integrations: Vec<SearchIntegration>,
     /// The integration Select's open menu (React's SelectContent).
     search_scope_menu_open: bool,
+    /// The header action bar's create-folder capture (React's
+    /// NewFolderDialog through the shell's edit-card idiom over the band).
+    search_create_draft: Option<String>,
+    /// The create commit's one-shot observable (the drive root as the
+    /// parent, the name) — the bridge's createFolder + the page refetch.
+    search_create_committed: Option<(String, String)>,
+    /// The ⌘K global file palette (React's GlobalFileSearchDialog hosted by
+    /// GlobalSearchShortcut): the open flag, the live query, the results,
+    /// and the keyboard highlight. Open resets both (React's rule).
+    file_palette: Option<FilePalette>,
+    /// The rows' live status overlay (the /api/files/watch envelopes):
+    /// per-file per-operation (fileId, operation, status, updatedAt)
+    /// entries the last-writer-wins merge keeps, re-derived into the row's
+    /// status at publish time.
+    search_status_overlay: Vec<(String, String, String, Option<String>, String)>,
+    /// The watch's published subscription key (the visible ids,
+    /// deduped-sorted-joined — React's key rule); the bridge opens the SSE
+    /// on it and clears when it publishes null.
+    search_status_watch: Option<String>,
     // ── Parse parity: the /developer/parse playground (React is the spec;
     // no Figma frame carries the surface — the frozen v3 snapshot's frames
     // are the Assistant chat pages only) ────────────────────────────────────
@@ -2369,6 +2432,14 @@ struct SearchHit {
     status_label: &'static str,
     crumbs: Vec<(String, String)>,
     session_id: Option<String>,
+    /// The snapshot's own CHUNK_V2 membership (the live overlay's indexed
+    /// input — React's isFileIndexed reads the server snapshot, the
+    /// overlay only drives the aggregate status).
+    indexed_snapshot: bool,
+    /// The snapshot's own ProcessChunksV2 operation (status, updatedAt) —
+    /// the overlay's comparison point (React's effectiveDocumentOperations
+    /// overlays over the server snapshot).
+    snapshot_op: Option<(String, String)>,
 }
 
 /// The bridge's fetch trigger (React's performSearch parameters).
@@ -2378,6 +2449,7 @@ struct SearchRequest {
     file_types: String,
     statuses: String,
     integration_id: Option<String>,
+    limit: u32,
     offset: u32,
     append: bool,
     seq: u64,
@@ -2404,6 +2476,21 @@ struct SearchRenameEdit {
 struct SearchIntegration {
     id: String,
     service: String,
+}
+
+/// The ⌘K global file palette's state (React's GlobalFileSearchDialog):
+/// open resets the query and the results; the pick closes and navigates.
+#[derive(Clone)]
+struct FilePalette {
+    query: String,
+    rows: Vec<SearchHit>,
+    cursor: Option<usize>,
+    request: Option<SearchRequest>,
+    seq: u64,
+    /// The latest ADOPTED results' query — a newer typed query that has no
+    /// response yet reads as Searching… (React's isSearching rule).
+    applied_query: String,
+    open_session: Option<(String, u64)>,
 }
 
 /// The parse playground's right-panel tab (React's 'settings' | 'result').
@@ -2991,6 +3078,32 @@ impl AppInteractions {
                 }
             }
         }
+        // CAD viewers parity: the open drawing pane owns the area it
+        // covers (the pdf pane's rule) — the Close control closes (the
+        // pane's own exit), the disabled Save executes nothing (React's
+        // disabled button), and every other covered tap is swallowed.
+        // Outside the pane (the desktop sidebar) the shell's own
+        // controls keep working, like the React split view.
+        if self.cad.as_ref().is_some_and(|cad| cad.open) {
+            if let Some(layout) = self.cad_layout() {
+                let (px, py, pw, ph) = layout.panel;
+                if x >= px && x <= px + pw && y >= py && y <= py + ph {
+                    let hits = |rect: (f64, f64, f64, f64)| {
+                        let (rx, ry, rw, rh) = rect;
+                        x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+                    };
+                    if hits(layout.close) {
+                        return self.close_cad();
+                    }
+                    if let Some(save) = layout.save {
+                        if hits(save) {
+                            return self.outcome(0);
+                        }
+                    }
+                    return self.outcome(0);
+                }
+            }
+        }
         // PDF phase 3 (Lane A): the open pages screen owns the area it
         // covers — its affordances dispatch, other covered taps are
         // swallowed (the covered composer must not focus through the
@@ -3453,6 +3566,13 @@ impl AppInteractions {
             self.dispatch(index, x, y, is_double, modifiers);
             return self.outcome(1);
         }
+        // Global-search parity: the ⌘K palette is app-wide — its card takes
+        // the taps while it is open (the modal, React's DialogContent).
+        if self.file_palette.is_some() {
+            if let Some(outcome) = self.dispatch_palette_tap(x, y) {
+                return outcome;
+            }
+        }
         // Global-search parity: the results page's own regions answer taps
         // while the screen owns the main column.
         if let Some(outcome) = self.dispatch_search_tap(x, y, is_double, modifiers) {
@@ -3631,6 +3751,35 @@ impl AppInteractions {
             // input while it is open.
             rename.draft = text;
             self.last_action = "search-rename-type".to_string();
+        } else if let Some(draft) = self.search_create_draft.as_mut() {
+            // The band's create-folder capture takes the text (the rename's
+            // idiom).
+            *draft = text;
+            self.last_action = "search-create-type".to_string();
+        } else if let Some(palette) = self.file_palette.as_mut() {
+            // The ⌘K palette's field is the active one (React's autoFocus
+            // CommandInput): the query edits live and the typeahead
+            // triggers.
+            palette.query = text;
+            let trimmed = palette.query.trim().to_string();
+            if trimmed.is_empty() {
+                palette.rows.clear();
+                palette.cursor = None;
+                palette.request = None;
+            } else {
+                palette.seq += 1;
+                palette.request = Some(SearchRequest {
+                    query: trimmed,
+                    file_types: String::new(),
+                    statuses: String::new(),
+                    integration_id: None,
+                    limit: SEARCH_PAGE_SIZE_TYPEAHEAD,
+                    offset: 0,
+                    append: false,
+                    seq: palette.seq,
+                });
+            }
+            self.last_action = format!("palette-type:{}", palette.query);
         } else if self.search_bar_open {
             // React's FileSearchBar binds the input to the live query state;
             // the typeahead trigger rides every change.
@@ -3951,6 +4100,34 @@ impl AppInteractions {
                 return self.outcome(1);
             }
             return self.outcome(1);
+        }
+        // Global-search parity: the band's create-folder capture owns Enter
+        // the same way — the commit (an empty draft cancels), the one-shot
+        // observable carrying the drive root as the parent.
+        if let Some(draft) = self.search_create_draft.take() {
+            let name = draft.trim().to_string();
+            self.search_bar_open = false;
+            if name.is_empty() {
+                self.last_action = "search-create-cancel".to_string();
+                return self.outcome(1);
+            }
+            self.search_create_committed = Some((String::new(), name.clone()));
+            self.last_action = "search-create-commit".to_string();
+            return self.outcome(1);
+        }
+        // Global-search parity: the ⌘K palette owns Enter when open — the
+        // highlighted hit opens (React's cmdk selection); no highlight and
+        // Enter executes nothing.
+        if self.file_palette.is_some() {
+            if let Some(palette) = self.file_palette.as_ref() {
+                if let Some(cursor) = palette.cursor {
+                    if let Some(action) = self.open_palette_hit(cursor) {
+                        self.last_action = action;
+                        return self.outcome(1);
+                    }
+                }
+            }
+            return self.outcome(0);
         }
         // Global-search parity: the header bar's capture owns Enter — a
         // highlighted suggestion opens (React's combobox rule), otherwise
@@ -6247,6 +6424,34 @@ impl AppInteractions {
                 }),
                 None => Value::Null,
             },
+            // CAD viewers parity: the pending drawing request (the
+            // pdfRequest seq pattern; the bridge dedups on fileId:seq and
+            // a failed fetch leaves it published) and the open drawing
+            // pane's data (None until a file-info adopt names one).
+            "cadRequest": match &self.cad_request {
+                Some(request) => json!({
+                    "fileId": request.file_id,
+                    "seq": request.seq,
+                }),
+                None => Value::Null,
+            },
+            "cad": self.cad.as_ref().map(|cad| {
+                json!({
+                    "fileId": cad.file_id,
+                    "fileName": cad.file_name,
+                    "fileVersionId": cad.file_version_id,
+                    "open": cad.open,
+                    "phase": cad.phase.as_str(),
+                    "canSave": cad.can_save,
+                    "preview": cad.preview.as_ref().map(|preview| {
+                        json!({
+                            "assetId": preview.asset_id,
+                            "width": preview.width,
+                            "height": preview.height,
+                        })
+                    }),
+                })
+            }),
             // Drive slice 2: the open drive row menu (the file id + the
             // gated option rects, the harness's click targets).
             "driveRowMenu": match &self.drive_row_menu {
@@ -6556,6 +6761,32 @@ impl AppInteractions {
             // readable for the bridge. Keyed `searchPage` — the chat
             // search's own `searchDialog` state keeps its keys.
             "searchPage": self.search_state_json(),
+            "filePalette": match &self.file_palette {
+                Some(palette) => json!({
+                    "open": true,
+                    "query": palette.query,
+                    "rows": palette.rows.iter().map(|hit| json!({
+                        "id": hit.id,
+                        "name": hit.name,
+                        "kind": hit.kind,
+                        "mimeType": hit.mime_type,
+                        "sessionId": hit.session_id,
+                        "crumbs": hit.crumbs.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(),
+                    })).collect::<Vec<_>>(),
+                    "cursor": palette.cursor,
+                    "request": palette.request.as_ref().map(|request| json!({
+                        "query": request.query,
+                        "limit": request.limit,
+                        "seq": request.seq,
+                    })),
+                    "appliedQuery": palette.applied_query,
+                    "openSession": match &palette.open_session {
+                        Some((session_id, seq)) => json!({"sessionId": session_id, "seq": seq}),
+                        None => Value::Null,
+                    },
+                }),
+                None => Value::Null,
+            },
             // Parse parity: the /developer/parse playground's state (the
             // home-pill Parse destination's surface; React is the spec).
             // The block publishes even while the screen is closed so the
@@ -6892,6 +7123,87 @@ impl AppInteractions {
     pub fn close_pdf(&mut self) -> TapOutcome {
         if self.close_pdf_core() {
             self.last_action = "pdf-close".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Request the drawing pane (the CAD lane's producer contract): the
+    /// request publishes as `cadRequest` {fileId, seq} — the pdfRequest
+    /// seq pattern, never touching lastAction, erroring only on a blank
+    /// file id. Returns the request's seq.
+    pub fn request_cad(&mut self, file_id: String) -> Result<u32, JsValue> {
+        self.request_cad_core(&file_id)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Open (or refresh) the CAD drawing slot from the file-info lane
+    /// (`GET /api/file-info?fileId=…`): the version id the source lane
+    /// keys on and the name the chrome paints. The adopt IS the open
+    /// intent; a new version clears the bound preview. Returns 1 when
+    /// the document changed, 0 when identical.
+    pub fn apply_cad_info(&mut self, file_id: String, info_json: String) -> Result<u32, JsValue> {
+        self.apply_cad_info_core(&file_id, &info_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt one source-lane outcome for the open drawing (React's
+    /// DwgFreeViewer load states): `ready` (a presigned source url
+    /// resolved), `unavailable` (the action returned null), `error` (the
+    /// action threw). A response for a version other than the open
+    /// document's is a stale race and errors.
+    pub fn apply_cad_source(
+        &mut self,
+        file_version_id: String,
+        status: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_cad_source_core(&file_version_id, &status)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the drawing's save gate (the bridge's getCadCanSave lane):
+    /// keyed to the open file; another file's read is a stale race.
+    pub fn apply_cad_can_save(&mut self, file_id: String, allowed: bool) -> Result<u32, JsValue> {
+        self.apply_cad_can_save_core(&file_id, allowed)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt a versionless file-info resolution (the bridge's drawing
+    /// lane: the file React's mount would read `latestFileVersionId`
+    /// from carried none): the file page paints React's not-ready copy
+    /// ("This file is not ready to view yet") for this file until the
+    /// same file's file-info adopt names a version. No pane opens —
+    /// React mounts no viewer here — and the pending drawing request
+    /// the resolution answered is fulfilled. Returns 1 when the marker
+    /// changed, 0 when the file was already marked.
+    pub fn apply_cad_not_ready(&mut self, file_id: String) -> Result<u32, JsValue> {
+        self.apply_cad_not_ready_core(&file_id)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Bind one decoded preview raster (the bridge's asset-table entry)
+    /// to the open drawing: the paint emits the asset's image node,
+    /// aspect-fit into the viewport, and the loading label yields. A
+    /// bind for another version is a stale race and errors.
+    pub fn bind_cad_preview(
+        &mut self,
+        file_version_id: String,
+        asset_id: String,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, JsValue> {
+        self.bind_cad_preview_core(&file_version_id, &asset_id, width, height)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Close the open drawing pane (the pane's Close affordance, and the
+    /// shell's navigation paths as they land). The document's DATA stays
+    /// published (open=false) so a producer re-open shows the already
+    /// bound preview — never a blank slate.
+    pub fn close_cad(&mut self) -> TapOutcome {
+        if self.close_cad_core() {
+            self.last_action = "cad-close".to_string();
             self.outcome(1)
         } else {
             self.outcome(0)
@@ -7995,8 +8307,12 @@ impl AppInteractions {
         // pass, so no shape can mask covered text). The sidebar keeps its
         // chrome and rows beside the panel, like the React split view.
         let pdf_screen_open = self.pdf.as_ref().is_some_and(|pdf| pdf.open);
+        // CAD viewers parity: the drawing pane masks like the pdf pane
+        // (the clear-before-paint rule covers both panes — one pane is
+        // open at a time, the destinations-exclusive lifecycle).
+        let cad_screen_open = self.cad.as_ref().is_some_and(|cad| cad.open);
         for node in document.frame.nodes.iter() {
-            if pdf_screen_open && !matches!(node, SceneNode::Clear { .. }) {
+            if (pdf_screen_open || cad_screen_open) && !matches!(node, SceneNode::Clear { .. }) {
                 if self.spec.sidebar_width == 0.0 {
                     continue;
                 }
@@ -8306,6 +8622,10 @@ impl AppInteractions {
             share_invite_committed: None,
             pdf_request: None,
             pdf_seq: 0,
+            cad_request: None,
+            cad_seq: 0,
+            cad: None,
+            cad_not_ready: None,
             pins: Vec::new(),
             pins_shown: PINS_PAGE_SIZE,
             footer_more_rect: None,
@@ -8353,6 +8673,11 @@ impl AppInteractions {
             search_integration_slug: None,
             search_integrations: Vec::new(),
             search_scope_menu_open: false,
+            search_create_draft: None,
+            search_create_committed: None,
+            file_palette: None,
+            search_status_overlay: Vec::new(),
+            search_status_watch: None,
             pdf: None,
             pdf_scroll: 0.0,
             pdf_zoom: 1.0,
@@ -8707,6 +9032,56 @@ impl AppInteractions {
         results_json: &str,
     ) -> Result<u32, String> {
         self.apply_render_pages_core(file_version_id, results_json)
+    }
+
+    /// The cad request with plain error text, for the native tests.
+    pub fn request_cad_native(&mut self, file_id: &str) -> Result<u32, String> {
+        self.request_cad_core(file_id)
+    }
+
+    /// The cad file-info parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_cad_info_native(&mut self, file_id: &str, info_json: &str) -> Result<u32, String> {
+        self.apply_cad_info_core(file_id, info_json)
+    }
+
+    /// The cad source adopt with plain error text, for the native tests.
+    pub fn apply_cad_source_native(
+        &mut self,
+        file_version_id: &str,
+        status: &str,
+    ) -> Result<u32, String> {
+        self.apply_cad_source_core(file_version_id, status)
+    }
+
+    /// The cad canSave adopt with plain error text, for the native tests.
+    pub fn apply_cad_can_save_native(
+        &mut self,
+        file_id: &str,
+        allowed: bool,
+    ) -> Result<u32, String> {
+        self.apply_cad_can_save_core(file_id, allowed)
+    }
+
+    /// The cad not-ready adopt with plain error text, for the native tests.
+    pub fn apply_cad_not_ready_native(&mut self, file_id: &str) -> Result<u32, String> {
+        self.apply_cad_not_ready_core(file_id)
+    }
+
+    /// The cad preview bind with plain error text, for the native tests.
+    pub fn bind_cad_preview_native(
+        &mut self,
+        file_version_id: &str,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, String> {
+        self.bind_cad_preview_core(file_version_id, asset_id, width, height)
+    }
+
+    /// The cad close with a plain boolean, for the native tests.
+    pub fn close_cad_native(&mut self) -> bool {
+        self.close_cad_core()
     }
 
     /// The project detail parse with plain error text, for the native
@@ -10503,11 +10878,16 @@ impl AppInteractions {
             // same rule the fresh-scan adopt applies to stale
             // selections). A landing document also FULFILLS whatever
             // producer request was pending (the fetch pipeline it
-            // triggered is done).
+            // triggered is done) and closes the cad drawing pane — one
+            // file page carries one file area (the destinations-exclusive
+            // lifecycle; React mounts the current file's viewer).
             self.menu = None;
             self.row_menu = None;
             self.search_dialog = None;
             self.pdf_request = None;
+            if let Some(cad) = &mut self.cad {
+                cad.open = false;
+            }
             self.pdf = Some(next);
         }
         Ok(if changed { 1 } else { 0 })
@@ -10635,6 +11015,214 @@ impl AppInteractions {
         }
     }
 
+    // ── CAD viewers parity: the drawing pane's cores ────────────────────
+
+    /// The portable core behind `request_cad` (String errors). The
+    /// pdfRequest seq pattern: the seq is the state's monotonic counter,
+    /// deliberately NOT a selection key, so a re-tap of the same file
+    /// after a close retriggers the fetch. Never touches lastAction.
+    fn request_cad_core(&mut self, file_id: &str) -> Result<u32, String> {
+        let id = file_id.trim();
+        if id.is_empty() {
+            return Err("cad request needs a file id".to_string());
+        }
+        self.cad_seq += 1;
+        self.cad_request = Some(CadRequest {
+            file_id: id.to_string(),
+            seq: self.cad_seq,
+        });
+        Ok(self.cad_seq as u32)
+    }
+
+    /// The portable core behind `apply_cad_info` (String errors): the
+    /// file-info adopt IS the open intent (the pdf lane's rule). A new
+    /// version clears the bound preview (its raster belongs to the old
+    /// drawing); re-adopting the SAME version keeps it (the preview is
+    /// the cache the re-open shows).
+    fn apply_cad_info_core(&mut self, file_id: &str, info_json: &str) -> Result<u32, String> {
+        let parsed = parse_file_info(file_id, info_json)?;
+        // The file the not-ready marker named now has a version: the
+        // marker's whole premise is gone.
+        if self.cad_not_ready.as_deref() == Some(parsed.file_id.as_str()) {
+            self.cad_not_ready = None;
+        }
+        let same_document = matches!(
+            &self.cad,
+            Some(existing)
+                if existing.file_id == parsed.file_id
+                    && existing.file_version_id == parsed.file_version_id
+        );
+        let preview_kept = if same_document {
+            self.cad.as_ref().expect("checked above").preview.clone()
+        } else {
+            None
+        };
+        let next = CadDocument {
+            file_id: parsed.file_id,
+            file_name: parsed.file_name,
+            file_version_id: parsed.file_version_id,
+            open: true,
+            phase: CadPhase::Loading,
+            can_save: None,
+            preview: preview_kept,
+        };
+        let changed = match &self.cad {
+            Some(existing) => {
+                existing.file_id != next.file_id
+                    || existing.file_name != next.file_name
+                    || existing.file_version_id != next.file_version_id
+                    || !existing.open
+            }
+            None => true,
+        };
+        if changed {
+            // The surface switched: open menus and the chat's search
+            // dialog are the previous surface's transient state (the pdf
+            // adopt's rule). A landing document also FULFILLS whatever
+            // producer request was pending (the fetch pipeline it
+            // triggered is done) and closes the pdf pane — one file page
+            // carries one file area (the destinations-exclusive
+            // lifecycle; React mounts the current file's viewer).
+            self.menu = None;
+            self.row_menu = None;
+            self.search_dialog = None;
+            self.cad_request = None;
+            if let Some(pdf) = &mut self.pdf {
+                pdf.open = false;
+            }
+            self.cad = Some(next);
+        }
+        Ok(if changed { 1 } else { 0 })
+    }
+
+    /// The portable core behind `apply_cad_source` (String errors): the
+    /// source response carries React's DwgFreeViewer load state — a
+    /// presigned url resolved (`ready`), a null one (`unavailable`), a
+    /// thrown fetch (`error`). Keyed to the open document's version: a
+    /// response for another version is a stale race and errors.
+    fn apply_cad_source_core(
+        &mut self,
+        file_version_id: &str,
+        status: &str,
+    ) -> Result<u32, String> {
+        let document = self
+            .cad
+            .as_mut()
+            .ok_or_else(|| "a cad source response arrived with no open cad document".to_string())?;
+        if document.file_version_id != file_version_id.trim() {
+            return Err(format!(
+                "the cad source response is for a different file version (open {}, response {})",
+                document.file_version_id,
+                file_version_id.trim()
+            ));
+        }
+        let phase = match status.trim() {
+            "ready" => CadPhase::Ready,
+            "unavailable" => CadPhase::Unavailable,
+            "error" => CadPhase::Error,
+            other => return Err(format!("unknown cad source status: {other}")),
+        };
+        if document.phase == phase {
+            return Ok(0);
+        }
+        document.phase = phase;
+        Ok(1)
+    }
+
+    /// The portable core behind `apply_cad_can_save` (String errors): the
+    /// read keys to the open file (getCadCanSaveAction is fileId-shaped);
+    /// another file's read is a stale race and errors.
+    fn apply_cad_can_save_core(&mut self, file_id: &str, allowed: bool) -> Result<u32, String> {
+        let document = self
+            .cad
+            .as_mut()
+            .ok_or_else(|| "a cad canSave read arrived with no open cad document".to_string())?;
+        if document.file_id != file_id.trim() {
+            return Err(format!(
+                "the cad canSave read is for a different file (open {}, read {})",
+                document.file_id,
+                file_id.trim()
+            ));
+        }
+        if document.can_save == Some(allowed) {
+            return Ok(0);
+        }
+        document.can_save = Some(allowed);
+        Ok(1)
+    }
+
+    /// The portable core behind `apply_cad_not_ready` (String errors):
+    /// the marker is file-id-keyed; a blank id is a protocol error like
+    /// the request's own rule. The pending drawing request the
+    /// resolution answered is fulfilled (the landing adopt's rule); the
+    /// document slot is untouched (React mounts no viewer here).
+    fn apply_cad_not_ready_core(&mut self, file_id: &str) -> Result<u32, String> {
+        let file_id = file_id.trim();
+        if file_id.is_empty() {
+            return Err("a cad not-ready adopt requires the file id it resolved".to_string());
+        }
+        if self.cad_not_ready.as_deref() == Some(file_id) {
+            return Ok(0);
+        }
+        self.cad_not_ready = Some(file_id.to_string());
+        self.cad_request = None;
+        Ok(1)
+    }
+
+    /// The portable core behind `bind_cad_preview` (String errors): the
+    /// pdf bind's guards — a non-blank asset id, positive finite decoded
+    /// dimensions, and the open document's version key. A rebind
+    /// replaces the raster (a decode retry's own asset).
+    fn bind_cad_preview_core(
+        &mut self,
+        file_version_id: &str,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, String> {
+        let asset_id = asset_id.trim();
+        if asset_id.is_empty() {
+            return Err("a preview bind requires its asset id".to_string());
+        }
+        if !(width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0) {
+            return Err("a preview bind requires positive finite dimensions".to_string());
+        }
+        let document = self
+            .cad
+            .as_mut()
+            .ok_or_else(|| "a preview bind arrived with no open cad document".to_string())?;
+        if document.file_version_id != file_version_id.trim() {
+            return Err(format!(
+                "a preview bind is for a different file version (open {}, bind {})",
+                document.file_version_id,
+                file_version_id.trim()
+            ));
+        }
+        let preview = CadPreview {
+            asset_id: asset_id.to_string(),
+            width,
+            height,
+        };
+        if document.preview.as_ref() == Some(&preview) {
+            return Ok(0);
+        }
+        document.preview = Some(preview);
+        Ok(1)
+    }
+
+    /// The portable core behind `close_cad` (a plain boolean). The
+    /// document's DATA stays published (the pdf lane's render-cache
+    /// rule) so a producer re-open shows the already bound preview.
+    fn close_cad_core(&mut self) -> bool {
+        match &mut self.cad {
+            Some(cad) if cad.open => {
+                cad.open = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The open pane's full-bleed panel rect (the geometry that needs no
     /// measurement): desktop takes the main column beside the sidebar
     /// (the React split view), mobile the whole frame.
@@ -10653,6 +11241,67 @@ impl AppInteractions {
             )
         } else {
             (0.0, 0.0, frame_w, frame_h)
+        })
+    }
+
+    /// The open drawing pane's full-bleed panel rect (the pdf lane's
+    /// geometry, read off the cad document).
+    fn cad_panel_rect(&self) -> Option<(f64, f64, f64, f64)> {
+        let cad = self.cad.as_ref()?;
+        if !cad.open {
+            return None;
+        }
+        let (frame_w, frame_h) = (self.spec.width, self.spec.height);
+        Some(if self.spec.sidebar_width > 0.0 {
+            (
+                self.spec.sidebar_width,
+                0.0,
+                frame_w - self.spec.sidebar_width,
+                frame_h,
+            )
+        } else {
+            (0.0, 0.0, frame_w, frame_h)
+        })
+    }
+
+    /// The open drawing pane's shared layout (the paint and the tap
+    /// hit-testing's one source): the full-bleed panel rect and the
+    /// header's action rects — the canSave-gated Save (the React xs
+    /// button, the row's rightmost action like React's headerActions)
+    /// and the Close control left of it (the tab strip's X side), 8px
+    /// apart (the pdf lane's action gap).
+    fn cad_layout(&self) -> Option<CadLayout> {
+        let (panel_x, panel_y, panel_w, panel_h) = self.cad_panel_rect()?;
+        let _ = panel_h;
+        let save_granted = self
+            .cad
+            .as_ref()
+            .is_some_and(|cad| cad.can_save == Some(true));
+        let action_y = panel_y + (CAD_HEADER_H - CAD_BUTTON_H) / 2.0;
+        let save = if save_granted {
+            Some((
+                panel_x + panel_w - CAD_HEADER_INSET - CAD_SAVE_W,
+                action_y,
+                CAD_SAVE_W,
+                CAD_BUTTON_H,
+            ))
+        } else {
+            None
+        };
+        let close_right_edge = match &save {
+            Some(save) => save.0 - CAD_ACTION_GAP,
+            None => panel_x + panel_w - CAD_HEADER_INSET,
+        };
+        let close = (
+            close_right_edge - CAD_CLOSE_W,
+            action_y,
+            CAD_CLOSE_W,
+            CAD_BUTTON_H,
+        );
+        Some(CadLayout {
+            panel: (panel_x, panel_y, panel_w, panel_h),
+            save,
+            close,
         })
     }
 
@@ -12681,21 +13330,27 @@ impl AppInteractions {
     /// default — and the fetch trigger carries the uploads slug for the
     /// bridge's resolve lane.
     /// The OPEN dispatch's viewer entry (the PDF lane's producer notes):
-    /// a PDF-like file's open fires request_pdf ONCE per open (the seq
-    /// models open→Close→re-open — every open bumps it), the surface
-    /// never throwing on a valid id; a non-PDF id would fetch file-info
-    /// and fail at render-pages, so only application/pdf dispatches —
-    /// React's viewer routing matched.
+    /// a viewer-mountable file's open fires its request ONCE per open
+    /// (the seq models open→Close→re-open — every open bumps it), the
+    /// surface never throwing on a valid id; a non-viewable id would
+    /// fetch file-info and fail at the viewer lane, so only the mimes
+    /// React's own viewer routing matches dispatch: application/pdf the
+    /// PDF lane, CAD mimes (`application/acad`, `image/vnd.dxf` —
+    /// React's mimeInfo isCad) the CAD drawing lane.
     fn dispatch_viewer_entry(&mut self, entry: &DriveRow) {
-        let is_pdf = entry
+        let mime = entry
             .mime_type
             .as_deref()
-            .map(|mime| mime.trim().eq_ignore_ascii_case("application/pdf"))
-            .unwrap_or(false);
-        if !is_pdf {
-            return;
+            .map(|mime| mime.trim().to_ascii_lowercase());
+        match mime.as_deref() {
+            Some("application/pdf") => {
+                let _ = self.request_pdf_core(&entry.id);
+            }
+            Some("application/acad") | Some("image/vnd.dxf") => {
+                let _ = self.request_cad_core(&entry.id);
+            }
+            _ => {}
         }
-        let _ = self.request_pdf_core(&entry.id);
     }
 
     /// Open one search hit (React's suggestion selection): a file opens
@@ -13448,22 +14103,22 @@ impl AppInteractions {
                             return;
                         }
                         // Drive slice 1: the file page's rows answer the
-                        // viewer entry's tap — the PDF lane's producer call
-                        // (request_pdf publishes pdfRequest and never touches
-                        // lastAction; the entry keeps the drive area's own
-                        // observable). The field rows and the slots beyond
-                        // the painted rows are dead.
+                        // viewer entry's tap — the mime-matched viewer
+                        // request (request_pdf/request_cad publish their
+                        // request keys and never touch lastAction; the
+                        // entry keeps the drive area's own observable).
+                        // The field rows and the slots beyond the painted
+                        // rows are dead.
                         if self.drive_screen && self.drive_file.is_some() {
                             let rows = self.drive_file_page_rows();
                             if let Some(text) = rows.get(row as usize) {
                                 if text == DRIVE_VIEWER_ENTRY_LABEL {
-                                    let file_id = self
-                                        .drive_file
-                                        .as_ref()
-                                        .map(|file| file.id.clone())
-                                        .unwrap_or_default();
-                                    self.last_action = format!("drive-viewer-entry:{file_id}");
-                                    let _ = self.request_pdf_core(&file_id);
+                                    let file = self.drive_file.clone();
+                                    if let Some(file) = file {
+                                        self.last_action =
+                                            format!("drive-viewer-entry:{}", file.id);
+                                        self.dispatch_viewer_entry(&file);
+                                    }
                                 }
                             }
                             return;
@@ -15422,6 +16077,12 @@ impl AppInteractions {
         if !mime_is_context_ready(category) {
             return vec!["This file is not ready to view yet".to_string()];
         }
+        // The viewer lane's versionless resolution (the CAD lane's
+        // not-ready adopt): React's mount else-branch — the file area
+        // carries the copy alone, no viewer affordance.
+        if self.cad_not_ready.as_deref() == Some(file.id.as_str()) {
+            return vec!["This file is not ready to view yet".to_string()];
+        }
         let mut rows = vec![drive_mime_type_name(
             file.mime_type.as_deref().unwrap_or(""),
         )];
@@ -15536,6 +16197,187 @@ impl AppInteractions {
 
     fn overlay_nodes(&mut self) -> Vec<SceneNode> {
         let mut nodes: Vec<SceneNode> = Vec::new();
+
+        // CAD viewers parity: the open drawing pane replaces the chat
+        // overlays wholesale (the pdf pane's rule — the pane is the
+        // surface now, and the chat's transient overlays return when the
+        // pane closes). Painted before the pdf pane so the two never
+        // interleave when both carry data: the pdf pane owns the frame
+        // whenever it is open (the destinations-exclusive lifecycle keeps
+        // one pane open).
+        if let Some(layout) = self.cad_layout() {
+            let cad = self
+                .cad
+                .as_ref()
+                .expect("layout implies the document")
+                .clone();
+            let (px, py, pw, ph) = layout.panel;
+            // The pane surface: the React FileViewerContainer's own
+            // bg-background — full-bleed, square corners, no floating
+            // shadow (the pane docks; it does not float).
+            nodes.push(SceneNode::Rect {
+                x: px,
+                y: py,
+                width: pw,
+                height: ph,
+                color_rgba: COLOR_WHITE,
+                z_index: Z_OVERLAY,
+            });
+            // The header band's border-b (the React header's own border).
+            nodes.push(SceneNode::Rect {
+                x: px,
+                y: py + CAD_HEADER_H,
+                width: pw,
+                height: 1.0,
+                color_rgba: COLOR_BORDER,
+                z_index: Z_OVERLAY + 1,
+            });
+            // The name: the React header's text-xs label at the left,
+            // truncating before the actions.
+            let name_max =
+                (layout.close.0 - CAD_ACTION_GAP) - (px + CAD_HEADER_INSET) - CAD_HEADER_INSET;
+            nodes.push(text_node(
+                cad.file_name.as_deref().unwrap_or("Drawing"),
+                px + CAD_HEADER_INSET,
+                py + (CAD_HEADER_H - 17.0) / 2.0,
+                12.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 4,
+                Some(name_max),
+            ));
+            // The actions at the right: the canSave-gated Save in React's
+            // clean disabled state (the shell cannot edit the drawing, so
+            // dirty stays false — the outline variant's disabled look:
+            // the surface-disabled wash, the transparent border, the
+            // text-disabled label), then the Close control left of it.
+            if let Some(save) = layout.save {
+                let (bx, by, bw, bh) = save;
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    6.0,
+                    COLOR_SAVE_DISABLED_WASH,
+                    COLOR_SAVE_DISABLED_WASH,
+                    0.0,
+                    Z_OVERLAY + 3,
+                ));
+                nodes.push(centered_text(
+                    "Save",
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    14.0,
+                    COLOR_MUTED,
+                    Z_OVERLAY + 4,
+                ));
+            }
+            {
+                let (bx, by, bw, bh) = layout.close;
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 3,
+                ));
+                nodes.push(centered_text(
+                    "Close",
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 4,
+                ));
+            }
+            // The viewport: bg-background (the pane's white), px-0 with
+            // the pt-[35px] top inset — the DwgFreeViewer's own
+            // viewportClassName. The phase paints the content.
+            let viewport = (px, py + CAD_VIEWPORT_TOP, pw, ph - CAD_VIEWPORT_TOP);
+            match cad.phase {
+                CadPhase::Loading => {
+                    // React's FileViewerLoading covers the viewport with
+                    // the drafting-sheet loader and its text-sm muted
+                    // shimmer label; the shell paints the label (the
+                    // brandmark/scan animation is the icon-asset lane's
+                    // gap, documented like the other glyph deviations).
+                    let (vx, vy, vw, vh) = viewport;
+                    nodes.push(centered_text(
+                        "Loading drawing…",
+                        vx,
+                        vy,
+                        vw,
+                        vh,
+                        14.0,
+                        COLOR_MUTED,
+                        Z_OVERLAY + 5,
+                    ));
+                }
+                CadPhase::Ready => {
+                    // The drawing's own embedded preview, aspect-fit and
+                    // centered in the viewport (the pdf rasters' fit
+                    // rule). A ready pane without a preview paints the
+                    // empty viewport (the DXF case — reported).
+                    if let Some(preview) = &cad.preview {
+                        let (vx, vy, vw, vh) = viewport;
+                        let scale = (vw / preview.width).min(vh / preview.height);
+                        let (dw, dh) = (preview.width * scale, preview.height * scale);
+                        nodes.push(SceneNode::Image {
+                            image_id: preview.asset_id.clone(),
+                            x: vx + (vw - dw) / 2.0,
+                            y: vy + (vh - dh) / 2.0,
+                            width: dw,
+                            height: dh,
+                            z_index: Z_OVERLAY + 4,
+                        });
+                    }
+                }
+                CadPhase::Unavailable | CadPhase::Error => {
+                    // React's load-state copy: the centered max-w-md
+                    // block — the WarningCircle duotone, the unavailable
+                    // headline, the state's own sub copy (space-y-3).
+                    // The shell paints the text pair centered (the icon
+                    // is the documented glyph gap; without it the pair
+                    // centers as one block).
+                    let (vx, vy, vw, vh) = viewport;
+                    let sub = match cad.phase {
+                        CadPhase::Unavailable => "Could not load this drawing for viewing.",
+                        _ => "An unexpected error stopped us from opening this DWG.",
+                    };
+                    let block_h = 20.0 + 12.0 + 20.0;
+                    let block_top = vy + (vh - block_h) / 2.0;
+                    nodes.push(centered_text(
+                        "This drawing is unavailable",
+                        vx,
+                        block_top,
+                        vw,
+                        20.0,
+                        14.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 5,
+                    ));
+                    nodes.push(centered_text(
+                        sub,
+                        vx,
+                        block_top + 32.0,
+                        vw,
+                        20.0,
+                        14.0,
+                        COLOR_MUTED,
+                        Z_OVERLAY + 5,
+                    ));
+                }
+            }
+            return nodes;
+        }
 
         // PDF phase 3 (Lane A): the open pages panel replaces the chat
         // overlays wholesale — the panel is the surface now, and the
@@ -20007,6 +20849,13 @@ impl AppInteractions {
         if self.search_screen && self.spec.name == "desktop" {
             nodes.extend(self.search_overlay_nodes());
         }
+
+        // Global-search second pass: the ⌘K palette paints over ANY surface
+        // (React's dialog hosts app-wide; the shortcut works on every
+        // route).
+        if self.file_palette.is_some() {
+            nodes.extend(self.palette_overlay_nodes());
+        }
         // Round 20 (LPM-11): the queued-list panel — REACT-DERIVED (the
         // Figma-first call is documented in the tests and the PR body:
         // no compiled frame region exists for it): a card floating above
@@ -22387,9 +23236,26 @@ const SEARCH_COL_ACTIONS_ZONE: (f64, f64) = (1840.0, 1896.0);
 /// The selection bar (React's FileSelectionBar) replaces the header's
 /// action-bar band while rows are selected.
 const SEARCH_SELECTION_BAR: (f64, f64, f64, f64) = (296.0, 96.0, 1580.0, 48.0);
+/// The persistent action-bar band's controls (React's actionBar on the
+/// unscoped page: the Add files button, Create folder, Start session).
+const SEARCH_BAND_ADD_FILES: (f64, f64, f64, f64) = (296.0, 96.0, 104.0, 40.0);
+const SEARCH_BAND_CREATE: (f64, f64, f64, f64) = (408.0, 96.0, 124.0, 40.0);
+const SEARCH_BAND_START: (f64, f64, f64, f64) = (540.0, 96.0, 116.0, 40.0);
+/// The ⌘K palette's card (React's DialogContent sm:max-w-xl, centered).
+const PALETTE_CARD: (f64, f64, f64) = (672.0, 244.0, 576.0);
+const PALETTE_INPUT_H: f64 = 48.0;
+const PALETTE_ROW_H: f64 = 44.0;
+/// React's CommandList max-h-[60vh] at the 1080 frame: the painted list's
+/// row capacity.
+const PALETTE_ROW_CAPACITY: usize = 8;
 
 /// The overlay z-band the page paints in (Z_OVERLAY + 300..).
 const SEARCH_Z_BASE: i64 = 300;
+
+/// React's performSearch page size (`limit: '20'`).
+const SEARCH_PAGE_SIZE_RESULTS: u32 = 20;
+/// React's FileSearchBar suggestions limit (`limit: '10'`).
+const SEARCH_PAGE_SIZE_TYPEAHEAD: u32 = 10;
 
 /// mimeTypeToFileType (packages/integrations/src/client/client-utils.ts):
 /// the display name a MIME renders as. Unknown MIMEs render as themselves.
@@ -22717,6 +23583,7 @@ fn search_absolute_stamp(iso: &str) -> String {
 }
 
 // ── Global-search parity: the /search page's state machine ──────────────────
+#[wasm_bindgen]
 impl AppInteractions {
     /// Open the /search results page with a seeded query (React's
     /// `/search?q=…` contract; the bridge consumes the Drive slice's
@@ -22775,6 +23642,7 @@ impl AppInteractions {
         self.search_bar_filters_open = false;
         self.search_row_menu = None;
         self.search_bar_confirm = false;
+        self.search_status_watch = None;
         if self.search_rename.is_some() {
             self.search_rename = None;
         }
@@ -22809,6 +23677,10 @@ impl AppInteractions {
         self.search_bar_open = false;
         self.search_integration_slug = None;
         self.search_scope_menu_open = false;
+        self.search_create_draft = None;
+        self.search_create_committed = None;
+        self.search_status_overlay.clear();
+        self.search_status_watch = None;
     }
 
     /// Whether React's performSearch would call the API at all: a trimmed
@@ -22844,6 +23716,7 @@ impl AppInteractions {
             file_types: self.search_file_type_mimes().join(","),
             statuses: self.search_statuses.join(","),
             integration_id: self.search_resolved_integration_id(),
+            limit: SEARCH_PAGE_SIZE_RESULTS,
             offset,
             append,
             seq: self.search_seq,
@@ -22853,6 +23726,9 @@ impl AppInteractions {
         } else {
             self.search_loading = true;
             self.search_loading_more = false;
+            // The replace path re-runs the page: the watch's scope follows
+            // once the rows land (the apply publishes it).
+            self.publish_search_status_watch();
         }
     }
 
@@ -22873,6 +23749,7 @@ impl AppInteractions {
             file_types: String::new(),
             statuses: String::new(),
             integration_id: None,
+            limit: SEARCH_PAGE_SIZE_TYPEAHEAD,
             offset: 0,
             append: false,
             seq: self.search_suggestions_seq,
@@ -23235,7 +24112,7 @@ impl AppInteractions {
     /// The select-all checkbox's state over the selectable rows in view:
     /// React's `boolean | 'indeterminate'` as "all" / "indeterminate" /
     /// "none".
-    pub fn search_select_all_state(&self) -> &'static str {
+    fn search_select_all_state(&self) -> &'static str {
         let selectable: Vec<&SearchHit> = self
             .search_rows
             .iter()
@@ -23292,6 +24169,356 @@ impl AppInteractions {
     }
 }
 
+#[wasm_bindgen]
+impl AppInteractions {
+    /// The ⌘K chord's toggle (React's GlobalSearchShortcut): the palette
+    /// opens over any surface with a fresh query and results (React's
+    /// reopen-reset rule); the chord again closes it.
+    pub fn toggle_file_palette(&mut self) -> bool {
+        if let Some(palette) = self.file_palette.as_mut() {
+            if palette.query.trim().is_empty() && palette.rows.is_empty() {
+                // An untouched palette's close is the toggle's only effect.
+            }
+            self.file_palette = None;
+            self.last_action = "file-palette-close".to_string();
+            return true;
+        }
+        self.file_palette = Some(FilePalette {
+            query: String::new(),
+            rows: Vec::new(),
+            cursor: None,
+            request: None,
+            seq: 0,
+            applied_query: String::new(),
+            open_session: None,
+        });
+        self.last_action = "file-palette-open".to_string();
+        true
+    }
+
+    /// Whether the palette's field owns the hidden input (the glue's focus
+    /// routing).
+    pub fn file_palette_open(&self) -> bool {
+        self.file_palette.is_some()
+    }
+
+    /// A failed or non-ok palette fetch: React's catch clears the results
+    /// for the query, ending the Searching… state ("No files found.").
+    pub fn palette_fetch_failed(&mut self) -> bool {
+        let Some(palette) = self.file_palette.as_mut() else {
+            return false;
+        };
+        if palette.request.is_none() {
+            return false;
+        }
+        palette.rows.clear();
+        palette.cursor = None;
+        palette.applied_query = palette.query.trim().to_string();
+        palette.request = None;
+        true
+    }
+
+    /// Move the palette's keyboard highlight (React's cmdk rules: down
+    /// clamps at the last row, up from the first clears).
+    pub fn move_palette_cursor(&mut self, delta: i64) -> bool {
+        let Some(palette) = self.file_palette.as_mut() else {
+            return false;
+        };
+        if palette.rows.is_empty() {
+            return false;
+        }
+        let count = palette.rows.len() as i64;
+        let next = match palette.cursor {
+            Some(current) if delta > 0 => (current as i64 + delta).min(count - 1) as usize,
+            Some(current) if delta < 0 => {
+                if current as i64 + delta < 0 {
+                    return palette.cursor.take().is_some();
+                }
+                (current as i64 + delta) as usize
+            }
+            Some(current) => current,
+            None if delta > 0 => 0,
+            None => return false,
+        };
+        let changed = palette.cursor != Some(next);
+        palette.cursor = Some(next);
+        changed
+    }
+
+    /// Adopt the palette's results (React's CommandList): the rows land
+    /// with their producing query (React's isSearching guard), the cursor
+    /// resets, the pending request clears. Returns the adopted count.
+    pub fn apply_palette_results(
+        &mut self,
+        results_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_palette_results_core(&results_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// The parse with plain error text, for the native error-path tests.
+    pub fn apply_palette_results_native(
+        &mut self,
+        results_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_palette_results_core(results_json, now_ms)
+    }
+
+    fn apply_palette_results_core(
+        &mut self,
+        results_json: &str,
+        _now_ms: f64,
+    ) -> Result<u32, String> {
+        let value: Value =
+            serde_json::from_str(results_json).map_err(|err| format!("palette envelope: {err}"))?;
+        let files = value
+            .get("files")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "palette envelope carries no files array".to_string())?;
+        let mut rows = Vec::with_capacity(files.len());
+        for file in files {
+            if let Some(hit) = parse_search_row(file) {
+                rows.push(hit);
+            }
+        }
+        let adopted = rows.len() as u32;
+        let Some(palette) = self.file_palette.as_mut() else {
+            return Ok(0);
+        };
+        palette.rows = rows;
+        palette.cursor = None;
+        palette.applied_query = palette.query.trim().to_string();
+        palette.request = None;
+        Ok(adopted)
+    }
+
+    /// Open one palette hit (React's openFile): the dialog closes, then a
+    /// chat upload opens the originating session and a Drive hit opens the
+    /// drive file page — the merged tree's own open path.
+    fn open_palette_hit(&mut self, index: usize) -> Option<String> {
+        let hit = self.file_palette.as_ref()?.rows.get(index)?.clone();
+        self.file_palette = None;
+        if let Some(session_id) = &hit.session_id {
+            self.search_open_session = Some((session_id.clone(), self.search_seq + 1));
+            self.search_screen = false;
+            self.search_bar_open = false;
+            self.file_palette = None;
+            return Some(format!("palette-open:{}", hit.id));
+        }
+        self.file_palette = None;
+        let row = drive_row_from_search_hit(&hit);
+        self.open_drive_hit(row);
+        Some(format!("palette-open:{}", hit.id))
+    }
+
+    /// The selection bar's Move (React's moveSelection): the allowed-items
+    /// policy — the picker carries whichever selected rows allow the move;
+    /// the rest are skipped.
+    pub fn move_search_selection(&mut self) -> bool {
+        if !self.search_screen || self.search_selected.is_empty() {
+            return false;
+        }
+        let movable: Vec<String> = self
+            .search_selected
+            .iter()
+            .filter(|id| {
+                self.search_rows
+                    .iter()
+                    .find(|row| &row.id == *id)
+                    .map(|row| row.manageable(&self.personal_uploads_folder_id))
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
+        if movable.is_empty() {
+            return false;
+        }
+        self.open_move_picker_ids(movable);
+        true
+    }
+
+    /// Adopt one file.status envelope (the /api/files/watch SSE): the
+    /// last-writer-wins merge keeps the lexicographically newer updatedAt
+    /// per operation, and the owning row's status re-derives live.
+    /// Returns whether any row's status changed.
+    pub fn apply_search_status_envelope(&mut self, envelope_json: String) -> Result<u32, JsValue> {
+        self.apply_search_status_envelope_core(&envelope_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// The parse with plain error text, for the native error-path tests.
+    pub fn apply_search_status_envelope_native(
+        &mut self,
+        envelope_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_search_status_envelope_core(envelope_json)
+    }
+
+    fn apply_search_status_envelope_core(&mut self, envelope_json: &str) -> Result<u32, String> {
+        let value: Value =
+            serde_json::from_str(envelope_json).map_err(|err| format!("status envelope: {err}"))?;
+        let file_id = value
+            .get("fileId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "the envelope carries no fileId".to_string())?
+            .to_string();
+        let operations = value
+            .get("operations")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "the envelope carries no operations".to_string())?;
+        let mut changed = 0u32;
+        for operation in operations {
+            let name = operation
+                .get("operation")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let status = operation
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let updated_at = operation
+                .get("updatedAt")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if name.is_empty() || status.is_empty() || updated_at.is_empty() {
+                continue;
+            }
+            let message = operation
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let existing = self
+                .search_status_overlay
+                .iter()
+                .find(|(id, op, _, _, _)| id == &file_id && op == name);
+            match existing {
+                Some((_, _, _, _, current)) if current.as_str() >= updated_at => {
+                    // The stored state is the later writer (React's
+                    // last-writer-wins token).
+                }
+                Some(_) => {
+                    if let Some(position) = self
+                        .search_status_overlay
+                        .iter()
+                        .position(|(id, op, _, _, _)| id == &file_id && op == name)
+                    {
+                        self.search_status_overlay[position].2 = status.to_string();
+                        self.search_status_overlay[position].3 = message.clone();
+                        self.search_status_overlay[position].4 = updated_at.to_string();
+                        changed += 1;
+                    }
+                }
+                None => {
+                    self.search_status_overlay.push((
+                        file_id.clone(),
+                        name.to_string(),
+                        status.to_string(),
+                        message,
+                        updated_at.to_string(),
+                    ));
+                    changed += 1;
+                }
+            }
+        }
+        if changed > 0 {
+            self.rederive_search_row_statuses();
+        }
+        Ok(changed)
+    }
+
+    /// Re-derive every overlaid row's status (the provider's render-time
+    /// derivation: the effective operations are the snapshot's own, with
+    /// the live overlay's newer entries replacing them per operation).
+    fn rederive_search_row_statuses(&mut self) {
+        let overlay = self.search_status_overlay.clone();
+        for row in &mut self.search_rows {
+            let Some((_, _, overlay_status, overlay_message, overlay_at)) = overlay
+                .iter()
+                .find(|(id, op, _, _, _)| id == &row.id && op == "ProcessChunksV2")
+            else {
+                continue;
+            };
+            let snapshot_newer = row
+                .snapshot_op
+                .as_ref()
+                .map(|(_, at)| at.as_str() >= overlay_at.as_str())
+                .unwrap_or(false);
+            let effective_status = if snapshot_newer {
+                row.snapshot_op.as_ref().map(|(status, _)| status.clone())
+            } else {
+                Some(overlay_status.clone())
+            };
+            let operations: Vec<(String, Option<String>)> = effective_status
+                .map(|status| vec![(status, overlay_message.clone())])
+                .unwrap_or_default();
+            let (status, label) =
+                search_row_status(&row.kind, &row.mime_type, &operations, row.indexed_snapshot);
+            row.status = status;
+            row.status_label = label;
+        }
+    }
+
+    /// React's reconcileOverrides over the fresh snapshot: a real
+    /// (server-derived) overlay drops when the snapshot's own state has
+    /// caught up — the snapshot's status rank at or above the overlay's,
+    /// and a FAILED overlay falls to a non-terminal snapshot only when the
+    /// snapshot's timestamp is newer (the pipeline-restart rule).
+    fn reconcile_search_status_overlay(&mut self) {
+        if self.search_status_overlay.is_empty() {
+            return;
+        }
+        let rank = |status: &str| match status {
+            "REQUESTED" => 0,
+            "RUNNING" => 1,
+            "READY" | "FAILED" => 2,
+            _ => -1,
+        };
+        let snapshots: Vec<(String, Option<(String, String)>)> = self
+            .search_rows
+            .iter()
+            .map(|row| (row.id.clone(), row.snapshot_op.clone()))
+            .collect();
+        self.search_status_overlay
+            .retain(|(id, op, status, _, updated_at)| {
+                let Some((_, snapshot_op)) = snapshots.iter().find(|(sid, _)| sid == id) else {
+                    // The row left the page: its overlay has nothing to serve.
+                    return false;
+                };
+                if op != "ProcessChunksV2" {
+                    return true;
+                }
+                let Some((snapshot_status, snapshot_at)) = snapshot_op else {
+                    return true;
+                };
+                // The snapshot wins at or above the overlay's rank; a FAILED
+                // overlay falls to a non-terminal snapshot only when the
+                // snapshot's timestamp is newer (the restart rule).
+                !(rank(snapshot_status) >= rank(status)
+                    && !(rank(status) == 2
+                        && rank(snapshot_status) < 2
+                        && snapshot_at.as_str() <= updated_at.as_str()))
+            });
+    }
+
+    /// The watch's subscription key over the visible rows (React's
+    /// getFileStatusSubscriptionIds with the search page's null folder):
+    /// the visible ids, deduped, sorted, comma-joined. Published so the
+    /// bridge opens the SSE on it; a contract change republishes.
+    fn publish_search_status_watch(&mut self) {
+        if !self.search_screen || self.search_rows.is_empty() {
+            self.search_status_watch = None;
+            return;
+        }
+        let mut ids: Vec<String> = self.search_rows.iter().map(|row| row.id.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        let key = ids.join(",");
+        self.search_status_watch = Some(key);
+    }
+}
+
 impl SearchHit {
     /// React's isDriveFileSelectable with the provider's own
     /// selectableFileTypes (['DOCUMENT', 'FOLDER']): every stored row
@@ -23301,6 +24528,7 @@ impl SearchHit {
     }
 }
 
+#[wasm_bindgen]
 impl AppInteractions {
     /// Adopt one /api/files/search response (React's performSearch
     /// continuation). The pending request decides replace-vs-append
@@ -23365,6 +24593,8 @@ impl AppInteractions {
         self.search_loading = false;
         self.search_loading_more = false;
         self.search_request = None;
+        self.reconcile_search_status_overlay();
+        self.publish_search_status_watch();
 
         // The sentinel: React's IntersectionObserver fires whenever the
         // loader row is in view and no load is running. The shell's fixed
@@ -23445,7 +24675,12 @@ impl AppInteractions {
             self.search_bar_open = false;
             return format!("search-suggestion-open:{}", hit.id);
         }
-        self.search_open_hit = Some((hit.id.clone(), hit.kind.clone(), self.search_seq + 1));
+        self.search_open_hit = None;
+        let row = drive_row_from_search_hit(hit);
+        self.open_drive_hit(row);
+        self.search_screen = false;
+        self.search_bar_open = false;
+        self.search_row_menu = None;
         format!("search-hit-open:{}", hit.id)
     }
 
@@ -23552,11 +24787,17 @@ impl AppInteractions {
         if can_manage {
             options.push(("Rename".to_string(), true));
         }
+        if can_manage {
+            options.push(("Move".to_string(), true));
+        }
         if can_open && row.session_id.is_none() {
             options.push(("Start session".to_string(), true));
         }
         if let Some(action) = search_index_action(row) {
             options.push((action.to_string(), true));
+        }
+        if can_manage {
+            options.push(("Permissions".to_string(), true));
         }
         if can_manage {
             options.push(("Delete".to_string(), true));
@@ -23589,6 +24830,22 @@ impl AppInteractions {
                 }
                 self.search_row_menu = None;
                 self.last_action = "search-rename-open".to_string();
+            }
+            "Move" => {
+                self.search_row_menu = None;
+                self.open_move_picker(file_id);
+                self.last_action = "search-move-open".to_string();
+            }
+            "Permissions" => {
+                let is_folder = self
+                    .search_rows
+                    .iter()
+                    .find(|row| row.id == file_id)
+                    .map(|row| row.kind == "directory")
+                    .unwrap_or(false);
+                self.search_row_menu = None;
+                self.open_share_panel(file_id.clone(), is_folder);
+                self.last_action = "search-share-open".to_string();
             }
             "Delete" => {
                 if let Some(menu) = self.search_row_menu.as_mut() {
@@ -23713,7 +24970,7 @@ fn parse_search_row(file: &Value) -> Option<SearchHit> {
     // code says the file itself is unreadable shows the unopenable X;
     // everything else openable is ready, with the indexing sub-state when
     // the badge applies.
-    let operations: Vec<(String, Option<String>)> = file
+    let operations: Vec<(String, Option<String>, String)> = file
         .get("indexing")
         .and_then(|indexing| indexing.get("operations"))
         .and_then(Value::as_array)
@@ -23729,7 +24986,12 @@ fn parse_search_row(file: &Value) -> Option<SearchHit> {
                         .get("message")
                         .and_then(Value::as_str)
                         .map(str::to_string);
-                    Some((status, message))
+                    let updated_at = operation
+                        .get("updatedAt")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    Some((status, message, updated_at))
                 })
                 .collect()
         })
@@ -23740,7 +25002,11 @@ fn parse_search_row(file: &Value) -> Option<SearchHit> {
         .and_then(Value::as_array)
         .map(|members| members.iter().any(|m| m.as_str() == Some("CHUNK_V2")))
         .unwrap_or(false);
-    let (status, status_label) = search_row_status(&kind, &mime_type, &operations, indexed);
+    let status_ops: Vec<(String, Option<String>)> = operations
+        .iter()
+        .map(|(status, message, _)| (status.clone(), message.clone()))
+        .collect();
+    let (status, status_label) = search_row_status(&kind, &mime_type, &status_ops, indexed);
 
     Some(SearchHit {
         id,
@@ -23758,6 +25024,10 @@ fn parse_search_row(file: &Value) -> Option<SearchHit> {
         status_label,
         crumbs,
         session_id,
+        indexed_snapshot: indexed,
+        snapshot_op: operations
+            .first()
+            .map(|(status, _, updated_at)| (status.clone(), updated_at.clone())),
     })
 }
 
@@ -23791,14 +25061,59 @@ fn search_row_status(
         .any(|(status, _)| status == "RUNNING" || status == "REQUESTED");
     let all_ready =
         !operations.is_empty() && operations.iter().all(|(status, _)| status == "READY");
-    if all_ready || indexed {
+    // React's selectAggregateStatus precedence: all-ready wins, then any
+    // failure, then any running, then the snapshot's indexed membership.
+    if all_ready {
         (Some("indexed"), "Indexed")
     } else if any_failed {
         (Some("failed"), "Couldn't index")
     } else if any_running {
         (Some("indexing"), "Indexing…")
+    } else if indexed {
+        (Some("indexed"), "Indexed")
     } else {
         (Some("not-indexed"), "Not indexed")
+    }
+}
+
+/// The merged tree's open path: a /search hit drives the Drive slice's own
+/// open (the file page or the folder navigation) — React's
+/// hrefForFileSearchHit / navigateTo contract over the real screen.
+fn drive_row_from_search_hit(hit: &SearchHit) -> DriveRow {
+    DriveRow {
+        id: hit.id.clone(),
+        name: hit.name.clone(),
+        kind: if hit.kind == "directory" {
+            DriveKind::Directory
+        } else {
+            DriveKind::File
+        },
+        mime_type: Some(hit.mime_type.clone()),
+        size: hit.size,
+        updated_at: None,
+        stamp: hit.stamp.clone(),
+        path: None,
+        parent_id: None,
+        can_write: hit.admin,
+        can_admin: hit.admin,
+        download: hit.download_kind.as_deref().map(|kind| match kind {
+            "allowed" => DownloadKind::Allowed,
+            "connect" => DownloadKind::Connect,
+            _ => DownloadKind::Unavailable,
+        }),
+        creator: None,
+        source_service: hit.source_service.clone(),
+        source_url: hit.source_url.clone(),
+        status: hit.status.and_then(|status| match status {
+            "indexed" => Some(DriveStatus::Indexed),
+            "ready" => Some(DriveStatus::Ready),
+            "indexing" => Some(DriveStatus::Indexing),
+            "failed" => Some(DriveStatus::Failed),
+            "not-indexed" => Some(DriveStatus::NotIndexed),
+            "unopenable" => Some(DriveStatus::Unopenable),
+            _ => None,
+        }),
+        indexing_failed: hit.status == Some("failed"),
     }
 }
 
@@ -23874,6 +25189,13 @@ impl AppInteractions {
                     return Some(self.outcome(1));
                 }
                 return Some(self.outcome(0));
+            }
+        }
+        // The header's persistent action-bar band (React's actionBar): the
+        // upload/create/start controls when no selection overlays it.
+        if !self.search_selected_nonempty_or_confirming() {
+            if let Some(outcome) = self.dispatch_search_band_tap(x, y) {
+                return Some(outcome);
             }
         }
         // The selection bar (React's FileSelectionBar) routes before the
@@ -24194,6 +25516,7 @@ fn y_at_row(row: usize) -> f64 {
 }
 
 // ── Global-search parity: the ui_state projection + the native shims ────────
+#[wasm_bindgen]
 impl AppInteractions {
     /// The /search page's published state (the bridge's lanes and the
     /// harnesses read it; the paint reads the same fields).
@@ -24297,11 +25620,18 @@ impl AppInteractions {
             "selectAll": self.search_select_all_state(),
             "rowMenu": row_menu,
             "barConfirm": self.search_bar_confirm,
+            "createDraft": self.search_create_draft,
+            "createCommitted": match &self.search_create_committed {
+                Some((parent, name)) => json!({"parentFileId": parent, "name": name}),
+                None => Value::Null,
+            },
+            "statusWatch": self.search_status_watch,
             "request": self.search_request.as_ref().map(|request| json!({
                 "query": request.query,
                 "fileTypes": request.file_types,
                 "statuses": request.statuses,
                 "integrationId": request.integration_id,
+                "limit": request.limit,
                 "offset": request.offset,
                 "append": request.append,
                 "seq": request.seq,
@@ -24554,6 +25884,117 @@ impl AppInteractions {
         // ── the selection bar (React's FileSelectionBar overlay) ──
         if !self.search_selected.is_empty() {
             self.paint_search_selection_bar(&mut nodes, z(60));
+        }
+
+        // ── the persistent action-bar band (React's actionBar) ──
+        if !self.search_selected_nonempty_or_confirming() {
+            let (ax, ay, aw, ah) = SEARCH_BAND_ADD_FILES;
+            nodes.push(rounded(
+                ax,
+                ay,
+                aw,
+                ah,
+                8.0,
+                COLOR_PRIMARY,
+                Rgba::TRANSPARENT,
+                0.0,
+                z(15),
+            ));
+            nodes.push(text_node(
+                "Add files",
+                ax + 20.0,
+                ay + 12.0,
+                13.0,
+                COLOR_WHITE,
+                z(16),
+                None,
+            ));
+            nodes.push(text_node(
+                "▾",
+                ax + aw - 18.0,
+                ay + 12.0,
+                12.0,
+                COLOR_WHITE,
+                z(16),
+                None,
+            ));
+            let (cx, cy, cw, ch) = SEARCH_BAND_CREATE;
+            nodes.push(rounded(
+                cx,
+                cy,
+                cw,
+                ch,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z(15),
+            ));
+            nodes.push(text_node(
+                "Create folder",
+                cx + 16.0,
+                cy + 12.0,
+                13.0,
+                COLOR_TEXT,
+                z(16),
+                None,
+            ));
+            if self.personal_uploads_folder_id.is_some() {
+                let (sx, sy, sw, sh) = SEARCH_BAND_START;
+                nodes.push(rounded(
+                    sx,
+                    sy,
+                    sw,
+                    sh,
+                    8.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    z(15),
+                ));
+                nodes.push(text_node(
+                    "Start session",
+                    sx + 14.0,
+                    sy + 12.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z(16),
+                    None,
+                ));
+            }
+            if let Some(draft) = self.search_create_draft.clone() {
+                nodes.push(rounded(
+                    cx - 4.0,
+                    cy + 44.0,
+                    (cw + 80.0).max(200.0),
+                    32.0,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    z(17),
+                ));
+                nodes.push(text_node(
+                    &draft,
+                    cx + 4.0,
+                    cy + 52.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z(18),
+                    Some(cw + 68.0),
+                ));
+                if self.search_bar_open || !draft.is_empty() {
+                    let advance = self.measure_width(&draft);
+                    nodes.push(SceneNode::Rect {
+                        x: cx + 4.0 + advance,
+                        y: cy + 52.0,
+                        width: 2.0,
+                        height: 16.0,
+                        color_rgba: COLOR_TEXT,
+                        z_index: z(18),
+                    });
+                }
+            }
         }
 
         // ── the open row menu ──
@@ -25232,6 +26673,82 @@ impl AppInteractions {
         }
     }
 
+    /// The ⌘K palette's taps (React's DialogContent): the input row takes
+    /// the keyboard, a result row opens, an outside tap closes.
+    fn dispatch_palette_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        let (card_x, card_y, card_w) = PALETTE_CARD;
+        let rows = self
+            .file_palette
+            .as_ref()
+            .map(|palette| palette.rows.len().min(PALETTE_ROW_CAPACITY))
+            .unwrap_or(0);
+        let card_h = PALETTE_INPUT_H + 12.0 + rows as f64 * PALETTE_ROW_H;
+        let inside_card =
+            x >= card_x && x <= card_x + card_w && y >= card_y && y <= card_y + card_h;
+        if inside_card {
+            if y >= card_y && y <= card_y + PALETTE_INPUT_H {
+                self.search_bar_open = false;
+                self.last_action = "file-palette-focus".to_string();
+                return Some(self.outcome(1));
+            }
+            let list_top = card_y + PALETTE_INPUT_H + 12.0;
+            if y >= list_top && rows > 0 {
+                let index = ((y - list_top) / PALETTE_ROW_H).floor() as usize;
+                if let Some(action) = self.open_palette_hit(index) {
+                    self.last_action = action;
+                    return Some(self.outcome(1));
+                }
+                return Some(self.outcome(0));
+            }
+            return Some(self.outcome(1));
+        }
+        // Outside the card: the dialog closes (React's outside dismissal).
+        self.file_palette = None;
+        self.last_action = "file-palette-close".to_string();
+        Some(self.outcome(1))
+    }
+
+    /// The persistent action-bar band's taps (React's showUploadControls
+    /// actionBar): Add files (the shared upload trigger), Create folder
+    /// (the edit-card capture), Start session (the uploads root's create
+    /// intent; hidden until the id is adopted).
+    fn dispatch_search_band_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        if !self.search_screen || self.spec.name != "desktop" {
+            return None;
+        }
+        if self.search_create_draft.is_some() {
+            // The capture swallows band taps while it is open (its commit
+            // runs on Enter; an outside tap cancels).
+            self.search_create_draft = None;
+            self.search_bar_open = false;
+            self.last_action = "search-create-cancel".to_string();
+            return Some(self.outcome(1));
+        }
+        if y >= SEARCH_BAND_ADD_FILES.1 && y <= SEARCH_BAND_ADD_FILES.1 + SEARCH_BAND_ADD_FILES.3 {
+            if x >= SEARCH_BAND_ADD_FILES.0
+                && x <= SEARCH_BAND_ADD_FILES.0 + SEARCH_BAND_ADD_FILES.2
+            {
+                self.last_action = "drive-header-upload".to_string();
+                return Some(self.outcome(1));
+            }
+            if x >= SEARCH_BAND_CREATE.0 && x <= SEARCH_BAND_CREATE.0 + SEARCH_BAND_CREATE.2 {
+                self.search_create_draft = Some(String::new());
+                self.search_bar_open = false;
+                self.last_action = "search-create-open".to_string();
+                return Some(self.outcome(1));
+            }
+            if x >= SEARCH_BAND_START.0
+                && x <= SEARCH_BAND_START.0 + SEARCH_BAND_START.2
+                && self.personal_uploads_folder_id.is_some()
+            {
+                let root = self.personal_uploads_folder_id.clone().unwrap_or_default();
+                self.last_action = format!("search-header-start-session:{root}");
+                return Some(self.outcome(1));
+            }
+        }
+        None
+    }
+
     /// The selection bar's own taps (React's bar's controls): the clear X,
     /// Start session, Download, and the delete's confirm step.
     fn dispatch_search_bar_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
@@ -25547,6 +27064,62 @@ struct DriveNav {
 /// the file id and the state's monotonic counter. Not a selection key: a
 /// re-tap of the same file after a close bumps the seq and retriggers.
 struct PdfRequest {
+    file_id: String,
+    seq: u64,
+}
+
+// ── CAD viewers parity: the drawing pane's data layer ───────────────────────
+// React mounts the DwgViewer for a CAD file's page (file-explorer-view.tsx:
+// kind file + mimeInfo.isCad + latestFileVersionId). The shell cannot run
+// the mlightcad embed (the React viewer's own canvas), so the pane paints
+// the drawing's OWN embedded preview image, parsed from the raw source
+// bytes the React viewer's source lane serves. The phase enum is React's
+// DwgFreeViewer load state; "loading" until a source adopt lands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CadPhase {
+    Loading,
+    Ready,
+    Unavailable,
+    Error,
+}
+
+impl CadPhase {
+    fn as_str(self) -> &'static str {
+        match self {
+            CadPhase::Loading => "loading",
+            CadPhase::Ready => "ready",
+            CadPhase::Unavailable => "unavailable",
+            CadPhase::Error => "error",
+        }
+    }
+}
+
+/// One decoded preview raster bound to the open drawing: the asset-table
+/// entry and the decoded dimensions (the paint aspect-fits with them).
+#[derive(Clone, PartialEq)]
+struct CadPreview {
+    asset_id: String,
+    width: f64,
+    height: f64,
+}
+
+/// The open CAD drawing — the file the Drive surface named (fileId), the
+/// version the source lane keyed on, and the load phase. `open` is the
+/// data-driven surface state (the tag-detail pattern: the producer decides
+/// what to view; the data decides when the surface appears).
+#[derive(Clone)]
+struct CadDocument {
+    file_id: String,
+    file_name: Option<String>,
+    file_version_id: String,
+    open: bool,
+    phase: CadPhase,
+    can_save: Option<bool>,
+    preview: Option<CadPreview>,
+}
+
+/// The pending drawing request (the pdfRequest seq pattern).
+struct CadRequest {
     file_id: String,
     seq: u64,
 }
@@ -27424,6 +28997,153 @@ fn parse_workflows_page_data(json: &str) -> Result<Vec<ParsedWorkflow>, String> 
     Ok(workflows)
 }
 
+/// The ⌘K palette's overlay paint (React's GlobalFileSearchDialog) — app
+/// wide: the dialog hosts over every surface the shortcut works on.
+impl AppInteractions {
+    fn palette_overlay_nodes(&mut self) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let Some(palette) = self.file_palette.clone() else {
+            return nodes;
+        };
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + 600 + offset;
+        let (card_x, card_y, card_w) = PALETTE_CARD;
+        let rows = palette.rows.len().min(PALETTE_ROW_CAPACITY);
+        let searching =
+            !palette.query.trim().is_empty() && palette.applied_query != palette.query.trim();
+        let card_h = PALETTE_INPUT_H + 12.0 + rows as f64 * PALETTE_ROW_H;
+        nodes.push(SceneNode::Shadow {
+            x: card_x,
+            y: card_y,
+            width: card_w,
+            height: card_h,
+            radius: 16.0,
+            color_rgba: COLOR_SHADOW,
+            offset_x: 0.0,
+            offset_y: 8.0,
+            blur_radius: 32.0,
+            spread: 0.0,
+            z_index: z(96),
+        });
+        nodes.push(rounded(
+            card_x,
+            card_y,
+            card_w,
+            card_h,
+            16.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(97),
+        ));
+        // The input row (React's CommandInput, h-12, "Search files...").
+        let (content, color) = if palette.query.is_empty() {
+            ("Search files...".to_string(), PLACEHOLDER_COLOR)
+        } else {
+            (palette.query.clone(), COLOR_TEXT)
+        };
+        nodes.push(text_node(
+            &content,
+            card_x + 16.0,
+            card_y + 16.0,
+            14.0,
+            color,
+            z(98),
+            Some(card_w - 48.0),
+        ));
+        if palette.query.is_empty() {
+            // React's empty palette: the affordance copy.
+            nodes.push(text_node(
+                "Start typing to search your files.",
+                card_x,
+                card_y + PALETTE_INPUT_H + 24.0,
+                13.0,
+                COLOR_MUTED,
+                z(99),
+                Some(card_w),
+            ));
+        } else if searching {
+            nodes.push(text_node(
+                "Searching…",
+                card_x,
+                card_y + PALETTE_INPUT_H + 24.0,
+                13.0,
+                COLOR_MUTED,
+                z(99),
+                Some(card_w),
+            ));
+        } else if rows == 0 {
+            nodes.push(text_node(
+                "No files found.",
+                card_x,
+                card_y + PALETTE_INPUT_H + 24.0,
+                13.0,
+                COLOR_MUTED,
+                z(99),
+                Some(card_w),
+            ));
+        } else {
+            nodes.push(text_node(
+                "Files",
+                card_x + 16.0,
+                card_y + PALETTE_INPUT_H + 8.0,
+                11.0,
+                COLOR_MUTED,
+                z(99),
+                None,
+            ));
+            for (index, hit) in palette.rows.iter().enumerate().take(rows) {
+                let row_y = card_y + PALETTE_INPUT_H + 12.0 + index as f64 * PALETTE_ROW_H;
+                if palette.cursor == Some(index) {
+                    nodes.push(rounded(
+                        card_x + 4.0,
+                        row_y,
+                        card_w - 8.0,
+                        PALETTE_ROW_H,
+                        6.0,
+                        Rgba(240, 240, 235, 255),
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        z(99),
+                    ));
+                }
+                nodes.push(rounded(
+                    card_x + 16.0,
+                    row_y + 8.0,
+                    20.0,
+                    20.0,
+                    4.0,
+                    Rgba::TRANSPARENT,
+                    COLOR_BORDER,
+                    1.0,
+                    z(100),
+                ));
+                nodes.push(text_node(
+                    &hit.name,
+                    card_x + 46.0,
+                    row_y + 8.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z(100),
+                    Some(card_w - 64.0),
+                ));
+                if !hit.crumbs.is_empty() {
+                    nodes.push(text_node(
+                        &search_crumbs_text(&hit.crumbs),
+                        card_x + 46.0,
+                        row_y + 26.0,
+                        11.0,
+                        COLOR_MUTED,
+                        z(100),
+                        Some(card_w - 64.0),
+                    ));
+                }
+            }
+        }
+
+        nodes
+    }
+}
+
 // ── Parse parity: the playground's hit targets, paint, and taps ─────────────
 // The paint and the hit tests share one layout pass (the pdf pane's
 // pattern): the layout builder computes every rect the React-derived
@@ -29080,9 +30800,6 @@ impl AppInteractions {
         self.paint_parse_result_blocks(nodes, layout, z);
     }
 }
-
-/// The Docs button's width (px-3 + the 16px glyph + gap-2 + "Docs" +
-/// gap-2 + the 12px arrow glyph; the measured label rides in).
 const PARSE_DOCS_W: f64 = 104.0;
 /// The API Access button's width (px-2.5 + the 14px glyph + gap-1.5 +
 /// the 12px label).
