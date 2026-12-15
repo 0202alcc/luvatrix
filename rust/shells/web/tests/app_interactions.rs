@@ -12906,8 +12906,8 @@ fn a_double_tap_opens_the_hit_react_way() {
     let (x, y) = search_row_point(&d, 0);
     d.double_tap(x, y);
     let s = search(&mut d);
-    assert_eq!(s["openHit"]["id"], "file-docx");
-    assert_eq!(s["openHit"]["kind"], "file");
+    assert_eq!(s["openHit"], Value::Null, "the intent lane retires");
+    assert_eq!(state(&mut d)["screen"], "drive-file", "the file page opens");
 }
 
 #[test]
@@ -12936,10 +12936,12 @@ fn the_row_menu_offers_the_actions_this_lane_executes() {
             "Open in new tab",
             "Download",
             "Rename",
+            "Move",
             "Start session",
+            "Permissions",
             "Delete"
         ],
-        "the upload-owned admin document's menu"
+        "the upload-owned admin document's menu (pass 2: Move and Permissions join)"
     );
 
     // A SharePoint-owned row: storage-blocked manage actions never offer.
@@ -15441,6 +15443,204 @@ fn the_zoom_edit_ride_escape_and_blur_like_the_page_field() {
     );
 }
 
+// ── Global-search second pass (LPM-23): the features the merged tree
+// unblocks, plus the ⌘K palette and the live status watch. React is the
+// spec (nomic-ai/drive-next dev-alec); no Figma frames exist for the
+// drive-next surfaces (the compiled goldens are the Assistant app's
+// chrome), so the chrome stays React-derived — stated in the PR body.
+
+fn pass2_envelope() -> String {
+    r#"{"files": [
+        {"id": "file-docx", "name": "Structural notes.docx", "kind": "file",
+         "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+         "size": 12800,
+         "contentUpdatedAt": "2026-12-13T15:40:00.000Z",
+         "capabilities": {"write": true, "admin": true, "download": {"kind": "allowed"}},
+         "indexing": {"memberships": ["CHUNK_V2"], "operations": [
+            {"operation": "ProcessChunksV2", "status": "READY", "message": null,
+             "updatedAt": "2026-12-13T15:41:00.000Z"}]},
+         "integration": {"id": "int-upload", "service": "upload"},
+         "source": {"url": null, "ownerId": null, "uploader": null},
+         "storage": "stored",
+         "breadcrumbs": [{"id": "root-uploads", "name": "My Uploads", "origin": "drive"}]},
+        {"id": "file-sp-folder", "name": "Site drawings", "kind": "directory",
+         "mimeType": "application/vnd.sharepoint.folder",
+         "contentUpdatedAt": "2026-12-01T09:00:00.000Z",
+         "capabilities": {"write": false, "admin": false},
+         "integration": {"id": "int-sp", "service": "sharepoint"},
+         "source": {"url": "https://sharepoint.example/site", "ownerId": null, "uploader": null},
+         "storage": "stored",
+         "breadcrumbs": [{"id": "site", "name": "Project site", "origin": "drive"}]}
+    ], "hasMore": false, "nextOffset": 2}"#
+        .to_string()
+}
+
+fn open_pass2(ix: &mut AppInteractions, query: &str) {
+    assert!(ix.open_search_screen(query.to_string()), "the page opens");
+    ix.apply_search_page_native(&pass2_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+}
+
+#[test]
+fn the_row_menu_offers_move_and_permissions_the_drive_lanes_unblocked() {
+    // React's FileListRowActionMenu, full order: Open in new tab, Open in
+    // <source>, Download, Rename, Move, Start session, Permissions, Delete
+    // (Index sits with Start session's group when the row offers it).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+
+    let (x, y) = search_row_point(&d, 0);
+    d.row_menu(x, y);
+    let options: Vec<String> = search(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        options,
+        vec![
+            "Open in new tab",
+            "Download",
+            "Rename",
+            "Move",
+            "Start session",
+            "Permissions",
+            "Delete",
+        ],
+        "the merged tree's menu: Move and Permissions join"
+    );
+}
+
+#[test]
+fn move_opens_the_drive_move_picker_carrying_the_row() {
+    // React's handleMove: the MoveFilesDialog opens with the row's id — the
+    // Drive slice's picker sub-screen, the same surface the drive rows use.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+
+    let (x, y) = search_row_point(&d, 0);
+    d.row_menu(x, y);
+    assert!(d.execute_search_menu_option("Move"), "Move offers and acts");
+    assert!(
+        state(&mut d)["driveMove"].is_object(),
+        "the move picker opens (the shared sub-screen)"
+    );
+}
+
+#[test]
+fn permissions_opens_the_drive_share_panel() {
+    // React's canShare → the FolderShareDialog — the Drive slice's share
+    // panel sub-screen with its own read lane.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+
+    let (x, y) = search_row_point(&d, 0);
+    d.row_menu(x, y);
+    assert!(
+        d.execute_search_menu_option("Permissions"),
+        "Permissions offers and acts"
+    );
+    assert!(
+        state(&mut d)["driveShare"].is_object(),
+        "the share panel opens (the shared sub-screen)"
+    );
+}
+
+#[test]
+fn the_selection_bar_moves_only_the_movable_rows() {
+    // React's moveSelection: the allowed-items policy — the picker carries
+    // whichever selected rows allow the move; the rest are skipped.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+
+    let (x, y) = search_row_point(&d, 0);
+    d.tap(x, y);
+    let (x2, y2) = search_row_checkbox_point(&d, 1);
+    d.tap(x2, y2); // the SharePoint folder: integration-owned, unmovable
+    assert_eq!(search(&mut d)["selected"].as_array().unwrap().len(), 2);
+
+    assert!(
+        d.move_search_selection(),
+        "the bar's Move acts on the allowed subset"
+    );
+    let picker = &state(&mut d)["driveMove"];
+    let carried = picker["files"].as_array().unwrap();
+    assert_eq!(carried.len(), 1, "only the movable row rides the picker");
+    assert_eq!(carried[0], "file-docx");
+}
+
+#[test]
+fn the_header_action_bar_paints_reacts_upload_controls() {
+    // React's DriveHeaderBar on the unscoped /search: showUploadControls —
+    // the Add files button, Create folder, and Start session (the latter
+    // rides the viewer's personal uploads folder id).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Add files"),
+        "the Add files button paints: {texts:?}"
+    );
+    assert!(texts.iter().any(|t| t == "Create folder"));
+    assert!(
+        !texts.iter().any(|t| t == "Start session"),
+        "the uploads id is unadopted: Start session stays hidden (React's sessionFolderId rule)"
+    );
+
+    d.set_personal_uploads_folder_id("root-uploads".to_string());
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Start session"),
+        "the adopted uploads id reveals Start session: {texts:?}"
+    );
+}
+
+#[test]
+fn add_files_triggers_the_shared_upload_lane() {
+    // The Drive slice's mapping: the Add files control publishes the
+    // drive-header-upload observable; the bridge's shared lane clicks the
+    // hidden file input and the uploads pipeline runs.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+    assert_eq!(d.tap(340.0, 120.0).last_action(), "drive-header-upload");
+}
+
+#[test]
+fn create_folder_captures_on_the_band_and_commits() {
+    // React's NewFolderDialog through the shell's edit-card idiom: the
+    // capture opens on the band, an empty commit cancels, a name commits
+    // with the drive root as the parent and the page refetches.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+
+    assert_eq!(
+        d.tap(500.0, 120.0).last_action(),
+        "search-create-open",
+        "the Create folder control opens the capture"
+    );
+    d.set_text("Framing set".to_string());
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "search-create-commit");
+    assert_eq!(
+        search(&mut d)["createCommitted"]["name"],
+        "Framing set",
+        "the one-shot observable carries the name"
+    );
+    assert_eq!(
+        search(&mut d)["createCommitted"]["parentFileId"],
+        "",
+        "the drive root is the parent (React's null folder on /search)"
+    );
+}
+
 // ── Round 20 (LPM-11): the queued-list panel — React's QueuedListPanel ──────
 // FIGMA-FIRST CALL (documented per Alec's rule): the compiled Figma
 // frames (mobile 6492:42089 / desktop 2388:41817) carry no queued-panel
@@ -17394,6 +17594,19 @@ fn the_home_pill_reaches_the_parse_surface() {
 }
 
 #[test]
+fn start_session_from_the_header_creates_with_the_uploads_root() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+    d.set_personal_uploads_folder_id("root-uploads".to_string());
+    assert_eq!(
+        d.tap(600.0, 120.0).last_action(),
+        "search-header-start-session:root-uploads",
+        "the header's Start session publishes the create intent"
+    );
+}
+
+#[test]
 fn the_parse_destination_exists_on_mobile_too() {
     let mut m = mobile();
     register_test_font(&mut m);
@@ -17401,6 +17614,103 @@ fn the_parse_destination_exists_on_mobile_too() {
     assert_eq!(
         state(&mut m)["screen"], "parse",
         "the destination exists on both frames (state-only paint on mobile, like the other screens)"
+    );
+}
+
+#[test]
+fn cmd_k_toggles_the_global_file_palette_and_resets_on_reopen() {
+    // React's GlobalSearchShortcut: ⌘K / Ctrl+K toggles app-wide; the
+    // dialog never reopens onto a previous search (the query and the
+    // results reset on open).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.toggle_file_palette(), "the chord opens the palette");
+    assert_eq!(state(&mut d)["screen"], "chat");
+    let palette = &state(&mut d)["filePalette"];
+    assert_eq!(palette["open"], Value::Bool(true));
+    assert_eq!(palette["query"], "");
+
+    d.set_text("deck".to_string());
+    d.apply_palette_results_native(
+        r#"{"files": [{"id": "p-1", "name": "Deck.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 2048,
+             "capabilities": {"write": true, "admin": true, "download": {"kind": "allowed"}},
+             "integration": {"id": "i", "service": "upload"},
+             "source": {"url": null, "ownerId": null, "uploader": null},
+             "storage": "stored",
+             "breadcrumbs": [{"id": "b1", "name": "My Uploads", "origin": "drive"}]}]}"#,
+        SEARCH_NOW_MS,
+    )
+    .expect("the palette results parse");
+    assert!(d.toggle_file_palette(), "the chord closes");
+    assert!(d.toggle_file_palette(), "the chord reopens");
+    let palette = &search_palette(&mut d);
+    assert_eq!(palette["query"], "", "the reopen resets (React's rule)");
+    assert!(palette["rows"].as_array().unwrap().is_empty());
+}
+
+fn search_palette(ix: &mut AppInteractions) -> Value {
+    state(ix)["filePalette"].clone()
+}
+
+#[test]
+fn the_palette_paints_reacts_states_and_rows() {
+    // React's GlobalFileSearchDialog: "Start typing to search your files."
+    // while empty, the Searching… spinner while a response is in flight,
+    // "No files found." when empty, and the Files group's rows (the type
+    // icon, the name, the trail under it).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.toggle_file_palette();
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Start typing to search your files."),
+        "the empty palette's copy paints: {texts:?}"
+    );
+
+    d.set_text("deck".to_string());
+    let palette = &search_palette(&mut d);
+    assert_eq!(
+        palette["request"]["query"], "deck",
+        "the typeahead triggers"
+    );
+    assert_eq!(
+        palette["request"]["limit"], 10,
+        "React's RESULT_LIMIT rides the request"
+    );
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Searching…"),
+        "the in-flight state paints (React's isSearching rule)"
+    );
+
+    d.apply_palette_results_native(
+        r#"{"files": [{"id": "p-1", "name": "Deck.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 2048,
+             "capabilities": {"write": true, "admin": true, "download": {"kind": "allowed"}},
+             "integration": {"id": "i", "service": "upload"},
+             "source": {"url": null, "ownerId": null, "uploader": null},
+             "storage": "stored",
+             "breadcrumbs": [{"id": "b1", "name": "My Uploads", "origin": "drive"}]}]}"#,
+        SEARCH_NOW_MS,
+    )
+    .expect("the palette results parse");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Files"),
+        "the group heading paints"
+    );
+    assert!(texts.iter().any(|t| t == "Deck.pdf"));
+    assert!(texts.iter().any(|t| t == "My Uploads"), "the trail paints");
+
+    d.apply_palette_results_native(r#"{"files": []}"#, SEARCH_NOW_MS)
+        .expect("the empty page parses");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No files found."),
+        "the empty result's copy paints: {texts:?}"
     );
 }
 
@@ -17619,6 +17929,74 @@ fn the_parse_screen_paints_the_header_band() {
     assert!(
         texts.iter().any(|t| t == "Docs"),
         "the header's Docs button paints: {texts:?}"
+    );
+}
+
+#[test]
+fn the_palette_pick_opens_the_hit_react_way() {
+    // React's openFile: the dialog closes and the hit navigates — a chat
+    // upload to the originating session, a Drive file to the drive file
+    // page (the merged tree's own open path now).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.toggle_file_palette();
+    d.set_text("deck".to_string());
+    d.apply_palette_results_native(
+        r#"{"files": [
+            {"id": "p-1", "name": "Deck.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 2048,
+             "capabilities": {"write": true, "admin": true, "download": {"kind": "allowed"}},
+             "integration": {"id": "i", "service": "upload"},
+             "source": {"url": null, "ownerId": null, "uploader": null},
+             "storage": "stored"},
+            {"id": "p-2", "name": "Sketch.png", "kind": "file",
+             "mimeType": "image/png", "size": 512,
+             "capabilities": {"write": true, "admin": true, "download": {"kind": "allowed"}},
+             "integration": {"id": "i", "service": "upload"},
+             "source": {"url": null, "ownerId": null, "uploader": null},
+             "storage": "stored",
+             "sessionId": "session-7"}
+        ]}"#,
+        SEARCH_NOW_MS,
+    )
+    .expect("the palette results parse");
+
+    // The keyboard pick: the arrows move, Enter opens the highlighted.
+    d.move_palette_cursor(1);
+    d.move_palette_cursor(1);
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "palette-open:p-2");
+    assert_eq!(
+        search_palette(&mut d),
+        Value::Null,
+        "the dialog closes (a closed palette publishes null)"
+    );
+    assert_eq!(
+        search(&mut d)["openSession"]["sessionId"],
+        "session-7",
+        "the chat upload opens its session"
+    );
+    assert_eq!(state(&mut d)["screen"], "chat");
+
+    // A drive hit: the drive file page opens (the merged tree's path).
+    d.toggle_file_palette();
+    d.set_text("deck".to_string());
+    d.apply_palette_results_native(
+        r#"{"files": [{"id": "p-1", "name": "Deck.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 2048,
+             "capabilities": {"write": true, "admin": true, "download": {"kind": "allowed"}},
+             "integration": {"id": "i", "service": "upload"},
+             "source": {"url": null, "ownerId": null, "uploader": null},
+             "storage": "stored"}]}"#,
+        SEARCH_NOW_MS,
+    )
+    .expect("the palette results parse");
+    d.move_palette_cursor(1);
+    d.submit();
+    assert_eq!(
+        state(&mut d)["screen"],
+        "drive-file",
+        "the drive hit opens the drive file page (React's /drive/<id>)"
     );
 }
 
@@ -18111,6 +18489,24 @@ fn the_paddle_row_never_applies_outside_the_nomic_family() {
 }
 
 #[test]
+fn the_results_drive_hit_open_navigates_the_drive_file_page() {
+    // The merged tree consumes the open: the results table's double tap
+    // navigates the drive screen's file page the way React's router does.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+
+    let (x, y) = search_row_point(&d, 0);
+    d.double_tap(x, y);
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    assert_eq!(
+        search(&mut d)["openHit"],
+        Value::Null,
+        "the intent lane retires"
+    );
+}
+
+#[test]
 fn the_reset_button_resets_and_disables_at_the_defaults() {
     let mut d = desktop();
     register_test_font(&mut d);
@@ -18136,6 +18532,29 @@ fn the_reset_button_resets_and_disables_at_the_defaults() {
     assert!(
         parse_control_opt(&mut d, "reset-defaults").is_none(),
         "the affordance disappears at the defaults again"
+    );
+}
+
+#[test]
+fn the_status_watch_publishes_the_visible_ids_scope() {
+    // React's getFileStatusSubscriptionIds with fileId null (the search
+    // page): the VISIBLE file ids, deduped, sorted, comma-joined — the
+    // /api/files/watch subscription key. A contract change republishes;
+    // leaving the page clears it.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+    assert_eq!(
+        search(&mut d)["statusWatch"],
+        Value::from("file-docx,file-sp-folder"),
+        "sorted, deduped, comma-joined (React's key rule)"
+    );
+
+    d.leave_search_screen();
+    assert_eq!(
+        search(&mut d)["statusWatch"],
+        Value::Null,
+        "the watch closes with the page"
     );
 }
 
@@ -18214,6 +18633,49 @@ fn the_examples_cards_publish_their_load_intent() {
         tap_parse_control(&mut d, "example-card-1"),
         "parse-example-load:scientific-paper"
     );
+}
+
+#[test]
+fn a_status_envelope_updates_the_rows_live() {
+    // The SSE's file.status envelope: the last-writer-wins merge (the
+    // lexicographic updatedAt token), the row's status re-derives, and a
+    // stale envelope never regresses a newer one.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_pass2(&mut d, "site");
+    assert_eq!(search_rows(&mut d)[0]["status"], "indexed");
+
+    // RUNNING arrives newer than the snapshot's READY: the row shows indexing.
+    d.apply_search_status_envelope_native(
+        r#"{"fileId": "file-docx", "parentFileId": null, "fileType": "DOCUMENT",
+            "operations": [{"operation": "ProcessChunksV2", "status": "RUNNING",
+                            "message": null, "updatedAt": "2026-12-14T10:00:00.000Z"}]}"#,
+    )
+    .expect("the envelope parses");
+    assert_eq!(search_rows(&mut d)[0]["status"], "indexing");
+
+    // An OLDER envelope (the snapshot's own timestamp) never regresses.
+    d.apply_search_status_envelope_native(
+        r#"{"fileId": "file-docx", "parentFileId": null, "fileType": "DOCUMENT",
+            "operations": [{"operation": "ProcessChunksV2", "status": "FAILED",
+                            "message": null, "updatedAt": "2026-12-13T15:41:00.000Z"}]}"#,
+    )
+    .expect("the envelope parses");
+    assert_eq!(
+        search_rows(&mut d)[0]["status"],
+        "indexing",
+        "the last-writer-wins rule keeps the newer state"
+    );
+
+    // FAILED newer still: the failure shows.
+    d.apply_search_status_envelope_native(
+        r#"{"fileId": "file-docx", "parentFileId": null, "fileType": "DOCUMENT",
+            "operations": [{"operation": "ProcessChunksV2", "status": "FAILED",
+                            "message": "{\"errorCode\":\"unsupported\"}",
+                            "updatedAt": "2026-12-14T11:00:00.000Z"}]}"#,
+    )
+    .expect("the envelope parses");
+    assert_eq!(search_rows(&mut d)[0]["status"], "unopenable");
 }
 
 #[test]

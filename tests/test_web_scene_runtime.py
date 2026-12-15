@@ -2670,6 +2670,25 @@ def test_interactions_glue_routes_the_pdf_edit_context():
         r'focus === "composer"[\s\S]{0,120}?"row-rename"[\s\S]{0,120}?"pdf-edit"', glue
     ), "the caret blink includes the pdf-edit focus"
 
+def test_pass2_palette_and_watch_lanes():
+    """The second pass's lanes: the ⌘K palette's 250ms/limit-10 read (the
+    stale-generation discard), the live status watch's SSE over the visible
+    ids' scope, the band's create-folder commit, and the header's
+    Start-session create."""
+    bridge, glue = _search_bridge_gates()
+    assert re.search(r"apply_palette_results\(", bridge), "the palette's hits land"
+    assert re.search(r"PALETTE_DEBOUNCE_MS\s*=\s*250", bridge), "React's 250ms"
+    assert re.search(r"PALETTE_RESULT_LIMIT\s*=\s*10", bridge), "React's RESULT_LIMIT"
+    assert re.search(r"palette_fetch_failed\(", bridge), "a failed read clears (React's catch)"
+    assert re.search(r"api/files/watch\?ids=", bridge), "the live watch rides React's endpoint"
+    assert re.search(r"apply_search_status_envelope\(", bridge), "the envelopes merge"
+    assert re.search(r"file\.status", bridge), "the SSE event React listens to"
+    assert re.search(r"actions\.createFolder\(", bridge), "the create lane"
+    assert re.search(r"search-header-start-session:", bridge), "the header's create intent"
+    assert re.search(
+        r"toggle_file_palette\(\)", glue
+    ), "the ⌘K chord dials the wasm surface"
+    assert re.search(r"move_palette_cursor\(", glue), "the palette's combobox arrows"
 def test_streaming_reveal_ships_react_s_pacing_with_the_throttled_present():
     """Round 21 (LPM-11): the shipped data bridge carries the streaming
     reveal — React's useStreamingText pacing (the EMA constants, the
@@ -2885,6 +2904,86 @@ def test_shipped_shell_js_modules_parse_as_es_modules():
             f"{name} does not parse as an ES module (the browser's load "
             f"goal): {completed.stderr.strip()[:400]}"
         )
+
+def _wasm_glue_exports() -> list[str]:
+    """The generated wasm-bindgen glue's exported method names the data
+    bridge dials — the seam between the two surfaces."""
+    return [
+        "open_search_screen",
+        "open_search_screen_scoped",
+        "apply_search_page",
+        "apply_search_page_native",
+        "apply_search_suggestions",
+        "apply_search_suggestions_native",
+        "apply_search_integrations",
+        "apply_search_integrations_native",
+        "apply_search_status_envelope",
+        "apply_search_status_envelope_native",
+        "apply_palette_results",
+        "apply_palette_results_native",
+        "palette_fetch_failed",
+        "search_fetch_failed",
+        "refresh_search",
+        "toggle_file_palette",
+        "toggle_search_filter",
+        "toggle_search_bar_filter",
+        "clear_search_filters",
+        "toggle_search_select_all",
+        "execute_search_menu_option",
+        "execute_search_scope_option",
+        "move_search_cursor",
+        "move_search_cursor_native",
+        "move_search_selection",
+        "dismiss_search_suggestions",
+        "cancel_search_capture",
+        "remove_search_selection_ids",
+        "leave_search_screen",
+        "open_search_screen_scoped",
+    ]
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_search_bridge_dials_are_wasm_exports():
+    """Every method the data bridge dials must be an exported wasm-bindgen
+    method — the seam the #449 merge wounded: adoption methods born in
+    plain impl blocks never reached the generated glue, so the bridge's
+    search adoption threw (swallowed by its catch) and results never
+    adopted, with every other gate green. The gate builds the bundle,
+    runs wasm-bindgen, and greps the generated glue for each export."""
+    import subprocess
+
+    rust_dir = ROOT / "rust"
+    built = rust_dir / "target" / "wasm32-unknown-unknown" / "release" / "luvatrix_web.wasm"
+    if not built.is_file():
+        subprocess.run(
+            [
+                "cargo", "build", "-p", "luvatrix-web",
+                "--target", "wasm32-unknown-unknown",
+                "--features", "webgl", "--release",
+            ],
+            cwd=rust_dir,
+            env={**os.environ, "RUSTUP_TOOLCHAIN": "1.95"},
+            check=True,
+            timeout=600,
+        )
+    glue_path = rust_dir / "target" / "wasm-bundle" / "luvatrix_web.js"
+    if not glue_path.is_file():
+        subprocess.run(
+            [
+                "wasm-bindgen", "--target", "web",
+                "--out-dir", "target/wasm-bundle",
+                "target/wasm32-unknown-unknown/release/luvatrix_web.wasm",
+            ],
+            cwd=rust_dir,
+            check=True,
+            timeout=300,
+        )
+    glue = glue_path.read_text(encoding="utf-8")
+    missing = [name for name in _wasm_glue_exports() if name not in glue]
+    assert not missing, (
+        "wasm-bindgen exports missing from the generated glue (the bridge's "
+        f"dials would throw): {missing}"
+    )
 
 
 

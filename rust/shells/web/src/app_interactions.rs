@@ -2158,6 +2158,25 @@ pub struct AppInteractions {
     search_integrations: Vec<SearchIntegration>,
     /// The integration Select's open menu (React's SelectContent).
     search_scope_menu_open: bool,
+    /// The header action bar's create-folder capture (React's
+    /// NewFolderDialog through the shell's edit-card idiom over the band).
+    search_create_draft: Option<String>,
+    /// The create commit's one-shot observable (the drive root as the
+    /// parent, the name) — the bridge's createFolder + the page refetch.
+    search_create_committed: Option<(String, String)>,
+    /// The ⌘K global file palette (React's GlobalFileSearchDialog hosted by
+    /// GlobalSearchShortcut): the open flag, the live query, the results,
+    /// and the keyboard highlight. Open resets both (React's rule).
+    file_palette: Option<FilePalette>,
+    /// The rows' live status overlay (the /api/files/watch envelopes):
+    /// per-file per-operation (fileId, operation, status, updatedAt)
+    /// entries the last-writer-wins merge keeps, re-derived into the row's
+    /// status at publish time.
+    search_status_overlay: Vec<(String, String, String, Option<String>, String)>,
+    /// The watch's published subscription key (the visible ids,
+    /// deduped-sorted-joined — React's key rule); the bridge opens the SSE
+    /// on it and clears when it publishes null.
+    search_status_watch: Option<String>,
     // ── Parse parity: the /developer/parse playground (React is the spec;
     // no Figma frame carries the surface — the frozen v3 snapshot's frames
     // are the Assistant chat pages only) ────────────────────────────────────
@@ -2334,6 +2353,14 @@ struct SearchHit {
     status_label: &'static str,
     crumbs: Vec<(String, String)>,
     session_id: Option<String>,
+    /// The snapshot's own CHUNK_V2 membership (the live overlay's indexed
+    /// input — React's isFileIndexed reads the server snapshot, the
+    /// overlay only drives the aggregate status).
+    indexed_snapshot: bool,
+    /// The snapshot's own ProcessChunksV2 operation (status, updatedAt) —
+    /// the overlay's comparison point (React's effectiveDocumentOperations
+    /// overlays over the server snapshot).
+    snapshot_op: Option<(String, String)>,
 }
 
 /// The bridge's fetch trigger (React's performSearch parameters).
@@ -2343,6 +2370,7 @@ struct SearchRequest {
     file_types: String,
     statuses: String,
     integration_id: Option<String>,
+    limit: u32,
     offset: u32,
     append: bool,
     seq: u64,
@@ -2369,6 +2397,21 @@ struct SearchRenameEdit {
 struct SearchIntegration {
     id: String,
     service: String,
+}
+
+/// The ⌘K global file palette's state (React's GlobalFileSearchDialog):
+/// open resets the query and the results; the pick closes and navigates.
+#[derive(Clone)]
+struct FilePalette {
+    query: String,
+    rows: Vec<SearchHit>,
+    cursor: Option<usize>,
+    request: Option<SearchRequest>,
+    seq: u64,
+    /// The latest ADOPTED results' query — a newer typed query that has no
+    /// response yet reads as Searching… (React's isSearching rule).
+    applied_query: String,
+    open_session: Option<(String, u64)>,
 }
 
 /// The parse playground's right-panel tab (React's 'settings' | 'result').
@@ -3418,6 +3461,13 @@ impl AppInteractions {
             self.dispatch(index, x, y, is_double, modifiers);
             return self.outcome(1);
         }
+        // Global-search parity: the ⌘K palette is app-wide — its card takes
+        // the taps while it is open (the modal, React's DialogContent).
+        if self.file_palette.is_some() {
+            if let Some(outcome) = self.dispatch_palette_tap(x, y) {
+                return outcome;
+            }
+        }
         // Global-search parity: the results page's own regions answer taps
         // while the screen owns the main column.
         if let Some(outcome) = self.dispatch_search_tap(x, y, is_double, modifiers) {
@@ -3596,6 +3646,35 @@ impl AppInteractions {
             // input while it is open.
             rename.draft = text;
             self.last_action = "search-rename-type".to_string();
+        } else if let Some(draft) = self.search_create_draft.as_mut() {
+            // The band's create-folder capture takes the text (the rename's
+            // idiom).
+            *draft = text;
+            self.last_action = "search-create-type".to_string();
+        } else if let Some(palette) = self.file_palette.as_mut() {
+            // The ⌘K palette's field is the active one (React's autoFocus
+            // CommandInput): the query edits live and the typeahead
+            // triggers.
+            palette.query = text;
+            let trimmed = palette.query.trim().to_string();
+            if trimmed.is_empty() {
+                palette.rows.clear();
+                palette.cursor = None;
+                palette.request = None;
+            } else {
+                palette.seq += 1;
+                palette.request = Some(SearchRequest {
+                    query: trimmed,
+                    file_types: String::new(),
+                    statuses: String::new(),
+                    integration_id: None,
+                    limit: SEARCH_PAGE_SIZE_TYPEAHEAD,
+                    offset: 0,
+                    append: false,
+                    seq: palette.seq,
+                });
+            }
+            self.last_action = format!("palette-type:{}", palette.query);
         } else if self.search_bar_open {
             // React's FileSearchBar binds the input to the live query state;
             // the typeahead trigger rides every change.
@@ -3916,6 +3995,34 @@ impl AppInteractions {
                 return self.outcome(1);
             }
             return self.outcome(1);
+        }
+        // Global-search parity: the band's create-folder capture owns Enter
+        // the same way — the commit (an empty draft cancels), the one-shot
+        // observable carrying the drive root as the parent.
+        if let Some(draft) = self.search_create_draft.take() {
+            let name = draft.trim().to_string();
+            self.search_bar_open = false;
+            if name.is_empty() {
+                self.last_action = "search-create-cancel".to_string();
+                return self.outcome(1);
+            }
+            self.search_create_committed = Some((String::new(), name.clone()));
+            self.last_action = "search-create-commit".to_string();
+            return self.outcome(1);
+        }
+        // Global-search parity: the ⌘K palette owns Enter when open — the
+        // highlighted hit opens (React's cmdk selection); no highlight and
+        // Enter executes nothing.
+        if self.file_palette.is_some() {
+            if let Some(palette) = self.file_palette.as_ref() {
+                if let Some(cursor) = palette.cursor {
+                    if let Some(action) = self.open_palette_hit(cursor) {
+                        self.last_action = action;
+                        return self.outcome(1);
+                    }
+                }
+            }
+            return self.outcome(0);
         }
         // Global-search parity: the header bar's capture owns Enter — a
         // highlighted suggestion opens (React's combobox rule), otherwise
@@ -6512,6 +6619,32 @@ impl AppInteractions {
             // readable for the bridge. Keyed `searchPage` — the chat
             // search's own `searchDialog` state keeps its keys.
             "searchPage": self.search_state_json(),
+            "filePalette": match &self.file_palette {
+                Some(palette) => json!({
+                    "open": true,
+                    "query": palette.query,
+                    "rows": palette.rows.iter().map(|hit| json!({
+                        "id": hit.id,
+                        "name": hit.name,
+                        "kind": hit.kind,
+                        "mimeType": hit.mime_type,
+                        "sessionId": hit.session_id,
+                        "crumbs": hit.crumbs.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(),
+                    })).collect::<Vec<_>>(),
+                    "cursor": palette.cursor,
+                    "request": palette.request.as_ref().map(|request| json!({
+                        "query": request.query,
+                        "limit": request.limit,
+                        "seq": request.seq,
+                    })),
+                    "appliedQuery": palette.applied_query,
+                    "openSession": match &palette.open_session {
+                        Some((session_id, seq)) => json!({"sessionId": session_id, "seq": seq}),
+                        None => Value::Null,
+                    },
+                }),
+                None => Value::Null,
+            },
             // Parse parity: the /developer/parse playground's state (the
             // home-pill Parse destination's surface; React is the spec).
             // The block publishes even while the screen is closed so the
@@ -8306,6 +8439,11 @@ impl AppInteractions {
             search_integration_slug: None,
             search_integrations: Vec::new(),
             search_scope_menu_open: false,
+            search_create_draft: None,
+            search_create_committed: None,
+            file_palette: None,
+            search_status_overlay: Vec::new(),
+            search_status_watch: None,
             pdf: None,
             pdf_scroll: 0.0,
             pdf_zoom: 1.0,
@@ -19864,6 +20002,13 @@ impl AppInteractions {
         if self.search_screen && self.spec.name == "desktop" {
             nodes.extend(self.search_overlay_nodes());
         }
+
+        // Global-search second pass: the ⌘K palette paints over ANY surface
+        // (React's dialog hosts app-wide; the shortcut works on every
+        // route).
+        if self.file_palette.is_some() {
+            nodes.extend(self.palette_overlay_nodes());
+        }
         // Round 20 (LPM-11): the queued-list panel — REACT-DERIVED (the
         // Figma-first call is documented in the tests and the PR body:
         // no compiled frame region exists for it): a card floating above
@@ -22244,9 +22389,26 @@ const SEARCH_COL_ACTIONS_ZONE: (f64, f64) = (1840.0, 1896.0);
 /// The selection bar (React's FileSelectionBar) replaces the header's
 /// action-bar band while rows are selected.
 const SEARCH_SELECTION_BAR: (f64, f64, f64, f64) = (296.0, 96.0, 1580.0, 48.0);
+/// The persistent action-bar band's controls (React's actionBar on the
+/// unscoped page: the Add files button, Create folder, Start session).
+const SEARCH_BAND_ADD_FILES: (f64, f64, f64, f64) = (296.0, 96.0, 104.0, 40.0);
+const SEARCH_BAND_CREATE: (f64, f64, f64, f64) = (408.0, 96.0, 124.0, 40.0);
+const SEARCH_BAND_START: (f64, f64, f64, f64) = (540.0, 96.0, 116.0, 40.0);
+/// The ⌘K palette's card (React's DialogContent sm:max-w-xl, centered).
+const PALETTE_CARD: (f64, f64, f64) = (672.0, 244.0, 576.0);
+const PALETTE_INPUT_H: f64 = 48.0;
+const PALETTE_ROW_H: f64 = 44.0;
+/// React's CommandList max-h-[60vh] at the 1080 frame: the painted list's
+/// row capacity.
+const PALETTE_ROW_CAPACITY: usize = 8;
 
 /// The overlay z-band the page paints in (Z_OVERLAY + 300..).
 const SEARCH_Z_BASE: i64 = 300;
+
+/// React's performSearch page size (`limit: '20'`).
+const SEARCH_PAGE_SIZE_RESULTS: u32 = 20;
+/// React's FileSearchBar suggestions limit (`limit: '10'`).
+const SEARCH_PAGE_SIZE_TYPEAHEAD: u32 = 10;
 
 /// mimeTypeToFileType (packages/integrations/src/client/client-utils.ts):
 /// the display name a MIME renders as. Unknown MIMEs render as themselves.
@@ -22574,6 +22736,7 @@ fn search_absolute_stamp(iso: &str) -> String {
 }
 
 // ── Global-search parity: the /search page's state machine ──────────────────
+#[wasm_bindgen]
 impl AppInteractions {
     /// Open the /search results page with a seeded query (React's
     /// `/search?q=…` contract; the bridge consumes the Drive slice's
@@ -22632,6 +22795,7 @@ impl AppInteractions {
         self.search_bar_filters_open = false;
         self.search_row_menu = None;
         self.search_bar_confirm = false;
+        self.search_status_watch = None;
         if self.search_rename.is_some() {
             self.search_rename = None;
         }
@@ -22666,6 +22830,10 @@ impl AppInteractions {
         self.search_bar_open = false;
         self.search_integration_slug = None;
         self.search_scope_menu_open = false;
+        self.search_create_draft = None;
+        self.search_create_committed = None;
+        self.search_status_overlay.clear();
+        self.search_status_watch = None;
     }
 
     /// Whether React's performSearch would call the API at all: a trimmed
@@ -22701,6 +22869,7 @@ impl AppInteractions {
             file_types: self.search_file_type_mimes().join(","),
             statuses: self.search_statuses.join(","),
             integration_id: self.search_resolved_integration_id(),
+            limit: SEARCH_PAGE_SIZE_RESULTS,
             offset,
             append,
             seq: self.search_seq,
@@ -22710,6 +22879,9 @@ impl AppInteractions {
         } else {
             self.search_loading = true;
             self.search_loading_more = false;
+            // The replace path re-runs the page: the watch's scope follows
+            // once the rows land (the apply publishes it).
+            self.publish_search_status_watch();
         }
     }
 
@@ -22730,6 +22902,7 @@ impl AppInteractions {
             file_types: String::new(),
             statuses: String::new(),
             integration_id: None,
+            limit: SEARCH_PAGE_SIZE_TYPEAHEAD,
             offset: 0,
             append: false,
             seq: self.search_suggestions_seq,
@@ -23092,7 +23265,7 @@ impl AppInteractions {
     /// The select-all checkbox's state over the selectable rows in view:
     /// React's `boolean | 'indeterminate'` as "all" / "indeterminate" /
     /// "none".
-    pub fn search_select_all_state(&self) -> &'static str {
+    fn search_select_all_state(&self) -> &'static str {
         let selectable: Vec<&SearchHit> = self
             .search_rows
             .iter()
@@ -23149,6 +23322,356 @@ impl AppInteractions {
     }
 }
 
+#[wasm_bindgen]
+impl AppInteractions {
+    /// The ⌘K chord's toggle (React's GlobalSearchShortcut): the palette
+    /// opens over any surface with a fresh query and results (React's
+    /// reopen-reset rule); the chord again closes it.
+    pub fn toggle_file_palette(&mut self) -> bool {
+        if let Some(palette) = self.file_palette.as_mut() {
+            if palette.query.trim().is_empty() && palette.rows.is_empty() {
+                // An untouched palette's close is the toggle's only effect.
+            }
+            self.file_palette = None;
+            self.last_action = "file-palette-close".to_string();
+            return true;
+        }
+        self.file_palette = Some(FilePalette {
+            query: String::new(),
+            rows: Vec::new(),
+            cursor: None,
+            request: None,
+            seq: 0,
+            applied_query: String::new(),
+            open_session: None,
+        });
+        self.last_action = "file-palette-open".to_string();
+        true
+    }
+
+    /// Whether the palette's field owns the hidden input (the glue's focus
+    /// routing).
+    pub fn file_palette_open(&self) -> bool {
+        self.file_palette.is_some()
+    }
+
+    /// A failed or non-ok palette fetch: React's catch clears the results
+    /// for the query, ending the Searching… state ("No files found.").
+    pub fn palette_fetch_failed(&mut self) -> bool {
+        let Some(palette) = self.file_palette.as_mut() else {
+            return false;
+        };
+        if palette.request.is_none() {
+            return false;
+        }
+        palette.rows.clear();
+        palette.cursor = None;
+        palette.applied_query = palette.query.trim().to_string();
+        palette.request = None;
+        true
+    }
+
+    /// Move the palette's keyboard highlight (React's cmdk rules: down
+    /// clamps at the last row, up from the first clears).
+    pub fn move_palette_cursor(&mut self, delta: i64) -> bool {
+        let Some(palette) = self.file_palette.as_mut() else {
+            return false;
+        };
+        if palette.rows.is_empty() {
+            return false;
+        }
+        let count = palette.rows.len() as i64;
+        let next = match palette.cursor {
+            Some(current) if delta > 0 => (current as i64 + delta).min(count - 1) as usize,
+            Some(current) if delta < 0 => {
+                if current as i64 + delta < 0 {
+                    return palette.cursor.take().is_some();
+                }
+                (current as i64 + delta) as usize
+            }
+            Some(current) => current,
+            None if delta > 0 => 0,
+            None => return false,
+        };
+        let changed = palette.cursor != Some(next);
+        palette.cursor = Some(next);
+        changed
+    }
+
+    /// Adopt the palette's results (React's CommandList): the rows land
+    /// with their producing query (React's isSearching guard), the cursor
+    /// resets, the pending request clears. Returns the adopted count.
+    pub fn apply_palette_results(
+        &mut self,
+        results_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_palette_results_core(&results_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// The parse with plain error text, for the native error-path tests.
+    pub fn apply_palette_results_native(
+        &mut self,
+        results_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_palette_results_core(results_json, now_ms)
+    }
+
+    fn apply_palette_results_core(
+        &mut self,
+        results_json: &str,
+        _now_ms: f64,
+    ) -> Result<u32, String> {
+        let value: Value =
+            serde_json::from_str(results_json).map_err(|err| format!("palette envelope: {err}"))?;
+        let files = value
+            .get("files")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "palette envelope carries no files array".to_string())?;
+        let mut rows = Vec::with_capacity(files.len());
+        for file in files {
+            if let Some(hit) = parse_search_row(file) {
+                rows.push(hit);
+            }
+        }
+        let adopted = rows.len() as u32;
+        let Some(palette) = self.file_palette.as_mut() else {
+            return Ok(0);
+        };
+        palette.rows = rows;
+        palette.cursor = None;
+        palette.applied_query = palette.query.trim().to_string();
+        palette.request = None;
+        Ok(adopted)
+    }
+
+    /// Open one palette hit (React's openFile): the dialog closes, then a
+    /// chat upload opens the originating session and a Drive hit opens the
+    /// drive file page — the merged tree's own open path.
+    fn open_palette_hit(&mut self, index: usize) -> Option<String> {
+        let hit = self.file_palette.as_ref()?.rows.get(index)?.clone();
+        self.file_palette = None;
+        if let Some(session_id) = &hit.session_id {
+            self.search_open_session = Some((session_id.clone(), self.search_seq + 1));
+            self.search_screen = false;
+            self.search_bar_open = false;
+            self.file_palette = None;
+            return Some(format!("palette-open:{}", hit.id));
+        }
+        self.file_palette = None;
+        let row = drive_row_from_search_hit(&hit);
+        self.open_drive_hit(row);
+        Some(format!("palette-open:{}", hit.id))
+    }
+
+    /// The selection bar's Move (React's moveSelection): the allowed-items
+    /// policy — the picker carries whichever selected rows allow the move;
+    /// the rest are skipped.
+    pub fn move_search_selection(&mut self) -> bool {
+        if !self.search_screen || self.search_selected.is_empty() {
+            return false;
+        }
+        let movable: Vec<String> = self
+            .search_selected
+            .iter()
+            .filter(|id| {
+                self.search_rows
+                    .iter()
+                    .find(|row| &row.id == *id)
+                    .map(|row| row.manageable(&self.personal_uploads_folder_id))
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
+        if movable.is_empty() {
+            return false;
+        }
+        self.open_move_picker_ids(movable);
+        true
+    }
+
+    /// Adopt one file.status envelope (the /api/files/watch SSE): the
+    /// last-writer-wins merge keeps the lexicographically newer updatedAt
+    /// per operation, and the owning row's status re-derives live.
+    /// Returns whether any row's status changed.
+    pub fn apply_search_status_envelope(&mut self, envelope_json: String) -> Result<u32, JsValue> {
+        self.apply_search_status_envelope_core(&envelope_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// The parse with plain error text, for the native error-path tests.
+    pub fn apply_search_status_envelope_native(
+        &mut self,
+        envelope_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_search_status_envelope_core(envelope_json)
+    }
+
+    fn apply_search_status_envelope_core(&mut self, envelope_json: &str) -> Result<u32, String> {
+        let value: Value =
+            serde_json::from_str(envelope_json).map_err(|err| format!("status envelope: {err}"))?;
+        let file_id = value
+            .get("fileId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "the envelope carries no fileId".to_string())?
+            .to_string();
+        let operations = value
+            .get("operations")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "the envelope carries no operations".to_string())?;
+        let mut changed = 0u32;
+        for operation in operations {
+            let name = operation
+                .get("operation")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let status = operation
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let updated_at = operation
+                .get("updatedAt")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if name.is_empty() || status.is_empty() || updated_at.is_empty() {
+                continue;
+            }
+            let message = operation
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let existing = self
+                .search_status_overlay
+                .iter()
+                .find(|(id, op, _, _, _)| id == &file_id && op == name);
+            match existing {
+                Some((_, _, _, _, current)) if current.as_str() >= updated_at => {
+                    // The stored state is the later writer (React's
+                    // last-writer-wins token).
+                }
+                Some(_) => {
+                    if let Some(position) = self
+                        .search_status_overlay
+                        .iter()
+                        .position(|(id, op, _, _, _)| id == &file_id && op == name)
+                    {
+                        self.search_status_overlay[position].2 = status.to_string();
+                        self.search_status_overlay[position].3 = message.clone();
+                        self.search_status_overlay[position].4 = updated_at.to_string();
+                        changed += 1;
+                    }
+                }
+                None => {
+                    self.search_status_overlay.push((
+                        file_id.clone(),
+                        name.to_string(),
+                        status.to_string(),
+                        message,
+                        updated_at.to_string(),
+                    ));
+                    changed += 1;
+                }
+            }
+        }
+        if changed > 0 {
+            self.rederive_search_row_statuses();
+        }
+        Ok(changed)
+    }
+
+    /// Re-derive every overlaid row's status (the provider's render-time
+    /// derivation: the effective operations are the snapshot's own, with
+    /// the live overlay's newer entries replacing them per operation).
+    fn rederive_search_row_statuses(&mut self) {
+        let overlay = self.search_status_overlay.clone();
+        for row in &mut self.search_rows {
+            let Some((_, _, overlay_status, overlay_message, overlay_at)) = overlay
+                .iter()
+                .find(|(id, op, _, _, _)| id == &row.id && op == "ProcessChunksV2")
+            else {
+                continue;
+            };
+            let snapshot_newer = row
+                .snapshot_op
+                .as_ref()
+                .map(|(_, at)| at.as_str() >= overlay_at.as_str())
+                .unwrap_or(false);
+            let effective_status = if snapshot_newer {
+                row.snapshot_op.as_ref().map(|(status, _)| status.clone())
+            } else {
+                Some(overlay_status.clone())
+            };
+            let operations: Vec<(String, Option<String>)> = effective_status
+                .map(|status| vec![(status, overlay_message.clone())])
+                .unwrap_or_default();
+            let (status, label) =
+                search_row_status(&row.kind, &row.mime_type, &operations, row.indexed_snapshot);
+            row.status = status;
+            row.status_label = label;
+        }
+    }
+
+    /// React's reconcileOverrides over the fresh snapshot: a real
+    /// (server-derived) overlay drops when the snapshot's own state has
+    /// caught up — the snapshot's status rank at or above the overlay's,
+    /// and a FAILED overlay falls to a non-terminal snapshot only when the
+    /// snapshot's timestamp is newer (the pipeline-restart rule).
+    fn reconcile_search_status_overlay(&mut self) {
+        if self.search_status_overlay.is_empty() {
+            return;
+        }
+        let rank = |status: &str| match status {
+            "REQUESTED" => 0,
+            "RUNNING" => 1,
+            "READY" | "FAILED" => 2,
+            _ => -1,
+        };
+        let snapshots: Vec<(String, Option<(String, String)>)> = self
+            .search_rows
+            .iter()
+            .map(|row| (row.id.clone(), row.snapshot_op.clone()))
+            .collect();
+        self.search_status_overlay
+            .retain(|(id, op, status, _, updated_at)| {
+                let Some((_, snapshot_op)) = snapshots.iter().find(|(sid, _)| sid == id) else {
+                    // The row left the page: its overlay has nothing to serve.
+                    return false;
+                };
+                if op != "ProcessChunksV2" {
+                    return true;
+                }
+                let Some((snapshot_status, snapshot_at)) = snapshot_op else {
+                    return true;
+                };
+                // The snapshot wins at or above the overlay's rank; a FAILED
+                // overlay falls to a non-terminal snapshot only when the
+                // snapshot's timestamp is newer (the restart rule).
+                !(rank(snapshot_status) >= rank(status)
+                    && !(rank(status) == 2
+                        && rank(snapshot_status) < 2
+                        && snapshot_at.as_str() <= updated_at.as_str()))
+            });
+    }
+
+    /// The watch's subscription key over the visible rows (React's
+    /// getFileStatusSubscriptionIds with the search page's null folder):
+    /// the visible ids, deduped, sorted, comma-joined. Published so the
+    /// bridge opens the SSE on it; a contract change republishes.
+    fn publish_search_status_watch(&mut self) {
+        if !self.search_screen || self.search_rows.is_empty() {
+            self.search_status_watch = None;
+            return;
+        }
+        let mut ids: Vec<String> = self.search_rows.iter().map(|row| row.id.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        let key = ids.join(",");
+        self.search_status_watch = Some(key);
+    }
+}
+
 impl SearchHit {
     /// React's isDriveFileSelectable with the provider's own
     /// selectableFileTypes (['DOCUMENT', 'FOLDER']): every stored row
@@ -23158,6 +23681,7 @@ impl SearchHit {
     }
 }
 
+#[wasm_bindgen]
 impl AppInteractions {
     /// Adopt one /api/files/search response (React's performSearch
     /// continuation). The pending request decides replace-vs-append
@@ -23222,6 +23746,8 @@ impl AppInteractions {
         self.search_loading = false;
         self.search_loading_more = false;
         self.search_request = None;
+        self.reconcile_search_status_overlay();
+        self.publish_search_status_watch();
 
         // The sentinel: React's IntersectionObserver fires whenever the
         // loader row is in view and no load is running. The shell's fixed
@@ -23302,7 +23828,12 @@ impl AppInteractions {
             self.search_bar_open = false;
             return format!("search-suggestion-open:{}", hit.id);
         }
-        self.search_open_hit = Some((hit.id.clone(), hit.kind.clone(), self.search_seq + 1));
+        self.search_open_hit = None;
+        let row = drive_row_from_search_hit(hit);
+        self.open_drive_hit(row);
+        self.search_screen = false;
+        self.search_bar_open = false;
+        self.search_row_menu = None;
         format!("search-hit-open:{}", hit.id)
     }
 
@@ -23409,11 +23940,17 @@ impl AppInteractions {
         if can_manage {
             options.push(("Rename".to_string(), true));
         }
+        if can_manage {
+            options.push(("Move".to_string(), true));
+        }
         if can_open && row.session_id.is_none() {
             options.push(("Start session".to_string(), true));
         }
         if let Some(action) = search_index_action(row) {
             options.push((action.to_string(), true));
+        }
+        if can_manage {
+            options.push(("Permissions".to_string(), true));
         }
         if can_manage {
             options.push(("Delete".to_string(), true));
@@ -23446,6 +23983,22 @@ impl AppInteractions {
                 }
                 self.search_row_menu = None;
                 self.last_action = "search-rename-open".to_string();
+            }
+            "Move" => {
+                self.search_row_menu = None;
+                self.open_move_picker(file_id);
+                self.last_action = "search-move-open".to_string();
+            }
+            "Permissions" => {
+                let is_folder = self
+                    .search_rows
+                    .iter()
+                    .find(|row| row.id == file_id)
+                    .map(|row| row.kind == "directory")
+                    .unwrap_or(false);
+                self.search_row_menu = None;
+                self.open_share_panel(file_id.clone(), is_folder);
+                self.last_action = "search-share-open".to_string();
             }
             "Delete" => {
                 if let Some(menu) = self.search_row_menu.as_mut() {
@@ -23570,7 +24123,7 @@ fn parse_search_row(file: &Value) -> Option<SearchHit> {
     // code says the file itself is unreadable shows the unopenable X;
     // everything else openable is ready, with the indexing sub-state when
     // the badge applies.
-    let operations: Vec<(String, Option<String>)> = file
+    let operations: Vec<(String, Option<String>, String)> = file
         .get("indexing")
         .and_then(|indexing| indexing.get("operations"))
         .and_then(Value::as_array)
@@ -23586,7 +24139,12 @@ fn parse_search_row(file: &Value) -> Option<SearchHit> {
                         .get("message")
                         .and_then(Value::as_str)
                         .map(str::to_string);
-                    Some((status, message))
+                    let updated_at = operation
+                        .get("updatedAt")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    Some((status, message, updated_at))
                 })
                 .collect()
         })
@@ -23597,7 +24155,11 @@ fn parse_search_row(file: &Value) -> Option<SearchHit> {
         .and_then(Value::as_array)
         .map(|members| members.iter().any(|m| m.as_str() == Some("CHUNK_V2")))
         .unwrap_or(false);
-    let (status, status_label) = search_row_status(&kind, &mime_type, &operations, indexed);
+    let status_ops: Vec<(String, Option<String>)> = operations
+        .iter()
+        .map(|(status, message, _)| (status.clone(), message.clone()))
+        .collect();
+    let (status, status_label) = search_row_status(&kind, &mime_type, &status_ops, indexed);
 
     Some(SearchHit {
         id,
@@ -23615,6 +24177,10 @@ fn parse_search_row(file: &Value) -> Option<SearchHit> {
         status_label,
         crumbs,
         session_id,
+        indexed_snapshot: indexed,
+        snapshot_op: operations
+            .first()
+            .map(|(status, _, updated_at)| (status.clone(), updated_at.clone())),
     })
 }
 
@@ -23648,14 +24214,59 @@ fn search_row_status(
         .any(|(status, _)| status == "RUNNING" || status == "REQUESTED");
     let all_ready =
         !operations.is_empty() && operations.iter().all(|(status, _)| status == "READY");
-    if all_ready || indexed {
+    // React's selectAggregateStatus precedence: all-ready wins, then any
+    // failure, then any running, then the snapshot's indexed membership.
+    if all_ready {
         (Some("indexed"), "Indexed")
     } else if any_failed {
         (Some("failed"), "Couldn't index")
     } else if any_running {
         (Some("indexing"), "Indexing…")
+    } else if indexed {
+        (Some("indexed"), "Indexed")
     } else {
         (Some("not-indexed"), "Not indexed")
+    }
+}
+
+/// The merged tree's open path: a /search hit drives the Drive slice's own
+/// open (the file page or the folder navigation) — React's
+/// hrefForFileSearchHit / navigateTo contract over the real screen.
+fn drive_row_from_search_hit(hit: &SearchHit) -> DriveRow {
+    DriveRow {
+        id: hit.id.clone(),
+        name: hit.name.clone(),
+        kind: if hit.kind == "directory" {
+            DriveKind::Directory
+        } else {
+            DriveKind::File
+        },
+        mime_type: Some(hit.mime_type.clone()),
+        size: hit.size,
+        updated_at: None,
+        stamp: hit.stamp.clone(),
+        path: None,
+        parent_id: None,
+        can_write: hit.admin,
+        can_admin: hit.admin,
+        download: hit.download_kind.as_deref().map(|kind| match kind {
+            "allowed" => DownloadKind::Allowed,
+            "connect" => DownloadKind::Connect,
+            _ => DownloadKind::Unavailable,
+        }),
+        creator: None,
+        source_service: hit.source_service.clone(),
+        source_url: hit.source_url.clone(),
+        status: hit.status.and_then(|status| match status {
+            "indexed" => Some(DriveStatus::Indexed),
+            "ready" => Some(DriveStatus::Ready),
+            "indexing" => Some(DriveStatus::Indexing),
+            "failed" => Some(DriveStatus::Failed),
+            "not-indexed" => Some(DriveStatus::NotIndexed),
+            "unopenable" => Some(DriveStatus::Unopenable),
+            _ => None,
+        }),
+        indexing_failed: hit.status == Some("failed"),
     }
 }
 
@@ -23731,6 +24342,13 @@ impl AppInteractions {
                     return Some(self.outcome(1));
                 }
                 return Some(self.outcome(0));
+            }
+        }
+        // The header's persistent action-bar band (React's actionBar): the
+        // upload/create/start controls when no selection overlays it.
+        if !self.search_selected_nonempty_or_confirming() {
+            if let Some(outcome) = self.dispatch_search_band_tap(x, y) {
+                return Some(outcome);
             }
         }
         // The selection bar (React's FileSelectionBar) routes before the
@@ -24051,6 +24669,7 @@ fn y_at_row(row: usize) -> f64 {
 }
 
 // ── Global-search parity: the ui_state projection + the native shims ────────
+#[wasm_bindgen]
 impl AppInteractions {
     /// The /search page's published state (the bridge's lanes and the
     /// harnesses read it; the paint reads the same fields).
@@ -24154,11 +24773,18 @@ impl AppInteractions {
             "selectAll": self.search_select_all_state(),
             "rowMenu": row_menu,
             "barConfirm": self.search_bar_confirm,
+            "createDraft": self.search_create_draft,
+            "createCommitted": match &self.search_create_committed {
+                Some((parent, name)) => json!({"parentFileId": parent, "name": name}),
+                None => Value::Null,
+            },
+            "statusWatch": self.search_status_watch,
             "request": self.search_request.as_ref().map(|request| json!({
                 "query": request.query,
                 "fileTypes": request.file_types,
                 "statuses": request.statuses,
                 "integrationId": request.integration_id,
+                "limit": request.limit,
                 "offset": request.offset,
                 "append": request.append,
                 "seq": request.seq,
@@ -24411,6 +25037,117 @@ impl AppInteractions {
         // ── the selection bar (React's FileSelectionBar overlay) ──
         if !self.search_selected.is_empty() {
             self.paint_search_selection_bar(&mut nodes, z(60));
+        }
+
+        // ── the persistent action-bar band (React's actionBar) ──
+        if !self.search_selected_nonempty_or_confirming() {
+            let (ax, ay, aw, ah) = SEARCH_BAND_ADD_FILES;
+            nodes.push(rounded(
+                ax,
+                ay,
+                aw,
+                ah,
+                8.0,
+                COLOR_PRIMARY,
+                Rgba::TRANSPARENT,
+                0.0,
+                z(15),
+            ));
+            nodes.push(text_node(
+                "Add files",
+                ax + 20.0,
+                ay + 12.0,
+                13.0,
+                COLOR_WHITE,
+                z(16),
+                None,
+            ));
+            nodes.push(text_node(
+                "▾",
+                ax + aw - 18.0,
+                ay + 12.0,
+                12.0,
+                COLOR_WHITE,
+                z(16),
+                None,
+            ));
+            let (cx, cy, cw, ch) = SEARCH_BAND_CREATE;
+            nodes.push(rounded(
+                cx,
+                cy,
+                cw,
+                ch,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z(15),
+            ));
+            nodes.push(text_node(
+                "Create folder",
+                cx + 16.0,
+                cy + 12.0,
+                13.0,
+                COLOR_TEXT,
+                z(16),
+                None,
+            ));
+            if self.personal_uploads_folder_id.is_some() {
+                let (sx, sy, sw, sh) = SEARCH_BAND_START;
+                nodes.push(rounded(
+                    sx,
+                    sy,
+                    sw,
+                    sh,
+                    8.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    z(15),
+                ));
+                nodes.push(text_node(
+                    "Start session",
+                    sx + 14.0,
+                    sy + 12.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z(16),
+                    None,
+                ));
+            }
+            if let Some(draft) = self.search_create_draft.clone() {
+                nodes.push(rounded(
+                    cx - 4.0,
+                    cy + 44.0,
+                    (cw + 80.0).max(200.0),
+                    32.0,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    z(17),
+                ));
+                nodes.push(text_node(
+                    &draft,
+                    cx + 4.0,
+                    cy + 52.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z(18),
+                    Some(cw + 68.0),
+                ));
+                if self.search_bar_open || !draft.is_empty() {
+                    let advance = self.measure_width(&draft);
+                    nodes.push(SceneNode::Rect {
+                        x: cx + 4.0 + advance,
+                        y: cy + 52.0,
+                        width: 2.0,
+                        height: 16.0,
+                        color_rgba: COLOR_TEXT,
+                        z_index: z(18),
+                    });
+                }
+            }
         }
 
         // ── the open row menu ──
@@ -25087,6 +25824,82 @@ impl AppInteractions {
                 None,
             ));
         }
+    }
+
+    /// The ⌘K palette's taps (React's DialogContent): the input row takes
+    /// the keyboard, a result row opens, an outside tap closes.
+    fn dispatch_palette_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        let (card_x, card_y, card_w) = PALETTE_CARD;
+        let rows = self
+            .file_palette
+            .as_ref()
+            .map(|palette| palette.rows.len().min(PALETTE_ROW_CAPACITY))
+            .unwrap_or(0);
+        let card_h = PALETTE_INPUT_H + 12.0 + rows as f64 * PALETTE_ROW_H;
+        let inside_card =
+            x >= card_x && x <= card_x + card_w && y >= card_y && y <= card_y + card_h;
+        if inside_card {
+            if y >= card_y && y <= card_y + PALETTE_INPUT_H {
+                self.search_bar_open = false;
+                self.last_action = "file-palette-focus".to_string();
+                return Some(self.outcome(1));
+            }
+            let list_top = card_y + PALETTE_INPUT_H + 12.0;
+            if y >= list_top && rows > 0 {
+                let index = ((y - list_top) / PALETTE_ROW_H).floor() as usize;
+                if let Some(action) = self.open_palette_hit(index) {
+                    self.last_action = action;
+                    return Some(self.outcome(1));
+                }
+                return Some(self.outcome(0));
+            }
+            return Some(self.outcome(1));
+        }
+        // Outside the card: the dialog closes (React's outside dismissal).
+        self.file_palette = None;
+        self.last_action = "file-palette-close".to_string();
+        Some(self.outcome(1))
+    }
+
+    /// The persistent action-bar band's taps (React's showUploadControls
+    /// actionBar): Add files (the shared upload trigger), Create folder
+    /// (the edit-card capture), Start session (the uploads root's create
+    /// intent; hidden until the id is adopted).
+    fn dispatch_search_band_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        if !self.search_screen || self.spec.name != "desktop" {
+            return None;
+        }
+        if self.search_create_draft.is_some() {
+            // The capture swallows band taps while it is open (its commit
+            // runs on Enter; an outside tap cancels).
+            self.search_create_draft = None;
+            self.search_bar_open = false;
+            self.last_action = "search-create-cancel".to_string();
+            return Some(self.outcome(1));
+        }
+        if y >= SEARCH_BAND_ADD_FILES.1 && y <= SEARCH_BAND_ADD_FILES.1 + SEARCH_BAND_ADD_FILES.3 {
+            if x >= SEARCH_BAND_ADD_FILES.0
+                && x <= SEARCH_BAND_ADD_FILES.0 + SEARCH_BAND_ADD_FILES.2
+            {
+                self.last_action = "drive-header-upload".to_string();
+                return Some(self.outcome(1));
+            }
+            if x >= SEARCH_BAND_CREATE.0 && x <= SEARCH_BAND_CREATE.0 + SEARCH_BAND_CREATE.2 {
+                self.search_create_draft = Some(String::new());
+                self.search_bar_open = false;
+                self.last_action = "search-create-open".to_string();
+                return Some(self.outcome(1));
+            }
+            if x >= SEARCH_BAND_START.0
+                && x <= SEARCH_BAND_START.0 + SEARCH_BAND_START.2
+                && self.personal_uploads_folder_id.is_some()
+            {
+                let root = self.personal_uploads_folder_id.clone().unwrap_or_default();
+                self.last_action = format!("search-header-start-session:{root}");
+                return Some(self.outcome(1));
+            }
+        }
+        None
     }
 
     /// The selection bar's own taps (React's bar's controls): the clear X,
@@ -27281,6 +28094,153 @@ fn parse_workflows_page_data(json: &str) -> Result<Vec<ParsedWorkflow>, String> 
     Ok(workflows)
 }
 
+/// The ⌘K palette's overlay paint (React's GlobalFileSearchDialog) — app
+/// wide: the dialog hosts over every surface the shortcut works on.
+impl AppInteractions {
+    fn palette_overlay_nodes(&mut self) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let Some(palette) = self.file_palette.clone() else {
+            return nodes;
+        };
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + 600 + offset;
+        let (card_x, card_y, card_w) = PALETTE_CARD;
+        let rows = palette.rows.len().min(PALETTE_ROW_CAPACITY);
+        let searching =
+            !palette.query.trim().is_empty() && palette.applied_query != palette.query.trim();
+        let card_h = PALETTE_INPUT_H + 12.0 + rows as f64 * PALETTE_ROW_H;
+        nodes.push(SceneNode::Shadow {
+            x: card_x,
+            y: card_y,
+            width: card_w,
+            height: card_h,
+            radius: 16.0,
+            color_rgba: COLOR_SHADOW,
+            offset_x: 0.0,
+            offset_y: 8.0,
+            blur_radius: 32.0,
+            spread: 0.0,
+            z_index: z(96),
+        });
+        nodes.push(rounded(
+            card_x,
+            card_y,
+            card_w,
+            card_h,
+            16.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(97),
+        ));
+        // The input row (React's CommandInput, h-12, "Search files...").
+        let (content, color) = if palette.query.is_empty() {
+            ("Search files...".to_string(), PLACEHOLDER_COLOR)
+        } else {
+            (palette.query.clone(), COLOR_TEXT)
+        };
+        nodes.push(text_node(
+            &content,
+            card_x + 16.0,
+            card_y + 16.0,
+            14.0,
+            color,
+            z(98),
+            Some(card_w - 48.0),
+        ));
+        if palette.query.is_empty() {
+            // React's empty palette: the affordance copy.
+            nodes.push(text_node(
+                "Start typing to search your files.",
+                card_x,
+                card_y + PALETTE_INPUT_H + 24.0,
+                13.0,
+                COLOR_MUTED,
+                z(99),
+                Some(card_w),
+            ));
+        } else if searching {
+            nodes.push(text_node(
+                "Searching…",
+                card_x,
+                card_y + PALETTE_INPUT_H + 24.0,
+                13.0,
+                COLOR_MUTED,
+                z(99),
+                Some(card_w),
+            ));
+        } else if rows == 0 {
+            nodes.push(text_node(
+                "No files found.",
+                card_x,
+                card_y + PALETTE_INPUT_H + 24.0,
+                13.0,
+                COLOR_MUTED,
+                z(99),
+                Some(card_w),
+            ));
+        } else {
+            nodes.push(text_node(
+                "Files",
+                card_x + 16.0,
+                card_y + PALETTE_INPUT_H + 8.0,
+                11.0,
+                COLOR_MUTED,
+                z(99),
+                None,
+            ));
+            for (index, hit) in palette.rows.iter().enumerate().take(rows) {
+                let row_y = card_y + PALETTE_INPUT_H + 12.0 + index as f64 * PALETTE_ROW_H;
+                if palette.cursor == Some(index) {
+                    nodes.push(rounded(
+                        card_x + 4.0,
+                        row_y,
+                        card_w - 8.0,
+                        PALETTE_ROW_H,
+                        6.0,
+                        Rgba(240, 240, 235, 255),
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        z(99),
+                    ));
+                }
+                nodes.push(rounded(
+                    card_x + 16.0,
+                    row_y + 8.0,
+                    20.0,
+                    20.0,
+                    4.0,
+                    Rgba::TRANSPARENT,
+                    COLOR_BORDER,
+                    1.0,
+                    z(100),
+                ));
+                nodes.push(text_node(
+                    &hit.name,
+                    card_x + 46.0,
+                    row_y + 8.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z(100),
+                    Some(card_w - 64.0),
+                ));
+                if !hit.crumbs.is_empty() {
+                    nodes.push(text_node(
+                        &search_crumbs_text(&hit.crumbs),
+                        card_x + 46.0,
+                        row_y + 26.0,
+                        11.0,
+                        COLOR_MUTED,
+                        z(100),
+                        Some(card_w - 64.0),
+                    ));
+                }
+            }
+        }
+
+        nodes
+    }
+}
+
 // ── Parse parity: the playground's hit targets, paint, and taps ─────────────
 // The paint and the hit tests share one layout pass (the pdf pane's
 // pattern): the layout builder computes every rect the React-derived
@@ -28937,9 +29897,6 @@ impl AppInteractions {
         self.paint_parse_result_blocks(nodes, layout, z);
     }
 }
-
-/// The Docs button's width (px-3 + the 16px glyph + gap-2 + "Docs" +
-/// gap-2 + the 12px arrow glyph; the measured label rides in).
 const PARSE_DOCS_W: f64 = 104.0;
 /// The API Access button's width (px-2.5 + the 14px glyph + gap-1.5 +
 /// the 12px label).

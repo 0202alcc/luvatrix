@@ -626,6 +626,12 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     tagCreateCommit: null,
     searchSubmit: null,
     searchRequest: null,
+    paletteRequest: null,
+    paletteTimer: null,
+    paletteGeneration: 0,
+    statusWatch: null,
+    searchCreate: null,
+    searchHeaderSession: null,
     driveIntegrations: null,
     searchSuggestions: null,
     searchOpenSession: null,
@@ -1735,6 +1741,60 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
         presentComposed();
       }
     }
+    // Global-search second pass: the ⌘K palette's typeahead (React's
+    // GlobalFileSearchDialog): the 250ms debounce with the generation
+    // discard, the limit-10 query-only read, the hits landing in the
+    // palette's list.
+    const paletteState = state.filePalette;
+    if (paletteState?.open && paletteState.request && paletteState.request.seq != null) {
+      const paletteKey = `${paletteState.request.query}:${paletteState.request.seq}`;
+      if (paletteKey !== seen.paletteRequest) {
+        seen.paletteRequest = paletteKey;
+        if (paletteTimer) clearTimeout(paletteTimer);
+        const generation = ++paletteGeneration;
+        paletteTimer = setTimeout(() => {
+          void fetchPaletteResults(
+            paletteState.request.query,
+            generation,
+            interactions,
+            presentComposed,
+          );
+        }, 250);
+      }
+    }
+    // The live indexing watch (React's useFileIndexingWatch on the search
+    // page): the SSE over the visible ids' scope; the file.status events
+    // merge last-writer-wins and the rows repaint live.
+    const statusWatch = state.searchPage?.statusWatch;
+    if (statusWatch !== seen.statusWatch) {
+      seen.statusWatch = statusWatch;
+      reopenFileStatusWatch(statusWatch, interactions, presentComposed);
+    }
+    // The band's create-folder commit: createFolder under the drive root,
+    // then the page refetches (React's dialog's refresh).
+    const searchCreate = state.searchPage?.createCommitted;
+    if (
+      searchCreate?.name &&
+      `${searchCreate.parentFileId}:${searchCreate.name}` !== seen.searchCreate
+    ) {
+      seen.searchCreate = `${searchCreate.parentFileId}:${searchCreate.name}`;
+      void searchCreateFolder(searchCreate.parentFileId, searchCreate.name, interactions, presentComposed);
+      return;
+    }
+    // The header's Start session: createAssistantSession with the uploads
+    // root attached (the Drive slice's Start-session mapping).
+    if (
+      lastAction.startsWith("search-header-start-session:") &&
+      lastAction !== seen.searchHeaderSession
+    ) {
+      seen.searchHeaderSession = lastAction;
+      void searchStartSession(
+        lastAction.slice("search-header-start-session:".length),
+        interactions,
+        presentComposed,
+      );
+      return;
+    }
     // The results fetch trigger (React's performSearch parameters); the
     // dedup keys on the whole contract plus the seq, so a re-toggle or a
     // refresh retriggers while identical state stays quiet.
@@ -2441,6 +2501,103 @@ const SEARCH_PAGE_SIZE = 20;
 const SEARCH_SUGGESTIONS_LIMIT = 10;
 let searchSuggestionsTimer = null;
 let searchSuggestionsGeneration = 0;
+
+const PALETTE_DEBOUNCE_MS = 250;
+const PALETTE_RESULT_LIMIT = 10;
+let paletteTimer = null;
+let paletteGeneration = 0;
+let fileStatusWatch = null;
+
+/** The ⌘K palette's read: React's GlobalFileSearchDialog — the debounced
+ * limit-10, query-only read; a stale generation's response is discarded. */
+async function fetchPaletteResults(query, generation, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const params = new URLSearchParams({
+      query,
+      limit: String(PALETTE_RESULT_LIMIT),
+    });
+    const response = await fetch(`/api/files/search?${params.toString()}`, {
+      credentials: "same-origin",
+    });
+    if (generation !== paletteGeneration) return;
+    if (response.status === 401) {
+      reAuth();
+      return;
+    }
+    if (!response.ok) {
+      stats().errors += 1;
+      interactions.palette_fetch_failed();
+      publish(interactions);
+      return;
+    }
+    const data = await response.json();
+    stats().paletteSearches = (stats().paletteSearches ?? 0) + 1;
+    interactions.apply_palette_results(JSON.stringify(data), Date.now());
+    await presentComposed();
+  } catch (error) {
+    console.warn(`file palette failed: ${error}`);
+    stats().errors += 1;
+    interactions.palette_fetch_failed();
+    publish(interactions);
+  }
+}
+
+/** The live indexing watch (React's useFileIndexingWatch): the SSE over
+ * the visible ids' scope; each file.status envelope merges
+ * last-writer-wins and the rows repaint. A null scope closes the stream. */
+function reopenFileStatusWatch(scope, interactions, presentComposed) {
+  if (fileStatusWatch) {
+    fileStatusWatch.close();
+    fileStatusWatch = null;
+  }
+  if (!scope) return;
+  try {
+    const source = new EventSource(
+      `/api/files/watch?ids=${encodeURIComponent(scope)}`,
+    );
+    source.addEventListener("file.status", (event) => {
+      try {
+        const envelope = JSON.parse(event.data);
+        interactions.apply_search_status_envelope(JSON.stringify(envelope));
+        presentComposed();
+      } catch {
+        // Ignore malformed payloads (React's safeParse rule).
+      }
+    });
+    source.onerror = () => {
+      stats().errors += 1; // EventSource reconnects on its own.
+    };
+    fileStatusWatch = source;
+    stats().statusWatches = (stats().statusWatches ?? 0) + 1;
+  } catch (error) {
+    console.warn(`file status watch failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** The band's create-folder commit: createFolder under the drive root, then
+ * the page refetches so the paint returns to the truth. */
+async function searchCreateFolder(parentFileId, name, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.createFolder) {
+      stats().searchSkipped = (stats().searchSkipped ?? 0) + 1;
+      interactions.refresh_search();
+      publish(interactions);
+      return;
+    }
+    await actions.createFolder(parentFileId || null, name);
+    stats().searchCreates = (stats().searchCreates ?? 0) + 1;
+    interactions.refresh_search();
+    publish(interactions);
+  } catch (error) {
+    console.warn(`search create folder failed: ${error}`);
+    stats().errors += 1;
+    interactions.refresh_search();
+    publish(interactions);
+  }
+}
 
 /** The results page's fetch: React's performSearch parameters — the empty
  * `query` is omitted (the API schema is min(1).optional(); `query=` 422s). */
