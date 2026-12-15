@@ -4357,6 +4357,10 @@ impl AppInteractions {
             } else {
                 "chat"
             },
+            // The destinations-exclusive rule's own observable: the chain
+            // above resolves the admin slot first, so `screen` alone can
+            // never prove a screen left — the underlying booleans do.
+            "tagsScreen": Value::Bool(self.tags_screen),
             "driveNav": match &self.drive_nav {
                 Some(nav) => {
                     let mut json = json!({ "seq": nav.seq });

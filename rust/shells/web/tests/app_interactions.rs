@@ -15513,7 +15513,9 @@ fn the_admin_screen_leaves_on_home_and_new_chat() {
     tap_menu_option(&mut d, "home-pill", "Home");
     assert_eq!(state(&mut d)["screen"], Value::String("chat".to_string()));
     tap_menu_option(&mut d, "home-pill", "Admin");
-    tap_menu_option(&mut d, "hamburger", "New chat");
+    // Desktop's new-session is the sidebar item (mobile's drawer carries
+    // the "New chat" option — the drive screen's two-frame precedent).
+    assert_eq!(tap(&mut d, "new-session"), "select:new-session");
     assert_eq!(state(&mut d)["screen"], Value::String("chat".to_string()));
 }
 
@@ -15561,11 +15563,11 @@ fn the_admin_overview_paints_the_react_cards() {
         "Connect Slack",
         "Invite your team",
         "Seats",
-        "3 of 12",
+        "3 / 12",
         "3 of 12 seats in use.",
         "25% of seats",
         "AI usage",
-        "$148 / $200",
+        "$148.00 / $200.00",
         "Credits consumed this cycle.",
         "Contact Nomic",
         "Active users",
@@ -15636,8 +15638,9 @@ fn the_admin_nav_rows_publish_intents() {
     assert_eq!(action, "admin-nav-intent:members");
     assert_eq!(state(&mut d)["screen"], Value::String("admin".to_string()));
     // The Overview row navigates the built page (no intent; the surface
-    // stays the overview).
-    let action = d.tap(380.0, 148.0).last_action();
+    // stays the overview). The Overview row paints at y 90..118 (the
+    // groups' top + the first group's label).
+    let action = d.tap(380.0, 104.0).last_action();
     assert_eq!(action, "admin-nav:overview");
 }
 
