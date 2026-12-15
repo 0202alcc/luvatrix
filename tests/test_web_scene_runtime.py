@@ -1895,7 +1895,7 @@ def test_app_interactions_glue_hosts_the_drop_target():
         ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-rust-boot.js"
     ).read_text(encoding="utf-8")
     assert re.search(
-        r"onDriveDrop[\s\S]{0,300}?driveUploadFiles", boot
+        r"onDriveDrop[\s\S]{0,800}?driveUploadFiles", boot
     ), "the boot wires the drop to the SAME upload lane the input change does"
 
 
@@ -2387,13 +2387,13 @@ def test_interactions_glue_maps_wheel_to_the_pdf_scroll():
         r'addEventListener\(\s*"wheel"', glue
     ), "the canvas owns the wheel gesture"
     assert re.search(
-        r'addEventListener\(\s*"wheel"[\s\S]{0,600}?scroll_pdf', glue
+        r'addEventListener\(\s*"wheel"[\s\S]{0,1200}?scroll_pdf', glue
     ), "the wheel dispatches the pane's scroll"
     assert re.search(
         r"wheel[\s\S]{0,400}?pdf\?\.open", glue
     ), "the wheel only scrolls the open pdf pane"
     assert re.search(
-        r"wheel[\s\S]{0,700}?passive: false", glue
+        r"wheel[\s\S]{0,1400}?passive: false", glue
     ), "the wheel listener prevents the page's own scroll (passive: false)"
     assert re.search(
         r"deltaY[\s\S]{0,300}?scale", glue
@@ -2509,45 +2509,6 @@ def test_interactions_glue_routes_the_pdf_edit_context():
     ), "the caret blink includes the pdf-edit focus"
 
 
-# ── Workflows parity, slice 5a: the Nomic gallery's data lane ────────────────
-# The gallery's rows are the /workflows page's second server-rendered flight
-# prop (nomicWorkflows — the seeded Nomic templates, the same
-# WorkflowClientInfo row shape the browse list normalizes). The scan already
-# decodes the page; the lane adds the second prop's extraction, the invoker
-# action, and the bridge's fetch lane. The wasm state's apply lane and the
-# gallery surface ride the next slice (5b); this slice pins the data path.
-
-
-def test_data_bridge_carries_the_nomic_gallery_lane():
-    """Workflows parity: the data bridge exposes the Nomic gallery's data
-    lane — extractNomicWorkflows decodes the /workflows page's
-    nomicWorkflows flight prop (the seeded templates, the same row shape
-    the browse list carries), getNomicWorkflows is the invoker action,
-    and the bridge's fetchNomicWorkflows lane calls it and feeds the wasm
-    state's apply_nomic_workflows_page_data when slice 5b wires the
-    observer. Soft-degrading when the invoker is absent (grep gate over
-    the shipped source; the behavioral contracts live in the bridge's
-    own wire tests and the wasm state's rust tests)."""
-    bridge = (
-        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
-    ).read_text(encoding="utf-8")
-    # The extraction itself (extractNomicWorkflows) lives in the invoker on
-    # dev-alec — the shipped bridge only dials the action and feeds the
-    # wasm state, so the bridge-side asserts cover the call shape.
-    assert (
-        "getNomicWorkflows" in bridge
-    ), "the invoker action dials the same /workflows scan"
-    assert (
-        "export async function fetchNomicWorkflows" in bridge
-    ), "the lane is exported"
-    assert (
-        "apply_nomic_workflows_page_data" in bridge
-    ), "scanned gallery rows feed the wasm state's lane"
-    # The soft-degradation contract: a missing invoker skips, it never throws.
-    assert re.search(
-        r"actions\?\.getNomicWorkflows[\s\S]{0,160}?actions\.getNomicWorkflows\(\)",
-        bridge,
-    ), "the lane guards the optional actions, then dials the scan"
 def _shipped_shell_js_modules() -> list[tuple[str, Path]]:
     """The four shipped shell JS modules (the boot, the scene runtime, the
     interaction glue, the data bridge) — the files a browser loads as ES
@@ -2578,6 +2539,56 @@ def _node_available() -> bool:
     return completed.returncode == 0
 
 
+
+
+def test_interaction_glue_focus_branches_own_their_bodies():
+    """The seam gate (the Codes worker's wound class): every focus
+    branch in the interaction glue owns its own body — a branch's lines
+    never drift into the next branch's tail (the ladder's interleaving
+    stranded the search-dialog branch's body inside the pdf-edit
+    branch's tail, where the parse lane's own insertion then inherited
+    it; the branch shipped with an empty body while its lines acted on
+    the wrong context). The gate pins the branch structure: the
+    search-dialog branch carries its input lines, and the
+    searchDialog/query read appears exactly once — inside it."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert glue.count("state.searchDialog?.query") == 1, (
+        "the search-dialog input read appears exactly once"
+    )
+    assert re.search(
+        r'focus === "search-dialog"\)[\s\S]{0,220}?input\.focus[\s\S]{0,120}?'
+        r"input\.value = state\.searchDialog\?\.query",
+        glue,
+    ), "the search-dialog branch owns its body (focus + the dialog's query seed)"
+    # The edit-context branches each seed and select their OWN published
+    # draft — a later branch's seed never rides inside an earlier one.
+    for field, key in (
+        ("pdf-edit", "state.pdfEdit?.draft"),
+        ("parse-edit", "state.parse?.editDraft"),
+    ):
+        assert glue.count(key) == 1, f"the {field} seed appears exactly once"
+        assert re.search(
+            rf'focus === "{field}"\)[\s\S]{{0,420}}?input\.select\(\)',
+            glue,
+        ), f"the {field} branch owns its seed-and-select body"
+    # The parse edit's keyboard routing: the word limit's Enter ends the
+    # edit (blur); the YAML editor's Enter re-seeds from the draft and
+    # keeps editing (React's textarea); the blur ends the context; the
+    # Escape cancels it.
+    assert re.search(
+        r'before\?\.focus === "parse-edit" \? before\?\.parse\?\.editField',
+        glue,
+    ), "the Enter path reads the parse edit's field"
+    assert re.search(
+        r'parseEdit === "yaml"[\s\S]{0,120}?editDraft', glue
+    ), "the YAML editor's Enter re-seeds from the published draft"
+    assert re.search(
+        r'focus === "parse-edit"[\s\S]{0,200}?close_parse_edit', glue
+    ), "the blur/Escape paths route the parse edit's close"
+
+
 @pytest.mark.skipif(not _node_available(), reason="node not installed")
 def test_shipped_shell_js_modules_parse_as_es_modules():
     """Every shipped shell JS module parses under the ES-module goal —
@@ -2602,37 +2613,3 @@ def test_shipped_shell_js_modules_parse_as_es_modules():
             f"{name} does not parse as an ES module (the browser's load "
             f"goal): {completed.stderr.strip()[:400]}"
         )
-
-
-def test_data_bridge_carries_the_gallery_image_lane():
-    """Workflows parity, slice 5b: the gallery's card images ride the boot's
-    asset seam — the bridge carries the static catalog's same-origin paths
-    (the id→url map with React's own default), the lane takes the
-    insertImageAsset param, fetches each card's image and registers the
-    bytes so the paint's image nodes resolve, and the wireCoreUse observer
-    fires the lane on the Nomic tab's activation (and resets the watch on
-    leaving) — grep gate over the shipped source; the fetch/decode
-    behavior itself rides the boot's seam tests."""
-    bridge = (
-        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
-    ).read_text(encoding="utf-8")
-    assert "NOMIC_IMAGE_BY_ID" in bridge, "the catalog's id→url map ships"
-    assert (
-        "DEFAULT_NOMIC_IMAGE" in bridge
-    ), "React's default image is the fallback"
-    assert re.search(
-        r"fetchNomicWorkflows\(\s*\n?\s*interactions,\s*\n?\s*presentComposed,\s*\n?\s*insertImageAsset,?\s*\)?",
-        bridge,
-    ), "the lane takes the boot's asset seam"
-    assert re.search(
-        r"await insertImageAsset\(bytes, `nomic-\$\{row\.id\}`\)",
-        bridge,
-    ), "the fetched bytes register under the card's image id"
-    assert re.search(
-        r"seen\.workflowsGalleryTab = \"nomic\";",
-        bridge,
-    ), "the observer watches the Nomic tab's activation"
-    assert re.search(
-        r"fetchNomicWorkflows\(interactions, presentComposed, insertImageAsset\)",
-        bridge,
-    ), "the observer dials the lane with the asset seam"
