@@ -16291,3 +16291,207 @@ fn the_onboarding_reset_and_open_guide_keep_their_row_after_the_layout() {
     let action = d.tap(1086.0 + 42.0, 572.0 + 16.0).last_action();
     assert_eq!(action, "settings-reset-commit");
 }
+
+/// The proof driver's overview scan: the shared fixture's org shape with a
+/// full 30-day spend series (the sparkline's real shape) and the three
+/// top sources — the proof renders the surface a real account paints.
+fn proof_overview_json() -> String {
+    let mut daily = String::from("[");
+    let series = [
+        0.0, 0.8, 1.2, 0.6, 0.0, 1.9, 2.4, 1.1, 0.7, 0.0, 1.4, 2.2, 1.8, 0.9, 0.0, 0.5, 1.6, 2.8,
+        2.1, 1.3, 0.6, 0.0, 1.0, 1.7, 2.5, 1.9, 0.8, 1.2, 2.6, 3.1,
+    ];
+    for (index, spend) in series.iter().enumerate() {
+        if index > 0 {
+            daily.push(',');
+        }
+        // The 30-day window 2026-11-16..2026-12-15 (the usage scan's own
+        // range): November carries the first 15 points.
+        let (month, day) = if index < 15 {
+            (11, index + 16)
+        } else {
+            (12, index - 14)
+        };
+        daily.push_str(&format!(
+            "{{\"date\": \"2026-{month:02}-{day:02}\", \"count\": {spend}}}"
+        ));
+    }
+    daily.push(']');
+    format!(
+        r#"{{
+        "account": {{"name": "Alec Candidato", "email": "alec@nomic.ai",
+                    "accountLabel": "Nomic", "badge": "Admin"}},
+        "usageCard": {{
+            "totalUsd": 42.5, "previousTotalUsd": 30.0, "sessionUsd": 3.2, "days": 30,
+            "daily": {daily},
+            "sources": [
+                {{"key": "assistant", "label": "Assistant", "costUsd": 24.2}},
+                {{"key": "workflows", "label": "Workflows", "costUsd": 11.3}},
+                {{"key": "parse", "label": "Parse", "costUsd": 7.0}}],
+            "allowance": {{"kind": "memberCap", "spentCents": 4250, "limitCents": 10000, "period": "MONTHLY"}}
+        }},
+        "gettingStarted": {{"completedCount": 3, "totalTasks": 7}},
+        "notificationsCard": {{"enabledCount": 2, "totalCount": 3}},
+        "connections": {{
+            "integrations": [{{"service": "sharepoint", "needsReauth": false}},
+                             {{"service": "google-drive", "needsReauth": true}}],
+            "mcpPlugins": [
+                {{"slug": "github", "name": "GitHub", "authKind": "oauth", "connected": true,
+                 "needsReauth": false, "added": true, "optedOut": false,
+                 "offering": {{"installMode": "default_on"}}}},
+                {{"slug": "linear", "name": "Linear", "authKind": "oauth", "connected": false,
+                 "needsReauth": false, "added": true, "optedOut": false,
+                 "offering": {{"installMode": "default_on"}}}},
+                {{"slug": "draft", "name": "Draft MCP", "authKind": "none", "connected": false,
+                 "needsReauth": false, "added": false, "optedOut": false,
+                 "offering": {{"installMode": "default_off"}}}}
+            ]
+        }}
+    }}"#
+    )
+}
+
+/// The proof driver (the parse/misc lanes' recipe, env-gated so CI stays
+/// a no-op): every settings page's own data-bearing state composes into
+/// its scene JSON under SETTINGS_PROOF_DIR — the PR's side-by-sides'
+/// render half.
+#[test]
+fn dump_settings_proof_scenes() {
+    use std::env;
+    let out_dir = match env::var("SETTINGS_PROOF_DIR") {
+        Ok(dir) => dir,
+        Err(_) => return,
+    };
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let write_scene = |d: &mut AppInteractions, name: &str| {
+        let composed = d.compose(representative_desktop_base()).unwrap();
+        std::fs::write(format!("{out_dir}/{name}.json"), composed).unwrap();
+    };
+    let open_rail_page = |d: &mut AppInteractions, slug: &str| {
+        let rail = state(d)["settings"]["nav"].clone();
+        let item = rail
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["slug"].as_str() == Some(slug))
+            .unwrap()
+            .clone();
+        d.tap(
+            item["x"].as_f64().unwrap() + 10.0,
+            item["y"].as_f64().unwrap() + 14.0,
+        );
+    };
+    // Overview: the org account's scanned six cards (the usage sparkline,
+    // the getting-started card, the notifications card, the connections).
+    d.apply_settings_overview_native(&proof_overview_json())
+        .expect("the overview adopts");
+    write_scene(&mut d, "settings-overview");
+    // Notifications: the three scanned rows (one off, like a real account).
+    open_rail_page(&mut d, "notifications");
+    d.apply_settings_notifications_native(
+        r#"[{"group": "requestsToReview", "enabled": true},
+            {"group": "projects", "enabled": false},
+            {"group": "workflows", "enabled": true}]"#,
+    )
+    .expect("the rows adopt");
+    write_scene(&mut d, "settings-notifications");
+    // Onboarding: the enabled guide mid-progress, then the reset
+    // confirmation (React's dialog).
+    open_rail_page(&mut d, "onboarding");
+    d.apply_settings_onboarding_native(
+        r#"{"enabled": true, "isComplete": false, "completedCount": 3, "totalTasks": 7}"#,
+    )
+    .expect("the settings adopt");
+    write_scene(&mut d, "settings-onboarding");
+    d.tap(1632.0 + 60.0, 404.0 + 16.0);
+    write_scene(&mut d, "settings-onboarding-confirm");
+    // The dialog's Cancel closes it (the modal routes first — a rail tap
+    // would only be swallowed); the next page switch navigates clean.
+    d.tap(
+        750.0 + 420.0 - 20.0 - 184.0 + 46.0,
+        456.0 + 168.0 - 52.0 + 16.0,
+    );
+    // General: the docs-session identity + the appearance card (the
+    // theme's default system, the guide sidebar on).
+    open_rail_page(&mut d, "general");
+    d.set_profile_identity("Alec Candidato".to_string(), "alec@nomic.ai".to_string());
+    write_scene(&mut d, "settings-general");
+    // Integrations: the org render (per-service cards with their account
+    // rows), then the sandbox upsell.
+    open_rail_page(&mut d, "integrations");
+    d.apply_settings_integrations_native(
+        r#"{"mode": "org", "integrations": [
+            {"service": "sharepoint", "userIntegrations": [
+                {"id": "Nomic Architecture", "metadata": {"needsReauth": false}}]},
+            {"service": "google-drive", "userIntegrations": [
+                {"id": "alec@nomic.ai", "metadata": {"needsReauth": true}}]},
+            {"service": "outlook", "userIntegrations": [
+                {"id": "alec@nomic.ai", "metadata": {"needsReauth": false}}]}
+        ]}"#,
+    )
+    .expect("the org rows adopt");
+    write_scene(&mut d, "settings-integrations");
+    d.apply_settings_integrations_native(r#"{"mode": "sandbox", "integrations": []}"#)
+        .expect("the sandbox mode adopts");
+    write_scene(&mut d, "settings-integrations-sandbox");
+    // MCPs: the catalog (installed ready + oauth sign-in + the add row).
+    open_rail_page(&mut d, "mcps");
+    d.apply_settings_mcp_catalog_native(
+        r#"[
+            {"slug": "github", "name": "GitHub", "description": "Issues, pull requests, and repositories.",
+             "authKind": "oauth", "connected": true, "needsReauth": false, "added": true,
+             "optedOut": false, "offering": {"installMode": "default_on"}},
+            {"slug": "linear", "name": "Linear", "description": "Issues, cycles, and projects.",
+             "authKind": "oauth", "connected": false, "needsReauth": false, "added": true,
+             "optedOut": false, "offering": {"installMode": "default_on"}},
+            {"slug": "draft", "name": "Draft MCP", "description": "The drafting assistant.",
+             "authKind": "none", "connected": false, "needsReauth": false, "added": false,
+             "optedOut": false, "offering": {"installMode": "default_off"}}
+        ]"#,
+    )
+    .expect("the catalog adopts");
+    write_scene(&mut d, "settings-mcps");
+    // Usage: the 30d default window's summary tiles + the breakdown (the
+    // chart carries the same 30-day series the overview card renders).
+    open_rail_page(&mut d, "usage");
+    d.apply_settings_usage_native(&proof_usage_json()).expect("the window adopts");
+    write_scene(&mut d, "settings-usage");
+}
+
+/// The proof driver's usage scan: the shared fixture's 30d window with
+/// the full daily series (the chart's real shape).
+fn proof_usage_json() -> String {
+    let mut daily = String::from("[");
+    let series = [
+        0.0, 0.8, 1.2, 0.6, 0.0, 1.9, 2.4, 1.1, 0.7, 0.0, 1.4, 2.2, 1.8,
+        0.9, 0.0, 0.5, 1.6, 2.8, 2.1, 1.3, 0.6, 0.0, 1.0, 1.7, 2.5, 1.9,
+        0.8, 1.2, 2.6, 3.1,
+    ];
+    for (index, spend) in series.iter().enumerate() {
+        if index > 0 {
+            daily.push(',');
+        }
+        let (month, day) = if index < 15 {
+            (11, index + 16)
+        } else {
+            (12, index - 14)
+        };
+        daily.push_str(&format!(
+            "{{\"date\": \"2026-{month:02}-{day:02}\", \"count\": {spend}}}"
+        ));
+    }
+    daily.push(']');
+    format!(
+        r#"{{"range": {{"preset": "30d", "from": "2026-11-16", "to": "2026-12-15", "days": 30}},
+            "allowance": {{"kind": "memberCap", "spentCents": 4250, "limitCents": 10000, "period": "MONTHLY"}},
+            "insights": {{"totalUsd": 42.5, "previousTotalUsd": 30.0, "sessionUsd": 3.2,
+                         "daily": {daily},
+                         "breakdowns": {{"source": [{{"key": "assistant", "label": "Assistant", "costUsd": 24.2}},
+                                                    {{"key": "workflows", "label": "Workflows", "costUsd": 11.3}},
+                                                    {{"key": "parse", "label": "Parse", "costUsd": 7.0}}],
+                                        "workflow": [], "project": [], "model": []}}}},
+            "sessionCount": 13}}"#
+    )
+}
