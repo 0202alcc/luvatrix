@@ -1390,3 +1390,58 @@ def test_data_bridge_consumes_the_delete_flow_move_handoff():
     assert re.search(
         r"getSessionUploads[\s\S]{0,400}?fill_move_session_uploads\(", bridge
     ), "the session's uploads land in the picker"
+
+
+def test_data_bridge_carries_the_share_panel_lanes():
+    """Drive slice 3: the Permissions surface rides the invoker — the
+    sharing read (getFileSharingInfo), the invite and role-change upsert
+    (addFileCollaborator), the revoke (removeFileCollaborator), the org
+    scope save (setFileGeneralAccess — null for invited-only), and the
+    copy link — every mutation refetching the info so the panel returns
+    to the truth (grep gate over the shipped source; the behavioral
+    contracts live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"readSeq[\s\S]{0,300}?fetchSharingInfo\(", bridge
+    ), "the read trigger drives the info lane"
+    assert re.search(
+        r"async function fetchSharingInfo[\s\S]{0,500}?getFileSharingInfo\(", bridge
+    ), "the info lane dials the sharing read"
+    assert re.search(
+        r"apply_sharing_info\(", bridge
+    ), "the read feeds the wasm state"
+    assert re.search(
+        r"drive-share-role:[\s\S]{0,300}?driveShareRole\(", bridge
+    ), "the role choice drives the upsert lane"
+    assert re.search(
+        r"async function driveShareRole[\s\S]{0,600}?addFileCollaborator\(", bridge
+    ), "the upsert lane dials the collaborator action"
+    assert re.search(
+        r"drive-share-remove:[\s\S]{0,300}?driveShareRemove\(", bridge
+    ), "the remove choice drives the revoke lane"
+    assert re.search(
+        r"async function driveShareRemove[\s\S]{0,300}?removeFileCollaborator\(",
+        bridge,
+    ), "the revoke lane dials the remove action"
+    assert re.search(
+        r"drive-share-org:[\s\S]{0,300}?driveShareOrgScope\(", bridge
+    ), "the confirmed scope drives the save lane"
+    assert re.search(
+        r"async function driveShareOrgScope[\s\S]{0,400}?setFileGeneralAccess\(",
+        bridge,
+    ), "the save lane dials the scope action"
+    assert re.search(
+        r"shareInviteCommitted[\s\S]{0,300}?driveShareInvite\(", bridge
+    ), "the invite commit's field drives the invite lane"
+    assert re.search(
+        r"async function driveShareInvite[\s\S]{0,400}?addFileCollaborator\(",
+        bridge,
+    ), "the invite lane dials the upsert (the typed-email path)"
+    assert re.search(
+        r"drive-share-copy-link[\s\S]{0,200}?driveShareCopyLink\(", bridge
+    ), "the copy link's branch drives the copy lane"
+    assert re.search(
+        r"async function driveShareCopyLink[\s\S]{0,300}?clipboard", bridge
+    ), "the copy lane writes the clipboard (React's handleCopyLink)"

@@ -466,6 +466,102 @@ struct DriveRenameEdit {
     draft: String,
 }
 
+/// Drive slice 3: one share-panel collaborator — the Collaborator
+/// projection the sharing UIs surface ({userId, email, name, image,
+/// permission} at the effective role).
+#[derive(Clone)]
+struct ShareCollaborator {
+    user_id: String,
+    name: Option<String>,
+    email: String,
+    permission: Option<&'static str>,
+}
+
+/// Drive slice 3: one project group row (Admins / Members / Viewers) with
+/// its role on the file — `permission: None` when the group holds no role
+/// (the panel's re-add surface), never a guessed level.
+#[derive(Clone)]
+struct ShareGroup {
+    group_id: String,
+    label: String,
+    permission: Option<&'static str>,
+}
+
+/// Drive slice 3: the adopted sharing info (the getFileSharingInfo
+/// output's fields the panel renders).
+#[derive(Clone)]
+struct ShareInfo {
+    can_manage: bool,
+    org_access: Option<&'static str>,
+    collaborators: Vec<ShareCollaborator>,
+    groups: Vec<ShareGroup>,
+    nomic_support: Option<(String, Option<&'static str>)>,
+}
+
+/// Drive slice 3: the open share panel — React's FolderShareDialog as a
+/// sub-screen: the file it shares, its own read (the bridge's
+/// getFileSharingInfo landing), the invite capture, the access level the
+/// invite grants (React's 'view' default), and the org-scope change's
+/// pending confirm step.
+struct SharePanel {
+    file_id: String,
+    is_folder: bool,
+    copy_link: String,
+    info: Option<ShareInfo>,
+    invite: Option<String>,
+    invite_access: &'static str,
+    pending_org: Option<&'static str>,
+    read_seq: u64,
+    row_menu: Option<(String, f64, f64)>, // (target key, anchor x, y)
+}
+
+impl SharePanel {
+    /// The open row menu's options — the org scope's menu (its levels,
+    /// the current first) or the confirm step, or a collaborator's access
+    /// menu (their current level first, then the others, then Remove).
+    fn row_menu_options(&self) -> Vec<String> {
+        let Some((target, _, _)) = &self.row_menu else {
+            return Vec::new();
+        };
+        if target == "org" {
+            if self.pending_org.is_some() {
+                return vec!["Cancel".to_string(), "Continue".to_string()];
+            }
+            let mut options = Vec::new();
+            match self.info.as_ref().and_then(|info| info.org_access) {
+                Some("READ") => options.push("Can view".to_string()),
+                Some("WRITE") => options.push("Can edit".to_string()),
+                _ => options.push("Invited only".to_string()),
+            }
+            for level in ["Invited only", "Can view", "Can edit"] {
+                if options[0] != level {
+                    options.push(level.to_string());
+                }
+            }
+            return options;
+        }
+        let Some(info) = &self.info else {
+            return Vec::new();
+        };
+        let Some(person) = info.collaborators.iter().find(|p| p.user_id == *target) else {
+            return Vec::new();
+        };
+        let mut options = Vec::new();
+        let current = match person.permission {
+            Some("WRITE") => "Can edit",
+            Some("ADMIN") => "Can admin",
+            _ => "Can view",
+        };
+        options.push(current.to_string());
+        for level in ["Can edit", "Can view", "Can admin", "Remove"] {
+            if options[0] != level {
+                options.push(level.to_string());
+            }
+        }
+        options
+    }
+}
+
 /// Drive slice 3: one writable project root (the move picker's root
 /// switcher rows — React's DriveRootBrowser dropdown): a null folder id
 /// means the project root gets created on first open (the picker then
@@ -637,6 +733,12 @@ pub struct AppInteractions {
     move_root_menu: Option<(f64, f64)>,
     move_create_committed: Option<(String, String)>,
     move_seq: u64,
+    /// Drive slice 3: the open share panel (the Permissions surface).
+    share_panel: Option<SharePanel>,
+    share_seq: u64,
+    /// Drive slice 3: the invite capture's one-shot commit (email,
+    /// access) — the bridge's addFileCollaborator trigger.
+    share_invite_committed: Option<(String, String)>,
     /// Drive slice 2: the last committed drive rename (file id, name) —
     /// the glue's one-shot observable for actions.renameFile. Consumed by
     /// the next submit; cleared by the next page adopt.
@@ -728,6 +830,25 @@ impl AppInteractions {
         // rename anything or trigger anything else.
         if self.drive_rename.is_some() {
             self.cancel_drive_rename();
+            return self.outcome(1);
+        }
+        // Drive slice 3: the share panel's row menu — a tap on an option
+        // acts (the access upsert, the revoke, the scope confirm); a tap
+        // anywhere else closes it.
+        if self
+            .share_panel
+            .as_ref()
+            .is_some_and(|panel| panel.row_menu.is_some())
+        {
+            if let Some(option) = self.share_row_option_at(x, y) {
+                self.execute_share_row_option(&option);
+                return self.outcome(1);
+            }
+            if let Some(panel) = self.share_panel.as_mut() {
+                panel.row_menu = None;
+                panel.pending_org = None;
+            }
+            self.last_action = "drive-share-menu-close".to_string();
             return self.outcome(1);
         }
         // Drive slice 3: the move picker's root-switch menu — a tap on an
@@ -824,6 +945,18 @@ impl AppInteractions {
                 .unwrap();
             draft.push_str(&text);
             self.last_action = "drive-move-create-type".to_string();
+        } else if self
+            .share_panel
+            .as_mut()
+            .is_some_and(|panel| panel.invite.is_some())
+        {
+            let draft = self
+                .share_panel
+                .as_mut()
+                .and_then(|panel| panel.invite.as_mut())
+                .unwrap();
+            draft.push_str(&text);
+            self.last_action = "drive-share-invite-type".to_string();
         } else if self.search_open {
             let search = self.search.get_or_insert_with(String::new);
             search.push_str(&text);
@@ -855,6 +988,18 @@ impl AppInteractions {
                 .unwrap();
             *draft = text;
             self.last_action = "drive-move-create-type".to_string();
+        } else if self
+            .share_panel
+            .as_mut()
+            .is_some_and(|panel| panel.invite.is_some())
+        {
+            let draft = self
+                .share_panel
+                .as_mut()
+                .and_then(|panel| panel.invite.as_mut())
+                .unwrap();
+            *draft = text;
+            self.last_action = "drive-share-invite-type".to_string();
         } else if self.search_open {
             self.search = Some(text);
             self.last_action = format!("search:{}", self.search.clone().unwrap_or_default());
@@ -913,6 +1058,30 @@ impl AppInteractions {
                 .unwrap_or_default();
             self.move_create_committed = Some((parent, name));
             self.last_action = "drive-move-create-commit".to_string();
+            return self.outcome(1);
+        }
+        // Drive slice 3: the share panel's invite capture owns Enter the
+        // same way — the commit (an empty draft cancels), the one-shot
+        // observable carrying the email and the access level.
+        self.share_invite_committed.take();
+        if let Some(draft) = self
+            .share_panel
+            .as_mut()
+            .and_then(|panel| panel.invite.take())
+        {
+            let email = draft.trim().to_string();
+            self.focus = false;
+            if email.is_empty() {
+                self.last_action = "drive-share-invite-cancel".to_string();
+                return self.outcome(1);
+            }
+            let access = self
+                .share_panel
+                .as_ref()
+                .map(|panel| panel.invite_access)
+                .unwrap_or("view");
+            self.share_invite_committed = Some((email, access.to_string()));
+            self.last_action = "drive-share-invite-commit".to_string();
             return self.outcome(1);
         }
         if let Some(rename) = self.rename.take() {
@@ -1202,7 +1371,9 @@ impl AppInteractions {
             // destination opens the drive area; Home and a new session
             // return to the chat surface. The drive fetch trigger rides
             // beside it ({path, seq}; null while the area is closed).
-            "screen": if self.move_picker.is_some() {
+            "screen": if self.share_panel.is_some() {
+                "drive-share"
+            } else if self.move_picker.is_some() {
                 "drive-move"
             } else if self.drive_file.is_some() {
                 "drive-file"
@@ -1341,6 +1512,37 @@ impl AppInteractions {
                 }),
                 None => Value::Null,
             },
+            // Drive slice 3: the share panel's live state (the file, its
+            // copy link, its read's landing, the invite capture), the
+            // painted row list, and the open row menu.
+            "driveShare": self.share_panel_json(),
+            "driveSharePage": self
+                .share_panel_rows()
+                .into_iter()
+                .map(Value::from)
+                .collect::<Vec<_>>(),
+            // Drive slice 3: the invite capture's one-shot commit (email,
+            // access) — the bridge's addFileCollaborator trigger.
+            "shareInviteCommitted": match &self.share_invite_committed {
+                Some((email, access)) => json!({
+                    "email": email,
+                    "access": access,
+                }),
+                None => Value::Null,
+            },
+            "driveShareRowMenu": match &self.share_panel {
+                Some(panel) if panel.row_menu.is_some() => json!({
+                    "options": panel
+                        .row_menu_options()
+                        .into_iter()
+                        .zip(self.share_row_menu_option_rects())
+                        .map(|(label, (_, x, y, w, h))| {
+                            json!({"label": label, "x": x, "y": y, "width": w, "height": h})
+                        })
+                        .collect::<Vec<_>>(),
+                }),
+                _ => Value::Null,
+            },
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
             "rowMenu": match &self.row_menu {
                 Some(menu) => json!({
@@ -1463,6 +1665,15 @@ impl AppInteractions {
     /// rows adopted. A malformed envelope adopts nothing and errors.
     pub fn apply_move_directory(&mut self, page_json: String, now_ms: f64) -> Result<u32, JsValue> {
         self.apply_move_directory_core(&page_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the share panel's sharing info (the bridge's
+    /// `getFileSharingInfo()` output). Returns the number of
+    /// collaborators adopted; a malformed envelope adopts nothing and
+    /// errors.
+    pub fn apply_sharing_info(&mut self, info_json: String) -> Result<u32, JsValue> {
+        self.apply_sharing_info_core(&info_json)
             .map_err(|err| JsValue::from_str(&err))
     }
 
@@ -1810,7 +2021,8 @@ impl AppInteractions {
         // picker owns it too — the delete flow's hand-off opens it without
         // the drive screen).
         let drive_area_owns_rows =
-            (self.drive_screen || self.move_picker.is_some()) && self.spec.name == "desktop";
+            (self.drive_screen || self.move_picker.is_some() || self.share_panel.is_some())
+                && self.spec.name == "desktop";
         let replace_sessions =
             !self.drive_screen && !self.sessions.is_empty() && self.spec.name == "desktop";
         let replace_rows = replace_sessions || drive_area_owns_rows;
@@ -1985,6 +2197,9 @@ impl AppInteractions {
             move_root_menu: None,
             move_create_committed: None,
             move_seq: 0,
+            share_panel: None,
+            share_seq: 0,
+            share_invite_committed: None,
             pdf_request: None,
             pdf_seq: 0,
         }
@@ -2024,6 +2239,12 @@ impl AppInteractions {
     /// tests.
     pub fn request_pdf_native(&mut self, file_id: &str) -> Result<u32, String> {
         self.request_pdf_core(file_id)
+    }
+
+    /// The sharing-info parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_sharing_info_native(&mut self, info_json: &str) -> Result<u32, String> {
+        self.apply_sharing_info_core(info_json)
     }
 
     /// The session-move hand-off with plain error text, for the native
@@ -2430,6 +2651,96 @@ impl AppInteractions {
         Ok(count)
     }
 
+    /// The portable core behind `apply_sharing_info` (String errors).
+    fn apply_sharing_info_core(&mut self, info_json: &str) -> Result<u32, String> {
+        let value: Value = serde_json::from_str(info_json)
+            .map_err(|err| format!("invalid sharing info: {err}"))?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| "sharing info is not an object".to_string())?;
+        let permission_str = |value: Option<&Value>| -> Option<&'static str> {
+            match value.and_then(Value::as_str) {
+                Some("READ") => Some("READ"),
+                Some("WRITE") => Some("WRITE"),
+                Some("ADMIN") => Some("ADMIN"),
+                _ => None,
+            }
+        };
+        let collaborators = object
+            .get("collaborators")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| {
+                        let user_id = row.get("userId").and_then(Value::as_str).map(str::trim)?;
+                        if user_id.is_empty() {
+                            return None;
+                        }
+                        let email = row
+                            .get("email")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string();
+                        Some(ShareCollaborator {
+                            user_id: user_id.to_string(),
+                            name: row
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .filter(|name| !name.trim().is_empty())
+                                .map(str::to_string),
+                            email,
+                            permission: permission_str(row.get("permission")),
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let groups = object
+            .get("groups")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| {
+                        let group_id = row.get("groupId").and_then(Value::as_str).map(str::trim)?;
+                        if group_id.is_empty() {
+                            return None;
+                        }
+                        Some(ShareGroup {
+                            group_id: group_id.to_string(),
+                            label: row
+                                .get("label")
+                                .and_then(Value::as_str)
+                                .unwrap_or("Group")
+                                .to_string(),
+                            permission: permission_str(row.get("permission")),
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let info = ShareInfo {
+            can_manage: object
+                .get("canManageAccess")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            org_access: permission_str(object.get("orgAccess")),
+            nomic_support: object.get("nomicSupport").and_then(|support| {
+                let group_id = support.get("groupId").and_then(Value::as_str)?;
+                Some((
+                    group_id.to_string(),
+                    permission_str(support.get("permission")),
+                ))
+            }),
+            collaborators,
+            groups,
+        };
+        let count = info.collaborators.len() as u32;
+        if let Some(panel) = self.share_panel.as_mut() {
+            panel.info = Some(info);
+        }
+        Ok(count)
+    }
+
     /// The portable core behind `begin_session_move` (String errors).
     fn begin_session_move_core(&mut self, session_id: &str) -> Result<u32, String> {
         let id = session_id.trim();
@@ -2656,6 +2967,7 @@ impl AppInteractions {
             self.move_picker = None;
             self.move_root_menu = None;
             self.move_create_committed = None;
+            self.share_panel = None;
         }
     }
 
@@ -2680,7 +2992,72 @@ impl AppInteractions {
         });
     }
 
-    /// Open the move picker for one file (React's MoveFilesDialog): the
+    /// Open the share panel for one file (React's FolderShareDialog): the
+    /// panel carries the file and the read trigger publishes (the
+    /// pdfRequest seq pattern); the copy link is the drive route.
+    fn open_share_panel(&mut self, file_id: String, is_folder: bool) {
+        self.share_seq += 1;
+        self.share_panel = Some(SharePanel {
+            copy_link: format!("/drive/{file_id}"),
+            file_id,
+            is_folder,
+            info: None,
+            invite: None,
+            invite_access: "view",
+            pending_org: None,
+            read_seq: self.share_seq,
+            row_menu: None,
+        });
+        self.drive_row_menu = None;
+        self.drive_rename = None;
+        self.drive_rename_committed = None;
+        self.last_action = "drive-share-open".to_string();
+    }
+
+    /// The share panel's painted rows — the layout the paint and the tap
+    /// dispatch share: the copy-link affordance, the general-access row
+    /// (its value), the group rows, the collaborator rows, and the invite
+    /// affordance. Rows the viewer can't manage stay painted but dead
+    /// (React's disabled selects).
+    fn share_panel_rows(&self) -> Vec<String> {
+        let Some(panel) = &self.share_panel else {
+            return Vec::new();
+        };
+        // React's panel order: the invite row, the individuals, the
+        // project groups, Nomic Support, and the general access scope;
+        // the Copy link is the dialog footer's affordance and trails.
+        let mut rows = vec!["Add people".to_string()];
+        if let Some(info) = &panel.info {
+            for person in &info.collaborators {
+                rows.push(person.name.clone().unwrap_or_else(|| person.email.clone()));
+            }
+            for group in &info.groups {
+                rows.push(match group.permission {
+                    Some("ADMIN") => format!("{} \u{b7} Can admin", group.label),
+                    Some("WRITE") => format!("{} \u{b7} Can edit", group.label),
+                    Some("READ") => format!("{} \u{b7} Can view", group.label),
+                    _ => format!("{} \u{b7} No access", group.label),
+                });
+            }
+            if let Some((_, permission)) = &info.nomic_support {
+                rows.push(match permission {
+                    Some("READ") => "Nomic Support \u{b7} Can view".to_string(),
+                    Some("WRITE") => "Nomic Support \u{b7} Can edit".to_string(),
+                    Some("ADMIN") => "Nomic Support \u{b7} Can admin".to_string(),
+                    _ => "Nomic Support \u{b7} No access".to_string(),
+                });
+            }
+            rows.push(match info.org_access {
+                Some("WRITE") => "Can edit".to_string(),
+                Some("READ") => "Can view".to_string(),
+                _ => "Invited only".to_string(),
+            });
+        }
+        rows.push("Copy link".to_string());
+        rows
+    }
+
+    /// Navigate to a breadcrumb crumb (the React header trail's links):
     /// picker browses from My Drive — the uploads root, the dialog's own
     /// default — and the fetch trigger carries the uploads slug for the
     /// bridge's resolve lane.
@@ -2885,6 +3262,7 @@ impl AppInteractions {
                     self.move_picker = None;
                     self.move_root_menu = None;
                     self.move_create_committed = None;
+                    self.share_panel = None;
                 }
                 if control.id == "drive" {
                     // Drive slice 1: the sidebar's Drive destination opens
@@ -2899,6 +3277,19 @@ impl AppInteractions {
                     // while the drive screen owns the region — a folder
                     // navigates into the folder, a file opens the file
                     // page. The slots beyond the adopted rows are dead.
+                    // Drive slice 3: the share panel's rows answer taps
+                    // while the panel owns the region — the copy link
+                    // copies, the general-access row and the collaborator
+                    // rows open their access menus, the invite affordance
+                    // opens the capture.
+                    if self.share_panel.is_some() {
+                        let rows = self.share_panel_rows();
+                        let Some(text) = rows.get(row as usize) else {
+                            return;
+                        };
+                        self.dispatch_share_panel_row(row as usize, text);
+                        return;
+                    }
                     // Drive slice 3: the move picker's rows answer taps
                     // while the picker owns the region — the root row
                     // opens the root-switch menu, the trail crumbs
@@ -3045,6 +3436,7 @@ impl AppInteractions {
         if self.drive_row_manage(row) {
             options.push("Rename".to_string());
             options.push("Move".to_string());
+            options.push("Permissions".to_string());
         }
         if row.kind == DriveKind::Directory || context_ready {
             options.push("Start session".to_string());
@@ -3225,6 +3617,16 @@ impl AppInteractions {
                 // dialog's own default root).
                 self.open_move_picker(id);
             }
+            "Permissions" => {
+                // React's FolderShareDialog: the share panel opens
+                // carrying the file, its read riding the bridge.
+                let is_folder = self
+                    .drive_rows
+                    .iter()
+                    .find(|row| row.id == id)
+                    .is_some_and(|row| row.kind == DriveKind::Directory);
+                self.open_share_panel(id, is_folder);
+            }
             "Rename" => {
                 // React's RenameFileDialog: the capture opens seeded with
                 // the row's current name, the composer owning the
@@ -3279,6 +3681,217 @@ impl AppInteractions {
             _ => {
                 self.last_action = "drive-menu-close".to_string();
             }
+        }
+    }
+
+    /// The share row menu's box — the row menu's card idiom, anchored at
+    /// the tapped row.
+    fn share_row_menu_box(&self) -> (f64, f64, f64, f64) {
+        let width = 140.0;
+        let count = self
+            .share_panel
+            .as_ref()
+            .map(|panel| panel.row_menu_options().len())
+            .unwrap_or(0)
+            .max(1);
+        let height = count as f64 * MENU_ROW_HEIGHT + 12.0;
+        let Some((_, ax, ay)) = self.share_panel.as_ref().and_then(|p| p.row_menu.clone()) else {
+            return (0.0, 0.0, width, height);
+        };
+        let sidebar = self.spec.sidebar_width;
+        let max_x = if sidebar > 0.0 {
+            (sidebar - width - 8.0).max(8.0)
+        } else {
+            (self.spec.width - width - 8.0).max(8.0)
+        };
+        let x = ax.clamp(8.0, max_x);
+        let y = ay.clamp(8.0, (self.spec.height - height - 8.0).max(8.0));
+        (x, y, width, height)
+    }
+
+    fn share_row_menu_option_rects(&self) -> Vec<(String, f64, f64, f64, f64)> {
+        let (bx, by, bw, _) = self.share_row_menu_box();
+        self.share_panel
+            .as_ref()
+            .map(|panel| panel.row_menu_options())
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| {
+                (
+                    label,
+                    bx,
+                    by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    bw,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
+    }
+
+    fn share_row_option_at(&self, x: f64, y: f64) -> Option<String> {
+        self.share_row_menu_option_rects()
+            .into_iter()
+            .find(|(_, ox, oy, ow, oh)| x >= *ox && x <= ox + ow && y >= *oy && y <= oy + oh)
+            .map(|(label, _, _, _, _)| label)
+    }
+
+    /// Dispatch one painted share-panel row (the shared layout function
+    /// keeps the paint and the taps aligned). Every affordance acts (the
+    /// no-inert rule); rows the viewer can't manage record the blocked
+    /// tap (React's disabled selects).
+    fn dispatch_share_panel_row(&mut self, row: usize, text: &str) {
+        let can_manage = self
+            .share_panel
+            .as_ref()
+            .and_then(|panel| panel.info.as_ref())
+            .is_some_and(|info| info.can_manage);
+        match text {
+            "Copy link" => {
+                self.last_action = "drive-share-copy-link".to_string();
+            }
+            "Add people" => {
+                if !can_manage {
+                    self.last_action = "drive-share-blocked".to_string();
+                    return;
+                }
+                let Some(panel) = self.share_panel.as_mut() else {
+                    return;
+                };
+                if panel.invite.is_none() {
+                    panel.invite = Some(String::new());
+                    self.focus = true;
+                    self.caret_on = true;
+                }
+                self.last_action = "drive-share-invite-intent".to_string();
+            }
+            "Invited only" | "Can view" | "Can edit" => {
+                // The general-access row: its tap opens the scope menu
+                // when the viewer can manage.
+                if !can_manage {
+                    self.last_action = "drive-share-blocked".to_string();
+                    return;
+                }
+                let (x, y) = self.share_row_anchor(row);
+                if let Some(panel) = self.share_panel.as_mut() {
+                    panel.row_menu = Some(("org".to_string(), x, y));
+                }
+                self.last_action = "drive-share-org-open".to_string();
+            }
+            other => {
+                // The collaborator rows (after the chrome) open their
+                // access menus; the group rows record their tap (their
+                // role change rides the group menu — the same idiom, the
+                // group's own options).
+                let Some(panel) = self.share_panel.as_ref() else {
+                    return;
+                };
+                let Some(info) = &panel.info else {
+                    return;
+                };
+                // The people start right after the invite row (slot 0).
+                let person_index = row as i64 - 1;
+                if person_index >= 0 && (person_index as usize) < info.collaborators.len() {
+                    let person = &info.collaborators[person_index as usize];
+                    let key = person.user_id.clone();
+                    let (x, y) = self.share_row_anchor(row);
+                    if let Some(panel) = self.share_panel.as_mut() {
+                        panel.row_menu = Some((key, x, y));
+                    }
+                    self.last_action = "drive-share-person-open".to_string();
+                } else {
+                    self.last_action = "drive-share-blocked".to_string();
+                }
+                let _ = other;
+            }
+        }
+    }
+
+    /// The painted y of one share-panel row (the row menus' anchor).
+    fn share_row_anchor(&self, row: usize) -> (f64, f64) {
+        if let (Some(donors), true) = (self.session_donors.clone(), self.spec.name == "desktop") {
+            return (18.0, donors.first_title_y + row as f64 * donors.pitch);
+        }
+        let control = self
+            .spec
+            .controls
+            .iter()
+            .find(|c| matches!(c.kind, Kind::Rows(_)));
+        if let Some(control) = control {
+            return (18.0, control.y + row as f64 * 29.0);
+        }
+        (18.0, 333.0)
+    }
+
+    /// Dispatch the share row menu (React's per-row select / the org
+    /// scope's confirm step).
+    fn execute_share_row_option(&mut self, option: &str) {
+        let Some((target, _, _)) = self.share_panel.as_ref().and_then(|p| p.row_menu.clone())
+        else {
+            return;
+        };
+        if target == "org" {
+            // The org scope's flow: a choice lands as the pending confirm
+            // (React's ShareConfirmDialog semantics — the menu re-renders
+            // as Cancel | Continue); Continue publishes the save.
+            match option {
+                "Cancel" => {
+                    if let Some(panel) = self.share_panel.as_mut() {
+                        panel.pending_org = None;
+                        panel.row_menu = None;
+                    }
+                    self.last_action = "drive-share-org-cancel".to_string();
+                }
+                "Continue" => {
+                    let scope = self
+                        .share_panel
+                        .as_ref()
+                        .and_then(|panel| panel.pending_org)
+                        .unwrap_or("none");
+                    if let Some(panel) = self.share_panel.as_mut() {
+                        panel.pending_org = None;
+                        panel.row_menu = None;
+                    }
+                    self.last_action = format!("drive-share-org:{scope}");
+                }
+                chosen => {
+                    let scope = match chosen {
+                        "Invited only" => "none",
+                        "Can view" => "READ",
+                        "Can edit" => "WRITE",
+                        _ => "none",
+                    };
+                    if let Some(panel) = self.share_panel.as_mut() {
+                        panel.pending_org = Some(scope);
+                    }
+                    self.last_action = "drive-share-org-confirm".to_string();
+                }
+            }
+            return;
+        }
+        // A collaborator row's menu: the access upsert or the remove.
+        match option {
+            "Remove" => {
+                self.last_action = format!("drive-share-remove:{target}");
+            }
+            "Can view" => {
+                self.last_action = format!("drive-share-role:{target}:view");
+            }
+            "Can edit" => {
+                self.last_action = format!("drive-share-role:{target}:edit");
+            }
+            "Can admin" => {
+                self.last_action = format!("drive-share-role:{target}:admin");
+            }
+            _ => {
+                if let Some(panel) = self.share_panel.as_mut() {
+                    panel.row_menu = None;
+                }
+                self.last_action = "drive-share-menu-close".to_string();
+            }
+        }
+        if let Some(panel) = self.share_panel.as_mut() {
+            panel.row_menu = None;
         }
     }
 
@@ -3530,6 +4143,112 @@ impl AppInteractions {
                 "sessionId": session_id,
                 "seq": seq,
             });
+        }
+        json
+    }
+
+    /// The shared file's display name, from the list's own rows.
+    fn share_panel_subject_name(&self, panel: &SharePanel) -> Option<String> {
+        self.drive_rows
+            .iter()
+            .find(|row| row.id == panel.file_id)
+            .map(|row| row.name.clone())
+    }
+
+    /// A painted row's access stamp (the React select's value) for the
+    /// collaborator rows.
+    fn share_row_stamp(&self, text: &str) -> Option<String> {
+        let info = self.share_panel.as_ref()?.info.as_ref()?;
+        let person = info
+            .collaborators
+            .iter()
+            .find(|person| person.name.as_deref() == Some(text) || person.email == text)?;
+        Some(match person.permission {
+            Some("WRITE") => "Can edit".to_string(),
+            Some("ADMIN") => "Can admin".to_string(),
+            _ => "Can view".to_string(),
+        })
+    }
+
+    /// The stamp donor's own text (the right-edge anchor).
+    fn stamp_donor_text_of(&self, donors: &SessionRowDonors) -> String {
+        match &donors.stamp {
+            SceneNode::Text { text, .. } => text.clone(),
+            _ => String::new(),
+        }
+    }
+
+    /// The share panel's published state — the helper keeps the ui_state
+    /// assembly small.
+    fn share_panel_json(&self) -> Value {
+        let Some(panel) = &self.share_panel else {
+            return Value::Null;
+        };
+        let mut json = json!({
+            "fileId": panel.file_id,
+            "copyLink": panel.copy_link,
+            "readSeq": panel.read_seq,
+        });
+        if panel.is_folder {
+            json["isFolder"] = Value::from(true);
+        }
+        if let Some(draft) = &panel.invite {
+            json["invite"] = Value::from(draft.clone());
+        }
+        match &panel.info {
+            Some(info) => {
+                let mut info_json = json!({
+                    "canManage": info.can_manage,
+                    "orgAccess": match info.org_access {
+                        Some(level) => Value::from(level),
+                        None => Value::Null,
+                    },
+                });
+                info_json["collaborators"] = Value::from(
+                    info.collaborators
+                        .iter()
+                        .map(|person| {
+                            let mut json = json!({
+                                "userId": person.user_id,
+                                "email": person.email,
+                            });
+                            if let Some(name) = &person.name {
+                                json["name"] = Value::from(name.clone());
+                            }
+                            if let Some(level) = person.permission {
+                                json["permission"] = Value::from(level.to_string());
+                            }
+                            json
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                info_json["groups"] = Value::from(
+                    info.groups
+                        .iter()
+                        .map(|group| {
+                            let mut json = json!({
+                                "groupId": group.group_id,
+                                "label": group.label,
+                            });
+                            if let Some(level) = group.permission {
+                                json["permission"] = Value::from(level.to_string());
+                            }
+                            json
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                if let Some((group_id, permission)) = &info.nomic_support {
+                    let mut json = json!({ "groupId": group_id });
+                    if let Some(level) = permission {
+                        json["permission"] = Value::from(level.to_string());
+                    }
+                    info_json["nomicSupport"] = json;
+                }
+                json["info"] = info_json;
+            }
+            None => {
+                json["info"] = Value::Null;
+            }
         }
         json
     }
@@ -4049,6 +4768,160 @@ impl AppInteractions {
         // state-only (no compiled list region), the same constraint the
         // sessions data layer documents. An empty page paints React's
         // empty-folder copy.
+        // Drive slice 3: the share panel owns the region while it is
+        // open — React's dialog as a sub-screen painting through the same
+        // donors: the label weaves the dialog's title, the chrome rows
+        // (Copy link, Add people) and the general-access row ride the
+        // label's muted style, the group/collaborator rows ride the title
+        // style with their access in the stamp slot.
+        if let (Some(donors), true) = (
+            self.session_donors.clone(),
+            self.share_panel.is_some() && self.spec.name == "desktop",
+        ) {
+            let title = match &self.share_panel {
+                Some(panel) => match self.share_panel_subject_name(panel) {
+                    Some(name) => format!("Share \u{201c}{name}\u{201d}"),
+                    None => "Share".to_string(),
+                },
+                None => "Share".to_string(),
+            };
+            nodes.push(clone_text_node(
+                &donors.label,
+                title,
+                None,
+                None,
+                None,
+                Z_OVERLAY + 40,
+            ));
+            let rows = self.share_panel_rows();
+            for (index, text) in rows.iter().enumerate().take(donors.capacity) {
+                let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                let is_chrome = *text == "Copy link" || *text == "Add people" || index == 1;
+                let donor = if is_chrome {
+                    &donors.label
+                } else {
+                    &donors.title
+                };
+                nodes.push(clone_text_node(
+                    donor,
+                    text.clone(),
+                    None,
+                    Some(row_y),
+                    Some((donors.dot_center.0 - 26.0).max(40.0)),
+                    Z_OVERLAY + 41,
+                ));
+                if !is_chrome {
+                    // The collaborator rows carry their access level in
+                    // the stamp slot (the React select's value).
+                    if let Some(stamp) = self.share_row_stamp(text) {
+                        let stamp_width = self.measure_width(&stamp).max(1.0);
+                        let stamp_donor_x = match &donors.stamp {
+                            SceneNode::Text { x, .. } => *x,
+                            _ => 18.0,
+                        };
+                        let stamp_right_x = stamp_donor_x
+                            + self
+                                .measure_width(&self.stamp_donor_text_of(&donors))
+                                .max(1.0);
+                        nodes.push(clone_text_node(
+                            &donors.stamp,
+                            stamp,
+                            Some((stamp_right_x - stamp_width).max(18.0)),
+                            Some(row_y),
+                            None,
+                            Z_OVERLAY + 42,
+                        ));
+                    }
+                }
+            }
+            // The row menu paints (the card idiom) when open.
+            if self
+                .share_panel
+                .as_ref()
+                .is_some_and(|panel| panel.row_menu.is_some())
+            {
+                let (bx, by, bw, bh) = self.share_row_menu_box();
+                nodes.push(SceneNode::Shadow {
+                    x: bx,
+                    y: by,
+                    width: bw,
+                    height: bh,
+                    radius: 10.0,
+                    color_rgba: COLOR_SHADOW,
+                    offset_x: 0.0,
+                    offset_y: 6.0,
+                    blur_radius: 24.0,
+                    spread: 0.0,
+                    z_index: Z_OVERLAY + 45,
+                });
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    10.0,
+                    COLOR_WHITE,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    Z_OVERLAY + 46,
+                ));
+                for (label, ox, oy, ow, _) in self.share_row_menu_option_rects() {
+                    nodes.push(text_node(
+                        &label,
+                        ox + 16.0,
+                        oy + 7.0,
+                        BUBBLE_FONT,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 47,
+                        Some(ow - 32.0),
+                    ));
+                }
+            }
+            // The invite capture paints (the edit card idiom).
+            if let Some(draft) = self
+                .share_panel
+                .as_ref()
+                .and_then(|panel| panel.invite.clone())
+            {
+                let invite_slot = self
+                    .share_panel_rows()
+                    .iter()
+                    .position(|row| row == "Add people")
+                    .unwrap_or(0);
+                let invite_y = donors.first_title_y + invite_slot as f64 * donors.pitch - 5.0;
+                nodes.push(rounded(
+                    18.0,
+                    invite_y,
+                    (donors.dot_center.0 - 26.0).max(40.0),
+                    28.0,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 48,
+                ));
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    draft.clone(),
+                    Some(24.0),
+                    Some(invite_y + 5.0),
+                    Some((donors.dot_center.0 - 38.0).max(20.0)),
+                    Z_OVERLAY + 49,
+                ));
+                if self.focus && self.caret_on {
+                    let advance = self.measure_width(&draft);
+                    nodes.push(SceneNode::Rect {
+                        x: 24.0 + advance,
+                        y: invite_y + 5.0,
+                        width: 2.0,
+                        height: 16.0,
+                        color_rgba: COLOR_TEXT,
+                        z_index: Z_OVERLAY + 50,
+                    });
+                }
+            }
+        }
+
         // Drive slice 3: the move picker owns the region while it is
         // open — React's dialog as a sub-screen painting through the same
         // donors: the label weaves the dialog's title, the root row and

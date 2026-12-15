@@ -323,6 +323,12 @@ function wireCoreUse(interactions, presentComposed) {
     moveCreate: null,
     moveCommit: null,
     deleteMoveHandoff: null,
+    shareRead: null,
+    shareRole: null,
+    shareRemove: null,
+    shareOrg: null,
+    shareInvite: null,
+    shareCopy: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -703,6 +709,66 @@ function wireCoreUse(interactions, presentComposed) {
       seen.deleteMoveHandoff = lastAction;
       void driveSessionMove(
         lastAction.slice("delete-continue:".length, -":move".length),
+        interactions,
+        presentComposed,
+      );
+    }
+    // Drive slice 3: the share panel's lanes — the read trigger, the
+    // copy link, the role upsert, the revoke, the org scope save, and the
+    // invite commit; every mutation refetches the info so the panel
+    // returns to the truth (React's loadInfo rule).
+    const share = state.driveShare;
+    if (share?.readSeq != null && `${share.fileId}:${share.readSeq}` !== seen.shareRead) {
+      seen.shareRead = `${share.fileId}:${share.readSeq}`;
+      lastShareFileId = share.fileId;
+      void fetchSharingInfo(share.fileId, interactions, presentComposed);
+    }
+    if (
+      lastAction === "drive-share-copy-link" &&
+      lastAction !== seen.shareCopy
+    ) {
+      seen.shareCopy = lastAction;
+      void driveShareCopyLink(share?.copyLink ?? "");
+    }
+    if (
+      lastAction.startsWith("drive-share-role:") &&
+      lastAction !== seen.shareRole
+    ) {
+      seen.shareRole = lastAction;
+      const shareRoleParts = lastAction.slice("drive-share-role:".length).split(":");
+      void driveShareRole(shareRoleParts[0], shareRoleParts[1], interactions, presentComposed);
+    }
+    if (
+      lastAction.startsWith("drive-share-remove:") &&
+      lastAction !== seen.shareRemove
+    ) {
+      seen.shareRemove = lastAction;
+      void driveShareRemove(
+        lastAction.slice("drive-share-remove:".length),
+        interactions,
+        presentComposed,
+      );
+    }
+    if (
+      lastAction.startsWith("drive-share-org:") &&
+      lastAction !== seen.shareOrg
+    ) {
+      seen.shareOrg = lastAction;
+      void driveShareOrgScope(
+        lastAction.slice("drive-share-org:".length),
+        interactions,
+        presentComposed,
+      );
+    }
+    const shareInvite = state.shareInviteCommitted;
+    if (
+      shareInvite?.email &&
+      `${shareInvite.email}:${shareInvite.access}` !== seen.shareInvite
+    ) {
+      seen.shareInvite = `${shareInvite.email}:${shareInvite.access}`;
+      void driveShareInvite(
+        shareInvite.email,
+        shareInvite.access,
         interactions,
         presentComposed,
       );
@@ -1134,5 +1200,162 @@ async function driveSessionMove(sessionId, interactions, presentComposed) {
   } catch (error) {
     console.warn(`session move hand-off failed: ${error}`);
     stats().errors += 1;
+  }
+}
+
+// ── Drive slice 3: the share panel's lanes ──────────────────────────────────
+// The Permissions surface rides the invoker: the read lands the panel's
+// info, and every mutation refetches it (React's loadInfo rule).
+
+/** The share panel's current read (re-run after its mutations). */
+let lastShareFileId = null;
+
+/** The sharing read: getFileSharingInfo lands the panel's info. */
+async function fetchSharingInfo(fileId, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getFileSharingInfo) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const info = await actions.getFileSharingInfo(fileId);
+    stats().shareReads = (stats().shareReads ?? 0) + 1;
+    const adopted = interactions.apply_sharing_info(JSON.stringify(info));
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`sharing read failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+function refetchSharingInfo(interactions, presentComposed) {
+  if (!lastShareFileId) return;
+  void fetchSharingInfo(lastShareFileId, interactions, presentComposed);
+}
+
+/** The copy link: the drive route into the clipboard (React's
+ * handleCopyLink; the toast is the React app's own UI). */
+async function driveShareCopyLink(copyLink) {
+  try {
+    const origin = `${globalThis.location.protocol}//${globalThis.location.host}`;
+    await navigator.clipboard.writeText(`${origin}${copyLink}`);
+    stats().shareCopies = (stats().shareCopies ?? 0) + 1;
+  } catch (error) {
+    console.warn(`copy link failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** The role upsert: addFileCollaborator by the collaborator's email (the
+ * same action React's role change rides), then the info refetches. */
+async function driveShareRole(userId, access, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.addFileCollaborator) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const shareState = readState();
+    const people = shareState?.driveShare?.info?.collaborators ?? [];
+    const person = people.find((entry) => entry.userId === userId);
+    if (!person?.email) {
+      stats().errors += 1;
+      return;
+    }
+    const result = await actions.addFileCollaborator(lastShareFileId, {
+      email: person.email,
+      access,
+    });
+    if (result?.success === false) {
+      stats().errors += 1;
+      console.warn(String(result.error ?? "the access change failed"));
+    } else {
+      stats().shareRoles = (stats().shareRoles ?? 0) + 1;
+    }
+    refetchSharingInfo(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`access change failed: ${error}`);
+    stats().errors += 1;
+    refetchSharingInfo(interactions, presentComposed);
+  }
+}
+
+/** The revoke: removeFileCollaborator by the collaborator's user id, then
+ * the info refetches (an inherited access answers {success:false} with
+ * the backend's reason — surfaced, never a false success). */
+async function driveShareRemove(userId, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.removeFileCollaborator) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const result = await actions.removeFileCollaborator(lastShareFileId, {
+      collaboratorUserId: userId,
+    });
+    if (result?.success === false) {
+      stats().errors += 1;
+      console.warn(String(result.error ?? "the remove failed"));
+    } else {
+      stats().shareRemoves = (stats().shareRemoves ?? 0) + 1;
+    }
+    refetchSharingInfo(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`remove failed: ${error}`);
+    stats().errors += 1;
+    refetchSharingInfo(interactions, presentComposed);
+  }
+}
+
+/** The org scope save: setFileGeneralAccess — invited-only is null (the
+ * action's own shape), then the info refetches. */
+async function driveShareOrgScope(scope, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.setFileGeneralAccess) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const access = scope === "none" ? null : scope;
+    await actions.setFileGeneralAccess(lastShareFileId, access);
+    stats().shareScopes = (stats().shareScopes ?? 0) + 1;
+    refetchSharingInfo(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`scope save failed: ${error}`);
+    stats().errors += 1;
+    refetchSharingInfo(interactions, presentComposed);
+  }
+}
+
+/** The invite commit: addFileCollaborator by the typed email with the
+ * capture's access level, then the info refetches (the new collaborator
+ * lands in the list). */
+async function driveShareInvite(email, access, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.addFileCollaborator) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const result = await actions.addFileCollaborator(lastShareFileId, {
+      email,
+      access,
+    });
+    if (result?.success === false) {
+      stats().errors += 1;
+      console.warn(String(result.error ?? "the invite failed"));
+    } else {
+      stats().shareInvites = (stats().shareInvites ?? 0) + 1;
+    }
+    refetchSharingInfo(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`invite failed: ${error}`);
+    stats().errors += 1;
+    refetchSharingInfo(interactions, presentComposed);
   }
 }

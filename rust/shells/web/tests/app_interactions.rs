@@ -3681,11 +3681,12 @@ fn the_drive_row_menu_opens_with_the_gated_options() {
             "Download",
             "Rename",
             "Move",
+            "Permissions",
             "Start session",
             "Index Document",
             "Delete"
         ],
-        "React's item order with the capability gates (Permissions waits for its sharing surface — the no-inert rule keeps it out until it works)"
+        "React's item order with the capability gates — the full menu"
     );
     // The menu paints — the same card idiom as the sessions row menu.
     let nodes = composed(&mut d, &mapped_desktop_base());
@@ -4635,5 +4636,325 @@ fn an_empty_carried_move_is_a_recorded_no_op() {
         state(&mut d)["screen"],
         "drive-move",
         "the picker stays open (nothing moved, nothing deleted)"
+    );
+}
+
+// ── Drive slice 3: the share panel ──────────────────────────────────────────
+// React's FolderShareDialog + FolderSharePanel (the row menu's
+// Permissions → the sharing surface): the read (getFileSharingInfo —
+// canManageAccess, the org's general access resolved through the
+// inheritance chain, the collaborators at their effective roles, the
+// project groups, the Nomic Support row), the copy-link affordance
+// (/drive/<fileId>), the invite (the combobox's typed-email path with the
+// access level, addFileCollaborator's upsert), the per-row access change
+// (the same upsert) and remove (removeFileCollaborator), and the org
+// general-access switch (setFileGeneralAccess — narrowing to none from
+// write carries React's ShareConfirmDialog confirm step).
+
+fn sharing_info() -> String {
+    r#"{
+        "canManageAccess": true,
+        "orgAccess": "READ",
+        "collaborators": [
+            {"userId": "u-2", "email": "andriy@nomic.ai", "name": "Andriy",
+             "permission": "WRITE"}
+        ],
+        "groups": [
+            {"groupId": "g-2", "label": "Viewers", "tier": "READ",
+             "permission": null, "memberCount": 5}
+        ],
+        "nomicSupport": {"groupId": "g-support", "permission": null}
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_row_menu_permissions_opens_the_share_panel() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let permissions = options
+        .iter()
+        .find(|o| o["label"] == "Permissions")
+        .expect("the manage-capable row offers Permissions")
+        .clone();
+    d.drive_row_menu(
+        permissions["x"].as_f64().unwrap() + permissions["width"].as_f64().unwrap() / 2.0,
+        permissions["y"].as_f64().unwrap() + permissions["height"].as_f64().unwrap() / 2.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "drive-share");
+    assert!(
+        s["driveRowMenu"].is_null(),
+        "the menu closes into the panel"
+    );
+    assert_eq!(
+        s["driveShare"]["fileId"], "f-up",
+        "the panel carries the file it shares"
+    );
+    assert!(
+        s["driveShare"]["info"].is_null(),
+        "the read waits for the bridge's getFileSharingInfo landing"
+    );
+    // The copy link rides the panel (React's footer affordance).
+    assert_eq!(
+        s["driveShare"]["copyLink"], "/drive/f-up",
+        "the share URL is the drive route (React's window.location.origin path)"
+    );
+    // The read trigger publishes (the pdfRequest seq pattern).
+    assert_eq!(s["driveShare"]["readSeq"], 1);
+}
+
+#[test]
+fn the_sharing_info_adopts_and_the_panel_paints_the_rows() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let permissions = options
+        .iter()
+        .find(|o| o["label"] == "Permissions")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        permissions["x"].as_f64().unwrap() + permissions["width"].as_f64().unwrap() / 2.0,
+        permissions["y"].as_f64().unwrap() + permissions["height"].as_f64().unwrap() / 2.0,
+    );
+    let adopted = d
+        .apply_sharing_info_native(&sharing_info())
+        .expect("the info adopts");
+    assert_eq!(adopted, 1, "the collaborator adopts");
+    let s = state(&mut d);
+    let info = &s["driveShare"]["info"];
+    assert_eq!(info["canManage"], true);
+    assert_eq!(info["orgAccess"], "READ");
+    let people = info["collaborators"].as_array().unwrap();
+    assert_eq!(people.len(), 1);
+    assert_eq!(people[0]["name"], "Andriy");
+    assert_eq!(people[0]["permission"], "WRITE");
+    let groups = info["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["label"], "Viewers");
+    assert!(
+        groups[0]["permission"].is_null(),
+        "a group holding no role reads null (React's re-add surface), never a guessed level"
+    );
+    // The paint: the panel's rows through the same donors.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Share \u{201c}Mine.pdf\u{201d}"),
+        "React's dialog title: {texts:?}"
+    );
+    // React's panel order within the compiled capacity: the invite row,
+    // the person, the group, Nomic Support, the general access; the Copy
+    // link trails beyond the region's five slots (the compile is the
+    // layout — the list's own rule).
+    assert!(texts.iter().any(|t| t == "Add people"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Andriy"), "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t == "Viewers \u{b7} No access"),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Nomic Support \u{b7} No access"),
+        "{texts:?}"
+    );
+    // The org's general access paints its label (React's select's value).
+    assert!(texts.iter().any(|t| t == "Can view"), "{texts:?}");
+}
+
+#[test]
+fn the_collaborator_row_menu_changes_access_and_removes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let permissions = options
+        .iter()
+        .find(|o| o["label"] == "Permissions")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        permissions["x"].as_f64().unwrap() + permissions["width"].as_f64().unwrap() / 2.0,
+        permissions["y"].as_f64().unwrap() + permissions["height"].as_f64().unwrap() / 2.0,
+    );
+    d.apply_sharing_info_native(&sharing_info())
+        .expect("the info adopts");
+
+    // The collaborator row's tap opens its access menu (React's per-row
+    // select): the access levels + Remove.
+    let slots = state(&mut d)["driveSharePage"]
+        .as_array()
+        .expect("the panel's painted rows publish")
+        .clone();
+    let andriy_slot = slots
+        .iter()
+        .position(|row| row == "Andriy")
+        .expect("the collaborator row paints");
+    let (x, y) = row_point(&d, andriy_slot);
+    d.tap(x, y);
+    let labels: Vec<String> = state(&mut d)["driveShareRowMenu"]["options"]
+        .as_array()
+        .expect("the row's access menu publishes")
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Can edit", "Can view", "Can admin", "Remove"],
+        "React's per-row access levels + the remove (the current level first)"
+    );
+    // Choosing Can view upserts (the same action the role change rides).
+    let options = state(&mut d)["driveShareRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let view = options
+        .iter()
+        .find(|o| o["label"] == "Can view")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        view["x"].as_f64().unwrap() + view["width"].as_f64().unwrap() / 2.0,
+        view["y"].as_f64().unwrap() + view["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-share-role:u-2:view",
+        "the upsert observable carries the collaborator and the access"
+    );
+    // Remove publishes the revoke observable.
+    d.tap(x, y);
+    let options = state(&mut d)["driveShareRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let remove = options
+        .iter()
+        .find(|o| o["label"] == "Remove")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        remove["x"].as_f64().unwrap() + remove["width"].as_f64().unwrap() / 2.0,
+        remove["y"].as_f64().unwrap() + remove["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-share-remove:u-2",
+        "the revoke observable carries the collaborator"
+    );
+}
+
+#[test]
+fn the_org_access_switch_confirms_the_narrowing() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let permissions = options
+        .iter()
+        .find(|o| o["label"] == "Permissions")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        permissions["x"].as_f64().unwrap() + permissions["width"].as_f64().unwrap() / 2.0,
+        permissions["y"].as_f64().unwrap() + permissions["height"].as_f64().unwrap() / 2.0,
+    );
+    d.apply_sharing_info_native(&sharing_info())
+        .expect("the info adopts");
+
+    // The general-access row's tap opens its menu (React's select): the
+    // org scopes.
+    let slots = state(&mut d)["driveSharePage"].as_array().unwrap().clone();
+    let org_slot = slots
+        .iter()
+        .position(|row| row == "Can view")
+        .expect("the general-access row paints its value");
+    let (x, y) = row_point(&d, org_slot);
+    d.tap(x, y);
+    let labels: Vec<String> = state(&mut d)["driveShareRowMenu"]["options"]
+        .as_array()
+        .expect("the org menu publishes")
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Can view", "Invited only", "Can edit"],
+        "React's general-access options (the current one first)"
+    );
+    // Narrowing to Invited only from Can edit would confirm — from Can
+    // view React's confirm still guards the revoke (the ShareConfirmDialog
+    // semantics): the choice lands as the pending confirm, the menu
+    // re-renders as Continue | Cancel.
+    let options = state(&mut d)["driveShareRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let invited = options
+        .iter()
+        .find(|o| o["label"] == "Invited only")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        invited["x"].as_f64().unwrap() + invited["width"].as_f64().unwrap() / 2.0,
+        invited["y"].as_f64().unwrap() + invited["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let labels: Vec<String> = state(&mut d)["driveShareRowMenu"]["options"]
+        .as_array()
+        .expect("the confirm step publishes")
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(labels, vec!["Cancel", "Continue"]);
+    // Continue publishes the scoped save observable.
+    let options = state(&mut d)["driveShareRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let continue_option = options
+        .iter()
+        .find(|o| o["label"] == "Continue")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        continue_option["x"].as_f64().unwrap() + continue_option["width"].as_f64().unwrap() / 2.0,
+        continue_option["y"].as_f64().unwrap() + continue_option["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-share-org:none",
+        "the confirmed scope change publishes (setFileGeneralAccess's null)"
     );
 }
