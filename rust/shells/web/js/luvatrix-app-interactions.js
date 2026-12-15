@@ -150,6 +150,15 @@ export function attachAppInteractions(env) {
         // (React's autoFocus).
         input.focus({ preventScroll: true });
         input.value = state.searchDialog?.query || "";
+      } else if (state.searchPage?.barOpen) {
+        // Global-search parity: the results page's header bar binds the
+        // live query (React's controlled input).
+        input.focus({ preventScroll: true });
+        input.value = state.searchPage.query || "";
+      } else if (state.searchPage?.rename) {
+        // The page's row rename takes the keyboard the same way.
+        input.focus({ preventScroll: true });
+        input.value = state.searchPage.rename.draft || "";
       } else if (state.lastAction === "search-close") {
         input.blur();
       }
@@ -160,6 +169,13 @@ export function attachAppInteractions(env) {
       env.onMiss(x, y);
     }
   }
+
+  // The double-tap lane (the select/open model): the second tap of a
+  // double-click — the same point within React's dblclick window — dials
+  // the wasm surface's double_tap instead of a second tap.
+  const DOUBLE_TAP_WINDOW_MS = 500;
+  const DOUBLE_TAP_SLOP_PX = 8;
+  let lastTap = null;
 
   // Round 7 (PLT-4026): a LONG-PRESS (>= 450ms, < 8px drift) opens the
   // minimal row menu instead of tapping; right-click does the same on
@@ -268,6 +284,23 @@ export function attachAppInteractions(env) {
       presentComposed();
       return;
     }
+    // Global-search parity: while the results page's typeahead owns the
+    // input (the bar focused with suggestions open), the arrows dial the
+    // wasm state's cursor mover and never reach the text — React's
+    // combobox rules.
+    const searchPage = globalThis[STATE_KEY]?.searchPage;
+    if (
+      searchPage?.barOpen &&
+      searchPage.suggestions?.length > 0 &&
+      (event.key === "ArrowDown" || event.key === "ArrowUp")
+    ) {
+      event.preventDefault();
+      interactions.move_search_cursor(event.key === "ArrowDown" ? 1 : -1);
+      const state = JSON.parse(interactions.ui_state_json());
+      globalThis[STATE_KEY] = state;
+      presentComposed();
+      return;
+    }
     if (event.key === "Enter") {
       event.preventDefault();
       const outcome = interactions.submit();
@@ -279,6 +312,14 @@ export function attachAppInteractions(env) {
     } else if (event.key === "Escape") {
       // Round 7: Escape abandons an open rename (a no-op otherwise).
       event.preventDefault();
+      // Global-search parity: Escape on the page's bar closes only the
+      // typeahead (React's rule — the field keeps its focus and value).
+      if (globalThis[STATE_KEY]?.searchPage?.suggestionsOpen) {
+        interactions.dismiss_search_suggestions();
+        publish();
+        presentComposed();
+        return;
+      }
       const outcome = interactions.cancel_rename();
       publish();
       if (outcome.executed() > 0) {
@@ -289,6 +330,11 @@ export function attachAppInteractions(env) {
   input.addEventListener("blur", () => {
     // Round 7: blurring mid-rename abandons the edit (the Rust layer's
     // blur path keeps the composer semantics for the composer itself).
+    // Global-search parity: the bar's blur closes the suggestions while
+    // the query stays (React's 200ms delayed close, collapsed to the
+    // blur's tick), and the page's row rename abandons like the session
+    // rename does.
+    interactions.cancel_search_capture();
     interactions.cancel_rename();
     interactions.blur_composer();
     publish();
@@ -300,7 +346,13 @@ export function attachAppInteractions(env) {
   // (Rust owns the caret's position and phase; the page only ticks it).
   setInterval(() => {
     const state = globalThis[STATE_KEY];
-    if (state && (state.focus === "composer" || state.focus === "row-rename")) {
+    if (
+      state &&
+      (state.focus === "composer" ||
+        state.focus === "row-rename" ||
+        state.searchPage?.barOpen ||
+        state.searchPage?.rename)
+    ) {
       interactions.toggle_caret();
       publish();
       presentComposed();

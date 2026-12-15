@@ -1975,3 +1975,167 @@ def test_data_bridge_redirects_the_created_project_to_its_detail():
     assert re.search(
         r"open_project_detail[\s\S]{0,300}?fetchProjectDetail", bridge
     ), "the opened detail fetches its sessions"
+
+
+# ── Global-search parity: the /search results page's bridge gates ───────────
+# React's /search page (nomic-ai/drive-next) is the spec: the results page
+# reads GET /api/files/search at React's own page size (20), the typeahead
+# rides the 300ms debounce at limit 10, and the Drive slice's bare-Enter
+# submit intent (drive-search-submit:<query>) is the page's entry key.
+
+
+def _search_bridge_gates():
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    return bridge, glue
+
+
+def test_search_page_bridge_consumes_the_drive_submit_intent():
+    """The drive search bar's bare Enter publishes drive-search-submit:<query>
+    (the Drive slice's producer); the bridge consumes it and opens the page
+    with the seeded query — React's /search?q=… contract."""
+    bridge, _ = _search_bridge_gates()
+    assert re.search(
+        r"drive-search-submit:", bridge
+    ), "the submit intent is the page's entry key"
+    assert re.search(
+        r"drive-search-submit:", bridge
+    ) and re.search(r"open_search_screen\(", bridge), (
+        "the intent seeds the page's query contract"
+    )
+
+
+def test_search_page_bridge_fetches_the_react_contract():
+    """The results read carries React's performSearch parameters: the page
+    size 20, the offset, the query (omitted when empty — the API's
+    min(1) schema makes `query=` a 422), and the filter joins."""
+    bridge, _ = _search_bridge_gates()
+    assert "/api/files/search" in bridge, "the same endpoint React uses"
+    assert re.search(r"limit:\s*String\(SEARCH_PAGE_SIZE\)", bridge) or re.search(
+        r"SEARCH_PAGE_SIZE\s*=\s*20", bridge
+    ), "React's page size 20"
+    assert re.search(
+        r'if \(request\.query\) params\.set\("query", request\.query\)', bridge
+    ), "the empty query is omitted (the API's min(1) schema)"
+    assert 'params.set("fileTypes", request.fileTypes)' in bridge
+    assert 'params.set("statuses", request.statuses)' in bridge
+    assert re.search(
+        r"apply_search_page\(", bridge
+    ), "the hits land in the wasm state's table"
+    assert re.search(
+        r"search_fetch_failed\(", bridge
+    ), "a failed read clears the loading state (React's finally)"
+
+
+def test_search_typeahead_rides_react_debounce():
+    """The bar's typeahead: the query's change triggers the debounced
+    limit-10 read (React's 300ms), stale generations discard."""
+    bridge, _ = _search_bridge_gates()
+    assert re.search(r"SEARCH_SUGGESTIONS_LIMIT\s*=\s*10", bridge)
+    assert re.search(
+        r"apply_search_suggestions\(", bridge
+    ), "the suggestions land in the wasm state"
+    assert re.search(
+        r"searchSuggestionsTimer[^;]*setTimeout", bridge
+    ) or re.search(r"setTimeout\([^)]*,\s*300\)", bridge), "React's 300ms debounce"
+
+
+def test_search_glue_carries_the_select_open_model():
+    """The glue's tap lanes carry React's selection model: the double-tap
+    opens (single-click selects), the modifier taps toggle and range."""
+    _, glue = _search_bridge_gates()
+    assert "double_tap(" in glue, "the double-click lane dials the wasm surface"
+    assert "tap_with_modifiers(" in glue, "the modifier taps ride their own lane"
+    assert re.search(
+        r"DOUBLE_TAP_WINDOW_MS\s*=\s*500", glue
+    ), "React's dblclick window"
+    assert re.search(
+        r"searchPage\?\.\s*barOpen|searchPage\?\.barOpen", glue
+    ), "the page's bar capture takes the hidden input"
+
+
+def test_search_row_actions_dial_the_shared_lanes():
+    """The row menu's and the selection bar's actions dial the invoker lanes
+    and the browser: Open in new tab opens /drive/<id>, Download rides the
+    /api/download route, delete/rename/index/start-session ride the same
+    server-action invoker the Drive slice's lanes use, and every mutation
+    refetches the page (React's refresh rule)."""
+    bridge, _ = _search_bridge_gates()
+    assert re.search(r"search-menu:", bridge), "the row menu's observable keys"
+    assert re.search(r"globalThis\.open\(`/drive/", bridge), "Open in new tab"
+    assert "/api/download?fileId=" in bridge, "the download route"
+    assert re.search(r"actions\.deleteFile\(", bridge), "the invoker's delete"
+    assert re.search(r"actions\.renameFile\(", bridge), "the invoker's rename"
+    assert re.search(r"actions\?\.indexDocument|actions\?\.relaunchIndexing", bridge)
+    assert re.search(
+        r"createAssistantSession\(\{ fileIds", bridge
+    ), "Start session creates with the files attached"
+    assert re.search(
+        r"refresh_search\(", bridge
+    ), "every mutation refetches (React's background refresh)"
+
+
+def test_search_open_intents_reach_the_shell_lanes():
+    """A chat-upload hit's open rides the session lane (the conversation +
+    watch the sidebar rows use); a Drive hit's open intent publishes for the
+    Drive screen's file page (the merge's consumer)."""
+    bridge, _ = _search_bridge_gates()
+    assert re.search(
+        r"searchOpenSession", bridge
+    ), "the session-open intent is consumed"
+    bridge_state = (
+        ROOT
+        / "rust"
+        / "shells"
+        / "web"
+        / "src"
+        / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"search_open_hit", bridge_state
+    ), "the Drive hit's open intent publishes (the Drive screen consumes it)"
+
+def test_search_bridge_parses_the_tab_scoped_submit_intent():
+    """The Drive lane's TAB form (`drive-search-submit:<query>\\t<slug>`) is
+    the scoped entry: the consumer splits at the LAST tab (a trimmed query
+    never ends in a tab, so the parse is unambiguous) and dials the scoped
+    open; an intent without a tab keeps today's plain open (the
+    backward-compatible rule)."""
+    bridge, _ = _search_bridge_gates()
+    assert re.search(
+        r'lastIndexOf\("\\t"\)', bridge
+    ), "the tab split is the scoped intent's parse"
+    assert re.search(
+        r"open_search_screen_scoped\(", bridge
+    ), "the scoped open seeds the page's integration state"
+    assert re.search(
+        r"open_search_screen\(", bridge
+    ), "the unscoped intent keeps today's plain open"
+
+def test_search_bridge_echoes_the_drive_integrations_seed():
+    """The Drive lane's published driveIntegrations set is the /search
+    page's availableIntegrations: the bridge echoes the key into the
+    search state (the Select's options and the slug→id resolution read
+    it) — no separate invoker lane."""
+    bridge, _ = _search_bridge_gates()
+    assert re.search(
+        r"driveIntegrations", bridge
+    ), "the published key is the seed's source"
+    assert re.search(
+        r"apply_search_integrations\(", bridge
+    ), "the echo lands the set in the search state"
+
+
+def test_search_request_carries_the_resolved_integration_id():
+    """React's precedence: the resolved scope's integrationId rides the
+    request (URLSearchParams.append); the degraded rule (an absent set or
+    an unmatched slug) sends nothing."""
+    bridge, _ = _search_bridge_gates()
+    assert re.search(
+        r'if \(request\.integrationId\) params\.append\("integrationId", request\.integrationId\);',
+        bridge,
+    ), "React's append semantics for the resolved id"

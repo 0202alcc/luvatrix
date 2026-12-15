@@ -11369,3 +11369,1442 @@ fn the_filters_participate_in_the_empty_copy() {
         "both access selections keep every row (React's OR): {texts:?}"
     );
 }
+
+// ── Global-search parity: the /search results page (the drive-search
+// submit intent's consumer) ─────────────────────────────────────────────────
+//
+// React is the spec (nomic-ai/drive-next, dev-alec): the /search page is a
+// main-column surface — the DriveHeaderBar ("Drive" title, the All Files
+// select, the FileSearchBar), the sticky "Search Results" h1, the filter row
+// (Type + Status dropdowns, only when a query or a filter is active), and the
+// flat results table (checkbox / Name / Source / Last Updated / Size / Status
+// / actions; no sorting), with skeletons while the page loads, React's three
+// empty states, and 20-per-page infinite scroll with dedupe-by-id appends.
+// The producer side is the Drive slice's: a bare Enter on the drive search bar
+// publishes `drive-search-submit:<query>`; this page consumes it.
+
+const SEARCH_NOW_MS: f64 = 1_798_089_600_000.0; // 2026-12-15T00:00:00Z
+
+/// The same page with more behind it: the open-ended case the sentinel's
+/// chain reacts to.
+const OPEN_ENDED_PAGE: &str = r#"{"files": [
+    {"id": "file-docx", "name": "Structural notes.docx", "kind": "file",
+     "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+     "size": 12800,
+     "contentUpdatedAt": "2026-12-13T15:40:00.000Z",
+     "capabilities": {"write": true, "admin": true, "download": {"kind": "allowed"}},
+     "indexing": {"memberships": ["CHUNK_V2"], "operations": [
+        {"operation": "ProcessChunksV2", "status": "READY", "message": null,
+         "updatedAt": "2026-12-13T15:41:00.000Z"}]},
+     "integration": {"id": "int-upload", "service": "upload"},
+     "source": {"url": null, "ownerId": null, "uploader": null},
+     "storage": "stored",
+     "breadcrumbs": [{"id": "root-uploads", "name": "My Uploads", "origin": "drive"}]},
+    {"id": "file-sp-folder", "name": "Site drawings", "kind": "directory",
+     "mimeType": "application/vnd.sharepoint.folder",
+     "contentUpdatedAt": "2026-12-01T09:00:00.000Z",
+     "capabilities": {"write": false, "admin": false},
+     "integration": {"id": "int-sp", "service": "sharepoint"},
+     "source": {"url": "https://sharepoint.example/site", "ownerId": null, "uploader": null},
+     "storage": "stored",
+     "breadcrumbs": [{"id": "site", "name": "Project site", "origin": "drive"},
+                      {"id": "lib", "name": "Drawings", "origin": "drive"}]},
+    {"id": "file-session", "name": "Deck sketch.png", "kind": "file",
+     "mimeType": "image/png", "size": 4096,
+     "contentUpdatedAt": "2026-12-14T01:00:00.000Z",
+     "capabilities": {"write": true, "admin": true, "download": {"kind": "allowed"}},
+     "integration": {"id": "int-upload", "service": "upload"},
+     "source": {"url": null, "ownerId": null, "uploader": null},
+     "storage": "stored",
+     "sessionId": "session-9", "sessionProjectId": null,
+     "breadcrumbs": [{"id": "sess-root", "name": "Site visit chat", "origin": "session"}]}
+], "hasMore": true, "nextOffset": 3}"#;
+
+/// A realistic /api/files/search page: an indexed upload document, a
+/// SharePoint folder with a trail, and a chat-origin image (session hit).
+fn search_page_envelope() -> String {
+    OPEN_ENDED_PAGE.replace(r#""hasMore": true"#, r#""hasMore": false"#)
+}
+
+/// A full capacity page: 20 distinct hits with more behind them.
+fn search_page_of_twenty() -> String {
+    let mut files = String::new();
+    for index in 0..20 {
+        if index > 0 {
+            files.push(',');
+        }
+        files.push_str(&format!(
+            r#"{{"id": "row-{index:02}", "name": "Hit {index:02}.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 2048,
+             "contentUpdatedAt": "2026-12-14T00:{index:02}:00.000Z",
+             "capabilities": {{"write": true, "admin": true, "download": {{"kind": "allowed"}}}},
+             "integration": {{"id": "int-upload", "service": "upload"}},
+             "source": {{"url": null, "ownerId": null, "uploader": null}},
+             "storage": "stored"}}"#
+        ));
+    }
+    format!(r#"{{"files": [{files}], "hasMore": true, "nextOffset": 20}}"#)
+}
+
+fn open_search(ix: &mut AppInteractions, query: &str) {
+    assert!(
+        ix.open_search_screen(query.to_string()),
+        "the search screen opens"
+    );
+}
+
+fn search(ix: &mut AppInteractions) -> Value {
+    state(ix)["searchPage"].clone()
+}
+
+fn search_rows(ix: &mut AppInteractions) -> Vec<Value> {
+    search(ix)["rows"].as_array().cloned().unwrap_or_default()
+}
+
+fn search_row_point(_ix: &AppInteractions, index: usize) -> (f64, f64) {
+    // The results table's rows: 44px pitch from y 236 in the main column.
+    (400.0, 236.0 + index as f64 * 44.0 + 22.0)
+}
+
+fn search_row_checkbox_point(_ix: &AppInteractions, index: usize) -> (f64, f64) {
+    // The checkbox column (React's w-10, the shell's 296..336).
+    (316.0, 236.0 + index as f64 * 44.0 + 22.0)
+}
+
+fn tap_search_bar(ix: &mut AppInteractions) -> String {
+    // The header bar's search field (React's FileSearchBar on the page).
+    ix.tap(1600.0, 76.0).last_action()
+}
+
+fn type_into_bar(ix: &mut AppInteractions, text: &str) {
+    // The hidden input's full value arrives wholesale (the glue's set_text);
+    // React's bar binds it to the live query state.
+    ix.set_text(text.to_string());
+}
+
+#[test]
+fn the_submit_intent_opens_the_search_page_with_the_query() {
+    // React's /search?q=… contract: the drive bar's bare Enter lands on the
+    // results page with the query seeded; the page mounts fresh (no rows, no
+    // selection, offset 0) and immediately loads its first page.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "spec review deck");
+
+    let s = search(&mut d);
+    assert_eq!(state(&mut d)["screen"], "search");
+    assert_eq!(s["query"], "spec review deck");
+    assert!(
+        s["barOpen"].as_bool() != Some(true),
+        "the bar is not auto-focused"
+    );
+    assert!(s["rows"].as_array().unwrap().is_empty());
+    assert_eq!(s["loading"], Value::Bool(true));
+    let request = &s["request"];
+    assert_eq!(request["query"], "spec review deck");
+    assert_eq!(request["offset"], 0);
+    assert_eq!(request["append"], Value::Bool(false));
+    assert_eq!(request["seq"], 1);
+    assert_eq!(request["fileTypes"], "");
+    assert_eq!(request["statuses"], "");
+}
+
+#[test]
+fn the_intent_seeds_the_trimmed_query_react_sets() {
+    // React's FileSearchBar: "Submit always sets trimmed q."
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "  deck plan  ");
+    assert_eq!(search(&mut d)["query"], "deck plan");
+}
+
+#[test]
+fn the_search_page_paints_reacts_chrome_over_the_chat_surface() {
+    // React's SearchPageInner: the DriveHeaderBar ("Drive" title, the All
+    // Files select, the search bar) above the scroll area; the sticky
+    // "Search Results" h1 and the filter row below; the welcome headline and
+    // the composer card yield; the app's sidebar persists.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "spec review deck");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+
+    assert!(
+        texts.iter().any(|t| t == "Drive"),
+        "the header bar's root title paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "All"),
+        "the integration select's All trigger paints (React's SelectTrigger): {texts:?}"
+    );
+    assert_eq!(
+        texts.iter().filter(|t| **t == "Search Results").count(),
+        1,
+        "the sticky h1 paints once: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Type") && texts.iter().any(|t| t == "Status"),
+        "the filter row's triggers paint while a query is active: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t.starts_with("Welcome fellow")),
+        "the welcome headline yields to the page (React's page has neither)"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Ask Nomic anything..."),
+        "the composer card yields to the page: {texts:?}"
+    );
+    // React's skeletons (skeletonRowCount 10) replace the table body while
+    // the first page loads.
+    let skeletons = nodes
+        .iter()
+        .filter(|n| n["z_index"].as_i64() == Some(9330) && n["width"].as_f64() == Some(360.0))
+        .count();
+    assert_eq!(
+        skeletons, 10,
+        "React's 10 skeleton rows paint while loading"
+    );
+}
+
+#[test]
+fn the_page_leaves_for_the_chat_surface_from_home_or_new_chat() {
+    // React: navigation away from /search unmounts the page fresh.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "spec review deck");
+
+    assert_eq!(tap(&mut d, "new-session"), "select:new-session");
+    assert_eq!(state(&mut d)["screen"], "chat");
+
+    open_search(&mut d, "spec review deck");
+    let (x, y) = center(&d, "home-pill");
+    d.tap(x, y); // the pill's menu opens
+    d.tap(x, 66.0); // the menu's first option ("Home") commits
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "Home returns to the chat surface"
+    );
+}
+
+#[test]
+fn applying_results_paints_reacts_table_and_clears_the_skeletons() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    let s = search(&mut d);
+    assert_eq!(s["loading"], Value::Bool(false));
+    let rows = s["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["name"], "Structural notes.docx");
+    assert_eq!(rows[0]["source"], "Direct Upload");
+    assert_eq!(rows[1]["source"], "SharePoint");
+    assert_eq!(rows[1]["status"], Value::Null, "folders show no status");
+    assert_eq!(rows[2]["sessionId"], "session-9");
+    assert_eq!(
+        rows[0]["status"], "indexed",
+        "an ingestable document with a CHUNK_V2 membership is indexed"
+    );
+    assert_eq!(
+        rows[2]["status"], "ready",
+        "images are not ingestable: the status stays the plain ready check"
+    );
+    assert_eq!(
+        rows[0]["stamp"], "Dec 13, 2026, 3:40 PM",
+        "the Last Updated cell"
+    );
+    assert_eq!(rows[0]["size"], "12.5 KB");
+    assert_eq!(rows[2]["size"], "4 KB", "React's parseFloat drops the zero");
+    assert_eq!(
+        rows[1]["crumbs"][1]["name"], "Drawings",
+        "the hit's trail rides the row"
+    );
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for column in ["Name", "Source", "Last Updated", "Size", "Status"] {
+        assert!(
+            texts.iter().any(|t| t == column),
+            "the {column} column header paints: {texts:?}"
+        );
+    }
+    assert!(
+        texts.iter().any(|t| t == "Structural notes.docx"),
+        "the row name paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Site visit chat"),
+        "the session-origin crumb paints under the name: {texts:?}"
+    );
+    // The skeletons leave with the rows.
+    let skeletons = nodes
+        .iter()
+        .filter(|n| n["z_index"].as_i64() == Some(9330) && n["width"].as_f64() == Some(360.0))
+        .count();
+    assert_eq!(skeletons, 0, "no skeleton paints once rows land");
+}
+
+#[test]
+fn the_empty_states_match_reacts_copy_per_case() {
+    // React's SearchResultsTable empty card: the same "No results found"
+    // heading with three contextual messages.
+    let mut d = desktop();
+    register_test_font(&mut d);
+
+    // No query and no filter: React's third message.
+    open_search(&mut d, "");
+    let mut texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Enter a search or pick a type/status filter."),
+        "the bare page's empty message paints: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Type"),
+        "the filter row hides with neither a query nor a filter: {texts:?}"
+    );
+
+    // A query with no hits: React's query message (the raw q, unbackticked).
+    open_search(&mut d, "missing report");
+    d.apply_search_page_native(
+        r#"{"files": [], "hasMore": false, "nextOffset": 0}"#,
+        SEARCH_NOW_MS,
+    )
+    .expect("the empty page parses");
+    texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "No results found for missing report. Try another search, or use search options to find a file by source, status, type and more."),
+        "the query's empty message paints: {texts:?}"
+    );
+
+    // Filters only: React's filter message.
+    open_search(&mut d, "");
+    d.toggle_search_filter("statuses", "FAILED");
+    d.apply_search_page_native(
+        r#"{"files": [], "hasMore": false, "nextOffset": 0}"#,
+        SEARCH_NOW_MS,
+    )
+    .expect("the empty page parses");
+    texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "No files match these filters. Try another type or status."),
+        "the filters' empty message paints: {texts:?}"
+    );
+}
+
+#[test]
+fn the_type_menu_lists_reacts_ten_types_and_stays_open() {
+    // React's Type dropdown: the fixed MIME list, checkbox rows, capitalized
+    // names, and the menu stays open so several types can toggle.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    assert_eq!(d.tap(341.0, 158.0).last_action(), "search-type-menu-open");
+
+    let s = search(&mut d);
+    let options: Vec<String> = s["typeMenuOptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        options,
+        vec![
+            "Folder",
+            "Pdf",
+            "Docx",
+            "Xlsx",
+            "Pptx",
+            "Google Doc",
+            "Google Sheet",
+            "Google Slide",
+            "IFC",
+            "DWG",
+        ],
+        "React's fixed Type list, capitalized"
+    );
+    assert_eq!(
+        s["typeMenuOpen"],
+        Value::Bool(true),
+        "the menu stays open (React's keep-open dropdown)"
+    );
+}
+
+#[test]
+fn toggling_types_researches_and_badges_react_way() {
+    // React's toggleFilter: the filter joins the request (MIME names via the
+    // reverse map), the trigger's badge counts, and the selection clears (the
+    // URL-params effect's rule).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+    d.tap(500.0, 242.0); // select the first row (a plain name tap)
+    assert_eq!(search(&mut d)["selected"].as_array().unwrap().len(), 1);
+
+    // The Type dropdown opens first; the toggles keep it open (React's
+    // keep-open rule).
+    assert_eq!(d.tap(341.0, 158.0).last_action(), "search-type-menu-open");
+    d.toggle_search_filter("fileTypes", "Folder");
+    d.toggle_search_filter("fileTypes", "Pdf");
+
+    let s = search(&mut d);
+    assert_eq!(
+        s["request"]["fileTypes"],
+        "application/vnd.google-apps.folder,application/vnd.sharepoint.folder,application/vnd.egnyte.folder,application/vnd.autodesk.acc.folder,application/vnd.fieldwire.folder,application/vnd.fieldwire.project-folder,application/vnd.bentley.folder,application/vnd.bentley.itwin.folder,application/vnd.trimble.projectsight.folder,application/vnd.trimble.projectsight.project-folder,application/vnd.procore.folder,application/vnd.procore.project-folder,application/vnd.aconex.folder,application/vnd.aconex.project-folder,application/x-directory,application/pdf",
+        "the reverse map's full MIME list joins the request (React's flatMap)"
+    );
+    assert_eq!(
+        s["fileTypes"].as_array().unwrap().len(),
+        2,
+        "the badge counts"
+    );
+    assert_eq!(
+        s["selected"].as_array().unwrap().len(),
+        0,
+        "React's URL-params effect clears the selection"
+    );
+    assert_eq!(
+        s["request"]["seq"], 3,
+        "each toggle re-searches from offset 0"
+    );
+    assert_eq!(s["loading"], Value::Bool(true));
+    // The menu stays open across the toggles (React's keep-open rule).
+    assert_eq!(s["typeMenuOpen"], Value::Bool(true));
+}
+
+#[test]
+fn unchecking_a_type_drops_it_and_the_badge() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.toggle_search_filter("fileTypes", "Pdf");
+    d.toggle_search_filter("fileTypes", "Pdf");
+    let s = search(&mut d);
+    assert!(s["fileTypes"].as_array().unwrap().is_empty());
+    assert_eq!(s["request"]["fileTypes"], "");
+}
+
+#[test]
+fn the_status_menu_lists_reacts_four_statuses() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    assert_eq!(d.tap(452.0, 158.0).last_action(), "search-status-menu-open");
+    let s = search(&mut d);
+    let options: Vec<Value> = s["statusMenuOptions"].as_array().unwrap().clone();
+    let labels: Vec<&str> = options
+        .iter()
+        .map(|o| o["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, vec!["Indexed", "Indexing", "Failed", "Not Indexed"]);
+    let values: Vec<&str> = options
+        .iter()
+        .map(|o| o["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(values, vec!["READY", "RUNNING", "FAILED", "UNLEARNED"]);
+}
+
+#[test]
+fn clearing_the_last_filter_with_no_query_leaves_the_page() {
+    // React's pushFiltersToUrl: clearing the last Type/Status filter with no
+    // text query exits the results page (the empty-submit path).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "");
+    d.toggle_search_filter("statuses", "READY");
+    assert_eq!(state(&mut d)["screen"], "search");
+    d.toggle_search_filter("statuses", "READY");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "the last cleared filter exits (React's router.push('/drive'))"
+    );
+}
+
+#[test]
+fn submitting_the_page_bar_researches_and_closing_the_query_exits() {
+    // React's handleSearch on /search: a non-empty trimmed q re-searches; an
+    // empty submit with no filters leaves for Drive.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+
+    assert_eq!(tap_search_bar(&mut d), "search-bar-open");
+    type_into_bar(&mut d, "drawings");
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "search-bar-submit:drawings");
+    let s = search(&mut d);
+    assert_eq!(s["query"], "drawings");
+    assert_eq!(s["request"]["query"], "drawings");
+    assert_eq!(
+        s["request"]["seq"], 2,
+        "the submit re-searches from offset 0"
+    );
+    assert_eq!(
+        s["barOpen"],
+        Value::Bool(false),
+        "the capture closes (React's blur)"
+    );
+
+    // The empty submit: React's rule — the query empties first (the bar binds
+    // it live), then an empty submit with no filters leaves for /drive.
+    tap_search_bar(&mut d);
+    type_into_bar(&mut d, "");
+    d.submit();
+    assert_eq!(state(&mut d)["screen"], "chat", "the empty submit exits");
+}
+
+#[test]
+fn the_bar_sliders_toggles_stay_local_until_submit() {
+    // React's FileSearchBar holds its own filter state: the sliders menu's
+    // toggles update the bar's badges only — the URL (and the results
+    // re-search) changes when the bar SUBMITS, which carries the bar's
+    // filters into the contract. The results row's own dropdowns are the
+    // surface that pushes immediately.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    assert_eq!(d.tap(1808.0, 76.0).last_action(), "search-bar-filters-open");
+
+    d.toggle_search_bar_filter("statuses", "FAILED");
+    d.toggle_search_bar_filter("fileTypes", "Docx");
+    let s = search(&mut d);
+    assert_eq!(
+        s["barStatuses"].as_array().unwrap(),
+        &[Value::from("FAILED")]
+    );
+    assert_eq!(
+        s["barFileTypes"].as_array().unwrap(),
+        &[Value::from("Docx")]
+    );
+    assert_eq!(
+        s["request"]["statuses"], "",
+        "the bar's toggle is local: the results contract is untouched"
+    );
+    assert_eq!(s["statuses"].as_array().unwrap().len(), 0);
+
+    // The submit carries the bar's filters into the contract (React's
+    // handleSearch URL push) — the magnifying-glass button submits without
+    // needing the field focused.
+    let outcome = d.tap(1848.0, 76.0);
+    assert_eq!(outcome.last_action(), "search-bar-submit:site");
+    let s = search(&mut d);
+    assert_eq!(s["request"]["statuses"], "FAILED");
+    assert_eq!(
+        s["request"]["fileTypes"],
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-word.document.macroenabled.12,application/vnd.openxmlformats-officedocument.wordprocessingml.template,application/vnd.ms-word.template.macroenabled.12",
+        "React's docx entry expands to its full MIME family"
+    );
+    assert_eq!(s["statuses"].as_array().unwrap(), &[Value::from("FAILED")]);
+    assert_eq!(
+        s["barStatuses"].as_array().unwrap(),
+        &[Value::from("FAILED")],
+        "the two surfaces agree after the submit (React's URL sync)"
+    );
+}
+
+#[test]
+fn a_failed_fetch_clears_loading_and_keeps_reacts_empty_contract() {
+    // React's finally: the loading state clears whatever the fetch did; the
+    // rows stay as they were (the empty state's copy on a fresh page).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    assert!(
+        d.search_fetch_failed(),
+        "the failure clears the loading state"
+    );
+    let s = search(&mut d);
+    assert_eq!(s["loading"], Value::Bool(false));
+    assert!(s["rows"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn pages_append_dedupe_by_id_and_the_sentinel_fills_the_table() {
+    // React's load-more: append with a dedupe-by-id set, nextOffset from the
+    // response, hasMore from the response. The shell's sentinel: while the
+    // painted list is shorter than its viewport and hasMore stands, the next
+    // page chains automatically (React's IntersectionObserver latch); a full
+    // list's sentinel sits below the fold and stops the chain.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "deck");
+    d.apply_search_page_native(OPEN_ENDED_PAGE, SEARCH_NOW_MS)
+        .expect("the page parses");
+
+    // A short page with more behind it chains the next page.
+    let s = search(&mut d);
+    let chained = &s["request"];
+    assert_eq!(
+        chained["append"],
+        Value::Bool(true),
+        "the chain requests append"
+    );
+    assert_eq!(chained["offset"], 3, "nextOffset carries");
+    assert_eq!(chained["seq"], 2, "the chain is a fresh fetch trigger");
+    assert_eq!(s["loading"], Value::Bool(false));
+    assert_eq!(s["loadingMore"], Value::Bool(true));
+    assert_eq!(s["hasMore"], Value::Bool(true));
+
+    // The second page lands with one duplicate id: the dedupe keeps 3+3-1=5.
+    let second_page = r#"{"files": [
+        {"id": "file-docx", "name": "Structural notes.docx", "kind": "file",
+         "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+         "size": 12800,
+         "capabilities": {"write": true, "admin": true, "download": {"kind": "allowed"}},
+         "integration": {"id": "int-upload", "service": "upload"},
+         "source": {"url": null, "ownerId": null, "uploader": null},
+         "storage": "stored"},
+        {"id": "row-4", "name": "Hit 4.pdf", "kind": "file",
+         "mimeType": "application/pdf", "size": 2048,
+         "capabilities": {"write": true, "admin": true, "download": {"kind": "allowed"}},
+         "integration": {"id": "int-upload", "service": "upload"},
+         "source": {"url": null, "ownerId": null, "uploader": null},
+         "storage": "stored"},
+        {"id": "row-5", "name": "Hit 5.pdf", "kind": "file",
+         "mimeType": "application/pdf", "size": 2048,
+         "capabilities": {"write": true, "admin": true, "download": {"kind": "allowed"}},
+         "integration": {"id": "int-upload", "service": "upload"},
+         "source": {"url": null, "ownerId": null, "uploader": null},
+         "storage": "stored"}
+    ], "hasMore": false, "nextOffset": 6}"#;
+    d.apply_search_page_native(second_page, SEARCH_NOW_MS)
+        .expect("the page parses");
+    let rows = search_rows(&mut d);
+    assert_eq!(rows.len(), 5, "the duplicate id never appends twice");
+    assert_eq!(search(&mut d)["offset"], 6, "nextOffset still advances");
+    assert_eq!(search(&mut d)["hasMore"], Value::Bool(false));
+    // The consumed request clears; no chain fires with nothing behind it.
+    assert_eq!(search(&mut d)["request"], Value::Null);
+
+    // A full painted table stops the chain too: React's sentinel sits below
+    // the fold of the fixed list. (A fresh query mounts the page fresh.)
+    open_search(&mut d, "full table");
+    d.apply_search_page_native(&search_page_of_twenty(), SEARCH_NOW_MS)
+        .expect("the page parses");
+    assert_eq!(
+        search(&mut d)["request"],
+        Value::Null,
+        "no chain fires while the table is full"
+    );
+    assert_eq!(search(&mut d)["loadingMore"], Value::Bool(false));
+}
+
+#[test]
+fn a_short_page_without_more_paints_no_loader_row() {
+    // React's FileListPageLoader renders nothing when hasMore is false.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the page parses");
+    assert_eq!(search(&mut d)["hasMore"], Value::Bool(false));
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        !node_texts(&nodes)
+            .iter()
+            .any(|t| t == "Loading more files..."),
+        "no loader row paints without more pages"
+    );
+}
+
+#[test]
+fn a_plain_tap_selects_one_and_the_same_tap_clears() {
+    // React's useFileSelection normal click: replace with the single file;
+    // the same row again clears (prev.includes && length === 1).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    let (x, y) = search_row_point(&d, 0);
+    d.tap(x, y);
+    assert_eq!(
+        search(&mut d)["selected"].as_array().unwrap(),
+        &[Value::from("file-docx")],
+    );
+    d.tap(x, y);
+    assert!(search(&mut d)["selected"].as_array().unwrap().is_empty());
+
+    // A second row replaces the first.
+    d.tap(x, y);
+    let (x2, y2) = search_row_point(&d, 1);
+    d.tap(x2, y2);
+    assert_eq!(
+        search(&mut d)["selected"].as_array().unwrap(),
+        &[Value::from("file-sp-folder")],
+    );
+}
+
+#[test]
+fn the_checkbox_column_toggles_without_the_row_select() {
+    // React's checkbox: a pure toggle (stopPropagation'd) that updates the
+    // range anchor.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    let (x, y) = search_row_checkbox_point(&d, 0);
+    d.tap(x, y);
+    assert_eq!(
+        search(&mut d)["selected"].as_array().unwrap(),
+        &[Value::from("file-docx")],
+    );
+    d.tap(x, y);
+    assert!(search(&mut d)["selected"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn ctrl_and_shift_taps_follow_reacts_selection_rules() {
+    // React: ctrl/meta toggles one; shift ranges from the anchor and keeps it.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let mut rows = String::new();
+    for index in 0..5 {
+        if index > 0 {
+            rows.push(',');
+        }
+        rows.push_str(&format!(
+            r#"{{"id": "s{index}", "name": "Row {index}", "kind": "file",
+             "mimeType": "application/pdf", "size": 10,
+             "capabilities": {{"write": true, "admin": true, "download": {{"kind": "allowed"}}}},
+             "integration": {{"id": "i", "service": "upload"}},
+             "source": {{"url": null, "ownerId": null, "uploader": null}},
+             "storage": "stored"}}"#
+        ));
+    }
+    let envelope = format!(r#"{{"files": [{rows}], "hasMore": false, "nextOffset": 5}}"#);
+    open_search(&mut d, "rows");
+    d.apply_search_page_native(&envelope, SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    // Plain select on row 1, then shift on row 3: rows 1..3 join.
+    let (x, y) = search_row_point(&d, 1);
+    d.tap(x, y);
+    let (x3, y3) = search_row_point(&d, 3);
+    d.tap_with_modifiers_native(x3, y3, false, true);
+    let selected: Vec<String> = search(&mut d)["selected"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        selected,
+        vec!["s1".to_string(), "s2".to_string(), "s3".to_string()]
+    );
+
+    // Ctrl toggles row 2 off, keeping the rest.
+    let (x2, y2) = search_row_point(&d, 2);
+    d.tap_with_modifiers_native(x2, y2, true, false);
+    let selected: Vec<String> = search(&mut d)["selected"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(selected, vec!["s1".to_string(), "s3".to_string()]);
+}
+
+#[test]
+fn select_all_reflects_indeterminate_and_toggles_the_selectable_rows() {
+    // React's header checkbox: indeterminate while partial, selects every
+    // selectable row, then deselects them all.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    assert_eq!(search(&mut d)["selectAll"], "none");
+    d.tap(316.0, 216.0); // the header checkbox
+    let selected: Vec<String> = search(&mut d)["selected"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(selected.len(), 3, "every selectable row joins");
+    assert_eq!(search(&mut d)["selectAll"], "all");
+
+    d.tap(316.0, 216.0);
+    assert!(search(&mut d)["selected"].as_array().unwrap().is_empty());
+
+    d.tap(316.0, 216.0);
+    let (x, y) = search_row_checkbox_point(&d, 0);
+    d.tap(x, y); // one drops off: indeterminate
+    assert_eq!(search(&mut d)["selectAll"], "indeterminate");
+}
+
+#[test]
+fn a_double_tap_opens_the_hit_react_way() {
+    // React's openRow: a chat upload opens the originating session; every
+    // other hit navigates the Drive file page (the intent the Drive screen
+    // consumes once its slice is in the tree).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    // The chat-origin hit (row 2): the session opens in the shell's chat.
+    let (x, y) = search_row_point(&d, 2);
+    let outcome = d.double_tap(x, y);
+    assert_eq!(outcome.executed(), 1);
+    let s = search(&mut d);
+    let opened = &s["openSession"];
+    assert_eq!(opened["sessionId"], "session-9");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "React's router.push to the session URL"
+    );
+
+    // A drive hit: the open intent publishes; the Drive slice's file page
+    // consumes it after the merge (this branch has no drive screen yet).
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+    let (x, y) = search_row_point(&d, 0);
+    d.double_tap(x, y);
+    let s = search(&mut d);
+    assert_eq!(s["openHit"]["id"], "file-docx");
+    assert_eq!(s["openHit"]["kind"], "file");
+}
+
+#[test]
+fn the_row_menu_offers_the_actions_this_lane_executes() {
+    // React's FileListRowActionMenu, reduced to the actions whose lanes this
+    // slice owns end to end (the move picker and the share panel are the
+    // Drive slice's sub-screens and arrive with its merge).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    let (x, y) = search_row_point(&d, 0);
+    assert_eq!(d.row_menu(x, y).last_action(), "search-row-menu-open");
+    let menu = &search(&mut d)["rowMenu"];
+    let options: Vec<String> = menu["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        options,
+        vec![
+            "Open in new tab",
+            "Download",
+            "Rename",
+            "Start session",
+            "Delete"
+        ],
+        "the upload-owned admin document's menu"
+    );
+
+    // A SharePoint-owned row: storage-blocked manage actions never offer.
+    // The open menu closes on the outside tap first (its idiom).
+    d.tap(960.0, 700.0);
+    let (x, y) = search_row_point(&d, 1);
+    d.row_menu(x, y);
+    let options: Vec<String> = search(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        options,
+        vec!["Open in new tab", "Open in SharePoint", "Start session", "Index Folder"],
+        "an integration-owned row's menu: the storage block removes the manage group only (React's getFileCapabilities)"
+    );
+}
+
+#[test]
+fn the_delete_option_confirms_before_it_commits() {
+    // React's ConfirmationDialog semantics through the menu idiom's
+    // second state, the Drive slice's shape.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    let (x, y) = search_row_point(&d, 0);
+    d.row_menu(x, y);
+    d.execute_search_menu_option("Delete");
+    let menu = &search(&mut d)["rowMenu"];
+    let labels: Vec<String> = menu["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(labels, vec!["Cancel", "Delete confirmed"]);
+
+    d.execute_search_menu_option("Delete confirmed");
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        format!("search-menu:file-docx:Delete confirmed"),
+        "the bridge's one-shot observable"
+    );
+}
+
+#[test]
+fn renaming_reuses_the_inline_edit_idiom() {
+    // React's RenameFileDialog through the shell's Round 7 rename idiom.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    let (x, y) = search_row_point(&d, 0);
+    d.row_menu(x, y);
+    d.execute_search_menu_option("Rename");
+    assert!(search(&mut d)["rename"].is_object(), "the edit card opens");
+    d.set_text("Notes v2".to_string());
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "search-rename-commit:file-docx");
+    assert_eq!(
+        search(&mut d)["renameCommitted"]["name"],
+        "Notes v2",
+        "the bridge's one-shot observable"
+    );
+}
+
+#[test]
+fn the_source_cell_publishes_the_drive_navigation() {
+    // React's handleSourceClick: the Source cell navigates to the drive
+    // integration page (/drive/<slug>); the intent publishes here and the
+    // Drive screen consumes it after the merge.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    d.tap(1350.0, 302.0);
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "search-source-open:sharepoint",
+        "the drive page's navigation intent"
+    );
+}
+
+#[test]
+fn the_refresh_reruns_the_first_page_with_skeletons() {
+    // React's refreshFiles({background: true}) → refreshVersion++ →
+    // performSearch(0, false): a replace re-search whose skeleton rows show
+    // while the truth returns.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+    assert!(d.refresh_search(), "the refresh republishes the request");
+    let s = search(&mut d);
+    assert_eq!(s["loading"], Value::Bool(true));
+    assert_eq!(s["request"]["offset"], 0);
+    assert_eq!(s["request"]["append"], Value::Bool(false));
+    assert_eq!(s["request"]["seq"], 2);
+}
+
+#[test]
+fn the_personal_uploads_row_reads_reacts_specials() {
+    // React's row anatomy: the viewer's personal uploads folder paints the
+    // personal-folder icon and can never be managed (the uploads-root block).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "uploads");
+    assert!(
+        d.set_personal_uploads_folder_id("root-uploads".to_string()),
+        "the adopted id lands"
+    );
+    d.apply_search_page_native(
+        r#"{"files": [{"id": "root-uploads", "name": "My Uploads", "kind": "directory",
+             "mimeType": "application/vnd.google-apps.folder",
+             "capabilities": {"write": true, "admin": false},
+             "integration": {"id": "int-upload", "service": "upload"},
+             "source": {"url": null, "ownerId": null, "uploader": null},
+             "storage": "stored"}], "hasMore": false, "nextOffset": 1}"#,
+        SEARCH_NOW_MS,
+    )
+    .expect("the envelope parses");
+
+    let rows = search_rows(&mut d);
+    assert_eq!(rows[0]["isPersonalUploads"], Value::Bool(true));
+
+    let (x, y) = search_row_point(&d, 0);
+    d.row_menu(x, y);
+    let options: Vec<String> = search(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        options,
+        vec!["Open in new tab", "Start session", "Index Folder"],
+        "the uploads root takes no manage actions, but indexing its contents is a content operation React still offers"
+    );
+}
+
+#[test]
+fn an_empty_query_and_no_filters_publishes_no_request() {
+    // React's performSearch: "Empty query alone is not a search — clear
+    // results instead of calling the API."
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+    // The bar binds the query live: clearing it empties the contract state.
+    tap_search_bar(&mut d);
+    type_into_bar(&mut d, "");
+    d.submit();
+    let s = search(&mut d);
+    assert_eq!(s["query"], "");
+    assert_eq!(s["request"], Value::Null, "no API call for an empty search");
+    assert_eq!(s["loading"], Value::Bool(false));
+}
+
+#[test]
+fn the_clear_filters_button_follows_reacts_exit_rule() {
+    // React's handleClearFilters: both categories clear; with no text query
+    // left on /search the page exits, with a query it re-searches unfiltered.
+    let mut d = desktop();
+    register_test_font(&mut d);
+
+    open_search(&mut d, "site");
+    d.toggle_search_filter("statuses", "READY");
+    d.tap(1820.0, 158.0); // the Clear Filters control
+    let s = search(&mut d);
+    assert!(s["statuses"].as_array().unwrap().is_empty());
+    assert_eq!(
+        s["request"]["statuses"], "",
+        "the re-search runs unfiltered"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "search",
+        "the query keeps the page"
+    );
+
+    open_search(&mut d, "");
+    d.toggle_search_filter("statuses", "READY");
+    d.tap(1820.0, 158.0);
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "no query left: React's exit rule"
+    );
+}
+
+#[test]
+fn the_bar_typeahead_debounces_reacts_suggestions_and_opens_the_pick() {
+    // React's FileSearchBar suggestions on /search: the query's change
+    // triggers the debounced limit-10 read, the arrows move the highlight
+    // (ArrowUp from the first clears it), Enter on a highlight opens it — a
+    // chat upload through the session lane, a Drive hit through the file
+    // intent — and the bar clears the way React's selection does.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "deck");
+
+    tap_search_bar(&mut d);
+    type_into_bar(&mut d, "deck pla");
+    let trigger = &search(&mut d)["suggestionsRequest"];
+    assert_eq!(trigger["query"], "deck pla");
+    assert_eq!(trigger["seq"], 2, "the query change triggers the typeahead");
+    assert_eq!(search(&mut d)["suggestionsOpen"], Value::Bool(true));
+
+    d.apply_search_suggestions_native(
+        r#"{"files": [
+            {"id": "sug-1", "name": "Deck plan.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 2048,
+             "capabilities": {"write": true, "admin": true, "download": {"kind": "allowed"}},
+             "integration": {"id": "int-upload", "service": "upload"},
+             "source": {"url": null, "ownerId": null, "uploader": null},
+             "storage": "stored"},
+            {"id": "sug-2", "name": "Deck notes", "kind": "file",
+             "mimeType": "text/markdown", "size": 512,
+             "capabilities": {"write": true, "admin": true, "download": {"kind": "allowed"}},
+             "integration": {"id": "int-upload", "service": "upload"},
+             "source": {"url": null, "ownerId": null, "uploader": null},
+             "storage": "stored",
+             "sessionId": "session-4"}
+        ]}"#,
+        SEARCH_NOW_MS,
+    )
+    .expect("the suggestions parse");
+
+    d.move_search_cursor_native(1);
+    d.move_search_cursor_native(1); // clamps at the last row
+    assert_eq!(search(&mut d)["cursor"], 1);
+    d.move_search_cursor_native(-1);
+    d.move_search_cursor_native(-1);
+    d.move_search_cursor_native(-1); // ArrowUp from the first clears (React's rule)
+    assert_eq!(search(&mut d)["cursor"], Value::Null);
+
+    // Enter on the highlighted chat upload: the session lane's intent.
+    d.move_search_cursor_native(1);
+    d.move_search_cursor_native(1);
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "search-suggestion-open:sug-2");
+    assert_eq!(search(&mut d)["openSession"]["sessionId"], "session-4");
+    assert_eq!(
+        search(&mut d)["query"],
+        "",
+        "React's selection clears the bar"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "the session URL navigation"
+    );
+}
+
+#[test]
+fn the_selection_bar_paints_and_its_controls_act() {
+    // React's FileSelectionBar (showSelectionBar=true on the provider): the
+    // clear X, the "N selected" count, Start session, Download for a single
+    // row, and the delete's confirm step.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    let (x, y) = search_row_point(&d, 0);
+    d.tap(x, y);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "1 selected"),
+        "the count paints: {texts:?}"
+    );
+    assert!(texts.iter().any(|t| t == "Start session"));
+    assert!(texts.iter().any(|t| t == "Download"));
+    assert!(texts.iter().any(|t| t == "Delete"));
+
+    // The clear X empties the selection (React's setSelectedIds([])).
+    assert_eq!(d.tap(320.0, 120.0).last_action(), "search-selection-clear");
+    assert!(search(&mut d)["selected"].as_array().unwrap().is_empty());
+
+    // The delete's confirm step: the carried ids' dialog, then the commit.
+    d.tap(x, y);
+    assert_eq!(d.tap(1728.0, 120.0).last_action(), "search-bar-delete-open");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(texts.iter().any(|t| t == "Delete confirmed"));
+    assert!(texts.iter().any(|t| t == "Cancel"));
+    assert_eq!(
+        d.tap(1760.0, 120.0).last_action(),
+        "search-bar-delete-confirmed",
+        "the bridge's one-shot observable"
+    );
+}
+
+#[test]
+fn start_session_gates_react_way_in_the_selection_bar() {
+    // React: a single session file hides Start session; a multi-selection
+    // including one disables it.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    // The session-origin row alone: no Start session control.
+    let (x, y) = search_row_point(&d, 2);
+    d.tap(x, y);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        !texts.iter().any(|t| t == "Start session"),
+        "a single chat upload hides Start session: {texts:?}"
+    );
+
+    // The session file + a second row: the control paints disabled (a tap
+    // executes nothing).
+    let (x2, y2) = search_row_checkbox_point(&d, 0);
+    d.tap(x2, y2);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(texts.iter().any(|t| t == "Start session"));
+    assert_eq!(
+        d.tap(1560.0, 120.0).executed(),
+        0,
+        "the disabled control acts not"
+    );
+}
+
+#[test]
+fn escape_closes_only_the_typeahead_and_keeps_the_field() {
+    // React's Escape on the bar: the suggestions close, the field keeps its
+    // focus and its value.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "deck");
+    tap_search_bar(&mut d);
+    type_into_bar(&mut d, "deck pla");
+    d.apply_search_suggestions_native(
+        r#"{"files": [{"id": "sug-1", "name": "Deck plan.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 2048,
+             "capabilities": {"write": true, "admin": true, "download": {"kind": "allowed"}},
+             "integration": {"id": "int-upload", "service": "upload"},
+             "source": {"url": null, "ownerId": null, "uploader": null},
+             "storage": "stored"}]}"#,
+        SEARCH_NOW_MS,
+    )
+    .expect("the suggestions parse");
+
+    assert!(d.dismiss_search_suggestions(), "the dropdown dismisses");
+    let s = search(&mut d);
+    assert_eq!(s["suggestionsOpen"], Value::Bool(false));
+    assert_eq!(s["query"], "deck pla", "the field keeps its value");
+    assert_eq!(
+        s["barOpen"],
+        Value::Bool(true),
+        "the field keeps the capture"
+    );
+    // A second dismiss is a no-op (React's closed dropdown ignores Escape).
+    assert!(!d.dismiss_search_suggestions());
+}
+
+#[test]
+fn the_select_all_is_inert_while_the_page_loads() {
+    // React's header checkbox: disabled while loading (a refresh keeps the
+    // old rows visible under it).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+    d.refresh_search();
+    assert_eq!(search(&mut d)["loading"], Value::Bool(true));
+    assert!(
+        !d.toggle_search_select_all(),
+        "the loading state's select-all acts not"
+    );
+    assert!(search(&mut d)["selected"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn the_scoped_intent_seeds_the_integration_scope_react_way() {
+    // React's /search?integration=<slug>: the page's provider scopes to the
+    // integration, the header select shows it (the trigger renders the
+    // integration's identity, not "All"), and the search runs — while the
+    // slug's integrationId cannot resolve without the availableIntegrations
+    // lane, React's own degraded rule applies: the request contributes no
+    // integrationId.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(
+        d.open_search_screen_scoped("spec deck".to_string(), "sharepoint".to_string()),
+        "the scoped entry opens"
+    );
+    let s = search(&mut d);
+    assert_eq!(s["integrationSlug"], "sharepoint");
+    assert_eq!(s["query"], "spec deck");
+    assert_eq!(s["request"]["query"], "spec deck");
+    assert_eq!(
+        s["request"]["statuses"], "",
+        "the scope alone never runs as a filter (React's rule)"
+    );
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "SharePoint"),
+        "the scoped select paints the integration's title: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "All"),
+        "the unscoped All trigger yields while scoped: {texts:?}"
+    );
+
+    // The select's menu opens on the trigger (React's Select); the option
+    // for another scope carries the navigation intent. The adopted set
+    // (without this page's scope) keeps the degraded no-id rule while the
+    // menu still lists its options.
+    d.apply_search_integrations_native(r#"[{"id": "int-gd", "service": "google-drive"}]"#)
+        .expect("the set parses");
+    d.tap(1454.0, 76.0);
+    assert_eq!(
+        search(&mut d)["scopeMenuOpen"],
+        Value::Bool(true),
+        "the trigger opens the options"
+    );
+    d.execute_search_scope_option("Google Drive");
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "search-scope-select:google-drive",
+        "the drive area's navigation intent carries the chosen scope"
+    );
+}
+
+#[test]
+fn the_scoped_empty_contract_still_exits_on_empty_submit() {
+    // React: "Do not count integration alone" — a scope without a query or
+    // a filter is not a search, and the empty submit still leaves.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.open_search_screen_scoped(String::new(), "sharepoint".to_string());
+    assert_eq!(search(&mut d)["request"], Value::Null);
+    tap_search_bar(&mut d);
+    type_into_bar(&mut d, "");
+    d.submit();
+    assert_eq!(state(&mut d)["screen"], "chat", "the empty submit exits");
+}
+
+#[test]
+fn an_empty_scope_degrades_to_the_unscoped_page() {
+    // The producer's defensive tail: an empty slug is no scope.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.open_search_screen_scoped("deck".to_string(), String::new());
+    assert_eq!(search(&mut d)["integrationSlug"], Value::Null);
+    assert_eq!(search(&mut d)["request"]["query"], "deck");
+}
+
+#[test]
+fn the_integrations_seed_resolves_the_scopes_id_react_way() {
+    // React's availableIntegrations: the scope's slug resolves against the
+    // set and the request carries the integrationId (the context-first
+    // precedence); a set landing after the page opened re-runs the search
+    // with the id (the effect's dependency rule).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.open_search_screen_scoped("deck".to_string(), "sharepoint".to_string());
+    assert_eq!(
+        search(&mut d)["request"]["integrationId"],
+        Value::Null,
+        "the set is absent: React's degraded no-id rule"
+    );
+
+    d.apply_search_integrations_native(
+        r#"[{"id": "int-sp-1", "service": "sharepoint"},
+            {"id": "int-gd", "service": "google-drive"}]"#,
+    )
+    .expect("the set parses");
+    let s = search(&mut d);
+    assert_eq!(
+        s["request"]["integrationId"], "int-sp-1",
+        "the scope's slug resolves against the adopted set"
+    );
+    assert_eq!(s["request"]["seq"], 2, "the seed re-runs the search");
+
+    // The set lands before the open: the first request carries the id.
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    d2.apply_search_integrations_native(r#"[{"id": "int-sp-1", "service": "sharepoint"}]"#)
+        .expect("the set parses");
+    d2.open_search_screen_scoped("deck".to_string(), "sharepoint".to_string());
+    assert_eq!(search(&mut d2)["request"]["integrationId"], "int-sp-1");
+    assert_eq!(
+        search(&mut d2)["request"]["seq"],
+        1,
+        "the first request rides it"
+    );
+}
+
+#[test]
+fn an_unmatched_slug_keeps_reacts_degraded_no_id_rule() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_search_integrations_native(r#"[{"id": "int-gd", "service": "google-drive"}]"#)
+        .expect("the set parses");
+    d.open_search_screen_scoped("deck".to_string(), "sharepoint".to_string());
+    assert_eq!(
+        search(&mut d)["request"]["integrationId"],
+        Value::Null,
+        "an unmatched slug contributes no integrationId (React's rule)"
+    );
+    assert_eq!(search(&mut d)["request"]["seq"], 1, "the search still runs");
+}
+
+#[test]
+fn the_select_lists_reacts_options_and_navigates_on_change() {
+    // React's SelectContent: "All Files" first, then the integrations; a
+    // change NAVIGATES the drive area (the intent), the current value's
+    // re-selection is no change and acts not.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_search_integrations_native(
+        r#"[{"id": "int-gd", "service": "google-drive"},
+            {"id": "int-sp-1", "service": "sharepoint"}]"#,
+    )
+    .expect("the set parses");
+    d.open_search_screen_scoped("deck".to_string(), "sharepoint".to_string());
+
+    assert_eq!(d.tap(1454.0, 76.0).last_action(), "search-scope-menu-open");
+    let options: Vec<String> = search(&mut d)["scopeMenuOptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(options, vec!["All Files", "Google Drive", "SharePoint"]);
+    // The open menu paints its options (the shell's menu idiom).
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    for option in ["All Files", "Google Drive", "SharePoint"] {
+        assert!(
+            texts.iter().any(|t| t == option),
+            "the {option} option paints: {texts:?}"
+        );
+    }
+
+    // The current scope's row: no change, no intent (the menu closes; each
+    // next option reopens it, React's Select closes on a selection).
+    d.execute_search_scope_option("SharePoint");
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "search-scope-unchanged",
+        "re-selecting the current value is no change (React's Select)"
+    );
+    // A different row navigates (React's onValueChange → the drive area).
+    d.tap(1454.0, 76.0);
+    d.execute_search_scope_option("Google Drive");
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "search-scope-select:google-drive"
+    );
+    // All Files navigates back to the drive root.
+    d.tap(1454.0, 76.0);
+    d.execute_search_scope_option("All Files");
+    assert_eq!(state(&mut d)["lastAction"], "search-scope-select:all");
+}
+
+#[test]
+fn the_tab_scoped_submit_contract_holds_end_to_end() {
+    // The producer's TAB form, pinned end to end through the consumer's
+    // contract: `drive-search-submit:<query>\t<slug>` seeds the scope (the
+    // bridge's tab split), the scope resolves against the adopted set, and
+    // the request carries the integrationId React's precedence produces.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_search_integrations_native(r#"[{"id": "int-sp-1", "service": "sharepoint"}]"#)
+        .expect("the set parses");
+    // The bridge's parse of the tab form lands here as the scoped open.
+    d.open_search_screen_scoped("site survey".to_string(), "sharepoint".to_string());
+    let s = search(&mut d);
+    assert_eq!(s["query"], "site survey");
+    assert_eq!(s["integrationSlug"], "sharepoint");
+    assert_eq!(s["request"]["integrationId"], "int-sp-1");
+    assert_eq!(s["request"]["fileTypes"], "");
+    assert_eq!(s["request"]["offset"], 0);
+    assert_eq!(s["request"]["append"], Value::Bool(false));
+}
