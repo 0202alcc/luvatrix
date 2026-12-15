@@ -2259,6 +2259,10 @@ async function fetchSearchSuggestions(query, generation, interactions, presentCo
     await presentComposed();
   } catch (error) {
     console.warn(`search suggestions failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
 // ── PDF viewer phase 3 (Lane A): the render-pages lane ──────────────────────
 // The drive-next render route (POST /api/files/render-pages, #11357) is a
 // PLAIN same-origin API route — no server action, no invoker. The document
@@ -2541,6 +2545,9 @@ export async function fetchTags(interactions, presentComposed) {
     }
   } catch (error) {
     console.warn(`tags scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
 
 // ── Drive slice 1: the drive directory lanes ────────────────────────────────
 // The drive area reads the React explorer's own server actions through the
