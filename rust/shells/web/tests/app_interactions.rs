@@ -4539,11 +4539,11 @@ fn bucketed_search_results(now_ms: f64) -> String {
             {{"id": "s-4", "title": "Budget draft", "updatedAt": "{}"}},
             {{"id": "s-5", "title": "Old kickoff", "updatedAt": "{}"}}
         ]"#,
-        at(3_600_000.0),          // 1h ago → Today
-        at(30.0 * 3_600_000.0),   // 30h ago → Yesterday
-        at(3.0 * 86_400_000.0),   // 3d ago → Previous 7 Days
-        at(20.0 * 86_400_000.0),  // 20d ago → Previous 30 Days
-        at(40.0 * 86_400_000.0),  // 40d ago → Older
+        at(3_600_000.0),         // 1h ago → Today
+        at(17.0 * 3_600_000.0),  // 17h ago → Yesterday (the 13th, 10:20)
+        at(3.0 * 86_400_000.0),  // 3d ago → Previous 7 Days
+        at(20.0 * 86_400_000.0), // 20d ago → Previous 30 Days
+        at(40.0 * 86_400_000.0), // 40d ago → Older
     )
 }
 
@@ -4555,7 +4555,10 @@ fn search_results_group_by_react_s_recency_buckets() {
 
     // Without a day boundary the list stays flat (the glue sets the
     // boundary attach-time; nothing groups before it lands).
-    assert_eq!(d.apply_search_results(bucketed_search_results(1_797_218_400_000.0)), 5);
+    assert_eq!(
+        d.apply_search_results(bucketed_search_results(1_797_218_400_000.0)),
+        5
+    );
     let nodes = composed(&mut d, &mapped_desktop_base());
     assert!(
         !node_texts(&nodes).iter().any(|t| t == "Today"),
@@ -4564,7 +4567,7 @@ fn search_results_group_by_react_s_recency_buckets() {
 
     // The glue feeds React's LOCAL midnight; buckets follow it.
     let now_ms = 1_797_218_400_000.0; // 2026-12-14T03:20:00Z in the fixture
-    let midnight_ms = now_ms - 3.5 * 3_600_000.0; // local midnight 3.5h ago
+    let midnight_ms = now_ms - 12_000_000.0; // local midnight (03:20 - 3h20m)
     assert!(d.set_search_day_boundary(now_ms, midnight_ms));
     let nodes = composed(&mut d, &mapped_desktop_base());
     let texts = node_texts(&nodes);
@@ -4575,7 +4578,10 @@ fn search_results_group_by_react_s_recency_buckets() {
         "Previous 30 Days",
         "Older",
     ] {
-        assert!(texts.iter().any(|t| t == label), "`{label}` paints: {texts:?}");
+        assert!(
+            texts.iter().any(|t| t == label),
+            "`{label}` paints: {texts:?}"
+        );
     }
 
     // The labels are group headings ABOVE their rows (the paint owns the
@@ -4602,7 +4608,7 @@ fn search_rows_highlight_the_matched_term_in_weight() {
     let mut d = desktop();
     register_test_font(&mut d);
     tap(&mut d, "sidebar-search");
-    d.set_search_day_boundary(1_797_218_400_000.0, 1_797_218_400_000.0 - 3.5 * 3_600_000.0);
+    d.set_search_day_boundary(1_797_218_400_000.0, 1_797_218_400_000.0 - 12_000_000.0);
 
     // The applied query bolds every case-insensitive occurrence.
     d.insert_text("PLAN".to_string());
@@ -4649,7 +4655,7 @@ fn search_rows_carry_relative_time_stamps() {
     register_test_font(&mut d);
     tap(&mut d, "sidebar-search");
     let now_ms = 1_797_218_400_000.0;
-    d.set_search_day_boundary(now_ms, now_ms - 3.5 * 3_600_000.0);
+    d.set_search_day_boundary(now_ms, now_ms - 12_000_000.0);
     // 30 seconds → "just now"; 5 minutes → "5m ago"; 3 hours → "3h ago";
     // 2 days → "2d ago"; 40 days → the absolute UTC date.
     let results = r#"[
@@ -4664,6 +4670,9 @@ fn search_rows_carry_relative_time_stamps() {
     let nodes = composed(&mut d, &mapped_desktop_base());
     let texts = node_texts(&nodes);
     for stamp in ["just now", "5m ago", "3h ago", "2d ago", "Nov 4, 2026"] {
-        assert!(texts.iter().any(|t| t == stamp), "`{stamp}` paints: {texts:?}");
+        assert!(
+            texts.iter().any(|t| t == stamp),
+            "`{stamp}` paints: {texts:?}"
+        );
     }
 }

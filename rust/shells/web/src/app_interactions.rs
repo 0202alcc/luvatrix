@@ -566,16 +566,28 @@ enum DeleteDialogAction {
 #[derive(Clone)]
 struct SearchDialog {
     query: String,
+    /// The query that produced the results (React's appliedQuery — the
+    /// highlights line up with the displayed list, not in-flight input).
+    applied_query: String,
     results: Vec<SearchRow>,
     loading: bool,
 }
 
-/// One adopted search result. Round 18 adds the recency buckets and the
-/// live stamps; the rows paint titles only until then.
+/// Round 18: one band of the search dialog's body — a group heading or
+/// a result row (the result index into the dialog's list).
+enum SearchLayoutItem {
+    Label(&'static str),
+    Row(usize),
+}
+
+/// One adopted search result, with the updatedAt instant the buckets,
+/// stamps, and React's NaN-falls-to-Older rule read (an unparseable
+/// timestamp reads as NaN, exactly `new Date(bad).getTime()`'s NaN).
 #[derive(Clone)]
 struct SearchRow {
     id: String,
     title: String,
+    updated_ms: f64,
 }
 
 /// Round 14: the share surface — React's SessionShareView as a modal
@@ -690,6 +702,10 @@ pub struct AppInteractions {
     /// Round 17: the chat search surface — React's SearchChatsDialog (a
     /// centered command palette; the sidebar's search button opens it).
     search_dialog: Option<SearchDialog>,
+    /// Round 18: the search clock — now and the viewer's LOCAL midnight
+    /// (the glue feeds both; React groups days in the viewer's zone).
+    search_now_ms: f64,
+    search_midnight_ms: f64,
     collapsed: bool,
     chip_label: Option<String>,
     last_action: String,
@@ -1265,7 +1281,16 @@ impl AppInteractions {
                     .map(|t| t.trim().to_string())
                     .filter(|t| !t.is_empty())
                     .unwrap_or_else(|| "New chat".to_string());
-                Some(SearchRow { id, title })
+                let updated_ms = item
+                    .get("updatedAt")
+                    .and_then(Value::as_str)
+                    .and_then(iso8601_to_epoch_ms)
+                    .unwrap_or(f64::NAN);
+                Some(SearchRow {
+                    id,
+                    title,
+                    updated_ms,
+                })
             })
             .collect();
         let count = parsed.len() as u32;
@@ -1273,9 +1298,73 @@ impl AppInteractions {
         // shell paints sixteen rows (the modal's visible band).
         if let Some(dialog) = &mut self.search_dialog {
             dialog.results = parsed.into_iter().take(16).collect();
+            dialog.applied_query = dialog.query.trim().to_string();
             dialog.loading = false;
         }
         count
+    }
+
+    /// Round 18: the search clock — now and the viewer's LOCAL midnight
+    /// (the glue feeds both per search; React groups days in the
+    /// viewer's zone). Returns whether the clock changed.
+    pub fn set_search_day_boundary(&mut self, now_ms: f64, midnight_ms: f64) -> bool {
+        let changed = self.search_now_ms != now_ms || self.search_midnight_ms != midnight_ms;
+        self.search_now_ms = now_ms;
+        self.search_midnight_ms = midnight_ms;
+        changed
+    }
+
+    /// React's groupSessionsByDate bucket for one result: the labels in
+    /// React's order; an unset clock buckets to "" (no group label
+    /// paints), and a NaN timestamp — a malformed updatedAt reads NaN
+    /// exactly like `new Date(bad).getTime()` — falls to Older.
+    fn search_bucket_of(&self, updated_ms: f64) -> &'static str {
+        if self.search_midnight_ms <= 0.0 {
+            return "";
+        }
+        const DAY: f64 = 86_400_000.0;
+        let midnight = self.search_midnight_ms;
+        if updated_ms >= midnight {
+            "Today"
+        } else if updated_ms >= midnight - DAY {
+            "Yesterday"
+        } else if updated_ms >= midnight - 7.0 * DAY {
+            "Previous 7 Days"
+        } else if updated_ms >= midnight - 30.0 * DAY {
+            "Previous 30 Days"
+        } else {
+            "Older"
+        }
+    }
+
+    /// React's formatRelativeTimeShort (showAgo default true): the
+    /// short vocabulary, then the absolute UTC date past a week.
+    fn search_stamp_of(&self, updated_ms: f64) -> String {
+        if updated_ms.is_nan() {
+            return "Invalid date".to_string();
+        }
+        let now = if self.search_now_ms.is_nan() {
+            0.0
+        } else {
+            self.search_now_ms
+        };
+        let diff_ms = (now - updated_ms).max(0.0);
+        let diff_mins = (diff_ms / 60_000.0).floor() as i64;
+        let diff_hours = (diff_ms / 3_600_000.0).floor() as i64;
+        let diff_days = (diff_ms / 86_400_000.0).floor() as i64;
+        if diff_mins < 1 {
+            return "just now".to_string();
+        }
+        if diff_mins < 60 {
+            return format!("{diff_mins}m ago");
+        }
+        if diff_hours < 24 {
+            return format!("{diff_hours}h ago");
+        }
+        if diff_days < 7 {
+            return format!("{diff_days}d ago");
+        }
+        utc_absolute_date(updated_ms)
     }
 
     /// Round 17: the glue's search-in-flight flag — React shows
@@ -2009,6 +2098,8 @@ impl AppInteractions {
                         json!({
                             "id": row.id,
                             "title": row.title,
+                            "bucket": self.search_bucket_of(row.updated_ms),
+                            "stamp": self.search_stamp_of(row.updated_ms),
                             "x": x,
                             "y": y,
                             "width": w,
@@ -2018,6 +2109,7 @@ impl AppInteractions {
                     .collect::<Vec<_>>();
                 json!({
                     "query": dialog.query,
+                    "appliedQuery": dialog.applied_query,
                     "loading": dialog.loading,
                     "input": {"x": ix, "y": iy, "width": iw, "height": ih},
                     "newChat": {"x": nx, "y": ny, "width": nw, "height": nh},
@@ -2668,6 +2760,8 @@ impl AppInteractions {
             menu: None,
             selection: Vec::new(),
             search_dialog: None,
+            search_now_ms: f64::NAN,
+            search_midnight_ms: 0.0,
             collapsed: false,
             chip_label: None,
             last_action: String::new(),
@@ -3208,9 +3302,16 @@ impl AppInteractions {
         let Some(dialog) = &self.search_dialog else {
             return (0.0, 0.0, width, 68.0);
         };
-        let rows = dialog.results.len() as f64;
+        let bands: f64 = self
+            .search_dialog_layout()
+            .iter()
+            .map(|item| match item {
+                SearchLayoutItem::Label(_) => 28.0,
+                SearchLayoutItem::Row(_) => 36.0,
+            })
+            .sum();
         let band = if dialog.results.is_empty() { 48.0 } else { 0.0 };
-        let height = 12.0 + 48.0 + 8.0 + 36.0 + rows * 36.0 + band + 12.0;
+        let height = 12.0 + 48.0 + 8.0 + 36.0 + bands + band + 12.0;
         let x = ((self.spec.width - width) / 2.0).max(8.0);
         let y = ((self.spec.height - height) / 2.0).max(8.0);
         (x, y, width, height)
@@ -3237,8 +3338,28 @@ impl AppInteractions {
         x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
     }
 
+    /// The dialog body's bands (round 18): a group label or a result
+    /// row, in paint order — the paint owns the geometry, the taps
+    /// follow it.
+    fn search_dialog_layout(&self) -> Vec<SearchLayoutItem> {
+        let Some(dialog) = &self.search_dialog else {
+            return Vec::new();
+        };
+        let mut items = Vec::new();
+        let mut previous_bucket = "";
+        for (index, row) in dialog.results.iter().enumerate() {
+            let bucket = self.search_bucket_of(row.updated_ms);
+            if !bucket.is_empty() && bucket != previous_bucket {
+                items.push(SearchLayoutItem::Label(bucket));
+                previous_bucket = bucket;
+            }
+            items.push(SearchLayoutItem::Row(index));
+        }
+        items
+    }
+
     /// The adopted results' painted rows (inside the dialog, below New
-    /// chat).
+    /// chat; the group labels take their own bands between them).
     fn search_result_rects(&self) -> Vec<(f64, f64, f64, f64)> {
         let Some(dialog) = &self.search_dialog else {
             return Vec::new();
@@ -3248,12 +3369,18 @@ impl AppInteractions {
         }
         let (dx, _, dw, _) = self.search_dialog_box();
         let (_, ny, _, nh) = self.search_new_chat_rect();
-        dialog
-            .results
-            .iter()
-            .enumerate()
-            .map(|(i, _)| (dx + 12.0, ny + nh + i as f64 * 36.0, dw - 24.0, 36.0))
-            .collect()
+        let mut y = ny + nh;
+        let mut rects = Vec::new();
+        for item in self.search_dialog_layout() {
+            match item {
+                SearchLayoutItem::Label(_) => y += 28.0,
+                SearchLayoutItem::Row(_) => {
+                    rects.push((dx + 12.0, y, dw - 24.0, 36.0));
+                    y += 36.0;
+                }
+            }
+        }
+        rects
     }
 
     fn search_result_at(&self, x: f64, y: f64) -> Option<usize> {
@@ -3736,6 +3863,7 @@ impl AppInteractions {
                     // open (the glue takes the hidden native input).
                     self.search_dialog = Some(SearchDialog {
                         query: String::new(),
+                        applied_query: String::new(),
                         results: Vec::new(),
                         loading: false,
                     });
@@ -4566,21 +4694,76 @@ impl AppInteractions {
                     Some(dw - 48.0),
                 ));
             }
-            for ((rx, ry, rw, rh), row) in self
-                .search_result_rects()
-                .into_iter()
-                .zip(dialog.results.iter())
-            {
-                nodes.push(text_node(
-                    &row.title,
-                    rx + 16.0,
-                    ry + 9.0,
-                    13.0,
-                    COLOR_TEXT,
-                    Z_DIALOG_BAND + 2,
-                    Some(rw - 32.0),
-                ));
-                let _ = (rh, ry);
+            // Round 18: the grouped layout — React's group headings in
+            // their bands, the titles with every case-insensitive match
+            // semibold (HighlightedText), and the RelativeTime stamp at
+            // the row's right edge. The paint walks the same band list
+            // the tap rects derive from.
+            let (_, ny, _, nh) = self.search_new_chat_rect();
+            let mut y = ny + nh;
+            for item in self.search_dialog_layout() {
+                match item {
+                    SearchLayoutItem::Label(label) => {
+                        nodes.push(text_node(
+                            label,
+                            dx + 24.0,
+                            y,
+                            12.0,
+                            COLOR_MUTED,
+                            Z_DIALOG_BAND + 2,
+                            Some(dw - 48.0),
+                        ));
+                        y += 28.0;
+                    }
+                    SearchLayoutItem::Row(index) => {
+                        let Some(row) = dialog.results.get(index) else {
+                            continue;
+                        };
+                        let rx = dx + 12.0;
+                        let rw = dw - 24.0;
+                        let mut segment_x = rx + 16.0;
+                        for (segment, matched) in
+                            highlighted_segments(&row.title, &dialog.applied_query)
+                        {
+                            let node = if matched {
+                                text_node_weighted(
+                                    &segment,
+                                    segment_x,
+                                    y + 9.0,
+                                    13.0,
+                                    COLOR_TEXT,
+                                    Z_DIALOG_BAND + 2,
+                                    Some(rw - 32.0),
+                                    600,
+                                )
+                            } else {
+                                text_node(
+                                    &segment,
+                                    segment_x,
+                                    y + 9.0,
+                                    13.0,
+                                    COLOR_TEXT,
+                                    Z_DIALOG_BAND + 2,
+                                    Some(rw - 32.0),
+                                )
+                            };
+                            nodes.push(node);
+                            segment_x += self.measure_width(&segment);
+                        }
+                        let stamp = self.search_stamp_of(row.updated_ms);
+                        let stamp_width = self.measure_width(&stamp);
+                        nodes.push(text_node(
+                            &stamp,
+                            (rx + rw - 16.0 - stamp_width).max(rx + 16.0),
+                            y + 11.0,
+                            12.0,
+                            COLOR_MUTED,
+                            Z_DIALOG_BAND + 2,
+                            Some(96.0),
+                        ));
+                        y += 36.0;
+                    }
+                }
             }
         }
 
@@ -5548,6 +5731,74 @@ fn rounded(
     }
 }
 
+/// Round 18: a text node with an explicit weight — the search rows'
+/// matched segments paint semibold (React's HighlightedText mark).
+#[allow(clippy::too_many_arguments)]
+fn text_node_weighted(
+    content: &str,
+    x: f64,
+    y: f64,
+    size: f64,
+    color: Rgba,
+    z: i64,
+    max_width: Option<f64>,
+    weight: i64,
+) -> SceneNode {
+    let mut node = text_node(content, x, y, size, color, z, max_width);
+    if let SceneNode::Text { font_weight, .. } = &mut node {
+        *font_weight = weight;
+    }
+    node
+}
+
+/// React's HighlightedText — every case-insensitive occurrence of the
+/// query bolded, the surrounding text regular. Char-wise single-char
+/// lowercase folding (the ASCII-and-Latin behavior of JS's toLowerCase
+/// for realistic queries); segments carry whether they matched.
+fn highlighted_segments(title: &str, query: &str) -> Vec<(String, bool)> {
+    if query.trim().is_empty() {
+        return vec![(title.to_string(), false)];
+    }
+    let fold = |c: char| {
+        let mut lowered = c.to_lowercase();
+        let first = lowered.next().unwrap_or(c);
+        if lowered.next().is_none() {
+            first
+        } else {
+            c
+        }
+    };
+    let query_chars: Vec<char> = query.chars().map(fold).collect();
+    if query_chars.is_empty() {
+        return vec![(title.to_string(), false)];
+    }
+    let title_chars: Vec<char> = title.chars().collect();
+    let folded: Vec<char> = title.chars().map(fold).collect();
+    let needle = query_chars.as_slice();
+    let mut parts: Vec<(String, bool)> = Vec::new();
+    let mut cursor = 0usize;
+    let mut scan = 0usize;
+    while scan + needle.len() <= folded.len() {
+        if folded[scan..scan + needle.len()] == *needle {
+            if scan > cursor {
+                parts.push((title_chars[cursor..scan].iter().collect(), false));
+            }
+            parts.push((
+                title_chars[scan..scan + needle.len()].iter().collect(),
+                true,
+            ));
+            cursor = scan + needle.len();
+            scan = cursor;
+        } else {
+            scan += 1;
+        }
+    }
+    if cursor < title_chars.len() {
+        parts.push((title_chars[cursor..].iter().collect(), false));
+    }
+    parts
+}
+
 fn text_node(
     content: &str,
     x: f64,
@@ -5679,6 +5930,27 @@ fn parse_agent_rows(v0_json: &str) -> Result<Vec<ParsedAgent>, String> {
         });
     }
     Ok(agents)
+}
+
+/// React's formatAbsoluteDateUtc — "Nov 4, 2026" from epoch ms, in UTC
+/// (Intl's month-short/day/year shape, en-US order).
+fn utc_absolute_date(epoch_ms: f64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let secs = (epoch_ms / 1000.0).floor() as i64;
+    let days = secs.div_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{} {}, {}", MONTHS[(m - 1) as usize], d, y)
 }
 
 /// React's UserAvatar.initialFor — the first alphanumeric character of
