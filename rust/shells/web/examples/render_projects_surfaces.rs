@@ -1,7 +1,9 @@
 //! The Projects second-pass proof composer: builds the surfaces' composed
 //! scene-v0 documents (the mapped desktop base + the shell's state) for the
 //! wasm lane's proof renders. Run from the repo root:
-//! `RUSTUP_TOOLCHAIN=1.95 cargo run -p luvatrix-web --example render_projects_surfaces -- <out-dir>`
+//! `RUSTUP_TOOLCHAIN=1.95.0 cargo run -p luvatrix-web --example render_projects_surfaces -- <out-dir>`
+//! (the `1.95.0` toolchain exactly — the differently-named `1.95`
+//! toolchain's rustfmt/build behavior differs from CI's).
 //!
 //! Native-only: the composer drives the native test surface's methods
 //! (`*_native`, which the wasm target does not export), so the wasm32
