@@ -82,7 +82,7 @@ const PLUS_OPTIONS: &[&str] = &["Upload file", "Take photo", "Add from Drive"];
 const INTEGRATIONS_OPTIONS: &[&str] = &["Integrations/MCPs", "Connect MCP", "Manage tools"];
 const MODEL_OPTIONS: &[&str] = &["Sonnet 4.5", "Opus 4.5", "Haiku 4.5"];
 const HAMBURGER_OPTIONS: &[&str] = &["New chat", "Drive", "Search chats", "Settings", "Log out"];
-const HOME_OPTIONS: &[&str] = &["Home", "Projects", "Notifications", "Workflows"];
+const HOME_OPTIONS: &[&str] = &["Home", "Projects", "Notifications", "Workflows", "Tags"];
 const MENU_ROW_HEIGHT: f64 = 29.0;
 /// A (x, y, w, h) rect in frame coordinates.
 type Rect = (f64, f64, f64, f64);
@@ -113,9 +113,9 @@ struct SessionRowDonors {
     /// the real rows clone their exact compiled styles.
     title: SceneNode,
     stamp: SceneNode,
-    /// The region's section label ("Past sessions") — the drive screen
-    /// (and any other area that owns the region) weaves its own label
-    /// through it while it owns the region.
+    /// The region's section label ("Past sessions") — any area that owns
+    /// the region (the drive screen, the tags screens) weaves its own
+    /// label through it while it owns the region.
     label: SceneNode,
     /// Every painted row node the real rows replace (titles, timestamps,
     /// status-dot images) — the exact mask set.
@@ -1138,6 +1138,27 @@ pub struct AppInteractions {
     /// Phase 1 (PLT-4026): the real Past-sessions rows from v0
     /// `list_agents`, live-patched by the session list-watch stream.
     sessions: Vec<SessionRow>,
+    /// Tags slice 3: the scanned /tags page rows (the bridge's
+    /// `getTagsPageData()` output), newest-modified order as scanned.
+    tags: Vec<TagRow>,
+    /// Tags slice 3: the shell's screen — the home-pill's Tags
+    /// destination opens the tags area (list, then a tag's detail);
+    /// Home and a new session return to the chat surface. State first;
+    /// the paint follows (desktop first, like the sessions rows).
+    tags_screen: bool,
+    /// Tags slice 3: the tapped tag row's tag id (the detail surface's
+    /// affordance) — cleared when a fresh scan drops the tag.
+    selected_tag: Option<String>,
+    /// Tags slice 3: the open tag-create capture's draft (the fourth
+    /// input context, mirroring the inline rename — the composer owns
+    /// the keystrokes while it is open).
+    tag_create: Option<String>,
+    /// Tags slice 3: the last committed tag name (one-shot, consumed by
+    /// the next submit; the glue creates the tag and refetches the list).
+    tag_create_committed: Option<String>,
+    /// Tags slice 3: the adopted tag detail — Some while the detail
+    /// sub-screen is open (the screen opens when its data lands).
+    tag_detail: Option<TagDetail>,
     /// Workflows parity: the scanned /workflows page rows (the bridge's
     /// `getWorkflowsPageData()` output), last-used order as scanned.
     workflows: Vec<WorkflowRow>,
@@ -1617,6 +1638,13 @@ impl AppInteractions {
         // abandoned by tapping away must not trigger anything else).
         if self.rename.is_some() {
             self.cancel_rename();
+            return self.outcome(1);
+        }
+        // Tags slice 3: an open tag-create capture swallows the next tap
+        // the same way — cancel first (an edit abandoned by tapping away
+        // must not create anything or trigger anything else).
+        if self.tag_create.is_some() {
+            self.cancel_tag_create();
             return self.outcome(1);
         }
         // Global-search parity: the page's own rename capture swallows the
@@ -2223,12 +2251,18 @@ impl AppInteractions {
         self.outcome(0)
     }
 
-    /// Append typed text — to the rename draft when renaming, to the open
-    /// search field when the search box is open, to the composer otherwise.
+    /// Append typed text — to the rename draft when renaming, to the
+    /// tag-create draft when capturing a new tag's name, to the open
+    /// search field when the search box is open, to the composer
+    /// otherwise.
     pub fn insert_text(&mut self, text: String) -> TapOutcome {
         if let Some(rename) = self.rename.as_mut() {
             rename.draft.push_str(&text);
             self.last_action = "rename-type".to_string();
+        } else if self.tag_create.is_some() {
+            let draft = self.tag_create.get_or_insert_with(String::new);
+            draft.push_str(&text);
+            self.last_action = "tag-create-type".to_string();
         } else if let Some(rename) = self.drive_rename.as_mut() {
             rename.draft.push_str(&text);
             self.last_action = "drive-rename-type".to_string();
@@ -2291,6 +2325,9 @@ impl AppInteractions {
         if let Some(rename) = self.rename.as_mut() {
             rename.draft = text;
             self.last_action = "rename-type".to_string();
+        } else if self.tag_create.is_some() {
+            self.tag_create = Some(text);
+            self.last_action = "tag-create-type".to_string();
         } else if let Some(rename) = self.search_rename.as_mut() {
             // Global-search parity: the row rename's edit card owns the
             // input while it is open.
@@ -2372,6 +2409,25 @@ impl AppInteractions {
         if let Some((_, _)) = self.rename_committed.take() {
             // The previous commit is consumed by the next submit (one-shot
             // semantics for the glue's observer).
+        }
+        // Tags slice 3: the previous tag-create commit is consumed by the
+        // next submit (one-shot semantics for the glue's observer).
+        self.tag_create_committed.take();
+        // Tags slice 3: an open tag-create owns Enter the same way — the
+        // commit (an empty draft cancels, the rename's own rule), never a
+        // send.
+        if let Some(draft) = self.tag_create.take() {
+            let name = draft.trim().to_string();
+            if name.is_empty() {
+                // An empty draft cancels — a blank name never commits.
+                self.focus = false;
+                self.last_action = "tag-create-cancel".to_string();
+                return self.outcome(1);
+            }
+            self.tag_create_committed = Some(name);
+            self.focus = false;
+            self.last_action = "tag-create-commit".to_string();
+            return self.outcome(1);
         }
         // Projects slice 1: the previous project-create commit is consumed
         // by the next submit (one-shot semantics for the glue's observer).
@@ -2749,6 +2805,18 @@ impl AppInteractions {
         }
         self.focus = false;
         self.last_action = "rename-cancel".to_string();
+        self.outcome(1)
+    }
+
+    /// Cancel the open tag-create capture (Escape / blur / a tap away /
+    /// an empty commit). Nothing is created; the commit observable stays
+    /// null. A no-op when nothing captures.
+    pub fn cancel_tag_create(&mut self) -> TapOutcome {
+        if self.tag_create.take().is_none() {
+            return self.outcome(0);
+        }
+        self.focus = false;
+        self.last_action = "tag-create-cancel".to_string();
         self.outcome(1)
     }
 
@@ -3464,6 +3532,8 @@ impl AppInteractions {
         }
         let focus = if self.rename.is_some() {
             Value::from("row-rename")
+        } else if self.tag_create.is_some() {
+            Value::from("tag-create")
         } else if self.project_create.is_some() {
             Value::from("project-create")
         } else if self.projects_search_focus {
@@ -4205,6 +4275,10 @@ impl AppInteractions {
                 "project-detail"
             } else if self.projects_screen {
                 "projects"
+            } else if self.tag_detail.is_some() {
+                "tag-detail"
+            } else if self.tags_screen {
+                "tags"
             } else if self.search_screen {
                 "search"
             } else {
@@ -4399,6 +4473,64 @@ impl AppInteractions {
                     row
                 })
                 .collect::<Vec<_>>(),
+            // Tags slice 3: the scanned /tags page rows.
+            "tags": self
+                .tags
+                .iter()
+                .map(|t| {
+                    let mut row = json!({
+                        "id": t.id,
+                        "name": t.name,
+                        "namespace": t.namespace,
+                        "fileCount": t.file_count,
+                        "createdAt": t.created_at,
+                        "modifiedAt": t.modified_at,
+                    });
+                    // The indexed flag publishes only when the shape
+                    // carried it — absence stays absence.
+                    if let Some(indexed) = t.indexed {
+                        row["indexed"] = Value::from(indexed);
+                    }
+                    row
+                })
+                .collect::<Vec<_>>(),
+            // Tags slice 3: the tapped tag row's id (the detail surface's
+            // affordance).
+            "selectedTagId": self.selected_tag,
+            // Tags slice 3: the adopted tag detail (null until the
+            // detail's data lands).
+            "tagDetail": match &self.tag_detail {
+                Some(detail) => json!({
+                    "id": detail.id,
+                    "name": detail.name,
+                    "namespace": detail.namespace,
+                    "fileCount": detail.file_count,
+                    "indexed": detail.indexed,
+                    "createdAt": detail.created_at,
+                    "modifiedAt": detail.modified_at,
+                    "files": detail
+                        .files
+                        .iter()
+                        .map(|f| json!({
+                            "id": f.id,
+                            "name": f.name,
+                            "fileType": f.file_type,
+                            "mimeType": f.mime_type,
+                        }))
+                        .collect::<Vec<_>>(),
+                }),
+                None => Value::Null,
+            },
+            // Tags slice 3: the open tag-create capture (the fourth input
+            // context) and its one-shot commit observable.
+            "tagCreate": match &self.tag_create {
+                Some(draft) => json!({ "draft": draft }),
+                None => Value::Null,
+            },
+            "tagCreateCommitted": match &self.tag_create_committed {
+                Some(name) => Value::from(name.clone()),
+                None => Value::Null,
+            },
             // Projects slice 4: the list's search query (React's input
             // value).
             "projectsQuery": self.projects_search,
@@ -4633,6 +4765,26 @@ impl AppInteractions {
     /// past-session rows. A malformed envelope adopts nothing and errors.
     pub fn apply_agent_list(&mut self, v0_json: String, now_ms: f64) -> Result<u32, JsValue> {
         self.apply_agent_list_core(&v0_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Replace the tags list from the scanned /tags page data (the
+    /// bridge's `getTagsPageData()` output: a bare JSON array of
+    /// {id, name, namespace, fileCount, createdAt, modifiedAt}). Returns
+    /// the number of rows adopted; an empty array is a valid scan and
+    /// clears the list. A malformed envelope adopts nothing and errors.
+    pub fn apply_tags_page_data(&mut self, tags_json: String) -> Result<u32, JsValue> {
+        self.apply_tags_page_data_core(&tags_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt one tag's detail (the bridge's `getTagDetail(tagId)`
+    /// output). The detail screen opens when its data lands — the same
+    /// data-driven transition the chat surface rides when a
+    /// conversation paints. Returns the number of file rows adopted. A
+    /// malformed envelope adopts nothing and errors.
+    pub fn apply_tag_detail(&mut self, detail_json: String) -> Result<u32, JsValue> {
+        self.apply_tag_detail_core(&detail_json)
             .map_err(|err| JsValue::from_str(&err))
     }
 
@@ -5359,6 +5511,22 @@ impl AppInteractions {
             .as_deref()
             .map(|name| !name.is_empty())
             .unwrap_or(false);
+        // Tags slice 3: the tags area owns the compiled row region while
+        // it is open — the sessions rows yield, and whichever tags
+        // surface is active (the list, or a tag's detail) renders through
+        // the same donors. The capture runs for the owning data (the
+        // donors are the compiled rows themselves).
+        let tags_list_owns = self.tags_screen
+            && self.tag_detail.is_none()
+            && !self.tags.is_empty()
+            && self.spec.name == "desktop";
+        let tag_detail_owns = self.tag_detail.is_some()
+            && self
+                .tag_detail
+                .as_ref()
+                .is_some_and(|detail| !detail.files.is_empty())
+            && self.spec.name == "desktop";
+        let tags_area_owns_rows = tags_list_owns || tag_detail_owns;
         // Projects slice 1: the projects area owns the compiled row region
         // while its screen is open with rows loaded (desktop) — the
         // sessions rows yield, and the region's label weaves the section's
@@ -5390,9 +5558,13 @@ impl AppInteractions {
                 && self.spec.name == "desktop";
         let replace_sessions = !self.drive_screen
             && !self.projects_screen
+            && !self.tags_screen
             && !self.sessions.is_empty()
             && self.spec.name == "desktop";
-        let replace_rows = replace_sessions || projects_area_owns_rows || drive_area_owns_rows;
+        let replace_rows = replace_sessions
+            || projects_area_owns_rows
+            || drive_area_owns_rows
+            || tags_area_owns_rows;
         // Round 8: a pinned section re-stacks the sidebar — the compiled
         // "Past sessions" label is masked and repainted below the pins.
         let mask_past_label = !self.pins.is_empty() && self.spec.name == "desktop";
@@ -5543,9 +5715,10 @@ impl AppInteractions {
             }
             // Real rows replace the painted sidebar rows they render
             // through (the donors are exactly the masked nodes) — the
-            // sessions rows normally, the drive rows while the drive
-            // screen owns the region. The drive screen also weaves the
-            // region's label (the sessions label yields with its rows).
+            // sessions rows normally; the drive, projects, or tags rows
+            // while their screen owns the region. The owning screen also
+            // weaves the region's label (the sessions label yields with
+            // its rows).
             if replace_rows
                 && session_donors
                     .as_ref()
@@ -5553,10 +5726,11 @@ impl AppInteractions {
             {
                 continue;
             }
-            if drive_area_owns_rows
-                && session_donors
-                    .as_ref()
-                    .is_some_and(|donors| same_node(node, &donors.label))
+            if tags_area_owns_rows
+                || drive_area_owns_rows
+                    && session_donors
+                        .as_ref()
+                        .is_some_and(|donors| same_node(node, &donors.label))
             {
                 continue;
             }
@@ -5628,6 +5802,12 @@ impl AppInteractions {
             session_status: None,
             greeting: None,
             sessions: Vec::new(),
+            tags: Vec::new(),
+            tags_screen: false,
+            selected_tag: None,
+            tag_detail: None,
+            tag_create: None,
+            tag_create_committed: None,
             workflows: Vec::new(),
             workflows_screen: false,
             selected_workflow: None,
@@ -5767,6 +5947,18 @@ impl AppInteractions {
     /// error-path tests.
     pub fn apply_agent_list_native(&mut self, v0_json: &str, now_ms: f64) -> Result<u32, String> {
         self.apply_agent_list_core(v0_json, now_ms)
+    }
+
+    /// The tags-page parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_tags_page_data_native(&mut self, tags_json: &str) -> Result<u32, String> {
+        self.apply_tags_page_data_core(tags_json)
+    }
+
+    /// The tag detail parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_tag_detail_native(&mut self, detail_json: &str) -> Result<u32, String> {
+        self.apply_tag_detail_core(detail_json)
     }
 
     /// The drive directory page parse with plain error text, for the
@@ -5999,7 +6191,8 @@ impl AppInteractions {
 
     // ── Round 7 internals: the row menu + the inline rename ──────────────
 
-    /// The rendered rows control (desktop), when active.
+    /// The rendered rows control (desktop), when active. The tags screen
+    /// owns the region while it is open — its rows answer taps too.
     fn rows_control(&self) -> Option<&Control> {
         let (index, control) = self
             .spec
@@ -6007,9 +6200,13 @@ impl AppInteractions {
             .iter()
             .enumerate()
             .find(|(_, c)| matches!(c.kind, Kind::Rows(_)))?;
-        // The drive screen owns the region while it is open — its rows
-        // answer taps too (the breadcrumb trail's rows included).
-        let region_has_rows = if self.drive_screen {
+        // The tags LIST owns the region's taps while it is open (the
+        // detail's file rows do not answer taps yet); the drive screen
+        // owns it while it is open — its rows answer taps too (the
+        // breadcrumb trail's rows included).
+        let region_has_rows = if self.tags_screen && self.tag_detail.is_none() {
+            !self.tags.is_empty()
+        } else if self.drive_screen {
             !self.drive_rows.is_empty() || !self.drive_ancestors.is_empty()
         } else {
             !self.sessions.is_empty()
@@ -6954,6 +7151,39 @@ impl AppInteractions {
         Ok(count)
     }
 
+    /// The portable core behind `apply_tags_page_data` (String errors).
+    fn apply_tags_page_data_core(&mut self, tags_json: &str) -> Result<u32, String> {
+        let parsed = parse_tags_page_data(tags_json)?;
+        let count = parsed.len() as u32;
+        self.tags = parsed
+            .into_iter()
+            .map(|tag| TagRow {
+                id: tag.id,
+                name: tag.name,
+                namespace: tag.namespace,
+                file_count: tag.file_count,
+                indexed: tag.indexed,
+                created_at: tag.created_at,
+                modified_at: tag.modified_at,
+            })
+            .collect();
+        // A fresh scan is the new truth: a selection whose tag vanished
+        // clears (the same rule the sessions list applies to its menus).
+        if let Some(id) = &self.selected_tag {
+            if !self.tags.iter().any(|tag| &tag.id == id) {
+                self.selected_tag = None;
+            }
+        }
+        Ok(count)
+    }
+
+    /// The portable core behind `apply_tag_detail` (String errors).
+    fn apply_tag_detail_core(&mut self, detail_json: &str) -> Result<u32, String> {
+        let detail = parse_tag_detail(detail_json)?;
+        let count = detail.files.len() as u32;
+        self.tag_detail = Some(detail);
+        Ok(count)
+    }
     /// The portable core behind `apply_drive_directory` (String errors).
     fn apply_drive_directory_core(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
         let page = parse_drive_directory(page_json)?;
@@ -8182,7 +8412,6 @@ impl AppInteractions {
             self.outcome(0)
         }
     }
-
     fn outcome(&self, executed: u32) -> TapOutcome {
         TapOutcome {
             executed,
@@ -8390,6 +8619,44 @@ impl AppInteractions {
         // chat surface from the results page (React's navigation away).
         if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
             self.leave_search_screen();
+        }
+        // Tags slice 3: the shell's screen navigation — the home-pill's
+        // Tags destination opens the tags area's LIST (clearing any open
+        // detail), the same menu's Home and a new session return to the
+        // chat surface (React parity: starting a new chat navigates back
+        // into the chat, wherever the viewer was).
+        if id == "home-pill" && option == "Tags" {
+            self.tags_screen = true;
+            self.tag_detail = None;
+            // The destinations are exclusive (React navigates away):
+            // opening Tags leaves the other screens.
+            self.leave_workflows_screen();
+            self.leave_search_screen();
+            self.projects_screen = false;
+            self.project_detail = None;
+            self.project_create = None;
+            self.projects_search = String::new();
+            self.projects_search_focus = false;
+            self.drive_screen = false;
+            self.drive_nav = None;
+            self.drive_file = None;
+            self.drive_row_menu = None;
+            self.drive_rename = None;
+            self.drive_rename_committed = None;
+            self.move_picker = None;
+            self.move_root_menu = None;
+            self.move_create_committed = None;
+            self.share_panel = None;
+            self.drive_header_menu = None;
+            self.drive_create_draft = None;
+            self.drive_create_committed = None;
+            self.drive_selected.clear();
+            self.drive_last_selected_index = None;
+            self.drive_bar_confirm = None;
+        }
+        if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
+            self.tags_screen = false;
+            self.tag_detail = None;
         }
         self.ring = Some(menu_index);
         self.last_action = format!("menu-select:{id}:{option}");
@@ -9109,6 +9376,10 @@ impl AppInteractions {
                     // Round 5 (core use): New Session unbinds the active
                     // session and clears the thread + status too.
                     self.begin_new_session();
+                    // Tags slice 3: a new session navigates back into the
+                    // chat surface, wherever the viewer was.
+                    self.tags_screen = false;
+                    self.tag_detail = None;
                     // Projects slice 1: a new session navigates back into
                     // the chat surface, wherever the viewer was.
                     self.projects_screen = false;
@@ -9146,205 +9417,236 @@ impl AppInteractions {
             Kind::Rows(pitch) => {
                 let row = ((y - control.y) / pitch).floor() as i64;
                 if y >= control.y && y <= control.y + control.h && row >= 0 {
-                    // Drive slice 1: the drive LIST's rows answer taps
-                    // while the drive screen owns the region — a folder
-                    // navigates into the folder, a file opens the file
-                    // page. The slots beyond the adopted rows are dead.
-                    // Drive slice 4: the search results' taps navigate to
-                    // the hits while the capture is open (React's
-                    // suggestion selection).
-                    if self.drive_search.is_some() {
-                        let hit = self
-                            .drive_search
-                            .as_ref()
-                            .and_then(|search| search.results.get(row as usize))
-                            .cloned();
-                        if let Some(hit) = hit {
-                            self.open_drive_hit(hit);
-                        }
-                        return;
-                    }
-                    // Drive slice 3: the share panel's rows answer taps
-                    // while the panel owns the region — the copy link
-                    // copies, the general-access row and the collaborator
-                    // rows open their access menus, the invite affordance
-                    // opens the capture.
-                    if self.share_panel.is_some() {
-                        let rows = self.share_panel_rows();
-                        let Some(text) = rows.get(row as usize) else {
-                            return;
-                        };
-                        self.dispatch_share_panel_row(row as usize, text);
-                        return;
-                    }
-                    // Drive slice 3: the move picker's rows answer taps
-                    // while the picker owns the region — the root row
-                    // opens the root-switch menu, the trail crumbs
-                    // navigate, folder rows navigate in (the destination
-                    // follows the view), file rows are dead (React's
-                    // folders-only selection), and the affordances act.
-                    if self.move_picker.is_some() {
-                        let rows = self.move_picker_rows();
-                        let Some(text) = rows.get(row as usize) else {
-                            return;
-                        };
-                        self.dispatch_move_picker_row(row as usize, text, is_double);
-                        return;
-                    }
-                    if self.drive_screen && self.drive_file.is_none() {
-                        // Drive slice 3: the breadcrumb trail's rows sit
-                        // above the file rows; a crumb tap navigates to
-                        // the crumb (the React header trail's links).
-                        let trail_len = self.drive_crumb_rows().len();
-                        if (row as usize) < trail_len {
-                            self.set_selection("drive-crumb".to_string(), Value::from(row));
-                            self.navigate_drive_crumb(row as usize);
-                            return;
-                        }
-                        let file_row = row as usize - trail_len;
-                        if file_row < self.drive_rows.len() {
-                            // Drive slice 8: the checkbox column's pure
-                            // toggle (React's stopPropagation'd checkbox —
-                            // the row's select/open never fires from it).
-                            if x <= 40.0 {
-                                let id = self.drive_rows[file_row].id.clone();
-                                if let Some(position) = self
-                                    .drive_selected
-                                    .iter()
-                                    .position(|selected| selected == &id)
-                                {
-                                    self.drive_selected.remove(position);
-                                } else {
-                                    self.drive_selected.push(id.clone());
-                                }
-                                self.drive_last_selected_index = Some(file_row);
-                                self.last_action = format!("drive-checkbox-toggle:{id}");
-                                return;
-                            }
-                            // Drive slice 6: React's selection semantics —
-                            // the plain tap selects ONE (replacing), the
-                            // ctrl/meta tap toggles, the shift tap selects
-                            // the range from the last-selected row; the
-                            // double tap opens (the row's own open).
-                            let id = self.drive_rows[file_row].id.clone();
-                            self.set_selection("drive-row".to_string(), Value::from(row));
-                            match (is_double, modifiers) {
-                                (true, _) => {
-                                    self.apply_plain_drive_selection(file_row, &id);
-                                    let action = self.open_drive_row(file_row);
-                                    self.last_action = action;
-                                }
-                                (false, Some(mods)) if mods.ctrl => {
-                                    self.toggle_drive_selection(file_row, &id);
-                                    self.last_action = format!("select-drive-row:{row}");
-                                }
-                                (false, Some(mods)) if mods.shift => {
-                                    self.range_drive_selection(file_row);
-                                    self.last_action = format!("select-drive-row:{row}");
-                                }
-                                (false, _) => {
-                                    self.apply_plain_drive_selection(file_row, &id);
-                                    self.last_action = format!("select-drive-row:{row}");
-                                }
-                            }
-                        }
-                        return;
-                    }
-                    // Drive slice 1: the file page's rows answer the
-                    // viewer entry's tap — the PDF lane's producer call
-                    // (request_pdf publishes pdfRequest and never touches
-                    // lastAction; the entry keeps the drive area's own
-                    // observable). The field rows and the slots beyond
-                    // the painted rows are dead.
-                    if self.drive_screen && self.drive_file.is_some() {
-                        let rows = self.drive_file_page_rows();
-                        if let Some(text) = rows.get(row as usize) {
-                            if text == DRIVE_VIEWER_ENTRY_LABEL {
-                                let file_id = self
-                                    .drive_file
-                                    .as_ref()
-                                    .map(|file| file.id.clone())
-                                    .unwrap_or_default();
-                                self.last_action = format!("drive-viewer-entry:{file_id}");
-                                let _ = self.request_pdf_core(&file_id);
-                            }
-                        }
-                        return;
-                    }
-                    if self.projects_screen && self.project_detail.is_some() {
-                        // Projects slice 2: the detail's rows open their
-                        // session the way React's project page does — the
-                        // selection carries the session's id (the bridge's
-                        // open-session affordance) and the shell returns
-                        // to the chat surface (the session view). Slots
-                        // beyond the loaded sessions are dead.
-                        if let Some(session) = self
-                            .project_detail
-                            .as_ref()
-                            .and_then(|d| d.sessions.get(row as usize))
-                        {
-                            let id = session.id.clone();
-                            self.set_selection("project-session-row".to_string(), Value::from(row));
-                            self.selected_project_session = Some(id);
-                            // The shell returns to the chat surface (the
-                            // session view) — React leaves the project
-                            // page for the project's session page.
-                            self.projects_screen = false;
-                            self.project_detail = None;
-                            self.last_action = format!("select-project-session:{row}");
-                            return;
-                        }
-                    }
-                    if self.projects_screen {
-                        // Projects slice 1: the projects LIST's rows select
-                        // the tapped project — the selection carries the
-                        // project's id (the detail surface's affordance).
-                        // Slots beyond the loaded rows are dead.
-                        let visible = self.visible_projects();
-                        if row == visible.len() as i64 {
-                            // The create affordance opens the name capture
-                            // — the composer owns the keystrokes from here.
-                            if self.project_create.is_none() {
-                                self.project_create = Some(String::new());
+                    if self.tags_screen && self.tag_detail.is_none() {
+                        // Tags slice 3: the tags LIST's rows select the
+                        // tapped tag — the selection carries the tag's id
+                        // (the detail surface's affordance). The slot
+                        // AFTER the tags is the create affordance; slots
+                        // beyond it are dead.
+                        if row == self.tags.len() as i64 {
+                            // The create affordance opens the name
+                            // capture (the fourth input context) — the
+                            // composer owns the keystrokes from here.
+                            if self.tag_create.is_none() {
+                                self.tag_create = Some(String::new());
                                 self.focus = true;
                                 self.caret_on = true;
                             }
-                            self.set_selection("project-create".to_string(), Value::Bool(true));
-                            self.last_action = "project-create-intent".to_string();
-                            return;
-                        } else if let Some(project) = visible.get(row as usize) {
-                            let id = project.id.clone();
-                            self.set_selection("project-row".to_string(), Value::from(row));
-                            self.selected_project = Some(id);
-                            self.last_action = format!("select-project-row:{row}");
-                            return;
-                        }
-                    }
-                    // The chat surface's rows: main's footer zones + the painted-geometry selection.
-                    let _ = pitch;
-                    if let Some(action) = self.pins_footer_action_at(x, y) {
-                        match action {
-                            0 => {
-                                self.pins_shown += PINS_PAGE_SIZE;
-                                self.last_action = "pins-show-more".to_string();
-                            }
-                            _ => {
-                                self.pins_shown = PINS_PAGE_SIZE;
-                                self.last_action = "pins-show-less".to_string();
-                            }
+                            self.set_selection("tag-create".to_string(), Value::Bool(true));
+                            self.last_action = "tag-create-intent".to_string();
+                        } else if let Some(tag) = self.tags.get(row as usize) {
+                            let id = tag.id.clone();
+                            self.set_selection("tag-row".to_string(), Value::from(row));
+                            self.selected_tag = Some(id);
+                            self.last_action = format!("select-tag-row:{row}");
                         }
                     } else {
-                        match self.row_index_at(x, y) {
-                            Some(row) => {
-                                self.set_selection("past-row".to_string(), Value::from(row as i64));
-                                self.row = Some(row as i64);
-                                self.last_action = format!("select-row:{row}");
+                        // Drive slice 1: the drive LIST's rows answer taps
+                        // while the drive screen owns the region — a folder
+                        // navigates into the folder, a file opens the file
+                        // page. The slots beyond the adopted rows are dead.
+                        // Drive slice 4: the search results' taps navigate to
+                        // the hits while the capture is open (React's
+                        // suggestion selection).
+                        if self.drive_search.is_some() {
+                            let hit = self
+                                .drive_search
+                                .as_ref()
+                                .and_then(|search| search.results.get(row as usize))
+                                .cloned();
+                            if let Some(hit) = hit {
+                                self.open_drive_hit(hit);
                             }
-                            None => {
-                                // A region hit that names no painted row (the
-                                // section header, the past label, below the
-                                // painted rows) selects nothing — the prior
-                                // selection stands.
+                            return;
+                        }
+                        // Drive slice 3: the share panel's rows answer taps
+                        // while the panel owns the region — the copy link
+                        // copies, the general-access row and the collaborator
+                        // rows open their access menus, the invite affordance
+                        // opens the capture.
+                        if self.share_panel.is_some() {
+                            let rows = self.share_panel_rows();
+                            let Some(text) = rows.get(row as usize) else {
+                                return;
+                            };
+                            self.dispatch_share_panel_row(row as usize, text);
+                            return;
+                        }
+                        // Drive slice 3: the move picker's rows answer taps
+                        // while the picker owns the region — the root row
+                        // opens the root-switch menu, the trail crumbs
+                        // navigate, folder rows navigate in (the destination
+                        // follows the view), file rows are dead (React's
+                        // folders-only selection), and the affordances act.
+                        if self.move_picker.is_some() {
+                            let rows = self.move_picker_rows();
+                            let Some(text) = rows.get(row as usize) else {
+                                return;
+                            };
+                            self.dispatch_move_picker_row(row as usize, text, is_double);
+                            return;
+                        }
+                        if self.drive_screen && self.drive_file.is_none() {
+                            // Drive slice 3: the breadcrumb trail's rows sit
+                            // above the file rows; a crumb tap navigates to
+                            // the crumb (the React header trail's links).
+                            let trail_len = self.drive_crumb_rows().len();
+                            if (row as usize) < trail_len {
+                                self.set_selection("drive-crumb".to_string(), Value::from(row));
+                                self.navigate_drive_crumb(row as usize);
+                                return;
+                            }
+                            let file_row = row as usize - trail_len;
+                            if file_row < self.drive_rows.len() {
+                                // Drive slice 8: the checkbox column's pure
+                                // toggle (React's stopPropagation'd checkbox —
+                                // the row's select/open never fires from it).
+                                if x <= 40.0 {
+                                    let id = self.drive_rows[file_row].id.clone();
+                                    if let Some(position) = self
+                                        .drive_selected
+                                        .iter()
+                                        .position(|selected| selected == &id)
+                                    {
+                                        self.drive_selected.remove(position);
+                                    } else {
+                                        self.drive_selected.push(id.clone());
+                                    }
+                                    self.drive_last_selected_index = Some(file_row);
+                                    self.last_action = format!("drive-checkbox-toggle:{id}");
+                                    return;
+                                }
+                                // Drive slice 6: React's selection semantics —
+                                // the plain tap selects ONE (replacing), the
+                                // ctrl/meta tap toggles, the shift tap selects
+                                // the range from the last-selected row; the
+                                // double tap opens (the row's own open).
+                                let id = self.drive_rows[file_row].id.clone();
+                                self.set_selection("drive-row".to_string(), Value::from(row));
+                                match (is_double, modifiers) {
+                                    (true, _) => {
+                                        self.apply_plain_drive_selection(file_row, &id);
+                                        let action = self.open_drive_row(file_row);
+                                        self.last_action = action;
+                                    }
+                                    (false, Some(mods)) if mods.ctrl => {
+                                        self.toggle_drive_selection(file_row, &id);
+                                        self.last_action = format!("select-drive-row:{row}");
+                                    }
+                                    (false, Some(mods)) if mods.shift => {
+                                        self.range_drive_selection(file_row);
+                                        self.last_action = format!("select-drive-row:{row}");
+                                    }
+                                    (false, _) => {
+                                        self.apply_plain_drive_selection(file_row, &id);
+                                        self.last_action = format!("select-drive-row:{row}");
+                                    }
+                                }
+                            }
+                            return;
+                        }
+                        // Drive slice 1: the file page's rows answer the
+                        // viewer entry's tap — the PDF lane's producer call
+                        // (request_pdf publishes pdfRequest and never touches
+                        // lastAction; the entry keeps the drive area's own
+                        // observable). The field rows and the slots beyond
+                        // the painted rows are dead.
+                        if self.drive_screen && self.drive_file.is_some() {
+                            let rows = self.drive_file_page_rows();
+                            if let Some(text) = rows.get(row as usize) {
+                                if text == DRIVE_VIEWER_ENTRY_LABEL {
+                                    let file_id = self
+                                        .drive_file
+                                        .as_ref()
+                                        .map(|file| file.id.clone())
+                                        .unwrap_or_default();
+                                    self.last_action = format!("drive-viewer-entry:{file_id}");
+                                    let _ = self.request_pdf_core(&file_id);
+                                }
+                            }
+                            return;
+                        }
+                        if self.projects_screen && self.project_detail.is_some() {
+                            // Projects slice 2: the detail's rows open their
+                            // session the way React's project page does — the
+                            // selection carries the session's id (the bridge's
+                            // open-session affordance) and the shell returns
+                            // to the chat surface (the session view). Slots
+                            // beyond the loaded sessions are dead.
+                            if let Some(session) = self
+                                .project_detail
+                                .as_ref()
+                                .and_then(|d| d.sessions.get(row as usize))
+                            {
+                                let id = session.id.clone();
+                                self.set_selection(
+                                    "project-session-row".to_string(),
+                                    Value::from(row),
+                                );
+                                self.selected_project_session = Some(id);
+                                // The shell returns to the chat surface (the
+                                // session view) — React leaves the project
+                                // page for the project's session page.
+                                self.projects_screen = false;
+                                self.project_detail = None;
+                                self.last_action = format!("select-project-session:{row}");
+                                return;
+                            }
+                        }
+                        if self.projects_screen {
+                            // Projects slice 1: the projects LIST's rows select
+                            // the tapped project — the selection carries the
+                            // project's id (the detail surface's affordance).
+                            // Slots beyond the loaded rows are dead.
+                            let visible = self.visible_projects();
+                            if row == visible.len() as i64 {
+                                // The create affordance opens the name capture
+                                // — the composer owns the keystrokes from here.
+                                if self.project_create.is_none() {
+                                    self.project_create = Some(String::new());
+                                    self.focus = true;
+                                    self.caret_on = true;
+                                }
+                                self.set_selection("project-create".to_string(), Value::Bool(true));
+                                self.last_action = "project-create-intent".to_string();
+                                return;
+                            } else if let Some(project) = visible.get(row as usize) {
+                                let id = project.id.clone();
+                                self.set_selection("project-row".to_string(), Value::from(row));
+                                self.selected_project = Some(id);
+                                self.last_action = format!("select-project-row:{row}");
+                                return;
+                            }
+                        }
+                        // The chat surface's rows: main's footer zones + the painted-geometry selection.
+                        let _ = pitch;
+                        if let Some(action) = self.pins_footer_action_at(x, y) {
+                            match action {
+                                0 => {
+                                    self.pins_shown += PINS_PAGE_SIZE;
+                                    self.last_action = "pins-show-more".to_string();
+                                }
+                                _ => {
+                                    self.pins_shown = PINS_PAGE_SIZE;
+                                    self.last_action = "pins-show-less".to_string();
+                                }
+                            }
+                        } else {
+                            match self.row_index_at(x, y) {
+                                Some(row) => {
+                                    self.set_selection(
+                                        "past-row".to_string(),
+                                        Value::from(row as i64),
+                                    );
+                                    self.row = Some(row as i64);
+                                    self.last_action = format!("select-row:{row}");
+                                }
+                                None => {
+                                    // A region hit that names no painted row (the
+                                    // section header, the past label, below the
+                                    // painted rows) selects nothing — the prior
+                                    // selection stands.
+                                }
                             }
                         }
                     }
@@ -11934,12 +12236,16 @@ impl AppInteractions {
         // y, compiled pitch), the compiled "1m"-style timestamps
         // right-aligned to the compiled edge, and status dots at the
         // compiled dot positions. Capacity caps at the painted region's
+        // rows — the compile is the layout. The tags or projects screens
+        // own the region while open (the sessions rows yield). Round 8: a
+        // pinned section (header + pin rows, in the same compiled styles)
+        // sits ABOVE, and the whole Past-sessions section shifts below it.
         // rows — the compile is the layout. Round 8: a pinned section
         // (header + pin rows, in the same compiled styles) sits ABOVE,
         // and the whole Past-sessions section shifts below it.
         if let (Some(donors), false) = (
             self.session_donors.clone(),
-            self.sessions.is_empty() || self.projects_screen,
+            self.sessions.is_empty() || self.tags_screen || self.projects_screen,
         ) {
             // The pinned section: "Pinned" in the compiled label's own
             // style, pin rows in the compiled row style, and (round 10)
@@ -12141,6 +12447,156 @@ impl AppInteractions {
                 }
             }
         }
+
+        // Tags slice 3: the tags area renders through the SAME compiled
+        // sidebar donors — the LIST paints tag rows (name, fileCount,
+        // indexed dot, the "+ New tag" affordance), the DETAIL paints the
+        // tag's files (name, file type) under the tag's own name in the
+        // region label. Mobile stays state-only (no compiled list
+        // region), the same constraint the sessions data layer documents.
+        if let (Some(donors), true) = (
+            self.session_donors.clone(),
+            self.tags_screen && self.tag_detail.is_none(),
+        ) {
+            // The region's label weaves through its own compiled node:
+            // the section reads its truth while the tags rows own it.
+            nodes.push(clone_text_node(
+                &donors.label,
+                "Tags".to_string(),
+                None,
+                None,
+                None,
+                Z_OVERLAY + 40,
+            ));
+            let rows_to_paint: Vec<(usize, TagRow)> = self
+                .tags
+                .clone()
+                .into_iter()
+                .enumerate()
+                .take(donors.capacity)
+                .collect();
+            let stamp_donor_text = match &donors.stamp {
+                SceneNode::Text { text, .. } => text.clone(),
+                _ => String::new(),
+            };
+            let stamp_donor_x = match &donors.stamp {
+                SceneNode::Text { x, .. } => *x,
+                _ => 18.0,
+            };
+            let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
+            for (index, tag) in rows_to_paint {
+                let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                let max_title_width = Some((donors.dot_center.0 - 26.0).max(40.0));
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    tag.name.clone(),
+                    None,
+                    Some(row_y),
+                    max_title_width,
+                    Z_OVERLAY + 41,
+                ));
+                // The fileCount rides the compiled stamp slot, right-aligned
+                // to the compiled edge.
+                let count = tag.file_count.to_string();
+                let stamp_width = self.measure_width(&count).max(1.0);
+                nodes.push(clone_text_node(
+                    &donors.stamp,
+                    count,
+                    Some((stamp_right_x - stamp_width).max(18.0)),
+                    Some(row_y),
+                    None,
+                    Z_OVERLAY + 42,
+                ));
+                // The indexed flag paints the row dot: green indexed, slate
+                // not. No flag (the page-scan shape) paints no dot —
+                // absence stays absence.
+                if let Some(indexed) = tag.indexed {
+                    nodes.push(SceneNode::Circle {
+                        cx: donors.dot_center.0,
+                        cy: row_y + donors.dot_center.1,
+                        radius: donors.dot_radius,
+                        fill_rgba: if indexed {
+                            Rgba(34, 197, 94, 255)
+                        } else {
+                            Rgba(148, 163, 184, 255)
+                        },
+                        stroke_rgba: Rgba::TRANSPARENT,
+                        stroke_width: 0.0,
+                        stroke_align: StrokeAlign::Inside,
+                        z_index: Z_OVERLAY + 43,
+                    });
+                }
+            }
+            // The create affordance trails the rows — the surviving React
+            // surface puts creation on the tags list page itself (the
+            // pre-removal inline path died with the file-row UI).
+            let create_index = self.tags.len();
+            if create_index < donors.capacity {
+                let create_y = donors.first_title_y + create_index as f64 * donors.pitch;
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    "+ New tag".to_string(),
+                    None,
+                    Some(create_y),
+                    Some((donors.dot_center.0 - 26.0).max(40.0)),
+                    Z_OVERLAY + 41,
+                ));
+            }
+        }
+
+        // Tags slice 3: the DETAIL screen — the region label weaves the
+        // tag's own name, and the tag's files render through the row
+        // donors (name in the title slot, the file's type in the stamp
+        // slot — the fields the React detail table renders).
+        if let (Some(donors), Some(detail)) = (self.session_donors.clone(), self.tag_detail.clone())
+        {
+            nodes.push(clone_text_node(
+                &donors.label,
+                detail.name.clone(),
+                None,
+                None,
+                None,
+                Z_OVERLAY + 40,
+            ));
+            let rows_to_paint: Vec<(usize, TagFile)> = detail
+                .files
+                .clone()
+                .into_iter()
+                .enumerate()
+                .take(donors.capacity)
+                .collect();
+            let stamp_donor_text = match &donors.stamp {
+                SceneNode::Text { text, .. } => text.clone(),
+                _ => String::new(),
+            };
+            let stamp_donor_x = match &donors.stamp {
+                SceneNode::Text { x, .. } => *x,
+                _ => 18.0,
+            };
+            let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
+            for (index, file) in rows_to_paint {
+                let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    file.name.clone(),
+                    None,
+                    Some(row_y),
+                    Some((donors.dot_center.0 - 26.0).max(40.0)),
+                    Z_OVERLAY + 41,
+                ));
+                let stamp_width = self.measure_width(&file.file_type).max(1.0);
+                nodes.push(clone_text_node(
+                    &donors.stamp,
+                    file.file_type.clone(),
+                    Some((stamp_right_x - stamp_width).max(18.0)),
+                    Some(row_y),
+                    None,
+                    Z_OVERLAY + 42,
+                ));
+            }
+        }
+
+        // Phase 1 (PLT-4026):
 
         // Drive slice 1: the drive area renders through the SAME compiled
         // sidebar donors — the LIST paints the directory page's rows (the
@@ -13876,6 +14332,8 @@ impl AppInteractions {
                 }
             }
         }
+        // Phase 1 (PLT-4026):
+
         // Phase 1 (PLT-4026): the woven profile name — the docs-session
         // display name in the compiled profile strip's own node (plain
         // name, not the woven welcome copy; desktop only — the mobile
@@ -15323,6 +15781,192 @@ struct ParsedAgent {
     title: Option<String>,
     status: String,
     updated_at: Option<String>,
+}
+
+/// One adopted tags-page row — the bridge's tags-list shape
+/// ({id, name, namespace, fileCount, [indexed], createdAt,
+/// modifiedAt}); the fileCount is the /tags flight scan's
+/// `_count.files`, so 0 is data. `indexed` rides only the action
+/// shape (getTags) — the page scan carries no flag, and absence stays
+/// absence.
+struct ParsedTag {
+    id: String,
+    name: String,
+    namespace: String,
+    file_count: i64,
+    indexed: Option<bool>,
+    created_at: Option<String>,
+    modified_at: Option<String>,
+}
+
+/// The stored tags-page row (the paint layer derives display fields —
+/// a formatted date, an indexed badge — without touching the parser).
+#[derive(Clone)]
+struct TagRow {
+    id: String,
+    name: String,
+    namespace: String,
+    file_count: i64,
+    indexed: Option<bool>,
+    created_at: Option<String>,
+    modified_at: Option<String>,
+}
+
+/// One file row of a tag's detail (the React detail page's files table
+/// fields).
+#[derive(Clone)]
+struct TagFile {
+    id: String,
+    name: String,
+    file_type: String,
+    mime_type: String,
+}
+
+/// The adopted tag detail — the bridge's getTagDetail(tagId) output, the
+/// same query shape the React /dev/tags/[tagId] page renders.
+#[derive(Clone)]
+struct TagDetail {
+    id: String,
+    name: String,
+    namespace: String,
+    file_count: i64,
+    indexed: Option<bool>,
+    created_at: Option<String>,
+    modified_at: Option<String>,
+    files: Vec<TagFile>,
+}
+
+/// Parse the scanned tags-page array (a bare JSON array — the bridge
+/// already unwrapped the named `tags` prop). Rows without an id, a name,
+/// or a numeric fileCount are skipped: a tags row without its count is
+/// not the page's contract, and a painted list must never guess 0. A
+/// non-array envelope is rejected wholesale (adopting nothing).
+fn parse_tags_page_data(json: &str) -> Result<Vec<ParsedTag>, String> {
+    let value: Value =
+        serde_json::from_str(json).map_err(|err| format!("invalid tags envelope: {err}"))?;
+    let rows = value
+        .as_array()
+        .ok_or_else(|| "tags page data is not an array".to_string())?;
+    let mut tags: Vec<ParsedTag> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(id) = row.get("id").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if id.is_empty() {
+            continue;
+        }
+        let Some(name) = row.get("name").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let Some(file_count) = row.get("fileCount").and_then(Value::as_i64) else {
+            continue;
+        };
+        tags.push(ParsedTag {
+            id: id.to_string(),
+            name: name.to_string(),
+            namespace: row
+                .get("namespace")
+                .and_then(Value::as_str)
+                .unwrap_or("user")
+                .to_string(),
+            file_count,
+            indexed: row.get("indexed").and_then(Value::as_bool),
+            created_at: row
+                .get("createdAt")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            modified_at: row
+                .get("modifiedAt")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        });
+    }
+    Ok(tags)
+}
+
+/// Parse the tag detail envelope (the bridge's getTagDetail(tagId)
+/// output: {id, name, namespace, fileCount, [indexed], createdAt,
+/// modifiedAt, files:[{id, name, fileType, mimeType}]}). The envelope
+/// must be an object carrying id and name; file rows without an id or
+/// a name are skipped; a non-array files field is rejected wholesale.
+fn parse_tag_detail(json: &str) -> Result<TagDetail, String> {
+    let value: Value =
+        serde_json::from_str(json).map_err(|err| format!("invalid tag detail: {err}"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "tag detail is not an object".to_string())?;
+    let id = object
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| "tag detail has no id".to_string())?;
+    let name = object
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| "tag detail has no name".to_string())?;
+    let files_value = object
+        .get("files")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "tag detail has no files array".to_string())?;
+    let files: Vec<TagFile> = files_value
+        .iter()
+        .filter_map(|row| {
+            let id = row.get("id").and_then(Value::as_str).map(str::trim)?;
+            if id.is_empty() {
+                return None;
+            }
+            let name = row.get("name").and_then(Value::as_str).map(str::trim)?;
+            if name.is_empty() {
+                return None;
+            }
+            Some(TagFile {
+                id: id.to_string(),
+                name: name.to_string(),
+                file_type: row
+                    .get("fileType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("DOCUMENT")
+                    .to_string(),
+                mime_type: row
+                    .get("mimeType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("application/octet-stream")
+                    .to_string(),
+            })
+        })
+        .collect();
+    // fileCount is the files list's length by construction (the action
+    // derives it); an omitted field reads the list, never a guessed 0.
+    let file_count = object
+        .get("fileCount")
+        .and_then(Value::as_i64)
+        .unwrap_or(files.len() as i64);
+    Ok(TagDetail {
+        id: id.to_string(),
+        name: name.to_string(),
+        namespace: object
+            .get("namespace")
+            .and_then(Value::as_str)
+            .unwrap_or("user")
+            .to_string(),
+        file_count,
+        indexed: object.get("indexed").and_then(Value::as_bool),
+        created_at: object
+            .get("createdAt")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        modified_at: object
+            .get("modifiedAt")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        files,
+    })
 }
 
 /// PDF viewer phase 3 (Lane A): the file-info envelope's document fields,

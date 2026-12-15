@@ -462,6 +462,76 @@ def test_rust_boot_and_data_bridge_never_use_xhr():
         assert "fetch(" in source or "EventSource" in source, f"{name} uses async APIs"
 
 
+
+def test_data_bridge_carries_the_tags_page_scan_lane():
+    """Tags slice 3: the data bridge exposes the scanned tags-list lane —
+    a thin caller over the invoker's getTags (the listTags action, the
+    Indexed badge's source) with the /tags page flight scan
+    (getTagsPageData) as the fallback for older servers, feeding the
+    wasm state's apply_tags_page_data, soft-degrading when the invoker
+    is absent (grep gate over the shipped source; the behavioral
+    contracts live in the bridge's own wire tests and the wasm state's
+    rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert "getTags" in bridge, "the indexed-flag lane dials the listTags action"
+    assert "getTagsPageData" in bridge, "the page scan stays as the fallback"
+    assert "apply_tags_page_data" in bridge, "scanned rows feed the wasm state"
+    assert "export async function fetchTags" in bridge, "the lane is exported"
+    # The soft-degradation contract: a missing invoker skips, it never throws.
+    assert re.search(
+        r"if\s*\(!actions\?\.getTags\b", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+    # Fallback order: the action first, the page scan only when it declines.
+    assert re.search(
+        r"getTags\(\)[\s\S]*?getTagsPageData\(\)", bridge
+    ), "the action lane rides before the page-scan fallback"
+
+
+def test_data_bridge_carries_the_tag_detail_lane():
+    """Tags slice 3: the detail lane — a tapped tag row fetches its
+    detail through the invoker's getTagDetail and feeds the wasm
+    state's apply_tag_detail (the detail screen opens when the data
+    lands); soft-degrading when the invoker is absent (grep gate over
+    the shipped source; the behavioral contracts live in the bridge's
+    wire tests and the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert "getTagDetail" in bridge, "the detail lane dials the invoker"
+    assert "apply_tag_detail" in bridge, "the detail feeds the wasm state"
+    assert (
+        "export async function fetchTagDetail" in bridge
+    ), "the detail lane is exported"
+    # The observer wiring: the tapped tag row triggers the fetch.
+    assert re.search(
+        r'tag-row[\s\S]{0,400}?fetchTagDetail', bridge
+    ), "the tapped tag row drives the detail fetch"
+
+
+def test_data_bridge_carries_the_tag_create_lane():
+    """Tags slice 3: the create lane — the one-shot tagCreateCommitted
+    name invokes the already-bridged createTag (namespace 'user', the
+    product surface) and refetches the list so the new tag paints;
+    soft-degrading when the invoker is absent (grep gate over the
+    shipped source; the capture's commit/cancel contracts live in the
+    wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "tagCreateCommitted" in bridge
+    ), "the one-shot commit observable is observed"
+    assert "createTag" in bridge, "the committed name creates the tag"
+    assert re.search(
+        r"createTag\([^)]*,\s*['\"]user['\"]\)", bridge
+    ), "the product surface's namespace rides the call"
+    assert re.search(
+        r"createTag[\s\S]{0,400}?fetchTags", bridge
+    ), "the list refetches so the new tag paints"
+
+
 def test_data_bridge_carries_the_workflows_list_lane():
     """Workflows parity: the data bridge exposes the scanned workflows-list
     lane — a thin caller over the invoker's getWorkflowsPageData (the

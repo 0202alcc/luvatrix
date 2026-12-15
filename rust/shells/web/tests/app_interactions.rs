@@ -1620,6 +1620,729 @@ fn phase1_data_layer_leaves_the_at_rest_frame_untouched() {
     );
     assert_eq!(d.overlay_nodes_json(), "[]");
 }
+// ── Tags slice 3: the scanned tags-page data layer ──────────────────────────
+// The bridge's getTagsPageData() output rides into the wasm state as a JSON
+// array — the same normalization the /tags flight scan produces
+// ({id, name, namespace, fileCount, createdAt, modifiedAt}); fileCount comes
+// from the page's _count.files, so 0 is DATA (an empty tag), never absence.
+
+fn tags_page_data() -> String {
+    r#"[
+        {"id": "t-1", "name": "Sites", "namespace": "user",
+         "fileCount": 7,
+         "createdAt": "2026-12-01T10:00:00.000Z",
+         "modifiedAt": "2026-12-02T11:00:00.000Z"},
+        {"id": "t-2", "name": "Empty tag", "namespace": "user",
+         "fileCount": 0,
+         "createdAt": "2026-12-03T09:00:00.000Z",
+         "modifiedAt": "2026-12-03T09:30:00.000Z"}
+    ]"#
+    .to_string()
+}
+
+#[test]
+fn tags_page_data_adopts_the_scanned_rows() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_tags_page_data_native(&tags_page_data())
+        .expect("the scanned array adopts");
+    assert_eq!(adopted, 2);
+    let s = state(&mut d);
+    let tags = s["tags"].as_array().expect("the published tags array");
+    assert_eq!(tags.len(), 2, "every renderable row publishes");
+    assert_eq!(tags[0]["id"], "t-1");
+    assert_eq!(tags[0]["name"], "Sites");
+    assert_eq!(tags[0]["namespace"], "user");
+    assert_eq!(tags[0]["fileCount"], 7);
+    assert_eq!(tags[0]["createdAt"], "2026-12-01T10:00:00.000Z");
+    assert_eq!(tags[0]["modifiedAt"], "2026-12-02T11:00:00.000Z");
+    assert_eq!(tags[1]["id"], "t-2");
+    assert_eq!(
+        tags[1]["fileCount"], 0,
+        "an empty tag's 0 is data, not absence"
+    );
+}
+
+#[test]
+fn tags_page_data_skips_unrenderable_rows_and_keeps_the_rest() {
+    let mut d = desktop();
+    let json = r#"[
+        {"name": "No id", "namespace": "user", "fileCount": 3},
+        {"id": "t-ok", "name": "Good row", "namespace": "user", "fileCount": 5},
+        {"id": "t-nocount", "name": "No count", "namespace": "user"}
+    ]"#
+    .to_string();
+    let adopted = d
+        .apply_tags_page_data_native(&json)
+        .expect("the array itself parses");
+    assert_eq!(
+        adopted, 1,
+        "a row without an id, and a row without its fileCount, never render"
+    );
+    let s = state(&mut d);
+    let tags = s["tags"].as_array().unwrap();
+    assert_eq!(tags.len(), 1);
+    assert_eq!(tags[0]["id"], "t-ok");
+    assert_eq!(tags[0]["fileCount"], 5);
+}
+
+#[test]
+fn tags_page_data_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    assert!(d.apply_tags_page_data_native("{ not json").is_err());
+    assert!(d.apply_tags_page_data_native(r#"{"tags": []}"#).is_err());
+    let s = state(&mut d);
+    assert!(
+        s["tags"].as_array().unwrap().is_empty(),
+        "a rejected envelope adopts nothing"
+    );
+}
+
+#[test]
+fn tags_page_data_adopting_an_empty_list_clears_the_rows() {
+    let mut d = desktop();
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("the first scan adopts");
+    let adopted = d
+        .apply_tags_page_data_native("[]")
+        .expect("an empty scan is a valid scan");
+    assert_eq!(adopted, 0);
+    let s = state(&mut d);
+    assert!(
+        s["tags"].as_array().unwrap().is_empty(),
+        "the fresh scan is the new truth: a deleted tag leaves the list"
+    );
+}
+
+// ── Tags slice 3: the tags screen navigation ────────────────────────────────
+// React's surviving Tags surface lives under the dev tools navigation
+// (/dev → Tags card → /dev/tags); in the one-app shell the same destination
+// hangs off the home-pill destinations menu (both frames), the shell's Home
+// returns from it, and a new session navigates back into the chat. The
+// screen is state first: the published ui_state carries `screen` ("chat" |
+// "tags") and the tags rows ride the data layer; the paint follows.
+
+fn tap_menu_option(ix: &mut AppInteractions, control: &str, label: &str) -> String {
+    tap(ix, control);
+    let options = state(ix)["menuOptions"].as_array().unwrap().clone();
+    let option = options
+        .iter()
+        .find(|o| o["label"] == label)
+        .unwrap_or_else(|| panic!("the {label} option exists in the {control} menu"))
+        .clone();
+    ix.tap(
+        option["x"].as_f64().unwrap() + option["width"].as_f64().unwrap() / 2.0,
+        option["y"].as_f64().unwrap() + option["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+
+#[test]
+fn the_chat_screen_is_the_default() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(state(&mut d)["screen"], "chat");
+    let mut m = mobile();
+    register_test_font(&mut m);
+    assert_eq!(state(&mut m)["screen"], "chat");
+}
+
+#[test]
+fn the_home_pill_reaches_the_tags_surface() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(
+        tap_menu_option(&mut d, "home-pill", "Tags"),
+        "menu-select:home-pill:Tags"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "tags",
+        "the Tags destination opens the tags screen"
+    );
+    // The screen carries the adopted rows with it.
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("the scanned rows adopt");
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "tags");
+    assert_eq!(s["tags"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn the_tags_screen_is_reachable_on_mobile_too() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    tap_menu_option(&mut m, "home-pill", "Tags");
+    assert_eq!(
+        state(&mut m)["screen"],
+        "tags",
+        "the destination exists on both frames (state-only paint on mobile, like sessions)"
+    );
+}
+
+#[test]
+fn home_returns_from_the_tags_screen_to_the_chat() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    assert_eq!(state(&mut d)["screen"], "tags");
+    assert_eq!(
+        tap_menu_option(&mut d, "home-pill", "Home"),
+        "menu-select:home-pill:Home"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "the shell's Home is the way back"
+    );
+}
+
+#[test]
+fn a_new_session_leaves_the_tags_screen() {
+    // React parity: starting a new chat navigates back into the chat
+    // surface, wherever the viewer was.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    assert_eq!(state(&mut d)["screen"], "tags");
+    assert_eq!(tap(&mut d, "new-session"), "select:new-session");
+    assert_eq!(state(&mut d)["screen"], "chat");
+}
+
+#[test]
+fn tags_page_data_adopts_the_indexed_flag_when_the_action_shape_carries_it() {
+    // The listTags action's shape (the bridge's getTags()) carries the
+    // indexed flag; the /tags page scan's shape does not — both adopt,
+    // and the flag publishes only when present.
+    let mut d = desktop();
+    let json = r#"[
+        {"id": "t-1", "name": "Sites", "namespace": "user",
+         "fileCount": 7, "indexed": true,
+         "createdAt": "2026-12-01T10:00:00.000Z",
+         "modifiedAt": "2026-12-02T11:00:00.000Z"},
+        {"id": "t-2", "name": "Empty tag", "namespace": "user",
+         "fileCount": 0, "indexed": false,
+         "createdAt": "2026-12-03T09:00:00.000Z",
+         "modifiedAt": "2026-12-03T09:30:00.000Z"}
+    ]"#
+    .to_string();
+    d.apply_tags_page_data_native(&json)
+        .expect("the action shape adopts");
+    let tags = state(&mut d)["tags"].as_array().unwrap().clone();
+    assert_eq!(tags[0]["indexed"], true);
+    assert_eq!(tags[1]["indexed"], false);
+
+    // The page-scan shape (no indexed key) publishes no flag — the key
+    // is absent, never a guessed false.
+    let mut m = mobile();
+    m.apply_tags_page_data_native(&tags_page_data())
+        .expect("the scan shape adopts");
+    let tags = state(&mut m)["tags"].as_array().unwrap().clone();
+    assert!(
+        tags[0].get("indexed").is_none(),
+        "no indexed key in, no indexed key out: {:?}",
+        tags[0]
+    );
+}
+
+#[test]
+fn the_tags_screen_paints_the_scanned_rows_in_the_compiled_sidebar() {
+    // The compiled sidebar's row region is the frame's list layout: the
+    // tags screen renders through the SAME donor machinery the sessions
+    // rows use — the donors carry the compiled styling, the real data
+    // carries the content (Alec's call: Figma frames for layout, real
+    // data in the frames). Desktop first; mobile stays state-only (no
+    // compiled list region).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let json = r#"[
+        {"id": "t-1", "name": "Sites", "namespace": "user",
+         "fileCount": 7, "indexed": true,
+         "createdAt": "2026-12-01T10:00:00.000Z",
+         "modifiedAt": "2026-12-02T11:00:00.000Z"},
+        {"id": "t-2", "name": "Empty tag", "namespace": "user",
+         "fileCount": 0, "indexed": false,
+         "createdAt": "2026-12-03T09:00:00.000Z",
+         "modifiedAt": "2026-12-03T09:30:00.000Z"}
+    ]"#
+    .to_string();
+    d.apply_tags_page_data_native(&json)
+        .expect("the action shape adopts");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Sites"),
+        "the tag name paints through the compiled title donor: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Empty tag"),
+        "the second row paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "7"),
+        "the fileCount paints in the compiled stamp slot: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "0"),
+        "an empty tag's 0 paints as data: {texts:?}"
+    );
+
+    // The tags screen owns the row region: the compiled session rows
+    // yield while it is open (the donors mask them exactly as the
+    // sessions data layer does).
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains("Habitat House Residential Drawing")),
+        "the compiled session rows yield the region: {texts:?}"
+    );
+
+    // The indexed flag paints as the row dot: green when indexed, slate
+    // when not (the status-dot palette's language).
+    let dots = status_dot_circles(&nodes);
+    assert_eq!(dots.len(), 2, "one dot per tag row: {dots:?}");
+    let greens = dots
+        .iter()
+        .filter(|dot| dot["fill_rgba"] == serde_json::json!([34, 197, 94, 255]))
+        .count();
+    let slates = dots
+        .iter()
+        .filter(|dot| dot["fill_rgba"] == serde_json::json!([148, 163, 184, 255]))
+        .count();
+    assert_eq!(greens, 1, "the indexed tag paints green: {dots:?}");
+    assert_eq!(slates, 1, "the unindexed tag paints slate: {dots:?}");
+
+    // Home returns: the compiled session rows paint again.
+    tap_menu_option(&mut d, "home-pill", "Home");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("Habitat House Residential Drawing")),
+        "the compiled session rows own the region again: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Sites"),
+        "the tags rows leave with the screen: {texts:?}"
+    );
+}
+
+#[test]
+fn the_tags_screen_is_state_only_on_mobile() {
+    // The mobile compile has no list region (the same constraint the
+    // sessions data layer documents): the rows stay in ui_state, the
+    // painted frame gains no tag content. The one added node is the
+    // menu-selection ring the home-pill selection always paints (a
+    // pre-existing affordance, not tags paint).
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_tags_page_data_native(&tags_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut m, "home-pill", "Tags");
+    let base = mapped_mobile_base();
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let after = composed(&mut m, &base);
+    assert_eq!(
+        after.len(),
+        before.len() + 1,
+        "exactly the selection ring is added, no tags paint"
+    );
+    let texts = node_texts(&after);
+    assert!(
+        !texts.iter().any(|t| t == "Sites" || t == "Empty tag"),
+        "no tag content paints on the mobile compile: {texts:?}"
+    );
+}
+
+#[test]
+fn the_tags_screen_relables_the_region_it_owns() {
+    // While the tags rows own the compiled list region, the section
+    // label reads the section's truth: "Tags" (the donor's own style,
+    // the same weave the greeting rides). Home restores the compiled
+    // label.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().filter(|t| **t == "Tags").count() == 1,
+        "the region label reads Tags while the tags screen owns it: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Past sessions"),
+        "the sessions label yields with its rows: {texts:?}"
+    );
+    tap_menu_option(&mut d, "home-pill", "Home");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Past sessions"),
+        "the compiled label returns with its rows: {texts:?}"
+    );
+}
+
+#[test]
+fn a_tag_row_tap_publishes_the_selected_tag() {
+    // The tags screen's rows answer taps the way the sessions rows do:
+    // the tapped row publishes its selection (index + the tag's id) —
+    // the affordance the detail surface will hang off.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+
+    // The rows control's first row slot (the compiled region's geometry).
+    let rect = d
+        .control_rect("past-rows".to_string())
+        .expect("the rows control exists on desktop");
+    let (x, y, _w, _h) = (rect[0], rect[1], rect[2], rect[3]);
+    let outcome = d.tap(x + 40.0, y + 10.0);
+    assert_eq!(outcome.last_action(), "select-tag-row:0");
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["tag-row"], 0);
+    assert_eq!(
+        s["selectedTagId"], "t-1",
+        "the selection carries the tag's id, not just the slot"
+    );
+
+    // The second row selects its own tag.
+    let row_pitch = 29.0;
+    let outcome = d.tap(x + 40.0, y + 10.0 + row_pitch);
+    assert_eq!(outcome.last_action(), "select-tag-row:1");
+    assert_eq!(state(&mut d)["selectedTagId"], "t-2");
+}
+
+#[test]
+fn the_tags_screen_offers_the_create_affordance_where_react_puts_it() {
+    // The surviving React tags surface puts creation ON the list page
+    // (the CreateTagDialog button beside the title; the pre-removal
+    // inline path died with the file-row UI in Jul 2026). The shell
+    // mirrors that: a "+ New tag" row trails the tags rows in the
+    // compiled region, and tapping it publishes the create intent —
+    // the same contract the row-tap selection uses.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "+ New tag"),
+        "the create affordance paints as the trailing row: {texts:?}"
+    );
+
+    // Tapping the create row (the slot after the last tag) emits the
+    // intent — and opens the name capture (the fourth input context).
+    let rect = d
+        .control_rect("past-rows".to_string())
+        .expect("the rows control exists on desktop");
+    let create_y = rect[1] + 10.0 + 2.0 * 29.0;
+    let outcome = d.tap(rect[0] + 40.0, create_y);
+    assert_eq!(outcome.last_action(), "tag-create-intent");
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["tag-create"], true);
+    assert_eq!(
+        s["tagCreate"]["draft"], "",
+        "the capture opens with the intent"
+    );
+    assert!(
+        s["selectedTagId"].is_null(),
+        "the create intent is not a tag selection"
+    );
+
+    // A dead slot beyond the affordance is a no-op for the REGION — and
+    // with the capture open, any tap (this one included) cancels the
+    // capture first and swallows itself.
+    let outcome = d.tap(rect[0] + 40.0, rect[1] + 10.0 + 4.0 * 29.0);
+    assert_eq!(
+        outcome.last_action(),
+        "tag-create-cancel",
+        "the abandoned capture cancels; the dead slot itself did nothing"
+    );
+    assert!(state(&mut d)["tagCreate"].is_null());
+}
+
+#[test]
+fn tag_detail_adopts_and_opens_the_detail_screen() {
+    // The bridge's getTagDetail(tagId) output rides into the wasm state;
+    // the screen opens when its data lands (the same data-driven
+    // transition the chat surface rides when a conversation paints).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("the list adopts");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+
+    let detail = r#"{
+        "id": "t-1", "name": "Sites", "namespace": "user",
+        "fileCount": 2, "indexed": true,
+        "createdAt": "2026-12-01T10:00:00.000Z",
+        "modifiedAt": "2026-12-02T11:00:00.000Z",
+        "files": [
+            {"id": "f-1", "name": "alpha.pdf", "fileType": "DOCUMENT", "mimeType": "application/pdf"},
+            {"id": "f-2", "name": "zebra.pdf", "fileType": "DOCUMENT", "mimeType": "application/pdf"}
+        ]
+    }"#
+    .to_string();
+    // The realistic flow: the row tap selects the tag, the glue fetches
+    // its detail, and the data lands.
+    let rect = d
+        .control_rect("past-rows".to_string())
+        .expect("the rows control exists on desktop");
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_tag_detail_native(&detail)
+        .expect("the detail adopts");
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "tag-detail",
+        "the detail screen opens when its data lands"
+    );
+    let detail_state = s["tagDetail"].as_object().expect("the detail publishes");
+    assert_eq!(detail_state["name"], "Sites");
+    assert_eq!(detail_state["fileCount"], 2);
+    assert_eq!(detail_state["indexed"], true);
+    let files = detail_state["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0]["name"], "alpha.pdf");
+    assert_eq!(files[0]["mimeType"], "application/pdf");
+    // The row selection stays (the detail is that row's data).
+    assert_eq!(s["selectedTagId"], "t-1");
+}
+
+#[test]
+fn tag_detail_rejects_malformed_envelopes_and_stays_put() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("the list adopts");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    assert!(d.apply_tag_detail_native("{ not json").is_err());
+    assert!(d.apply_tag_detail_native(r#"{"files": 42}"#).is_err());
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "tags", "a rejected detail never navigates");
+    assert!(s["tagDetail"].is_null(), "a rejected detail adopts nothing");
+}
+
+#[test]
+fn home_leaves_the_detail_screen_for_the_chat() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    d.apply_tag_detail_native(
+        r#"{"id":"t-1","name":"Sites","namespace":"user","fileCount":0,"indexed":false,"files":[]}"#,
+    )
+    .expect("adopt");
+    assert_eq!(state(&mut d)["screen"], "tag-detail");
+    tap_menu_option(&mut d, "home-pill", "Home");
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "chat");
+    assert!(
+        s["tagDetail"].is_null(),
+        "leaving the shell's surfaces clears the detail"
+    );
+}
+
+#[test]
+fn the_tags_option_returns_from_the_detail_to_the_list() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    d.apply_tag_detail_native(
+        r#"{"id":"t-1","name":"Sites","namespace":"user","fileCount":0,"indexed":false,"files":[]}"#,
+    )
+    .expect("adopt");
+    assert_eq!(state(&mut d)["screen"], "tag-detail");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "tags",
+        "the Tags destination re-opens the list from the detail"
+    );
+    assert!(
+        s["tagDetail"].is_null(),
+        "the detail clears with the screen"
+    );
+}
+
+#[test]
+fn the_detail_screen_paints_the_tag_and_its_files_in_the_region() {
+    // The detail screen owns the region the way the list does: the
+    // region label weaves the TAG's name, the files render through the
+    // compiled row donors (name in the title slot, the file's type in
+    // the stamp slot), and the list's own rows and create affordance
+    // yield. The compiled session rows stay masked while any tags
+    // surface owns the region.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("the list adopts");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    let rect = d
+        .control_rect("past-rows".to_string())
+        .expect("the rows control exists on desktop");
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_tag_detail_native(
+        r#"{"id":"t-1","name":"Sites","namespace":"user","fileCount":2,"indexed":true,
+            "createdAt":"2026-12-01T10:00:00.000Z","modifiedAt":"2026-12-02T11:00:00.000Z",
+            "files":[
+                {"id":"f-1","name":"alpha.pdf","fileType":"DOCUMENT","mimeType":"application/pdf"},
+                {"id":"f-2","name":"zebra.pdf","fileType":"DOCUMENT","mimeType":"application/pdf"}
+            ]}"#,
+    )
+    .expect("the detail adopts");
+
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Sites"),
+        "the region label reads the tag's name: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Past sessions"),
+        "the compiled label yields with the region: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "alpha.pdf") && texts.iter().any(|t| t == "zebra.pdf"),
+        "the tag's files paint through the row donors: {texts:?}"
+    );
+    assert!(
+        texts.iter().filter(|t| **t == "DOCUMENT").count() == 2,
+        "each file's type paints in the stamp slot: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Empty tag" || t == "+ New tag"),
+        "the list's rows and create affordance yield to the detail: {texts:?}"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains("Habitat House Residential Drawing")),
+        "the compiled session rows stay masked while the detail owns the region: {texts:?}"
+    );
+}
+
+// ── Tags slice 3: the tag-create capture (the fourth input context) ─────────
+// Alec's go: mirror the inline rename — the composer owns the keystrokes
+// while the capture is open, Enter commits (an empty draft cancels, the
+// rename's own rule), and the commit publishes one-shot for the glue's
+// observer (createTag, then the list refetch). A tap anywhere cancels first
+// and swallows the tap, exactly like the rename.
+
+#[test]
+fn the_create_intent_opens_the_name_capture() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    let rect = d
+        .control_rect("past-rows".to_string())
+        .expect("the rows control exists on desktop");
+    d.tap(rect[0] + 40.0, rect[1] + 10.0 + 2.0 * 29.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["focus"], "tag-create",
+        "the capture owns the composer's keystrokes"
+    );
+    assert_eq!(s["tagCreate"]["draft"], "", "the capture starts empty");
+}
+
+#[test]
+fn the_capture_routes_typing_and_enter_commits_one_shot() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    let rect = d
+        .control_rect("past-rows".to_string())
+        .expect("the rows control exists on desktop");
+    d.tap(rect[0] + 40.0, rect[1] + 10.0 + 2.0 * 29.0);
+
+    d.set_text("Sites".to_string());
+    assert_eq!(state(&mut d)["tagCreate"]["draft"], "Sites");
+
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "tag-create-commit");
+    let s = state(&mut d);
+    assert!(
+        s["tagCreate"].is_null(),
+        "the capture closes with the commit"
+    );
+    assert_eq!(
+        s["tagCreateCommitted"], "Sites",
+        "the trimmed name publishes for the glue's observer"
+    );
+    assert_eq!(s["focus"], Value::Null, "the composer releases the field");
+
+    // One-shot semantics: the next submit consumes the commit (the glue
+    // must not create the tag twice).
+    d.submit();
+    assert!(
+        state(&mut d)["tagCreateCommitted"].is_null(),
+        "the commit is one-shot"
+    );
+}
+
+#[test]
+fn an_empty_draft_cancels_the_create() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    let rect = d
+        .control_rect("past-rows".to_string())
+        .expect("the rows control exists on desktop");
+    d.tap(rect[0] + 40.0, rect[1] + 10.0 + 2.0 * 29.0);
+
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "tag-create-cancel",
+        "a blank name never commits — the rename's own rule"
+    );
+    let s = state(&mut d);
+    assert!(s["tagCreate"].is_null());
+    assert!(s["tagCreateCommitted"].is_null());
+    assert_eq!(s["focus"], Value::Null);
+}
+
+#[test]
+fn a_tap_while_creating_cancels_the_capture_first() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_tags_page_data_native(&tags_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    let rect = d
+        .control_rect("past-rows".to_string())
+        .expect("the rows control exists on desktop");
+    d.tap(rect[0] + 40.0, rect[1] + 10.0 + 2.0 * 29.0);
+    d.set_text("Sites".to_string());
+
+    // A tap anywhere while creating: cancel first, swallow the tap (the
+    // same tap must NOT also select a row or open a menu) — an edit
+    // abandoned by tapping away must not trigger anything else.
+    let outcome = d.tap(900.0, 200.0);
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert!(s["tagCreate"].is_null());
+    assert!(s["tagCreateCommitted"].is_null());
+    assert_eq!(s["lastAction"], "tag-create-cancel");
+}
+
 // ── Round 3 (PLT-4026): the visible gaps in the data-landed render ──────────
 //
 // Alec's 9:07p go: the desktop sidebar's relative-time stamps clipped to

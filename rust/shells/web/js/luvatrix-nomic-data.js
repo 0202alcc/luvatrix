@@ -484,6 +484,8 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     row: null,
     rowDelete: null,
     rename: null,
+    tagRow: null,
+    tagCreateCommit: null,
     searchSubmit: null,
     searchRequest: null,
     driveIntegrations: null,
@@ -1262,6 +1264,49 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
           }
         });
       }
+    }
+    // Tags slice 3: a tapped tag row fetches its detail — the detail
+    // screen opens when the data lands (apply_tag_detail drives the
+    // transition).
+    const tagRow = state.selection?.["tag-row"];
+    if (
+      state.screen === "tags" &&
+      tagRow !== undefined &&
+      tagRow !== null &&
+      tagRow !== seen.tagRow
+    ) {
+      seen.tagRow = tagRow;
+      const tagId = state.selectedTagId;
+      if (tagId) {
+        stats().tagDetailFetches = (stats().tagDetailFetches ?? 0) + 1;
+        void fetchTagDetail(tagId, interactions, presentComposed);
+      }
+    }
+    // Tags slice 3: the create capture's one-shot commit — the committed
+    // name creates the tag (namespace 'user', the product surface) and
+    // the list refetches so the new tag paints.
+    if (
+      state.tagCreateCommitted &&
+      state.tagCreateCommitted !== seen.tagCreateCommit
+    ) {
+      seen.tagCreateCommit = state.tagCreateCommitted;
+      stats().tagCreates = (stats().tagCreates ?? 0) + 1;
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions?.createTag) {
+          stats().tagCreatesSkipped = (stats().tagCreatesSkipped ?? 0) + 1;
+          return;
+        }
+        try {
+          await actions.createTag(state.tagCreateCommitted, "user");
+          stats().tagCreatesOk = (stats().tagCreatesOk ?? 0) + 1;
+          void fetchTags(interactions, presentComposed);
+        } catch (error) {
+          console.warn(`create tag via server action failed: ${error}`);
+          stats().errors += 1;
+          void fetchTags(interactions, presentComposed);
+        }
+      })();
     }
     // Round 7: the row menu's Delete intent — v0 delete_agent, then the
     // authoritative refetch repaints (a failed delete keeps the row).
@@ -2338,6 +2383,43 @@ export async function attachNomicData({
   return { stats: () => stats() };
 }
 
+// ── Tags slice 3: the scanned tags list ─────────────────────────────────────
+// The tags surface reads the tags list through the invoker's getTags() (the
+// listTags action — the Indexed badge's source), falling back to the /tags
+// page's server-rendered flight scan (getTagsPageData) on servers without
+// the action yet, and feeds the wasm state's apply_tags_page_data. Writes
+// ride the same invoker (createTag / addFilesToTag / toggleTagIndexed).
+// Soft-degrading like every lane: a missing invoker or a failed scan leaves
+// the painted surface alive.
+export async function fetchTags(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getTags && !actions?.getTagsPageData) {
+      stats().tagsSkipped = (stats().tagsSkipped ?? 0) + 1;
+      return;
+    }
+    let tags = null;
+    if (actions.getTags) {
+      try {
+        tags = await actions.getTags();
+      } catch {
+        // No listTags action on this server yet — the page scan answers.
+      }
+    }
+    if (!tags && actions.getTagsPageData) {
+      tags = await actions.getTagsPageData();
+    }
+    stats().tagsFetches = (stats().tagsFetches ?? 0) + 1;
+    const adopted = interactions.apply_tags_page_data(JSON.stringify(tags));
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`tags scan failed: ${error}`);
+
 // ── Drive slice 1: the drive directory lanes ────────────────────────────────
 // The drive area reads the React explorer's own server actions through the
 // invoker: readBrowserDirectory (the provider's every-navigation read) and,
@@ -3338,6 +3420,33 @@ export async function fetchArchivedWorkflows(interactions, presentComposed) {
     }
   } catch (error) {
     console.warn(`archived workflows fetch failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Tags slice 3: the tag detail lane ───────────────────────────────────────
+// A tapped tag row fetches its detail through the invoker's getTagDetail
+// (the getTag action — the same query shape the React detail page renders)
+// and feeds the wasm state's apply_tag_detail; the detail screen opens
+// when the data lands. Soft-degrading like every lane.
+export async function fetchTagDetail(tagId, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getTagDetail) {
+      stats().tagDetailSkipped = (stats().tagDetailSkipped ?? 0) + 1;
+      return;
+    }
+    const detail = await actions.getTagDetail(tagId);
+    stats().tagDetailFetches = (stats().tagDetailFetches ?? 0) + 1;
+    const adopted = interactions.apply_tag_detail(JSON.stringify(detail));
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`tag detail failed: ${error}`);
     stats().errors += 1;
   }
 }
