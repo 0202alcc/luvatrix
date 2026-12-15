@@ -1542,6 +1542,9 @@ pub struct AppInteractions {
     /// optimistic state first, React's useOptimistic rule).
     settings_email_committed: Option<(String, bool)>,
     settings_onboarding_reset_committed: Option<u64>,
+    /// The Open guide button's one-shot (React's handleOpenGuide: the
+    /// bridge ensures the guide is enabled, then opens it).
+    settings_guide_open_committed: Option<u64>,
     settings_seq: u64,
 }
 
@@ -6097,6 +6100,7 @@ impl AppInteractions {
             settings_usage_breakdown: None,
             settings_email_committed: None,
             settings_onboarding_reset_committed: None,
+            settings_guide_open_committed: None,
             settings_seq: 0,
             pdf: None,
             pdf_scroll: 0.0,
@@ -22082,6 +22086,10 @@ impl AppInteractions {
                 Some(seq) => json!({ "seq": seq }),
                 None => Value::Null,
             },
+            "guideOpenCommitted": match self.settings_guide_open_committed {
+                Some(seq) => json!({ "seq": seq }),
+                None => Value::Null,
+            },
             "profile": self.settings_profile.as_ref().map(|profile| {
                 json!({
                     "name": profile.name,
@@ -22296,10 +22304,25 @@ impl AppInteractions {
         self.toggle_settings_notification(&group)
     }
 
-    /// The onboarding page's Reset progress (the ghost button; the
-    /// confirm dialog opens from it). React disables it at zero progress
-    /// — the disabled button executes nothing.
+    /// The onboarding page's bottom row: the guide sidebar's switch (the
+    /// General page's same setting), the Open guide button (React's
+    /// handleOpenGuide publishes its one-shot; the bridge ensures the
+    /// guide is enabled and opens it), and the Reset progress ghost (the
+    /// confirm dialog opens from it; React disables it at zero progress —
+    /// the disabled button executes nothing).
     fn dispatch_onboarding_tap(&mut self, x: f64, y: f64) -> bool {
+        let hits = |(rx, ry, rw, rh): (f64, f64, f64, f64)| {
+            x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+        };
+        if hits(settings_onboarding_guide_switch_rect()) {
+            return self.toggle_settings_guide_sidebar();
+        }
+        if hits(settings_onboarding_open_guide_rect()) {
+            self.settings_seq += 1;
+            self.settings_guide_open_committed = Some(self.settings_seq);
+            self.last_action = "settings-open-guide-commit".to_string();
+            return true;
+        }
         let enabled = self
             .settings_onboarding
             .as_ref()
@@ -22766,15 +22789,47 @@ fn settings_onboarding_card_rect() -> (f64, f64, f64, f64) {
     )
 }
 
-/// The Reset progress button (the card's bottom row's right end; the Open
-/// guide button and the sidebar switch are follow-ups).
+/// The onboarding card's bottom row (React's card footer: the guide
+/// sidebar's switch on the left, the Reset progress ghost and the Open
+/// guide button on the right).
+fn settings_onboarding_row_y() -> f64 {
+    let (_, cy, _, ch) = settings_onboarding_card_rect();
+    cy + ch - SETTINGS_CARD_PAD - 32.0
+}
+
+/// The Reset progress button (the ghost; left of the Open guide button,
+/// the confirm dialog opens from it). React disables it at zero progress.
 fn settings_onboarding_reset_rect() -> (f64, f64, f64, f64) {
-    let (cx, cy, cw, ch) = settings_onboarding_card_rect();
+    let (cx, _, cw, _) = settings_onboarding_card_rect();
     (
-        cx + cw - SETTINGS_CARD_PAD - 120.0,
-        cy + ch - SETTINGS_CARD_PAD - 32.0,
+        cx + cw - SETTINGS_CARD_PAD - 96.0 - 8.0 - 120.0,
+        settings_onboarding_row_y(),
         120.0,
         32.0,
+    )
+}
+
+/// The Open guide button (the row's right end; React's size-sm default
+/// variant — the primary fill).
+fn settings_onboarding_open_guide_rect() -> (f64, f64, f64, f64) {
+    let (cx, _, cw, _) = settings_onboarding_card_rect();
+    (
+        cx + cw - SETTINGS_CARD_PAD - 96.0,
+        settings_onboarding_row_y(),
+        96.0,
+        32.0,
+    )
+}
+
+/// The guide sidebar's switch (the row's left end; the same state the
+/// General page's switch binds — one setting, two rows).
+fn settings_onboarding_guide_switch_rect() -> (f64, f64, f64, f64) {
+    let (cx, _, _, _) = settings_onboarding_card_rect();
+    (
+        cx + SETTINGS_CARD_PAD,
+        settings_onboarding_row_y() + 6.0,
+        SETTINGS_SWITCH_W,
+        SETTINGS_SWITCH_H,
     )
 }
 
@@ -24320,8 +24375,43 @@ impl AppInteractions {
             0.0,
             z + 3,
         ));
-        // The Reset progress ghost (disabled at zero progress — the
-        // disabled button paints muted and executes nothing).
+        // The bottom row: the guide sidebar's switch (the General page's
+        // same setting), the Reset progress ghost (disabled at zero
+        // progress — the disabled button paints muted and executes
+        // nothing), and the Open guide button (React's default variant —
+        // the primary fill).
+        let (sx, sy, sw, sh) = settings_onboarding_guide_switch_rect();
+        let guide_on = self.settings_guide_sidebar.unwrap_or(true);
+        nodes.push(rounded(
+            sx,
+            sy,
+            sw,
+            sh,
+            sh / 2.0,
+            if guide_on { COLOR_RING } else { COLOR_TRACK },
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        nodes.push(SceneNode::Circle {
+            cx: if guide_on { sx + sw - 11.0 } else { sx + 11.0 },
+            cy: sy + sh / 2.0,
+            radius: 8.0,
+            fill_rgba: COLOR_WHITE,
+            stroke_rgba: Rgba::TRANSPARENT,
+            stroke_width: 0.0,
+            stroke_align: StrokeAlign::Inside,
+            z_index: z + 2,
+        });
+        nodes.push(text_node(
+            "Show guide in sidebar",
+            sx + sw + 10.0,
+            sy + 2.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            None,
+        ));
         let enabled = onboarding.completed_count > 0;
         let (rx, ry, rw, rh) = settings_onboarding_reset_rect();
         nodes.push(rounded(
@@ -24347,6 +24437,28 @@ impl AppInteractions {
             16.0,
             13.0,
             if enabled { COLOR_TEXT } else { COLOR_MUTED },
+            z + 2,
+        ));
+        let (ox, oy, ow, oh) = settings_onboarding_open_guide_rect();
+        nodes.push(rounded(
+            ox,
+            oy,
+            ow,
+            oh,
+            6.0,
+            COLOR_PRIMARY,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        nodes.push(centered_text(
+            "Open guide",
+            ox,
+            oy + 8.0,
+            ow,
+            16.0,
+            13.0,
+            COLOR_WHITE,
             z + 2,
         ));
     }

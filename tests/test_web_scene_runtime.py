@@ -2663,6 +2663,30 @@ def test_data_bridge_carries_the_settings_identity_and_appearance_lanes():
     ), "entering the settings area feeds the identity and appearance state"
 
 
+def test_data_bridge_carries_the_settings_guide_open_lane():
+    """Settings (LPM-14, slice 3): the Open guide button's lane — the
+    one-shot invokes setGettingStartedEnabled when the scanned settings
+    say the guide is disabled (React's handleOpenGuide ensures enabled
+    first, adopting the returned shape), then opens the guide. The shell
+    does not rebuild the onboarding checklist screen (the
+    parity-onboarding lane's surface): the guide opens in a new tab, the
+    pdf-open-full precedent — the shell's session keeps running (grep
+    gate over the shipped source; the behavioral contracts live in the
+    wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"guideOpenCommitted[\s\S]{0,900}setGettingStartedEnabled", bridge
+    ), "the one-shot drives the enable-when-disabled invocation"
+    assert re.search(
+        r"setGettingStartedEnabled[\s\S]{0,200}apply_settings_onboarding", bridge
+    ), "the returned shape re-adopts (the truth lands)"
+    assert re.search(
+        r'globalThis\.open\(\s*"/onboarding"', bridge
+    ), "the guide opens the onboarding route in a new tab"
+
+
 def _settings_dial_name(name: str) -> bool:
     """The settings lane's dial names (the seam gate's scope)."""
     return (

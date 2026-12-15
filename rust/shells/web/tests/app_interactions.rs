@@ -15740,8 +15740,9 @@ fn the_onboarding_reset_flows_through_its_confirmation() {
         onboarding["y"].as_f64().unwrap() + 14.0,
     );
     assert_eq!(state(&mut d)["settings"]["page"], "onboarding");
-    // Reset progress opens the confirmation (React's DialogTrigger).
-    let (rx, ry) = (1736.0 + 60.0, 404.0 + 16.0);
+    // Reset progress opens the confirmation (React's DialogTrigger). The
+    // bottom row's Reset ghost sits left of the Open guide button.
+    let (rx, ry) = (1632.0 + 60.0, 404.0 + 16.0);
     d.tap(rx, ry);
     assert_eq!(
         state(&mut d)["settings"]["resetConfirm"],
@@ -15798,7 +15799,7 @@ fn the_reset_progress_button_is_inert_at_zero_progress() {
         onboarding["x"].as_f64().unwrap() + 10.0,
         onboarding["y"].as_f64().unwrap() + 14.0,
     );
-    d.tap(1736.0 + 60.0, 404.0 + 16.0);
+    d.tap(1632.0 + 60.0, 404.0 + 16.0);
     assert_eq!(
         state(&mut d)["settings"]["resetConfirm"],
         serde_json::json!(false),
@@ -16169,4 +16170,124 @@ fn the_general_guide_sidebar_switch_toggles_and_publishes() {
     let action = d.tap(1820.0 + 18.0, 464.0 + 10.0).last_action();
     assert_eq!(action, "settings-guide-sidebar:true");
     assert_eq!(state(&mut d)["settings"]["guideSidebar"], true);
+}
+
+#[test]
+fn the_onboarding_bottom_row_binds_the_guide_switch_and_the_open_guide() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let onboarding = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "onboarding")
+        .unwrap()
+        .clone();
+    d.tap(
+        onboarding["x"].as_f64().unwrap() + 10.0,
+        onboarding["y"].as_f64().unwrap() + 14.0,
+    );
+    d.apply_settings_onboarding_native(
+        r#"{"enabled": false, "isComplete": false, "completedCount": 3, "totalTasks": 7}"#,
+    )
+    .expect("the onboarding settings adopt");
+    // The bottom row's switch binds the SAME state the General page's
+    // switch does (React: one localStorage key, two rows).
+    assert_eq!(
+        state(&mut d)["settings"]["guideSidebar"],
+        true,
+        "the switch paints ON before a boot feed lands (the default)"
+    );
+    let action = d.tap(574.0 + 18.0, 410.0 + 10.0).last_action();
+    assert_eq!(action, "settings-guide-sidebar:false");
+    assert_eq!(state(&mut d)["settings"]["guideSidebar"], false);
+    // The Open guide button (React's handleOpenGuide: it ensures the
+    // guide is enabled, then opens the guide) publishes its one-shot.
+    let before = state(&mut d)["settings"]["guideOpenCommitted"].clone();
+    assert!(before.is_null(), "no guide-open one-shot before the tap");
+    let action = d.tap(1760.0 + 48.0, 404.0 + 16.0).last_action();
+    assert_eq!(action, "settings-open-guide-commit");
+    let committed = state(&mut d)["settings"]["guideOpenCommitted"].clone();
+    assert!(
+        committed["seq"].is_u64(),
+        "the one-shot carries its sequence"
+    );
+}
+
+#[test]
+fn the_onboarding_bottom_row_paints_the_new_affordances() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    d.apply_settings_onboarding_native(
+        r#"{"enabled": true, "isComplete": false, "completedCount": 3, "totalTasks": 7}"#,
+    )
+    .expect("the onboarding settings adopt");
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let onboarding = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "onboarding")
+        .unwrap()
+        .clone();
+    d.tap(
+        onboarding["x"].as_f64().unwrap() + 10.0,
+        onboarding["y"].as_f64().unwrap() + 14.0,
+    );
+    let composed = d.compose(representative_desktop_base()).unwrap();
+    let scene: Value = serde_json::from_str(&composed).expect("the scene parses");
+    let texts: Vec<&str> = scene["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|node| node["text"].as_str())
+        .collect();
+    assert!(
+        texts.contains(&"Show guide in sidebar"),
+        "the bottom row's switch label paints"
+    );
+    assert!(
+        texts.contains(&"Open guide"),
+        "the Open guide button paints"
+    );
+    assert!(
+        texts.contains(&"Reset progress"),
+        "the Reset progress ghost keeps its row"
+    );
+}
+
+#[test]
+fn the_onboarding_reset_and_open_guide_keep_their_row_after_the_layout() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let onboarding = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "onboarding")
+        .unwrap()
+        .clone();
+    d.tap(
+        onboarding["x"].as_f64().unwrap() + 10.0,
+        onboarding["y"].as_f64().unwrap() + 14.0,
+    );
+    d.apply_settings_onboarding_native(
+        r#"{"enabled": true, "isComplete": false, "completedCount": 3, "totalTasks": 7}"#,
+    )
+    .expect("the onboarding settings adopt");
+    // The Reset progress ghost sits left of the Open guide button; the
+    // confirm dialog still opens from it and commits through it.
+    let action = d.tap(1632.0 + 60.0, 404.0 + 16.0).last_action();
+    assert_eq!(action, "settings-reset-open");
+    // The dialog's Reset button commits (the modal routes first): the
+    // footer's right button (Cancel sits left of it).
+    let s = state(&mut d);
+    assert_eq!(s["settings"]["resetConfirm"], true);
+    let action = d.tap(1086.0 + 42.0, 572.0 + 16.0).last_action();
+    assert_eq!(action, "settings-reset-commit");
 }

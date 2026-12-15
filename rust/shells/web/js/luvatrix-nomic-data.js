@@ -515,6 +515,7 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     settingsTheme: null,
     settingsGuideSidebar: null,
     settingsLogOut: null,
+    settingsGuideOpen: null,
     driveNav: null,
     driveMenu: null,
     driveRename: null,
@@ -2197,6 +2198,38 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     if (lastAction.startsWith("settings-log-out:") && lastAction !== seen.settingsLogOut) {
       seen.settingsLogOut = lastAction;
       void signOut();
+    }
+
+    // The onboarding page's Open guide: the one-shot ensures the guide is
+    // enabled (React's handleOpenGuide invokes setGettingStartedEnabled
+    // when the scanned settings say disabled, adopting the returned
+    // shape), then opens the guide. The shell does not rebuild the
+    // onboarding checklist screen (the parity-onboarding lane's surface):
+    // the guide opens in a new tab, the pdf-open-full precedent — the
+    // shell's session keeps running behind it.
+    const guideOpen = state.settings?.guideOpenCommitted;
+    if (guideOpen && guideOpen !== seen.settingsGuideOpen) {
+      seen.settingsGuideOpen = JSON.stringify(guideOpen);
+      stats().settingsGuideOpens = (stats().settingsGuideOpens ?? 0) + 1;
+      (async () => {
+        const actions = await loadServerActions();
+        const enabled = readState()?.settings?.onboarding?.enabled;
+        if (!enabled && actions) {
+          try {
+            const next = await actions.invoke("setGettingStartedEnabled", {
+              enabled: true,
+            });
+            interactions.apply_settings_onboarding(JSON.stringify(next));
+            stats().settingsGuideEnables =
+              (stats().settingsGuideEnables ?? 0) + 1;
+            await presentComposed();
+          } catch (error) {
+            console.warn(`enable getting started via invoker failed: ${error}`);
+            stats().errors += 1;
+          }
+        }
+        globalThis.open("/onboarding", "_blank", "noopener");
+      })();
     }
 
     // A pending followup flushes the moment the turn ends.
