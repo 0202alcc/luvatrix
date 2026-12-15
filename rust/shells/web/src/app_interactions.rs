@@ -5521,6 +5521,50 @@ impl AppInteractions {
         self.apply_archived_workflows_page_data_core(&workflows_json, now_ms)
             .map_err(|err| JsValue::from_str(&err))
     }
+
+    /// Adopt the overview page's scanned six cards (the bridge's
+    /// getNomicSettingsOverview output). Returns 1 when the page's data
+    /// adopted (the bridge re-presents); a malformed envelope adopts
+    /// nothing and errors.
+    pub fn apply_settings_overview(&mut self, json: String) -> Result<u32, JsValue> {
+        self.apply_settings_overview_core(&json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the notifications page's scanned rows. Returns the rows
+    /// adopted; rows outside the schema's groups stay in the published
+    /// shape (the shell's bounds drop them from the paint and the
+    /// toggles, the wire tests' rule).
+    pub fn apply_settings_notifications(&mut self, json: String) -> Result<u32, JsValue> {
+        self.apply_settings_notifications_core(&json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the onboarding page's scanned settings.
+    pub fn apply_settings_onboarding(&mut self, json: String) -> Result<u32, JsValue> {
+        self.apply_settings_onboarding_core(&json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the MCP page's scanned catalog (the raw plugin rows; an
+    /// empty list IS a list).
+    pub fn apply_settings_mcp_catalog(&mut self, json: String) -> Result<u32, JsValue> {
+        self.apply_settings_mcp_catalog_core(&json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the integrations page's branch (the org rows or the sandbox
+    /// upsell's marker).
+    pub fn apply_settings_integrations(&mut self, json: String) -> Result<u32, JsValue> {
+        self.apply_settings_integrations_core(&json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the usage page's scanned window.
+    pub fn apply_settings_usage(&mut self, json: String) -> Result<u32, JsValue> {
+        self.apply_settings_usage_core(&json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
 }
 impl AppInteractions {
     /// The portable core behind the wasm constructor (String errors, so
@@ -21484,15 +21528,6 @@ impl AppInteractions {
         true
     }
 
-    /// Adopt the overview page's scanned six cards (the bridge's
-    /// getNomicSettingsOverview output). Returns 1 when the page's data
-    /// adopted (the bridge re-presents); a malformed envelope adopts
-    /// nothing and errors.
-    pub fn apply_settings_overview(&mut self, json: String) -> Result<u32, JsValue> {
-        self.apply_settings_overview_core(&json)
-            .map_err(|err| JsValue::from_str(&err))
-    }
-
     /// The portable core behind `apply_settings_overview` (String errors),
     /// the native tests' entry.
     pub fn apply_settings_overview_native(&mut self, json: &str) -> Result<u32, String> {
@@ -21558,15 +21593,6 @@ impl AppInteractions {
         Ok(1)
     }
 
-    /// Adopt the notifications page's scanned rows. Returns the rows
-    /// adopted; rows outside the schema's groups stay in the published
-    /// shape (the shell's bounds drop them from the paint and the
-    /// toggles, the wire tests' rule).
-    pub fn apply_settings_notifications(&mut self, json: String) -> Result<u32, JsValue> {
-        self.apply_settings_notifications_core(&json)
-            .map_err(|err| JsValue::from_str(&err))
-    }
-
     pub fn apply_settings_notifications_native(&mut self, json: &str) -> Result<u32, String> {
         self.apply_settings_notifications_core(json)
     }
@@ -21591,12 +21617,6 @@ impl AppInteractions {
         Ok(count)
     }
 
-    /// Adopt the onboarding page's scanned settings.
-    pub fn apply_settings_onboarding(&mut self, json: String) -> Result<u32, JsValue> {
-        self.apply_settings_onboarding_core(&json)
-            .map_err(|err| JsValue::from_str(&err))
-    }
-
     pub fn apply_settings_onboarding_native(&mut self, json: &str) -> Result<u32, String> {
         self.apply_settings_onboarding_core(json)
     }
@@ -21619,13 +21639,6 @@ impl AppInteractions {
         Ok(1)
     }
 
-    /// Adopt the MCP page's scanned catalog (the raw plugin rows; an
-    /// empty list IS a list).
-    pub fn apply_settings_mcp_catalog(&mut self, json: String) -> Result<u32, JsValue> {
-        self.apply_settings_mcp_catalog_core(&json)
-            .map_err(|err| JsValue::from_str(&err))
-    }
-
     pub fn apply_settings_mcp_catalog_native(&mut self, json: &str) -> Result<u32, String> {
         self.apply_settings_mcp_catalog_core(json)
     }
@@ -21640,13 +21653,6 @@ impl AppInteractions {
         let count = rows.len() as u32;
         self.settings_mcp_plugins = Some(rows);
         Ok(count)
-    }
-
-    /// Adopt the integrations page's branch (the org rows or the sandbox
-    /// upsell's marker).
-    pub fn apply_settings_integrations(&mut self, json: String) -> Result<u32, JsValue> {
-        self.apply_settings_integrations_core(&json)
-            .map_err(|err| JsValue::from_str(&err))
     }
 
     pub fn apply_settings_integrations_native(&mut self, json: &str) -> Result<u32, String> {
@@ -21677,12 +21683,6 @@ impl AppInteractions {
         let count = rows.len() as u32;
         self.settings_integrations = Some(SettingsIntegrations { sandbox, rows });
         Ok(count)
-    }
-
-    /// Adopt the usage page's scanned window.
-    pub fn apply_settings_usage(&mut self, json: String) -> Result<u32, JsValue> {
-        self.apply_settings_usage_core(&json)
-            .map_err(|err| JsValue::from_str(&err))
     }
 
     pub fn apply_settings_usage_native(&mut self, json: &str) -> Result<u32, String> {

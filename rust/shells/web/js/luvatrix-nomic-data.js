@@ -506,6 +506,12 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     workflowDelete: null,
     workflowsArchivedView: null,
     workflowUnarchive: null,
+    // Settings parity's keys (LPM-14):
+    settingsScreen: null,
+    settingsPage: null,
+    settingsUsagePreset: null,
+    settingsEmailCommit: null,
+    settingsResetCommit: null,
     driveNav: null,
     driveMenu: null,
     driveRename: null,
@@ -2048,6 +2054,102 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
       })();
     }
 
+    // Settings parity: entering the settings area fetches the open page's
+    // scan (the fresh truth on every entry, like the projects list); the
+    // page switches fetch their pages (React's per-route data). Leaving
+    // resets the watches so a return refetches too.
+    if (state.screen === "settings" && seen.settingsScreen !== "settings") {
+      seen.settingsScreen = "settings";
+      seen.settingsPage = null;
+      seen.settingsUsagePreset = null;
+      void fetchSettingsPage(
+        String(state.settings?.page ?? "overview"),
+        interactions,
+        presentComposed,
+      );
+    } else if (
+      state.screen !== "settings" &&
+      seen.settingsScreen !== null
+    ) {
+      seen.settingsScreen = null;
+      seen.settingsPage = null;
+      seen.settingsUsagePreset = null;
+    }
+    // The rail's page switch (and the overview cards' route links) refetch
+    // the destination page's scan.
+    if (
+      state.screen === "settings" &&
+      lastAction.startsWith("settings-page:") &&
+      lastAction !== seen.settingsPage
+    ) {
+      seen.settingsPage = lastAction;
+      void fetchSettingsPage(
+        lastAction.slice("settings-page:".length),
+        interactions,
+        presentComposed,
+      );
+    }
+    // The usage preset chip republishes the preset first (the wasm state's
+    // optimistic ?range=) and the refetch rides it.
+    if (
+      state.screen === "settings" &&
+      lastAction.startsWith("settings-usage-preset:") &&
+      lastAction !== seen.settingsUsagePreset
+    ) {
+      seen.settingsUsagePreset = lastAction;
+      void fetchSettingsPage("usage", interactions, presentComposed);
+    }
+    // The email preference's optimistic flip commits: the one-shot invokes
+    // setEmailPreference and the refetch's truth lands after (React's
+    // optimistic + revert shape — a failed write still refetches).
+    const emailCommit = state.settings?.emailCommitted;
+    if (emailCommit && emailCommit !== seen.settingsEmailCommit) {
+      seen.settingsEmailCommit = JSON.stringify(emailCommit);
+      stats().settingsEmailWrites = (stats().settingsEmailWrites ?? 0) + 1;
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions) {
+          stats().settingsEmailSkipped = (stats().settingsEmailSkipped ?? 0) + 1;
+          return;
+        }
+        try {
+          await actions.invoke("setEmailPreference", {
+            group: emailCommit.group,
+            enabled: emailCommit.enabled,
+          });
+          stats().settingsEmailOk = (stats().settingsEmailOk ?? 0) + 1;
+        } catch (error) {
+          console.warn(`set email preference via invoker failed: ${error}`);
+          stats().errors += 1;
+        }
+        void fetchSettingsPage("notifications", interactions, presentComposed);
+      })();
+    }
+    // The confirmed reset commits: the one-shot invokes
+    // resetGettingStartedProgress and the returned shape is the truth the
+    // page adopts (React's handleReset sets settings from the action).
+    const resetCommit = state.settings?.onboardingResetCommitted;
+    if (resetCommit && resetCommit !== seen.settingsResetCommit) {
+      seen.settingsResetCommit = JSON.stringify(resetCommit);
+      stats().settingsResets = (stats().settingsResets ?? 0) + 1;
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions) {
+          stats().settingsResetSkipped = (stats().settingsResetSkipped ?? 0) + 1;
+          return;
+        }
+        try {
+          const next = await actions.invoke("resetGettingStartedProgress", {});
+          interactions.apply_settings_onboarding(JSON.stringify(next));
+          stats().settingsResetOk = (stats().settingsResetOk ?? 0) + 1;
+          await presentComposed();
+        } catch (error) {
+          console.warn(`reset getting started via invoker failed: ${error}`);
+          stats().errors += 1;
+        }
+      })();
+    }
+
     // A pending followup flushes the moment the turn ends.
     const live =
       state.sessionStatus === "waiting" ||
@@ -2055,6 +2157,89 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
       state.sessionStatus === "awaiting_tool";
     if (!live) flushPendingFollowup();
   }, 200);
+}
+
+// ── Settings parity: the /settings pages' wiring (LPM-14) ───────────────────
+// The settings area reads its drive-next page scans through the invoker
+// (getNomicSettingsOverview / getNomicNotificationPreferences /
+// getNomicOnboardingSettings / getNomicMcpCatalog / getNomicIntegrationsPage
+// / getNomicUsagePage) and feeds the wasm state's apply_settings_* dials;
+// the write lanes invoke setEmailPreference / resetGettingStartedProgress
+// (the one-shot observables' consumers). Soft-degrading like every lane: a
+// missing invoker or a failed scan leaves the painted surface alive.
+const SETTINGS_PAGE_ACTIONS = {
+  overview: "getNomicSettingsOverview",
+  notifications: "getNomicNotificationPreferences",
+  onboarding: "getNomicOnboardingSettings",
+  mcps: "getNomicMcpCatalog",
+  integrations: "getNomicIntegrationsPage",
+  usage: "getNomicUsagePage",
+};
+
+export async function fetchSettingsPage(page, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  const action = SETTINGS_PAGE_ACTIONS[page];
+  if (!action) return;
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.[action]) {
+      stats().settingsSkipped = (stats().settingsSkipped ?? 0) + 1;
+      return;
+    }
+    let data;
+    if (page === "usage") {
+      // The preset rides the scan's URL (?range=) exactly as React's own
+      // links do — the wasm state's optimistic preset is the source.
+      let preset = "30d";
+      try {
+        preset =
+          JSON.parse(interactions.ui_state_json()).settings?.usage?.preset ||
+          "30d";
+      } catch {
+        // The state read never blocks the scan (the default answers).
+      }
+      data = await actions.getNomicUsagePage(preset);
+    } else if (page === "overview") {
+      data = await actions.getNomicSettingsOverview();
+    } else if (page === "notifications") {
+      data = await actions.getNomicNotificationPreferences();
+    } else if (page === "onboarding") {
+      data = await actions.getNomicOnboardingSettings();
+    } else if (page === "mcps") {
+      data = await actions.getNomicMcpCatalog();
+    } else {
+      data = await actions.getNomicIntegrationsPage();
+    }
+    if (data == null) {
+      stats().settingsSkipped = (stats().settingsSkipped ?? 0) + 1;
+      return;
+    }
+    stats().settingsFetches = (stats().settingsFetches ?? 0) + 1;
+    // The dials name themselves literally (the seam gate reads the call
+    // sites) — each page's scan adopts through its own dial.
+    let adopted = 0;
+    if (page === "overview") {
+      adopted = interactions.apply_settings_overview(JSON.stringify(data));
+    } else if (page === "notifications") {
+      adopted = interactions.apply_settings_notifications(JSON.stringify(data));
+    } else if (page === "onboarding") {
+      adopted = interactions.apply_settings_onboarding(JSON.stringify(data));
+    } else if (page === "mcps") {
+      adopted = interactions.apply_settings_mcp_catalog(JSON.stringify(data));
+    } else if (page === "integrations") {
+      adopted = interactions.apply_settings_integrations(JSON.stringify(data));
+    } else {
+      adopted = interactions.apply_settings_usage(JSON.stringify(data));
+    }
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`settings scan failed: ${error}`);
+    stats().errors += 1;
+  }
 }
 
 // ── Global-search parity: the /search page's reads ──────────────────────────
