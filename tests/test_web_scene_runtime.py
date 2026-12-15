@@ -1653,3 +1653,19 @@ def test_data_bridge_carries_the_upload_progress_lane():
     assert re.search(
         r"end_drive_uploads\(", bridge
     ), "the last completion ends the card"
+
+
+def test_app_interactions_glue_forwards_the_capture_arrows():
+    """Drive slice 10: the glue forwards the arrow keys to the wasm state
+    while a drive capture owns the input (the invite combobox's keyboard
+    nav) — the forward rides the published context, not a new capability
+    (grep gate over the shipped source)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"move_invite_cursor", glue
+    ), "the arrows dial the cursor mover"
+    assert re.search(
+        r"ArrowDown|ArrowUp", glue
+    ), "the arrow keys forward"

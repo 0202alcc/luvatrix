@@ -5859,3 +5859,82 @@ fn the_upload_progress_card_paints_the_files_and_their_percents() {
         "the progress card leaves when the uploads end: {texts:?}"
     );
 }
+
+// ── Drive slice 10: the invite typeahead's keyboard nav (React's
+// combobox) ──────────────────────────────────────────────────────────────────
+// React's combobox: ArrowDown/ArrowUp move the highlighted row, Enter
+// selects the highlighted one. The shell: while the invite capture is open
+// with matches, the arrows move the highlighted cursor (the glue forwards
+// them — the capture owns the input), Enter fills the HIGHLIGHTED email.
+
+#[test]
+fn the_typeaheads_arrows_move_the_highlight_and_enter_selects_it() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let permissions = options
+        .iter()
+        .find(|o| o["label"] == "Permissions")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        permissions["x"].as_f64().unwrap() + permissions["width"].as_f64().unwrap() / 2.0,
+        permissions["y"].as_f64().unwrap() + permissions["height"].as_f64().unwrap() / 2.0,
+    );
+    d.apply_sharing_info_native(&sharing_info())
+        .expect("the info adopts");
+    let slots = state(&mut d)["driveSharePage"].as_array().unwrap().clone();
+    let add_slot = slots.iter().position(|row| row == "Add people").unwrap();
+    let (ax, ay) = row_point(&d, add_slot);
+    d.tap(ax, ay);
+    d.insert_text("and".to_string());
+    d.apply_invite_suggestions_native(
+        r#"[
+            {"id": "u-2", "name": "Andriy", "email": "andriy@nomic.ai", "image": null},
+            {"id": "u-4", "name": "Noor", "email": "noor@nomic.ai", "image": null}
+        ]"#,
+    )
+    .expect("the matches adopt");
+    // No highlight until an arrow moves (React's initial state).
+    assert!(state(&mut d)["driveShare"]["inviteCursor"].is_null());
+    // ArrowDown highlights the first, then the second.
+    d.move_invite_cursor_native(1);
+    assert_eq!(state(&mut d)["driveShare"]["inviteCursor"], 0);
+    d.move_invite_cursor_native(1);
+    assert_eq!(state(&mut d)["driveShare"]["inviteCursor"], 1);
+    // Enter FILLS the draft with the highlighted email (React's
+    // combobox: the selection sets the input; the invite fires on the
+    // confirm).
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveShare"]["invite"], "noor@nomic.ai",
+        "Enter selects the highlighted match into the draft (React's combobox)"
+    );
+    assert!(s["driveShare"]["suggestions"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    // The second Enter commits the filled draft (the invite).
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(s["shareInviteCommitted"]["email"], "noor@nomic.ai");
+    // The arrows clamp at the ends (a second ArrowUp from the top stays).
+    d.insert_text("a".to_string());
+    d.apply_invite_suggestions_native(
+        r#"[{"id": "u-2", "name": "Andriy", "email": "andriy@nomic.ai", "image": null}]"#,
+    )
+    .expect("the matches adopt");
+    d.move_invite_cursor_native(-1);
+    assert_eq!(state(&mut d)["driveShare"]["inviteCursor"], 0);
+    d.move_invite_cursor_native(-1);
+    assert_eq!(state(&mut d)["driveShare"]["inviteCursor"], 0, "clamped");
+}

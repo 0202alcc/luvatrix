@@ -529,6 +529,9 @@ struct SharePanel {
     /// The typeahead's matches (the bridge's searchOrganizationPeople
     /// output) — cleared once the draft carries the chosen email.
     suggestions: Vec<SharePerson>,
+    /// The keyboard highlight (React's combobox cursor) — None until an
+    /// arrow moves it.
+    invite_cursor: Option<usize>,
     invite_access: &'static str,
     pending_org: Option<&'static str>,
     read_seq: u64,
@@ -1248,6 +1251,23 @@ impl AppInteractions {
         // same way — the commit (an empty draft cancels), the one-shot
         // observable carrying the email and the access level.
         self.share_invite_committed.take();
+        if let Some(panel) = self.share_panel.as_mut() {
+            // React's combobox: Enter selects the HIGHLIGHTED match when
+            // the arrows moved; otherwise the typed draft commits.
+            let highlighted = panel
+                .invite_cursor
+                .and_then(|cursor| panel.suggestions.get(cursor))
+                .map(|person| person.email.clone());
+            if let Some(email) = highlighted {
+                // React's combobox: the selection FILLS the input (the
+                // invite itself fires on the confirm).
+                panel.invite = Some(email);
+                panel.invite_cursor = None;
+                panel.suggestions.clear();
+                self.last_action = "drive-share-invite-pick".to_string();
+                return self.outcome(1);
+            }
+        }
         if let Some(draft) = self
             .share_panel
             .as_mut()
@@ -2589,6 +2609,27 @@ impl AppInteractions {
         had
     }
 
+    /// Move the invite typeahead's keyboard highlight (the glue forwards
+    /// the arrows while the capture owns the input). Positive is down;
+    /// the position clamps at the ends.
+    pub fn move_invite_cursor(&mut self, delta: i64) -> bool {
+        let Some(panel) = self.share_panel.as_mut() else {
+            return false;
+        };
+        if panel.suggestions.is_empty() {
+            return false;
+        }
+        let count = panel.suggestions.len() as i64;
+        let next = match panel.invite_cursor {
+            Some(current) => (current as i64 + delta).clamp(0, count - 1) as usize,
+            None if delta > 0 => 0,
+            None => (count - 1) as usize,
+        };
+        let changed = panel.invite_cursor != Some(next);
+        panel.invite_cursor = Some(next);
+        changed
+    }
+
     /// Adopt the invite typeahead's matches (the bridge's
     /// `searchOrganizationPeople()` output). Returns the number of
     /// matches adopted; a malformed envelope adopts nothing and errors.
@@ -2632,6 +2673,11 @@ impl AppInteractions {
     /// The progress setter, for the native test surface.
     pub fn set_drive_upload_progress_native(&mut self, name: &str, percent: u32) -> bool {
         self.set_drive_upload_progress(name.to_string(), percent)
+    }
+
+    /// The cursor mover, for the native test surface.
+    pub fn move_invite_cursor_native(&mut self, delta: i64) -> bool {
+        self.move_invite_cursor(delta)
     }
 
     /// The typeahead parse with plain error text, for the native
@@ -3235,6 +3281,7 @@ impl AppInteractions {
         let count = people.len() as u32;
         if let Some(panel) = self.share_panel.as_mut() {
             panel.suggestions = people;
+            panel.invite_cursor = None;
         }
         Ok(count)
     }
@@ -3599,6 +3646,7 @@ impl AppInteractions {
             info: None,
             invite: None,
             suggestions: Vec::new(),
+            invite_cursor: None,
             invite_access: "view",
             pending_org: None,
             read_seq: self.share_seq,
@@ -5271,6 +5319,9 @@ impl AppInteractions {
         }
         if let Some(draft) = &panel.invite {
             json["invite"] = Value::from(draft.clone());
+        }
+        if let Some(cursor) = panel.invite_cursor {
+            json["inviteCursor"] = Value::from(cursor);
         }
         json["suggestions"] = Value::from(
             panel

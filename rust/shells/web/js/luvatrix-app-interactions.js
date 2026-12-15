@@ -224,6 +224,22 @@ export function attachAppInteractions(env) {
     presentComposed();
   });
   input.addEventListener("keydown", (event) => {
+    // Drive slice 10: while a drive capture owns the input (the invite
+    // combobox's keyboard nav), the arrows dial the wasm state's cursor
+    // mover and never reach the text.
+    const driveState = globalThis[STATE_KEY];
+    if (
+      driveState?.driveShare?.invite != null &&
+      (event.key === "ArrowDown" || event.key === "ArrowUp")
+    ) {
+      event.preventDefault();
+      interactions.move_invite_cursor(event.key === "ArrowDown" ? 1 : -1);
+      const state = JSON.parse(interactions.ui_state_json());
+      globalThis[STATE_KEY] = state;
+      input.value = state.driveShare.invite || "";
+      presentComposed();
+      return;
+    }
     if (event.key === "Enter") {
       event.preventDefault();
       const outcome = interactions.submit();
