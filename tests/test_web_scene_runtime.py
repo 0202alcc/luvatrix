@@ -2014,6 +2014,59 @@ def test_data_bridge_carries_the_admin_overview_lane():
     ), "entering the admin screen drives the fetch"
 
 
+def test_admin_dials_live_in_the_wasm_bindgen_impl():
+    """Admin parity (LPM-15): the admin lanes' bridge dials live inside
+    the single `#[wasm_bindgen] impl AppInteractions` block — the
+    generated glue exports only that block's pub fns, so a dial placed
+    in a plain impl block ships uncallable and the lane dies in the
+    browser with every test green (the 17-dial wound class; this is the
+    admin lane's slice of Drive #456's canonical dial gate)."""
+    source = (
+        ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+    openings = [
+        match.start()
+        for match in re.finditer(
+            r"#\[wasm_bindgen\]\s*impl AppInteractions \{", source
+        )
+    ]
+    assert openings, "the wasm_bindgen impl block exists"
+    start = source.index("{", openings[0])
+    depth = 0
+    end = None
+    for index in range(start, len(source)):
+        if source[index] == "{":
+            depth += 1
+        elif source[index] == "}":
+            depth -= 1
+            if depth == 0:
+                end = index
+                break
+    assert end is not None, "the wasm_bindgen impl block closes"
+    block = source[start:end]
+    dials = sorted(
+        set(
+            re.findall(
+                r"interactions\.(\w+)(?:\(|\?\.\()",
+                (
+                    ROOT
+                    / "rust"
+                    / "shells"
+                    / "web"
+                    / "js"
+                    / "luvatrix-nomic-data.js"
+                ).read_text(encoding="utf-8"),
+            )
+        )
+    )
+    admin_dials = [dial for dial in dials if "admin" in dial]
+    assert admin_dials, "the shipped JS dials the admin lane"
+    for dial in admin_dials:
+        assert re.search(
+            rf"pub fn {dial}\(", block
+        ), f"the {dial} dial lives in the wasm_bindgen impl"
+
+
 def test_data_bridge_carries_the_project_create_lane():
     """Projects slice 1: the create lane — the one-shot
     projectCreateCommitted name invokes the already-bridged createProject

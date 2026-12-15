@@ -15442,6 +15442,35 @@ fn the_zoom_edit_ride_escape_and_blur_like_the_page_field() {
 // admin surface is React-derived (the compiled Figma snapshot carries no
 // admin frame — the call is documented per screen in the PR body).
 
+/// The painted admin page bodies' key geometry — the skeletons' and the
+/// zero-data bodies' structural rects (the shell's admin paint derives
+/// the same numbers; the tests pin the shapes through them).
+const ADMIN_MEMBERS_BAND: (f64, f64, f64, f64) = (596.0, 224.0, 1240.0, 56.0);
+const ADMIN_MEMBERS_CARD: (f64, f64, f64, f64) = (596.0, 292.0, 1240.0, 404.0);
+const ADMIN_TABLE_CARD: (f64, f64, f64, f64) = (596.0, 224.0, 1240.0, 444.0);
+const ADMIN_WORKFLOWS_TABLE: (f64, f64, f64, f64) = (596.0, 292.0, 1240.0, 444.0);
+const ADMIN_STATS_BAND: (f64, f64, f64, f64) = (596.0, 224.0, 1240.0, 52.0);
+const ADMIN_USAGE_SUMMARY: (f64, f64, f64, f64) = (596.0, 224.0, 612.0, 150.0);
+const ADMIN_USAGE_CHART: (f64, f64, f64, f64) = (596.0, 390.0, 1240.0, 420.0);
+const ADMIN_BILLING_CARD: (f64, f64, f64, f64) = (596.0, 304.0, 1240.0, 384.0);
+const ADMIN_ANALYTICS_CHART: (f64, f64, f64, f64) = (596.0, 276.0, 1240.0, 520.0);
+const ADMIN_OUTCOMES_CARD: (f64, f64, f64, f64) = (596.0, 276.0, 1240.0, 400.0);
+const ADMIN_PROJECTS_BLOCK: (f64, f64, f64, f64) = (596.0, 224.0, 1240.0, 64.0);
+const ADMIN_SETTINGS_CARD: (f64, f64, f64, f64) = (870.0, 224.0, 966.0, 420.0);
+
+/// Whether the composed nodes paint a rect (rounded or plain) at the
+/// exact rect.
+fn rect_at(nodes: &[Value], rect: (f64, f64, f64, f64)) -> bool {
+    let (x, y, w, h) = rect;
+    nodes.iter().any(|n| {
+        (n["type"] == "rounded_rect" || n["type"] == "rect")
+            && n["x"].as_f64() == Some(x)
+            && n["y"].as_f64() == Some(y)
+            && n["width"].as_f64() == Some(w)
+            && n["height"].as_f64() == Some(h)
+    })
+}
+
 /// The admin Overview's server-rendered page data — the shape
 /// extractAdminOverviewPageData scans out of /admin's flight stream (the
 /// invoker lane's contract): the setup steps, the usage-limit metrics, the
@@ -15625,23 +15654,387 @@ fn the_admin_setup_step_expands_and_collapses() {
 }
 
 #[test]
-fn the_admin_nav_rows_publish_intents() {
+fn the_admin_nav_rows_navigate_to_their_pages() {
     let mut d = desktop();
     register_test_font(&mut d);
     tap_menu_option(&mut d, "home-pill", "Admin");
     d.apply_admin_overview_data_native(&admin_overview_envelope())
         .expect("the overview adopts");
     // The Members row (the Manage group's first row): React navigates to
-    // /admin/members; the shell's unbuilt pages publish the nav intent
-    // and keep the surface (the projects row-tap precedent).
+    // /admin/members, and the page paints its title with its
+    // while-streaming body (the server-component data has no shell lane
+    // yet — the painted body is the data-pending state, never invented
+    // rows).
     let action = d.tap(380.0, 214.0).last_action();
-    assert_eq!(action, "admin-nav-intent:members");
-    assert_eq!(state(&mut d)["screen"], Value::String("admin".to_string()));
-    // The Overview row navigates the built page (no intent; the surface
-    // stays the overview). The Overview row paints at y 90..118 (the
-    // groups' top + the first group's label).
+    assert_eq!(action, "admin-nav:members");
+    let s = state(&mut d);
+    assert_eq!(s["screen"], Value::String("admin".to_string()));
+    assert_eq!(s["admin"]["nav"], Value::String("members".to_string()));
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Members"),
+        "the members page paints its title"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Organization setup"),
+        "the overview's cards yield on the members page"
+    );
+    // The members body is the data-pending skeleton (React's
+    // MembersPageSkeleton): the stats band and the rows card.
+    assert!(
+        rect_at(&nodes, ADMIN_MEMBERS_BAND),
+        "the members skeleton's stats band paints"
+    );
+    assert!(
+        rect_at(&nodes, ADMIN_MEMBERS_CARD),
+        "the members skeleton's rows card paints"
+    );
+    // The Overview row navigates the built page back (the cards
+    // re-render). The Overview row paints at y 90..118 (the groups' top
+    // + the first group's label).
     let action = d.tap(380.0, 104.0).last_action();
     assert_eq!(action, "admin-nav:overview");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Organization setup"),
+        "the overview's cards return"
+    );
+}
+
+#[test]
+fn the_admin_pages_paint_their_react_titles() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    // Every built page paints the text React's own page renders at its
+    // top: the PageTitle's h1 (24px semibold) with its description where
+    // the page carries one, the PageHeader's 18px medium row where React
+    // uses the header component, and (integrations, which carries no
+    // title) the zero-configured-rows body's own text. The nav rows' y
+    // ride the computed chain (the groups' label bands + the 30px rows +
+    // the 18px gaps).
+    for (row_y, slug, title, description) in [
+        (238.0, "action-requests", "Requests", None),
+        (268.0, "integrations", "No integrations available.", None),
+        (298.0, "mcp", "MCPs", None),
+        (
+            328.0,
+            "implementation",
+            "Overview",
+            Some("The shared plan for rolling Nomic out here: who owns what, when it is due, and what this instance already shows as done."),
+        ),
+        (
+            358.0,
+            "developer",
+            "Developer",
+            Some("Every API key in your organization. Revoke any key that is no longer needed or may have leaked; its owner can create a new one from the Developer API."),
+        ),
+        (432.0, "usage", "Usage", None),
+        (
+            462.0,
+            "forecast",
+            "Forecast",
+            Some("See how AI spend is distributed across users, measured per active user-week and user-month."),
+        ),
+        (612.0, "audit-logs", "Audit logs", Some("Recent user activity and system events.")),
+        (686.0, "billing", "Billing", None),
+        (716.0, "budgets", "AI usage budgets", None),
+    ] {
+        let action = d.tap(380.0, row_y).last_action();
+        assert_eq!(action, format!("admin-nav:{slug}"), "the row navigates");
+        assert_eq!(
+            state(&mut d)["admin"]["nav"],
+            Value::String(slug.to_string()),
+            "the {slug} page is the surface's active page"
+        );
+        let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+        assert!(
+            texts.iter().any(|t| t == title),
+            "the {slug} page paints its title"
+        );
+        if let Some(description) = description {
+            assert!(
+                texts.iter().any(|t| t == description),
+                "the {slug} page paints its description"
+            );
+        }
+        // Back to the overview for the next row.
+        d.tap(380.0, 104.0);
+    }
+}
+
+#[test]
+fn the_admin_streaming_pages_paint_their_skeleton_bodies() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    // The MeasuredSuspense pages' data blocks are server components with
+    // no shell lane yet — the body paints React's own while-streaming
+    // fallback (the shared skeleton components), never invented rows.
+    // Members: the stats band and the rows card.
+    d.tap(380.0, 214.0);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(rect_at(&nodes, ADMIN_MEMBERS_BAND), "the members band");
+    assert!(rect_at(&nodes, ADMIN_MEMBERS_CARD), "the members rows card");
+    // Requests: the workflows-table skeleton's card.
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 238.0);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(rect_at(&nodes, ADMIN_TABLE_CARD), "the requests table card");
+    // Budgets rides the same members skeleton.
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 716.0);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(rect_at(&nodes, ADMIN_MEMBERS_BAND), "the budgets band");
+    // Usage and forecast ride the usage-page skeleton (the two summary
+    // cards + the chart card).
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 432.0);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        rect_at(&nodes, ADMIN_USAGE_SUMMARY),
+        "the usage summary card"
+    );
+    assert!(rect_at(&nodes, ADMIN_USAGE_CHART), "the usage chart card");
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 462.0);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        rect_at(&nodes, ADMIN_USAGE_CHART),
+        "the forecast chart card"
+    );
+    // Billing: the billing card skeleton's first card.
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 686.0);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(rect_at(&nodes, ADMIN_BILLING_CARD), "the billing card");
+    // Workflows: the stats band + the table card (shifted under the band).
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 552.0);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        rect_at(&nodes, ADMIN_STATS_BAND),
+        "the workflows stats band"
+    );
+    assert!(
+        rect_at(&nodes, ADMIN_WORKFLOWS_TABLE),
+        "the workflows table card"
+    );
+    // Analytics: the chart card + the leaderboard card.
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 492.0);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        rect_at(&nodes, ADMIN_ANALYTICS_CHART),
+        "the analytics chart card"
+    );
+    // Projects: the single table block.
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 522.0);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(rect_at(&nodes, ADMIN_PROJECTS_BLOCK), "the projects block");
+    // Implementation: the page shell's two-block fallback.
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 328.0);
+    let nodes = composed(&mut d, &representative_desktop_base());
+    assert!(
+        rect_at(&nodes, (596.0, 224.0, 1240.0, 112.0)),
+        "the implementation header block"
+    );
+    assert!(
+        rect_at(&nodes, (596.0, 352.0, 1240.0, 288.0)),
+        "the implementation body block"
+    );
+}
+
+#[test]
+fn the_admin_zero_data_pages_paint_their_real_empty_states() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    // Integrations with no configured integration rows paints React's
+    // centered empty text.
+    d.tap(380.0, 268.0);
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No integrations available."),
+        "the integrations empty state paints"
+    );
+    // MCPs with no plugins paints the search row, the Add MCP control,
+    // and the organization section's dashed empty state.
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 298.0);
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in [
+        "MCPs",
+        "Search MCPs...",
+        "Add MCP",
+        "Organization MCPs",
+        "No organization MCPs yet. Choose Add MCP to connect one for everyone.",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the mcp page carries '{expected}'"
+        );
+    }
+    // Developer with zero keys paints the status tabs (each carrying its
+    // zero count) and the active tab's dashed empty card.
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 358.0);
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in ["Active", "Expired", "Revoked", "No active keys."] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the developer page carries '{expected}'"
+        );
+    }
+    assert_eq!(
+        texts.iter().filter(|t| *t == "0").count(),
+        3,
+        "each status tab carries its zero count"
+    );
+    // Audit logs with no events paints the empty card's message.
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 612.0);
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No audit events found"),
+        "the audit logs empty state paints"
+    );
+}
+
+#[test]
+fn the_admin_settings_page_carries_the_tab_rail_and_the_tab_bodies() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    // The Settings row (the Overview group's second row) opens the
+    // settings page: React's SecondaryNav rail carries the five tabs
+    // with General active (the bare URL's default), and the active tab's
+    // body paints its while-streaming skeleton.
+    let action = d.tap(380.0, 134.0).last_action();
+    assert_eq!(action, "admin-nav:settings");
+    let s = state(&mut d);
+    assert_eq!(s["admin"]["nav"], Value::String("settings".to_string()));
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    for expected in [
+        "General",
+        "Privacy & Auth",
+        "Deployment",
+        "Indexing",
+        "Models",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the settings rail carries '{expected}'"
+        );
+    }
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Organization profile and basic configuration."),
+        "the active tab's description paints"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Organization setup"),
+        "the overview's cards yield on the settings page"
+    );
+    assert!(
+        rect_at(
+            &composed(&mut d, &representative_desktop_base()),
+            ADMIN_SETTINGS_CARD
+        ),
+        "the settings tab's skeleton card paints"
+    );
+    // The rail's row navigates the ?tab= param (React's SecondaryNav
+    // replace navigation); the tab's own header + body follow.
+    let action = d.tap(700.0, 179.0).last_action();
+    assert_eq!(action, "admin-settings-tab:privacy-auth");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Sign-in requirements, data governance, and security exports."),
+        "the switched tab's description paints"
+    );
+    // Returning to the settings page lands on General again (React's
+    // bare /admin/settings URL carries no ?tab).
+    d.tap(380.0, 104.0);
+    d.tap(380.0, 134.0);
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Organization profile and basic configuration."),
+        "the fresh settings page lands on General"
+    );
+}
+
+#[test]
+fn the_admin_gated_outcomes_row_navigates() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    // The gate resolves: the Outcomes sub-row navigates the outcomes
+    // page (the title + description paint; the panel body is the
+    // while-streaming skeleton).
+    d.apply_admin_overview_data_native(
+        r#"{"steps": [], "metrics": [], "enabledGates": ["admin_outcomes_panel"]}"#,
+    )
+    .expect("the gates adopt");
+    let action = d.tap(380.0, 523.0).last_action();
+    assert_eq!(action, "admin-nav:analytics/outcomes");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Outcomes"),
+        "the outcomes page paints its title"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "How your organization uses Nomic, how far along the AI maturity ladder people are, and who to help next."),
+        "the outcomes page paints its description"
+    );
+    assert!(
+        rect_at(
+            &composed(&mut d, &representative_desktop_base()),
+            ADMIN_OUTCOMES_CARD
+        ),
+        "the outcomes panel skeleton paints"
+    );
+}
+
+#[test]
+fn the_admin_parsing_page_carries_the_breadcrumb_header() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    // The Parsing sub-row opens the parsing page: React's PageHeader
+    // paints the "Analytics / Parsing" breadcrumb (the link + the
+    // separator + the current page) and the usage-page skeleton body.
+    let action = d.tap(380.0, 582.0).last_action();
+    assert_eq!(action, "admin-nav:parsing");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Analytics"),
+        "the breadcrumb's parent link paints"
+    );
+    assert!(
+        texts.iter().any(|t| t == "/"),
+        "the breadcrumb's separator paints"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Parsing"),
+        "the breadcrumb's current page paints"
+    );
+    assert!(
+        rect_at(
+            &composed(&mut d, &representative_desktop_base()),
+            ADMIN_USAGE_CHART
+        ),
+        "the parsing body rides the usage-page skeleton"
+    );
 }
 
 #[test]
@@ -15651,11 +16044,23 @@ fn the_admin_banner_reviews_and_dismisses() {
     tap_menu_option(&mut d, "home-pill", "Admin");
     d.apply_admin_overview_data_native(&admin_overview_envelope())
         .expect("the overview adopts");
-    // Review navigates to the requests page (the intent, the unbuilt
-    // page's precedent).
+    // Review navigates to the requests page (React's router.push to
+    // /admin/action-requests; the page paints its while-streaming body).
     let action = d.tap(1750.0, 66.0).last_action();
-    assert_eq!(action, "admin-nav-intent:action-requests");
-    // The X dismisses the banner for the session (React's local state).
+    assert_eq!(action, "admin-nav:action-requests");
+    assert_eq!(
+        state(&mut d)["admin"]["nav"],
+        Value::String("action-requests".to_string())
+    );
+    assert!(
+        node_texts(&composed(&mut d, &representative_desktop_base()))
+            .iter()
+            .any(|t| t == "Requests"),
+        "the requests page paints its title"
+    );
+    // Back on the overview, the X dismisses the banner for the session
+    // (React's local state).
+    d.tap(380.0, 104.0);
     d.tap(1820.0, 66.0);
     let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
     assert!(

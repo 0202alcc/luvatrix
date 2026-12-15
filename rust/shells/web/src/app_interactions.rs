@@ -1500,10 +1500,15 @@ pub struct AppInteractions {
     /// topmost of the screen chain (React's (admin) group replaces the
     /// app chrome; the destinations-exclusive entry).
     admin_screen: bool,
-    /// The active admin page (React's pathname inside the group). Slice 1
-    /// builds the Overview; the other pages' rows publish their nav
-    /// intents and keep the surface.
+    /// The active admin page (React's pathname inside the group). The
+    /// Overview's page body paints the adopted cards; the other pages
+    /// paint their React-derived bodies (the data blocks render React's
+    /// own while-streaming shapes — the server-component data has no
+    /// shell lane yet).
     admin_nav: Option<String>,
+    /// The settings page's active tab (React's ?tab= param; None is the
+    /// bare URL's General default).
+    admin_settings_tab: Option<String>,
     /// The /admin Overview's server-rendered page data (the invoker's
     /// extractAdminOverviewPageData shape): the setup steps, the usage
     /// metrics, the active-users chart block, the banner count, and the
@@ -4793,6 +4798,10 @@ impl AppInteractions {
                     Some(id) => Value::from(id.clone()),
                     None => Value::Null,
                 },
+                "selectedTab": match &self.admin_settings_tab {
+                    Some(tab) => Value::from(tab.clone()),
+                    None => Value::Null,
+                },
             },
             "geometry": self.geometry_json(&bubbles),
         });
@@ -6036,6 +6045,7 @@ impl AppInteractions {
             pdf_edit: None,
             admin_screen: false,
             admin_nav: None,
+            admin_settings_tab: None,
             admin_data: None,
             admin_banner_dismissed: false,
             admin_selected_step: None,
@@ -10491,6 +10501,7 @@ impl AppInteractions {
         }
         self.admin_screen = false;
         self.admin_nav = None;
+        self.admin_settings_tab = None;
         self.admin_banner_dismissed = false;
         self.admin_selected_step = None;
         self.focus = false;
@@ -18877,6 +18888,10 @@ struct AdminStepRow {
     panel: Option<(f64, f64, f64, f64)>,
 }
 
+/// The settings rail's tab rects (the tab id + its row rect) — the type
+/// the layout and the tab dispatch share.
+type AdminSettingsTabRects = Vec<(&'static str, (f64, f64, f64, f64))>;
+
 struct AdminLayout {
     banner: Option<(f64, f64, f64, f64)>,
     nav_rows: Vec<AdminNavRow>,
@@ -18888,6 +18903,9 @@ struct AdminLayout {
     chart_points: Vec<(f64, f64)>,
     chart_x_labels: Vec<(String, f64, f64)>,
     chart_y_labels: Vec<(String, f64, f64)>,
+    // The settings page's tab rail (React's SecondaryNav rows; the tabs'
+    // rects ride the rail column, computed only on the settings page).
+    settings_tabs: AdminSettingsTabRects,
 }
 
 fn admin_date_label(date: &str) -> String {
@@ -18923,6 +18941,40 @@ fn admin_amount_text(used: f64, total: Option<f64>, currency: bool) -> String {
             format!("{used_text} / {total_text}")
         }
         None => format!("{} / Unlimited", used as u64),
+    }
+}
+
+/// The settings rail row's label (React's adminSettingsTabs titles).
+fn admin_settings_tab_label(tab: &str) -> &'static str {
+    match tab {
+        "privacy-auth" => "Privacy & Auth",
+        "deployment" => "Deployment",
+        "parsing" => "Indexing",
+        "models" => "Models",
+        _ => "General",
+    }
+}
+
+/// The settings tab's PageTitle (React's tabHeaders map).
+fn admin_settings_tab_header(tab: &str) -> (&'static str, &'static str) {
+    match tab {
+        "privacy-auth" => (
+            "Privacy & Auth",
+            "Sign-in requirements, data governance, and security exports.",
+        ),
+        "deployment" => (
+            "Deployment",
+            "Infrastructure, network access, and data residency for this deployment.",
+        ),
+        "parsing" => (
+            "Indexing",
+            "Limits for document indexing across the organization.",
+        ),
+        "models" => (
+            "Models",
+            "Manage available models and capabilities across your organization.",
+        ),
+        _ => ("General", "Organization profile and basic configuration."),
     }
 }
 
@@ -19207,7 +19259,32 @@ impl AppInteractions {
             chart_points: points,
             chart_x_labels: x_labels,
             chart_y_labels: y_labels,
+            settings_tabs: Self::admin_settings_tab_rects(),
         }
+    }
+
+    /// The settings page's tab rail (React's SecondaryNav: the 234px
+    /// column left of the content, the rows at h-7 with the px-1 gap).
+    /// Static — the tabs don't move with the state.
+    fn admin_settings_tab_rects() -> AdminSettingsTabRects {
+        const TABS: [&str; 5] = ["general", "privacy-auth", "deployment", "parsing", "models"];
+        const RAIL_TOP: f64 = 136.0;
+        const ROW_H: f64 = 28.0;
+        const ROW_PITCH: f64 = 29.0;
+        TABS.iter()
+            .enumerate()
+            .map(|(index, tab)| {
+                (
+                    *tab,
+                    (
+                        ADMIN_CONTENT_X,
+                        RAIL_TOP + ROW_PITCH * index as f64,
+                        234.0,
+                        ROW_H,
+                    ),
+                )
+            })
+            .collect()
     }
 
     /// The admin surface's overlay paint (React's admin chrome mapped onto
@@ -19326,7 +19403,73 @@ impl AppInteractions {
                 ));
             }
         }
-        // ── the Overview page's cards ──
+        // ── the active page's body ──
+        let body = match self.admin_nav.as_deref().unwrap_or("overview") {
+            "overview" => self.admin_overview_body(),
+            "settings" => self.admin_settings_body(),
+            "members" => {
+                Self::admin_titled_page_body("Members", None, Self::admin_members_skeleton_body())
+            }
+            "budgets" => Self::admin_titled_page_body(
+                "AI usage budgets",
+                None,
+                Self::admin_members_skeleton_body(),
+            ),
+            "action-requests" => Self::admin_titled_page_body(
+                "Requests",
+                None,
+                Self::admin_workflows_table_skeleton_body(0.0),
+            ),
+            "integrations" => Self::admin_integrations_empty_body(),
+            "mcp" => Self::admin_mcp_empty_body(),
+            "implementation" => Self::admin_implementation_fallback_body(),
+            "developer" => Self::admin_developer_empty_body(),
+            "usage" => Self::admin_titled_page_body("Usage", None, Self::admin_usage_skeleton_body()),
+            "forecast" => Self::admin_titled_page_body(
+                "Forecast",
+                Some(
+                    "See how AI spend is distributed across users, measured per active user-week and user-month.",
+                ),
+                Self::admin_usage_skeleton_body(),
+            ),
+            "analytics" => Self::admin_analytics_skeleton_body(),
+            "analytics/outcomes" => Self::admin_outcomes_skeleton_body(),
+            "projects" => Self::admin_projects_skeleton_body(),
+            "workflows" => Self::admin_workflows_skeleton_body(),
+            "parsing" => Self::admin_parsing_body(),
+            "audit-logs" => Self::admin_audit_logs_empty_body(),
+            "billing" => Self::admin_billing_skeleton_body(),
+            other => {
+                let _ = other;
+                Vec::new()
+            }
+        };
+        nodes.extend(body);
+        nodes
+    }
+
+    /// A PageTitle page's body: the title block over the page's body
+    /// nodes (the shared painters stay title-less; the pages own their
+    /// titles).
+    fn admin_titled_page_body(
+        title: &'static str,
+        description: Option<&'static str>,
+        body: Vec<SceneNode>,
+    ) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        Self::admin_page_title(&mut nodes, title, description, z(2));
+        nodes.extend(body);
+        nodes
+    }
+
+    /// The Overview page's own body: the banner, the PageTitle, the
+    /// setup card, the usage grid, and the active-users chart (the
+    /// adopted page data's cards).
+    fn admin_overview_body(&mut self) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        let layout = self.admin_layout();
         let data = self.admin_data.clone().unwrap_or_default();
         if let Some((bx, by, bw, bh)) = layout.banner {
             nodes.push(rounded(
@@ -19857,10 +20000,838 @@ impl AppInteractions {
         nodes
     }
 
-    /// The admin surface's tap dispatch: the nav rows, the banner's
-    /// Review/dismiss, the setup steps' expanders, the analytics
-    /// collapsible, and the export zones. Unbuilt pages publish their nav
-    /// intent and keep the surface (the projects row-tap precedent).
+    /// The settings page's body: React's SecondaryNav rail (the five
+    /// tabs; the active one on the secondary fill), the active tab's
+    /// PageTitle, and the tab's content — the MeasuredSuspense
+    /// fallback's SettingsCardSkeleton (the while-streaming shape; the
+    /// tab contents are server components with no shell lane yet).
+    fn admin_settings_body(&self) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        let active_tab = self
+            .admin_settings_tab
+            .clone()
+            .unwrap_or_else(|| "general".to_string());
+        for (tab, (tx, ty, tw, th)) in Self::admin_settings_tab_rects() {
+            let active = tab == active_tab;
+            if active {
+                nodes.push(rounded(
+                    tx,
+                    ty,
+                    tw,
+                    th,
+                    4.0,
+                    COLOR_TRACK,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z(2),
+                ));
+            }
+            // The icon slot (the interim outlined-circle rule).
+            nodes.push(SceneNode::Circle {
+                cx: tx + 16.0,
+                cy: ty + th / 2.0,
+                radius: 7.0,
+                fill_rgba: Rgba::TRANSPARENT,
+                stroke_rgba: if active { COLOR_PRIMARY } else { COLOR_MUTED },
+                stroke_width: 1.5,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z(3),
+            });
+            nodes.push(text_node(
+                admin_settings_tab_label(tab),
+                tx + 32.0,
+                ty + 6.0,
+                13.0,
+                if active { COLOR_TEXT } else { COLOR_MUTED },
+                z(3),
+                None,
+            ));
+        }
+        // The tab column: React's `lg:gap-10` puts the content 40px
+        // right of the 234px rail.
+        const TAB_X: f64 = 870.0;
+        let (title, description) = admin_settings_tab_header(&active_tab);
+        nodes.push(text_node(
+            title,
+            TAB_X,
+            ADMIN_TITLE_Y,
+            24.0,
+            COLOR_TEXT,
+            z(2),
+            None,
+        ));
+        nodes.push(text_node(
+            description,
+            TAB_X,
+            ADMIN_TITLE_DESC_Y,
+            13.0,
+            COLOR_MUTED,
+            z(2),
+            None,
+        ));
+        // The tab's content: the SettingsCardSkeleton (the card frame,
+        // the header row, the separator, and the three sections).
+        let (cx, cy, cw, ch) = (870.0, 224.0, 966.0, 420.0);
+        nodes.push(rounded(
+            cx,
+            cy,
+            cw,
+            ch,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(2),
+        ));
+        // The header row: the icon + title, the description line, and
+        // the trailing control.
+        Self::admin_skeleton_rect(&mut nodes, cx + 20.0, cy + 24.0, 20.0, 20.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 48.0, cy + 21.0, 128.0, 24.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 20.0, cy + 53.0, 192.0, 16.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + cw - 164.0, cy + 24.0, 144.0, 36.0, z(3));
+        // The separator.
+        nodes.push(SceneNode::Rect {
+            x: cx,
+            y: cy + 93.0,
+            width: cw,
+            height: 1.0,
+            color_rgba: COLOR_BORDER,
+            z_index: z(3),
+        });
+        // Section 1: the label + the input row + the hint.
+        Self::admin_skeleton_rect(&mut nodes, cx + 20.0, cy + 117.0, 112.0, 20.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 20.0, cy + 149.0, 500.0, 40.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 528.0, cy + 149.0, 64.0, 40.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 20.0, cy + 201.0, 256.0, 12.0, z(3));
+        // Section 2: the label + the two avatar rows.
+        Self::admin_skeleton_rect(&mut nodes, cx + 20.0, cy + 237.0, 160.0, 20.0, z(3));
+        for row in 0..2 {
+            let ry = cy + 269.0 + 44.0 * row as f64;
+            nodes.push(SceneNode::Circle {
+                cx: cx + 36.0,
+                cy: ry + 14.0,
+                radius: 14.0,
+                fill_rgba: COLOR_TRACK,
+                stroke_rgba: Rgba::TRANSPARENT,
+                stroke_width: 0.0,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z(3),
+            });
+            Self::admin_skeleton_rect(&mut nodes, cx + 60.0, ry + 2.0, 192.0, 16.0, z(3));
+            Self::admin_skeleton_rect(&mut nodes, cx + 60.0, ry + 22.0, 96.0, 12.0, z(3));
+        }
+        // Section 3: the label + the tall block.
+        Self::admin_skeleton_rect(&mut nodes, cx + 20.0, cy + 353.0, 128.0, 20.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 20.0, cy + 385.0, cw - 40.0, 20.0, z(3));
+        nodes
+    }
+
+    /// The skeleton block (React's Skeleton: the rounded-md muted fill
+    /// the while-streaming bodies render).
+    fn admin_skeleton_rect(nodes: &mut Vec<SceneNode>, x: f64, y: f64, w: f64, h: f64, z: i64) {
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            h,
+            6.0,
+            COLOR_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z,
+        ));
+    }
+
+    /// The card frame (React's Card: the white surface with its border).
+    fn admin_body_card(nodes: &mut Vec<SceneNode>, x: f64, y: f64, w: f64, h: f64, z: i64) {
+        nodes.push(rounded(x, y, w, h, 8.0, COLOR_WHITE, COLOR_BORDER, 1.0, z));
+    }
+
+    /// The PageTitle (React's text-2xl semibold h1 + the muted
+    /// description line).
+    fn admin_page_title(
+        nodes: &mut Vec<SceneNode>,
+        title: &str,
+        description: Option<&str>,
+        z: i64,
+    ) {
+        nodes.push(text_node(
+            title,
+            ADMIN_CONTENT_X,
+            ADMIN_TITLE_Y,
+            24.0,
+            COLOR_TEXT,
+            z,
+            None,
+        ));
+        if let Some(description) = description {
+            nodes.push(text_node(
+                description,
+                ADMIN_CONTENT_X,
+                ADMIN_TITLE_DESC_Y,
+                13.0,
+                COLOR_MUTED,
+                z,
+                None,
+            ));
+        }
+    }
+
+    /// The PageHeader (React's text-lg medium h1 — the header-shell
+    /// pages' title row).
+    fn admin_page_header(nodes: &mut Vec<SceneNode>, title: &str, z: i64) {
+        nodes.push(text_node(
+            title,
+            ADMIN_CONTENT_X,
+            ADMIN_TITLE_Y + 3.0,
+            18.0,
+            COLOR_TEXT,
+            z,
+            None,
+        ));
+    }
+
+    /// The members page's body (and budgets'): the MembersPageSkeleton —
+    /// the stats band and the rows card with its header, toolbar, and
+    /// the seven pending rows.
+    fn admin_members_skeleton_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        // The stats band (rounded-xl border, the two label/value groups
+        // and the two pills).
+        let (bx, by, bw, bh) = (596.0, 224.0, 1240.0, 56.0);
+        nodes.push(rounded(
+            bx,
+            by,
+            bw,
+            bh,
+            12.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(2),
+        ));
+        for column in 0..2 {
+            let group_x = bx + 16.0 + 104.0 * column as f64;
+            Self::admin_skeleton_rect(&mut nodes, group_x, by + 12.0, 80.0, 12.0, z(3));
+            Self::admin_skeleton_rect(&mut nodes, group_x, by + 28.0, 48.0, 16.0, z(3));
+        }
+        Self::admin_skeleton_rect(&mut nodes, bx + 240.0, by + 18.0, 96.0, 20.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, bx + 352.0, by + 18.0, 112.0, 20.0, z(3));
+        // The rows card (the header row, the toolbar pills, and the six
+        // pending rows' avatars over the header row).
+        let (cx, cy, cw, ch) = (596.0, 292.0, 1240.0, 404.0);
+        Self::admin_body_card(&mut nodes, cx, cy, cw, ch, z(2));
+        Self::admin_skeleton_rect(&mut nodes, cx + 16.0, cy + 16.0, 256.0, 36.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + cw - 448.0, cy + 16.0, 256.0, 36.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + cw - 184.0, cy + 16.0, 96.0, 36.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + cw - 80.0, cy + 16.0, 64.0, 36.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 16.0, cy + 68.0, cw - 32.0, 40.0, z(3));
+        for row in 0..6 {
+            let ry = cy + 124.0 + 48.0 * row as f64;
+            nodes.push(SceneNode::Circle {
+                cx: cx + 32.0,
+                cy: ry + 16.0,
+                radius: 16.0,
+                fill_rgba: COLOR_TRACK,
+                stroke_rgba: Rgba::TRANSPARENT,
+                stroke_width: 0.0,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z(3),
+            });
+            Self::admin_skeleton_rect(&mut nodes, cx + 60.0, ry + 4.0, 128.0, 16.0, z(3));
+            Self::admin_skeleton_rect(&mut nodes, cx + 60.0, ry + 24.0, 192.0, 12.0, z(3));
+        }
+        nodes
+    }
+
+    /// The workflows-table skeleton (the Requests page's fallback and
+    /// the workflows page's table card): the header row, the three
+    /// filters, and the six pending rows. `y_offset` shifts the card
+    /// under a page's own header block (the workflows stats band).
+    fn admin_workflows_table_skeleton_body(y_offset: f64) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        let (cx, cy, cw, ch) = (596.0, 224.0 + y_offset, 1240.0, 444.0);
+        Self::admin_body_card(&mut nodes, cx, cy, cw, ch, z(2));
+        Self::admin_skeleton_rect(&mut nodes, cx + 16.0, cy + 16.0, 128.0, 24.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 16.0, cy + 52.0, 256.0, 16.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 16.0, cy + 84.0, 192.0, 40.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 224.0, cy + 84.0, 128.0, 40.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 368.0, cy + 84.0, 160.0, 40.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, cx + 16.0, cy + 140.0, cw - 32.0, 40.0, z(3));
+        for row in 0..5 {
+            Self::admin_skeleton_rect(
+                &mut nodes,
+                cx + 16.0,
+                cy + 188.0 + 48.0 * row as f64,
+                cw - 32.0,
+                48.0,
+                z(3),
+            );
+        }
+        nodes
+    }
+
+    /// The workflows page's body: the PageHeader + the stats band + the
+    /// table card (the two MeasuredSuspense fallbacks).
+    fn admin_workflows_skeleton_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        Self::admin_page_header(&mut nodes, "Workflows", z(2));
+        // The stats band (the three label/value groups).
+        let (bx, by, bw, bh) = (596.0, 224.0, 1240.0, 52.0);
+        nodes.push(rounded(
+            bx,
+            by,
+            bw,
+            bh,
+            12.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(2),
+        ));
+        for column in 0..3 {
+            let group_x = bx + 16.0 + 128.0 * column as f64;
+            Self::admin_skeleton_rect(&mut nodes, group_x, by + 12.0, 80.0, 12.0, z(3));
+            Self::admin_skeleton_rect(&mut nodes, group_x, by + 28.0, 40.0, 16.0, z(3));
+        }
+        // The table card rides the shared skeleton, shifted under the band.
+        nodes.extend(Self::admin_workflows_table_skeleton_body(68.0));
+        nodes
+    }
+
+    /// The parsing page's body: the breadcrumb header (React's
+    /// PageHeader's leftContent: the muted Analytics link, the separator,
+    /// and the current page) + the usage-page skeleton body.
+    fn admin_parsing_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        nodes.push(text_node(
+            "Analytics",
+            ADMIN_CONTENT_X,
+            ADMIN_TITLE_Y + 3.0,
+            18.0,
+            COLOR_MUTED,
+            z(2),
+            None,
+        ));
+        nodes.push(text_node(
+            "/",
+            688.0,
+            ADMIN_TITLE_Y + 3.0,
+            18.0,
+            COLOR_MUTED,
+            z(2),
+            None,
+        ));
+        nodes.push(text_node(
+            "Parsing",
+            704.0,
+            ADMIN_TITLE_Y + 3.0,
+            18.0,
+            COLOR_TEXT,
+            z(2),
+            None,
+        ));
+        nodes.extend(Self::admin_usage_skeleton_body());
+        nodes
+    }
+
+    /// The usage-page skeleton (the usage, forecast, and parsing pages'
+    /// fallback): the two summary cards, the chart card, and the table
+    /// card.
+    fn admin_usage_skeleton_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        // The two summary cards (grid-cols-2 gap-4).
+        for (cx, header_w, body_w, second_h) in
+            [(596.0, 128.0, 160.0, true), (1224.0, 160.0, 128.0, false)]
+        {
+            Self::admin_body_card(&mut nodes, cx, 224.0, 612.0, 150.0, z(2));
+            Self::admin_skeleton_rect(&mut nodes, cx + 16.0, 240.0, header_w, 16.0, z(3));
+            Self::admin_skeleton_rect(&mut nodes, cx + 16.0, 272.0, body_w, 32.0, z(3));
+            if second_h {
+                Self::admin_skeleton_rect(&mut nodes, cx + 16.0, 316.0, 580.0, 8.0, z(3));
+                Self::admin_skeleton_rect(&mut nodes, cx + 16.0, 336.0, 112.0, 16.0, z(3));
+            } else {
+                Self::admin_skeleton_rect(&mut nodes, cx + 16.0, 316.0, 192.0, 16.0, z(3));
+            }
+        }
+        // The chart card: the title + the description, the right-hand
+        // controls, and the 300px plot block.
+        Self::admin_body_card(&mut nodes, 596.0, 390.0, 1240.0, 420.0, z(2));
+        Self::admin_skeleton_rect(&mut nodes, 612.0, 406.0, 112.0, 24.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, 612.0, 438.0, 192.0, 16.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, 1604.0, 406.0, 112.0, 32.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, 1724.0, 406.0, 96.0, 32.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, 612.0, 470.0, 1208.0, 300.0, z(3));
+        // The table card: the title, the three pills, the search row,
+        // and the five pending rows.
+        Self::admin_body_card(&mut nodes, 596.0, 826.0, 1240.0, 364.0, z(2));
+        Self::admin_skeleton_rect(&mut nodes, 612.0, 842.0, 112.0, 24.0, z(3));
+        for pill in 0..3 {
+            Self::admin_skeleton_rect(
+                &mut nodes,
+                1628.0 + 64.0 * pill as f64,
+                842.0,
+                64.0,
+                28.0,
+                z(3),
+            );
+        }
+        Self::admin_skeleton_rect(&mut nodes, 612.0, 886.0, 256.0, 40.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, 884.0, 886.0, 112.0, 36.0, z(3));
+        for row in 0..5 {
+            Self::admin_skeleton_rect(
+                &mut nodes,
+                612.0,
+                942.0 + 48.0 * row as f64,
+                1208.0,
+                40.0,
+                z(3),
+            );
+        }
+        nodes
+    }
+
+    /// The analytics page's body: the PageHeader + the filter bar + the
+    /// analytics chart card + the leaderboard card (the two
+    /// MeasuredSuspense fallbacks).
+    fn admin_analytics_skeleton_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        Self::admin_page_header(&mut nodes, "Analytics", z(2));
+        // The filter bar (the date field, the segmented control, and the
+        // three right-hand icon slots).
+        Self::admin_skeleton_rect(&mut nodes, 596.0, 224.0, 144.0, 36.0, z(2));
+        nodes.push(rounded(
+            756.0,
+            224.0,
+            104.0,
+            36.0,
+            6.0,
+            COLOR_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z(2),
+        ));
+        for slot in 0..3 {
+            nodes.push(SceneNode::Circle {
+                cx: 1696.0 + 44.0 * slot as f64 + 18.0,
+                cy: 242.0,
+                radius: 14.0,
+                fill_rgba: COLOR_TRACK,
+                stroke_rgba: Rgba::TRANSPARENT,
+                stroke_width: 0.0,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z(3),
+            });
+        }
+        // The chart card: the title + the help slot, the total, the
+        // 280px plot, the legend, and the three summary stats.
+        Self::admin_body_card(&mut nodes, 596.0, 276.0, 1240.0, 520.0, z(2));
+        Self::admin_skeleton_rect(&mut nodes, 612.0, 292.0, 112.0, 24.0, z(3));
+        nodes.push(SceneNode::Circle {
+            cx: 740.0,
+            cy: 304.0,
+            radius: 10.0,
+            fill_rgba: COLOR_TRACK,
+            stroke_rgba: Rgba::TRANSPARENT,
+            stroke_width: 0.0,
+            stroke_align: StrokeAlign::Inside,
+            z_index: z(3),
+        });
+        Self::admin_skeleton_rect(&mut nodes, 612.0, 332.0, 48.0, 40.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, 612.0, 396.0, 1208.0, 280.0, z(3));
+        for (_slot, (lw, lx)) in [
+            (0, (48.0, 612.0)),
+            (1, (96.0, 668.0)),
+            (2, (64.0, 772.0)),
+            (3, (48.0, 844.0)),
+        ] {
+            Self::admin_skeleton_rect(&mut nodes, lx, 692.0, lw, 16.0, z(3));
+        }
+        for column in 0..3 {
+            let group_x = 612.0 + 408.0 * column as f64;
+            Self::admin_skeleton_rect(&mut nodes, group_x, 724.0, 64.0, 16.0, z(3));
+            Self::admin_skeleton_rect(&mut nodes, group_x, 748.0, 40.0, 32.0, z(3));
+        }
+        // The leaderboard card: the title, the header row, and the eight
+        // pending rows' avatars.
+        Self::admin_body_card(&mut nodes, 596.0, 812.0, 1240.0, 480.0, z(2));
+        Self::admin_skeleton_rect(&mut nodes, 612.0, 828.0, 160.0, 24.0, z(3));
+        Self::admin_skeleton_rect(&mut nodes, 612.0, 868.0, 1208.0, 40.0, z(3));
+        for row in 0..8 {
+            let ry = 924.0 + 52.0 * row as f64;
+            nodes.push(SceneNode::Circle {
+                cx: 628.0,
+                cy: ry + 16.0,
+                radius: 16.0,
+                fill_rgba: COLOR_TRACK,
+                stroke_rgba: Rgba::TRANSPARENT,
+                stroke_width: 0.0,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z(3),
+            });
+        }
+        nodes
+    }
+
+    /// The outcomes page's body (the gated sub-item): the
+    /// OutcomesPanelSkeleton — the header row, the four-stat card with
+    /// its 256px block, and the two lower cards.
+    fn admin_outcomes_skeleton_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        Self::admin_page_title(
+            &mut nodes,
+            "Outcomes",
+            Some(
+                "How your organization uses Nomic, how far along the AI maturity ladder people are, and who to help next.",
+            ),
+            z(2),
+        );
+        // The header row's two blocks.
+        Self::admin_skeleton_rect(&mut nodes, 596.0, 224.0, 192.0, 36.0, z(2));
+        Self::admin_skeleton_rect(&mut nodes, 1244.0, 232.0, 224.0, 16.0, z(2));
+        // The stat card: the four columns, the divider, and the block.
+        Self::admin_body_card(&mut nodes, 596.0, 276.0, 1240.0, 400.0, z(2));
+        for column in 0..4 {
+            let col_x = 612.0 + 302.0 * column as f64;
+            Self::admin_skeleton_rect(&mut nodes, col_x, 292.0, 96.0, 12.0, z(3));
+            Self::admin_skeleton_rect(&mut nodes, col_x, 312.0, 64.0, 28.0, z(3));
+            Self::admin_skeleton_rect(&mut nodes, col_x, 348.0, 112.0, 12.0, z(3));
+        }
+        nodes.push(SceneNode::Rect {
+            x: 596.0,
+            y: 384.0,
+            width: 1240.0,
+            height: 1.0,
+            color_rgba: COLOR_BORDER,
+            z_index: z(3),
+        });
+        Self::admin_skeleton_rect(&mut nodes, 612.0, 400.0, 1208.0, 256.0, z(3));
+        // The two lower cards (the 2:1 grid).
+        Self::admin_body_card(&mut nodes, 596.0, 692.0, 796.0, 288.0, z(2));
+        Self::admin_body_card(&mut nodes, 1416.0, 692.0, 420.0, 288.0, z(2));
+        nodes
+    }
+
+    /// The projects page's body: the PageTitle + the single table block
+    /// (the MeasuredSuspense fallback's Skeleton h-16 w-full).
+    fn admin_projects_skeleton_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        Self::admin_page_title(&mut nodes, "Projects", None, z(2));
+        Self::admin_skeleton_rect(&mut nodes, 596.0, 224.0, 1240.0, 64.0, z(2));
+        nodes
+    }
+
+    /// The implementation page's body: the PageTitle + the shell's
+    /// two-block fallback (the h-28 and h-72 Skeletons).
+    fn admin_implementation_fallback_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        Self::admin_page_title(
+            &mut nodes,
+            "Overview",
+            Some(
+                "The shared plan for rolling Nomic out here: who owns what, when it is due, and what this instance already shows as done.",
+            ),
+            z(2),
+        );
+        Self::admin_skeleton_rect(&mut nodes, 596.0, 224.0, 1240.0, 112.0, z(2));
+        Self::admin_skeleton_rect(&mut nodes, 596.0, 352.0, 1240.0, 288.0, z(2));
+        nodes
+    }
+
+    /// The billing page's body: the PageTitle + the billing card
+    /// skeleton (the three intro lines and the two cards).
+    fn admin_billing_skeleton_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        Self::admin_page_title(&mut nodes, "Billing", None, z(2));
+        for (slot, w) in [(0, 192.0), (1, 384.0), (2, 288.0)] {
+            Self::admin_skeleton_rect(&mut nodes, 596.0, 224.0 + 24.0 * slot as f64, w, 16.0, z(2));
+        }
+        for card in 0..2 {
+            let cy = 304.0 + 400.0 * card as f64;
+            Self::admin_body_card(&mut nodes, 596.0, cy, 1240.0, 384.0, z(2));
+            Self::admin_skeleton_rect(&mut nodes, 612.0, cy + 16.0, 128.0, 24.0, z(3));
+            Self::admin_skeleton_rect(&mut nodes, 612.0, cy + 48.0, 192.0, 16.0, z(3));
+            for row in 0..6 {
+                Self::admin_skeleton_rect(
+                    &mut nodes,
+                    612.0,
+                    cy + 88.0 + 48.0 * row as f64,
+                    1208.0,
+                    40.0,
+                    z(3),
+                );
+            }
+        }
+        nodes
+    }
+
+    /// The audit-logs page's body: the PageTitle + the MeasuredSuspense
+    /// fallback's card (events=[], no filter options yet — the centered
+    /// empty message).
+    fn admin_audit_logs_empty_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        Self::admin_page_title(
+            &mut nodes,
+            "Audit logs",
+            Some("Recent user activity and system events."),
+            z(2),
+        );
+        Self::admin_body_card(&mut nodes, 596.0, 224.0, 1240.0, 120.0, z(2));
+        nodes.push(text_node(
+            "No audit events found",
+            1146.0,
+            276.0,
+            14.0,
+            COLOR_MUTED,
+            z(3),
+            None,
+        ));
+        nodes
+    }
+
+    /// The integrations page's body: the org's configured-integration
+    /// rows are server data with no shell lane — the zero-rows render's
+    /// centered empty text (React's own "No integrations available.").
+    fn admin_integrations_empty_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        nodes.push(text_node(
+            "No integrations available.",
+            596.0,
+            272.0,
+            14.0,
+            COLOR_MUTED,
+            z(2),
+            None,
+        ));
+        nodes
+    }
+
+    /// The MCPs page's body: the h1 + the description, the search row
+    /// with the Add MCP control, and the organization section's dashed
+    /// empty state (React's zero-plugins render; the Nomic-managed
+    /// section stays out with zero plugins).
+    fn admin_mcp_empty_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        // The page's own h1 (px-5 inset — no PageTitle component).
+        nodes.push(text_node(
+            "MCPs",
+            616.0,
+            ADMIN_TITLE_Y,
+            24.0,
+            COLOR_TEXT,
+            z(2),
+            None,
+        ));
+        nodes.push(text_node(
+            "Choose which MCPs members can find in the marketplace and which are installed for everyone.",
+            616.0,
+            ADMIN_TITLE_DESC_Y,
+            13.0,
+            COLOR_MUTED,
+            z(2),
+            None,
+        ));
+        // The search row: the input (the placeholder text) + the primary
+        // Add MCP control.
+        nodes.push(rounded(
+            596.0,
+            204.0,
+            1128.0,
+            40.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(2),
+        ));
+        nodes.push(text_node(
+            "Search MCPs...",
+            620.0,
+            216.0,
+            13.0,
+            COLOR_MUTED,
+            z(3),
+            None,
+        ));
+        nodes.push(rounded(
+            1732.0,
+            204.0,
+            104.0,
+            40.0,
+            8.0,
+            COLOR_PRIMARY,
+            Rgba::TRANSPARENT,
+            0.0,
+            z(2),
+        ));
+        nodes.push(text_node(
+            "Add MCP",
+            1760.0,
+            216.0,
+            13.0,
+            COLOR_WHITE,
+            z(3),
+            None,
+        ));
+        // The organization section: the title, the description, and the
+        // dashed empty surface.
+        nodes.push(text_node(
+            "Organization MCPs",
+            596.0,
+            284.0,
+            18.0,
+            COLOR_TEXT,
+            z(2),
+            None,
+        ));
+        nodes.push(text_node(
+            "Added by admins in your organization.",
+            596.0,
+            312.0,
+            13.0,
+            COLOR_MUTED,
+            z(2),
+            None,
+        ));
+        nodes.push(rounded(
+            596.0,
+            340.0,
+            1240.0,
+            56.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(2),
+        ));
+        nodes.push(text_node(
+            "No organization MCPs yet. Choose Add MCP to connect one for everyone.",
+            616.0,
+            360.0,
+            13.0,
+            COLOR_MUTED,
+            z(3),
+            None,
+        ));
+        nodes
+    }
+
+    /// The developer page's body: the PageTitle + the zero-keys render —
+    /// the three status tabs (each carrying its zero count) and the
+    /// active tab's dashed empty card (React's real zero-keys render;
+    /// the keys list is server data with no shell lane).
+    fn admin_developer_empty_body() -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        Self::admin_page_title(
+            &mut nodes,
+            "Developer",
+            Some(
+                "Every API key in your organization. Revoke any key that is no longer needed or may have leaked; its owner can create a new one from the Developer API.",
+            ),
+            z(2),
+        );
+        // The TabsList (the muted container; the Active trigger on the
+        // raised fill) with the three zero counts.
+        nodes.push(rounded(
+            596.0,
+            224.0,
+            306.0,
+            36.0,
+            8.0,
+            COLOR_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z(2),
+        ));
+        for (slot, label) in [(0, "Active"), (1, "Expired"), (2, "Revoked")] {
+            let tx = 600.0 + 102.0 * slot as f64;
+            if slot == 0 {
+                nodes.push(rounded(
+                    tx,
+                    228.0,
+                    98.0,
+                    28.0,
+                    6.0,
+                    COLOR_WHITE,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z(3),
+                ));
+            }
+            nodes.push(text_node(
+                label,
+                tx + 12.0,
+                235.0,
+                13.0,
+                if slot == 0 { COLOR_TEXT } else { COLOR_MUTED },
+                z(4),
+                None,
+            ));
+            nodes.push(text_node(
+                "0",
+                tx + 62.0,
+                235.0,
+                12.0,
+                COLOR_MUTED,
+                z(4),
+                None,
+            ));
+        }
+        // The Active tab's dashed empty card (the dashed border's
+        // stand-in: the plain border; the key icon's interim circle).
+        nodes.push(rounded(
+            596.0,
+            276.0,
+            1240.0,
+            150.0,
+            12.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(2),
+        ));
+        nodes.push(SceneNode::Circle {
+            cx: 1216.0,
+            cy: 316.0,
+            radius: 18.0,
+            fill_rgba: COLOR_TRACK,
+            stroke_rgba: Rgba::TRANSPARENT,
+            stroke_width: 0.0,
+            stroke_align: StrokeAlign::Inside,
+            z_index: z(3),
+        });
+        nodes.push(text_node(
+            "No active keys.",
+            1171.0,
+            380.0,
+            13.0,
+            COLOR_MUTED,
+            z(3),
+            None,
+        ));
+        nodes
+    }
+
+    /// The admin surface's tap dispatch: the nav rows navigate their
+    /// pages (React's router.push to the page's URL), the settings
+    /// page's tab rail switches the ?tab= param, the banner's
+    /// Review/dismiss and the setup steps' expanders ride the overview
+    /// page's own blocks, and the analytics collapsible toggles.
     fn dispatch_admin_tap(
         &mut self,
         x: f64,
@@ -19871,6 +20842,10 @@ impl AppInteractions {
         if !self.admin_screen || self.spec.name != "desktop" {
             return None;
         }
+        let nav = self
+            .admin_nav
+            .clone()
+            .unwrap_or_else(|| "overview".to_string());
         let layout = self.admin_layout();
         // The nav rows route first (the band owns its column).
         for row in &layout.nav_rows {
@@ -19886,21 +20861,37 @@ impl AppInteractions {
                     };
                     return Some(self.outcome(1));
                 }
-                if row.slug == "overview" {
-                    self.admin_nav = Some("overview".to_string());
-                    self.last_action = "admin-nav:overview".to_string();
-                    return Some(self.outcome(1));
-                }
-                self.last_action = format!("admin-nav-intent:{}", row.slug);
+                // The row navigates its page (React's router.push); a
+                // fresh page URL carries no settings ?tab.
+                self.admin_settings_tab = None;
+                self.admin_nav = Some(row.slug.to_string());
+                self.last_action = format!("admin-nav:{}", row.slug);
                 return Some(self.outcome(1));
             }
         }
-        // The banner's zones.
+        // The settings page's tab rail (the ?tab= param's rows).
+        if nav == "settings" {
+            for (tab, rect) in &layout.settings_tabs {
+                let (tx, ty, tw, th) = *rect;
+                if x >= tx && x <= tx + tw && y >= ty && y <= ty + th {
+                    self.admin_settings_tab = Some(tab.to_string());
+                    self.last_action = format!("admin-settings-tab:{tab}");
+                    return Some(self.outcome(1));
+                }
+            }
+            return None;
+        }
+        if nav != "overview" {
+            return None;
+        }
+        // The banner's zones (the overview page's own block).
         if let Some((bx, by, bw, bh)) = layout.banner {
             if x >= bx && x <= bx + bw && y >= by && y <= by + bh {
                 let (rx, ry, rw, rh) = ADMIN_BANNER_REVIEW;
                 if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
-                    self.last_action = "admin-nav-intent:action-requests".to_string();
+                    self.admin_settings_tab = None;
+                    self.admin_nav = Some("action-requests".to_string());
+                    self.last_action = "admin-nav:action-requests".to_string();
                     return Some(self.outcome(1));
                 }
                 let (dx, dy, dw, dh) = ADMIN_BANNER_DISMISS;
