@@ -1397,6 +1397,10 @@ pub struct AppInteractions {
     cad_request: Option<CadRequest>,
     cad_seq: u64,
     cad: Option<CadDocument>,
+    /// The file whose file-info resolved with NO version id (the lane's
+    /// not-ready adopt): the file page paints React's not-ready copy for
+    /// it until the same file's adopt names a version.
+    cad_not_ready: Option<String>,
     /// Round 8: the pinned section's rows (listPins — session pins only
     /// while the compile has no project-row region).
     pins: Vec<PinRow>,
@@ -5170,6 +5174,19 @@ impl AppInteractions {
             .map_err(|err| JsValue::from_str(&err))
     }
 
+    /// Adopt a versionless file-info resolution (the bridge's drawing
+    /// lane: the file React's mount would read `latestFileVersionId`
+    /// from carried none): the file page paints React's not-ready copy
+    /// ("This file is not ready to view yet") for this file until the
+    /// same file's file-info adopt names a version. No pane opens —
+    /// React mounts no viewer here — and the pending drawing request
+    /// the resolution answered is fulfilled. Returns 1 when the marker
+    /// changed, 0 when the file was already marked.
+    pub fn apply_cad_not_ready(&mut self, file_id: String) -> Result<u32, JsValue> {
+        self.apply_cad_not_ready_core(&file_id)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
     /// Bind one decoded preview raster (the bridge's asset-table entry)
     /// to the open drawing: the paint emits the asset's image node,
     /// aspect-fit into the viewport, and the loading label yields. A
@@ -6045,6 +6062,7 @@ impl AppInteractions {
             cad_request: None,
             cad_seq: 0,
             cad: None,
+            cad_not_ready: None,
             pins: Vec::new(),
             pins_shown: PINS_PAGE_SIZE,
             footer_more_rect: None,
@@ -6315,6 +6333,11 @@ impl AppInteractions {
         allowed: bool,
     ) -> Result<u32, String> {
         self.apply_cad_can_save_core(file_id, allowed)
+    }
+
+    /// The cad not-ready adopt with plain error text, for the native tests.
+    pub fn apply_cad_not_ready_native(&mut self, file_id: &str) -> Result<u32, String> {
+        self.apply_cad_not_ready_core(file_id)
     }
 
     /// The cad preview bind with plain error text, for the native tests.
@@ -8097,6 +8120,11 @@ impl AppInteractions {
     /// the cache the re-open shows).
     fn apply_cad_info_core(&mut self, file_id: &str, info_json: &str) -> Result<u32, String> {
         let parsed = parse_file_info(file_id, info_json)?;
+        // The file the not-ready marker named now has a version: the
+        // marker's whole premise is gone.
+        if self.cad_not_ready.as_deref() == Some(parsed.file_id.as_str()) {
+            self.cad_not_ready = None;
+        }
         let same_document = matches!(
             &self.cad,
             Some(existing)
@@ -8199,6 +8227,24 @@ impl AppInteractions {
             return Ok(0);
         }
         document.can_save = Some(allowed);
+        Ok(1)
+    }
+
+    /// The portable core behind `apply_cad_not_ready` (String errors):
+    /// the marker is file-id-keyed; a blank id is a protocol error like
+    /// the request's own rule. The pending drawing request the
+    /// resolution answered is fulfilled (the landing adopt's rule); the
+    /// document slot is untouched (React mounts no viewer here).
+    fn apply_cad_not_ready_core(&mut self, file_id: &str) -> Result<u32, String> {
+        let file_id = file_id.trim();
+        if file_id.is_empty() {
+            return Err("a cad not-ready adopt requires the file id it resolved".to_string());
+        }
+        if self.cad_not_ready.as_deref() == Some(file_id) {
+            return Ok(0);
+        }
+        self.cad_not_ready = Some(file_id.to_string());
+        self.cad_request = None;
         Ok(1)
     }
 
@@ -11923,6 +11969,12 @@ impl AppInteractions {
         };
         let category = file.mime_type.as_deref().and_then(mime_category);
         if !mime_is_context_ready(category) {
+            return vec!["This file is not ready to view yet".to_string()];
+        }
+        // The viewer lane's versionless resolution (the CAD lane's
+        // not-ready adopt): React's mount else-branch — the file area
+        // carries the copy alone, no viewer affordance.
+        if self.cad_not_ready.as_deref() == Some(file.id.as_str()) {
             return vec!["This file is not ready to view yet".to_string()];
         }
         let mut rows = vec![drive_mime_type_name(

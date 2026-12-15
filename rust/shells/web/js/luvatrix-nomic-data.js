@@ -2520,7 +2520,12 @@ export async function fetchCadDrawing(
     const info = await infoResponse.json();
     const versionId = String(info?.fileVersion?.id ?? "").trim();
     if (!versionId) {
-      stats().errors += 1;
+      // React's versionless mount (file-explorer-view.tsx's else-branch):
+      // the file page paints "This file is not ready to view yet" — the
+      // still-indexing upload's state. No pane opens; the copy is the
+      // surface.
+      interactions.apply_cad_not_ready(id);
+      await presentComposed();
       return;
     }
     const opened = interactions.apply_cad_info(id, JSON.stringify(info));
