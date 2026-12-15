@@ -15896,4 +15896,44 @@ fn a_status_envelope_updates_the_rows_live() {
     )
     .expect("the envelope parses");
     assert_eq!(search_rows(&mut d)[0]["status"], "unopenable");
+fn dump_parse_proof_scenes() {
+    use std::env;
+    let out_dir = match env::var("PARSE_PROOF_DIR") {
+        Ok(dir) => dir,
+        Err(_) => return,
+    };
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // State A: the empty tool (the drop zone + the examples strip).
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    let composed_a = d.compose(representative_desktop_base()).unwrap();
+    std::fs::write(format!("{out_dir}/parse-empty.json"), composed_a).unwrap();
+    // State B: a loaded document + the settings (admin).
+    d.apply_parse_document_native("fv-proof", "Quarterly Report.pdf");
+    d.set_parse_admin(true);
+    let composed_b = d.compose(representative_desktop_base()).unwrap();
+    std::fs::write(format!("{out_dir}/parse-settings.json"), composed_b).unwrap();
+    // State C: the result (the adopted chunks, the ui view).
+    let result = r#"{"chunks":[
+        {"content":"Page one","blocks":[
+            {"type":"Title","content":"Quarterly Report","bbox":{"left":10,"top":20,"width":300,"height":40,"page":1},"confidence":0.98},
+            {"type":"Section Header","content":"Findings","bbox":{"left":10,"top":80,"width":200,"height":30,"page":1},"confidence":0.91,"summary":"Q3 performance summary"},
+            {"type":"Text","content":"Revenue grew 14% quarter over quarter, driven by the platform segment and improved retention across enterprise accounts.","bbox":{"left":10,"top":120,"width":620,"height":90,"page":1},"confidence":0.97},
+            {"type":"List Item","content":"Platform revenue up 18% with record net retention","bbox":{"left":10,"top":220,"width":600,"height":30,"page":1},"confidence":0.93},
+            {"type":"List Item","content":"Enterprise accounts expanded in 11 of 14 tracked regions","bbox":{"left":10,"top":250,"width":600,"height":30,"page":1},"confidence":0.92},
+            {"type":"Table","content":"<table><tr><th>Segment</th><th>Revenue</th><th>Change</th></tr><tr><td>Platform</td><td>$4.2M</td><td>+18%</td></tr><tr><td>Services</td><td>$1.1M</td><td>+3%</td></tr></table>","bbox":{"left":10,"top":290,"width":620,"height":120,"page":1},"confidence":null,"summary":"Revenue by segment"},
+            {"type":"Figure","content":"Chart 3 — quarterly revenue trend","bbox":{"left":10,"top":420,"width":620,"height":200,"page":1},"confidence":0.88,"summary":"Figure 1: Revenue trend"}
+        ]},
+        {"content":"Page two","blocks":[
+            {"type":"Section Header","content":"Outlook","bbox":{"left":10,"top":20,"width":200,"height":30,"page":2},"confidence":0.9},
+            {"type":"Text","content":"The pipeline supports the full-year target; hiring continues in the platform group.","bbox":{"left":10,"top":60,"width":620,"height":60,"page":2},"confidence":0.95}
+        ]}
+    ]}"#;
+    d.apply_parse_result_native(result, 4200.0).unwrap();
+    // The Result tab opens (the parse ran; React's flow).
+    if let Some(rect) = d.parse_tab_rect("Result".to_string()) {
+        d.tap(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    }
+    let composed_c = d.compose(representative_desktop_base()).unwrap();
+    std::fs::write(format!("{out_dir}/parse-result.json"), composed_c).unwrap();
 }

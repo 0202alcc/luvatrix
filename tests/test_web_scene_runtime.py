@@ -2558,6 +2558,99 @@ def _node_available() -> bool:
     return completed.returncode == 0
 
 
+def test_data_bridge_carries_the_parse_lanes():
+    """Parse parity: the data bridge exposes the parse surface's lanes —
+    the multipart upload (the fileVersionId capture, React's
+    validateAndUploadFile rules), the POST /api/parse SSE consumption
+    (the heartbeat skip, the result/error rows, the abort lane React's
+    Stop Parse drives), the example loader (the remote PDF fetch → the
+    upload → the precomputed JSON), and the clipboard write — feeding
+    the wasm state's apply_parse_document / apply_parse_result, with the
+    100ms timer tick React's Timer interval rides (grep gate over the
+    shipped source; the behavioral contracts live in the wasm state's
+    rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    # The upload lane: the parse-scoped input (the accepted types), the
+    # multipart protocol, and the fileVersionId capture.
+    assert "luvatrix-parse-upload-input" in bridge, "the parse upload input exists"
+    assert ".pdf,.png,.jpg,.jpeg,.webp,.tiff,.tif" in bridge, (
+        "the accepted types ride the input (React's accept list)"
+    )
+    assert "parseUploadFiles" in bridge, "the upload lane is exposed for the drop router"
+    assert "fileVersionId" in bridge, "the complete response's fileVersionId is captured"
+    # The parse SSE lane: the same-origin POST the React hook drives.
+    assert re.search(r'fetch\("/api/parse"', bridge), "the parse endpoint POSTs directly"
+    assert "apply_parse_result" in bridge, "the chunks feed the wasm state"
+    assert "apply_parse_document" in bridge, "the uploaded document feeds the wasm state"
+    assert "heartbeat" in bridge, "the SSE heartbeats are skipped, not fatal"
+    assert "Stream ended without receiving result" in bridge, (
+        "React's stream-ended error surfaces"
+    )
+    assert "AbortController" in bridge, "the Stop Parse abort lane exists"
+    assert "parse_run_failed" in bridge, "React's failure toast lane feeds the state"
+    # The example loader: React's three remote reads.
+    assert "assets.nomicatlas.com" in bridge, "the example CDN hosts ride"
+    assert "nomic-public-data.com" in bridge, "the second example host rides"
+    assert "parseExample" in bridge, "the example intent drives the loader"
+    # The timer tick + the clipboard write.
+    assert "parse_tick" in bridge, "the 100ms timer tick feeds the state"
+    assert "navigator.clipboard.writeText" in bridge, "the copy payload reaches the clipboard"
+    # Soft degradation: a failed parse lane never throws into the loop.
+    assert re.search(
+        r"catch \(error\) \{\s*\n\s*if \(", bridge
+    ) or "console.warn(`parse failed" in bridge, "the parse lane fails soft"
+
+
+def test_interaction_glue_focus_branches_own_their_bodies():
+    """The seam gate (the Codes worker's wound class): every focus
+    branch in the interaction glue owns its own body — a branch's lines
+    never drift into the next branch's tail (the ladder's interleaving
+    stranded the search-dialog branch's body inside the pdf-edit
+    branch's tail, where the parse lane's own insertion then inherited
+    it; the branch shipped with an empty body while its lines acted on
+    the wrong context). The gate pins the branch structure: the
+    search-dialog branch carries its input lines, and the
+    searchDialog/query read appears exactly once — inside it."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert glue.count("state.searchDialog?.query") == 1, (
+        "the search-dialog input read appears exactly once"
+    )
+    assert re.search(
+        r'focus === "search-dialog"\)[\s\S]{0,220}?input\.focus[\s\S]{0,120}?'
+        r"input\.value = state\.searchDialog\?\.query",
+        glue,
+    ), "the search-dialog branch owns its body (focus + the dialog's query seed)"
+    # The edit-context branches each seed and select their OWN published
+    # draft — a later branch's seed never rides inside an earlier one.
+    for field, key in (
+        ("pdf-edit", "state.pdfEdit?.draft"),
+        ("parse-edit", "state.parse?.editDraft"),
+    ):
+        assert glue.count(key) == 1, f"the {field} seed appears exactly once"
+        assert re.search(
+            rf'focus === "{field}"\)[\s\S]{{0,420}}?input\.select\(\)',
+            glue,
+        ), f"the {field} branch owns its seed-and-select body"
+    # The parse edit's keyboard routing: the word limit's Enter ends the
+    # edit (blur); the YAML editor's Enter re-seeds from the draft and
+    # keeps editing (React's textarea); the blur ends the context; the
+    # Escape cancels it.
+    assert re.search(
+        r'before\?\.focus === "parse-edit" \? before\?\.parse\?\.editField',
+        glue,
+    ), "the Enter path reads the parse edit's field"
+    assert re.search(
+        r'parseEdit === "yaml"[\s\S]{0,120}?editDraft', glue
+    ), "the YAML editor's Enter re-seeds from the published draft"
+    assert re.search(
+        r'focus === "parse-edit"[\s\S]{0,200}?close_parse_edit', glue
+    ), "the blur/Escape paths route the parse edit's close"
+
+
 @pytest.mark.skipif(not _node_available(), reason="node not installed")
 def test_shipped_shell_js_modules_parse_as_es_modules():
     """Every shipped shell JS module parses under the ES-module goal —
