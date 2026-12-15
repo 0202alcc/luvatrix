@@ -86,6 +86,34 @@ const OVERLAY_IMAGE_IDS: &[&str] = &[
     "icon-caret-up",
     "icon-minus",
     "icon-x",
+    // The Drive area's register (#448): the rows' type icons (the
+    // mimeTypeToFileType set), the row menu's per-item icons, and the
+    // share panel's row icons.
+    "icon-cube",
+    "icon-file-doc",
+    "icon-file",
+    "icon-file-image",
+    "icon-file-pdf",
+    "icon-file-ppt",
+    "icon-file-xls",
+    "icon-folder",
+    "icon-folder-simple",
+    "icon-tag",
+    "icon-arrow-square-out",
+    "icon-download-simple",
+    "icon-pencil-simple",
+    "icon-arrows-out-cardinal",
+    "icon-chat",
+    "icon-book-open",
+    "icon-trash",
+    "icon-dots-three-circle",
+    "icon-circle-notch",
+    "icon-link-break",
+    "icon-eye",
+    "icon-gear-six",
+    "icon-headset",
+    "icon-question",
+    "icon-user-minus",
 ];
 
 // Workflows parity: the browse table's layout constants (React's
