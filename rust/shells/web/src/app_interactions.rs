@@ -322,6 +322,20 @@ const DESKTOP_CONTROLS: &[Control] = &[
         main_column: false,
     },
     Control {
+        id: "onboarding-callout",
+        kind: Kind::Item,
+        // The Figma callout instance (240x110) at the sidebar footer's
+        // slot, above the profile row; it overlaps the rows region's
+        // bottom, so it sits BEFORE past-rows — the first-hit control
+        // wins the overlap while it paints.
+        x: 8.0,
+        y: 910.0,
+        w: 240.0,
+        h: 110.0,
+        in_card: false,
+        main_column: false,
+    },
+    Control {
         id: "past-rows",
         kind: Kind::Rows(29.0),
         x: 0.0,
@@ -1469,6 +1483,20 @@ pub struct AppInteractions {
     search_integrations: Vec<SearchIntegration>,
     /// The integration Select's open menu (React's SelectContent).
     search_scope_menu_open: bool,
+    // ── Onboarding parity: the getting-started surfaces (LPM-13) ────────────
+    /// The screen flag: the /onboarding hub owns the main column the way
+    /// the results page does (destinations-exclusive with every screen).
+    onboarding_screen: bool,
+    /// The adopted settings (the server action's GettingStartedSettings;
+    /// None until the bridge's first adopt).
+    onboarding_settings: Option<OnboardingSettings>,
+    /// React's localStorage pref (`getting-started-sidebar-visible`,
+    /// default true; the bridge's lane publishes it).
+    onboarding_sidebar_pref: bool,
+    /// The one-shot write observables (the bridge calls the real actions
+    /// and refetches; the workflowDelete precedent).
+    onboarding_task_started: Option<String>,
+    onboarding_task_committed: Option<String>,
     /// PDF viewer phase 3 (Lane A): the open document and its rendered
     /// pages (None until a file-info adopt names one).
     pdf: Option<PdfDocument>,
@@ -2188,6 +2216,11 @@ impl AppInteractions {
         // Global-search parity: the results page's own regions answer taps
         // while the screen owns the main column.
         if let Some(outcome) = self.dispatch_search_tap(x, y, is_double, modifiers) {
+            return outcome;
+        }
+        // Onboarding parity: the hub's own regions answer while the page
+        // owns the main column (the else-body chain rule).
+        if let Some(outcome) = self.dispatch_onboarding_tap(x, y) {
             return outcome;
         }
         // A complete miss dismisses the open search field too.
@@ -3857,6 +3890,54 @@ impl AppInteractions {
             }
             None => Value::Null,
         };
+        // Onboarding parity: the getting-started surfaces' state — the
+        // adopted settings, the derived next task, the percent, the
+        // callout's painted rect (null while unpainted), the progress
+        // rows' shared geometry, the sidebar pref, and the two write
+        // one-shots (the bridge turns them into the real action calls
+        // and refetches the truth).
+        let onboarding_next = self.onboarding_next_task();
+        let onboarding_settings_json = match &self.onboarding_settings {
+            Some(settings) => json!({
+                "enabled": settings.enabled,
+                "completedTasks": settings.completed_tasks,
+                "currentTaskId": settings.current_task_id,
+                "completedCount": settings.completed_count,
+                "totalTasks": settings.total_tasks,
+                "isComplete": settings.is_complete,
+            }),
+            None => Value::Null,
+        };
+        let onboarding_next_json = onboarding_next.map(|task| {
+            json!({
+                "id": task.id,
+                "title": task.title,
+                "description": task.description,
+            })
+        });
+        let onboarding_percent_value = self
+            .onboarding_settings
+            .as_ref()
+            .map(|settings| onboarding_percent(settings.completed_count))
+            .unwrap_or(0);
+        let onboarding_callout_json = if self.onboarding_callout_painted() {
+            let (x, y, w, h) = ONBOARDING_CALLOUT;
+            json!({ "x": x, "y": y, "w": w, "h": h })
+        } else {
+            Value::Null
+        };
+        let onboarding_rows_json = self.onboarding_row_geometries();
+        let onboarding_block = json!({
+            "screen": self.onboarding_screen,
+            "settings": onboarding_settings_json,
+            "nextTask": onboarding_next_json,
+            "percent": onboarding_percent_value,
+            "sidebarPref": self.onboarding_sidebar_pref,
+            "callout": onboarding_callout_json,
+            "rows": onboarding_rows_json,
+            "taskStarted": self.onboarding_task_started,
+            "taskCommitted": self.onboarding_task_committed,
+        });
         let state = json!({
             "frame": self.spec.name,
             "focus": focus,
@@ -4281,9 +4362,12 @@ impl AppInteractions {
                 "tags"
             } else if self.search_screen {
                 "search"
+            } else if self.onboarding_screen {
+                "onboarding"
             } else {
                 "chat"
             },
+            "onboarding": onboarding_block,
             "driveNav": match &self.drive_nav {
                 Some(nav) => {
                     let mut json = json!({ "seq": nav.seq });
@@ -4775,6 +4859,19 @@ impl AppInteractions {
     /// clears the list. A malformed envelope adopts nothing and errors.
     pub fn apply_tags_page_data(&mut self, tags_json: String) -> Result<u32, JsValue> {
         self.apply_tags_page_data_core(&tags_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the getting-started settings (the bridge's
+    /// `getGettingStartedSettings` output — React's GettingStartedSettings
+    /// envelope). A disabled guide closes the hub (React's redirect);
+    /// returns 1 when the adoption changed the rendered truth, 0 on an
+    /// identical re-adopt. A malformed envelope adopts nothing and errors.
+    pub fn apply_getting_started_settings(
+        &mut self,
+        settings_json: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_getting_started_settings_core(&settings_json)
             .map_err(|err| JsValue::from_str(&err))
     }
 
@@ -5666,8 +5763,9 @@ impl AppInteractions {
             // Global-search parity: the results page's main column replaces
             // the chat surface's own chrome — the welcome headline and the
             // composer card cluster yield while the page is open (React's
-            // page has neither).
-            if self.search_screen && self.spec.name == "desktop" {
+            // page has neither). The onboarding hub is the same kind of
+            // page.
+            if (self.search_screen || self.onboarding_screen) && self.spec.name == "desktop" {
                 if Self::is_welcome(node) {
                     continue;
                 }
@@ -5888,6 +5986,11 @@ impl AppInteractions {
             share_dialog: None,
             self_serve: false,
             search_screen: false,
+            onboarding_screen: false,
+            onboarding_settings: None,
+            onboarding_sidebar_pref: true,
+            onboarding_task_started: None,
+            onboarding_task_committed: None,
             search_query: String::new(),
             search_bar_open: false,
             search_suggestions_open: false,
@@ -5953,6 +6056,15 @@ impl AppInteractions {
     /// error-path tests.
     pub fn apply_tags_page_data_native(&mut self, tags_json: &str) -> Result<u32, String> {
         self.apply_tags_page_data_core(tags_json)
+    }
+
+    /// The settings adopt with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_getting_started_settings_native(
+        &mut self,
+        settings_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_getting_started_settings_core(settings_json)
     }
 
     /// The tag detail parse with plain error text, for the native
@@ -8468,6 +8580,21 @@ impl AppInteractions {
                 return false;
             }
         }
+        if self.onboarding_screen && self.spec.name == "desktop" {
+            // React's page: the composer card cluster is not on the
+            // /onboarding page either; the sidebar and the Home pill stay
+            // live (the hub's own geometry routes through the page's
+            // region guard).
+            if control.in_card && matches!(control.kind, Kind::Input | Kind::Submit | Kind::Menu(_))
+            {
+                return false;
+            }
+        }
+        if control.id == "onboarding-callout" {
+            // The callout answers only while it paints (React's mount
+            // conditions; the sidebar rows keep their region otherwise).
+            return self.onboarding_callout_painted();
+        }
         if control.id == "projects-search" {
             // Projects slice 4: the search input lives only while the
             // projects LIST owns its region (rows loaded, no detail).
@@ -8583,6 +8710,9 @@ impl AppInteractions {
         if id == "home-pill" && option == "Projects" {
             self.projects_screen = true;
             self.project_detail = None;
+            // The destinations are exclusive (React navigates away):
+            // opening Projects leaves the onboarding hub.
+            self.leave_onboarding_screen();
         }
         if id == "home-pill" && option == "Home" {
             self.projects_screen = false;
@@ -8620,6 +8750,11 @@ impl AppInteractions {
         if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
             self.leave_search_screen();
         }
+        // Onboarding parity: Home and a new session return to the chat
+        // surface from the hub the same way (React's navigation away).
+        if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
+            self.leave_onboarding_screen();
+        }
         // Tags slice 3: the shell's screen navigation — the home-pill's
         // Tags destination opens the tags area's LIST (clearing any open
         // detail), the same menu's Home and a new session return to the
@@ -8632,6 +8767,7 @@ impl AppInteractions {
             // opening Tags leaves the other screens.
             self.leave_workflows_screen();
             self.leave_search_screen();
+            self.leave_onboarding_screen();
             self.projects_screen = false;
             self.project_detail = None;
             self.project_create = None;
@@ -8702,6 +8838,9 @@ impl AppInteractions {
     /// stay until the refetch lands, and any open file page closes.
     fn open_drive_root(&mut self) {
         self.drive_screen = true;
+        // The destinations are exclusive (React navigates away): entering
+        // the drive area leaves the onboarding hub.
+        self.leave_onboarding_screen();
         self.drive_file = None;
         self.drive_seq += 1;
         self.drive_nav = Some(DriveNav {
@@ -9380,6 +9519,9 @@ impl AppInteractions {
                     // chat surface, wherever the viewer was.
                     self.tags_screen = false;
                     self.tag_detail = None;
+                    // Onboarding parity: the hub unmounts with the
+                    // navigation too.
+                    self.leave_onboarding_screen();
                     // Projects slice 1: a new session navigates back into
                     // the chat surface, wherever the viewer was.
                     self.projects_screen = false;
@@ -9412,6 +9554,11 @@ impl AppInteractions {
                 // item tap leaves the results page.
                 if self.search_screen {
                     self.leave_search_screen();
+                }
+                if control.id == "onboarding-callout" {
+                    // Onboarding parity: the callout is React's Link to
+                    // /onboarding.
+                    self.open_onboarding_screen();
                 }
             }
             Kind::Rows(pitch) => {
@@ -10317,6 +10464,9 @@ impl AppInteractions {
             return;
         }
         self.workflows_screen = true;
+        // The destinations are exclusive (React navigates away): entering
+        // the workflows surface leaves the onboarding hub.
+        self.leave_onboarding_screen();
         self.workflows_visibility = None;
         self.workflows_filters_open = false;
         self.workflows_filters_group = None;
@@ -11970,7 +12120,7 @@ impl AppInteractions {
             .find(|c| matches!(c.kind, Kind::Input))
         {
             if (self.focus || !self.text.is_empty())
-                && !(self.search_screen && self.spec.name == "desktop")
+                && !((self.search_screen || self.onboarding_screen) && self.spec.name == "desktop")
             {
                 let (x, y, w, h) = self.effective_rect(control);
                 nodes.push(rounded(
@@ -14497,6 +14647,15 @@ impl AppInteractions {
         if self.search_screen && self.spec.name == "desktop" {
             nodes.extend(self.search_overlay_nodes());
         }
+        // Onboarding parity: the sidebar callout (React's sidebar footer,
+        // every dashboard page while the guide shows) and the /onboarding
+        // hub's main column.
+        if self.onboarding_callout_painted() {
+            nodes.extend(self.onboarding_callout_nodes());
+        }
+        if self.onboarding_screen && self.spec.name == "desktop" {
+            nodes.extend(self.onboarding_hub_nodes());
+        }
         // Round 17: the search dialog — React's SearchChatsDialog built
         // from React's UI (no compiled modal donor): the centered card,
         // the command input (placeholder while empty; the caret at the
@@ -16596,6 +16755,126 @@ const SEARCH_SELECTION_BAR: (f64, f64, f64, f64) = (296.0, 96.0, 1580.0, 48.0);
 /// The overlay z-band the page paints in (Z_OVERLAY + 300..).
 const SEARCH_Z_BASE: i64 = 300;
 
+// ── Onboarding parity: the getting-started surfaces (LPM-13) ────────────────
+// The Figma-first geometry: the hub frame's verified measurements
+// (frame 1801:23501 "v2", June 10 — the worker-carried ones) — the
+// content column x 413..1763 (1350 wide, centered in the 1664 main
+// column), the task rows 1350x70 at a 78 pitch, and the sidebar footer's
+// callout instance 240x110. React (dev-alec) is the content and the
+// behavior spec; where the June frame predates React's shipped structure
+// (the task list on step 1), React wins and the delta is documented.
+const ONBOARDING_CONTENT_X: f64 = 413.0;
+const ONBOARDING_CONTENT_W: f64 = 1350.0;
+const ONBOARDING_TASK_ROW_H: f64 = 70.0;
+const ONBOARDING_TASK_ROW_PITCH: f64 = 78.0;
+const ONBOARDING_CALLOUT: (f64, f64, f64, f64) = (8.0, 910.0, 240.0, 110.0);
+/// The LearnBasics card's continue rows' y (the header's and the sticky
+/// footer's) — the paint and the tap dispatch share them.
+const ONBOARDING_LB_HEADER_ROW_Y: f64 = 288.0;
+const ONBOARDING_LB_FOOTER_ROW_Y: f64 = 916.0;
+/// The progress list's top (the interpolated rhythm: the UpNext card's
+/// band above, the "Your progress" h3 between — React's page order in
+/// the frame's measured column).
+const ONBOARDING_ROWS_TOP: f64 = 394.0;
+/// The overlay z-band the hub paints in (above the search page's band).
+const ONBOARDING_Z_BASE: i64 = 400;
+/// React's token composites over the compiled page background: the
+/// success teal-600, the surface-selected / muted teal-600 at 8% and 50%,
+/// the badge's gray-100, and the primary/20 progress track.
+const ONBOARDING_SUCCESS: Rgba = Rgba(72, 129, 109, 255);
+const ONBOARDING_SURFACE_SELECTED: Rgba = Rgba(240, 245, 243, 255);
+const ONBOARDING_MUTED_FILL: Rgba = Rgba(247, 250, 249, 255);
+const ONBOARDING_BADGE_FILL: Rgba = Rgba(241, 241, 234, 255);
+const ONBOARDING_TRACK: Rgba = Rgba(225, 235, 231, 255);
+const ONBOARDING_SELECTED_BORDER: Rgba = Rgba(210, 225, 220, 255);
+
+/// One registry entry (React's OnboardingTaskDefinition, the fields the
+/// shell consumes; the tour definitions ride the destination's own
+/// surface and stay the documented scope line).
+struct OnboardingTask {
+    id: &'static str,
+    title: &'static str,
+    description: &'static str,
+    destination: OnboardingDestination,
+}
+
+/// Where the task's navigation lands (React's getTaskRoute minus the
+/// tour param): /onboarding stays on the hub, /assistant is the chat
+/// surface, /drive the drive area, /workflows the workflows surface.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OnboardingDestination {
+    Hub,
+    Assistant,
+    Drive,
+    Workflows,
+}
+
+const ONBOARDING_TASKS: &[OnboardingTask] = &[
+    OnboardingTask {
+        id: "learn-basics",
+        title: "Learn the basics",
+        description: "What Nomic does that a generic AI tool can\u{2019}t \u{2014} read your drawings and specs together, mark up PDFs with cited findings, and check designs against the actual code text.",
+        destination: OnboardingDestination::Hub,
+    },
+    OnboardingTask {
+        id: "explore-files",
+        title: "Explore your files",
+        description: "Learn where project files live and how indexing works.",
+        destination: OnboardingDestination::Drive,
+    },
+    OnboardingTask {
+        id: "assistant-vs-workflow",
+        title: "Assistant vs Workflow",
+        description: "Learn when to use Assistant for one-off tasks and when to save a task as a repeatable Workflow.",
+        destination: OnboardingDestination::Assistant,
+    },
+    OnboardingTask {
+        id: "try-assistant",
+        title: "Try Assistant",
+        description: "Attach a drawing or project doc and have Nomic summarize it with citations.",
+        destination: OnboardingDestination::Assistant,
+    },
+    OnboardingTask {
+        id: "drawing-review",
+        title: "Run a drawing review",
+        description: "Run Drawing Review, upload a drawing set, and start a review.",
+        destination: OnboardingDestination::Workflows,
+    },
+    OnboardingTask {
+        id: "edit-workflow",
+        title: "Customize a workflow",
+        description: "Clone Drawing Review and narrow it to one discipline in the workflow builder.",
+        destination: OnboardingDestination::Workflows,
+    },
+    OnboardingTask {
+        id: "get-help",
+        title: "Get help and support",
+        description: "Find docs, contact support, and learn how to send feedback or report a bug.",
+        destination: OnboardingDestination::Hub,
+    },
+];
+
+/// React's getOnboardingProgressPercent: the rounded completedCount/7.
+fn onboarding_percent(completed_count: usize) -> i64 {
+    let total = ONBOARDING_TASKS.len();
+    if total == 0 {
+        return 0;
+    }
+    ((completed_count as f64 / total as f64) * 100.0).round() as i64
+}
+
+/// The adopted settings envelope (React's GettingStartedSettings; the
+/// progress fields the shell renders from).
+#[derive(Clone, PartialEq)]
+struct OnboardingSettings {
+    enabled: bool,
+    completed_tasks: Vec<String>,
+    current_task_id: Option<String>,
+    completed_count: usize,
+    total_tasks: usize,
+    is_complete: bool,
+}
+
 /// mimeTypeToFileType (packages/integrations/src/client/client-utils.ts):
 /// the display name a MIME renders as. Unknown MIMEs render as themselves.
 fn search_mime_type_name(mime: &str) -> String {
@@ -16951,6 +17230,9 @@ impl AppInteractions {
             return false;
         }
         self.search_screen = true;
+        // The destinations are exclusive (React navigates away): entering
+        // the results page leaves the onboarding hub.
+        self.leave_onboarding_screen();
         self.reset_search_page_state();
         self.search_integration_slug = slug;
         self.search_query = trimmed;
@@ -16984,6 +17266,259 @@ impl AppInteractions {
             self.search_rename = None;
         }
         true
+    }
+
+    // ── Onboarding parity: the getting-started surfaces (LPM-13) ────────────
+
+    /// The registry's first task the completed list does not include
+    /// (React's getFirstIncompleteTask).
+    fn onboarding_next_task(&self) -> Option<&'static OnboardingTask> {
+        let settings = self.onboarding_settings.as_ref()?;
+        ONBOARDING_TASKS
+            .iter()
+            .find(|task| !settings.completed_tasks.iter().any(|id| id == task.id))
+    }
+
+    /// Whether the callout paints (React's mount conditions: the guide
+    /// enabled AND incomplete AND the sidebar pref shows it; the sidebar
+    /// is a desktop surface).
+    fn onboarding_callout_painted(&self) -> bool {
+        self.spec.name == "desktop"
+            && self.onboarding_sidebar_pref
+            && self
+                .onboarding_settings
+                .as_ref()
+                .is_some_and(|settings| settings.enabled && !settings.is_complete)
+    }
+
+    /// Open the hub (React's /onboarding navigation): destinations-exclusive
+    /// with every other screen, and the view state resets the way React's
+    /// navigation remounts the page. Idempotent while already open.
+    pub fn open_onboarding_screen(&mut self) -> bool {
+        if self.onboarding_screen {
+            return false;
+        }
+        self.onboarding_screen = true;
+        // The destinations are exclusive (React navigates away): opening
+        // the hub leaves the other screens (the tags-open precedent's
+        // exact clear list).
+        self.leave_workflows_screen();
+        self.leave_search_screen();
+        self.tags_screen = false;
+        self.tag_detail = None;
+        self.projects_screen = false;
+        self.project_detail = None;
+        self.project_create = None;
+        self.projects_search = String::new();
+        self.projects_search_focus = false;
+        self.drive_screen = false;
+        self.drive_nav = None;
+        self.drive_file = None;
+        self.drive_row_menu = None;
+        self.drive_rename = None;
+        self.drive_rename_committed = None;
+        self.move_picker = None;
+        self.move_root_menu = None;
+        self.move_create_committed = None;
+        self.share_panel = None;
+        self.drive_header_menu = None;
+        self.drive_create_draft = None;
+        self.drive_create_committed = None;
+        self.drive_selected.clear();
+        self.drive_last_selected_index = None;
+        self.drive_bar_confirm = None;
+        self.focus = false;
+        self.caret_on = false;
+        self.last_action = "onboarding-open".to_string();
+        true
+    }
+
+    /// Leave the hub (React's navigation away). The adopted settings stay
+    /// — the callout renders from them on every dashboard page — and the
+    /// one-shot write observables stay readable for the bridge (the
+    /// search page's leave rule).
+    pub fn leave_onboarding_screen(&mut self) -> bool {
+        if !self.onboarding_screen {
+            return false;
+        }
+        self.onboarding_screen = false;
+        self.last_action = "onboarding-close".to_string();
+        true
+    }
+
+    /// Adopt the settings envelope (the bridge's fetch lane). A disabled
+    /// guide closes the hub — React's /onboarding redirects to
+    /// /settings/onboarding when disabled, and the shell's mirror is the
+    /// close on the disabled adopt. Returns 1 when the adoption changed
+    /// the rendered truth, 0 on an identical re-adopt; a malformed
+    /// envelope adopts nothing and errors.
+    fn apply_getting_started_settings_core(&mut self, json: &str) -> Result<u32, String> {
+        let value: Value = serde_json::from_str(json)
+            .map_err(|err| format!("invalid settings envelope: {err}"))?;
+        let enabled = value
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| "settings envelope carries no enabled flag".to_string())?;
+        let progress = value.get("progress");
+        // Unknown ids never enter the completed set (React's registry
+        // enum gates both writes; the adopt mirrors it read-side).
+        let completed_tasks: Vec<String> = progress
+            .and_then(|progress| progress.get("completedTasks"))
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(Value::as_str)
+                    .filter(|id| ONBOARDING_TASKS.iter().any(|task| task.id == *id))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let current_task_id = progress
+            .and_then(|progress| progress.get("currentTaskId"))
+            .and_then(Value::as_str)
+            .filter(|id| ONBOARDING_TASKS.iter().any(|task| task.id == *id))
+            .map(str::to_string);
+        let is_complete = value
+            .get("isComplete")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| {
+                progress
+                    .and_then(|progress| progress.get("completedAt"))
+                    .is_some_and(|at| !at.is_null())
+            });
+        let settings = OnboardingSettings {
+            enabled,
+            completed_count: completed_tasks.len(),
+            completed_tasks,
+            current_task_id,
+            total_tasks: ONBOARDING_TASKS.len(),
+            is_complete,
+        };
+        let changed = self.onboarding_settings.as_ref() != Some(&settings);
+        let was_open = self.onboarding_screen;
+        self.onboarding_settings = Some(settings);
+        if was_open && !enabled {
+            self.leave_onboarding_screen();
+        }
+        Ok(u32::from(changed))
+    }
+
+    /// The learn-basics Continue (React's completeOnboardingTask): the
+    /// local apply mirrors the server's own semantics — the dedupe, the
+    /// current task, and the completedAt once every task is complete —
+    /// and publishes the one-shot the bridge turns into the real action
+    /// call plus the refetch. False while the guide is disabled or the
+    /// id is unknown (the server throws for both).
+    pub fn complete_onboarding_task(&mut self, task_id: &str) -> bool {
+        if !ONBOARDING_TASKS.iter().any(|task| task.id == task_id) {
+            return false;
+        }
+        let known = {
+            let Some(settings) = self.onboarding_settings.as_mut() else {
+                return false;
+            };
+            if !settings.enabled {
+                return false;
+            }
+            if !settings.completed_tasks.iter().any(|id| id == task_id) {
+                settings.completed_tasks.push(task_id.to_string());
+            }
+            settings.current_task_id = Some(task_id.to_string());
+            settings.completed_count = settings.completed_tasks.len();
+            if settings.completed_count == settings.total_tasks {
+                settings.is_complete = true;
+            }
+            true
+        };
+        self.onboarding_task_committed = Some(task_id.to_string());
+        self.last_action = format!("onboarding-complete:{task_id}");
+        known
+    }
+
+    /// A progress row's (or the UpNext card's) start (React's
+    /// setCurrentOnboardingTask then the task route's push): the local
+    /// apply sets the current task, the one-shot carries the id, and a
+    /// non-hub destination lands its screen (the tour machinery is the
+    /// documented scope line). False while the guide is disabled or the
+    /// id is unknown.
+    pub fn start_onboarding_task(&mut self, task_id: &str) -> bool {
+        let Some(task) = ONBOARDING_TASKS.iter().find(|task| task.id == task_id) else {
+            return false;
+        };
+        {
+            let Some(settings) = self.onboarding_settings.as_mut() else {
+                return false;
+            };
+            if !settings.enabled {
+                return false;
+            }
+            settings.current_task_id = Some(task_id.to_string());
+        }
+        self.onboarding_task_started = Some(task_id.to_string());
+        self.last_action = format!("onboarding-start:{task_id}");
+        match task.destination {
+            OnboardingDestination::Hub => {}
+            OnboardingDestination::Assistant => {
+                self.leave_onboarding_screen();
+            }
+            OnboardingDestination::Drive => {
+                self.leave_onboarding_screen();
+                self.open_drive_root();
+            }
+            OnboardingDestination::Workflows => {
+                self.leave_onboarding_screen();
+                self.enter_workflows_screen();
+            }
+        }
+        true
+    }
+
+    /// The sidebar pref (React's localStorage lane's writer — the callout
+    /// unmounts while it is off, exactly like the hidden component).
+    pub fn set_onboarding_sidebar_pref(&mut self, visible: bool) {
+        self.onboarding_sidebar_pref = visible;
+        self.last_action = if visible {
+            "onboarding-pref-on".to_string()
+        } else {
+            "onboarding-pref-off".to_string()
+        };
+    }
+
+    /// The progress rows' shared geometry — the paint and the tap dispatch
+    /// read the same generator (the driveFilePageRows contract). Empty
+    /// while the list view does not render (React hides the list on
+    /// step 1).
+    fn onboarding_row_geometries(&self) -> Vec<Value> {
+        let Some(settings) = self.onboarding_settings.as_ref() else {
+            return Vec::new();
+        };
+        let next = ONBOARDING_TASKS
+            .iter()
+            .find(|task| !settings.completed_tasks.iter().any(|id| id == task.id));
+        let list_visible = next.is_none_or(|task| task.id != "learn-basics");
+        if !list_visible {
+            return Vec::new();
+        }
+        ONBOARDING_TASKS
+            .iter()
+            .enumerate()
+            .map(|(index, task)| {
+                let complete = settings.completed_tasks.iter().any(|id| id == task.id);
+                let current = !complete
+                    && (settings.current_task_id.as_deref() == Some(task.id)
+                        || next.is_some_and(|next| next.id == task.id));
+                json!({
+                    "id": task.id,
+                    "index": index,
+                    "x": ONBOARDING_CONTENT_X,
+                    "y": ONBOARDING_ROWS_TOP + index as f64 * ONBOARDING_TASK_ROW_PITCH,
+                    "w": ONBOARDING_CONTENT_W,
+                    "h": ONBOARDING_TASK_ROW_H,
+                    "complete": complete,
+                    "current": current,
+                })
+            })
+            .collect()
     }
 
     /// The page's own fresh-mount state (React's remount rule).
@@ -18554,6 +19089,860 @@ fn single_download_target(selected: &[String], rows: &[SearchHit]) -> Option<Str
     rows.iter()
         .find(|row| row.id == selected[0] && row.download_allowed())
         .map(|row| row.id.clone())
+}
+
+// ── Onboarding parity: the getting-started surfaces' paint (LPM-13) ─────────
+/// One painted rect (the x/y/w/h tuple the paint and the dispatch share).
+type OnboardingRect = (f64, f64, f64, f64);
+
+/// The Continue/Docs pair's rects at one row's y (React's
+/// LearnBasicsContinueActions: "Next up" left, [Continue, Docs] right).
+/// The paint and the tap dispatch share this generator.
+fn onboarding_continue_row_rects(row_y: f64) -> (OnboardingRect, OnboardingRect) {
+    let right = ONBOARDING_CONTENT_X + ONBOARDING_CONTENT_W - 16.0;
+    let docs = (right - 64.0, row_y, 64.0, 32.0);
+    let cont = (right - 64.0 - 8.0 - 96.0, row_y, 96.0, 32.0);
+    (cont, docs)
+}
+
+/// One gallery slug (the React image src's stem) for the stable image id.
+fn onboarding_gallery_slug(index: usize) -> &'static str {
+    const SLUGS: [&str; 5] = [
+        "drawingreviews",
+        "specsanddrawings",
+        "codecompliance",
+        "proposals",
+        "submittals",
+    ];
+    SLUGS.get(index).copied().unwrap_or("drawingreviews")
+}
+
+impl AppInteractions {
+    /// The sidebar callout's paint (React's OnboardingSidebarCallout at
+    /// the Figma instance's 240x110): the separator, the rounded-xl
+    /// bordered card, the "Get started" + n/7 header, the progress bar,
+    /// and the "Next: {title}" + description block.
+    fn onboarding_callout_nodes(&mut self) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + ONBOARDING_Z_BASE + offset;
+        let Some(settings) = self.onboarding_settings.clone() else {
+            return nodes;
+        };
+        let Some(task) = self.onboarding_next_task() else {
+            return nodes;
+        };
+        let (cx, cy, cw, ch) = ONBOARDING_CALLOUT;
+        // React's SidebarSeparator above the card.
+        nodes.push(SceneNode::Rect {
+            x: 12.0,
+            y: cy - 6.0,
+            width: 232.0,
+            height: 1.0,
+            color_rgba: COLOR_BORDER,
+            z_index: z(0),
+        });
+        // The card (mx-2 rounded-xl border bg-surface p-4).
+        nodes.push(rounded(
+            cx,
+            cy,
+            cw,
+            ch,
+            12.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(1),
+        ));
+        nodes.push(text_node(
+            "Get started",
+            cx + 16.0,
+            cy + 16.0,
+            12.0,
+            COLOR_MUTED,
+            z(2),
+            None,
+        ));
+        let count_label = format!("{}/{}", settings.completed_count, settings.total_tasks);
+        let count_width = self.measure_width(&count_label);
+        nodes.push(text_node(
+            &count_label,
+            cx + cw - 16.0 - count_width,
+            cy + 16.0,
+            12.0,
+            COLOR_MUTED,
+            z(2),
+            None,
+        ));
+        // The progress bar (h-2 rounded-full): the track, then the fill at
+        // the adopted percent.
+        nodes.push(rounded(
+            cx + 16.0,
+            cy + 40.0,
+            cw - 32.0,
+            8.0,
+            4.0,
+            ONBOARDING_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z(2),
+        ));
+        let fill_width =
+            ((cw - 32.0) * onboarding_percent(settings.completed_count) as f64 / 100.0).max(0.0);
+        if fill_width > 0.0 {
+            nodes.push(rounded(
+                cx + 16.0,
+                cy + 40.0,
+                fill_width,
+                8.0,
+                4.0,
+                COLOR_PRIMARY,
+                Rgba::TRANSPARENT,
+                0.0,
+                z(3),
+            ));
+        }
+        nodes.push(text_node_weighted(
+            &format!("Next: {}", task.title),
+            cx + 16.0,
+            cy + 56.0,
+            14.0,
+            COLOR_TEXT,
+            z(2),
+            Some(cw - 32.0),
+            600,
+        ));
+        nodes.push(text_node(
+            task.description,
+            cx + 16.0,
+            cy + 78.0,
+            12.0,
+            COLOR_MUTED,
+            z(2),
+            Some(cw - 32.0),
+        ));
+        nodes
+    }
+
+    /// The /onboarding hub's overlay paint (React's page in the Figma
+    /// frame's measured column; z >= Z_OVERLAY + ONBOARDING_Z_BASE). The
+    /// view follows React's shipped structure: the LearnBasics card while
+    /// step 1 is open (the task list hidden), the UpNext card + the task
+    /// list after it, and the done card once everything completes.
+    fn onboarding_hub_nodes(&mut self) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + ONBOARDING_Z_BASE + offset;
+        let Some(settings) = self.onboarding_settings.clone() else {
+            return nodes;
+        };
+        let next = self.onboarding_next_task();
+        let step1 = next.is_some_and(|task| task.id == "learn-basics");
+        let x = ONBOARDING_CONTENT_X;
+        let w = ONBOARDING_CONTENT_W;
+        // The header band (React's AppProjectHeader trail title; the
+        // shell's page-title row).
+        nodes.push(text_node(
+            "Onboarding",
+            296.0,
+            62.0,
+            14.0,
+            COLOR_TEXT,
+            z(1),
+            None,
+        ));
+        // The title block: the h1 (2xl medium) and its sub.
+        let (h1, sub) = if step1 {
+            (
+                "Start here",
+                "Read a quick overview, then press Continue to begin the guided setup.",
+            )
+        } else {
+            (
+                "What should you do next",
+                "Follow these steps to get the most out of Nomic. Press Continue on the step below when you're ready.",
+            )
+        };
+        nodes.push(text_node_weighted(
+            h1,
+            x,
+            112.0,
+            24.0,
+            COLOR_TEXT,
+            z(2),
+            None,
+            500,
+        ));
+        nodes.push(text_node(sub, x, 152.0, 14.0, COLOR_MUTED, z(2), Some(w)));
+        if step1 {
+            self.onboarding_learn_basics_nodes(&mut nodes, z);
+        } else if settings.is_complete {
+            self.onboarding_done_card_nodes(&mut nodes, z);
+        } else if let Some(task) = next {
+            self.onboarding_up_next_nodes(&mut nodes, &settings, task, z);
+        }
+        // The progress list renders with the UpNext view and in the done
+        // view (React hides it only on step 1); its h3 labels the region.
+        let list_renders = self
+            .onboarding_row_geometries()
+            .iter()
+            .any(|row| row["index"].as_i64() == Some(0));
+        if list_renders {
+            nodes.push(text_node_weighted(
+                "Your progress",
+                x,
+                366.0,
+                16.0,
+                COLOR_TEXT,
+                z(9),
+                None,
+                500,
+            ));
+        }
+        for (index, row) in self.onboarding_row_geometries().into_iter().enumerate() {
+            let (rx, ry, rw, rh) = (
+                row["x"].as_f64().unwrap_or_default(),
+                row["y"].as_f64().unwrap_or_default(),
+                row["w"].as_f64().unwrap_or_default(),
+                row["h"].as_f64().unwrap_or_default(),
+            );
+            let complete = row["complete"] == Value::Bool(true);
+            let current = row["current"] == Value::Bool(true);
+            let (fill, stroke) = if current {
+                (ONBOARDING_SURFACE_SELECTED, ONBOARDING_SELECTED_BORDER)
+            } else if complete {
+                (ONBOARDING_MUTED_FILL, COLOR_BORDER)
+            } else {
+                (COLOR_WHITE, COLOR_BORDER)
+            };
+            nodes.push(rounded(rx, ry, rw, rh, 8.0, fill, stroke, 1.0, z(10)));
+            // The status circle (React's CheckCircleIcon filled success /
+            // CircleIcon muted outline; the glyph itself is the icon
+            // lane's — the interim paints the circle).
+            let circle_x = rx + 16.0;
+            let circle_y = ry + (rh - 20.0) / 2.0;
+            if complete {
+                nodes.push(rounded(
+                    circle_x,
+                    circle_y,
+                    20.0,
+                    20.0,
+                    10.0,
+                    ONBOARDING_SUCCESS,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z(11),
+                ));
+            } else {
+                nodes.push(rounded(
+                    circle_x,
+                    circle_y,
+                    20.0,
+                    20.0,
+                    10.0,
+                    Rgba::TRANSPARENT,
+                    COLOR_MUTED,
+                    2.0,
+                    z(11),
+                ));
+            }
+            let task = &ONBOARDING_TASKS[index];
+            nodes.push(text_node_weighted(
+                task.title,
+                circle_x + 32.0,
+                ry + 18.0,
+                14.0,
+                COLOR_TEXT,
+                z(11),
+                None,
+                500,
+            ));
+            nodes.push(text_node(
+                task.description,
+                circle_x + 32.0,
+                ry + 42.0,
+                12.0,
+                COLOR_MUTED,
+                z(11),
+                Some(rw - 96.0),
+            ));
+            if !complete {
+                // The caret's interim (the icon lane's): a thin bar at the
+                // row's right.
+                nodes.push(SceneNode::Rect {
+                    x: rx + rw - 24.0,
+                    y: ry + (rh - 12.0) / 2.0,
+                    width: 2.0,
+                    height: 12.0,
+                    color_rgba: COLOR_MUTED,
+                    z_index: z(11),
+                });
+            }
+        }
+        nodes
+    }
+
+    /// The LearnBasics card's paint (React's LearnBasicsSection): the
+    /// sticky header (badge, title, description, the Continue/Docs row),
+    /// the intro, the "What you can do" gallery (the five titled cards
+    /// with their image slots), and the "How it fits your team" pair,
+    /// then the sticky footer's continue row.
+    fn onboarding_learn_basics_nodes(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        z: impl Fn(i64) -> i64,
+    ) {
+        let x = ONBOARDING_CONTENT_X;
+        let w = ONBOARDING_CONTENT_W;
+        let card_y = 184.0;
+        // The measured column's interpolated rhythm: the card's band ends
+        // above the fold (the step-1 view paints no task list — React's
+        // rule — so the card owns the space).
+        let card_h = 780.0;
+        nodes.push(rounded(
+            x,
+            card_y,
+            w,
+            card_h,
+            12.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(3),
+        ));
+        // The sticky header band (bg-surface/95 + the border-b): the
+        // rounded top corners via the card-radius band plus the squared
+        // bottom strip.
+        let header_h = 148.0;
+        let surface = Rgba(245, 245, 240, 255);
+        nodes.push(rounded(
+            x,
+            card_y,
+            w,
+            header_h + 12.0,
+            12.0,
+            surface,
+            Rgba::TRANSPARENT,
+            0.0,
+            z(4),
+        ));
+        nodes.push(SceneNode::Rect {
+            x,
+            y: card_y + header_h,
+            width: w,
+            height: 12.0,
+            color_rgba: surface,
+            z_index: z(4),
+        });
+        nodes.push(SceneNode::Rect {
+            x,
+            y: card_y + header_h,
+            width: w,
+            height: 1.0,
+            color_rgba: COLOR_BORDER,
+            z_index: z(5),
+        });
+        // The badge (secondary: gray-100, h-5, px-2, text-xs).
+        nodes.push(rounded(
+            x + 16.0,
+            card_y + 16.0,
+            72.0,
+            20.0,
+            6.0,
+            ONBOARDING_BADGE_FILL,
+            Rgba::TRANSPARENT,
+            0.0,
+            z(5),
+        ));
+        nodes.push(text_node(
+            "Step 1 of 7",
+            x + 24.0,
+            card_y + 20.0,
+            12.0,
+            COLOR_TEXT,
+            z(6),
+            None,
+        ));
+        nodes.push(text_node_weighted(
+            "Learn the basics",
+            x + 16.0,
+            card_y + 44.0,
+            20.0,
+            COLOR_TEXT,
+            z(5),
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            "Skim the examples below, then press Continue to start the guided setup.",
+            x + 16.0,
+            card_y + 74.0,
+            14.0,
+            COLOR_MUTED,
+            z(5),
+            Some(w - 32.0),
+        ));
+        // The header's continue row: "Next up" left, the buttons right.
+        let next_title = ONBOARDING_TASKS
+            .iter()
+            .position(|task| task.id == "learn-basics")
+            .and_then(|index| ONBOARDING_TASKS.get(index + 1))
+            .map(|task| task.title)
+            .unwrap_or("the next step");
+        let row_y = ONBOARDING_LB_HEADER_ROW_Y;
+        nodes.push(text_node(
+            &format!("Next up: {next_title}"),
+            x + 16.0,
+            row_y + 9.0,
+            14.0,
+            COLOR_MUTED,
+            z(5),
+            None,
+        ));
+        let (cont, docs) = onboarding_continue_row_rects(row_y);
+        nodes.push(rounded(
+            cont.0,
+            cont.1,
+            cont.2,
+            cont.3,
+            8.0,
+            COLOR_PRIMARY,
+            Rgba::TRANSPARENT,
+            0.0,
+            z(5),
+        ));
+        nodes.push(text_node_weighted(
+            "Continue",
+            cont.0 + 20.0,
+            cont.1 + 8.0,
+            14.0,
+            COLOR_WHITE,
+            z(6),
+            None,
+            500,
+        ));
+        nodes.push(text_node_weighted(
+            "Docs",
+            docs.0 + 12.0,
+            docs.1 + 8.0,
+            14.0,
+            COLOR_TEXT,
+            z(5),
+            None,
+            500,
+        ));
+        // The intro paragraph (React's CardContent's lead).
+        let intro = "Nomic is an AI workspace built for design and construction teams. Where a generic chat tool gives you guesses from the open internet, Nomic reads your actual project documents — drawings, specs, codes, proposals, tenders, contracts, RFIs, and submittals — and every answer points back to the exact sheet, page, or section it came from.";
+        nodes.push(text_node(
+            intro,
+            x + 16.0,
+            card_y + header_h + 24.0,
+            14.0,
+            COLOR_MUTED,
+            z(4),
+            Some(w - 32.0),
+        ));
+        // "What you can do" + the five titled cards (one row in the
+        // measured column; the images ride the stable asset ids — the
+        // unloaded-asset rule drops them, never fatally).
+        let gallery_y = card_y + header_h + 104.0;
+        nodes.push(text_node_weighted(
+            "What you can do",
+            x + 16.0,
+            gallery_y,
+            14.0,
+            COLOR_TEXT,
+            z(4),
+            None,
+            500,
+        ));
+        let cards_y = gallery_y + 28.0;
+        let gap = 12.0;
+        let card_w = (w - 32.0 - 4.0 * gap) / 5.0;
+        let image_h = (card_w - 20.0) * 10.0 / 16.0;
+        let gallery_titles = [
+            "Drawing reviews",
+            "Specs and drawings together",
+            "Code compliance",
+            "Proposals, tenders, and contracts",
+            "Submittals, RFIs, and project coordination",
+        ];
+        for (index, title) in gallery_titles.iter().enumerate() {
+            let card_x = x + 16.0 + index as f64 * (card_w + gap);
+            nodes.push(rounded(
+                card_x,
+                cards_y,
+                card_w,
+                196.0,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z(4),
+            ));
+            nodes.push(SceneNode::Image {
+                image_id: format!("onboarding-{}", onboarding_gallery_slug(index)),
+                x: card_x + 10.0,
+                y: cards_y + 10.0,
+                width: card_w - 20.0,
+                height: image_h,
+                z_index: z(5),
+            });
+            nodes.push(text_node_weighted(
+                title,
+                card_x + 12.0,
+                cards_y + 14.0 + image_h,
+                14.0,
+                COLOR_TEXT,
+                z(5),
+                Some(card_w - 24.0),
+                500,
+            ));
+        }
+        // "How it fits your team" + the two icon cards.
+        let team_y = cards_y + 196.0 + 24.0;
+        nodes.push(text_node_weighted(
+            "How it fits your team",
+            x + 16.0,
+            team_y,
+            14.0,
+            COLOR_TEXT,
+            z(4),
+            None,
+            500,
+        ));
+        let team_cards_y = team_y + 28.0;
+        let team_card_w = (w - 32.0 - gap) / 2.0;
+        let team_titles = [
+            "Connected to where your files live",
+            "Get work done, then automate it",
+        ];
+        for (index, title) in team_titles.iter().enumerate() {
+            let card_x = x + 16.0 + index as f64 * (team_card_w + gap);
+            nodes.push(rounded(
+                card_x,
+                team_cards_y,
+                team_card_w,
+                84.0,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z(4),
+            ));
+            // The icon tile (React's bg-primary/10 rounded-md; the glyph
+            // itself is the icon lane's interim).
+            nodes.push(rounded(
+                card_x + 12.0,
+                team_cards_y + 12.0,
+                32.0,
+                32.0,
+                8.0,
+                ONBOARDING_TRACK,
+                Rgba::TRANSPARENT,
+                0.0,
+                z(5),
+            ));
+            nodes.push(text_node_weighted(
+                title,
+                card_x + 56.0,
+                team_cards_y + 16.0,
+                14.0,
+                COLOR_TEXT,
+                z(5),
+                Some(team_card_w - 68.0),
+                500,
+            ));
+        }
+        // The sticky footer band (border-t + the same continue row).
+        let footer_row_y = ONBOARDING_LB_FOOTER_ROW_Y;
+        let footer_y = footer_row_y - 16.0;
+        nodes.push(SceneNode::Rect {
+            x,
+            y: footer_y,
+            width: w,
+            height: 1.0,
+            color_rgba: COLOR_BORDER,
+            z_index: z(5),
+        });
+        let footer_row_y = footer_y + 16.0;
+        nodes.push(text_node(
+            &format!("Next up: {next_title}"),
+            x + 16.0,
+            footer_row_y + 9.0,
+            14.0,
+            COLOR_MUTED,
+            z(5),
+            None,
+        ));
+        let (cont, docs) = onboarding_continue_row_rects(footer_row_y);
+        nodes.push(rounded(
+            cont.0,
+            cont.1,
+            cont.2,
+            cont.3,
+            8.0,
+            COLOR_PRIMARY,
+            Rgba::TRANSPARENT,
+            0.0,
+            z(5),
+        ));
+        nodes.push(text_node_weighted(
+            "Continue",
+            cont.0 + 20.0,
+            cont.1 + 8.0,
+            14.0,
+            COLOR_WHITE,
+            z(6),
+            None,
+            500,
+        ));
+        nodes.push(text_node_weighted(
+            "Docs",
+            docs.0 + 12.0,
+            docs.1 + 8.0,
+            14.0,
+            COLOR_TEXT,
+            z(5),
+            None,
+            500,
+        ));
+    }
+
+    /// The UpNext card's paint (React's OnboardingUpNextCard): the badge,
+    /// the task's title + description, and the footer's Continue.
+    fn onboarding_up_next_nodes(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        settings: &OnboardingSettings,
+        task: &OnboardingTask,
+        z: impl Fn(i64) -> i64,
+    ) {
+        let x = ONBOARDING_CONTENT_X;
+        let w = ONBOARDING_CONTENT_W;
+        let card_y = 184.0;
+        let card_h = 168.0;
+        nodes.push(rounded(
+            x,
+            card_y,
+            w,
+            card_h,
+            12.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(3),
+        ));
+        let step_number = ONBOARDING_TASKS
+            .iter()
+            .position(|entry| entry.id == task.id)
+            .unwrap_or_default()
+            + 1;
+        let badge_label = format!("Step {step_number} of {}", settings.total_tasks);
+        let badge_w = 72.0 + 6.0 * (step_number as f64).log10().max(0.0);
+        nodes.push(rounded(
+            x + 16.0,
+            card_y + 16.0,
+            badge_w,
+            20.0,
+            6.0,
+            ONBOARDING_BADGE_FILL,
+            Rgba::TRANSPARENT,
+            0.0,
+            z(4),
+        ));
+        nodes.push(text_node(
+            &badge_label,
+            x + 24.0,
+            card_y + 20.0,
+            12.0,
+            COLOR_TEXT,
+            z(5),
+            None,
+        ));
+        nodes.push(text_node_weighted(
+            task.title,
+            x + 16.0,
+            card_y + 44.0,
+            20.0,
+            COLOR_TEXT,
+            z(4),
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            task.description,
+            x + 16.0,
+            card_y + 76.0,
+            14.0,
+            COLOR_MUTED,
+            z(4),
+            Some(w - 32.0),
+        ));
+        nodes.push(rounded(
+            x + 16.0,
+            card_y + 120.0,
+            96.0,
+            32.0,
+            8.0,
+            COLOR_PRIMARY,
+            Rgba::TRANSPARENT,
+            0.0,
+            z(4),
+        ));
+        nodes.push(text_node_weighted(
+            "Continue",
+            x + 36.0,
+            card_y + 128.0,
+            14.0,
+            COLOR_WHITE,
+            z(5),
+            None,
+            500,
+        ));
+    }
+
+    /// The done card's paint (React's UpNextCard's isComplete branch).
+    fn onboarding_done_card_nodes(&mut self, nodes: &mut Vec<SceneNode>, z: impl Fn(i64) -> i64) {
+        let x = ONBOARDING_CONTENT_X;
+        let w = ONBOARDING_CONTENT_W;
+        let card_y = 184.0;
+        let card_h = 168.0;
+        nodes.push(rounded(
+            x,
+            card_y,
+            w,
+            card_h,
+            12.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(3),
+        ));
+        nodes.push(text_node(
+            "All done",
+            x + 16.0,
+            card_y + 16.0,
+            14.0,
+            COLOR_MUTED,
+            z(4),
+            None,
+        ));
+        nodes.push(text_node_weighted(
+            "You're all set",
+            x + 16.0,
+            card_y + 40.0,
+            20.0,
+            COLOR_TEXT,
+            z(4),
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            "You've explored Assistant and started a workflow. Jump back in anytime.",
+            x + 16.0,
+            card_y + 72.0,
+            14.0,
+            COLOR_MUTED,
+            z(4),
+            Some(w - 32.0),
+        ));
+        nodes.push(rounded(
+            x + 16.0,
+            card_y + 120.0,
+            120.0,
+            32.0,
+            8.0,
+            COLOR_PRIMARY,
+            Rgba::TRANSPARENT,
+            0.0,
+            z(4),
+        ));
+        nodes.push(text_node_weighted(
+            "Go to Assistant",
+            x + 32.0,
+            card_y + 128.0,
+            14.0,
+            COLOR_WHITE,
+            z(5),
+            None,
+            500,
+        ));
+    }
+
+    /// The hub's own tap region (the main column while the page owns it):
+    /// the LearnBasics card's continue rows, the UpNext card's Continue,
+    /// the done card's button, and the progress rows. Taps inside the
+    /// page's column that hit nothing are swallowed by the page (React's
+    /// page region); taps outside fall through to the other regions.
+    fn dispatch_onboarding_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        if !self.onboarding_screen || self.spec.name != "desktop" {
+            return None;
+        }
+        if x < 256.0 {
+            return None;
+        }
+        let Some(settings) = self.onboarding_settings.clone() else {
+            return Some(self.outcome(0));
+        };
+        let next = self.onboarding_next_task();
+        let step1 = next.is_some_and(|task| task.id == "learn-basics");
+        if step1 {
+            for row_y in [ONBOARDING_LB_HEADER_ROW_Y, ONBOARDING_LB_FOOTER_ROW_Y] {
+                let (cont, docs) = onboarding_continue_row_rects(row_y);
+                let in_rect = |rect: OnboardingRect, x: f64, y: f64| {
+                    (rect.0..=rect.0 + rect.2).contains(&x)
+                        && (rect.1..=rect.1 + rect.3).contains(&y)
+                };
+                if in_rect(cont, x, y) {
+                    self.complete_onboarding_task("learn-basics");
+                    return Some(self.outcome(1));
+                }
+                if in_rect(docs, x, y) {
+                    self.last_action = "onboarding-docs-open".to_string();
+                    return Some(self.outcome(1));
+                }
+            }
+            return Some(self.outcome(0));
+        }
+        if settings.is_complete {
+            // The done card's button (React's Link to /assistant).
+            let button = (ONBOARDING_CONTENT_X + 16.0, 304.0, 120.0, 32.0);
+            if (button.0..=button.0 + button.2).contains(&x)
+                && (button.1..=button.1 + button.3).contains(&y)
+            {
+                self.leave_onboarding_screen();
+                return Some(self.outcome(1));
+            }
+        } else if let Some(task) = next {
+            // The UpNext card's Continue.
+            let button = (ONBOARDING_CONTENT_X + 16.0, 304.0, 96.0, 32.0);
+            if (button.0..=button.0 + button.2).contains(&x)
+                && (button.1..=button.1 + button.3).contains(&y)
+            {
+                let id = task.id.to_string();
+                self.start_onboarding_task(&id);
+                return Some(self.outcome(1));
+            }
+        }
+        // The progress rows (the shared geometry; completed rows are
+        // inert — React's disabled button).
+        for row in self.onboarding_row_geometries() {
+            let (rx, ry, rw, rh) = (
+                row["x"].as_f64().unwrap_or_default(),
+                row["y"].as_f64().unwrap_or_default(),
+                row["w"].as_f64().unwrap_or_default(),
+                row["h"].as_f64().unwrap_or_default(),
+            );
+            if (rx..=rx + rw).contains(&x) && (ry..=ry + rh).contains(&y) {
+                if row["complete"] == Value::Bool(true) {
+                    return Some(self.outcome(0));
+                }
+                let id = row["id"].as_str().unwrap_or_default().to_string();
+                self.start_onboarding_task(&id);
+                return Some(self.outcome(1));
+            }
+        }
+        Some(self.outcome(0))
+    }
 }
 
 // ── Global-search parity: the /search page's paint ──────────────────────────
