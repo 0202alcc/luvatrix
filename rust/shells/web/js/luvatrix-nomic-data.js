@@ -43,6 +43,36 @@ function reAuth() {
   globalThis.location.href = `/login?returnTo=${encodeURIComponent(path)}`;
 }
 
+// Round 19: the sticky composer model — React's model-preference-storage
+// keys and store semantics, keyed by the viewer's userId (harvested from
+// the chat-history rows the invoker already serves). "auto" stores under
+// the main key only; a concrete model also updates the concrete key.
+function modelPreferenceKey(userId) {
+  return `drive-next:assistant:model-preference:${userId}`;
+}
+function concreteModelPreferenceKey(userId) {
+  return `drive-next:assistant:concrete-model-preference:${userId}`;
+}
+function storeModelPreference(userId, model) {
+  if (typeof window === "undefined" || !userId || !model) return;
+  try {
+    window.localStorage.setItem(modelPreferenceKey(userId), model);
+    if (model !== "auto") {
+      window.localStorage.setItem(concreteModelPreferenceKey(userId), model);
+    }
+  } catch {
+    stats().errors += 1;
+  }
+}
+function readStoredModelPreference(userId) {
+  if (typeof window === "undefined" || !userId) return null;
+  try {
+    return window.localStorage.getItem(modelPreferenceKey(userId));
+  } catch {
+    return null;
+  }
+}
+
 function stats() {
   if (!globalThis[STATS_KEY]) {
     globalThis[STATS_KEY] = { frames: 0, lastFrameMs: 0, errors: 0 };
@@ -307,6 +337,145 @@ function base64Image(file) {
   });
 }
 
+// Round 19: restore the sticky model preference once both the served
+// picker options and the viewer's userId are known; isPickable's gate is
+// Rust's (set_selected_model rejects unpickable values).
+function restoreStickyModel(userId, interactions, presentComposed) {
+  if (!userId) return;
+  const stored = readStoredModelPreference(userId);
+  if (!stored) return;
+  if (interactions.set_selected_model(stored)) {
+    void presentComposed();
+  }
+}
+
+// Round 8: refresh the interactive chats in the list (merge by id — the
+// v0 refetch preserves them, this brings new/updated ones in).
+async function refreshInteractive(interactions, presentComposed) {
+  const actions = await loadServerActions();
+  if (!actions) return;
+  try {
+      const history = await actions.invoke("getChatHistoryAction", {});
+    const merged = interactions.merge_chat_history(JSON.stringify(history ?? {}));
+    // Round 19: the viewer's userId rides the history rows — the sticky
+    // preference keys use it, matching React's storage.
+    const historyUser =
+      history?.chatHistory?.find((item) => item?.userId)?.userId ?? null;
+    if (historyUser && historyUser !== seen.userId) {
+      seen.userId = historyUser;
+      restoreStickyModel(historyUser, interactions, presentComposed);
+    }
+    if (merged > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch {
+    stats().errors += 1;
+  }
+}
+
+// Round 8: the attach-time flag loads — the pinned section, the model
+// picker rows, and the interactive chat history. Every one degrades
+// soft while the invoker is not served.
+async function wireFlags(interactions, presentComposed) {
+  const actions = await loadServerActions();
+  if (!actions) {
+    stats().flagsSkipped = (stats().flagsSkipped ?? 0) + 1;
+    return;
+  }
+  try {
+    const pins = await actions.listPins();
+    if (interactions.apply_pins(JSON.stringify(pins ?? [])) > 0) {
+      await presentComposed();
+    }
+  } catch {
+    stats().errors += 1;
+  }
+  try {
+    const options = await actions.getPickerOptions();
+    if (interactions.set_model_options(JSON.stringify(options))) {
+      await presentComposed();
+    }
+  } catch {
+    // No picker options this deploy — the compiled demo rows stay.
+    stats().errors += 1;
+  }
+  // Round 12: the Add-to-project card's rows — getWritableProjects
+  // (React loads them through its project-list provider; the card opens
+  // later from the row menu, so no re-present rides this).
+  try {
+    const projects = await actions.invoke("getWritableProjects", {});
+    interactions.apply_writable_projects(JSON.stringify(projects ?? []));
+  } catch {
+    stats().errors += 1;
+  }
+  // Round 14: the instance capabilities — the share dialog's ORG copy
+  // reads selfServeMode (React's InstanceCapabilitiesProvider, extracted
+  // from the served flight stream by the invoker helper).
+  try {
+    const capabilities = await actions.getInstanceCapabilities();
+    if (capabilities && interactions.set_self_serve_mode(capabilities.selfServeMode === true)) {
+      await presentComposed();
+    }
+  } catch {
+    stats().errors += 1;
+  }
+  await refreshInteractive(interactions, presentComposed);
+}
+
+// Round 8: refresh the pinned section (after a pin/unpin).
+async function refreshPins(actions, interactions, presentComposed) {
+  try {
+    const pins = await actions.listPins();
+    interactions.apply_pins(JSON.stringify(pins ?? []));
+    await presentComposed();
+  } catch {
+    stats().errors += 1;
+  }
+}
+
+// Round 13: the confirmed delete — React's deleteAssistantSession server
+// action first (matching React exactly), the v0 DELETE kept as the
+// fail-soft fallback (the same transport every round used, and the only
+// one when the invoker is unserved). Either way the authoritative
+// refetch repaints; a failed delete keeps the row.
+function deleteSession(sessionId, interactions, presentComposed) {
+  (async () => {
+    const actions = await loadServerActions();
+    if (actions) {
+      try {
+        await actions.invoke("deleteAssistantSession", { sessionId });
+        stats().deletesOk = (stats().deletesOk ?? 0) + 1;
+        await refreshInteractive(interactions, presentComposed);
+        void fetchAgentList(interactions, presentComposed);
+        return;
+      } catch {
+        stats().errors += 1;
+      }
+    }
+    fetch(`/api/v0/agents/${encodeURIComponent(sessionId)}`, {
+      method: "DELETE",
+      credentials: "same-origin",
+    })
+      .then((response) => {
+        if (response.status === 401) {
+          reAuth();
+          return;
+        }
+        if (response.ok) {
+          stats().deletesOk = (stats().deletesOk ?? 0) + 1;
+          void fetchAgentList(interactions, presentComposed);
+        } else {
+          stats().errors += 1;
+        }
+      })
+      .catch(() => {
+        stats().errors += 1;
+      });
+  })();
+}
+
 function wireCoreUse(interactions, presentComposed) {
   const seen = {
     submit: null,
@@ -315,6 +484,20 @@ function wireCoreUse(interactions, presentComposed) {
     row: null,
     rowDelete: null,
     rename: null,
+    share: null,
+    searchSelect: null,
+    searchQuery: null,
+    searchQueryAt: 0,
+    searchFiredQuery: null,
+    searchInFlight: false,
+    searchRequestId: 0,
+    moveSelect: null,
+    deleteConfirm: null,
+    deleteMove: null,
+    shareCopy: null,
+    shareFile: null,
+    userId: null,
+    model: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -348,6 +531,7 @@ function wireCoreUse(interactions, presentComposed) {
   const sendPrompt = async (text) => {
     const state = readState();
     const active = state?.activeSession ?? null;
+    const kind = state?.activeSessionKind ?? null;
     const images = pending.images.splice(0, pending.images.length);
     const prompt = { text };
     if (images.length > 0) prompt.images = images;
@@ -357,30 +541,79 @@ function wireCoreUse(interactions, presentComposed) {
       state?.sessionStatus === "awaiting_tool";
     if (active && live) {
       // v0 followup only accepts terminal agents; hold the prompt until
-      // the running turn ends (the status frame triggers the flush).
-      pending.followup = { sessionId: active, prompt };
+      // the running turn ends (the status frame triggers the flush). The
+      // interactive queue accepts mid-turn submits by design, but holding
+      // keeps one code path and one visible rhythm.
+      pending.followup = { sessionId: active, kind, prompt };
       return;
     }
     try {
       if (active) {
-        const response = await fetch(
-          `/api/v0/agents/${encodeURIComponent(active)}/followup`,
-          {
-            method: "POST",
-            credentials: "same-origin",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ prompt }),
-          },
-        );
-        if (!response.ok) stats().errors += 1;
+        if (kind === "interactive") {
+          // Round 8: the React app's web chats submit through the durable
+          // assistant queue — the same route the React composer uses.
+          const response = await fetch(
+            `/api/assistant/${encodeURIComponent(active)}/submit`,
+            {
+              method: "POST",
+              credentials: "same-origin",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                clientRequestId: crypto.randomUUID(),
+                prompt: { text },
+              }),
+            },
+          );
+          if (!response.ok) stats().errors += 1;
+        } else {
+          const response = await fetch(
+            `/api/v0/agents/${encodeURIComponent(active)}/followup`,
+            {
+              method: "POST",
+              credentials: "same-origin",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ prompt }),
+            },
+          );
+          if (!response.ok) stats().errors += 1;
+        }
         // The watch stream (still open on the terminal session) drives
         // the reply; a fresh snapshot arrives on the next open.
       } else {
+        // Round 8: new sessions are INTERACTIVE (the React app's chats)
+        // through the drive-next invoker; the v0 background launch stays
+        // the fallback while the invoker is not served.
+        const actions = await loadServerActions();
+        if (actions) {
+          const settings = [];
+          const selected = readState()?.selectedModel;
+          if (selected && selected !== "auto") {
+            settings.push({ type: "settings.set", key: "model", value: selected });
+          }
+          const result = await actions.createAssistantSession({
+            query: text,
+            settingsMessages: settings.length > 0 ? settings : undefined,
+          });
+          if (!result?.success || !result?.assistantSessionId) {
+            stats().errors += 1;
+            return;
+          }
+          const id = result.assistantSessionId;
+          interactions.bind_session(id);
+          await presentComposed();
+          if (sessionWatch) sessionWatch.close();
+          sessionWatch = new SessionWatch(id, interactions, presentComposed);
+          void refreshInteractive(interactions, presentComposed);
+          return;
+        }
+        const launch = { prompt };
+        const selected = readState()?.selectedModel;
+        if (selected && selected !== "auto") launch.model = selected;
         const response = await fetch("/api/v0/agents", {
           method: "POST",
           credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ prompt }),
+          body: JSON.stringify(launch),
         });
         if (!response.ok) {
           stats().errors += 1;
@@ -403,8 +636,22 @@ function wireCoreUse(interactions, presentComposed) {
 
   const flushPendingFollowup = () => {
     if (!pending.followup) return;
-    const { sessionId, prompt } = pending.followup;
+    const { sessionId, kind, prompt } = pending.followup;
     pending.followup = null;
+    if (kind === "interactive") {
+      fetch(`/api/assistant/${encodeURIComponent(sessionId)}/submit`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientRequestId: crypto.randomUUID(),
+          prompt: { text: prompt.text },
+        }),
+      }).catch(() => {
+        stats().errors += 1;
+      });
+      return;
+    }
     fetch(`/api/v0/agents/${encodeURIComponent(sessionId)}/followup`, {
       method: "POST",
       credentials: "same-origin",
@@ -419,6 +666,19 @@ function wireCoreUse(interactions, presentComposed) {
     const state = readState();
     const active = state?.activeSession;
     if (!active) return;
+    if (state?.activeSessionKind === "interactive") {
+      // Round 8: the interactive chats stop through the assistant abort
+      // route (the React app's stop affordance).
+      fetch(`/api/assistant/abort`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: active }),
+      }).catch(() => {
+        stats().errors += 1;
+      });
+      return;
+    }
     fetch(`/api/v0/agents/${encodeURIComponent(active)}/stop`, {
       method: "POST",
       credentials: "same-origin",
@@ -492,14 +752,217 @@ function wireCoreUse(interactions, presentComposed) {
     }
     const row = state.selection?.["past-row"];
     if (row !== undefined && row !== null && row !== seen.row) {
-      seen.row = row;
-      const session = state.sessions?.[row];
-      if (session?.id) {
-        void openSession(session.id);
+      // Round 9: the combined painted rows — pin rows first, then the
+      // past rows. The dedupe key is the row's ID (pins arriving shift
+      // the indexes; an index alone would swallow the next open or fire
+      // the wrong one).
+      const combined = state.rows?.[row] ?? state.sessions?.[row];
+      if (combined?.id) {
+        seen.row = combined.id;
+        void openSession(combined.id);
       }
     }
-    // Round 7: the row menu's Delete intent — v0 delete_agent, then the
-    // authoritative refetch repaints (a failed delete keeps the row).
+    // Round 8 — flag 1: the open search field's query drives the chat
+    // search (searchSessionsAction through the invoker); the 200ms tick
+    // is the debounce. An empty query lists recent chats, matching the
+    // React modal.
+    // Round 19: the picker's selection persists (React's sticky
+    // composer preference) — store on change.
+    const model = state.selectedModel;
+    if (model && model !== seen.model) {
+      seen.model = model;
+      storeModelPreference(seen.userId, model);
+    }
+    // Round 17: the search dialog's query drives searchSessionsAction —
+    // React's 250ms debounce from the last keystroke, one request in
+    // flight, and only the latest request may commit (the out-of-order
+    // guard). An empty query lists recent chats, matching the modal.
+    if (state.searchDialog) {
+      const query = String(state.searchDialog.query ?? "");
+      if (query !== seen.searchQuery) {
+        seen.searchQuery = query;
+        seen.searchQueryAt = Date.now();
+        if (interactions.set_search_loading(true)) {
+          void presentComposed();
+        }
+      }
+      if (
+        query !== seen.searchFiredQuery &&
+        Date.now() - (seen.searchQueryAt ?? 0) >= 250 &&
+        !seen.searchInFlight
+      ) {
+        seen.searchFiredQuery = query;
+        seen.searchInFlight = true;
+        const requestId = (seen.searchRequestId = (seen.searchRequestId ?? 0) + 1);
+        (async () => {
+          try {
+            const actions = await loadServerActions();
+            if (!actions) return;
+            const results = await actions.searchSessions(query);
+            if (seen.searchRequestId !== requestId) return; // a stale response
+            interactions.set_search_loading(false);
+            interactions.apply_search_results(JSON.stringify(results ?? []));
+            presentComposed();
+          } catch {
+            if (seen.searchRequestId !== requestId) return;
+            interactions.set_search_loading(false);
+            interactions.apply_search_results("[]");
+            presentComposed();
+            stats().errors += 1;
+          } finally {
+            seen.searchInFlight = false;
+          }
+        })();
+      }
+    }
+    // Round 8: selecting a search result opens that chat.
+    if (lastAction.startsWith("search-select:") && lastAction !== seen.searchSelect) {
+      seen.searchSelect = lastAction;
+      const sessionId = lastAction.slice("search-select:".length);
+      void openSession(sessionId);
+      return;
+    }
+    // Round 8 — flags 2+4: the row menu's Share fetches the sharing
+    // state and opens the share card; Pin/Unpin ride the pin actions.
+    if (
+      lastAction.startsWith("row-menu-select:") &&
+      lastAction !== seen.share
+    ) {
+      if (lastAction.endsWith(":Share")) {
+        seen.share = lastAction;
+        const sessionId = lastAction.slice("row-menu-select:".length, -":Share".length);
+        (async () => {
+          const actions = await loadServerActions();
+          if (!actions) return;
+          try {
+            // The action's result carries {sharing, canCollaborate,
+            // owner} — the session id is NOT in it, so the glue composes
+            // it into the state the wasm menu opens on.
+            const sharing = await actions.getSessionSharingState(sessionId);
+            const stateJson = JSON.stringify({
+              sessionId,
+              ...(sharing ?? {}),
+            });
+            interactions.open_share_dialog(stateJson);
+            presentComposed();
+          try {
+            const visibility = await actions.invoke("getSessionFileVisibilityInfo", { sessionId });
+            if (interactions.apply_share_visibility(JSON.stringify(visibility ?? {})) > 0) {
+              presentComposed();
+            }
+          } catch {
+            stats().errors += 1;
+          }
+          } catch {
+            stats().errors += 1;
+          }
+        })();
+        return;
+      }
+      if (lastAction.endsWith(":Pin") || lastAction.endsWith(":Unpin")) {
+        seen.share = lastAction;
+        const pin = lastAction.endsWith(":Pin");
+        const sessionId = lastAction.slice(
+          "row-menu-select:".length,
+          pin ? -":Pin".length : -":Unpin".length,
+        );
+        (async () => {
+          const actions = await loadServerActions();
+          if (!actions) return;
+          try {
+            if (pin) {
+              await actions.pinSession(sessionId);
+            } else {
+              await actions.unpinSession(sessionId);
+            }
+            await refreshPins(actions, interactions, presentComposed);
+          } catch {
+            stats().errors += 1;
+          }
+        })();
+        return;
+      }
+    }
+    // Round 14: the share dialog's Copy link — React writes the
+    // canonical session URL to the clipboard, flips the button to
+    // "Copied", and reverts it after two seconds.
+    if (lastAction.startsWith("share-copy:") && lastAction !== seen.shareCopy) {
+      seen.shareCopy = lastAction;
+      const sessionId = lastAction.slice("share-copy:".length);
+      (async () => {
+        try {
+          await navigator.clipboard.writeText(
+            `${globalThis.location.origin}/assistant/${encodeURIComponent(sessionId)}`,
+          );
+          interactions.set_share_link_copied(true);
+          presentComposed();
+          setTimeout(() => {
+            interactions.set_share_link_copied(false);
+            presentComposed();
+          }, 2000);
+        } catch {
+          stats().errors += 1;
+        }
+      })();
+      return;
+    }
+    // Round 15: the files view's actions — shareChatUploads shares the
+    // chat's uploads (one file, or every private file at once), then the
+    // visibility refetch repaints the lists.
+    if (lastAction.startsWith("share-file:") && lastAction !== seen.shareFile) {
+      seen.shareFile = lastAction;
+      const parts = lastAction.split(":"); // share-file <sessionId> <fileId|all>
+      const sessionId = parts[1];
+      const target = parts.slice(2).join(":");
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions) return;
+        try {
+          const state = JSON.parse(interactions.ui_state_json());
+          const privateFiles =
+            state.shareDialog?.visibility?.privateUploadFiles ?? [];
+          const fileIds =
+            target === "all"
+              ? privateFiles.map((file) => file.id)
+              : [target];
+          if (fileIds.length === 0) return;
+          await actions.invoke("shareChatUploads", { sessionId, fileIds });
+          const visibility = await actions.invoke("getSessionFileVisibilityInfo", { sessionId });
+          interactions.apply_share_visibility(JSON.stringify(visibility ?? {}));
+          presentComposed();
+        } catch {
+          stats().errors += 1;
+        }
+      })();
+      return;
+    }
+    // Round 8: a share selection maps back to the sharing action.
+    if (lastAction.startsWith("share-select:") && lastAction !== seen.share) {
+      seen.share = lastAction;
+      const parts = lastAction.split(":"); // share-select <id> <preset> [level]
+      const sessionId = parts[1];
+      const preset = parts[2];
+      const level = parts[3];
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions) return;
+        const sharing = level
+          ? { preset, level }
+          : { preset };
+        try {
+          await actions.updateSessionSharing(sessionId, sharing);
+          stats().sharesOk = (stats().sharesOk ?? 0) + 1;
+        } catch {
+          stats().errors += 1;
+        }
+      })();
+      return;
+    }
+    // Round 13: the row menu's Delete intent — React checks the chat's
+    // uploads first (getSessionUploads): uploads present open the delete
+    // confirmation; uploads null (or a failed/unserved check — the check
+    // is assistant-session-scoped, so v0 rows skip it) deletes
+    // immediately, as before.
     if (
       lastAction.startsWith("row-menu-select:") &&
       lastAction.endsWith(":Delete") &&
@@ -508,25 +971,65 @@ function wireCoreUse(interactions, presentComposed) {
       seen.rowDelete = lastAction;
       const sessionId = lastAction.slice("row-menu-select:".length, -":Delete".length);
       stats().deletes = (stats().deletes ?? 0) + 1;
-      fetch(`/api/v0/agents/${encodeURIComponent(sessionId)}`, {
-        method: "DELETE",
-        credentials: "same-origin",
-      })
-        .then((response) => {
-          if (response.status === 401) {
-            reAuth();
-            return;
+      (async () => {
+        const actions = await loadServerActions();
+        if (actions) {
+          try {
+            const result = await actions.invoke("getSessionUploads", { sessionId });
+            if (result && result.uploads) {
+              interactions.open_delete_dialog(
+                JSON.stringify({ sessionId, uploads: result.uploads }),
+              );
+              presentComposed();
+              return;
+            }
+          } catch {
+            // The check is assistant-session-scoped; a v0 row (or an
+            // unserved action) deletes immediately.
           }
-          if (response.ok) {
-            stats().deletesOk = (stats().deletesOk ?? 0) + 1;
-            void fetchAgentList(interactions, presentComposed);
-          } else {
-            stats().errors += 1;
-          }
-        })
-        .catch(() => {
+        }
+        deleteSession(sessionId, interactions, presentComposed);
+      })();
+      return;
+    }
+    // Round 13: the delete confirmation's outcomes — the destructive
+    // choice deletes; the move choice hands off to the Drive area's
+    // move-files surface (a reported blocker) and deletes nothing.
+    if (lastAction.startsWith("delete-confirm:") && lastAction !== seen.deleteConfirm) {
+      seen.deleteConfirm = lastAction;
+      deleteSession(lastAction.slice("delete-confirm:".length), interactions, presentComposed);
+      return;
+    }
+    if (lastAction.startsWith("delete-continue:") && lastAction.endsWith(":move") && lastAction !== seen.deleteMove) {
+      seen.deleteMove = lastAction;
+      // The Drive hand-off: the move-files dialog is the Drive area's
+      // surface (PR-lane blocker, reported). Nothing deletes here.
+      stats().moveHandoffs = (stats().moveHandoffs ?? 0) + 1;
+      return;
+    }
+    // Round 12: the Add-to-project card's selection — moveAssistantSession,
+    // then the authoritative refreshes (the moved chat leaves the home
+    // list; React drives the same sidebar refresh).
+    if (lastAction.startsWith("move-select:") && lastAction !== seen.moveSelect) {
+      seen.moveSelect = lastAction;
+      const parts = lastAction.split(":"); // move-select <sessionId> <projectId>
+      const sessionId = parts[1];
+      const projectId = parts[2] === "null" ? null : parts.slice(2).join(":");
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions) {
+          stats().movesSkipped = (stats().movesSkipped ?? 0) + 1;
+          return;
+        }
+        try {
+          await actions.invoke("moveAssistantSession", { sessionId, projectId });
+          stats().movesOk = (stats().movesOk ?? 0) + 1;
+          await refreshInteractive(interactions, presentComposed);
+          void fetchAgentList(interactions, presentComposed);
+        } catch {
           stats().errors += 1;
-        });
+        }
+      })();
       return;
     }
     // Round 7: the rename commit — the row already adopted the title
@@ -580,5 +1083,8 @@ export async function attachNomicData({ interactions, presentComposed }) {
   await fetchAgentList(interactions, presentComposed);
   openListWatch(interactions, presentComposed);
   wireCoreUse(interactions, presentComposed);
+  // Round 8: the five flags' attach-time loads (pins, picker rows,
+  // interactive history) — soft-skipped while the invoker is unserved.
+  void wireFlags(interactions, presentComposed);
   return { stats: () => stats() };
 }

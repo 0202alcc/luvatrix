@@ -49,6 +49,10 @@ use wasm_bindgen::prelude::*;
 /// Overlay nodes sit above the base art (the real frames' z stays ~<= 101).
 const Z_OVERLAY: i64 = 9000;
 
+/// Round 13: the delete dialog's z band — above every menu card (the
+/// project card tops out at +77), a modal over all of them.
+const Z_DIALOG_BAND: i64 = Z_OVERLAY + 90;
+
 const COLOR_TEXT: Rgba = Rgba(38, 43, 39, 255);
 const COLOR_MUTED: Rgba = Rgba(163, 163, 154, 255);
 const COLOR_WHITE: Rgba = Rgba(255, 255, 255, 255);
@@ -70,7 +74,7 @@ const PLACEHOLDER_LINE_HEIGHT: f64 = 20.0;
 const PLACEHOLDER_BOX: (f64, f64) = (135.0, 20.0);
 
 const PLACEHOLDER: &str = "Ask Nomic anything...";
-const SEARCH_PLACEHOLDER: &str = "Search...";
+const SEARCH_PLACEHOLDER: &str = "Search chats...";
 const WELCOME_PREFIX: &str = "Welcome fellow";
 const FONT_FAMILY: &str = "Switzer";
 
@@ -81,6 +85,13 @@ const HAMBURGER_OPTIONS: &[&str] = &["New chat", "Search chats", "Settings", "Lo
 const HOME_OPTIONS: &[&str] = &["Home", "Projects", "Notifications"];
 
 const MENU_ROW_HEIGHT: f64 = 29.0;
+
+/// A (x, y, w, h) rect in frame coordinates.
+type Rect = (f64, f64, f64, f64);
+
+/// Round 10: the pinned section's page size (React's PINS_PAGE_SIZE —
+/// five pins per page; Show more adds a page, Show less collapses).
+const PINS_PAGE_SIZE: usize = 5;
 
 // ── Phase 1 (PLT-4026): the data layer in the COMPILED frames ────────────────
 // The painted at-rest UI IS the Figma compile, so real data renders through
@@ -102,6 +113,9 @@ const PAST_SESSIONS_LABEL: &str = "Past sessions";
 /// styling real data renders through. Recomputed per compose; never stale.
 #[derive(Clone)]
 struct SessionRowDonors {
+    /// The compiled "Past sessions" section label — the pinned section's
+    /// header renders through it (round 8).
+    label: SceneNode,
     /// Style donors: the first painted row's title and timestamp nodes —
     /// the real rows clone their exact compiled styles.
     title: SceneNode,
@@ -434,6 +448,37 @@ struct SessionRow {
     title: String,
     status: String,
     subtitle: String,
+    /// Round 8: which product surface owns the session — background
+    /// (v0 API agents) or interactive (the React app's web chats). The
+    /// glue routes submits by it: interactive sessions go through
+    /// /api/assistant/<id>/submit, background through v0 followup_agent.
+    kind: SessionKind,
+}
+
+/// Round 10: a pinned row — the pin payload's own fields plus the
+/// updatedAt instant the recency sort reads. A pin whose activity is
+/// still resolving (no updatedAt yet) carries positive infinity so it
+/// sorts first, matching React's pending-row ordering.
+struct PinRow {
+    id: String,
+    title: String,
+    status: String,
+    updated_ms: f64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionKind {
+    Background,
+    Interactive,
+}
+
+impl SessionKind {
+    fn as_str(&self) -> &'static str {
+        match self {
+            SessionKind::Background => "background",
+            SessionKind::Interactive => "interactive",
+        }
+    }
 }
 
 /// Round 7 (PLT-4026): the minimal row menu (Alec's 7:21a decision) — a
@@ -453,8 +498,169 @@ struct RenameEdit {
     draft: String,
 }
 
-/// The row menu's options, in paint order.
-const ROW_MENU_OPTIONS: &[&str] = &["Rename", "Delete"];
+/// The row menu's base options, in paint order. Round 8 appends Share and
+/// Pin/Unpin dynamically (the pinned set decides Pin vs Unpin).
+const ROW_MENU_BASE_OPTIONS: &[&str] = &["Share", "Rename", "Add to project", "Delete"];
+
+/// Round 12: the Add-to-project card — the row menu's submenu (React's
+/// MoveToProjectMenu): the viewer's writable projects, each row its
+/// name; the current project's row is disabled and checked. The home
+/// surface's sessions are never in a project (React's global history is
+/// projectId-scoped out), so `current` stays false here and the
+/// "No Project" row never applies.
+#[derive(Clone)]
+struct ProjectOption {
+    id: String,
+    name: String,
+    current: bool,
+    disabled: bool,
+}
+
+#[derive(Clone)]
+struct ProjectMenu {
+    session_id: String,
+    options: Vec<ProjectOption>,
+    anchor: (f64, f64),
+}
+
+/// Round 13: the delete confirmation's choice (React's radio group;
+/// move is the default).
+#[derive(Clone, Copy, PartialEq)]
+enum DeleteChoice {
+    Move,
+    Delete,
+}
+
+impl DeleteChoice {
+    fn as_str(&self) -> &'static str {
+        match self {
+            DeleteChoice::Move => "move",
+            DeleteChoice::Delete => "delete",
+        }
+    }
+}
+
+/// Round 13: the open delete confirmation — React's DeleteSessionDialog
+/// ("Delete chat?", the count-and-noun description, the Move files /
+/// Delete files choice, Cancel + Continue). Continue on Move files
+/// hands off to the Drive area's move-files surface (a reported
+/// blocker); Continue on Delete files deletes.
+#[derive(Clone)]
+struct DeleteDialog {
+    session_id: String,
+    count: u32,
+    noun: String,
+    choice: DeleteChoice,
+}
+
+/// Round 13: a tap's routed action inside the open delete dialog.
+enum DeleteDialogAction {
+    Choice(DeleteChoice),
+    Cancel,
+    Continue,
+}
+
+/// Round 17: the chat search dialog's state — React's SearchChatsDialog:
+/// the typed query, the adopted results (searchSessionsAction), and the
+/// loading flag the glue reports while a search is in flight.
+#[derive(Clone)]
+struct SearchDialog {
+    query: String,
+    /// The query that produced the results (React's appliedQuery — the
+    /// highlights line up with the displayed list, not in-flight input).
+    applied_query: String,
+    results: Vec<SearchRow>,
+    loading: bool,
+}
+
+/// Round 18: one band of the search dialog's body — a group heading or
+/// a result row (the result index into the dialog's list).
+enum SearchLayoutItem {
+    Label(&'static str),
+    Row(usize),
+}
+
+/// One adopted search result, with the updatedAt instant the buckets,
+/// stamps, and React's NaN-falls-to-Older rule read (an unparseable
+/// timestamp reads as NaN, exactly `new Date(bad).getTime()`'s NaN).
+#[derive(Clone)]
+struct SearchRow {
+    id: String,
+    title: String,
+    updated_ms: f64,
+}
+
+/// Round 14: the share surface — React's SessionShareView as a modal
+/// (the round-8 card rebuilt after the divergence check): the loaded
+/// sharing state, the General access select's open state, the
+/// copy-link flip, and the instance's self-serve mode (the ORG copy's
+/// source; adopted from the served flight stream, dedicated until it
+/// lands).
+#[derive(Clone)]
+struct ShareDialog {
+    session_id: String,
+    preset: String,
+    /// The audience's level; PRIVATE normalizes to READ (a private
+    /// session has no audience).
+    level: String,
+    can_collaborate: bool,
+    owner_name: String,
+    owner_email: String,
+    options_open: bool,
+    copied: bool,
+    /// Round 15: which view the dialog shows — React's SessionShareView
+    /// swaps to SessionFilesView when the viewer reviews their files.
+    view: ShareView,
+    /// Round 15: the chat's upload visibility, adopted from
+    /// getSessionFileVisibilityInfo while the dialog is open.
+    visibility: Option<ShareVisibility>,
+}
+
+/// Round 15: the share dialog's two views (React's main/files swap).
+#[derive(Clone, Copy, PartialEq)]
+enum ShareView {
+    Main,
+    Files,
+}
+
+impl ShareView {
+    fn as_str(&self) -> &'static str {
+        match self {
+            ShareView::Main => "main",
+            ShareView::Files => "files",
+        }
+    }
+}
+
+/// One file row in the visibility lists.
+#[derive(Clone)]
+struct ShareFile {
+    id: String,
+    name: String,
+}
+
+/// Round 15: the chat's upload visibility (getSessionFileVisibilityInfo's
+/// three lists, in the server's order).
+#[derive(Clone, Default)]
+struct ShareVisibility {
+    private: Vec<ShareFile>,
+    shared: Vec<ShareFile>,
+    external: Vec<ShareFile>,
+}
+
+/// One of the General access select's choices — React's
+/// GeneralAccessChoice without the icon (the compiled capture carries
+/// no icon set; the interim paints the labeled rows and the glyphs are
+/// reported for the icon-asset lane).
+#[derive(Clone)]
+struct ShareChoice {
+    value: String,
+    preset: String,
+    level: String,
+    label: String,
+    description: String,
+    disabled: bool,
+}
 
 /// One dispatched event's observable outcome.
 #[wasm_bindgen]
@@ -493,8 +699,13 @@ pub struct AppInteractions {
     session_status: Option<String>,
     menu: Option<usize>,
     selection: Vec<(String, Value)>,
-    search_open: bool,
-    search: Option<String>,
+    /// Round 17: the chat search surface — React's SearchChatsDialog (a
+    /// centered command palette; the sidebar's search button opens it).
+    search_dialog: Option<SearchDialog>,
+    /// Round 18: the search clock — now and the viewer's LOCAL midnight
+    /// (the glue feeds both; React groups days in the viewer's zone).
+    search_now_ms: f64,
+    search_midnight_ms: f64,
     collapsed: bool,
     chip_label: Option<String>,
     last_action: String,
@@ -527,6 +738,40 @@ pub struct AppInteractions {
     /// Round 7: the last committed rename (id, title) — the glue's one
     /// observable for the server call. Cleared by the next list adopt.
     rename_committed: Option<(String, String)>,
+    /// Round 8: the pinned section's rows (listPins — session pins only
+    /// while the compile has no project-row region).
+    pins: Vec<PinRow>,
+    /// Round 10: how many pins the pinned section shows (the page size
+    /// is five; Show more reveals the next five, Show less collapses).
+    pins_shown: usize,
+    /// Round 12: the viewer's writable projects (getWritableProjects) —
+    /// the Add-to-project card's rows, in their served order.
+    writable_projects: Vec<ProjectOption>,
+    /// Round 12: the open Add-to-project card (the row menu's submenu).
+    project_menu: Option<ProjectMenu>,
+    /// Round 13: the open delete confirmation (React's
+    /// DeleteSessionDialog), opened by the glue after the uploads check.
+    delete_dialog: Option<DeleteDialog>,
+    /// Round 11: the pagination footer's tap zones, captured at the last
+    /// compose (the paint owns the geometry; taps follow it): the Show
+    /// more zone and the Show less zone, each (x, y, w, h) in frame
+    /// coordinates, when that label painted.
+    footer_more_rect: Option<(f64, f64, f64, f64)>,
+    footer_less_rect: Option<(f64, f64, f64, f64)>,
+    /// Round 8: the server-provided model picker rows — (label, value)
+    /// pairs; the label paints, the value rides the launch paths. None
+    /// keeps the compiled demo rows (the fail-soft default while the
+    /// invoker is unserved).
+    model_options: Option<Vec<(String, String)>>,
+    /// Round 8: the picker's selection — "auto" or a served model name.
+    /// The launch paths carry it (interactive settingsMessages.model /
+    /// v0 launch body.model).
+    selected_model: String,
+    /// Round 14: the open share dialog (React's SessionShareView).
+    share_dialog: Option<ShareDialog>,
+    /// Round 14: the instance's self-serve mode — the ORG copy's source,
+    /// adopted from the served flight stream (dedicated until it lands).
+    self_serve: bool,
 }
 
 #[wasm_bindgen]
@@ -616,6 +861,136 @@ impl AppInteractions {
             self.menu = None;
             dismissed = true;
         }
+        // Round 14: the open share dialog — React's SessionShareView as
+        // a modal, the topmost surface. With the select open its choice
+        // rows route first (a selection emits the round-8 intent shape
+        // and closes the dropdown, the dialog stays; a disabled choice
+        // emits nothing); a dialog-body tap off the dropdown closes just
+        // the dropdown (React's select swallows its outside tap); the
+        // trigger toggles the dropdown; the footer copies or closes; an
+        // outside-of-dialog tap closes the whole dialog.
+        if self.share_dialog.is_some() {
+            let inside_dialog = {
+                let (dx, dy, dw, dh) = self.share_dialog_box();
+                x >= dx && x <= dx + dw && y >= dy && y <= dy + dh
+            };
+            if self
+                .share_dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.options_open)
+            {
+                if let Some((choice, _)) = self.share_choice_at(x, y) {
+                    if !choice.disabled {
+                        let session_id = self
+                            .share_dialog
+                            .as_ref()
+                            .map(|dialog| dialog.session_id.clone())
+                            .unwrap_or_default();
+                        if let Some(dialog) = &mut self.share_dialog {
+                            dialog.preset = choice.preset.clone();
+                            dialog.level = choice.level.clone();
+                            dialog.options_open = false;
+                        }
+                        self.last_action = if choice.preset == "PRIVATE" {
+                            format!("share-select:{session_id}:PRIVATE")
+                        } else {
+                            format!(
+                                "share-select:{}:{}:{}",
+                                session_id, choice.preset, choice.level
+                            )
+                        };
+                    }
+                    return self.outcome(1);
+                }
+                if inside_dialog {
+                    if let Some(dialog) = &mut self.share_dialog {
+                        dialog.options_open = false;
+                    }
+                    return self.outcome(1);
+                }
+                self.share_dialog = None;
+                dismissed = true;
+            } else if self
+                .share_dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.view == ShareView::Files)
+            {
+                // Round 15: the files view — the back button, the
+                // private rows' Share actions, and the Share-all button;
+                // anything else inside the dialog is a body hit.
+                let (bx, by, bw, bh) = self.share_files_back_rect();
+                if x >= bx && x <= bx + bw && y >= by && y <= by + bh {
+                    if let Some(dialog) = &mut self.share_dialog {
+                        dialog.view = ShareView::Main;
+                    }
+                    return self.outcome(1);
+                }
+                let session_id = self
+                    .share_dialog
+                    .as_ref()
+                    .map(|dialog| dialog.session_id.clone())
+                    .unwrap_or_default();
+                for (file, _, _, action) in self.share_files_rows() {
+                    let Some((ax, ay, aw, ah)) = action else {
+                        continue;
+                    };
+                    if x >= ax && x <= ax + aw && y >= ay && y <= ay + ah {
+                        self.last_action = format!("share-file:{}:{}", session_id, file.id);
+                        return self.outcome(1);
+                    }
+                }
+                if self.share_files_share_all_shown() {
+                    let (sx, sy, sw, sh) = self.share_all_rect();
+                    if x >= sx && x <= sx + sw && y >= sy && y <= sy + sh {
+                        self.last_action = format!("share-file:{session_id}:all");
+                        return self.outcome(1);
+                    }
+                }
+                if inside_dialog {
+                    return self.outcome(1);
+                }
+                self.share_dialog = None;
+                dismissed = true;
+            } else {
+                // Round 15: the notice's Review files button opens the
+                // files view.
+                if self.share_notice_shown() {
+                    let (rx, ry, rw, rh) = self.share_review_rect();
+                    if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
+                        if let Some(dialog) = &mut self.share_dialog {
+                            dialog.view = ShareView::Files;
+                        }
+                        return self.outcome(1);
+                    }
+                }
+                let (tx, ty, tw, th) = self.share_dialog_trigger_rect();
+                if x >= tx && x <= tx + tw && y >= ty && y <= ty + th {
+                    if let Some(dialog) = &mut self.share_dialog {
+                        dialog.options_open = true;
+                    }
+                    return self.outcome(1);
+                }
+                let (copy, done) = self.share_footer_rects();
+                if Self::rect_contains(copy, x, y) {
+                    let session_id = self
+                        .share_dialog
+                        .as_ref()
+                        .map(|dialog| dialog.session_id.clone())
+                        .unwrap_or_default();
+                    self.last_action = format!("share-copy:{session_id}");
+                    return self.outcome(1);
+                }
+                if Self::rect_contains(done, x, y) {
+                    self.share_dialog = None;
+                    return self.outcome(1);
+                }
+                if inside_dialog {
+                    return self.outcome(1);
+                }
+                self.share_dialog = None;
+                dismissed = true;
+            }
+        }
         // Round 7: the open row menu routes like the control menus — an
         // option hit executes, an outside tap closes and keeps going.
         if self.row_menu.is_some() {
@@ -626,24 +1001,103 @@ impl AppInteractions {
             self.row_menu = None;
             dismissed = true;
         }
+        // Round 17: the open search dialog routes like the modals — a
+        // result tap opens that chat, New chat starts a fresh session,
+        // and an inside tap is swallowed.
+        if self.search_dialog.is_some() {
+            if let Some(index) = self.search_result_at(x, y) {
+                let id = self
+                    .search_dialog
+                    .as_ref()
+                    .map(|dialog| dialog.results[index].id.clone())
+                    .unwrap_or_default();
+                self.close_search();
+                self.last_action = format!("search-select:{id}");
+                return self.outcome(1);
+            }
+            if self.search_new_chat_hit(x, y) {
+                self.close_search();
+                self.begin_new_session();
+                self.last_action = "search-new-chat".to_string();
+                return self.outcome(1);
+            }
+            let (dx, dy, dw, dh) = self.search_dialog_box();
+            if x >= dx && x <= dx + dw && y >= dy && y <= dy + dh {
+                return self.outcome(1);
+            }
+            self.close_search();
+            self.last_action = "search-close".to_string();
+            dismissed = true;
+            return self.outcome(if dismissed { 1 } else { 0 });
+        }
+        // Round 13: the open delete dialog is the topmost surface — a
+        // choice row selects, the footer buttons confirm or cancel, an
+        // outside tap closes (React's outside dismissal), and nothing
+        // here deletes by itself: the glue acts on the emitted intents.
+        if self.delete_dialog.is_some() {
+            if let Some(action) = self.delete_dialog_action_at(x, y) {
+                match action {
+                    DeleteDialogAction::Choice(choice) => {
+                        if let Some(dialog) = &mut self.delete_dialog {
+                            dialog.choice = choice;
+                        }
+                    }
+                    DeleteDialogAction::Cancel => {
+                        self.delete_dialog = None;
+                    }
+                    DeleteDialogAction::Continue => {
+                        let dialog = self.delete_dialog.take().expect("dialog was open");
+                        self.last_action = match dialog.choice {
+                            DeleteChoice::Delete => {
+                                format!("delete-confirm:{}", dialog.session_id)
+                            }
+                            DeleteChoice::Move => {
+                                format!("delete-continue:{}:move", dialog.session_id)
+                            }
+                        };
+                    }
+                }
+                return self.outcome(1);
+            }
+            self.delete_dialog = None;
+            dismissed = true;
+        }
+        // Round 12: the open project card routes like the row menu — an
+        // option hit executes (a disabled row emits nothing and keeps
+        // the card open), an outside tap closes and keeps going.
+        if self.project_menu.is_some() {
+            if let Some(option) = self.project_menu_option_at(x, y) {
+                if !option.disabled {
+                    let session_id = self
+                        .project_menu
+                        .take()
+                        .map(|menu| menu.session_id)
+                        .unwrap_or_default();
+                    self.last_action = format!("move-select:{}:{}", session_id, option.id);
+                }
+                return self.outcome(1);
+            }
+            self.project_menu = None;
+            dismissed = true;
+        }
         for (index, control) in self.spec.controls.iter().enumerate() {
             if !self.control_active(index) || !self.contains(control, x, y) {
                 continue;
             }
             // Tapping anywhere that is not the search control itself
-            // dismisses the open search field (real-app behavior). The
+            // dismisses the open dialog (real-app behavior). The
             // control hit itself reports executed=1, which re-presents.
-            if self.search_open && control.id != "sidebar-search" {
-                self.search_open = false;
-                self.search = None;
+            // (Unreachable while the modal is open — the dialog routes
+            // first and returns — kept for the control-loop's contract.)
+            if self.search_dialog.is_some() && control.id != "sidebar-search" {
+                self.close_search();
             }
             self.dispatch(index, x, y);
             return self.outcome(1);
         }
-        // A complete miss dismisses the open search field too.
-        if self.search_open {
-            self.search_open = false;
-            self.search = None;
+        // A complete miss dismisses the open dialog too.
+        if self.search_dialog.is_some() {
+            self.close_search();
             self.last_action = "search-close".to_string();
             dismissed = true;
         }
@@ -670,10 +1124,11 @@ impl AppInteractions {
         if let Some(rename) = self.rename.as_mut() {
             rename.draft.push_str(&text);
             self.last_action = "rename-type".to_string();
-        } else if self.search_open {
-            let search = self.search.get_or_insert_with(String::new);
-            search.push_str(&text);
-            self.last_action = format!("search:{}", search);
+        } else if let Some(dialog) = self.search_dialog.as_mut() {
+            // Round 17: the dialog's input is the active field — the
+            // query takes the text (React's command input).
+            dialog.query.push_str(&text);
+            self.last_action = format!("search:{}", dialog.query);
         } else {
             self.text.push_str(&text);
             self.last_action = "type".to_string();
@@ -686,9 +1141,9 @@ impl AppInteractions {
         if let Some(rename) = self.rename.as_mut() {
             rename.draft = text;
             self.last_action = "rename-type".to_string();
-        } else if self.search_open {
-            self.search = Some(text);
-            self.last_action = format!("search:{}", self.search.clone().unwrap_or_default());
+        } else if let Some(dialog) = self.search_dialog.as_mut() {
+            dialog.query = text;
+            self.last_action = format!("search:{}", dialog.query);
         } else {
             self.text = text;
             self.last_action = "type".to_string();
@@ -748,9 +1203,23 @@ impl AppInteractions {
             self.cancel_rename();
             return self.outcome(1);
         }
+        // Round 12: a long-press dismisses the open project card first —
+        // one gesture, one menu (React closes the submenu likewise).
+        self.project_menu = None;
         if self.row_menu.is_some() {
             if let Some(option) = self.row_menu_option_at(x, y) {
                 self.execute_row_menu_option(&option);
+                return self.outcome(1);
+            }
+            // A long-press on another row swaps the menu to it (the
+            // press sits inside the open card, off every option); a
+            // press nowhere closes.
+            if let Some(index) = self.row_index_at(x, y) {
+                self.row_menu = Some(RowMenu {
+                    session_id: self.combined_row_id(index).unwrap_or_default(),
+                    anchor: (x, y),
+                });
+                self.last_action = "row-menu-open".to_string();
                 return self.outcome(1);
             }
             self.row_menu = None;
@@ -760,7 +1229,7 @@ impl AppInteractions {
         match self.row_index_at(x, y) {
             Some(index) => {
                 self.row_menu = Some(RowMenu {
-                    session_id: self.sessions[index].id.clone(),
+                    session_id: self.combined_row_id(index).unwrap_or_default(),
                     anchor: (x, y),
                 });
                 self.last_action = "row-menu-open".to_string();
@@ -780,6 +1249,668 @@ impl AppInteractions {
         self.focus = false;
         self.last_action = "rename-cancel".to_string();
         self.outcome(1)
+    }
+
+    // ── Round 8 (PLT-4026): the five flags, state in Rust; I/O in the ────
+    // glue through the thin drive-next invoker surface.
+
+    /// Flag 1 — adopt `searchSessionsAction` results
+    /// (`[{id, title, updatedAt}]`), painted while the search field is
+    /// open. Returns the adopted count; garbage adopts nothing.
+    /// Flag 1 — adopt `searchSessionsAction`'s results
+    /// (`[{id, title, updatedAt}]`) into the open dialog. Returns the
+    /// adopted count; fail-closed: garbage adopts nothing and leaves the
+    /// prior list intact.
+    pub fn apply_search_results(&mut self, results_json: String) -> u32 {
+        let Ok(rows) = serde_json::from_str::<Value>(&results_json) else {
+            return 0;
+        };
+        let Some(items) = rows.as_array() else {
+            return 0;
+        };
+        let parsed: Vec<SearchRow> = items
+            .iter()
+            .filter_map(|item| {
+                let id = item.get("id")?.as_str()?.trim().to_string();
+                if id.is_empty() {
+                    return None;
+                }
+                let title = item
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| "New chat".to_string());
+                let updated_ms = item
+                    .get("updatedAt")
+                    .and_then(Value::as_str)
+                    .and_then(iso8601_to_epoch_ms)
+                    .unwrap_or(f64::NAN);
+                Some(SearchRow {
+                    id,
+                    title,
+                    updated_ms,
+                })
+            })
+            .collect();
+        let count = parsed.len() as u32;
+        // The dialog's list is bounded — React scrolls a 60vh list; the
+        // shell paints sixteen rows (the modal's visible band).
+        if let Some(dialog) = &mut self.search_dialog {
+            dialog.results = parsed.into_iter().take(16).collect();
+            dialog.applied_query = dialog.query.trim().to_string();
+            dialog.loading = false;
+        }
+        count
+    }
+
+    /// Round 18: the search clock — now and the viewer's LOCAL midnight
+    /// (the glue feeds both per search; React groups days in the
+    /// viewer's zone). Returns whether the clock changed.
+    pub fn set_search_day_boundary(&mut self, now_ms: f64, midnight_ms: f64) -> bool {
+        let changed = self.search_now_ms != now_ms || self.search_midnight_ms != midnight_ms;
+        self.search_now_ms = now_ms;
+        self.search_midnight_ms = midnight_ms;
+        changed
+    }
+
+    /// React's groupSessionsByDate bucket for one result: the labels in
+    /// React's order; an unset clock buckets to "" (no group label
+    /// paints), and a NaN timestamp — a malformed updatedAt reads NaN
+    /// exactly like `new Date(bad).getTime()` — falls to Older.
+    fn search_bucket_of(&self, updated_ms: f64) -> &'static str {
+        if self.search_midnight_ms <= 0.0 {
+            return "";
+        }
+        const DAY: f64 = 86_400_000.0;
+        let midnight = self.search_midnight_ms;
+        if updated_ms >= midnight {
+            "Today"
+        } else if updated_ms >= midnight - DAY {
+            "Yesterday"
+        } else if updated_ms >= midnight - 7.0 * DAY {
+            "Previous 7 Days"
+        } else if updated_ms >= midnight - 30.0 * DAY {
+            "Previous 30 Days"
+        } else {
+            "Older"
+        }
+    }
+
+    /// React's formatRelativeTimeShort (showAgo default true): the
+    /// short vocabulary, then the absolute UTC date past a week.
+    fn search_stamp_of(&self, updated_ms: f64) -> String {
+        if updated_ms.is_nan() {
+            return "Invalid date".to_string();
+        }
+        let now = if self.search_now_ms.is_nan() {
+            0.0
+        } else {
+            self.search_now_ms
+        };
+        let diff_ms = (now - updated_ms).max(0.0);
+        let diff_mins = (diff_ms / 60_000.0).floor() as i64;
+        let diff_hours = (diff_ms / 3_600_000.0).floor() as i64;
+        let diff_days = (diff_ms / 86_400_000.0).floor() as i64;
+        if diff_mins < 1 {
+            return "just now".to_string();
+        }
+        if diff_mins < 60 {
+            return format!("{diff_mins}m ago");
+        }
+        if diff_hours < 24 {
+            return format!("{diff_hours}h ago");
+        }
+        if diff_days < 7 {
+            return format!("{diff_days}d ago");
+        }
+        utc_absolute_date(updated_ms)
+    }
+
+    /// Round 17: the glue's search-in-flight flag — React shows
+    /// "Searching…" while a request runs with no results yet.
+    pub fn set_search_loading(&mut self, loading: bool) -> bool {
+        let Some(dialog) = self.search_dialog.as_mut() else {
+            return false;
+        };
+        let changed = dialog.loading != loading;
+        dialog.loading = loading;
+        changed
+    }
+
+    /// Flag 2 — adopt `listPins` results (session pins only; the compile
+    /// has no project-row region, so project pins stay state-only for
+    /// now). Returns the adopted session-pin count; garbage adopts
+    /// nothing. An empty payload clears the section.
+    pub fn apply_pins(&mut self, pins_json: String) -> u32 {
+        let Ok(items) = serde_json::from_str::<Value>(&pins_json) else {
+            return 0;
+        };
+        let Some(array) = items.as_array() else {
+            return 0;
+        };
+        let mut parsed: Vec<PinRow> = array
+            .iter()
+            .filter(|item| item.get("itemType").and_then(Value::as_str) == Some("session"))
+            .filter_map(|item| {
+                let id = item.get("itemId")?.as_str()?.trim().to_string();
+                if id.is_empty() {
+                    return None;
+                }
+                let title = item
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| "New chat".to_string());
+                let updated_ms = item
+                    .get("updatedAt")
+                    .and_then(Value::as_str)
+                    .and_then(iso8601_to_epoch_ms)
+                    .unwrap_or(f64::INFINITY);
+                Some(PinRow {
+                    id,
+                    title,
+                    status: item
+                        .get("sessionStatus")
+                        .and_then(Value::as_str)
+                        .unwrap_or("finished")
+                        .to_string(),
+                    updated_ms,
+                })
+            })
+            .collect();
+        // Round 10: recency order — a pin whose activity is still
+        // resolving (no updatedAt) sorts first, then newest updatedAt
+        // first (React's comparePrioritizedFirstByRecency for the
+        // sessions group; stable, so ties keep the served order).
+        parsed.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
+        let count = parsed.len() as u32;
+        self.pins = parsed;
+        count
+    }
+
+    /// Round 12 — adopt `getWritableProjects`
+    /// (`[{id, name, rootFolderFileId}]`) — the Add-to-project card's
+    /// rows, in their served order. Returns the adopted count;
+    /// fail-closed: garbage adopts nothing and leaves the list intact.
+    pub fn apply_writable_projects(&mut self, projects_json: String) -> u32 {
+        let Ok(items) = serde_json::from_str::<Value>(&projects_json) else {
+            return 0;
+        };
+        let Some(array) = items.as_array() else {
+            return 0;
+        };
+        let parsed: Vec<ProjectOption> = array
+            .iter()
+            .filter_map(|item| {
+                let id = item.get("id")?.as_str()?.trim().to_string();
+                if id.is_empty() {
+                    return None;
+                }
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| id.clone());
+                Some(ProjectOption {
+                    id,
+                    name,
+                    current: false,
+                    disabled: false,
+                })
+            })
+            .collect();
+        let count = parsed.len() as u32;
+        self.writable_projects = parsed;
+        count
+    }
+
+    /// The Add-to-project card's options: the adopted writable projects;
+    /// none adopted renders React's exact disabled placeholder row.
+    fn project_menu_options(&self) -> Vec<ProjectOption> {
+        if self.writable_projects.is_empty() {
+            return vec![ProjectOption {
+                id: String::new(),
+                name: "No projects available".to_string(),
+                current: false,
+                disabled: true,
+            }];
+        }
+        self.writable_projects.clone()
+    }
+
+    /// Round 13 — open the delete confirmation from the glue's uploads
+    /// check (`{sessionId, uploads: {fileIds, itemNoun}}`). React opens
+    /// the dialog only when uploads exist, so an empty or missing
+    /// uploads payload (and garbage) opens nothing — the caller deletes
+    /// immediately instead. Returns whether the dialog opened.
+    pub fn open_delete_dialog(&mut self, state_json: String) -> bool {
+        let Ok(value) = serde_json::from_str::<Value>(&state_json) else {
+            return false;
+        };
+        let Some(session_id) = value
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        else {
+            return false;
+        };
+        let Some(uploads) = value.get("uploads").filter(|uploads| uploads.is_object()) else {
+            return false;
+        };
+        let Some(count) = uploads
+            .get("fileIds")
+            .and_then(Value::as_array)
+            .map(|ids| ids.len() as u32)
+            .filter(|count| *count > 0)
+        else {
+            return false;
+        };
+        let noun = match uploads.get("itemNoun").and_then(Value::as_str) {
+            Some("folder") => {
+                if count == 1 {
+                    "folder"
+                } else {
+                    "folders"
+                }
+            }
+            _ => {
+                if count == 1 {
+                    "file"
+                } else {
+                    "files"
+                }
+            }
+        };
+        self.delete_dialog = Some(DeleteDialog {
+            session_id,
+            count,
+            noun: noun.to_string(),
+            choice: DeleteChoice::Move,
+        });
+        true
+    }
+
+    /// Flag 3 — store the server-provided model picker rows
+    /// (`getPickerOptions`: `{models: [{value, label}], defaultModel}`).
+    /// "Auto" leads the list; each row keeps its served VALUE (what the
+    /// launch paths send) alongside its display label. Returns whether
+    /// the rows changed. Without a call (the invoker unserved) the
+    /// compiled demo rows stay.
+    pub fn set_model_options(&mut self, options_json: String) -> bool {
+        let Ok(value) = serde_json::from_str::<Value>(&options_json) else {
+            return false;
+        };
+        let Some(models) = value.get("models").and_then(Value::as_array) else {
+            return false;
+        };
+        let mut rows: Vec<(String, String)> = vec![("Auto".to_string(), "auto".to_string())];
+        for model in models {
+            // The served row: `value` is the ModelName the launch paths
+            // send back; `label` is the display row (fallback to value).
+            let Some(row_value) = model
+                .get("value")
+                .or_else(|| model.get("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let label = model
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .unwrap_or(row_value.as_str())
+                .to_string();
+            if !rows.iter().any(|(_, v)| *v == row_value) {
+                rows.push((label, row_value));
+            }
+        }
+        if rows.len() < 2 {
+            return false;
+        }
+        let changed = self.model_options.as_ref() != Some(&rows);
+        self.model_options = Some(rows);
+        changed
+    }
+
+    /// Flag 4 — open the share surface with `getSessionSharingState`'s
+    /// result. Round 14: React's SessionShareView as a modal — the
+    /// loaded sharing state, the General access select (closed), the
+    /// copy-link flip reset. A private session normalizes its level to
+    /// READ (it has no audience).
+    pub fn open_share_dialog(&mut self, state_json: String) -> bool {
+        let Ok(value) = serde_json::from_str::<Value>(&state_json) else {
+            return false;
+        };
+        let Some(session_id) = value
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+        else {
+            return false;
+        };
+        let preset = value
+            .pointer("/sharing/preset")
+            .and_then(Value::as_str)
+            .unwrap_or("PRIVATE")
+            .trim()
+            .to_string();
+        let level = match value.pointer("/sharing/level").and_then(Value::as_str) {
+            Some(level) if !level.trim().is_empty() => level.trim().to_string(),
+            _ => "READ".to_string(),
+        };
+        let can_collaborate = value
+            .get("canCollaborate")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let owner_name = value
+            .pointer("/owner/name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let owner_email = value
+            .pointer("/owner/email")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        self.share_dialog = Some(ShareDialog {
+            session_id,
+            preset,
+            level,
+            can_collaborate,
+            owner_name,
+            owner_email,
+            options_open: false,
+            copied: false,
+            view: ShareView::Main,
+            visibility: None,
+        });
+        self.last_action = "share-dialog-open".to_string();
+        true
+    }
+
+    /// Round 15 — adopt `getSessionFileVisibilityInfo`'s result while the
+    /// share dialog is open (`{privateUploadFiles, sharedUploadFiles,
+    /// externalIntegrationFiles}`, each `[{id, name, kind}]`). Returns
+    /// the adopted file count; fail-closed: garbage adopts nothing and
+    /// leaves the prior list intact.
+    pub fn apply_share_visibility(&mut self, visibility_json: String) -> u32 {
+        if self.share_dialog.is_none() {
+            return 0;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&visibility_json) else {
+            return 0;
+        };
+        if !value.is_object() {
+            return 0;
+        }
+        let parse_list = |key: &str| -> Vec<ShareFile> {
+            value
+                .get(key)
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(|row| {
+                            let id = row.get("id")?.as_str()?.trim().to_string();
+                            if id.is_empty() {
+                                return None;
+                            }
+                            let name = row
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .trim()
+                                .to_string();
+                            Some(ShareFile { id, name })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let visibility = ShareVisibility {
+            private: parse_list("privateUploadFiles"),
+            shared: parse_list("sharedUploadFiles"),
+            external: parse_list("externalIntegrationFiles"),
+        };
+        let count =
+            (visibility.private.len() + visibility.shared.len() + visibility.external.len()) as u32;
+        if let Some(dialog) = &mut self.share_dialog {
+            dialog.visibility = Some(visibility);
+        }
+        count
+    }
+
+    /// Round 15: switch the dialog's view (React's Review files / back
+    /// navigation). Returns whether the view changed.
+    pub fn set_share_view(&mut self, view: &str) -> bool {
+        let next = match view.trim() {
+            "files" => ShareView::Files,
+            "main" => ShareView::Main,
+            _ => return false,
+        };
+        let Some(dialog) = self.share_dialog.as_mut() else {
+            return false;
+        };
+        let changed = dialog.view != next;
+        dialog.view = next;
+        changed
+    }
+
+    /// Round 14: the copy-link button's flip — the glue writes the
+    /// clipboard and reports back; React reverts after two seconds.
+    pub fn set_share_link_copied(&mut self, copied: bool) -> bool {
+        let Some(dialog) = self.share_dialog.as_mut() else {
+            return false;
+        };
+        let changed = dialog.copied != copied;
+        dialog.copied = copied;
+        changed
+    }
+
+    /// Round 14: the instance's self-serve mode — the ORG copy's source.
+    /// Returns whether the mode changed (the glue re-presents when it
+    /// did).
+    pub fn set_self_serve_mode(&mut self, self_serve: bool) -> bool {
+        let changed = self.self_serve != self_serve;
+        self.self_serve = self_serve;
+        changed
+    }
+
+    /// Round 19: restore the sticky composer model — the glue reads the
+    /// persisted preference (React's model-preference-storage keys) and
+    /// hands the VALUE here; React's isPickable gate decides: "auto" is
+    /// always pickable, a concrete model must be a served picker VALUE.
+    /// The chip repaints the restored row's display label (React's
+    /// getModelDisplayName). Returns whether the selection changed.
+    pub fn set_selected_model(&mut self, model: String) -> bool {
+        let model = model.trim().to_string();
+        if model.is_empty() {
+            return false;
+        }
+        let is_auto = model == "auto";
+        let label = if is_auto {
+            Some("Auto".to_string())
+        } else {
+            self.model_options.as_ref().and_then(|rows| {
+                rows.iter()
+                    .find(|(_, value)| *value == model)
+                    .map(|(label, _)| label.clone())
+            })
+        };
+        let Some(label) = label else {
+            return false;
+        };
+        let changed = self.selected_model != model;
+        self.selected_model = model;
+        self.chip_label = Some(label);
+        changed
+    }
+
+    /// React's buildGeneralAccessChoices, ported for the home surface
+    /// (hasProject is false there — the project rows only ride a
+    /// PROJECT-preset current state, which the home list never serves).
+    fn share_choices(&self) -> Vec<ShareChoice> {
+        let Some(dialog) = &self.share_dialog else {
+            return Vec::new();
+        };
+        let can = dialog.can_collaborate;
+        let current_preset = dialog.preset.as_str();
+        let current_level = dialog.level.as_str();
+        let include_project = current_preset == "PROJECT";
+        let show_write =
+            |preset: &str| can || (current_preset == preset && current_level == "WRITE");
+        let (org_view, org_chat) = if self.self_serve {
+            (
+                (
+                    "Anyone with the link can view",
+                    "Anyone signed in with the link can view this session.",
+                ),
+                (
+                    "Anyone with the link can chat",
+                    "Anyone signed in with the link can view and send messages.",
+                ),
+            )
+        } else {
+            (
+                (
+                    "Everyone at your organization can view",
+                    "Anyone in your org can view this session and its uploads.",
+                ),
+                (
+                    "Everyone at your organization can chat",
+                    "Anyone in your org can view and send messages in this session.",
+                ),
+            )
+        };
+        let mut choices = vec![ShareChoice {
+            value: "PRIVATE:READ".to_string(),
+            preset: "PRIVATE".to_string(),
+            level: "READ".to_string(),
+            label: "Private".to_string(),
+            description: "Only you can access this session.".to_string(),
+            disabled: false,
+        }];
+        if include_project {
+            choices.push(ShareChoice {
+                value: "PROJECT:READ".to_string(),
+                preset: "PROJECT".to_string(),
+                level: "READ".to_string(),
+                label: "Project members can view".to_string(),
+                description: "Project members can view this session and its uploads.".to_string(),
+                disabled: false,
+            });
+            if show_write("PROJECT") {
+                choices.push(ShareChoice {
+                    value: "PROJECT:WRITE".to_string(),
+                    preset: "PROJECT".to_string(),
+                    level: "WRITE".to_string(),
+                    label: "Project members can chat".to_string(),
+                    description: "Project members can view and send messages in this session."
+                        .to_string(),
+                    disabled: !can,
+                });
+            }
+        }
+        choices.push(ShareChoice {
+            value: "ORG:READ".to_string(),
+            preset: "ORG".to_string(),
+            level: "READ".to_string(),
+            label: org_view.0.to_string(),
+            description: org_view.1.to_string(),
+            disabled: false,
+        });
+        if show_write("ORG") {
+            choices.push(ShareChoice {
+                value: "ORG:WRITE".to_string(),
+                preset: "ORG".to_string(),
+                level: "WRITE".to_string(),
+                label: org_chat.0.to_string(),
+                description: org_chat.1.to_string(),
+                disabled: !can,
+            });
+        }
+        choices
+    }
+
+    /// Flag 5 — merge `getChatHistoryAction`'s interactive chats
+    /// (`{success, chatHistory: [...]}`) into the session list. Existing
+    /// rows update in place (a list-watch frame may have announced one
+    /// already); interactive rows sort ahead of the background agents.
+    /// Returns the adopted/updated chat count; garbage merges nothing.
+    pub fn merge_chat_history(&mut self, history_json: String) -> u32 {
+        let Ok(value) = serde_json::from_str::<Value>(&history_json) else {
+            return 0;
+        };
+        if value.get("success").and_then(Value::as_bool) != Some(true) {
+            return 0;
+        }
+        let Some(items) = value.get("chatHistory").and_then(Value::as_array) else {
+            return 0;
+        };
+        let mut merged = 0;
+        for item in items {
+            let Some(id) = item
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let title = item
+                .get("title")
+                .and_then(Value::as_str)
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "New chat".to_string());
+            let status = item
+                .get("sessionStatus")
+                .or_else(|| item.get("status"))
+                .and_then(Value::as_str)
+                .unwrap_or("finished")
+                .to_string();
+            match self.sessions.iter_mut().find(|row| row.id == id) {
+                Some(row) => {
+                    let changed = row.title != title
+                        || row.status != status
+                        || row.kind != SessionKind::Interactive;
+                    if changed {
+                        merged += 1;
+                    }
+                    row.title = title;
+                    row.status = status;
+                    row.kind = SessionKind::Interactive;
+                }
+                None => {
+                    self.sessions.push(SessionRow {
+                        id,
+                        title,
+                        status,
+                        subtitle: String::new(),
+                        kind: SessionKind::Interactive,
+                    });
+                    merged += 1;
+                }
+            }
+        }
+        if merged > 0 {
+            // Interactive chats first (they are the React app's main
+            // list), preserving each group's own order.
+            self.sessions
+                .sort_by_key(|row| row.kind == SessionKind::Background);
+        }
+        merged
     }
 
     /// Toggle the caret's blink phase (the glue drives this every ~500ms
@@ -804,8 +1935,222 @@ impl AppInteractions {
         }
         let focus = if self.rename.is_some() {
             Value::from("row-rename")
+        } else if self.search_dialog.is_some() {
+            // Round 17: the dialog's input autofocuses (React's
+            // autoFocus).
+            Value::from("search-dialog")
         } else {
             self.focus.then_some("composer").into()
+        };
+        // The delete confirmation's value, built outside the big state
+        // macro (the nested json! depth would blow the recursion limit).
+        let delete_dialog_json = match &self.delete_dialog {
+            Some(dialog) => {
+                let (cancel, confirm) = self.delete_dialog_button_rects();
+                let (cx, cy, cw, ch) = cancel;
+                let (fx, fy, fw, fh) = confirm;
+                let confirm_label = if dialog.choice == DeleteChoice::Delete {
+                    "Delete chat"
+                } else {
+                    "Continue"
+                };
+                let choices = self
+                    .delete_dialog_choice_rects()
+                    .into_iter()
+                    .map(|(choice, x, y, w, h)| {
+                        let label = if choice == DeleteChoice::Move {
+                            "Move files"
+                        } else {
+                            "Delete files"
+                        };
+                        json!({
+                            "label": label,
+                            "choice": choice.as_str(),
+                            "x": x,
+                            "y": y,
+                            "width": w,
+                            "height": h,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                json!({
+                    "sessionId": dialog.session_id,
+                    "count": dialog.count,
+                    "noun": dialog.noun,
+                    "choice": dialog.choice.as_str(),
+                    "confirmLabel": confirm_label,
+                    "choices": choices,
+                    "cancel": {"x": cx, "y": cy, "width": cw, "height": ch},
+                    "confirm": {"x": fx, "y": fy, "width": fw, "height": fh},
+                })
+            }
+            None => Value::Null,
+        };
+        // The share dialog's value, likewise built outside the big state
+        // macro (the nested json! depth would blow the recursion limit).
+        let share_dialog_json = match &self.share_dialog {
+            Some(dialog) => {
+                let (tx, ty, tw, th) = self.share_dialog_trigger_rect();
+                let current_value = format!("{}:{}", dialog.preset, dialog.level);
+                let (current_label, current_description) = self
+                    .share_choices()
+                    .into_iter()
+                    .find(|choice| choice.value == current_value)
+                    .map(|choice| (choice.label, choice.description))
+                    .unwrap_or_else(|| {
+                        (
+                            "Private".to_string(),
+                            "Only you can access this session.".to_string(),
+                        )
+                    });
+                let choices_json = self
+                    .share_choice_rects()
+                    .into_iter()
+                    .map(|(choice, (x, y, w, h))| {
+                        json!({
+                            "value": choice.value,
+                            "label": choice.label,
+                            "description": choice.description,
+                            "disabled": choice.disabled,
+                            "x": x,
+                            "y": y,
+                            "width": w,
+                            "height": h,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                let (copy, done) = self.share_footer_rects();
+                let (cx, cy, cw, ch) = copy;
+                let (fx, fy, fw, fh) = done;
+                let visibility_json = dialog.visibility.as_ref().map(|visibility| {
+                    let list = |files: &[ShareFile]| {
+                        files
+                            .iter()
+                            .map(|file| json!({"id": file.id, "name": file.name}))
+                            .collect::<Vec<_>>()
+                    };
+                    json!({
+                        "privateUploadFiles": list(&visibility.private),
+                        "sharedUploadFiles": list(&visibility.shared),
+                        "externalIntegrationFiles": list(&visibility.external),
+                    })
+                });
+                let files_json = if dialog.view == ShareView::Files {
+                    let (back_x, back_y, back_w, back_h) = self.share_files_back_rect();
+                    let rows = self
+                        .share_files_rows()
+                        .into_iter()
+                        .map(|(file, kind, (x, y, w, h), action)| {
+                            let action_json = match (kind, action) {
+                                ("private", Some((ax, ay, aw, ah))) => json!({
+                                    "label": "Share", "x": ax, "y": ay, "width": aw, "height": ah,
+                                }),
+                                ("shared", Some((ax, ay, aw, ah))) => json!({
+                                    "label": "Shared", "x": ax, "y": ay, "width": aw, "height": ah,
+                                }),
+                                _ => Value::Null,
+                            };
+                            json!({
+                                "id": file.id,
+                                "name": file.name,
+                                "state": kind,
+                                "x": x,
+                                "y": y,
+                                "width": w,
+                                "height": h,
+                                "action": action_json,
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    let share_all = if self.share_files_share_all_shown() {
+                        let (sx, sy, sw, sh) = self.share_all_rect();
+                        json!({"x": sx, "y": sy, "width": sw, "height": sh})
+                    } else {
+                        Value::Null
+                    };
+                    json!({
+                        "back": {"x": back_x, "y": back_y, "width": back_w, "height": back_h},
+                        "rows": rows,
+                        "shareAll": share_all,
+                    })
+                } else {
+                    Value::Null
+                };
+                json!({
+                    "sessionId": dialog.session_id,
+                    "preset": dialog.preset,
+                    "level": dialog.level,
+                    "canCollaborate": dialog.can_collaborate,
+                    "selfServe": self.self_serve,
+                    "optionsOpen": dialog.options_open,
+                    "copied": dialog.copied,
+                    "view": dialog.view.as_str(),
+                    "visibility": visibility_json,
+                    "files": files_json,
+                    "reviewFiles": if self.share_notice_shown() {
+                        let (rx, ry, rw, rh) = self.share_review_rect();
+                        json!({"x": rx, "y": ry, "width": rw, "height": rh})
+                    } else {
+                        Value::Null
+                    },
+                    "owner": if dialog.owner_name.is_empty() && dialog.owner_email.is_empty() {
+                        Value::Null
+                    } else {
+                        json!({"name": dialog.owner_name, "email": dialog.owner_email})
+                    },
+                    "trigger": {
+                        "label": current_label,
+                        "description": current_description,
+                        "x": tx,
+                        "y": ty,
+                        "width": tw,
+                        "height": th,
+                    },
+                    "choices": choices_json,
+                    "copyLink": {"x": cx, "y": cy, "width": cw, "height": ch},
+                    "done": {"x": fx, "y": fy, "width": fw, "height": fh},
+                })
+            }
+            None => Value::Null,
+        };
+        // The search dialog's value, built outside the big state macro
+        // (the recursion limit again).
+        let search_dialog_json = match &self.search_dialog {
+            Some(dialog) => {
+                let (dx, dy, dw, dh) = self.search_dialog_box();
+                let (ix, iy, iw, ih) = self.search_dialog_input_rect();
+                let (nx, ny, nw, nh) = self.search_new_chat_rect();
+                let results = self
+                    .search_result_rects()
+                    .into_iter()
+                    .zip(dialog.results.iter())
+                    .map(|((x, y, w, h), row)| {
+                        json!({
+                            "id": row.id,
+                            "title": row.title,
+                            "bucket": self.search_bucket_of(row.updated_ms),
+                            "stamp": self.search_stamp_of(row.updated_ms),
+                            "x": x,
+                            "y": y,
+                            "width": w,
+                            "height": h,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                json!({
+                    "query": dialog.query,
+                    "appliedQuery": dialog.applied_query,
+                    "loading": dialog.loading,
+                    "input": {"x": ix, "y": iy, "width": iw, "height": ih},
+                    "newChat": {"x": nx, "y": ny, "width": nw, "height": nh},
+                    "results": results,
+                    "x": dx,
+                    "y": dy,
+                    "width": dw,
+                    "height": dh,
+                })
+            }
+            None => Value::Null,
         };
         let state = json!({
             "frame": self.spec.name,
@@ -818,8 +2163,7 @@ impl AppInteractions {
             "menu": self.menu.map(|i| self.spec.controls[i].id),
             "menuOptions": self.menu_options_json(),
             "selection": selection,
-            "search": self.search,
-            "searchOpen": self.search_open,
+            "searchDialog": search_dialog_json,
             "collapsed": self.collapsed,
             "chip": self.chip_label,
             "thread": self
@@ -848,8 +2192,50 @@ impl AppInteractions {
                     "title": s.title,
                     "status": s.status,
                     "subtitle": s.subtitle,
+                    "kind": s.kind.as_str(),
                 }))
                 .collect::<Vec<_>>(),
+            "pins": self
+                .pins
+                .iter()
+                .map(|s| json!({
+                    "id": s.id,
+                    "title": s.title,
+                    "status": s.status,
+                }))
+                .collect::<Vec<_>>(),
+            // Round 10: the pinned page state — how many pins paint.
+            "pinsShown": self.pins_shown_effective(),
+            // Round 9: the combined painted rows — pins first, then the
+            // past rows — the order the rows paint in; the glue opens
+            // rows[row].id (and dedupes by id, not by index: pins
+            // arriving shift the indexes).
+            "rows": self
+                .pins
+                .iter()
+                .map(|s| json!({"id": s.id, "kind": "pin"}))
+                .chain(self.sessions.iter().map(|s| json!({"id": s.id, "kind": "past"})))
+                .collect::<Vec<_>>(),
+            "modelOptions": self
+                .model_options
+                .as_ref()
+                .map(|rows| rows.iter().map(|(label, _)| label.clone()).collect::<Vec<_>>())
+                .unwrap_or_else(|| {
+                    ["Auto"]
+                        .iter()
+                        .chain(MODEL_OPTIONS.iter())
+                        .map(|o| o.to_string())
+                        .collect()
+                }),
+            "selectedModel": self.selected_model,
+            "shareDialog": share_dialog_json,
+            // Round 8: the active session's kind — the glue routes
+            // submits and stops by it (interactive vs v0 background).
+            "activeSessionKind": self
+                .active_session
+                .as_deref()
+                .and_then(|id| self.sessions.iter().find(|row| row.id == id))
+                .map(|row| row.kind.as_str()),
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
             "rowMenu": match &self.row_menu {
                 Some(menu) => json!({
@@ -858,6 +2244,18 @@ impl AppInteractions {
                 }),
                 None => Value::Null,
             },
+            // Round 12: the Add-to-project card — the row menu's
+            // submenu over the adopted writable projects.
+            "projectMenu": match &self.project_menu {
+                Some(menu) => json!({
+                    "sessionId": menu.session_id,
+                    "options": self.project_menu_options_json(),
+                }),
+                None => Value::Null,
+            },
+            // Round 13: the delete confirmation — React's dialog copy,
+            // the choice state, and the tappable rects.
+            "deleteDialog": delete_dialog_json,
             "rename": match &self.rename {
                 Some(rename) => json!({
                     "sessionId": rename.session_id,
@@ -968,11 +2366,14 @@ impl AppInteractions {
                         u32::from(changed)
                     }
                     None => {
+                        // The list-watch wire streams INTERACTIVE sessions
+                        // only, so announced rows are interactive chats.
                         self.sessions.push(SessionRow {
                             id: session_id,
                             title: "New session".to_string(),
                             status,
                             subtitle,
+                            kind: SessionKind::Interactive,
                         });
                         1
                     }
@@ -999,6 +2400,7 @@ impl AppInteractions {
                             title,
                             status: "finished".to_string(),
                             subtitle: String::new(),
+                            kind: SessionKind::Interactive,
                         });
                         1
                     }
@@ -1252,6 +2654,9 @@ impl AppInteractions {
             .map(|name| !name.is_empty())
             .unwrap_or(false);
         let replace_sessions = !self.sessions.is_empty() && self.spec.name == "desktop";
+        // Round 8: a pinned section re-stacks the sidebar — the compiled
+        // "Past sessions" label is masked and repainted below the pins.
+        let mask_past_label = !self.pins.is_empty() && self.spec.name == "desktop";
         let input_rect = self
             .spec
             .controls
@@ -1339,6 +2744,13 @@ impl AppInteractions {
             {
                 continue;
             }
+            // Round 8: the pinned section moves the label down — mask the
+            // compiled "Past sessions" text so it paints exactly once.
+            if mask_past_label
+                && matches!(node, SceneNode::Text { text, .. } if text == PAST_SESSIONS_LABEL)
+            {
+                continue;
+            }
             kept.push(node.clone());
         }
         for node in &mut kept {
@@ -1377,8 +2789,9 @@ impl AppInteractions {
             thread: Vec::new(),
             menu: None,
             selection: Vec::new(),
-            search_open: false,
-            search: None,
+            search_dialog: None,
+            search_now_ms: f64::NAN,
+            search_midnight_ms: 0.0,
             collapsed: false,
             chip_label: None,
             last_action: String::new(),
@@ -1395,6 +2808,17 @@ impl AppInteractions {
             row_menu: None,
             rename: None,
             rename_committed: None,
+            pins: Vec::new(),
+            pins_shown: PINS_PAGE_SIZE,
+            footer_more_rect: None,
+            footer_less_rect: None,
+            writable_projects: Vec::new(),
+            project_menu: None,
+            delete_dialog: None,
+            model_options: None,
+            selected_model: "auto".to_string(),
+            share_dialog: None,
+            self_serve: false,
         }
     }
 }
@@ -1446,6 +2870,12 @@ impl AppInteractions {
         if let Some(row) = self.sessions.iter_mut().find(|row| row.id == session_id) {
             row.title = title.to_string();
         }
+        // Round 16: a pinned row paints the session's LIVE title (React's
+        // pinned rows read the chat history's live title) — the same
+        // update reaches the pin row the moment it lands.
+        if let Some(pin) = self.pins.iter_mut().find(|pin| pin.id == session_id) {
+            pin.title = title.to_string();
+        }
     }
 
     // ── Round 7 internals: the row menu + the inline rename ──────────────
@@ -1465,7 +2895,114 @@ impl AppInteractions {
         }
     }
 
-    /// The row index under a point, when a rendered row is there.
+    /// The painted rows' grid when the compiled donors are present: the
+    /// first painted row's y and the row pitch. The rows control's static
+    /// grid sits one label-band above the compiled paint (control y 333,
+    /// first painted title y 372 on the mapped desktop frame) — the taps
+    /// follow the paint, not the stale control grid.
+    fn painted_rows_grid(&self) -> Option<(f64, f64)> {
+        let donors = self.session_donors.as_ref()?;
+        Some((donors.first_title_y, donors.pitch))
+    }
+
+    /// How many past rows the compose paints with the current pins
+    /// (the pinned section takes a header, its shown pin rows, and any
+    /// pagination footer bands from the compiled region's capacity).
+    fn painted_past_count(&self) -> Option<usize> {
+        let donors = self.session_donors.as_ref()?;
+        let taken = self.pinned_bands();
+        let capacity = donors.capacity.saturating_sub(taken).max(1);
+        Some(self.sessions.len().min(capacity))
+    }
+
+    /// The bands the pinned section takes ahead of the past rows: the
+    /// shown pin rows, the section header, and any pagination footer
+    /// bands. Zero when no pins paint.
+    fn pinned_bands(&self) -> usize {
+        if self.pins.is_empty() {
+            return 0;
+        }
+        self.pins_shown_effective() + 1 + self.pins_footer_bands()
+    }
+
+    /// How many pins the pinned section paints (the page state, clamped
+    /// to the pins that exist).
+    fn pins_shown_effective(&self) -> usize {
+        self.pins_shown.min(self.pins.len())
+    }
+
+    /// The pagination footer's bands: React paints ONE row (Show more
+    /// stretching from the left, Show less right after it; a lone label
+    /// takes the whole row), so the footer takes one band whenever
+    /// either label applies — nothing when neither does.
+    fn pins_footer_bands(&self) -> usize {
+        if self.pins.is_empty() {
+            return 0;
+        }
+        let shown = self.pins_shown_effective();
+        let can_show_more = self.pins.len() > shown;
+        let can_show_less = shown > PINS_PAGE_SIZE;
+        (can_show_more || can_show_less) as usize
+    }
+
+    /// The footer action under a point, when a footer label painted
+    /// there: Some(0) shows more, Some(1) shows less. The zones are the
+    /// rects the last compose captured — the paint owns the geometry.
+    fn pins_footer_action_at(&self, x: f64, y: f64) -> Option<u8> {
+        let hit = |rect: &(f64, f64, f64, f64)| {
+            let (rx, ry, rw, rh) = *rect;
+            x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+        };
+        if self.footer_more_rect.as_ref().is_some_and(hit) {
+            return Some(0);
+        }
+        if self.footer_less_rect.as_ref().is_some_and(hit) {
+            return Some(1);
+        }
+        None
+    }
+
+    /// The painted y of combined row `index` (the combined rows list:
+    /// every pin in recency order, then the past rows). A pin row
+    /// paints only while its page shows it; a past row paints below the
+    /// pinned section's bands. Without pins the past rows start
+    /// directly at the origin (the compiled label sits above it).
+    fn painted_row_y(&self, index: usize) -> Option<f64> {
+        let (origin, pitch) = self.painted_rows_grid()?;
+        let pins_total = self.pins.len();
+        if index < pins_total {
+            let shown = self.pins_shown_effective();
+            return (index < shown).then_some(origin + index as f64 * pitch);
+        }
+        let past = index.checked_sub(pins_total)?;
+        let label_band = if pins_total == 0 { 0 } else { 1 };
+        Some(
+            origin
+                + (self.pins_shown_effective() + self.pins_footer_bands() + label_band + past)
+                    as f64
+                    * pitch,
+        )
+    }
+
+    /// The session id of combined painted row `index` (pins first, then
+    /// the past rows).
+    fn combined_row_id(&self, index: usize) -> Option<String> {
+        if index < self.pins.len() {
+            return Some(self.pins[index].id.clone());
+        }
+        self.sessions
+            .get(index.checked_sub(self.pins.len())?)
+            .map(|row| row.id.clone())
+    }
+
+    /// The combined painted row index under a point, when a rendered row
+    /// is there — the index into the combined rows list (every pin in
+    /// recency order, then the past rows): pin rows first (their painted
+    /// bands), then the pagination footer bands and the repainted
+    /// "Past sessions" label band (neither is a row), then the past
+    /// rows. With no compiled donors (a harness that never composed)
+    /// the rows control's own grid stays the mapping — the pre-round-9
+    /// behavior.
     fn row_index_at(&self, x: f64, y: f64) -> Option<usize> {
         let control = self.rows_control()?;
         if !self.contains(control, x, y) {
@@ -1475,19 +3012,42 @@ impl AppInteractions {
             Kind::Rows(pitch) => pitch,
             _ => return None,
         };
-        let index = ((y - control.y) / pitch).floor() as usize;
-        if index < self.sessions.len() {
-            Some(index)
-        } else {
-            None
+        let Some((origin, painted_pitch)) = self.painted_rows_grid() else {
+            let index = ((y - control.y) / pitch).floor() as usize;
+            // The fallback grid indexes the past rows; the combined rows
+            // list puts every pin ahead of them, so the combined index
+            // carries the pin offset (combined_row_id reads this space).
+            return (index < self.sessions.len()).then_some(self.pins.len() + index);
+        };
+        let y_rel = y - origin;
+        if y_rel < 0.0 {
+            return None;
         }
+        let slot = (y_rel / painted_pitch).floor() as usize;
+        let pins_total = self.pins.len();
+        if pins_total == 0 {
+            // The painted rows start directly at the origin: every slot
+            // is a past row.
+            let painted_past = self.painted_past_count()?;
+            return (slot < painted_past).then_some(slot);
+        }
+        let shown = self.pins_shown_effective();
+        if slot < shown {
+            return Some(slot);
+        }
+        // The footer bands and the repainted "Past sessions" label band
+        // are not rows.
+        let first_past_slot = shown + self.pins_footer_bands() + 1;
+        let past = slot.checked_sub(first_past_slot)?;
+        let painted_past = self.painted_past_count()?;
+        (past < painted_past).then_some(pins_total + past)
     }
 
     /// The row menu's card rect, anchored at the press point and clamped
     /// inside the frame (and inside the sidebar's width band on desktop).
     fn row_menu_box(&self) -> (f64, f64, f64, f64) {
         let width = 140.0;
-        let height = ROW_MENU_OPTIONS.len() as f64 * MENU_ROW_HEIGHT + 12.0;
+        let height = self.row_menu_options().len() as f64 * MENU_ROW_HEIGHT + 12.0;
         let Some(menu) = &self.row_menu else {
             return (0.0, 0.0, width, height);
         };
@@ -1505,15 +3065,36 @@ impl AppInteractions {
         (x, y, width, height)
     }
 
+    /// Round 12: the row menu's options — React's owner menu, in React's
+    /// order: the pin toggle leads, then Share, Rename, Add to project,
+    /// Delete.
+    fn row_menu_options(&self) -> Vec<String> {
+        let mut options: Vec<String> = Vec::new();
+        if let Some(menu) = &self.row_menu {
+            let pinned = self.pins.iter().any(|pin| pin.id == menu.session_id);
+            options.push(if pinned {
+                "Unpin".to_string()
+            } else {
+                "Pin".to_string()
+            });
+        }
+        options.extend(
+            ROW_MENU_BASE_OPTIONS
+                .iter()
+                .map(|option| option.to_string()),
+        );
+        options
+    }
+
     /// The row menu's option rects (frame coordinates).
     fn row_menu_option_rects(&self) -> Vec<(String, f64, f64, f64, f64)> {
         let (bx, by, bw, _) = self.row_menu_box();
-        ROW_MENU_OPTIONS
-            .iter()
+        self.row_menu_options()
+            .into_iter()
             .enumerate()
             .map(|(i, option)| {
                 (
-                    option.to_string(),
+                    option,
                     bx,
                     by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
                     bw,
@@ -1530,6 +3111,321 @@ impl AppInteractions {
             .map(|(label, _, _, _, _)| label)
     }
 
+    // ── Round 14 internals: the share dialog + the search results panel ──
+
+    /// React's modal rect: max-w-lg (512px), centered in the frame. The
+    /// height grows with the owner block and the private-files notice
+    /// (round 15), exactly the sections React stacks.
+    fn share_dialog_box(&self) -> (f64, f64, f64, f64) {
+        let width = 512.0;
+        let height = match self.share_dialog.as_ref().map(|d| d.view) {
+            Some(ShareView::Files) => self.share_files_height(),
+            _ => self.share_main_height(),
+        };
+        let x = ((self.spec.width - width) / 2.0).max(8.0);
+        let y = ((self.spec.height - height) / 2.0).max(8.0);
+        (x, y, width, height)
+    }
+
+    /// The main view's height: the base (framing + select + footer)
+    /// grows by the owner block and the private-files notice.
+    fn share_main_height(&self) -> f64 {
+        let owner = self
+            .share_dialog
+            .as_ref()
+            .map(|d| !d.owner_name.is_empty() || !d.owner_email.is_empty())
+            .unwrap_or(false);
+        let notice = self.share_notice_shown();
+        let mut height = 250.0;
+        if owner {
+            height += 74.0;
+        }
+        if notice {
+            height += 78.0;
+        }
+        height
+    }
+
+    /// The files view's height: the header, the sections' rows, and the
+    /// share-all button when more than one private file exists.
+    fn share_files_height(&self) -> f64 {
+        let Some(Some(visibility)) = self.share_dialog.as_ref().map(|d| d.visibility.clone())
+        else {
+            return 250.0;
+        };
+        let mut height = 110.0; // back + title + description
+        if !visibility.private.is_empty() || !visibility.shared.is_empty() {
+            height += 24.0; // the "Your uploaded files" label
+            height += (visibility.private.len() + visibility.shared.len()) as f64 * 40.0;
+        }
+        if !visibility.external.is_empty() {
+            height += 24.0 + visibility.external.len() as f64 * 40.0;
+        }
+        if visibility.private.len() > 1 {
+            height += 48.0; // the Share-all button
+        }
+        height + 20.0
+    }
+
+    /// Whether the private-files notice paints: React's
+    /// SessionFileAccessNotice — a non-PRIVATE preset with private
+    /// uploads loaded.
+    fn share_notice_shown(&self) -> bool {
+        self.share_dialog
+            .as_ref()
+            .map(|dialog| {
+                dialog.preset != "PRIVATE"
+                    && dialog
+                        .visibility
+                        .as_ref()
+                        .map(|visibility| !visibility.private.is_empty())
+                        .unwrap_or(false)
+            })
+            .unwrap_or(false)
+    }
+
+    /// The General access select's trigger row (the current choice),
+    /// below the owner block when one paints.
+    fn share_dialog_trigger_rect(&self) -> Rect {
+        let (dx, dy, dw, _) = self.share_dialog_box();
+        let owner = self
+            .share_dialog
+            .as_ref()
+            .map(|d| !d.owner_name.is_empty() || !d.owner_email.is_empty())
+            .unwrap_or(false);
+        let y = if owner { dy + 168.0 } else { dy + 106.0 };
+        (dx + 24.0, y, dw - 48.0, 68.0)
+    }
+
+    /// The private-files notice's rect (the banner), below the trigger.
+    fn share_notice_rect(&self) -> Rect {
+        let (_, _, tx, _) = self.share_dialog_trigger_rect();
+        let (_, ty, _, th) = self.share_dialog_trigger_rect();
+        let _ = tx;
+        let (dx, _, dw, _) = self.share_dialog_box();
+        (dx + 24.0, ty + th + 12.0, dw - 48.0, 64.0)
+    }
+
+    /// The notice's Review files button rect (right side of the banner).
+    fn share_review_rect(&self) -> Rect {
+        let (nx, ny, nw, nh) = self.share_notice_rect();
+        (nx + nw - 96.0 - 12.0, ny + (nh - 28.0) / 2.0, 96.0, 28.0)
+    }
+
+    /// The select's floating choice rows — React's SelectContent, one
+    /// row per choice below the trigger.
+    fn share_choice_rects(&self) -> Vec<(ShareChoice, Rect)> {
+        let (tx, ty, tw, _) = self.share_dialog_trigger_rect();
+        self.share_choices()
+            .into_iter()
+            .enumerate()
+            .map(|(i, choice)| (choice, (tx, ty + 68.0 + 4.0 + i as f64 * 56.0, tw, 56.0)))
+            .collect()
+    }
+
+    fn share_choice_at(&self, x: f64, y: f64) -> Option<(ShareChoice, Rect)> {
+        self.share_choice_rects()
+            .into_iter()
+            .find(|(_, (rx, ry, rw, rh))| x >= *rx && x <= rx + rw && y >= *ry && y <= ry + rh)
+    }
+
+    /// The files view's back button rect.
+    fn share_files_back_rect(&self) -> Rect {
+        let (dx, dy, _, _) = self.share_dialog_box();
+        (dx + 24.0, dy + 18.0, 64.0, 28.0)
+    }
+
+    /// The files view's rows with their action rects: uploads first
+    /// (private rows carry the Share action, shared rows the disabled
+    /// Shared), then the external rows (no action).
+    fn share_files_rows(&self) -> Vec<(ShareFile, &'static str, Rect, Option<Rect>)> {
+        let Some(visibility) = self
+            .share_dialog
+            .as_ref()
+            .and_then(|dialog| dialog.visibility.clone())
+        else {
+            return Vec::new();
+        };
+        let (box_x, _, box_w, _) = self.share_dialog_box();
+        let mut y = {
+            let (_, dy, _, _) = self.share_dialog_box();
+            let mut y = dy + 78.0;
+            if !(visibility.private.is_empty() && visibility.shared.is_empty()) {
+                y += 24.0; // the "Your uploaded files" label
+            }
+            y
+        };
+        let mut rows = Vec::new();
+        for file in visibility.private.iter() {
+            rows.push((
+                file.clone(),
+                "private",
+                (box_x + 24.0, y, box_w - 48.0, 40.0),
+                Some((box_x + box_w - 24.0 - 76.0 - 12.0, y + 6.0, 76.0, 28.0)),
+            ));
+            y += 40.0;
+        }
+        for file in visibility.shared.iter() {
+            rows.push((
+                file.clone(),
+                "shared",
+                (box_x + 24.0, y, box_w - 48.0, 40.0),
+                Some((box_x + box_w - 24.0 - 84.0 - 12.0, y + 6.0, 84.0, 28.0)),
+            ));
+            y += 40.0;
+        }
+        for file in visibility.external.iter() {
+            rows.push((
+                file.clone(),
+                "external",
+                (box_x + 24.0, y, box_w - 48.0, 40.0),
+                None,
+            ));
+            y += 40.0;
+        }
+        rows
+    }
+
+    /// Whether the files view's Share-all button paints: React's >1
+    /// private-file gate.
+    fn share_files_share_all_shown(&self) -> bool {
+        self.share_dialog
+            .as_ref()
+            .and_then(|dialog| dialog.visibility.as_ref())
+            .map(|visibility| visibility.private.len() > 1)
+            .unwrap_or(false)
+    }
+
+    /// The files view's Share-all button rect (more than one private
+    /// file); below the rows.
+    fn share_all_rect(&self) -> Rect {
+        let (box_x, _, box_w, _) = self.share_dialog_box();
+        let last_y = self
+            .share_files_rows()
+            .last()
+            .map(|(_, _, (_, ry, _, rh), _)| ry + rh)
+            .unwrap_or(0.0);
+        (box_x + 24.0, last_y + 8.0, box_w - 48.0, 36.0)
+    }
+
+    fn share_footer_rects(&self) -> (Rect, Rect) {
+        let (dx, _, dw, _) = self.share_dialog_box();
+        let (_, _, _, trigger_bottom) = self.share_dialog_trigger_rect();
+        let footer_y = if self.share_notice_shown() {
+            let (_, _, _, notice_bottom) = self.share_notice_rect();
+            notice_bottom + 12.0
+        } else {
+            trigger_bottom + 16.0
+        };
+        (
+            (dx + 24.0, footer_y, 110.0, 36.0),
+            (dx + dw - 24.0 - 80.0, footer_y, 80.0, 36.0),
+        )
+    }
+
+    /// The search dialog's rect — React's max-w-xl (576px) command
+    /// palette, centered in the frame. The height follows the content:
+    /// the input row, New chat, the results (sixteen-row paint cap), or
+    /// the loading/empty band.
+    fn search_dialog_box(&self) -> (f64, f64, f64, f64) {
+        let width = 576.0;
+        let Some(dialog) = &self.search_dialog else {
+            return (0.0, 0.0, width, 68.0);
+        };
+        let bands: f64 = self
+            .search_dialog_layout()
+            .iter()
+            .map(|item| match item {
+                SearchLayoutItem::Label(_) => 28.0,
+                SearchLayoutItem::Row(_) => 36.0,
+            })
+            .sum();
+        let band = if dialog.results.is_empty() { 48.0 } else { 0.0 };
+        let height = 12.0 + 48.0 + 8.0 + 36.0 + bands + band + 12.0;
+        let x = ((self.spec.width - width) / 2.0).max(8.0);
+        let y = ((self.spec.height - height) / 2.0).max(8.0);
+        (x, y, width, height)
+    }
+
+    /// The dialog's input row (the command input, autofocus).
+    fn search_dialog_input_rect(&self) -> (f64, f64, f64, f64) {
+        let (dx, dy, dw, _) = self.search_dialog_box();
+        (dx + 12.0, dy + 12.0, dw - 24.0, 48.0)
+    }
+
+    /// The leading New chat row's rect.
+    fn search_new_chat_rect(&self) -> (f64, f64, f64, f64) {
+        let (dx, _, dw, _) = self.search_dialog_box();
+        let (_, iy, _, ih) = self.search_dialog_input_rect();
+        (dx + 12.0, iy + ih + 8.0, dw - 24.0, 36.0)
+    }
+
+    fn search_new_chat_hit(&self, x: f64, y: f64) -> bool {
+        if self.search_dialog.is_none() {
+            return false;
+        }
+        let (rx, ry, rw, rh) = self.search_new_chat_rect();
+        x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+    }
+
+    /// The dialog body's bands (round 18): a group label or a result
+    /// row, in paint order — the paint owns the geometry, the taps
+    /// follow it.
+    fn search_dialog_layout(&self) -> Vec<SearchLayoutItem> {
+        let Some(dialog) = &self.search_dialog else {
+            return Vec::new();
+        };
+        let mut items = Vec::new();
+        let mut previous_bucket = "";
+        for (index, row) in dialog.results.iter().enumerate() {
+            let bucket = self.search_bucket_of(row.updated_ms);
+            if !bucket.is_empty() && bucket != previous_bucket {
+                items.push(SearchLayoutItem::Label(bucket));
+                previous_bucket = bucket;
+            }
+            items.push(SearchLayoutItem::Row(index));
+        }
+        items
+    }
+
+    /// The adopted results' painted rows (inside the dialog, below New
+    /// chat; the group labels take their own bands between them).
+    fn search_result_rects(&self) -> Vec<(f64, f64, f64, f64)> {
+        let Some(dialog) = &self.search_dialog else {
+            return Vec::new();
+        };
+        if dialog.results.is_empty() {
+            return Vec::new();
+        }
+        let (dx, _, dw, _) = self.search_dialog_box();
+        let (_, ny, _, nh) = self.search_new_chat_rect();
+        let mut y = ny + nh;
+        let mut rects = Vec::new();
+        for item in self.search_dialog_layout() {
+            match item {
+                SearchLayoutItem::Label(_) => y += 28.0,
+                SearchLayoutItem::Row(_) => {
+                    rects.push((dx + 12.0, y, dw - 24.0, 36.0));
+                    y += 36.0;
+                }
+            }
+        }
+        rects
+    }
+
+    fn search_result_at(&self, x: f64, y: f64) -> Option<usize> {
+        self.search_result_rects()
+            .iter()
+            .position(|(rx, ry, rw, rh)| x >= *rx && x <= rx + rw && y >= *ry && y <= ry + rh)
+    }
+
+    /// Close the search dialog and drop its results (every dismissal
+    /// path); a fresh open starts empty (React resets the query on
+    /// open).
+    fn close_search(&mut self) {
+        self.search_dialog = None;
+    }
+
     /// The row menu options with rects, for ui_state (harness clicks).
     fn row_menu_options_json(&self) -> Vec<Value> {
         self.row_menu_option_rects()
@@ -1538,10 +3434,141 @@ impl AppInteractions {
             .collect()
     }
 
+    /// The Add-to-project card's rect — the row menu's card idiom,
+    /// anchored where the menu was, clamped in frame (and inside the
+    /// sidebar's width band on desktop).
+    fn project_menu_box(&self) -> (f64, f64, f64, f64) {
+        let width = 180.0;
+        let height = self
+            .project_menu
+            .as_ref()
+            .map(|menu| menu.options.len() as f64 * MENU_ROW_HEIGHT + 12.0)
+            .unwrap_or(64.0);
+        let sidebar = self.spec.sidebar_width;
+        let max_x = if sidebar > 0.0 {
+            (sidebar - width - 8.0).max(8.0)
+        } else {
+            (self.spec.width - width - 8.0).max(8.0)
+        };
+        let Some(menu) = &self.project_menu else {
+            return (0.0, 0.0, width, height);
+        };
+        let x = menu.anchor.0.clamp(8.0, max_x);
+        let y = menu
+            .anchor
+            .1
+            .clamp(8.0, (self.spec.height - height - 8.0).max(8.0));
+        (x, y, width, height)
+    }
+
+    /// The card's option rows with their rects (frame coordinates).
+    fn project_menu_option_rects(&self) -> Vec<(ProjectOption, f64, f64, f64, f64)> {
+        let (bx, by, bw, _) = self.project_menu_box();
+        let options = self
+            .project_menu
+            .as_ref()
+            .map(|menu| menu.options.clone())
+            .unwrap_or_default();
+        options
+            .into_iter()
+            .enumerate()
+            .map(|(i, option)| {
+                (
+                    option,
+                    bx,
+                    by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    bw,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
+    }
+
+    fn project_menu_option_at(&self, x: f64, y: f64) -> Option<ProjectOption> {
+        self.project_menu_option_rects()
+            .into_iter()
+            .find(|(_, ox, oy, ow, oh)| x >= *ox && x <= ox + ow && y >= *oy && y <= oy + oh)
+            .map(|(option, _, _, _, _)| option)
+    }
+
+    /// The card's options with rects, for ui_state (harness clicks).
+    fn project_menu_options_json(&self) -> Vec<Value> {
+        self.project_menu_option_rects()
+            .into_iter()
+            .map(|(option, x, y, w, h)| {
+                json!({
+                    "id": option.id,
+                    "name": option.name,
+                    "current": option.current,
+                    "disabled": option.disabled,
+                    "x": x,
+                    "y": y,
+                    "width": w,
+                    "height": h,
+                })
+            })
+            .collect()
+    }
+
+    /// The delete dialog's card rect — React's centered modal: a fixed
+    /// size card centered in the frame (the compiled paint has no modal
+    /// donor; the card is built from React's UI, the house pattern).
+    fn delete_dialog_box(&self) -> (f64, f64, f64, f64) {
+        let (width, height) = (320.0, 252.0);
+        let x = ((self.spec.width - width) / 2.0).max(8.0);
+        let y = ((self.spec.height - height) / 2.0).max(8.0);
+        (x, y, width, height)
+    }
+
+    /// The dialog's internal layout: the two choice rows and the two
+    /// footer buttons, as rects in frame coordinates.
+    fn delete_dialog_choice_rects(&self) -> Vec<(DeleteChoice, f64, f64, f64, f64)> {
+        let (dx, dy, dw, _) = self.delete_dialog_box();
+        let row_w = dw - 2.0 * 20.0;
+        vec![
+            (DeleteChoice::Move, dx + 20.0, dy + 74.0, row_w, 52.0),
+            (DeleteChoice::Delete, dx + 20.0, dy + 134.0, row_w, 52.0),
+        ]
+    }
+
+    fn delete_dialog_button_rects(&self) -> (Rect, Rect) {
+        let (dx, dy, dw, _) = self.delete_dialog_box();
+        // Right-aligned footer: Continue at the edge, Cancel to its left.
+        let confirm = (dx + dw - 20.0 - 96.0, dy + 200.0, 96.0, 32.0);
+        let cancel = (dx + dw - 20.0 - 96.0 - 8.0 - 76.0, dy + 200.0, 76.0, 32.0);
+        (cancel, confirm)
+    }
+
+    /// The dialog action under a point: a choice row selects it; the
+    /// footer buttons confirm or cancel.
+    fn delete_dialog_action_at(&self, x: f64, y: f64) -> Option<DeleteDialogAction> {
+        for (choice, rx, ry, rw, rh) in self.delete_dialog_choice_rects() {
+            if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
+                return Some(DeleteDialogAction::Choice(choice));
+            }
+        }
+        let (cancel, confirm) = self.delete_dialog_button_rects();
+        if Self::rect_contains(confirm, x, y) {
+            return Some(DeleteDialogAction::Continue);
+        }
+        if Self::rect_contains(cancel, x, y) {
+            return Some(DeleteDialogAction::Cancel);
+        }
+        None
+    }
+
+    fn rect_contains(rect: (f64, f64, f64, f64), x: f64, y: f64) -> bool {
+        let (rx, ry, rw, rh) = rect;
+        x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+    }
+
     /// Execute one row menu option: Rename opens the inline edit seeded
     /// with the row's current title; Delete emits the delete intent (the
     /// row stays until the authoritative refetch repaints — a failed
-    /// delete must not vanish it).
+    /// delete must not vanish it); Share emits the share intent (the
+    /// glue fetches the sharing state and opens the share card); Pin /
+    /// Unpin emit the pin intent (the glue calls the pin actions and
+    /// refreshes the pinned section).
     fn execute_row_menu_option(&mut self, option: &str) {
         let Some(menu) = self.row_menu.take() else {
             return;
@@ -1554,6 +3581,14 @@ impl AppInteractions {
                     .iter()
                     .find(|row| row.id == id)
                     .map(|row| row.title.clone())
+                    .or_else(|| {
+                        // Round 9: a pinned session that is not in the
+                        // loaded past list still renames from its pin row.
+                        self.pins
+                            .iter()
+                            .find(|row| row.id == id)
+                            .map(|row| row.title.clone())
+                    })
                     .unwrap_or_default();
                 self.rename = Some(RenameEdit {
                     session_id: id.clone(),
@@ -1566,6 +3601,23 @@ impl AppInteractions {
             "Delete" => {
                 self.last_action = format!("row-menu-select:{id}:Delete");
             }
+            "Share" => {
+                self.last_action = format!("row-menu-select:{id}:Share");
+            }
+            "Add to project" => {
+                // Round 12: the row menu closes into the project card —
+                // the adopted writable projects (or React's disabled
+                // placeholder when none).
+                self.project_menu = Some(ProjectMenu {
+                    session_id: id.clone(),
+                    options: self.project_menu_options(),
+                    anchor: menu.anchor,
+                });
+                self.last_action = format!("row-menu-select:{id}:Add to project");
+            }
+            "Pin" | "Unpin" => {
+                self.last_action = format!("row-menu-select:{id}:{option}");
+            }
             _ => {
                 self.last_action = "row-menu-close".to_string();
             }
@@ -1573,15 +3625,26 @@ impl AppInteractions {
     }
 
     /// The rect of the row being renamed (the edit card's slot), from the
-    /// compiled donors when present, else the control geometry.
+    /// compiled donors when present, else the control geometry. A pinned
+    /// session renames on its pin row when it is not in the past list.
     fn rename_row_rect(&self) -> Option<(f64, f64, f64, f64)> {
         let rename = self.rename.as_ref()?;
-        let index = self
+        let past = self
             .sessions
             .iter()
-            .position(|row| row.id == rename.session_id)?;
+            .position(|row| row.id == rename.session_id);
+        let pin = self.pins.iter().position(|row| row.id == rename.session_id);
+        let (index, is_pin) = match (past, pin) {
+            (Some(index), _) => (index, false),
+            (None, Some(index)) => (index, true),
+            (None, None) => return None,
+        };
         if let Some(donors) = &self.session_donors {
-            let y = donors.first_title_y + index as f64 * donors.pitch;
+            let y = if is_pin {
+                donors.first_title_y + index as f64 * donors.pitch
+            } else {
+                self.painted_row_y(self.pins.len() + index)?
+            };
             let width = (donors.dot_center.0 - 26.0).max(40.0);
             let title_x = match &donors.title {
                 SceneNode::Text { x, .. } => *x,
@@ -1633,7 +3696,17 @@ impl AppInteractions {
     fn apply_agent_list_core(&mut self, v0_json: &str, now_ms: f64) -> Result<u32, String> {
         let parsed = parse_agent_rows(v0_json)?;
         let count = parsed.len() as u32;
-        self.sessions = parsed
+        // Round 8: the v0 envelope carries BACKGROUND agents only, so it
+        // replaces the background set and PRESERVES merged interactive
+        // rows (a list-watch reseed must not vaporize the React app's
+        // chats). Interactive rows stay first — they are the main list.
+        let interactive: Vec<SessionRow> = self
+            .sessions
+            .iter()
+            .filter(|row| row.kind == SessionKind::Interactive)
+            .cloned()
+            .collect();
+        let background: Vec<SessionRow> = parsed
             .into_iter()
             .map(|agent| SessionRow {
                 id: agent.id,
@@ -1647,8 +3720,10 @@ impl AppInteractions {
                     .as_deref()
                     .map(|at| relative_time_from_ms(at, now_ms))
                     .unwrap_or_default(),
+                kind: SessionKind::Background,
             })
             .collect();
+        self.sessions = interactive.into_iter().chain(background).collect();
         // Round 7: a fresh list is the new truth — the last rename commit
         // is consumed, and an open menu for a session that vanished closes.
         self.rename_committed = None;
@@ -1715,32 +3790,46 @@ impl AppInteractions {
     fn menu_box(&self, menu_index: usize) -> (f64, f64, f64, f64) {
         let control = &self.spec.controls[menu_index];
         let (x, y, w, h) = self.effective_rect(control);
-        let rows = match control.kind {
-            Kind::Menu(options) => options.len() as f64,
-            _ => 1.0,
-        };
+        let rows = self.menu_options_for(menu_index).len().max(1) as f64;
         (x, y + h + 4.0, w.max(180.0), rows * MENU_ROW_HEIGHT + 12.0)
     }
 
-    fn menu_option_rects(&self, menu_index: usize) -> Vec<(String, f64, f64, f64, f64)> {
+    /// The options one control's menu lists. The model picker's rows come
+    /// from the server (round 8: getPickerOptions via the invoker); every
+    /// other menu keeps its compiled constants. The picker's fail-soft
+    /// default prepends "Auto" to the compiled demo rows — Auto is the
+    /// product's real picker row.
+    fn menu_options_for(&self, menu_index: usize) -> Vec<String> {
         let control = &self.spec.controls[menu_index];
-        let (bx, by, bw, _) = self.menu_box(menu_index);
         match control.kind {
-            Kind::Menu(options) => options
-                .iter()
-                .enumerate()
-                .map(|(i, option)| {
-                    (
-                        option.to_string(),
-                        bx,
-                        by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
-                        bw,
-                        MENU_ROW_HEIGHT,
-                    )
-                })
-                .collect(),
+            Kind::Menu(options) if control.id == "model" => match self.model_options.as_ref() {
+                Some(rows) => rows.iter().map(|(label, _)| label.clone()).collect(),
+                None => ["Auto"]
+                    .iter()
+                    .chain(options.iter())
+                    .map(|o| o.to_string())
+                    .collect(),
+            },
+            Kind::Menu(options) => options.iter().map(|o| o.to_string()).collect(),
             _ => Vec::new(),
         }
+    }
+
+    fn menu_option_rects(&self, menu_index: usize) -> Vec<(String, f64, f64, f64, f64)> {
+        let (bx, by, bw, _) = self.menu_box(menu_index);
+        self.menu_options_for(menu_index)
+            .into_iter()
+            .enumerate()
+            .map(|(i, option)| {
+                (
+                    option,
+                    bx,
+                    by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    bw,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
     }
 
     fn menu_option_at(&self, menu_index: usize, x: f64, y: f64) -> Option<String> {
@@ -1756,6 +3845,20 @@ impl AppInteractions {
         self.set_selection(id.to_string(), Value::from(option));
         if id == "model" {
             self.chip_label = Some(option.to_string());
+            // Round 8: the picker's selection persists as the served
+            // VALUE (what the launch paths send); the label paints.
+            self.selected_model = if option == "Auto" {
+                "auto".to_string()
+            } else {
+                self.model_options
+                    .as_ref()
+                    .and_then(|rows| {
+                        rows.iter()
+                            .find(|(label, _)| label == option)
+                            .map(|(_, value)| value.clone())
+                    })
+                    .unwrap_or_else(|| option.to_string())
+            };
         }
         self.ring = Some(menu_index);
         self.last_action = format!("menu-select:{id}:{option}");
@@ -1782,13 +3885,20 @@ impl AppInteractions {
                 self.last_action = format!("menu-open:{}", control.id);
             }
             Kind::Search => {
-                if self.search_open {
-                    self.search_open = false;
-                    self.search = None;
+                if self.search_dialog.is_some() {
+                    self.close_search();
                     self.last_action = "search-close".to_string();
                 } else {
-                    self.search_open = true;
-                    self.search = Some(String::new());
+                    // Round 17: React's SearchChatsDialog — autofocus on
+                    // open (the glue takes the hidden native input).
+                    self.search_dialog = Some(SearchDialog {
+                        query: String::new(),
+                        applied_query: String::new(),
+                        results: Vec::new(),
+                        loading: false,
+                    });
+                    self.focus = true;
+                    self.caret_on = true;
                     self.last_action = "search-open".to_string();
                 }
             }
@@ -1809,13 +3919,33 @@ impl AppInteractions {
                 }
             }
             Kind::Rows(pitch) => {
-                let row = ((y - control.y) / pitch).floor() as i64;
-                if y >= control.y && y <= control.y + control.h && row >= 0 {
-                    self.set_selection("past-row".to_string(), Value::from(row));
-                    self.row = Some(row);
-                    self.last_action = format!("select-row:{row}");
+                let _ = pitch;
+                if let Some(action) = self.pins_footer_action_at(x, y) {
+                    match action {
+                        0 => {
+                            self.pins_shown += PINS_PAGE_SIZE;
+                            self.last_action = "pins-show-more".to_string();
+                        }
+                        _ => {
+                            self.pins_shown = PINS_PAGE_SIZE;
+                            self.last_action = "pins-show-less".to_string();
+                        }
+                    }
+                } else {
+                    match self.row_index_at(x, y) {
+                        Some(row) => {
+                            self.set_selection("past-row".to_string(), Value::from(row as i64));
+                            self.row = Some(row as i64);
+                            self.last_action = format!("select-row:{row}");
+                        }
+                        None => {
+                            // A region hit that names no painted row (the
+                            // section header, the past label, below the
+                            // painted rows) selects nothing — the prior
+                            // selection stands.
+                        }
+                    }
                 }
-                let _ = x;
             }
         }
     }
@@ -2044,43 +4174,6 @@ impl AppInteractions {
             ));
         }
 
-        // The search box.
-        if self.search_open {
-            if let Some(control) = self
-                .spec
-                .controls
-                .iter()
-                .find(|c| matches!(c.kind, Kind::Search))
-            {
-                let (x, y, _, h) = self.effective_rect(control);
-                let (bx, by, bw, bh) = (x, y + h + 6.0, 224.0, 40.0);
-                nodes.push(rounded(
-                    bx,
-                    by,
-                    bw,
-                    bh,
-                    10.0,
-                    COLOR_WHITE,
-                    Rgba::TRANSPARENT,
-                    0.0,
-                    Z_OVERLAY + 7,
-                ));
-                let (content, color) = match self.search.as_deref() {
-                    Some(s) if !s.is_empty() => (s.to_string(), COLOR_TEXT),
-                    _ => (SEARCH_PLACEHOLDER.to_string(), COLOR_MUTED),
-                };
-                nodes.push(text_node(
-                    &content,
-                    bx + 12.0,
-                    by + 10.0,
-                    16.0,
-                    color,
-                    Z_OVERLAY + 8,
-                    Some(bw - 24.0),
-                ));
-            }
-        }
-
         // The collapsed-state expand affordance (the sidebar itself is
         // genuinely re-laid out by compose; this is the way back).
         if self.collapsed {
@@ -2128,7 +4221,10 @@ impl AppInteractions {
             }
         }
 
-        // The past-row highlight (persistent).
+        // The past-row highlight (persistent) — on the selected row's
+        // PAINTED band when the compiled donors are present (pins shift
+        // the past rows; the highlight follows the paint), else the rows
+        // control's own grid (the pre-round-9 harness path).
         if let Some(row) = self.row {
             if let Some(control) = self
                 .spec
@@ -2141,9 +4237,12 @@ impl AppInteractions {
                     _ => 29.0,
                 };
                 let (x, y, w, _) = self.effective_rect(control);
+                let highlight_y = self
+                    .painted_row_y(row.max(0) as usize)
+                    .unwrap_or(y + row as f64 * pitch);
                 nodes.push(rounded(
                     x + 12.0,
-                    y + row as f64 * pitch,
+                    highlight_y,
                     w - 24.0,
                     pitch,
                     6.0,
@@ -2210,14 +4309,154 @@ impl AppInteractions {
         // y, compiled pitch), the compiled "1m"-style timestamps
         // right-aligned to the compiled edge, and status dots at the
         // compiled dot positions. Capacity caps at the painted region's
-        // rows — the compile is the layout.
+        // rows — the compile is the layout. Round 8: a pinned section
+        // (header + pin rows, in the same compiled styles) sits ABOVE,
+        // and the whole Past-sessions section shifts below it.
         if let (Some(donors), false) = (self.session_donors.clone(), self.sessions.is_empty()) {
+            // The pinned section: "Pinned" in the compiled label's own
+            // style, pin rows in the compiled row style, and (round 10)
+            // the pagination footer's Show more / Show less labels in
+            // the compiled label style. No pins: no section, no shift —
+            // the compile is the layout. The footer's tap zones reset
+            // every compose so a section that stops painting leaves no
+            // stale zones behind.
+            self.footer_more_rect = None;
+            self.footer_less_rect = None;
+            let pinned_shift = self.pinned_bands() as f64 * donors.pitch;
+            if !self.pins.is_empty() {
+                if matches!(donors.label, SceneNode::Text { .. }) {
+                    nodes.push(clone_text_node(
+                        &donors.label,
+                        "Pinned".to_string(),
+                        None,
+                        None,
+                        None,
+                        Z_OVERLAY + 52,
+                    ));
+                }
+                let shown = self.pins_shown_effective();
+                for (index, pin) in self.pins.iter().enumerate().take(shown) {
+                    let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                    nodes.push(clone_text_node(
+                        &donors.title,
+                        pin.title.clone(),
+                        None,
+                        Some(row_y),
+                        Some((donors.dot_center.0 - 26.0).max(40.0)),
+                        Z_OVERLAY + 53,
+                    ));
+                    // A pin is live only while its session runs — the same
+                    // either/or contract as the past rows.
+                    let live =
+                        matches!(pin.status.as_str(), "waiting" | "running" | "awaiting_tool");
+                    if live {
+                        nodes.push(SceneNode::Circle {
+                            cx: donors.dot_center.0,
+                            cy: row_y + donors.dot_center.1,
+                            radius: donors.dot_radius,
+                            fill_rgba: status_dot_color(&pin.status),
+                            stroke_rgba: Rgba::TRANSPARENT,
+                            stroke_width: 0.0,
+                            stroke_align: StrokeAlign::Inside,
+                            z_index: Z_OVERLAY + 54,
+                        });
+                    }
+                }
+                // The pagination footer (round 11): React's ONE row —
+                // "Show more" stretches from the left, "Show less" sits
+                // right after it (auto width), and a lone label takes
+                // the whole row. Each label paints in the compiled
+                // label's own style on the band right below the shown
+                // pin rows; the band's tap zones are captured here so
+                // the taps follow the paint.
+                let can_show_more = self.pins.len() > shown;
+                let can_show_less = shown > PINS_PAGE_SIZE;
+                if can_show_more || can_show_less {
+                    let band_y = donors.first_title_y + shown as f64 * donors.pitch;
+                    let (control_x, control_w) = {
+                        let control = self
+                            .spec
+                            .controls
+                            .iter()
+                            .find(|c| matches!(c.kind, Kind::Rows(_)))
+                            .map(|c| (c.x, c.w))
+                            .unwrap_or((0.0, self.spec.sidebar_width));
+                        (control.0, control.1)
+                    };
+                    let label_x = match &donors.label {
+                        SceneNode::Text { x, .. } => *x,
+                        _ => 18.0,
+                    };
+                    let mut less_x = label_x;
+                    if can_show_more {
+                        let more_width = self.measure_width("Show more");
+                        if can_show_less {
+                            less_x = label_x + more_width + 12.0;
+                            // The more-zone stretches to just short of
+                            // the Show less ink (React's flex-1); the
+                            // 6px midline belongs to neither label.
+                            self.footer_more_rect = Some((
+                                control_x,
+                                band_y,
+                                (less_x - 6.0 - control_x).max(0.0),
+                                donors.pitch,
+                            ));
+                            self.footer_less_rect = Some((
+                                less_x - 6.0,
+                                band_y,
+                                (control_x + control_w - (less_x - 6.0)).max(0.0),
+                                donors.pitch,
+                            ));
+                        } else {
+                            self.footer_more_rect =
+                                Some((control_x, band_y, control_w, donors.pitch));
+                        }
+                        nodes.push(clone_text_node(
+                            &donors.label,
+                            "Show more".to_string(),
+                            Some(label_x),
+                            Some(band_y),
+                            None,
+                            Z_OVERLAY + 55,
+                        ));
+                    }
+                    if can_show_less {
+                        if !can_show_more {
+                            self.footer_less_rect =
+                                Some((control_x, band_y, control_w, donors.pitch));
+                        }
+                        nodes.push(clone_text_node(
+                            &donors.label,
+                            "Show less".to_string(),
+                            Some(less_x),
+                            Some(band_y),
+                            None,
+                            Z_OVERLAY + 55,
+                        ));
+                    }
+                }
+                // The compiled label repaints below the pinned section
+                // (compose masked the painted original).
+                if matches!(donors.label, SceneNode::Text { .. }) {
+                    if let SceneNode::Text { x, y, .. } = &donors.label {
+                        nodes.push(clone_text_node(
+                            &donors.label,
+                            PAST_SESSIONS_LABEL.to_string(),
+                            Some(*x),
+                            Some(*y + pinned_shift),
+                            None,
+                            Z_OVERLAY + 51,
+                        ));
+                    }
+                }
+            }
+            let capacity = donors.capacity.saturating_sub(self.pinned_bands()).max(1);
             let rows_to_paint: Vec<(usize, SessionRow)> = self
                 .sessions
                 .clone()
                 .into_iter()
                 .enumerate()
-                .take(donors.capacity)
+                .take(capacity)
                 .collect();
             let stamp_donor_text = match &donors.stamp {
                 SceneNode::Text { text, .. } => text.clone(),
@@ -2229,7 +4468,7 @@ impl AppInteractions {
             };
             let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
             for (index, row) in rows_to_paint {
-                let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                let row_y = donors.first_title_y + pinned_shift + index as f64 * donors.pitch;
                 // Title: the donor's own style, real text, clamped before
                 // the dot column.
                 let max_title_width = Some((donors.dot_center.0 - 26.0).max(40.0));
@@ -2390,6 +4629,906 @@ impl AppInteractions {
             }
         }
 
+        // Round 17: the search dialog — React's SearchChatsDialog built
+        // from React's UI (no compiled modal donor): the centered card,
+        // the command input (placeholder while empty; the caret at the
+        // query's end while focused), the leading New chat row, the
+        // "Searching…" / "No chats found." states, and the result rows.
+        // React's row icons (PlusIcon/ChatTextIcon) and the spinner are
+        // the icon lane's — the interim paints the labeled rows.
+        if let Some(dialog) = self.search_dialog.clone() {
+            let (dx, dy, dw, dh) = self.search_dialog_box();
+            nodes.push(SceneNode::Shadow {
+                x: dx,
+                y: dy,
+                width: dw,
+                height: dh,
+                radius: 16.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 8.0,
+                blur_radius: 32.0,
+                spread: 0.0,
+                z_index: Z_DIALOG_BAND,
+            });
+            nodes.push(rounded(
+                dx,
+                dy,
+                dw,
+                dh,
+                16.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_DIALOG_BAND + 1,
+            ));
+            let (ix, iy, iw, _ih) = self.search_dialog_input_rect();
+            let (content, color) = if dialog.query.is_empty() {
+                (SEARCH_PLACEHOLDER.to_string(), COLOR_MUTED)
+            } else {
+                (dialog.query.clone(), COLOR_TEXT)
+            };
+            nodes.push(text_node(
+                &content,
+                ix + 12.0,
+                iy + 14.0,
+                16.0,
+                color,
+                Z_DIALOG_BAND + 2,
+                Some(iw - 24.0),
+            ));
+            // The caret at the query's end while the dialog holds focus.
+            if self.focus && self.caret_on {
+                let advance = if dialog.query.is_empty() {
+                    0.0
+                } else {
+                    self.measure_width(&dialog.query)
+                };
+                nodes.push(SceneNode::Rect {
+                    x: (ix + 12.0 + advance).min(ix + iw - 8.0),
+                    y: iy + 14.0,
+                    width: 2.0,
+                    height: 20.0,
+                    color_rgba: COLOR_TEXT,
+                    z_index: Z_DIALOG_BAND + 3,
+                });
+            }
+            let (nx, ny, nw, nh) = self.search_new_chat_rect();
+            nodes.push(text_node(
+                "New chat",
+                nx + 16.0,
+                ny + 9.0,
+                13.0,
+                COLOR_TEXT,
+                Z_DIALOG_BAND + 2,
+                Some(nw - 32.0),
+            ));
+            if dialog.loading && dialog.results.is_empty() {
+                nodes.push(text_node(
+                    "Searching…",
+                    dx + 24.0,
+                    ny + nh + 16.0,
+                    13.0,
+                    COLOR_MUTED,
+                    Z_DIALOG_BAND + 2,
+                    Some(dw - 48.0),
+                ));
+            } else if dialog.results.is_empty() {
+                nodes.push(text_node(
+                    "No chats found.",
+                    dx + 24.0,
+                    ny + nh + 16.0,
+                    13.0,
+                    COLOR_MUTED,
+                    Z_DIALOG_BAND + 2,
+                    Some(dw - 48.0),
+                ));
+            }
+            // Round 18: the grouped layout — React's group headings in
+            // their bands, the titles with every case-insensitive match
+            // semibold (HighlightedText), and the RelativeTime stamp at
+            // the row's right edge. The paint walks the same band list
+            // the tap rects derive from.
+            let (_, ny, _, nh) = self.search_new_chat_rect();
+            let mut y = ny + nh;
+            for item in self.search_dialog_layout() {
+                match item {
+                    SearchLayoutItem::Label(label) => {
+                        nodes.push(text_node(
+                            label,
+                            dx + 24.0,
+                            y,
+                            12.0,
+                            COLOR_MUTED,
+                            Z_DIALOG_BAND + 2,
+                            Some(dw - 48.0),
+                        ));
+                        y += 28.0;
+                    }
+                    SearchLayoutItem::Row(index) => {
+                        let Some(row) = dialog.results.get(index) else {
+                            continue;
+                        };
+                        let rx = dx + 12.0;
+                        let rw = dw - 24.0;
+                        let mut segment_x = rx + 16.0;
+                        for (segment, matched) in
+                            highlighted_segments(&row.title, &dialog.applied_query)
+                        {
+                            let node = if matched {
+                                text_node_weighted(
+                                    &segment,
+                                    segment_x,
+                                    y + 9.0,
+                                    13.0,
+                                    COLOR_TEXT,
+                                    Z_DIALOG_BAND + 2,
+                                    Some(rw - 32.0),
+                                    600,
+                                )
+                            } else {
+                                text_node(
+                                    &segment,
+                                    segment_x,
+                                    y + 9.0,
+                                    13.0,
+                                    COLOR_TEXT,
+                                    Z_DIALOG_BAND + 2,
+                                    Some(rw - 32.0),
+                                )
+                            };
+                            nodes.push(node);
+                            segment_x += self.measure_width(&segment);
+                        }
+                        let stamp = self.search_stamp_of(row.updated_ms);
+                        let stamp_width = self.measure_width(&stamp);
+                        nodes.push(text_node(
+                            &stamp,
+                            (rx + rw - 16.0 - stamp_width).max(rx + 16.0),
+                            y + 11.0,
+                            12.0,
+                            COLOR_MUTED,
+                            Z_DIALOG_BAND + 2,
+                            Some(96.0),
+                        ));
+                        y += 36.0;
+                    }
+                }
+            }
+        }
+
+        // Round 14: the share dialog — React's SessionShareView built
+        // from React's UI (no compiled modal donor): the centered card,
+        // the framing copy, the General access trigger row, the select's
+        // floating choice rows (the current choice's row rings, disabled
+        // rows in muted ink), and the Copy link + Done footer. React's
+        // choice icons are not in the compiled capture — the interim
+        // paints the labeled rows without them (deviation documented;
+        // the glyphs are reported for the icon-asset lane).
+        if let Some(dialog) = self.share_dialog.clone() {
+            let (dx, dy, dw, dh) = self.share_dialog_box();
+            nodes.push(SceneNode::Shadow {
+                x: dx,
+                y: dy,
+                width: dw,
+                height: dh,
+                radius: 16.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 8.0,
+                blur_radius: 32.0,
+                spread: 0.0,
+                z_index: Z_DIALOG_BAND,
+            });
+            nodes.push(rounded(
+                dx,
+                dy,
+                dw,
+                dh,
+                16.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_DIALOG_BAND + 1,
+            ));
+            if dialog.view == ShareView::Main {
+                nodes.push(text_node(
+                    "Share session",
+                    dx + 24.0,
+                    dy + 24.0,
+                    16.0,
+                    COLOR_TEXT,
+                    Z_DIALOG_BAND + 2,
+                    Some(dw - 48.0),
+                ));
+                nodes.push(text_node(
+                    "Choose who can access this session and what they can do.",
+                    dx + 24.0,
+                    dy + 50.0,
+                    13.0,
+                    COLOR_MUTED,
+                    Z_DIALOG_BAND + 2,
+                    Some(dw - 48.0),
+                ));
+                // Round 15: the owner block — React's avatar fallback (the
+                // single letter on its email-keyed solid circle; the image
+                // lane is PR #447's), the name over the email, and the
+                // Owner label at the right.
+                let has_owner = !dialog.owner_name.is_empty() || !dialog.owner_email.is_empty();
+                let general_access_y = if has_owner { dy + 148.0 } else { dy + 86.0 };
+                if has_owner {
+                    nodes.push(text_node(
+                        "Session owner",
+                        dx + 24.0,
+                        dy + 78.0,
+                        13.0,
+                        COLOR_TEXT,
+                        Z_DIALOG_BAND + 2,
+                        Some(dw - 48.0),
+                    ));
+                    let (r, g, b) = {
+                        let color = avatar_color(&dialog.owner_email);
+                        (color.0, color.1, color.2)
+                    };
+                    nodes.push(SceneNode::Circle {
+                        cx: dx + 42.0,
+                        cy: dy + 118.0,
+                        radius: 18.0,
+                        fill_rgba: Rgba(r, g, b, 255),
+                        stroke_rgba: Rgba::TRANSPARENT,
+                        stroke_width: 0.0,
+                        stroke_align: StrokeAlign::Inside,
+                        z_index: Z_DIALOG_BAND + 3,
+                    });
+                    nodes.push(text_node(
+                        &avatar_initial(&dialog.owner_name, &dialog.owner_email).to_string(),
+                        dx + 42.0,
+                        dy + 111.0,
+                        12.0,
+                        COLOR_WHITE,
+                        Z_DIALOG_BAND + 4,
+                        Some(24.0),
+                    ));
+                    let (display_name, display_email) = if dialog.owner_name.is_empty() {
+                        (dialog.owner_email.clone(), String::new())
+                    } else {
+                        (dialog.owner_name.clone(), dialog.owner_email.clone())
+                    };
+                    nodes.push(text_node(
+                        &display_name,
+                        dx + 72.0,
+                        dy + 102.0,
+                        13.0,
+                        COLOR_TEXT,
+                        Z_DIALOG_BAND + 4,
+                        Some(dw - 72.0 - 120.0),
+                    ));
+                    if !display_email.is_empty() {
+                        nodes.push(text_node(
+                            &display_email,
+                            dx + 72.0,
+                            dy + 122.0,
+                            13.0,
+                            COLOR_MUTED,
+                            Z_DIALOG_BAND + 4,
+                            Some(dw - 72.0 - 120.0),
+                        ));
+                    }
+                    nodes.push(text_node(
+                        "Owner",
+                        dx + dw - 24.0 - 60.0,
+                        dy + 110.0,
+                        13.0,
+                        COLOR_MUTED,
+                        Z_DIALOG_BAND + 4,
+                        Some(60.0),
+                    ));
+                }
+                nodes.push(text_node(
+                    "General access",
+                    dx + 24.0,
+                    general_access_y,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_DIALOG_BAND + 2,
+                    Some(dw - 48.0),
+                ));
+                let (tx, ty, tw, th) = self.share_dialog_trigger_rect();
+                let current_value = format!("{}:{}", dialog.preset, dialog.level);
+                let current = self
+                    .share_choices()
+                    .into_iter()
+                    .find(|choice| choice.value == current_value);
+                let (current_label, current_description) = current
+                    .map(|choice| (choice.label, choice.description))
+                    .unwrap_or_else(|| {
+                        (
+                            "Private".to_string(),
+                            "Only you can access this session.".to_string(),
+                        )
+                    });
+                nodes.push(rounded(
+                    tx,
+                    ty,
+                    tw,
+                    th,
+                    12.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_DIALOG_BAND + 3,
+                ));
+                nodes.push(text_node(
+                    &current_label,
+                    tx + 16.0,
+                    ty + 12.0,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_DIALOG_BAND + 4,
+                    Some(tw - 32.0),
+                ));
+                nodes.push(text_node(
+                    &current_description,
+                    tx + 16.0,
+                    ty + 34.0,
+                    11.0,
+                    COLOR_MUTED,
+                    Z_DIALOG_BAND + 4,
+                    Some(tw - 32.0),
+                ));
+                if dialog.options_open {
+                    let (ddx, _, ddw, _) = self.share_dialog_trigger_rect();
+                    let drop_y = ty + th + 4.0;
+                    let drop_height = self.share_choices().len() as f64 * 56.0 + 8.0;
+                    nodes.push(SceneNode::Shadow {
+                        x: ddx,
+                        y: drop_y,
+                        width: ddw,
+                        height: drop_height,
+                        radius: 12.0,
+                        color_rgba: COLOR_SHADOW,
+                        offset_x: 0.0,
+                        offset_y: 4.0,
+                        blur_radius: 16.0,
+                        spread: 0.0,
+                        z_index: Z_DIALOG_BAND + 5,
+                    });
+                    nodes.push(rounded(
+                        ddx,
+                        drop_y,
+                        ddw,
+                        drop_height,
+                        12.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_DIALOG_BAND + 6,
+                    ));
+                    for (choice, (rx, ry, rw, rh)) in self.share_choice_rects() {
+                        let is_current = choice.value == current_value;
+                        if is_current {
+                            nodes.push(rounded(
+                                rx + 4.0,
+                                ry + 4.0,
+                                rw - 8.0,
+                                rh - 8.0,
+                                8.0,
+                                COLOR_ROW_FILL,
+                                Rgba::TRANSPARENT,
+                                0.0,
+                                Z_DIALOG_BAND + 7,
+                            ));
+                        }
+                        nodes.push(text_node(
+                            &choice.label,
+                            rx + 16.0,
+                            ry + 10.0,
+                            13.0,
+                            if choice.disabled {
+                                COLOR_MUTED
+                            } else {
+                                COLOR_TEXT
+                            },
+                            Z_DIALOG_BAND + 8,
+                            Some(rw - 32.0),
+                        ));
+                        nodes.push(text_node(
+                            &choice.description,
+                            rx + 16.0,
+                            ry + 30.0,
+                            11.0,
+                            COLOR_MUTED,
+                            Z_DIALOG_BAND + 8,
+                            Some(rw - 32.0),
+                        ));
+                    }
+                }
+                // Round 15: the private-files notice — React's
+                // SessionFileAccessNotice (a non-PRIVATE preset with private
+                // uploads loaded): the count-and-grammar headline, the
+                // dedicated-copy warning line, and the Review files button.
+                if self.share_notice_shown() {
+                    let (nx, ny, nw, nh) = self.share_notice_rect();
+                    nodes.push(rounded(
+                        nx,
+                        ny,
+                        nw,
+                        nh,
+                        8.0,
+                        Rgba(255, 251, 235, 255),
+                        Rgba(245, 158, 11, 77),
+                        1.0,
+                        Z_DIALOG_BAND + 3,
+                    ));
+                    let (visibility_count, visibility_copy) = {
+                        let visibility = dialog.visibility.clone().unwrap_or_default();
+                        (
+                        visibility.private.len(),
+                        "Others won't be able to open these files, but they still see what this session already shows from them.",
+                    )
+                    };
+                    let headline = if visibility_count == 1 {
+                        "1 referenced file may not be accessible".to_string()
+                    } else {
+                        format!("{visibility_count} referenced files may not be accessible")
+                    };
+                    nodes.push(text_node(
+                        &headline,
+                        nx + 12.0,
+                        ny + 10.0,
+                        13.0,
+                        COLOR_TEXT,
+                        Z_DIALOG_BAND + 4,
+                        Some(nw - 24.0 - 108.0),
+                    ));
+                    nodes.push(text_node(
+                        visibility_copy,
+                        nx + 12.0,
+                        ny + 30.0,
+                        11.0,
+                        COLOR_MUTED,
+                        Z_DIALOG_BAND + 4,
+                        Some(nw - 24.0 - 108.0),
+                    ));
+                    let (rx, ry, rw, rh) = self.share_review_rect();
+                    nodes.push(rounded(
+                        rx,
+                        ry,
+                        rw,
+                        rh,
+                        6.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_DIALOG_BAND + 5,
+                    ));
+                    nodes.push(text_node(
+                        "Review files",
+                        rx + 10.0,
+                        ry + 7.0,
+                        13.0,
+                        COLOR_TEXT,
+                        Z_DIALOG_BAND + 6,
+                        Some(rw - 20.0),
+                    ));
+                }
+                let (copy, done) = self.share_footer_rects();
+                let (cx, cy, cw, ch) = copy;
+                nodes.push(rounded(
+                    cx,
+                    cy,
+                    cw,
+                    ch,
+                    8.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_DIALOG_BAND + 3,
+                ));
+                nodes.push(text_node(
+                    if dialog.copied { "Copied" } else { "Copy link" },
+                    cx + 12.0,
+                    cy + 10.0,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_DIALOG_BAND + 4,
+                    Some(cw - 24.0),
+                ));
+                let (fx, fy, fw, fh) = done;
+                nodes.push(rounded(
+                    fx,
+                    fy,
+                    fw,
+                    fh,
+                    8.0,
+                    COLOR_TEXT,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    Z_DIALOG_BAND + 3,
+                ));
+                nodes.push(text_node(
+                    "Done",
+                    fx + 12.0,
+                    fy + 10.0,
+                    13.0,
+                    COLOR_WHITE,
+                    Z_DIALOG_BAND + 4,
+                    Some(fw - 24.0),
+                ));
+            // Round 15: the files view — React's SessionFilesView: the
+            // back button, the title and description, the uploads
+            // sections with their Share / Shared actions, and the
+            // Share-all button at more than one private file.
+            } else {
+                let (back_x, back_y, back_w, back_h) = self.share_files_back_rect();
+                nodes.push(rounded(
+                    back_x,
+                    back_y,
+                    back_w,
+                    back_h,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_DIALOG_BAND + 3,
+                ));
+                nodes.push(text_node(
+                    "Back",
+                    back_x + 10.0,
+                    back_y + 7.0,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_DIALOG_BAND + 4,
+                    Some(back_w - 20.0),
+                ));
+                nodes.push(text_node(
+                    "Share files",
+                    back_x + back_w + 12.0,
+                    back_y + 4.0,
+                    16.0,
+                    COLOR_TEXT,
+                    Z_DIALOG_BAND + 4,
+                    Some(dw - back_w - 60.0),
+                ));
+                nodes.push(text_node(
+                    "Manage file visibility so others can see them in this session.",
+                    dx + 24.0,
+                    dy + 50.0,
+                    13.0,
+                    COLOR_MUTED,
+                    Z_DIALOG_BAND + 2,
+                    Some(dw - 48.0),
+                ));
+                let Some(visibility) = dialog.visibility.clone() else {
+                    return nodes;
+                };
+                let y = dy + 78.0;
+                if !visibility.private.is_empty() || !visibility.shared.is_empty() {
+                    nodes.push(text_node(
+                        "Your uploaded files",
+                        dx + 24.0,
+                        y,
+                        11.0,
+                        COLOR_MUTED,
+                        Z_DIALOG_BAND + 2,
+                        Some(dw - 48.0),
+                    ));
+                    for (file, kind, (rx, ry, rw, _rh), action) in self.share_files_rows() {
+                        if kind == "external" {
+                            continue;
+                        }
+                        nodes.push(text_node(
+                            &file.name,
+                            rx + 8.0,
+                            ry + 11.0,
+                            13.0,
+                            COLOR_TEXT,
+                            Z_DIALOG_BAND + 4,
+                            Some(rw - 120.0),
+                        ));
+                        if let Some((ax, ay, aw, ah)) = action {
+                            let (label, ink) = if kind == "private" {
+                                ("Share", COLOR_TEXT)
+                            } else {
+                                ("Shared", COLOR_MUTED)
+                            };
+                            nodes.push(rounded(
+                                ax,
+                                ay,
+                                aw,
+                                ah,
+                                6.0,
+                                COLOR_WHITE,
+                                COLOR_BORDER,
+                                1.0,
+                                Z_DIALOG_BAND + 5,
+                            ));
+                            nodes.push(text_node(
+                                label,
+                                ax + 10.0,
+                                ay + 7.0,
+                                13.0,
+                                ink,
+                                Z_DIALOG_BAND + 6,
+                                Some(aw - 20.0),
+                            ));
+                        }
+                    }
+                }
+                if !visibility.external.is_empty() {
+                    // The external section's label sits one band above
+                    // the first external row.
+                    let external_top = self
+                        .share_files_rows()
+                        .iter()
+                        .find(|(file, kind, _, _)| {
+                            *kind == "external"
+                                && !visibility
+                                    .private
+                                    .iter()
+                                    .chain(visibility.shared.iter())
+                                    .any(|f| f.id == file.id)
+                        })
+                        .map(|(_, _, (_, ry, _, _), _)| *ry)
+                        .unwrap_or(y);
+                    nodes.push(text_node(
+                        "External integration files",
+                        dx + 24.0,
+                        external_top - 24.0,
+                        11.0,
+                        COLOR_MUTED,
+                        Z_DIALOG_BAND + 2,
+                        Some(dw - 48.0),
+                    ));
+
+                    for (file, _, (rx, ry, rw, _rh), _) in self.share_files_rows() {
+                        if file.id.is_empty() {
+                            continue;
+                        }
+                        // External rows only paint where the row scan
+                        // placed them; the shared/private rows already
+                        // painted above.
+                        let _ = (rx, rw);
+                        if visibility
+                            .private
+                            .iter()
+                            .chain(visibility.shared.iter())
+                            .any(|f| f.id == file.id)
+                        {
+                            continue;
+                        }
+                        nodes.push(text_node(
+                            &file.name,
+                            dx + 32.0,
+                            ry + 11.0,
+                            13.0,
+                            COLOR_TEXT,
+                            Z_DIALOG_BAND + 4,
+                            Some(rw - 40.0),
+                        ));
+                    }
+                }
+                if self.share_files_share_all_shown() {
+                    let (sx, sy, sw, sh) = self.share_all_rect();
+                    nodes.push(rounded(
+                        sx,
+                        sy,
+                        sw,
+                        sh,
+                        8.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_DIALOG_BAND + 5,
+                    ));
+                    nodes.push(text_node(
+                        "Share all with organization",
+                        sx + 12.0,
+                        sy + 10.0,
+                        13.0,
+                        COLOR_TEXT,
+                        Z_DIALOG_BAND + 6,
+                        Some(sw - 24.0),
+                    ));
+                }
+            }
+        }
+
+        // Round 12: the Add-to-project card — the row menu's card idiom
+        // over the adopted writable projects (or React's disabled
+        // placeholder); the topmost menu band.
+        if self.project_menu.is_some() {
+            let (bx, by, bw, bh) = self.project_menu_box();
+            nodes.push(SceneNode::Shadow {
+                x: bx,
+                y: by,
+                width: bw,
+                height: bh,
+                radius: 10.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: Z_OVERLAY + 75,
+            });
+            nodes.push(rounded(
+                bx,
+                by,
+                bw,
+                bh,
+                10.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_OVERLAY + 76,
+            ));
+            for (option, ox, oy, ow, _) in self.project_menu_option_rects() {
+                nodes.push(text_node(
+                    &option.name,
+                    ox + 16.0,
+                    oy + 7.0,
+                    BUBBLE_FONT,
+                    if option.disabled {
+                        COLOR_MUTED
+                    } else {
+                        COLOR_TEXT
+                    },
+                    Z_OVERLAY + 77,
+                    Some(ow - 32.0),
+                ));
+            }
+        }
+
+        // Round 13: the delete confirmation — React's modal, built from
+        // React's UI (no compiled modal donor): the centered card, the
+        // title, the count-and-noun description, the two bordered
+        // choice rows (the selected one rings), and the right-aligned
+        // footer buttons (Cancel; Continue, destructive red on the
+        // Delete files choice).
+        if let Some(dialog) = self.delete_dialog.clone() {
+            let (dx, dy, dw, dh) = self.delete_dialog_box();
+            nodes.push(SceneNode::Shadow {
+                x: dx,
+                y: dy,
+                width: dw,
+                height: dh,
+                radius: 16.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 8.0,
+                blur_radius: 32.0,
+                spread: 0.0,
+                z_index: Z_DIALOG_BAND,
+            });
+            nodes.push(rounded(
+                dx,
+                dy,
+                dw,
+                dh,
+                16.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_DIALOG_BAND + 1,
+            ));
+            nodes.push(text_node(
+                "Delete chat?",
+                dx + 20.0,
+                dy + 20.0,
+                16.0,
+                COLOR_TEXT,
+                Z_DIALOG_BAND + 2,
+                Some(dw - 40.0),
+            ));
+            nodes.push(text_node(
+                &format!("This chat has {} uploaded {}.", dialog.count, dialog.noun),
+                dx + 20.0,
+                dy + 46.0,
+                13.0,
+                COLOR_MUTED,
+                Z_DIALOG_BAND + 2,
+                Some(dw - 40.0),
+            ));
+            for (choice, rx, ry, rw, rh) in self.delete_dialog_choice_rects() {
+                let selected = dialog.choice == choice;
+                nodes.push(rounded(
+                    rx,
+                    ry,
+                    rw,
+                    rh,
+                    8.0,
+                    if selected {
+                        COLOR_ROW_FILL
+                    } else {
+                        COLOR_WHITE
+                    },
+                    COLOR_BORDER,
+                    1.0,
+                    Z_DIALOG_BAND + 3,
+                ));
+                let (label, sub) = match choice {
+                    DeleteChoice::Move => (
+                        "Move files",
+                        "Choose a folder to keep them in; only the chat is deleted.",
+                    ),
+                    DeleteChoice::Delete => {
+                        ("Delete files", "The files are deleted along with the chat.")
+                    }
+                };
+                nodes.push(text_node(
+                    label,
+                    rx + 12.0,
+                    ry + 8.0,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_DIALOG_BAND + 4,
+                    Some(rw - 24.0),
+                ));
+                nodes.push(text_node(
+                    sub,
+                    rx + 12.0,
+                    ry + 28.0,
+                    11.0,
+                    COLOR_MUTED,
+                    Z_DIALOG_BAND + 4,
+                    Some(rw - 24.0),
+                ));
+            }
+            let (cancel, confirm) = self.delete_dialog_button_rects();
+            let (cx, cy, cw, ch) = cancel;
+            nodes.push(rounded(
+                cx,
+                cy,
+                cw,
+                ch,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                Z_DIALOG_BAND + 3,
+            ));
+            nodes.push(text_node(
+                "Cancel",
+                cx + 12.0,
+                cy + 7.0,
+                13.0,
+                COLOR_TEXT,
+                Z_DIALOG_BAND + 4,
+                Some(cw - 24.0),
+            ));
+            let (fx, fy, fw, fh) = confirm;
+            let destructive = dialog.choice == DeleteChoice::Delete;
+            nodes.push(rounded(
+                fx,
+                fy,
+                fw,
+                fh,
+                8.0,
+                if destructive {
+                    Rgba(239, 68, 68, 255)
+                } else {
+                    COLOR_TEXT
+                },
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_DIALOG_BAND + 3,
+            ));
+            nodes.push(text_node(
+                if destructive {
+                    "Delete chat"
+                } else {
+                    "Continue"
+                },
+                fx + 12.0,
+                fy + 7.0,
+                13.0,
+                COLOR_WHITE,
+                Z_DIALOG_BAND + 4,
+                Some(fw - 24.0),
+            ));
+        }
+
         nodes
     }
 
@@ -2434,6 +5573,11 @@ impl AppInteractions {
             chip_y += self.dock_shift();
         }
         let (ex, ey, ew, eh) = self.spec.expand_rect;
+        let search_result_rects: Vec<Value> = self
+            .search_result_rects()
+            .iter()
+            .map(|(x, y, w, h)| json!({"x": x, "y": y, "width": w, "height": h}))
+            .collect();
         json!({
             "frame": {"width": self.spec.width, "height": self.spec.height},
             "docked": self.docked(),
@@ -2455,6 +5599,7 @@ impl AppInteractions {
                 Value::Null
             },
             "expand": {"x": ex, "y": ey, "width": ew, "height": eh},
+            "searchResults": search_result_rects,
             "controls": controls,
         })
     }
@@ -2616,6 +5761,74 @@ fn rounded(
     }
 }
 
+/// Round 18: a text node with an explicit weight — the search rows'
+/// matched segments paint semibold (React's HighlightedText mark).
+#[allow(clippy::too_many_arguments)]
+fn text_node_weighted(
+    content: &str,
+    x: f64,
+    y: f64,
+    size: f64,
+    color: Rgba,
+    z: i64,
+    max_width: Option<f64>,
+    weight: i64,
+) -> SceneNode {
+    let mut node = text_node(content, x, y, size, color, z, max_width);
+    if let SceneNode::Text { font_weight, .. } = &mut node {
+        *font_weight = weight;
+    }
+    node
+}
+
+/// React's HighlightedText — every case-insensitive occurrence of the
+/// query bolded, the surrounding text regular. Char-wise single-char
+/// lowercase folding (the ASCII-and-Latin behavior of JS's toLowerCase
+/// for realistic queries); segments carry whether they matched.
+fn highlighted_segments(title: &str, query: &str) -> Vec<(String, bool)> {
+    if query.trim().is_empty() {
+        return vec![(title.to_string(), false)];
+    }
+    let fold = |c: char| {
+        let mut lowered = c.to_lowercase();
+        let first = lowered.next().unwrap_or(c);
+        if lowered.next().is_none() {
+            first
+        } else {
+            c
+        }
+    };
+    let query_chars: Vec<char> = query.chars().map(fold).collect();
+    if query_chars.is_empty() {
+        return vec![(title.to_string(), false)];
+    }
+    let title_chars: Vec<char> = title.chars().collect();
+    let folded: Vec<char> = title.chars().map(fold).collect();
+    let needle = query_chars.as_slice();
+    let mut parts: Vec<(String, bool)> = Vec::new();
+    let mut cursor = 0usize;
+    let mut scan = 0usize;
+    while scan + needle.len() <= folded.len() {
+        if folded[scan..scan + needle.len()] == *needle {
+            if scan > cursor {
+                parts.push((title_chars[cursor..scan].iter().collect(), false));
+            }
+            parts.push((
+                title_chars[scan..scan + needle.len()].iter().collect(),
+                true,
+            ));
+            cursor = scan + needle.len();
+            scan = cursor;
+        } else {
+            scan += 1;
+        }
+    }
+    if cursor < title_chars.len() {
+        parts.push((title_chars[cursor..].iter().collect(), false));
+    }
+    parts
+}
+
 fn text_node(
     content: &str,
     x: f64,
@@ -2749,6 +5962,63 @@ fn parse_agent_rows(v0_json: &str) -> Result<Vec<ParsedAgent>, String> {
     Ok(agents)
 }
 
+/// React's formatAbsoluteDateUtc — "Nov 4, 2026" from epoch ms, in UTC
+/// (Intl's month-short/day/year shape, en-US order).
+fn utc_absolute_date(epoch_ms: f64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let secs = (epoch_ms / 1000.0).floor() as i64;
+    let days = secs.div_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{} {}, {}", MONTHS[(m - 1) as usize], d, y)
+}
+
+/// React's UserAvatar.initialFor — the first alphanumeric character of
+/// the name (the email when the name is empty), uppercased.
+fn avatar_initial(name: &str, email: &str) -> char {
+    let source = if name.trim().is_empty() { email } else { name };
+    let letter = source
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .unwrap_or_else(|| source.chars().next().unwrap_or(' '));
+    letter.to_uppercase().next().unwrap_or(letter)
+}
+
+/// React's UserAvatar.colorForKey — the email hashed with the JS int32
+/// wrapping (hash*31 + charCode)|0, indexing the ten solid Tailwind
+/// palette colors the fallback circles use.
+fn avatar_color(email: &str) -> Rgba {
+    const COLORS: [(u8, u8, u8); 10] = [
+        (234, 88, 12),  // orange-600
+        (37, 99, 235),  // blue-600
+        (5, 150, 105),  // emerald-600
+        (124, 58, 237), // violet-600
+        (217, 119, 6),  // amber-600
+        (13, 148, 136), // teal-600
+        (225, 29, 72),  // rose-600
+        (8, 145, 178),  // cyan-600
+        (79, 70, 229),  // indigo-600
+        (101, 163, 13), // lime-600
+    ];
+    let mut hash: i32 = 0;
+    for ch in email.chars() {
+        hash = hash.wrapping_mul(31).wrapping_add(ch as u32 as i32);
+    }
+    let index = (hash as i64).unsigned_abs() as usize % COLORS.len();
+    let (r, g, b) = COLORS[index];
+    Rgba(r, g, b, 255)
+}
+
 /// The session status dot palette (the sidebar's status-dot language):
 /// waiting amber, running blue, awaiting_tool purple, finished green,
 /// stopped slate, failed red; unknown statuses read as slate.
@@ -2877,10 +6147,14 @@ fn capture_session_donors(
     sidebar_width: f64,
     frame_height: f64,
 ) -> Option<SessionRowDonors> {
-    let label_y = nodes.iter().find_map(|node| match node {
-        SceneNode::Text { text, y, .. } if text == PAST_SESSIONS_LABEL => Some(*y),
-        _ => None,
-    })?;
+    let label = nodes
+        .iter()
+        .find(|node| matches!(node, SceneNode::Text { text, .. } if text == PAST_SESSIONS_LABEL))?
+        .clone();
+    let label_y = match &label {
+        SceneNode::Text { y, .. } => *y,
+        _ => return None,
+    };
     if sidebar_width <= 0.0 {
         return None;
     }
@@ -2969,6 +6243,7 @@ fn capture_session_donors(
         .cloned()
         .collect();
     Some(SessionRowDonors {
+        label,
         title: first_title,
         stamp,
         masked,

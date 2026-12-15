@@ -373,19 +373,37 @@ fn model_selection_keeps_the_painted_chevron_and_updates_the_label() {
 // ── desktop sidebar: search, collapse, new session, items, rows ─────────────
 
 #[test]
-fn sidebar_search_opens_types_and_closes() {
+fn sidebar_search_opens_the_dialog_types_and_closes() {
     let mut d = desktop();
     register_test_font(&mut d);
+    // Round 17: the search control opens React's SearchChatsDialog — a
+    // centered command-palette modal, not an inline sidebar field. The
+    // input autofocuses (the glue takes the hidden native input).
     assert_eq!(tap(&mut d, "sidebar-search"), "search-open");
-    assert!(state(&mut d)["searchOpen"].as_bool().unwrap());
+    let s = state(&mut d);
+    assert!(s["searchDialog"].is_object(), "the dialog is open");
+    assert_eq!(s["searchDialog"]["query"], "");
+    assert_eq!(s["focus"], "search-dialog", "the input autofocuses");
 
     d.insert_text("invoice".to_string());
-    assert_eq!(state(&mut d)["search"], "invoice");
+    assert_eq!(state(&mut d)["searchDialog"]["query"], "invoice");
 
-    assert_eq!(tap(&mut d, "sidebar-search"), "search-close");
+    // An outside tap closes the dialog; reopening starts empty (React
+    // resets the query on open).
+    let outcome = d.tap(1087.0, 300.0);
     let s = state(&mut d);
-    assert_eq!(s["search"], Value::Null);
-    assert!(!s["searchOpen"].as_bool().unwrap());
+    assert!(
+        s["searchDialog"].is_null(),
+        "the outside tap closed the dialog"
+    );
+    assert!(outcome.executed() > 0, "the dismissal re-presents");
+
+    assert_eq!(tap(&mut d, "sidebar-search"), "search-open");
+    assert_eq!(
+        state(&mut d)["searchDialog"]["query"],
+        "",
+        "a fresh open starts empty"
+    );
 }
 
 #[test]
@@ -481,6 +499,8 @@ fn new_session_clears_the_thread_and_focuses_the_composer() {
 fn sidebar_items_and_past_rows_select_with_visible_highlights() {
     let mut d = desktop();
     register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
     assert_eq!(tap(&mut d, "drive"), "select:drive");
     assert_eq!(tap(&mut d, "workflows"), "select:workflows");
     assert_eq!(tap(&mut d, "profile"), "select:profile");
@@ -490,9 +510,9 @@ fn sidebar_items_and_past_rows_select_with_visible_highlights() {
     assert_eq!(s["selection"]["profile"], true);
 
     let (rx, ry, rw, _) = rect(&d, "past-rows");
-    let outcome = d.tap(rx + rw / 2.0, ry + 3.0 * 29.0 + 10.0);
-    assert_eq!(outcome.last_action(), "select-row:3");
-    assert_eq!(state(&mut d)["selection"]["past-row"], 3);
+    let outcome = d.tap(rx + rw / 2.0, ry + 2.0 * 29.0 + 10.0);
+    assert_eq!(outcome.last_action(), "select-row:2");
+    assert_eq!(state(&mut d)["selection"]["past-row"], 2);
 }
 
 // ── the real-chat layout (11:1x requirement 2) ──────────────────────────────
@@ -977,35 +997,40 @@ fn overlay_placeholder_matches_the_painted_placeholder_style() {
 // the open menu, so the tap visibly did nothing).
 
 #[test]
-fn an_outside_tap_dismisses_the_open_search_and_repaints() {
+fn an_outside_tap_dismisses_the_open_search_dialog_and_repaints() {
     let mut d = desktop();
     register_test_font(&mut d);
     tap(&mut d, "sidebar-search");
-    assert_eq!(state(&mut d)["searchOpen"], true);
+    assert!(state(&mut d)["searchDialog"].is_object());
 
-    // A tap on empty main content (no control, no option) dismisses.
+    // A tap on empty main content (no control, no option) dismisses the
+    // modal.
     let outcome = d.tap(1087.0, 300.0);
     let s = state(&mut d);
-    assert_eq!(
-        s["searchOpen"], false,
-        "an outside tap closes the open search field"
+    assert!(
+        s["searchDialog"].is_null(),
+        "an outside tap closes the open dialog"
     );
-    assert_eq!(s["search"], serde_json::Value::Null);
     assert!(
         outcome.executed() > 0,
-        "the dismissal re-presents (executed > 0), else the canvas keeps showing the open toggle"
+        "the dismissal re-presents (executed > 0), else the canvas keeps showing the stale modal"
     );
 
-    // Re-open, then tap another control: the search still dismisses.
+    // Re-open, then tap another control: React's modal overlay swallows
+    // the outside click — the dialog closes and the control does NOT
+    // fire (the inline field's pass-through was the old behavior).
     tap(&mut d, "sidebar-search");
-    assert_eq!(state(&mut d)["searchOpen"], true);
+    assert!(state(&mut d)["searchDialog"].is_object());
     let outcome = d.tap(330.0, 26.0); // the Home pill
     let s = state(&mut d);
-    assert_eq!(
-        s["searchOpen"], false,
-        "tapping another control closes the open search field"
+    assert!(
+        s["searchDialog"].is_null(),
+        "tapping another control closes the open dialog"
     );
-    assert_eq!(s["lastAction"], "menu-open:home-pill");
+    assert_eq!(
+        s["lastAction"], "search-close",
+        "the modal swallows the outside click, React's overlay semantics"
+    );
     assert!(outcome.executed() > 0);
 }
 
@@ -2169,10 +2194,12 @@ fn row_menu_opens_on_a_long_pressed_rendered_row() {
         .iter()
         .filter_map(|o| o["label"].as_str())
         .collect();
+    // Round 12: the menu is React's owner menu, in React's order — the
+    // pin toggle leads, then Share, Rename, Add to project, Delete.
     assert_eq!(
         options,
-        vec!["Rename", "Delete"],
-        "the minimal menu: Rename + Delete"
+        vec!["Pin", "Share", "Rename", "Add to project", "Delete"],
+        "React's owner menu, in React's order"
     );
 
     // The menu paints: a small card (shadow + white rounded rect) with
@@ -2559,4 +2586,2164 @@ fn the_either_or_contract_holds_while_the_row_menu_is_open() {
         );
     }
     assert_eq!(dot_rows.len(), 1, "agent-1 (running) still paints its dot");
+}
+
+// ── Round 8 (PLT-4026): the five flags through the drive-next invoker ───────
+// Chat search, the pinned section, the model picker, chat sharing, and
+// interactive sessions — the UI authored luvatrix-side; every server
+// call rides the THIN surface (globalThis.__nomicServerActions, served
+// by drive-next as public/nomic-server-actions.js). This batch pins the
+// Rust state contracts the glue drives.
+
+// ── Flag 1: chat search ─────────────────────────────────────────────────────
+
+#[test]
+fn search_results_adopt_paint_and_navigate() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+
+    // The glue adopts searchSessionsAction's results into the dialog.
+    let results = r#"[{"id": "s-1", "title": "Quarterly planning", "updatedAt": "2026-12-14T03:00:00.000Z"}, {"id": "s-2", "title": null, "updatedAt": "2026-12-14T02:00:00.000Z"}]"#;
+    assert_eq!(d.apply_search_results(results.to_string()), 2);
+
+    let s = state(&mut d);
+    let results_state = s["searchDialog"]["results"].as_array().unwrap();
+    assert_eq!(results_state.len(), 2);
+    assert_eq!(results_state[0]["id"], "s-1");
+    assert_eq!(results_state[0]["title"], "Quarterly planning");
+    assert_eq!(
+        results_state[1]["title"], "New chat",
+        "a null title falls back"
+    );
+
+    // The rows paint inside the dialog (the modal is the surface).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Quarterly planning"),
+        "the search result paints in the dialog"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Search chats..."),
+        "React's placeholder paints while the query is empty"
+    );
+    assert!(
+        texts.iter().any(|t| t == "New chat"),
+        "React's New chat row leads the list"
+    );
+
+    // Selecting a result emits the open intent and closes the dialog.
+    let rect = s["searchDialog"]["results"][0].clone();
+    let outcome = d.tap(
+        rect["x"].as_f64().unwrap() + 40.0,
+        rect["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "search-select:s-1");
+    assert!(s["searchDialog"].is_null(), "selecting closes the dialog");
+
+    // New chat: the dialog's leading row emits its intent and starts a
+    // fresh session.
+    assert_eq!(tap(&mut d, "sidebar-search"), "search-open");
+    assert_eq!(d.apply_search_results(results.to_string()), 2);
+    let new_chat = state(&mut d)["searchDialog"]["newChat"].clone();
+    let outcome = d.tap(
+        new_chat["x"].as_f64().unwrap() + 10.0,
+        new_chat["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "search-new-chat");
+    assert!(s["searchDialog"].is_null(), "New chat closes the dialog");
+    assert!(
+        s["activeSession"].is_null(),
+        "New chat unbinds the active session"
+    );
+}
+
+#[test]
+fn search_results_fail_closed_on_garbage() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+    assert_eq!(d.apply_search_results("not json".to_string()), 0);
+    assert_eq!(d.apply_search_results("{}".to_string()), 0);
+}
+
+#[test]
+fn the_search_dialog_shows_react_s_loading_and_empty_states() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+
+    // Loading with no results: React's "Searching…" interim (the spinner
+    // glyph is the icon lane's; the interim paints the labeled state).
+    d.set_search_loading(true);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        node_texts(&nodes).iter().any(|t| t == "Searching…"),
+        "the loading state paints"
+    );
+
+    // Results clear the loading state; an empty result set shows
+    // React's empty copy.
+    d.set_search_loading(false);
+    d.apply_search_results("[]".to_string());
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t == "Searching…"),
+        "the loading state clears"
+    );
+    assert!(
+        texts.iter().any(|t| t == "No chats found."),
+        "the empty state paints"
+    );
+}
+
+// ── Flag 2: the pinned section ──────────────────────────────────────────────
+
+#[test]
+fn pins_adopt_and_paint_a_pinned_section_above_the_past_rows() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let pins = r#"[{"itemType": "session", "itemId": "agent-2", "title": "Seismic survey digest", "sessionStatus": "finished", "updatedAt": "2026-12-14T02:10:00.000Z"}, {"itemType": "project", "itemId": "p-1", "name": "Skunkworks", "updatedAt": "2026-12-14T02:00:00.000Z"}]"#;
+    assert_eq!(
+        d.apply_pins(pins.to_string()),
+        1,
+        "session pins only for now"
+    );
+
+    let s = state(&mut d);
+    let pins_state = s["pins"].as_array().unwrap();
+    assert_eq!(pins_state.len(), 1);
+    assert_eq!(pins_state[0]["id"], "agent-2");
+
+    // The compose paints a "Pinned" header + the pinned row, ABOVE the
+    // Past-sessions rows (which shift down to make room).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Pinned"),
+        "the pinned section header paints: {texts:?}"
+    );
+    let past_rows_y = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && n["z_index"].as_i64() == Some(9041))
+        .map(|n| n["y"].as_f64().unwrap_or(0.0))
+        .collect::<Vec<f64>>();
+    let baseline = {
+        let mut d2 = desktop();
+        register_test_font(&mut d2);
+        d2.apply_agent_list(v0_agent_list(), NOW_MS).unwrap();
+        let nodes2 = composed(&mut d2, &mapped_desktop_base());
+        nodes2
+            .iter()
+            .filter(|n| n["type"] == "text" && n["z_index"].as_i64() == Some(9041))
+            .map(|n| n["y"].as_f64().unwrap_or(0.0))
+            .collect::<Vec<f64>>()
+    };
+    assert!(
+        past_rows_y[0] > baseline[0],
+        "the past rows shift below the pinned section: {} vs {}",
+        past_rows_y[0],
+        baseline[0]
+    );
+
+    // An empty pins payload clears the section (the layout returns).
+    assert_eq!(d.apply_pins("[]".to_string()), 0);
+    assert_eq!(state(&mut d)["pins"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn the_row_menu_offers_pin_and_share_alongside_rename_and_delete() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let (x, y) = row_point(&d, 0);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let labels: Vec<String> = state(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Pin", "Share", "Rename", "Add to project", "Delete"]
+    );
+
+    // A pinned row flips its FIRST option to Unpin.
+    let pins = r#"[{"itemType": "session", "itemId": "agent-1", "title": "Draft the quarterly report", "sessionStatus": "running", "updatedAt": "2026-12-14T03:18:53.585Z"}]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 1);
+    let (x, y) = row_point(&d, 0);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let labels: Vec<String> = state(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Unpin", "Share", "Rename", "Add to project", "Delete"]
+    );
+
+    // Selecting Pin / Unpin emits the intent.
+    let s = state(&mut d);
+    let pin_rect = s["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Unpin")
+        .cloned()
+        .unwrap();
+    let outcome = d.tap(
+        pin_rect["x"].as_f64().unwrap() + 10.0,
+        pin_rect["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["lastAction"], "row-menu-select:agent-1:Unpin");
+}
+
+// ── Flag 3: the model picker ────────────────────────────────────────────────
+
+#[test]
+fn model_options_come_from_the_server_and_flow_to_selection() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // The served row: `value` is the ModelName the launch paths send;
+    // `label` is the display row (PickerModel in enabled-models.ts).
+    let options = r#"{"models": [{"value": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5"}, {"value": "gpt-6.2", "label": "GPT 6.2"}], "recommended": [], "defaultModel": "claude-sonnet-5-5"}"#;
+    assert!(d.set_model_options(options.to_string()));
+
+    let s = state(&mut d);
+    assert_eq!(
+        s["modelOptions"],
+        serde_json::json!(["Auto", "Claude Sonnet 5.5", "GPT 6.2"])
+    );
+    assert_eq!(s["selectedModel"], "auto", "Auto is the initial selection");
+
+    // The model menu lists the real display rows (not the demo-era constants).
+    tap(&mut d, "model");
+    let s = state(&mut d);
+    let menu_labels: Vec<String> = s["menuOptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(menu_labels, vec!["Auto", "Claude Sonnet 5.5", "GPT 6.2"]);
+
+    // Selecting paints the chip with the LABEL and persists the VALUE.
+    let gpt = s["menuOptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "GPT 6.2")
+        .cloned()
+        .unwrap();
+    let outcome = d.tap(
+        gpt["x"].as_f64().unwrap() + 10.0,
+        gpt["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["chip"], "GPT 6.2");
+    assert_eq!(
+        s["selectedModel"], "gpt-6.2",
+        "the launch paths send the served value, not the display label"
+    );
+
+    // The demo-era hardcoded model rows are gone.
+    assert_ne!(
+        s["modelOptions"],
+        serde_json::json!(["Auto", "Sonnet 4.5", "Opus 4.5", "Haiku 4.5"])
+    );
+}
+
+#[test]
+fn model_options_absent_means_the_demo_menu_stays() {
+    // Without server options (invoker unserved), the picker keeps its
+    // painted affordance — it never renders an empty menu.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let s = state(&mut d);
+    assert_eq!(
+        s["modelOptions"],
+        serde_json::json!(["Auto", "Sonnet 4.5", "Opus 4.5", "Haiku 4.5"]),
+        "the compiled demo rows are the fail-soft default"
+    );
+}
+
+// ── Flag 4: chat sharing — round 14 rebuilds it as React's dialog ───────────
+// Divergence check verdict: the round-8 share card diverged from React's
+// full share surface (packages/components/src/assistant/
+// session-sharing-controls.tsx SessionShareView): React's copy is
+// "Share session" framing, a General access SELECT whose choices carry
+// labels AND descriptions ("Everyone at your organization can view" —
+// never "Anyone (read)"), the write choice DISABLED (not hidden) while
+// !canCollaborate, and a Copy link + Done footer. Standing rule: React
+// is the default — the card is rebuilt as React's modal, centered in
+// the main column. React's choice icons (Lock/UsersThree/LinkSimple/
+// Buildings) are not in the compiled capture: the interim paints the
+// labeled rows without them (documented deviation; the glyphs are
+// reported for the icon-asset lane, PR #447).
+
+#[test]
+fn the_share_dialog_opens_with_react_s_framing_and_choices() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    // The glue fetches getSessionSharingState, then hands it to Rust.
+    let state_json = r#"{"sessionId": "agent-2", "sharing": {"preset": "PRIVATE"}, "canCollaborate": true, "owner": {"name": "E2E Agent", "email": "agent@drive-e2e.local", "image": null}}"#;
+    assert!(
+        d.open_share_dialog(state_json.to_string()),
+        "the dialog opens on the sharing state"
+    );
+
+    let s = state(&mut d);
+    let dialog = &s["shareDialog"];
+    assert_eq!(dialog["sessionId"], "agent-2");
+    assert_eq!(dialog["preset"], "PRIVATE");
+    assert_eq!(dialog["level"], "READ", "a private session reads as READ");
+    assert_eq!(dialog["canCollaborate"], true);
+    assert_eq!(dialog["optionsOpen"], false, "the select starts closed");
+    assert_eq!(
+        dialog["trigger"]["label"], "Private",
+        "the trigger reads the current choice"
+    );
+    assert_eq!(
+        dialog["trigger"]["description"],
+        "Only you can access this session."
+    );
+
+    // React's framing copy paints, centered in the main column.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for copy in [
+        "Share session",
+        "Choose who can access this session and what they can do.",
+        "General access",
+        "Private",
+        "Only you can access this session.",
+        "Copy link",
+        "Done",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == copy),
+            "`{copy}` paints: {texts:?}"
+        );
+    }
+    let card: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64().unwrap_or(0) > 9090)
+        .collect();
+    assert!(!card.is_empty(), "the dialog card paints above the menus");
+    assert!(
+        card[0]["x"].as_f64().unwrap() >= 256.0,
+        "the dialog centers in the main column"
+    );
+}
+
+#[test]
+fn the_share_select_opens_react_s_choice_rows_and_maps_selections() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let state_json = r#"{"sessionId": "agent-2", "sharing": {"preset": "PRIVATE"}, "canCollaborate": true, "owner": null}"#;
+    assert!(d.open_share_dialog(state_json.to_string()));
+
+    // Tapping the trigger opens the select's choice rows: React's
+    // dedicated-instance set for a home session — Private, the org view
+    // choice, and the org chat choice (canCollaborate unlocks it).
+    let trigger = state(&mut d)["shareDialog"]["trigger"].clone();
+    d.tap(
+        trigger["x"].as_f64().unwrap() + 10.0,
+        trigger["y"].as_f64().unwrap() + 10.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(s["shareDialog"]["optionsOpen"], true);
+    let choices = s["shareDialog"]["choices"].as_array().unwrap();
+    let labels: Vec<&str> = choices.iter().filter_map(|c| c["label"].as_str()).collect();
+    assert_eq!(
+        labels,
+        vec![
+            "Private",
+            "Everyone at your organization can view",
+            "Everyone at your organization can chat"
+        ],
+        "React's dedicated choices, in React's order"
+    );
+    assert_eq!(
+        choices[1]["description"],
+        "Anyone in your org can view this session and its uploads."
+    );
+    assert_eq!(
+        choices[2]["description"],
+        "Anyone in your org can view and send messages in this session."
+    );
+    assert_eq!(choices[0]["disabled"], false);
+    assert_eq!(choices[2]["disabled"], false, "canCollaborate unlocks chat");
+
+    // The dialog paints the choice descriptions (React's two-line rows).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Anyone in your org can view and send messages in this session."),
+        "the choice descriptions paint"
+    );
+
+    // Selecting the chat choice emits the round-8 intent shape (the
+    // glue's updateSessionSharing contract is unchanged), closes the
+    // dropdown, and KEEPS the dialog open with the optimistic state.
+    let choice = choices[2].clone();
+    let outcome = d.tap(
+        choice["x"].as_f64().unwrap() + 10.0,
+        choice["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "share-select:agent-2:ORG:WRITE");
+    assert_eq!(
+        s["shareDialog"]["optionsOpen"], false,
+        "the select closes on a selection"
+    );
+    assert!(
+        !s["shareDialog"].is_null(),
+        "the dialog stays open, like React's"
+    );
+    assert_eq!(
+        s["shareDialog"]["trigger"]["label"], "Everyone at your organization can chat",
+        "the trigger reads the optimistic choice"
+    );
+}
+
+#[test]
+fn collaboration_gates_the_write_choice_disabled_not_hidden() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // Current ORG:WRITE with canCollaborate=false: React still offers
+    // the write choice (showWrite passes on the current level) but
+    // DISABLED — the shell's round-8 card HID it.
+    let state_json = r#"{"sessionId": "s-1", "sharing": {"preset": "ORG", "level": "WRITE"}, "canCollaborate": false, "owner": null}"#;
+    assert!(d.open_share_dialog(state_json.to_string()));
+    let trigger = state(&mut d)["shareDialog"]["trigger"].clone();
+    d.tap(
+        trigger["x"].as_f64().unwrap() + 10.0,
+        trigger["y"].as_f64().unwrap() + 10.0,
+    );
+    let shared_state = state(&mut d);
+    let choices = shared_state["shareDialog"]["choices"].as_array().unwrap();
+    let labels: Vec<&str> = choices.iter().filter_map(|c| c["label"].as_str()).collect();
+    assert_eq!(
+        labels,
+        vec![
+            "Private",
+            "Everyone at your organization can view",
+            "Everyone at your organization can chat"
+        ],
+        "the write choice stays visible on a write session"
+    );
+    assert_eq!(
+        choices[2]["disabled"], true,
+        "disabled while !canCollaborate"
+    );
+    assert_eq!(choices[1]["disabled"], false, "the view choice stays open");
+
+    // A tap on the disabled row emits nothing and keeps the dropdown.
+    let before = state(&mut d)["lastAction"].clone();
+    let outcome = d.tap(
+        choices[2]["x"].as_f64().unwrap() + 10.0,
+        choices[2]["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1, "the dropdown region was hit");
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        before,
+        "a disabled choice emits no intent"
+    );
+    assert_eq!(state(&mut d)["shareDialog"]["optionsOpen"], true);
+
+    // The current choice rings in the open dropdown (React's selected item).
+    let current = &choices[2];
+    let expected_ring_x = current["x"].as_f64().unwrap_or(f64::NAN) + 4.0;
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let rings: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| {
+            // The ring is the dialog's only row-fill rounded rect above
+            // the menu band; it insets 4px into the current row.
+            n["type"] == "rounded_rect"
+                && n["z_index"].as_i64().unwrap_or(0) > 9090
+                && n["x"].as_f64() == Some(expected_ring_x)
+                && n["color_rgba"]
+                    .as_array()
+                    .map(|c| c.first() == Some(&serde_json::json!(107)))
+                    .unwrap_or(false)
+        })
+        .collect();
+    assert_eq!(rings.len(), 1, "the current choice's row rings: {rings:?}");
+}
+
+#[test]
+fn the_share_dialog_footer_copies_and_done_closes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let state_json = r#"{"sessionId": "agent-2", "sharing": {"preset": "PRIVATE"}, "canCollaborate": true, "owner": null}"#;
+    assert!(d.open_share_dialog(state_json.to_string()));
+
+    // Copy link emits its intent (the glue writes the clipboard and
+    // reports back); the label flips to Copied and reverts.
+    let copy = state(&mut d)["shareDialog"]["copyLink"].clone();
+    let outcome = d.tap(
+        copy["x"].as_f64().unwrap() + 10.0,
+        copy["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["lastAction"], "share-copy:agent-2");
+    assert_eq!(
+        state(&mut d)["shareDialog"]["copied"],
+        false,
+        "the flip waits for the glue's report"
+    );
+    d.set_share_link_copied(true);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        node_texts(&nodes).iter().any(|t| t == "Copied"),
+        "the button reads Copied after the copy lands"
+    );
+    d.set_share_link_copied(false);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        node_texts(&nodes).iter().any(|t| t == "Copy link"),
+        "the button reverts after React's two seconds"
+    );
+
+    // Done closes the dialog without an intent.
+    let before = state(&mut d)["lastAction"].clone();
+    let done = state(&mut d)["shareDialog"]["done"].clone();
+    let outcome = d.tap(
+        done["x"].as_f64().unwrap() + 10.0,
+        done["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], before, "Done emits no intent");
+    assert!(s["shareDialog"].is_null(), "Done closed the dialog");
+
+    // An outside tap closes a reopened dialog too.
+    assert!(d.open_share_dialog(state_json.to_string()));
+    let outcome = d.tap(900.0, 200.0);
+    assert_eq!(outcome.executed(), 1);
+    assert!(state(&mut d)["shareDialog"].is_null());
+}
+
+#[test]
+fn the_share_dialog_reads_sandbox_copy_when_the_instance_is_self_serve() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_self_serve_mode(true);
+    let state_json = r#"{"sessionId": "s-1", "sharing": {"preset": "ORG", "level": "READ"}, "canCollaborate": true, "owner": null}"#;
+    assert!(d.open_share_dialog(state_json.to_string()));
+    let trigger = state(&mut d)["shareDialog"]["trigger"].clone();
+    d.tap(
+        trigger["x"].as_f64().unwrap() + 10.0,
+        trigger["y"].as_f64().unwrap() + 10.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(s["shareDialog"]["selfServe"], true);
+    let choices = s["shareDialog"]["choices"].as_array().unwrap();
+    let labels: Vec<&str> = choices.iter().filter_map(|c| c["label"].as_str()).collect();
+    assert_eq!(
+        labels,
+        vec![
+            "Private",
+            "Anyone with the link can view",
+            "Anyone with the link can chat"
+        ],
+        "React's sandbox copy"
+    );
+    assert_eq!(
+        choices[1]["description"],
+        "Anyone signed in with the link can view this session."
+    );
+    assert_eq!(
+        choices[2]["description"],
+        "Anyone signed in with the link can view and send messages."
+    );
+
+    // And the dedicated copy returns when the mode flips back.
+    d.set_self_serve_mode(false);
+    let s = state(&mut d);
+    assert_eq!(s["shareDialog"]["selfServe"], false);
+    let choices = s["shareDialog"]["choices"].as_array().unwrap();
+    assert_eq!(
+        choices[1]["label"],
+        "Everyone at your organization can view"
+    );
+}
+
+// ── Flag 5: interactive sessions ────────────────────────────────────────────
+
+#[test]
+fn chat_history_merges_interactive_rows_marked_by_kind() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let history = r#"{"success": true, "chatHistory": [{"id": "chat-1", "title": "Website revamp", "sessionStatus": "waiting", "updatedAt": "2026-12-14T03:30:00.000Z"}, {"id": "chat-2", "title": null, "sessionStatus": "finished", "updatedAt": "2026-12-14T03:00:00.000Z"}]}"#;
+    assert_eq!(d.merge_chat_history(history.to_string()), 2);
+
+    let s = state(&mut d);
+    let sessions = s["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 5, "3 background + 2 interactive");
+    assert_eq!(sessions[0]["id"], "chat-1", "interactive chats sort first");
+    assert_eq!(sessions[0]["kind"], "interactive");
+    assert_eq!(sessions[1]["kind"], "interactive");
+    assert_eq!(sessions[1]["title"], "New chat", "null title falls back");
+    assert_eq!(sessions[2]["id"], "agent-1");
+    assert_eq!(sessions[2]["kind"], "background");
+
+    // Binding an interactive session publishes its kind (the glue routes
+    // submits to /api/assistant/<id>/submit and stops to /api/assistant/abort).
+    d.bind_session("chat-1".to_string());
+    assert_eq!(state(&mut d)["activeSessionKind"], "interactive");
+    d.bind_session("agent-1".to_string());
+    assert_eq!(state(&mut d)["activeSessionKind"], "background");
+    assert_eq!(
+        state(&mut d)["activeSessionKind"],
+        "background",
+        "binding a background agent flips the kind"
+    );
+}
+
+#[test]
+fn chat_history_merges_updates_existing_rows_and_ignores_garbage() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    // A list-watch title frame may have already added an interactive row;
+    // the merge updates it in place (no duplicate).
+    d.apply_list_frame(
+        "list.title".to_string(),
+        r#"{"sessionId": "chat-1", "title": "Website revamp"}"#.to_string(),
+        NOW_MS,
+    );
+    let history = r#"{"success": true, "chatHistory": [{"id": "chat-1", "title": "Website revamp (v2)", "sessionStatus": "running", "updatedAt": "2026-12-14T03:35:00.000Z"}]}"#;
+    assert_eq!(d.merge_chat_history(history.to_string()), 1);
+    let s = state(&mut d);
+    let sessions = s["sessions"].as_array().unwrap();
+    assert_eq!(
+        sessions.len(),
+        4,
+        "the pre-announced row merged, not duplicated"
+    );
+    assert_eq!(sessions[0]["id"], "chat-1");
+    assert_eq!(sessions[0]["title"], "Website revamp (v2)");
+    assert_eq!(sessions[0]["kind"], "interactive");
+
+    assert_eq!(d.merge_chat_history("not json".to_string()), 0);
+    assert_eq!(d.merge_chat_history(r#"{"success": false}"#.to_string()), 0);
+}
+
+// ── Round 9 (LUV-119 continuation): the painted rows own the taps ───────────
+// The rows control's static grid (control y 333) sits one label-band above
+// the compiled rows' painted grid (first title y 372 on the mapped desktop
+// frame): a tap on a VISIBLE row selected the row below it, a long-press
+// menu'd the wrong session, and the pinned section's shifted rows made the
+// offset worse (painted past row j landed on combined row pins+2+j). Pin
+// rows had no identity at all — a tap on a pin row fell through to the
+// past-row grid and opened whichever session the stale grid named.
+//
+// This round pins the painted truth: a tap or long-press targets the row
+// that PAINTED under the pointer — the combined painted list (pin rows
+// first, then the past rows; the "Pinned" header and the "Past sessions"
+// label bands are not rows) — the persistent highlight paints on the
+// selected row's painted band, and ui_state exposes that combined `rows`
+// list (id + kind) so the glue opens the chat that rendered.
+
+/// A tap point on the painted row band `index` of the combined painted
+/// rows (the mapped desktop frame's own geometry: first title y 372,
+/// pitch 29). Compose must have run — this is the runtime-realistic path.
+fn painted_row_point(_ix: &AppInteractions, index: usize) -> (f64, f64) {
+    (120.0, 372.0 + index as f64 * 29.0 + 14.0)
+}
+
+#[test]
+fn a_tap_on_a_painted_past_row_selects_that_row() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+
+    // The first painted row's band selects row 0 — the row whose title
+    // painted there, not the row the stale control grid named.
+    let (x, y) = painted_row_point(&d, 0);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "select-row:0",
+        "the first painted row selects row 0"
+    );
+    assert_eq!(state(&mut d)["selection"]["past-row"], 0);
+
+    // A lower painted row selects its own index too.
+    let (x, y) = painted_row_point(&d, 2);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-row:2");
+    assert_eq!(state(&mut d)["selection"]["past-row"], 2);
+
+    // The section-header band above the rows is not a row: the prior
+    // selection stands (the tap executes — a control region was hit —
+    // but names no row).
+    d.tap(120.0, 343.0 + 9.0);
+    assert_eq!(
+        state(&mut d)["selection"]["past-row"],
+        2,
+        "the label band selects nothing"
+    );
+}
+
+#[test]
+fn a_long_press_on_a_painted_row_menus_that_row() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+
+    // The label band opens no menu (checked first — a later press swaps
+    // or closes an OPEN menu, which is its own contract).
+    let outcome = d.row_menu(120.0, 343.0 + 9.0);
+    assert_eq!(outcome.executed(), 0, "the label band is not a row");
+    assert_eq!(state(&mut d)["rowMenu"], Value::Null);
+
+    // The second painted row's band menus ITS session (agent-2), not the
+    // session one grid slot down.
+    let (x, y) = painted_row_point(&d, 1);
+    let outcome = d.row_menu(x, y);
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(
+        state(&mut d)["rowMenu"]["sessionId"],
+        "agent-2",
+        "the menu anchors the session that painted under the press"
+    );
+}
+
+#[test]
+fn a_tap_on_a_painted_pin_row_targets_the_pinned_session() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    // Pins deliberately NOT in list-head order: the pinned rows paint
+    // their own sessions regardless of where those sessions sit in the
+    // past list.
+    let pins = r#"[
+            {"itemType": "session", "itemId": "agent-3", "title": "Untitled chat", "sessionStatus": "failed", "updatedAt": "2026-12-14T01:00:00.000Z"},
+            {"itemType": "session", "itemId": "agent-1", "title": "Draft the quarterly report", "sessionStatus": "running", "updatedAt": "2026-12-14T03:18:53.585Z"}
+        ]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 2);
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+
+    // Recency order paints agent-1 (03:18) ahead of agent-3 (01:00);
+    // pin row 0's painted band targets the PIN that painted there,
+    // exposed through the combined rows list the glue opens by id.
+    let (x, y) = painted_row_point(&d, 0);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-row:0");
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["past-row"], 0);
+    assert_eq!(s["rows"][0]["id"], "agent-1", "rows[0] is the newest pin");
+    assert_eq!(s["rows"][0]["kind"], "pin");
+    assert_eq!(s["rows"][1]["id"], "agent-3", "rows[1] is the older pin");
+    assert_eq!(
+        s["rows"][2]["id"], "agent-1",
+        "rows[2] is the first past row"
+    );
+    assert_eq!(s["rows"][2]["kind"], "past");
+
+    // The pinned section's header band is not a row; the past label band
+    // (below the pin rows) is not either — the first PAST row paints one
+    // band below it (combined index pins + past 0 = 2).
+    d.tap(120.0, 343.0 + 9.0);
+    assert_eq!(
+        state(&mut d)["selection"]["past-row"],
+        0,
+        "the pinned header band changes nothing"
+    );
+    let (x, y) = painted_row_point(&d, 2 + 1);
+    d.tap(x, y);
+    let s = state(&mut d);
+    assert_eq!(
+        s["selection"]["past-row"], 2,
+        "the first painted past row is combined row 2 (two pins ahead of it)"
+    );
+    assert_eq!(
+        s["rows"][2]["id"], "agent-1",
+        "the past list restarts under the pinned section"
+    );
+
+    // A long-press on a pin row menus the pinned session.
+    let (x, y) = painted_row_point(&d, 1);
+    let outcome = d.row_menu(x, y);
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(
+        state(&mut d)["rowMenu"]["sessionId"],
+        "agent-3",
+        "the pin row's menu anchors the pinned session that painted there"
+    );
+}
+
+#[test]
+fn the_row_highlight_paints_on_the_painted_band() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+
+    // Select the third painted row; the highlight paints on ITS band.
+    let (x, y) = painted_row_point(&d, 2);
+    d.tap(x, y);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let highlights: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "rounded_rect"
+                && n["y"].as_f64() == Some(372.0 + 2.0 * 29.0)
+                && n["color_rgba"]
+                    .as_array()
+                    .map(|c| c.first() == Some(&serde_json::json!(107)))
+                    .unwrap_or(false)
+        })
+        .collect();
+    assert_eq!(
+        highlights.len(),
+        1,
+        "the highlight paints on the selected row's painted band: {highlights:?}"
+    );
+
+    // With pins, the past rows shift down a band — the highlight follows
+    // the shifted painted band of the row that painted there.
+    let pins = r#"[{"itemType": "session", "itemId": "agent-2", "title": "Seismic survey digest", "sessionStatus": "finished", "updatedAt": "2026-12-14T02:10:00.000Z"}]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 1);
+    // The second painted past row's band (slot 3: pin row, label band,
+    // then two past rows) is combined row 2 — the highlight paints on
+    // ITS shifted band.
+    let (x, y) = painted_row_point(&d, 3);
+    d.tap(x, y);
+    assert_eq!(state(&mut d)["selection"]["past-row"], 2);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let highlights: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "rounded_rect"
+                && n["y"].as_f64() == Some(372.0 + 3.0 * 29.0)
+                && n["color_rgba"]
+                    .as_array()
+                    .map(|c| c.first() == Some(&serde_json::json!(107)))
+                    .unwrap_or(false)
+        })
+        .collect();
+    assert_eq!(
+        highlights.len(),
+        1,
+        "the highlight follows the shifted painted band: {highlights:?}"
+    );
+}
+
+#[test]
+fn the_combined_rows_list_publishes_in_paint_order() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+
+    // No pins: the combined list is the past list — ids and kinds line up.
+    let s = state(&mut d);
+    let rows = s["rows"].as_array().expect("rows publishes");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["id"], "agent-1");
+    assert_eq!(rows[0]["kind"], "past");
+
+    // With pins: pin rows first (their served order), then the past rows.
+    let pins = r#"[
+            {"itemType": "session", "itemId": "agent-3", "title": "Untitled chat", "sessionStatus": "failed", "updatedAt": "2026-12-14T01:00:00.000Z"},
+            {"itemType": "session", "itemId": "agent-1", "title": "Draft the quarterly report", "sessionStatus": "running", "updatedAt": "2026-12-14T03:18:53.585Z"}
+        ]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 2);
+    let s = state(&mut d);
+    let rows = s["rows"].as_array().expect("rows publishes");
+    assert_eq!(rows.len(), 5, "pins first, then every past row");
+    assert_eq!(rows[0]["id"], "agent-1", "the newest pin leads");
+    assert_eq!(rows[0]["kind"], "pin");
+    assert_eq!(rows[1]["id"], "agent-3");
+    assert_eq!(rows[1]["kind"], "pin");
+    assert_eq!(rows[2]["id"], "agent-1");
+    assert_eq!(rows[2]["kind"], "past");
+    assert_eq!(rows[4]["id"], "agent-3");
+    assert_eq!(rows[4]["kind"], "past");
+
+    // An empty pins payload collapses back to the past list.
+    assert_eq!(d.apply_pins("[]".to_string()), 0);
+    let s = state(&mut d);
+    let rows = s["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|r| r["kind"] == "past"));
+}
+
+// ── Round 10 (LUV-119 continuation): the pinned section's order and page ────
+// React's pinned section (packages/components/src/pins/): pins sort by
+// recency of activity — a pin whose activity is still resolving sorts
+// first, then newest updatedAt first — and show five at a time, with a
+// "Show more" / "Show less" footer (SidebarListPagination, page size 5)
+// only when something is hidden or more than a page shows. The shell
+// kept the served order and painted every pin, so a busy sidebar's
+// pinned section could crowd the past list out of the compiled region
+// entirely. This round pins the order and the page.
+
+/// Seven past sessions (the pagination fixtures need more than one page).
+fn seven_agent_list() -> String {
+    let mut rows = String::new();
+    for index in 1..=7 {
+        if index > 1 {
+            rows.push_str(",\n            ");
+        }
+        rows.push_str(&format!(
+            r#"{{"id": "agent-{index}", "status": "finished", "title": "Past session {index}", "updatedAt": "2026-12-14T0{index}:00:00.000Z"}}"#
+        ));
+    }
+    format!(r#"{{"data": [{rows}], "nextCursor": null}}"#)
+}
+
+fn seven_pins() -> String {
+    let mut rows = String::new();
+    for index in 1..=7 {
+        if index > 1 {
+            rows.push_str(",\n            ");
+        }
+        // Served newest-first (hour 8-index), so the recency sort keeps
+        // the served order and the page math reads plainly.
+        rows.push_str(&format!(
+            r#"{{"itemType": "session", "itemId": "agent-{index}", "title": "Pinned {index}", "sessionStatus": "finished", "updatedAt": "2026-12-14T0{hour}:00:00.000Z"}}"#,
+            hour = 8 - index,
+        ));
+    }
+    format!(r#"[{rows}]"#)
+}
+
+#[test]
+fn pins_sort_newest_first_among_themselves() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    // Served order: agent-2 (02:10), agent-1 (03:18), agent-3 (no
+    // updatedAt — its activity is still resolving). The pinned section
+    // sorts: the resolving pin first, then newest first.
+    let pins = r#"[
+            {"itemType": "session", "itemId": "agent-2", "title": "Middle pin", "sessionStatus": "finished", "updatedAt": "2026-12-14T02:10:00.000Z"},
+            {"itemType": "session", "itemId": "agent-1", "title": "Newest pin", "sessionStatus": "running", "updatedAt": "2026-12-14T03:18:53.585Z"},
+            {"itemType": "session", "itemId": "agent-3", "title": "Resolving pin", "sessionStatus": "failed"}
+        ]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 3);
+
+    let s = state(&mut d);
+    let rows = s["rows"].as_array().unwrap();
+    assert_eq!(rows[0]["id"], "agent-3", "a resolving pin sorts first");
+    assert_eq!(rows[1]["id"], "agent-1", "the newest pin sorts next");
+    assert_eq!(rows[2]["id"], "agent-2", "the older pin sorts last");
+
+    // The painted bands carry the sorted order (the compiled row style
+    // at the pinned grid: first title y 372, pitch 29).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    for (expected_index, title) in [
+        (0usize, "Resolving pin"),
+        (1, "Newest pin"),
+        (2, "Middle pin"),
+    ] {
+        let band = styled_text_nodes(&nodes, title);
+        assert_eq!(band.len(), 1, "pin `{title}` paints once");
+        assert_eq!(
+            band[0]["y"].as_f64(),
+            Some(372.0 + expected_index as f64 * 29.0),
+            "pin `{title}` paints at sorted band {expected_index}"
+        );
+    }
+}
+
+#[test]
+fn pins_paginate_five_at_a_time_with_show_more_and_show_less() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(seven_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    assert_eq!(d.apply_pins(seven_pins().to_string()), 7);
+
+    // First page: five pin rows, a "Show more" footer, no "Show less".
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for index in 1..=5 {
+        assert!(
+            texts.contains(&format!("Pinned {index}")),
+            "page one paints pin {index}: {texts:?}"
+        );
+    }
+    for index in 6..=7 {
+        assert!(
+            !texts.contains(&format!("Pinned {index}")),
+            "pin {index} stays hidden on page one"
+        );
+    }
+    assert!(texts.iter().any(|t| t == "Show more"), "Show more paints");
+    assert!(
+        !texts.iter().any(|t| t == "Show less"),
+        "Show less paints only past the first page"
+    );
+
+    // The past section shifts below the footer (five pins + the header
+    // + the footer band), and the "Show more" band is not a row.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let past_label_y: Vec<f64> = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && n["text"] == "Past sessions")
+        .filter_map(|n| n["y"].as_f64())
+        .collect();
+    assert_eq!(
+        past_label_y,
+        vec![372.0 + 6.0 * 29.0],
+        "the past label sits below the pinned page and its footer"
+    );
+    let (x, y) = painted_row_point(&d, 5);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "pins-show-more",
+        "the Show more band shows the next page"
+    );
+
+    // After Show more: every pin paints, "Show less" replaces "Show
+    // more", and the past section shifts further down.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for index in 1..=7 {
+        assert!(
+            texts.contains(&format!("Pinned {index}")),
+            "pin {index} paints"
+        );
+    }
+    assert!(
+        !texts.iter().any(|t| t == "Show more"),
+        "nothing stays hidden"
+    );
+    assert!(texts.iter().any(|t| t == "Show less"), "Show less paints");
+
+    let (x, y) = painted_row_point(&d, 7);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "pins-show-less",
+        "the Show less band collapses back to the first page"
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Show more"),
+        "collapsed back to page one"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Show less"),
+        "Show less hides again"
+    );
+
+    // Exactly one page: no footer at all.
+    let pins = r#"[
+            {"itemType": "session", "itemId": "agent-1", "title": "Pinned 1", "sessionStatus": "finished", "updatedAt": "2026-12-14T03:00:00.000Z"},
+            {"itemType": "session", "itemId": "agent-2", "title": "Pinned 2", "sessionStatus": "finished", "updatedAt": "2026-12-14T02:00:00.000Z"},
+            {"itemType": "session", "itemId": "agent-3", "title": "Pinned 3", "sessionStatus": "finished", "updatedAt": "2026-12-14T01:00:00.000Z"},
+            {"itemType": "session", "itemId": "agent-4", "title": "Pinned 4", "sessionStatus": "finished", "updatedAt": "2026-12-13T23:00:00.000Z"},
+            {"itemType": "session", "itemId": "agent-5", "title": "Pinned 5", "sessionStatus": "finished", "updatedAt": "2026-12-13T22:00:00.000Z"}
+        ]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 5);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t == "Show more"),
+        "a full page hides the footer"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Show less"),
+        "a full page hides the footer"
+    );
+}
+
+#[test]
+fn the_pins_footer_publishes_its_page_state() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(seven_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    assert_eq!(d.apply_pins(seven_pins().to_string()), 7);
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+    assert_eq!(state(&mut d)["pinsShown"], 5, "page one is five pins");
+
+    let (x, y) = painted_row_point(&d, 5);
+    d.tap(x, y);
+    assert_eq!(state(&mut d)["pinsShown"], 7, "Show more reveals the rest");
+    // The combined rows list now names every pin (the glue opens any of
+    // them by id).
+    let s = state(&mut d);
+    let rows = s["rows"].as_array().unwrap();
+    assert_eq!(
+        rows[6]["id"], "agent-7",
+        "the last pin joins the combined rows"
+    );
+    assert_eq!(rows[6]["kind"], "pin");
+
+    // The glue re-presents after every executed tap; the footer's tap
+    // zones are the last compose's paint, so re-present before the next.
+    composed(&mut d, &mapped_desktop_base());
+    let (x, y) = painted_row_point(&d, 7);
+    d.tap(x, y);
+    assert_eq!(state(&mut d)["pinsShown"], 5, "Show less collapses back");
+}
+
+// ── Round 11 (LUV-119 continuation): the footer is React's one row ──────────
+// Standing rule (Alec): for visual calls the default is whatever the React
+// app does — escalate only when React has no answer. React's
+// SidebarListPagination paints ONE flex row: "Show more" stretches from the
+// left, "Show less" sits right after it (auto width), and a lone button
+// takes the whole row. The shell painted the two labels as two STACKED
+// bands — its own invention where React has an answer. This round paints
+// the one row and splits the band's tap zones the way the buttons lay out:
+// the left ink zone is Show more, everything right of it is Show less; a
+// lone label owns the whole band.
+
+/// Twelve pins (ids agent-1..agent-12, served newest-first), enough to
+/// hold a mid-page state where BOTH footer labels apply (shown 10 of 12).
+fn twelve_pins() -> String {
+    let mut rows = String::new();
+    for index in 1..=12 {
+        if index > 1 {
+            rows.push_str(",\n            ");
+        }
+        rows.push_str(&format!(
+            r#"{{"itemType": "session", "itemId": "agent-{index}", "title": "Pinned {index}", "sessionStatus": "finished", "updatedAt": "2026-12-{day}:00:00.000Z"}}"#,
+            day = 15 - index,
+        ));
+    }
+    format!(r#"[{rows}]"#)
+}
+
+#[test]
+fn the_footer_paints_react_s_one_row_and_splits_its_tap() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(seven_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    assert_eq!(d.apply_pins(twelve_pins().to_string()), 12);
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+
+    // Page one: "Show more" alone on its one footer band (nothing to
+    // show less yet) — at the band right below the five pin rows.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let more: Vec<&Value> = styled_text_nodes(&nodes, "Show more");
+    let less: Vec<&Value> = styled_text_nodes(&nodes, "Show less");
+    assert_eq!(more.len(), 1, "Show more paints once");
+    assert!(less.is_empty(), "Show less stays off page one");
+    assert_eq!(more[0]["y"].as_f64(), Some(372.0 + 5.0 * 29.0));
+
+    // Show more reveals the second page: ten pins shown, and now BOTH
+    // labels paint on the SAME band (React's one row), Show less to the
+    // right of Show more's ink.
+    let (x, y) = painted_row_point(&d, 5);
+    assert_eq!(d.tap(x, y).last_action(), "pins-show-more");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let more: Vec<&Value> = styled_text_nodes(&nodes, "Show more");
+    let less: Vec<&Value> = styled_text_nodes(&nodes, "Show less");
+    assert_eq!(more.len(), 1, "Show more still paints");
+    assert_eq!(less.len(), 1, "Show less joins the row");
+    assert_eq!(
+        more[0]["y"].as_f64(),
+        less[0]["y"].as_f64(),
+        "the footer is one row: both labels share its band"
+    );
+    assert_eq!(more[0]["y"].as_f64(), Some(372.0 + 10.0 * 29.0));
+    assert!(
+        less[0]["x"].as_f64().unwrap() > more[0]["x"].as_f64().unwrap(),
+        "Show less sits right of Show more, React's flex row order"
+    );
+
+    // The band's tap zones follow the layout: the right side (past Show
+    // more's stretch) is Show less — it collapses back to page one.
+    let band_y = 372.0 + 10.0 * 29.0 + 14.0;
+    let outcome = d.tap(200.0, band_y);
+    assert_eq!(
+        outcome.last_action(),
+        "pins-show-less",
+        "the right zone shows less"
+    );
+    assert_eq!(state(&mut d)["pinsShown"], 5);
+
+    // And the left side of the lone-label band is Show more again (the
+    // re-present after the collapse repaints the footer zones).
+    composed(&mut d, &mapped_desktop_base());
+    let outcome = d.tap(30.0, 372.0 + 5.0 * 29.0 + 14.0);
+    assert_eq!(
+        outcome.last_action(),
+        "pins-show-more",
+        "the lone band's left zone shows more"
+    );
+    assert_eq!(state(&mut d)["pinsShown"], 10);
+}
+
+// ── Round 12 (LUV-119 continuation): the row menu is React's owner menu ─────
+// Standing rule (Alec): React features aren't deferred unless truly
+// blocked — build them as test-first slices, matching React exactly.
+// React's SessionActionMenu (owner view) is, in order: Pin (or Unpin),
+// Share, Rename, Add to project (a submenu of the viewer's writable
+// projects), Delete. The shell had Rename/Delete/Share/Pin in its own
+// order and no Add-to-project at all. The home surface's sessions are
+// never in a project (React's own global history is projectId-scoped
+// out), so the "No Project" row never applies here; zero writable
+// projects renders the disabled "No projects available" row, exactly
+// React's copy.
+
+#[test]
+fn the_row_menu_carries_react_s_owner_order() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    // An unpinned row's menu, in React's owner order.
+    let (x, y) = row_point(&d, 1);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let options: Vec<String> = state(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|o| o["label"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(
+        options,
+        vec![
+            "Pin".to_string(),
+            "Share".to_string(),
+            "Rename".to_string(),
+            "Add to project".to_string(),
+            "Delete".to_string()
+        ],
+        "React's owner menu, in React's order"
+    );
+
+    // A pinned row leads with Unpin (the same toggle, React's order).
+    let pins = r#"[{"itemType": "session", "itemId": "agent-2", "title": "Seismic survey digest", "sessionStatus": "finished", "updatedAt": "2026-12-14T02:10:00.000Z"}]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 1);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let options: Vec<String> = state(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|o| o["label"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(
+        options.first(),
+        Some(&"Unpin".to_string()),
+        "the pinned row's menu leads with Unpin"
+    );
+}
+
+#[test]
+fn add_to_project_opens_the_project_card_with_the_adopted_rows() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    assert_eq!(
+        d.apply_writable_projects(
+            r#"[{"id": "p-1", "name": "Skunkworks"}, {"id": "p-2", "name": "Atlas"}]"#.to_string()
+        ),
+        2,
+        "both writable projects adopt"
+    );
+
+    // Open the row menu and choose Add to project: the project card
+    // opens on the menu's session, listing the adopted rows in their
+    // served order.
+    let (x, y) = row_point(&d, 1);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let option = state(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Add to project")
+        .cloned()
+        .expect("Add to project is published with its rect");
+    let outcome = d.tap(
+        option["x"].as_f64().unwrap() + 10.0,
+        option["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(
+        s["rowMenu"],
+        Value::Null,
+        "the row menu closed into the card"
+    );
+    let card = &s["projectMenu"];
+    assert_eq!(
+        card["sessionId"], "agent-2",
+        "the card carries the row's session"
+    );
+    let rows = card["options"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["id"], "p-1");
+    assert_eq!(rows[0]["name"], "Skunkworks");
+    assert_eq!(
+        rows[0]["current"], false,
+        "home sessions are never in a project"
+    );
+    assert_eq!(rows[0]["disabled"], false);
+    assert_eq!(rows[1]["name"], "Atlas");
+
+    // The card paints the project names in the menu card idiom, above
+    // the rows band.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    for name in ["Skunkworks", "Atlas"] {
+        let painted = styled_text_nodes(&nodes, name);
+        assert_eq!(painted.len(), 1, "`{name}` paints once");
+        assert!(
+            painted[0]["z_index"].as_i64().unwrap_or(0) > 9043,
+            "the card paints above the rows band"
+        );
+    }
+    assert!(
+        !node_texts(&nodes).iter().any(|t| t == "No Project"),
+        "the No Project row never applies on the home surface"
+    );
+
+    // Selecting a project row emits the move intent and closes the card.
+    let rect = state(&mut d)["projectMenu"]["options"][0].clone();
+    let outcome = d.tap(
+        rect["x"].as_f64().unwrap() + 10.0,
+        rect["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "move-select:agent-2:p-1");
+    assert_eq!(
+        s["projectMenu"],
+        Value::Null,
+        "the card closed on selection"
+    );
+}
+
+#[test]
+fn the_project_card_fails_closed_on_empty_and_garbage() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    // Garbage adopts nothing and leaves any prior list intact.
+    assert_eq!(d.apply_writable_projects("not json".to_string()), 0);
+    assert_eq!(d.apply_writable_projects("{}".to_string()), 0);
+
+    // Zero writable projects: React's exact disabled placeholder row.
+    let (x, y) = row_point(&d, 0);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let option = state(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Add to project")
+        .cloned()
+        .expect("Add to project is published");
+    d.tap(
+        option["x"].as_f64().unwrap() + 10.0,
+        option["y"].as_f64().unwrap() + 10.0,
+    );
+    let s = state(&mut d);
+    let rows = s["projectMenu"]["options"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "the placeholder row is the only row");
+    assert_eq!(rows[0]["name"], "No projects available");
+    assert_eq!(rows[0]["disabled"], true, "React's placeholder is disabled");
+
+    // A tap on the disabled row emits nothing and keeps the card open.
+    let rect = rows[0].clone();
+    let before = state(&mut d)["lastAction"].clone();
+    d.tap(
+        rect["x"].as_f64().unwrap() + 10.0,
+        rect["y"].as_f64().unwrap() + 10.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], before, "a disabled row emits no intent");
+    assert!(
+        !s["projectMenu"].is_null(),
+        "the card stays open on a disabled row"
+    );
+}
+
+// ── Round 13 (LUV-119 continuation): the delete flow checks the uploads ─────
+// React's Delete menu item runs getSessionUploads first: uploads null
+// deletes immediately; uploads present open the DeleteSessionDialog —
+// "Delete chat?", the count-and-noun description, the Move files /
+// Delete files radio choice (move is the default), and Cancel plus a
+// footer button that reads Continue until the choice is Delete files,
+// where it reads the destructive "Delete chat". Continue on Delete
+// files deletes; Continue on Move files opens the Drive move-files
+// dialog — that surface is the Drive area's (a reported blocker), so
+// the shell emits the intent for it and deletes nothing. Cancel or an
+// outside tap deletes nothing.
+
+#[test]
+fn the_delete_dialog_opens_with_react_s_copy_and_defaults_to_move() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    assert!(
+        d.open_delete_dialog(
+            r#"{"sessionId": "agent-2", "uploads": {"fileIds": ["f-1", "f-2", "f-3"], "itemNoun": "file"}}"#
+                .to_string()
+        ),
+        "the dialog opens on an uploads payload"
+    );
+    let s = state(&mut d);
+    let dialog = &s["deleteDialog"];
+    assert_eq!(dialog["sessionId"], "agent-2");
+    assert_eq!(dialog["count"], 3);
+    assert_eq!(dialog["noun"], "files");
+    assert_eq!(dialog["choice"], "move", "move is the default choice");
+
+    // The card paints React's exact copy, centered in the main column.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for copy in [
+        "Delete chat?",
+        "This chat has 3 uploaded files.",
+        "Move files",
+        "Choose a folder to keep them in; only the chat is deleted.",
+        "Delete files",
+        "The files are deleted along with the chat.",
+        "Cancel",
+        "Continue",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == copy),
+            "`{copy}` paints: {texts:?}"
+        );
+    }
+    let card: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| {
+            // The dialog's z band: Z_OVERLAY (9000) + 90 — above every
+            // menu card.
+            n["type"] == "rounded_rect" && n["z_index"].as_i64().unwrap_or(0) > 9090
+        })
+        .collect();
+    assert!(!card.is_empty(), "the dialog card paints above the menus");
+    let card_x = card[0]["x"].as_f64().unwrap();
+    assert!(
+        card_x >= 256.0,
+        "the dialog centers in the main column, not the sidebar: x={card_x}"
+    );
+}
+
+#[test]
+fn the_delete_dialog_routes_its_choices_and_buttons() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.open_delete_dialog(
+        r#"{"sessionId": "agent-2", "uploads": {"fileIds": ["f-1"], "itemNoun": "file"}}"#
+            .to_string(),
+    );
+
+    // The choice rows are tappable: selecting Delete files flips the
+    // choice and the footer button's label.
+    let s = state(&mut d);
+    let rows = s["deleteDialog"]["choices"].as_array().unwrap();
+    let delete_row = rows
+        .iter()
+        .find(|r| r["label"] == "Delete files")
+        .cloned()
+        .expect("the Delete files row is published with its rect");
+    d.tap(
+        delete_row["x"].as_f64().unwrap() + 10.0,
+        delete_row["y"].as_f64().unwrap() + 10.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(s["deleteDialog"]["choice"], "delete");
+    assert_eq!(
+        s["deleteDialog"]["confirmLabel"], "Delete chat",
+        "the destructive choice renames the footer button"
+    );
+
+    // Continue on the destructive choice emits the delete intent and
+    // closes the dialog.
+    let confirm = s["deleteDialog"]["confirm"].clone();
+    let outcome = d.tap(
+        confirm["x"].as_f64().unwrap() + 10.0,
+        confirm["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "delete-confirm:agent-2");
+    assert!(s["deleteDialog"].is_null(), "the dialog closed on confirm");
+
+    // Cancel closes without any intent.
+    d.open_delete_dialog(
+        r#"{"sessionId": "agent-2", "uploads": {"fileIds": ["f-1"], "itemNoun": "file"}}"#
+            .to_string(),
+    );
+    let before = state(&mut d)["lastAction"].clone();
+    let cancel = state(&mut d)["deleteDialog"]["cancel"].clone();
+    d.tap(
+        cancel["x"].as_f64().unwrap() + 10.0,
+        cancel["y"].as_f64().unwrap() + 10.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], before, "Cancel emits no intent");
+    assert!(s["deleteDialog"].is_null(), "Cancel closed the dialog");
+
+    // Continue on the default move choice emits the Drive hand-off
+    // intent (the move-files surface is the Drive area's) and deletes
+    // nothing.
+    d.open_delete_dialog(
+        r#"{"sessionId": "agent-3", "uploads": {"fileIds": ["f-1", "f-2"], "itemNoun": "folder"}}"#
+            .to_string(),
+    );
+    let confirm = state(&mut d)["deleteDialog"]["confirm"].clone();
+    let outcome = d.tap(
+        confirm["x"].as_f64().unwrap() + 10.0,
+        confirm["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "delete-continue:agent-3:move");
+    assert!(
+        s["deleteDialog"].is_null(),
+        "the dialog closed on the hand-off"
+    );
+}
+
+#[test]
+fn the_delete_dialog_parses_the_noun_and_fails_closed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    // One folder: the singular noun, React's grammar.
+    assert!(d.open_delete_dialog(
+        r#"{"sessionId": "agent-1", "uploads": {"fileIds": ["f-1"], "itemNoun": "folder"}}"#
+            .to_string()
+    ));
+    assert_eq!(state(&mut d)["deleteDialog"]["noun"], "folder");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        node_texts(&nodes)
+            .iter()
+            .any(|t| t == "This chat has 1 uploaded folder."),
+        "the singular folder copy paints"
+    );
+    d.tap(10.0, 10.0); // outside tap closes (React's outside dismissal)
+    assert!(state(&mut d)["deleteDialog"].is_null());
+
+    // Garbage and missing-uploads payloads fail closed.
+    assert!(!d.open_delete_dialog("not json".to_string()));
+    assert!(
+        !d.open_delete_dialog(r#"{"sessionId": "agent-1"}"#.to_string()),
+        "no uploads payload opens nothing"
+    );
+    assert!(state(&mut d)["deleteDialog"].is_null());
+}
+
+// ── Round 15 (LUV-119 continuation): the share dialog's owner, notice, ──────
+// and files view — the rest of React's SessionShareView. The owner block
+// paints React's avatar fallback (a single-letter circle keyed by the
+// email's hash — the image lane is PR #447's; the interim uses React's
+// own initials fallback), the private-files warning appears exactly when
+// React's SessionFileAccessNotice does (a non-PRIVATE preset with private
+// uploads loaded), with React's grammar and copy, and the files
+// sub-view lists the uploads with React's Share / Shared / external
+// sections and the Share-all button at >1 private file.
+
+const AVATAR_TEST_STATE: &str = r#"{"sessionId": "agent-2", "sharing": {"preset": "ORG", "level": "READ"}, "canCollaborate": true, "owner": {"name": "E2E Agent", "email": "agent@drive-e2e.local", "image": null}}"#;
+
+#[test]
+fn the_share_dialog_paints_the_owner_block_with_react_s_layout() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(AVATAR_TEST_STATE.to_string()));
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for copy in [
+        "Session owner",
+        "E2E Agent",
+        "agent@drive-e2e.local",
+        "Owner",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == copy),
+            "`{copy}` paints: {texts:?}"
+        );
+    }
+
+    // The avatar fallback: React's initialFor — the first alphanumeric
+    // character of the name, uppercased, on a solid circle keyed by the
+    // email's hash.
+    let initials: Vec<&Value> = styled_text_nodes(&nodes, "E");
+    assert!(
+        !initials.is_empty(),
+        "the avatar's single-letter fallback paints"
+    );
+    let circles: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "circle" && n["radius"].as_f64() == Some(18.0))
+        .collect();
+    assert_eq!(circles.len(), 1, "the avatar's circle paints once");
+
+    // No owner: no block at all.
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    assert!(d2.open_share_dialog(
+        r#"{"sessionId": "agent-2", "sharing": {"preset": "PRIVATE"}, "canCollaborate": true, "owner": null}"#
+            .to_string()
+    ));
+    let nodes = composed(&mut d2, &mapped_desktop_base());
+    assert!(
+        !node_texts(&nodes).iter().any(|t| t == "Session owner"),
+        "no owner block paints without an owner"
+    );
+}
+
+#[test]
+fn the_share_dialog_warns_when_private_uploads_would_be_unreachable() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(AVATAR_TEST_STATE.to_string()));
+    assert_eq!(
+        d.apply_share_visibility(
+            r#"{"privateUploadFiles": [{"id": "f-1", "name": "Notes.pdf"}, {"id": "f-2", "name": "Deck.pptx"}], "sharedUploadFiles": [], "externalIntegrationFiles": []}"#
+                .to_string()
+        ),
+        2,
+        "both private uploads adopt"
+    );
+
+    // ORG (non-PRIVATE) with private uploads: React's warning banner,
+    // dedicated-instance copy.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for copy in [
+        "2 referenced files may not be accessible",
+        "Others won't be able to open these files, but they still see what this session already shows from them.",
+        "Review files",
+    ] {
+        assert!(texts.iter().any(|t| t == copy), "`{copy}` paints: {texts:?}");
+    }
+
+    // Review files opens the files sub-view.
+    let review = state(&mut d)["shareDialog"]["reviewFiles"].clone();
+    let outcome = d.tap(
+        review["x"].as_f64().unwrap() + 10.0,
+        review["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["shareDialog"]["view"], "files");
+
+    // PRIVATE presets never warn (React returns null there).
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    assert!(d2.open_share_dialog(
+        r#"{"sessionId": "agent-2", "sharing": {"preset": "PRIVATE"}, "canCollaborate": true, "owner": null}"#
+            .to_string()
+    ));
+    assert_eq!(
+        d2.apply_share_visibility(
+            r#"{"privateUploadFiles": [{"id": "f-1", "name": "Notes.pdf"}], "sharedUploadFiles": [], "externalIntegrationFiles": []}"#
+                .to_string()
+        ),
+        1
+    );
+    let nodes = composed(&mut d2, &mapped_desktop_base());
+    assert!(
+        !node_texts(&nodes)
+            .iter()
+            .any(|t| t == "1 referenced file may not be accessible"),
+        "a PRIVATE session never warns"
+    );
+}
+
+#[test]
+fn the_files_view_lists_uploads_with_react_s_actions() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(AVATAR_TEST_STATE.to_string()));
+    assert_eq!(
+        d.apply_share_visibility(
+            r#"{"privateUploadFiles": [{"id": "f-1", "name": "Notes.pdf"}], "sharedUploadFiles": [{"id": "f-2", "name": "Deck.pptx"}], "externalIntegrationFiles": [{"id": "f-3", "name": "Drive doc"}]}"#
+                .to_string()
+        ),
+        3,
+        "the count spans all three visibility lists"
+    );
+    // Straight to the files view for this test (the notice's routing is
+    // pinned in the warning test).
+    assert!(d.set_share_view("files"));
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for copy in [
+        "Share files",
+        "Manage file visibility so others can see them in this session.",
+        "Your uploaded files",
+        "Notes.pdf",
+        "Share",
+        "Deck.pptx",
+        "Shared",
+        "External integration files",
+        "Drive doc",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == copy),
+            "`{copy}` paints: {texts:?}"
+        );
+    }
+
+    // Tapping a private file's Share emits the share-file intent (the
+    // glue runs shareChatUploads and refetches); the view stays.
+    let s = state(&mut d);
+    let rows = s["shareDialog"]["files"]["rows"].as_array().unwrap();
+    let private_row = rows
+        .iter()
+        .find(|r| r["name"] == "Notes.pdf")
+        .cloned()
+        .expect("the private row publishes with its action rect");
+    let action = &private_row["action"];
+    let outcome = d.tap(
+        action["x"].as_f64().unwrap() + 8.0,
+        action["y"].as_f64().unwrap() + 8.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["lastAction"], "share-file:agent-2:f-1");
+    assert_eq!(state(&mut d)["shareDialog"]["view"], "files");
+
+    // One private file: no Share-all button (React's >1 gate).
+    assert!(
+        !node_texts(&composed(&mut d, &mapped_desktop_base()))
+            .iter()
+            .any(|t| t == "Share all with organization"),
+        "a single private file hides Share all"
+    );
+
+    // Back returns to the main view.
+    let back = state(&mut d)["shareDialog"]["files"]["back"].clone();
+    let outcome = d.tap(
+        back["x"].as_f64().unwrap() + 8.0,
+        back["y"].as_f64().unwrap() + 8.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["shareDialog"]["view"], "main");
+}
+
+#[test]
+fn share_all_appears_when_more_than_one_private_file() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(AVATAR_TEST_STATE.to_string()));
+    assert_eq!(
+        d.apply_share_visibility(
+            r#"{"privateUploadFiles": [{"id": "f-1", "name": "Notes.pdf"}, {"id": "f-2", "name": "Deck.pptx"}], "sharedUploadFiles": [], "externalIntegrationFiles": []}"#
+                .to_string()
+        ),
+        2
+    );
+    assert!(d.set_share_view("files"));
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        node_texts(&nodes)
+            .iter()
+            .any(|t| t == "Share all with organization"),
+        "two private files surface React's share-all button"
+    );
+
+    let share_all = state(&mut d)["shareDialog"]["files"]["shareAll"].clone();
+    let outcome = d.tap(
+        share_all["x"].as_f64().unwrap() + 8.0,
+        share_all["y"].as_f64().unwrap() + 8.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "share-file:agent-2:all",
+        "the share-all intent names the whole private set"
+    );
+}
+
+#[test]
+fn visibility_adoption_fails_closed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(AVATAR_TEST_STATE.to_string()));
+    assert_eq!(d.apply_share_visibility("not json".to_string()), 0);
+    assert_eq!(d.apply_share_visibility("{}".to_string()), 0);
+    // A prior list survives garbage.
+    assert_eq!(
+        d.apply_share_visibility(
+            r#"{"privateUploadFiles": [{"id": "f-1", "name": "Notes.pdf"}], "sharedUploadFiles": [], "externalIntegrationFiles": []}"#
+                .to_string()
+        ),
+        1
+    );
+    assert_eq!(d.apply_share_visibility("still not json".to_string()), 0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["shareDialog"]["visibility"]["privateUploadFiles"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "the adopted list survives a garbage re-adopt"
+    );
+}
+
+// ── Round 16 (LUV-119 continuation): the pinned row's live title ────────────
+// React's pinned rows read the chat history's live title, so a rename
+// (or any title event) shows on the pinned row the moment it lands.
+// The shell painted the pin payload's title until the next listPins
+// load — a renamed pinned chat read stale in the sidebar.
+
+#[test]
+fn a_title_event_updates_the_pinned_rows_title_live() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    let pins = r#"[{"itemType": "session", "itemId": "agent-2", "title": "Seismic survey digest", "sessionStatus": "finished", "updatedAt": "2026-12-14T02:10:00.000Z"}]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 1);
+
+    // The watch stream's title event (the same event a rename rides).
+    d.bind_session("agent-2".to_string());
+    let frame = r#"{"sessionId": "agent-2", "title": "Seismic survey digest (renamed)"}"#;
+    assert_eq!(
+        d.apply_watch_frame("session.title".to_string(), frame.to_string()),
+        1
+    );
+
+    // The pinned row paints the live title, and the state carries it.
+    assert_eq!(
+        state(&mut d)["pins"][0]["title"],
+        "Seismic survey digest (renamed)"
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let painted = styled_text_nodes(&nodes, "Seismic survey digest (renamed)");
+    assert_eq!(
+        painted.len(),
+        2,
+        "the past row AND its pinned row paint the live title"
+    );
+    let ys: Vec<f64> = painted.iter().filter_map(|n| n["y"].as_f64()).collect();
+    assert!(
+        ys.contains(&372.0),
+        "the first pinned band carries the live title: {ys:?}"
+    );
+
+    // The same through the conversation envelope (a session open's
+    // authoritative title).
+    let conversation =
+        r#"{"data": {"id": "agent-2", "title": "Renamed from the conversation", "messages": []}}"#;
+    assert_eq!(
+        d.apply_conversation(conversation.to_string()).unwrap_or(0),
+        0
+    );
+    assert_eq!(
+        state(&mut d)["pins"][0]["title"],
+        "Renamed from the conversation",
+        "the conversation's title reaches the pin row"
+    );
+}
+
+// ── Round 18 (LUV-119 continuation): the search rows' React presentation ────
+// React's SearchChatsDialog groups results into recency buckets
+// (Today / Yesterday / Previous 7 Days / Previous 30 Days / Older, at
+// the viewer's LOCAL day boundary — groupSessionsByDate), bolds every
+// case-insensitive occurrence of the applied query in each title
+// (HighlightedText), and stamps each row with RelativeTime
+// (formatRelativeTimeShort: "just now", "Nm ago", "Nh ago", "Nd ago",
+// then the absolute UTC date). The shell painted a flat list of plain
+// titles.
+
+/// Five results, one per recency bucket, relative to the fixed clock.
+fn bucketed_search_results(now_ms: f64) -> String {
+    let at = |delta_ms: f64| {
+        // ISO from epoch-ms via days math; the fixtures span hours to
+        // weeks, so civil-date math stays exact here.
+        let secs = ((now_ms - delta_ms) / 1000.0) as i64;
+        let days = secs.div_euclid(86_400);
+        let rem = secs.rem_euclid(86_400);
+        // days_from_civil's inverse (Howard Hinnant's civil_from_days).
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097);
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = if m <= 2 { y + 1 } else { y };
+        format!(
+            "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z",
+            rem / 3600,
+            (rem % 3600) / 60,
+            rem % 60
+        )
+    };
+    format!(
+        r#"[
+            {{"id": "s-1", "title": "Quarterly planning", "updatedAt": "{}"}},
+            {{"id": "s-2", "title": "Deck review", "updatedAt": "{}"}},
+            {{"id": "s-3", "title": "Sprint retro", "updatedAt": "{}"}},
+            {{"id": "s-4", "title": "Budget draft", "updatedAt": "{}"}},
+            {{"id": "s-5", "title": "Old kickoff", "updatedAt": "{}"}}
+        ]"#,
+        at(3_600_000.0),         // 1h ago → Today
+        at(17.0 * 3_600_000.0),  // 17h ago → Yesterday (the 13th, 10:20)
+        at(3.0 * 86_400_000.0),  // 3d ago → Previous 7 Days
+        at(20.0 * 86_400_000.0), // 20d ago → Previous 30 Days
+        at(40.0 * 86_400_000.0), // 40d ago → Older
+    )
+}
+
+#[test]
+fn search_results_group_by_react_s_recency_buckets() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+
+    // Without a day boundary the list stays flat (the glue sets the
+    // boundary attach-time; nothing groups before it lands).
+    assert_eq!(
+        d.apply_search_results(bucketed_search_results(1_797_218_400_000.0)),
+        5
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        !node_texts(&nodes).iter().any(|t| t == "Today"),
+        "no buckets paint before the boundary lands"
+    );
+
+    // The glue feeds React's LOCAL midnight; buckets follow it.
+    let now_ms = 1_797_218_400_000.0; // 2026-12-14T03:20:00Z in the fixture
+    let midnight_ms = now_ms - 12_000_000.0; // local midnight (03:20 - 3h20m)
+    assert!(d.set_search_day_boundary(now_ms, midnight_ms));
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for label in [
+        "Today",
+        "Yesterday",
+        "Previous 7 Days",
+        "Previous 30 Days",
+        "Older",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == label),
+            "`{label}` paints: {texts:?}"
+        );
+    }
+
+    // The labels are group headings ABOVE their rows (the paint owns the
+    // geometry; the taps follow it): the Yesterday row's rect sits below
+    // the Yesterday heading, and the tap still selects the right chat.
+    let s = state(&mut d);
+    let rows = s["searchDialog"]["results"].as_array().unwrap();
+    let yesterday_row = rows
+        .iter()
+        .find(|r| r["id"] == "s-2")
+        .cloned()
+        .expect("the Yesterday row publishes");
+    assert_eq!(yesterday_row["bucket"], "Yesterday");
+    let outcome = d.tap(
+        yesterday_row["x"].as_f64().unwrap() + 40.0,
+        yesterday_row["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["lastAction"], "search-select:s-2");
+}
+
+#[test]
+fn search_rows_highlight_the_matched_term_in_weight() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+    d.set_search_day_boundary(1_797_218_400_000.0, 1_797_218_400_000.0 - 12_000_000.0);
+
+    // The applied query bolds every case-insensitive occurrence.
+    d.insert_text("PLAN".to_string());
+    let results = r#"[{"id": "s-1", "title": "Quarterly planning", "updatedAt": "2026-12-14T03:00:00.000Z"}]"#;
+    assert_eq!(d.apply_search_results(results.to_string()), 1);
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let segments: Vec<(String, i64)> = nodes
+        .iter()
+        .filter_map(|n| {
+            let text = n["text"].as_str()?;
+            if !["Quarterly ", "plan", "ning"].contains(&text) {
+                return None;
+            }
+            Some((text.to_string(), n["font_weight"].as_i64().unwrap_or(0)))
+        })
+        .collect();
+    assert!(
+        segments.contains(&("plan".to_string(), 600)),
+        "the matched term paints semibold: {segments:?}"
+    );
+    assert!(
+        segments.contains(&("Quarterly ".to_string(), 400)),
+        "the surrounding text stays regular: {segments:?}"
+    );
+    assert!(
+        segments.contains(&("ning".to_string(), 400)),
+        "the tail after the match stays regular: {segments:?}"
+    );
+
+    // No query: the title paints as one regular segment.
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    tap(&mut d2, "sidebar-search");
+    d2.apply_search_results(results.to_string());
+    let nodes = composed(&mut d2, &mapped_desktop_base());
+    let whole: Vec<&Value> = styled_text_nodes(&nodes, "Quarterly planning");
+    assert_eq!(whole.len(), 1, "an empty applied query paints one segment");
+}
+
+#[test]
+fn search_rows_carry_relative_time_stamps() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+    let now_ms = 1_797_218_400_000.0;
+    d.set_search_day_boundary(now_ms, now_ms - 12_000_000.0);
+    // 30 seconds → "just now"; 5 minutes → "5m ago"; 3 hours → "3h ago";
+    // 2 days → "2d ago"; 40 days → the absolute UTC date.
+    let results = r#"[
+            {"id": "s-1", "title": "Just now chat", "updatedAt": "2026-12-14T03:19:30.000Z"},
+            {"id": "s-2", "title": "Minutes chat", "updatedAt": "2026-12-14T03:15:00.000Z"},
+            {"id": "s-3", "title": "Hours chat", "updatedAt": "2026-12-14T00:20:00.000Z"},
+            {"id": "s-4", "title": "Days chat", "updatedAt": "2026-12-12T03:20:00.000Z"},
+            {"id": "s-5", "title": "Old chat", "updatedAt": "2026-11-04T03:20:00.000Z"}
+        ]"#;
+    assert_eq!(d.apply_search_results(results.to_string()), 5);
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for stamp in ["just now", "5m ago", "3h ago", "2d ago", "Nov 4, 2026"] {
+        assert!(
+            texts.iter().any(|t| t == stamp),
+            "`{stamp}` paints: {texts:?}"
+        );
+    }
+}
+
+// ── Round 19 (LUV-119 continuation): the sticky composer model ──────────────
+// React's sticky composer preferences persist the picker's selection
+// (model-preference-storage: drive-next:assistant:model-preference:{userId},
+// plus the concrete key for non-auto) and restore it onto new sessions,
+// validated by isPickable: "auto" is always pickable; a concrete model
+// must be a served picker VALUE. The shell's selection lived in memory
+// only — a reload lost it. The glue owns the storage (React's keys, the
+// userId harvested from the chat-history rows); Rust owns the
+// validation and the restore (set_selected_model).
+
+#[test]
+fn the_stored_model_preference_restores_when_pickable() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    assert!(d.set_model_options(
+        r#"{"models": [{"value": "sonnet-4-5", "label": "Sonnet 4.5"}, {"value": "opus-4-5", "label": "Opus 4.5"}], "defaultModel": "sonnet-4-5"}"#
+            .to_string()
+    ));
+
+    // The glue restores the stored VALUE: the selection and the chip
+    // label both come back.
+    assert!(d.set_selected_model("sonnet-4-5".to_string()));
+    assert_eq!(state(&mut d)["selectedModel"], "sonnet-4-5");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        styled_text_nodes(&nodes, "Sonnet 4.5")
+            .iter()
+            .any(|n| n["z_index"].as_i64().unwrap_or(0) == 9006),
+        "the restored model paints on the compiled chip"
+    );
+}
+
+#[test]
+fn auto_restores_even_without_served_options() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // Auto is always pickable (React's isPickable); restoring it onto an
+    // already-auto selection is a successful no-op (the return reports
+    // whether the selection CHANGED, so the glue skips the re-present).
+    assert_eq!(state(&mut d)["selectedModel"], "auto");
+    assert!(!d.set_selected_model("auto".to_string()));
+    assert_eq!(state(&mut d)["selectedModel"], "auto");
+}
+
+#[test]
+fn unpickable_values_reject_and_keep_the_prior_selection() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    assert!(d.set_model_options(
+        r#"{"models": [{"value": "sonnet-4-5", "label": "Sonnet 4.5"}], "defaultModel": "sonnet-4-5"}"#
+            .to_string()
+    ));
+    assert!(d.set_selected_model("sonnet-4-5".to_string()));
+
+    // A model the instance no longer serves: rejected, the prior
+    // selection stands (React's isPickable gate).
+    assert!(!d.set_selected_model("ghost-model".to_string()));
+    assert_eq!(state(&mut d)["selectedModel"], "sonnet-4-5");
+
+    // Without served options nothing concrete is pickable (the compiled
+    // demo rows are paint-only, not the served list).
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    assert!(!d2.set_selected_model("sonnet-4-5".to_string()));
+    assert_eq!(state(&mut d2)["selectedModel"], "auto");
 }
