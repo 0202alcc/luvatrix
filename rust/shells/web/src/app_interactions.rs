@@ -5649,6 +5649,154 @@ impl AppInteractions {
         self.apply_archived_workflows_page_data_core(&workflows_json, now_ms)
             .map_err(|err| JsValue::from_str(&err))
     }
+
+    // ── Parse parity: the /developer/parse playground's dials ────────────
+    // The bridge's and glue's parse lanes dial these; the generated wasm
+    // glue exports ONLY this impl block's methods, so every parse dial
+    // lives here (a dial in a plain impl block is silently dead in the
+    // browser — the 12-dial wound class). The `_core`/`_native` pair
+    // each delegates to stays in the plain impl blocks (the tests drive
+    // the native shims).
+
+    /// Adopt the loaded document (the upload's or an example's response:
+    /// the file version id + the file name). React's handleFileUploaded:
+    /// the result drops, the example flag clears, the tab returns to
+    /// Settings. Returns whether the adopted document changed.
+    pub fn apply_parse_document(&mut self, file_version_id: String, file_name: String) -> bool {
+        self.apply_parse_document_core(&file_version_id, &file_name)
+    }
+
+    /// Adopt the parse run's result (the bridge's SSE consumption: the
+    /// `result` event's chunks payload + the measured elapsed ms).
+    /// React's convertApiChunksToParseResult: only the bbox-carrying
+    /// blocks adopt; the UI's chunk keeps its content. An envelope with
+    /// NO chunks rejects (React's "No chunks returned from parse"); a
+    /// malformed envelope adopts nothing and errors. Either way the
+    /// run's parsing flag ends (the await returned or threw).
+    pub fn apply_parse_result(
+        &mut self,
+        result_json: String,
+        elapsed_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_parse_result_core(&result_json, elapsed_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// The upload's in-flight state (React's drop zone's uploading).
+    pub fn set_parse_uploading(&mut self, uploading: bool) -> bool {
+        let changed = self.parse_uploading != uploading;
+        self.parse_uploading = uploading;
+        changed
+    }
+
+    /// Mark the loaded document as an example's (React's
+    /// handleExampleLoaded: the flag stands, the clock reads 0, and the
+    /// Result tab opens with the precomputed content).
+    pub fn mark_parse_from_example(&mut self) -> bool {
+        self.parse_is_from_example = true;
+        self.parse_elapsed_ms = Some(0.0);
+        self.parse_start_ms = None;
+        self.parse_is_parsing = false;
+        self.parse_tab = ParseTab::Result;
+        true
+    }
+
+    /// Set the right panel's tab (the bridge's example lane's fallback:
+    /// an example without a precomputed result stays on Settings).
+    pub fn set_parse_tab(&mut self, tab: String) -> bool {
+        let tab = match tab.trim() {
+            "result" => ParseTab::Result,
+            _ => ParseTab::Settings,
+        };
+        if self.parse_tab == tab {
+            return false;
+        }
+        self.parse_tab = tab;
+        true
+    }
+
+    /// Set the painted toast card (the bridge's lanes surface React's
+    /// toasts: the upload/parse/example/copy results and errors).
+    pub fn set_parse_toast(&mut self, kind: String, title: String, description: String) -> bool {
+        let kind = match kind.as_str() {
+            "success" => ParseToastKind::Success,
+            "error" => ParseToastKind::Error,
+            _ => ParseToastKind::Info,
+        };
+        self.parse_toast = Some(ParseToast {
+            kind,
+            title: title.trim().to_string(),
+            description: description.trim().to_string(),
+        });
+        true
+    }
+
+    /// The parse run's failure adopt (React's catch:
+    /// toast.error('Parse failed', {description: message}); the parsing
+    /// state ends, the result stays absent).
+    pub fn parse_run_failed(&mut self, message: String) -> bool {
+        self.parse_is_parsing = false;
+        self.parse_start_ms = None;
+        self.set_parse_toast(
+            "error".to_string(),
+            "Parse failed".to_string(),
+            if message.trim().is_empty() {
+                "Failed to parse document".to_string()
+            } else {
+                message.trim().to_string()
+            },
+        )
+    }
+
+    /// Close the edit context (blur: the draft's value already applied
+    /// live; nothing further commits — React's controlled inputs keep
+    /// their value).
+    pub fn close_parse_edit(&mut self) -> bool {
+        let had = self.parse_edit.is_some();
+        self.parse_edit = None;
+        if had {
+            self.focus = false;
+        }
+        had
+    }
+
+    /// The timer tick (the bridge's 100ms interval while a parse runs):
+    /// the painted "Parsing for N" recomputes from the carried clock.
+    pub fn parse_tick(&mut self, now_ms: f64) -> bool {
+        self.parse_now_ms = Some(now_ms);
+        self.parse_is_parsing
+    }
+
+    /// The wheel-driven scroll (the glue's parse branch): the active
+    /// tab's pane offsets, clamped at both ends; a fitting pane's wheel
+    /// acts nothing (the browser's own rule React inherits).
+    pub fn scroll_parse(&mut self, delta: f64) -> TapOutcome {
+        let (_cx, _cy, _cw, ch) = self.parse_layout().right_content;
+        let pane_height = ch;
+        let (current, total) = if self.parse_tab == ParseTab::Settings {
+            (
+                self.parse_settings_scroll,
+                self.parse_settings_total_height(),
+            )
+        } else {
+            (self.parse_results_scroll, self.parse_results_total_height())
+        };
+        let max = (total - pane_height).max(0.0);
+        if max <= 0.0 {
+            return self.outcome(0);
+        }
+        let next = (current + delta).clamp(0.0, max);
+        if (next - current).abs() < 0.5 {
+            return self.outcome(0);
+        }
+        if self.parse_tab == ParseTab::Settings {
+            self.parse_settings_scroll = next;
+        } else {
+            self.parse_results_scroll = next;
+        }
+        self.last_action = "parse-scroll".to_string();
+        self.outcome(1)
+    }
 }
 impl AppInteractions {
     /// The portable core behind the wasm constructor (String errors, so
@@ -21204,13 +21352,6 @@ impl AppInteractions {
         }
     }
 
-    /// Adopt the loaded document (the upload's or an example's response:
-    /// the file version id + the file name). React's handleFileUploaded:
-    /// the result drops, the example flag clears, the tab returns to
-    /// Settings. Returns whether the adopted document changed.
-    pub fn apply_parse_document(&mut self, file_version_id: String, file_name: String) -> bool {
-        self.apply_parse_document_core(&file_version_id, &file_name)
-    }
 
     fn apply_parse_document_core(&mut self, file_version_id: &str, file_name: &str) -> bool {
         let version = file_version_id.trim().to_string();
@@ -23704,24 +23845,7 @@ impl AppInteractions {
         true
     }
 
-    /// Close the edit context (blur: the draft's value already applied
-    /// live; nothing further commits — React's controlled inputs keep
-    /// their value).
-    pub fn close_parse_edit(&mut self) -> bool {
-        let had = self.parse_edit.is_some();
-        self.parse_edit = None;
-        if had {
-            self.focus = false;
-        }
-        had
-    }
 
-    /// The timer tick (the bridge's 100ms interval while a parse runs):
-    /// the painted "Parsing for N" recomputes from the carried clock.
-    pub fn parse_tick(&mut self, now_ms: f64) -> bool {
-        self.parse_now_ms = Some(now_ms);
-        self.parse_is_parsing
-    }
 }
 
 /// The YAML subset validator (React validates with js-yaml: an error
@@ -24488,21 +24612,6 @@ fn yaml_scalar_to_json(text: &str) -> Value {
 
 // ── Parse parity: the bridge-fed adoption lanes ─────────────────────────────
 impl AppInteractions {
-    /// Adopt the parse run's result (the bridge's SSE consumption: the
-    /// `result` event's chunks payload + the measured elapsed ms).
-    /// React's convertApiChunksToParseResult: only the bbox-carrying
-    /// blocks adopt; the UI's chunk keeps its content. An envelope with
-    /// NO chunks rejects (React's "No chunks returned from parse"); a
-    /// malformed envelope adopts nothing and errors. Either way the
-    /// run's parsing flag ends (the await returned or threw).
-    pub fn apply_parse_result(
-        &mut self,
-        result_json: String,
-        elapsed_ms: f64,
-    ) -> Result<u32, JsValue> {
-        self.apply_parse_result_core(&result_json, elapsed_ms)
-            .map_err(|err| JsValue::from_str(&err))
-    }
 
     fn apply_parse_result_core(
         &mut self,
@@ -24586,71 +24695,10 @@ impl AppInteractions {
         self.apply_parse_result_core(result_json, elapsed_ms)
     }
 
-    /// The upload's in-flight state (React's drop zone's uploading).
-    pub fn set_parse_uploading(&mut self, uploading: bool) -> bool {
-        let changed = self.parse_uploading != uploading;
-        self.parse_uploading = uploading;
-        changed
-    }
 
-    /// Mark the loaded document as an example's (React's
-    /// handleExampleLoaded: the flag stands, the clock reads 0, and the
-    /// Result tab opens with the precomputed content).
-    pub fn mark_parse_from_example(&mut self) -> bool {
-        self.parse_is_from_example = true;
-        self.parse_elapsed_ms = Some(0.0);
-        self.parse_start_ms = None;
-        self.parse_is_parsing = false;
-        self.parse_tab = ParseTab::Result;
-        true
-    }
 
-    /// Set the right panel's tab (the bridge's example lane's fallback:
-    /// an example without a precomputed result stays on Settings).
-    pub fn set_parse_tab(&mut self, tab: String) -> bool {
-        let tab = match tab.trim() {
-            "result" => ParseTab::Result,
-            _ => ParseTab::Settings,
-        };
-        if self.parse_tab == tab {
-            return false;
-        }
-        self.parse_tab = tab;
-        true
-    }
 
-    /// Set the painted toast card (the bridge's lanes surface React's
-    /// toasts: the upload/parse/example/copy results and errors).
-    pub fn set_parse_toast(&mut self, kind: String, title: String, description: String) -> bool {
-        let kind = match kind.as_str() {
-            "success" => ParseToastKind::Success,
-            "error" => ParseToastKind::Error,
-            _ => ParseToastKind::Info,
-        };
-        self.parse_toast = Some(ParseToast {
-            kind,
-            title: title.trim().to_string(),
-            description: description.trim().to_string(),
-        });
-        true
-    }
 
-    /// The parse run's failure adopt (React's catch:
-    /// toast.error('Parse failed', {description: message}); the parsing
-    /// state ends, the result stays absent).
-    pub fn parse_run_failed(&mut self, message: String) -> bool {
-        self.parse_is_parsing = false;
-        self.parse_start_ms = None;
-        self.set_parse_toast(
-            "error".to_string(),
-            "Parse failed".to_string(),
-            if message.trim().is_empty() {
-                "Failed to parse document".to_string()
-            } else {
-                message.trim().to_string()
-            },
-        )
-    }
 }
 
 // ── Parse parity: the results' rendering + the scroll ───────────────────────
@@ -24761,36 +24809,6 @@ impl AppInteractions {
         }
     }
 
-    /// The wheel-driven scroll (the glue's parse branch): the active
-    /// tab's pane offsets, clamped at both ends; a fitting pane's wheel
-    /// acts nothing (the browser's own rule React inherits).
-    pub fn scroll_parse(&mut self, delta: f64) -> TapOutcome {
-        let (_cx, _cy, _cw, ch) = self.parse_layout().right_content;
-        let pane_height = ch;
-        let (current, total) = if self.parse_tab == ParseTab::Settings {
-            (
-                self.parse_settings_scroll,
-                self.parse_settings_total_height(),
-            )
-        } else {
-            (self.parse_results_scroll, self.parse_results_total_height())
-        };
-        let max = (total - pane_height).max(0.0);
-        if max <= 0.0 {
-            return self.outcome(0);
-        }
-        let next = (current + delta).clamp(0.0, max);
-        if (next - current).abs() < 0.5 {
-            return self.outcome(0);
-        }
-        if self.parse_tab == ParseTab::Settings {
-            self.parse_settings_scroll = next;
-        } else {
-            self.parse_results_scroll = next;
-        }
-        self.last_action = "parse-scroll".to_string();
-        self.outcome(1)
-    }
 
     pub fn scroll_parse_native(&mut self, delta: f64) -> u32 {
         self.scroll_parse(delta).executed()
