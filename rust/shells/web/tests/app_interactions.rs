@@ -4109,3 +4109,243 @@ fn the_delete_dialog_parses_the_noun_and_fails_closed() {
     );
     assert!(state(&mut d)["deleteDialog"].is_null());
 }
+
+// ── Round 15 (LUV-119 continuation): the share dialog's owner, notice, ──────
+// and files view — the rest of React's SessionShareView. The owner block
+// paints React's avatar fallback (a single-letter circle keyed by the
+// email's hash — the image lane is PR #447's; the interim uses React's
+// own initials fallback), the private-files warning appears exactly when
+// React's SessionFileAccessNotice does (a non-PRIVATE preset with private
+// uploads loaded), with React's grammar and copy, and the files
+// sub-view lists the uploads with React's Share / Shared / external
+// sections and the Share-all button at >1 private file.
+
+const AVATAR_TEST_STATE: &str = r#"{"sessionId": "agent-2", "sharing": {"preset": "ORG", "level": "READ"}, "canCollaborate": true, "owner": {"name": "E2E Agent", "email": "agent@drive-e2e.local", "image": null}}"#;
+
+#[test]
+fn the_share_dialog_paints_the_owner_block_with_react_s_layout() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(AVATAR_TEST_STATE.to_string()));
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for copy in ["Session owner", "E2E Agent", "agent@drive-e2e.local", "Owner"] {
+        assert!(texts.iter().any(|t| t == copy), "`{copy}` paints: {texts:?}");
+    }
+
+    // The avatar fallback: React's initialFor — the first alphanumeric
+    // character of the name, uppercased, on a solid circle keyed by the
+    // email's hash.
+    let initials: Vec<&Value> = styled_text_nodes(&nodes, "E");
+    assert!(
+        !initials.is_empty(),
+        "the avatar's single-letter fallback paints"
+    );
+    let circles: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "circle" && n["radius"].as_f64() == Some(18.0))
+        .collect();
+    assert_eq!(circles.len(), 1, "the avatar's circle paints once");
+
+    // No owner: no block at all.
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    assert!(d2.open_share_dialog(
+        r#"{"sessionId": "agent-2", "sharing": {"preset": "PRIVATE"}, "canCollaborate": true, "owner": null}"#
+            .to_string()
+    ));
+    let nodes = composed(&mut d2, &mapped_desktop_base());
+    assert!(
+        !node_texts(&nodes).iter().any(|t| t == "Session owner"),
+        "no owner block paints without an owner"
+    );
+}
+
+#[test]
+fn the_share_dialog_warns_when_private_uploads_would_be_unreachable() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(AVATAR_TEST_STATE.to_string()));
+    assert_eq!(
+        d.apply_share_visibility(
+            r#"{"privateUploadFiles": [{"id": "f-1", "name": "Notes.pdf"}, {"id": "f-2", "name": "Deck.pptx"}], "sharedUploadFiles": [], "externalIntegrationFiles": []}"#
+                .to_string()
+        ),
+        2,
+        "both private uploads adopt"
+    );
+
+    // ORG (non-PRIVATE) with private uploads: React's warning banner,
+    // dedicated-instance copy.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for copy in [
+        "2 referenced files may not be accessible",
+        "Others won't be able to open these files, but they still see what this session already shows from them.",
+        "Review files",
+    ] {
+        assert!(texts.iter().any(|t| t == copy), "`{copy}` paints: {texts:?}");
+    }
+
+    // Review files opens the files sub-view.
+    let review = state(&mut d)["shareDialog"]["reviewFiles"].clone();
+    let outcome = d.tap(
+        review["x"].as_f64().unwrap() + 10.0,
+        review["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["shareDialog"]["view"], "files");
+
+    // PRIVATE presets never warn (React returns null there).
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    assert!(d2.open_share_dialog(
+        r#"{"sessionId": "agent-2", "sharing": {"preset": "PRIVATE"}, "canCollaborate": true, "owner": null}"#
+            .to_string()
+    ));
+    assert_eq!(
+        d2.apply_share_visibility(
+            r#"{"privateUploadFiles": [{"id": "f-1", "name": "Notes.pdf"}], "sharedUploadFiles": [], "externalIntegrationFiles": []}"#
+                .to_string()
+        ),
+        1
+    );
+    let nodes = composed(&mut d2, &mapped_desktop_base());
+    assert!(
+        !node_texts(&nodes)
+            .iter()
+            .any(|t| t == "1 referenced file may not be accessible"),
+        "a PRIVATE session never warns"
+    );
+}
+
+#[test]
+fn the_files_view_lists_uploads_with_react_s_actions() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(AVATAR_TEST_STATE.to_string()));
+    assert_eq!(
+        d.apply_share_visibility(
+            r#"{"privateUploadFiles": [{"id": "f-1", "name": "Notes.pdf"}], "sharedUploadFiles": [{"id": "f-2", "name": "Deck.pptx"}], "externalIntegrationFiles": [{"id": "f-3", "name": "Drive doc"}]}"#
+                .to_string()
+        ),
+        1
+    );
+    // Straight to the files view for this test (the notice's routing is
+    // pinned in the warning test).
+    assert!(d.set_share_view("files"));
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for copy in [
+        "Share files",
+        "Manage file visibility so others can see them in this session.",
+        "Your uploaded files",
+        "Notes.pdf",
+        "Share",
+        "Deck.pptx",
+        "Shared",
+        "External integration files",
+        "Drive doc",
+    ] {
+        assert!(texts.iter().any(|t| t == copy), "`{copy}` paints: {texts:?}");
+    }
+
+    // Tapping a private file's Share emits the share-file intent (the
+    // glue runs shareChatUploads and refetches); the view stays.
+    let s = state(&mut d);
+    let rows = s["shareDialog"]["files"]["rows"].as_array().unwrap();
+    let private_row = rows
+        .iter()
+        .find(|r| r["name"] == "Notes.pdf")
+        .cloned()
+        .expect("the private row publishes with its action rect");
+    let action = &private_row["action"];
+    let outcome = d.tap(
+        action["x"].as_f64().unwrap() + 8.0,
+        action["y"].as_f64().unwrap() + 8.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["lastAction"], "share-file:agent-2:f-1");
+    assert_eq!(state(&mut d)["shareDialog"]["view"], "files");
+
+    // One private file: no Share-all button (React's >1 gate).
+    assert!(
+        !node_texts(&composed(&mut d, &mapped_desktop_base()))
+            .iter()
+            .any(|t| t == "Share all with organization"),
+        "a single private file hides Share all"
+    );
+
+    // Back returns to the main view.
+    let back = state(&mut d)["shareDialog"]["files"]["back"].clone();
+    let outcome = d.tap(
+        back["x"].as_f64().unwrap() + 8.0,
+        back["y"].as_f64().unwrap() + 8.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["shareDialog"]["view"], "main");
+}
+
+#[test]
+fn share_all_appears_when_more_than_one_private_file() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(AVATAR_TEST_STATE.to_string()));
+    assert_eq!(
+        d.apply_share_visibility(
+            r#"{"privateUploadFiles": [{"id": "f-1", "name": "Notes.pdf"}, {"id": "f-2", "name": "Deck.pptx"}], "sharedUploadFiles": [], "externalIntegrationFiles": []}"#
+                .to_string()
+        ),
+        2
+    );
+    assert!(d.set_share_view("files"));
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        node_texts(&nodes)
+            .iter()
+            .any(|t| t == "Share all with organization"),
+        "two private files surface React's share-all button"
+    );
+
+    let share_all = state(&mut d)["shareDialog"]["files"]["shareAll"].clone();
+    let outcome = d.tap(
+        share_all["x"].as_f64().unwrap() + 8.0,
+        share_all["y"].as_f64().unwrap() + 8.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "share-file:agent-2:all",
+        "the share-all intent names the whole private set"
+    );
+}
+
+#[test]
+fn visibility_adoption_fails_closed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(AVATAR_TEST_STATE.to_string()));
+    assert_eq!(d.apply_share_visibility("not json".to_string()), 0);
+    assert_eq!(d.apply_share_visibility("{}".to_string()), 0);
+    // A prior list survives garbage.
+    assert_eq!(
+        d.apply_share_visibility(
+            r#"{"privateUploadFiles": [{"id": "f-1", "name": "Notes.pdf"}], "sharedUploadFiles": [], "externalIntegrationFiles": []}"#
+                .to_string()
+        ),
+        1
+    );
+    assert_eq!(d.apply_share_visibility("still not json".to_string()), 0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["shareDialog"]["visibility"]["privateUploadFiles"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "the adopted list survives a garbage re-adopt"
+    );
+}
