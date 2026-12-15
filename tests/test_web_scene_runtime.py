@@ -2507,3 +2507,23 @@ def test_interactions_glue_routes_the_pdf_edit_context():
     assert re.search(
         r'focus === "composer"[\s\S]{0,120}?"row-rename"[\s\S]{0,120}?"pdf-edit"', glue
     ), "the caret blink includes the pdf-edit focus"
+
+def test_pass2_palette_and_watch_lanes():
+    """The second pass's lanes: the ⌘K palette's 250ms/limit-10 read (the
+    stale-generation discard), the live status watch's SSE over the visible
+    ids' scope, the band's create-folder commit, and the header's
+    Start-session create."""
+    bridge, glue = _search_bridge_gates()
+    assert re.search(r"apply_palette_results\(", bridge), "the palette's hits land"
+    assert re.search(r"PALETTE_DEBOUNCE_MS\s*=\s*250", bridge), "React's 250ms"
+    assert re.search(r"PALETTE_RESULT_LIMIT\s*=\s*10", bridge), "React's RESULT_LIMIT"
+    assert re.search(r"palette_fetch_failed\(", bridge), "a failed read clears (React's catch)"
+    assert re.search(r"api/files/watch\?ids=", bridge), "the live watch rides React's endpoint"
+    assert re.search(r"apply_search_status_envelope\(", bridge), "the envelopes merge"
+    assert re.search(r"file\.status", bridge), "the SSE event React listens to"
+    assert re.search(r"actions\.createFolder\(", bridge), "the create lane"
+    assert re.search(r"search-header-start-session:", bridge), "the header's create intent"
+    assert re.search(
+        r"toggle_file_palette\(\)", glue
+    ), "the ⌘K chord dials the wasm surface"
+    assert re.search(r"move_palette_cursor\(", glue), "the palette's combobox arrows"
