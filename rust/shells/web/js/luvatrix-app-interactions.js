@@ -211,8 +211,7 @@ export function attachAppInteractions(env) {
     const state = JSON.parse(interactions.ui_state_json());
     globalThis[STATE_KEY] = state;
     if (outcome.executed() > 0) {
-      focusInputForState(state);
-      await presentComposed();
+      focusInputForState(state);      await presentComposed();
       } else if (state.lastAction === "pdf-download") {
         // PDF viewer second pass: the download intent carries the OPEN
         // document's version id; the browser download rides React's

@@ -1726,6 +1726,40 @@ struct PdfLayout {
     download: (f64, f64, f64, f64),
 }
 
+// ── CAD viewers parity: the drawing pane's chrome ───────────────────────────
+// The pane is FileViewerContainer (packages/components/src/
+// file-viewer-container.tsx) with the DwgFreeViewer viewportClassName:
+// the same 36px header band (h-9) with px-3 (12px) side insets, but the
+// viewport's own class is px-0 overflow-hidden pt-[35px] — the drawing
+// area is full-bleed under a 35px top inset (the pdf pane's pt-12/px-4
+// does not apply here). The header actions are the React size-xs row
+// (h-7, 28px): the Save button (rendered only when canSave grants) and
+// the shell's labeled Close (the React tab strip's X mapped the pdf
+// lane's way), 8px apart (the pdf lane's action gap). The xs buttons
+// carry fixed widths (the pdf lane's measured-vs-fixed tradeoff: the
+// fixed widths keep the tap targets testable without a font).
+const CAD_HEADER_H: f64 = 36.0;
+const CAD_HEADER_INSET: f64 = 12.0;
+const CAD_VIEWPORT_TOP: f64 = 35.0;
+const CAD_ACTION_GAP: f64 = 8.0;
+const CAD_BUTTON_H: f64 = 28.0;
+const CAD_CLOSE_W: f64 = 88.0;
+const CAD_SAVE_W: f64 = 88.0;
+/// The disabled Save's surface-disabled wash (React's
+/// `disabled:bg-surface-disabled`): the muted gray at half alpha over the
+/// white header, with the border transparent (the disabled outline's own
+/// override) and the muted text (text-disabled).
+const COLOR_SAVE_DISABLED_WASH: Rgba = Rgba(163, 163, 154, 128);
+
+/// The CAD pane's shared layout (the paint and the tap hit-testing's one
+/// source): the full-bleed panel rect, the Save affordance when canSave
+/// grants, and the Close control.
+struct CadLayout {
+    panel: (f64, f64, f64, f64),
+    save: Option<(f64, f64, f64, f64)>,
+    close: (f64, f64, f64, f64),
+}
+
 /// One stacked page card in frame coordinates: (page, x, y, width,
 /// height), scroll-applied.
 type PdfCards = Vec<(u64, f64, f64, f64, f64)>;
@@ -2039,6 +2073,16 @@ pub struct AppInteractions {
     drive_rename_committed: Option<(String, String)>,
     pdf_request: Option<PdfRequest>,
     pdf_seq: u64,
+    /// CAD viewers parity: the pending drawing request (the pdfRequest
+    /// seq pattern) and the open drawing pane's data (None until a
+    /// file-info adopt names one).
+    cad_request: Option<CadRequest>,
+    cad_seq: u64,
+    cad: Option<CadDocument>,
+    /// The file whose file-info resolved with NO version id (the lane's
+    /// not-ready adopt): the file page paints React's not-ready copy for
+    /// it until the same file's adopt names a version.
+    cad_not_ready: Option<String>,
     /// Round 8: the pinned section's rows (listPins — session pins only
     /// while the compile has no project-row region).
     pins: Vec<PinRow>,
@@ -2996,6 +3040,32 @@ impl AppInteractions {
                     } else {
                         format!("select-workflow-row:{index}")
                     };
+                }
+            }
+        }
+        // CAD viewers parity: the open drawing pane owns the area it
+        // covers (the pdf pane's rule) — the Close control closes (the
+        // pane's own exit), the disabled Save executes nothing (React's
+        // disabled button), and every other covered tap is swallowed.
+        // Outside the pane (the desktop sidebar) the shell's own
+        // controls keep working, like the React split view.
+        if self.cad.as_ref().is_some_and(|cad| cad.open) {
+            if let Some(layout) = self.cad_layout() {
+                let (px, py, pw, ph) = layout.panel;
+                if x >= px && x <= px + pw && y >= py && y <= py + ph {
+                    let hits = |rect: (f64, f64, f64, f64)| {
+                        let (rx, ry, rw, rh) = rect;
+                        x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+                    };
+                    if hits(layout.close) {
+                        return self.close_cad();
+                    }
+                    if let Some(save) = layout.save {
+                        if hits(save) {
+                            return self.outcome(0);
+                        }
+                    }
+                    return self.outcome(0);
                 }
             }
         }
@@ -6310,6 +6380,34 @@ impl AppInteractions {
                 }),
                 None => Value::Null,
             },
+            // CAD viewers parity: the pending drawing request (the
+            // pdfRequest seq pattern; the bridge dedups on fileId:seq and
+            // a failed fetch leaves it published) and the open drawing
+            // pane's data (None until a file-info adopt names one).
+            "cadRequest": match &self.cad_request {
+                Some(request) => json!({
+                    "fileId": request.file_id,
+                    "seq": request.seq,
+                }),
+                None => Value::Null,
+            },
+            "cad": self.cad.as_ref().map(|cad| {
+                json!({
+                    "fileId": cad.file_id,
+                    "fileName": cad.file_name,
+                    "fileVersionId": cad.file_version_id,
+                    "open": cad.open,
+                    "phase": cad.phase.as_str(),
+                    "canSave": cad.can_save,
+                    "preview": cad.preview.as_ref().map(|preview| {
+                        json!({
+                            "assetId": preview.asset_id,
+                            "width": preview.width,
+                            "height": preview.height,
+                        })
+                    }),
+                })
+            }),
             // Drive slice 2: the open drive row menu (the file id + the
             // gated option rects, the harness's click targets).
             "driveRowMenu": match &self.drive_row_menu {
@@ -6981,6 +7079,87 @@ impl AppInteractions {
     pub fn close_pdf(&mut self) -> TapOutcome {
         if self.close_pdf_core() {
             self.last_action = "pdf-close".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Request the drawing pane (the CAD lane's producer contract): the
+    /// request publishes as `cadRequest` {fileId, seq} — the pdfRequest
+    /// seq pattern, never touching lastAction, erroring only on a blank
+    /// file id. Returns the request's seq.
+    pub fn request_cad(&mut self, file_id: String) -> Result<u32, JsValue> {
+        self.request_cad_core(&file_id)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Open (or refresh) the CAD drawing slot from the file-info lane
+    /// (`GET /api/file-info?fileId=…`): the version id the source lane
+    /// keys on and the name the chrome paints. The adopt IS the open
+    /// intent; a new version clears the bound preview. Returns 1 when
+    /// the document changed, 0 when identical.
+    pub fn apply_cad_info(&mut self, file_id: String, info_json: String) -> Result<u32, JsValue> {
+        self.apply_cad_info_core(&file_id, &info_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt one source-lane outcome for the open drawing (React's
+    /// DwgFreeViewer load states): `ready` (a presigned source url
+    /// resolved), `unavailable` (the action returned null), `error` (the
+    /// action threw). A response for a version other than the open
+    /// document's is a stale race and errors.
+    pub fn apply_cad_source(
+        &mut self,
+        file_version_id: String,
+        status: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_cad_source_core(&file_version_id, &status)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the drawing's save gate (the bridge's getCadCanSave lane):
+    /// keyed to the open file; another file's read is a stale race.
+    pub fn apply_cad_can_save(&mut self, file_id: String, allowed: bool) -> Result<u32, JsValue> {
+        self.apply_cad_can_save_core(&file_id, allowed)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt a versionless file-info resolution (the bridge's drawing
+    /// lane: the file React's mount would read `latestFileVersionId`
+    /// from carried none): the file page paints React's not-ready copy
+    /// ("This file is not ready to view yet") for this file until the
+    /// same file's file-info adopt names a version. No pane opens —
+    /// React mounts no viewer here — and the pending drawing request
+    /// the resolution answered is fulfilled. Returns 1 when the marker
+    /// changed, 0 when the file was already marked.
+    pub fn apply_cad_not_ready(&mut self, file_id: String) -> Result<u32, JsValue> {
+        self.apply_cad_not_ready_core(&file_id)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Bind one decoded preview raster (the bridge's asset-table entry)
+    /// to the open drawing: the paint emits the asset's image node,
+    /// aspect-fit into the viewport, and the loading label yields. A
+    /// bind for another version is a stale race and errors.
+    pub fn bind_cad_preview(
+        &mut self,
+        file_version_id: String,
+        asset_id: String,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, JsValue> {
+        self.bind_cad_preview_core(&file_version_id, &asset_id, width, height)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Close the open drawing pane (the pane's Close affordance, and the
+    /// shell's navigation paths as they land). The document's DATA stays
+    /// published (open=false) so a producer re-open shows the already
+    /// bound preview — never a blank slate.
+    pub fn close_cad(&mut self) -> TapOutcome {
+        if self.close_cad_core() {
+            self.last_action = "cad-close".to_string();
             self.outcome(1)
         } else {
             self.outcome(0)
@@ -8084,8 +8263,12 @@ impl AppInteractions {
         // pass, so no shape can mask covered text). The sidebar keeps its
         // chrome and rows beside the panel, like the React split view.
         let pdf_screen_open = self.pdf.as_ref().is_some_and(|pdf| pdf.open);
+        // CAD viewers parity: the drawing pane masks like the pdf pane
+        // (the clear-before-paint rule covers both panes — one pane is
+        // open at a time, the destinations-exclusive lifecycle).
+        let cad_screen_open = self.cad.as_ref().is_some_and(|cad| cad.open);
         for node in document.frame.nodes.iter() {
-            if pdf_screen_open && !matches!(node, SceneNode::Clear { .. }) {
+            if (pdf_screen_open || cad_screen_open) && !matches!(node, SceneNode::Clear { .. }) {
                 if self.spec.sidebar_width == 0.0 {
                     continue;
                 }
@@ -8392,6 +8575,10 @@ impl AppInteractions {
             share_invite_committed: None,
             pdf_request: None,
             pdf_seq: 0,
+            cad_request: None,
+            cad_seq: 0,
+            cad: None,
+            cad_not_ready: None,
             pins: Vec::new(),
             pins_shown: PINS_PAGE_SIZE,
             footer_more_rect: None,
@@ -8798,6 +8985,56 @@ impl AppInteractions {
         results_json: &str,
     ) -> Result<u32, String> {
         self.apply_render_pages_core(file_version_id, results_json)
+    }
+
+    /// The cad request with plain error text, for the native tests.
+    pub fn request_cad_native(&mut self, file_id: &str) -> Result<u32, String> {
+        self.request_cad_core(file_id)
+    }
+
+    /// The cad file-info parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_cad_info_native(&mut self, file_id: &str, info_json: &str) -> Result<u32, String> {
+        self.apply_cad_info_core(file_id, info_json)
+    }
+
+    /// The cad source adopt with plain error text, for the native tests.
+    pub fn apply_cad_source_native(
+        &mut self,
+        file_version_id: &str,
+        status: &str,
+    ) -> Result<u32, String> {
+        self.apply_cad_source_core(file_version_id, status)
+    }
+
+    /// The cad canSave adopt with plain error text, for the native tests.
+    pub fn apply_cad_can_save_native(
+        &mut self,
+        file_id: &str,
+        allowed: bool,
+    ) -> Result<u32, String> {
+        self.apply_cad_can_save_core(file_id, allowed)
+    }
+
+    /// The cad not-ready adopt with plain error text, for the native tests.
+    pub fn apply_cad_not_ready_native(&mut self, file_id: &str) -> Result<u32, String> {
+        self.apply_cad_not_ready_core(file_id)
+    }
+
+    /// The cad preview bind with plain error text, for the native tests.
+    pub fn bind_cad_preview_native(
+        &mut self,
+        file_version_id: &str,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, String> {
+        self.bind_cad_preview_core(file_version_id, asset_id, width, height)
+    }
+
+    /// The cad close with a plain boolean, for the native tests.
+    pub fn close_cad_native(&mut self) -> bool {
+        self.close_cad_core()
     }
 
     /// The project detail parse with plain error text, for the native
@@ -10498,11 +10735,16 @@ impl AppInteractions {
             // same rule the fresh-scan adopt applies to stale
             // selections). A landing document also FULFILLS whatever
             // producer request was pending (the fetch pipeline it
-            // triggered is done).
+            // triggered is done) and closes the cad drawing pane — one
+            // file page carries one file area (the destinations-exclusive
+            // lifecycle; React mounts the current file's viewer).
             self.menu = None;
             self.row_menu = None;
             self.search_dialog = None;
             self.pdf_request = None;
+            if let Some(cad) = &mut self.cad {
+                cad.open = false;
+            }
             self.pdf = Some(next);
         }
         Ok(if changed { 1 } else { 0 })
@@ -10630,6 +10872,214 @@ impl AppInteractions {
         }
     }
 
+    // ── CAD viewers parity: the drawing pane's cores ────────────────────
+
+    /// The portable core behind `request_cad` (String errors). The
+    /// pdfRequest seq pattern: the seq is the state's monotonic counter,
+    /// deliberately NOT a selection key, so a re-tap of the same file
+    /// after a close retriggers the fetch. Never touches lastAction.
+    fn request_cad_core(&mut self, file_id: &str) -> Result<u32, String> {
+        let id = file_id.trim();
+        if id.is_empty() {
+            return Err("cad request needs a file id".to_string());
+        }
+        self.cad_seq += 1;
+        self.cad_request = Some(CadRequest {
+            file_id: id.to_string(),
+            seq: self.cad_seq,
+        });
+        Ok(self.cad_seq as u32)
+    }
+
+    /// The portable core behind `apply_cad_info` (String errors): the
+    /// file-info adopt IS the open intent (the pdf lane's rule). A new
+    /// version clears the bound preview (its raster belongs to the old
+    /// drawing); re-adopting the SAME version keeps it (the preview is
+    /// the cache the re-open shows).
+    fn apply_cad_info_core(&mut self, file_id: &str, info_json: &str) -> Result<u32, String> {
+        let parsed = parse_file_info(file_id, info_json)?;
+        // The file the not-ready marker named now has a version: the
+        // marker's whole premise is gone.
+        if self.cad_not_ready.as_deref() == Some(parsed.file_id.as_str()) {
+            self.cad_not_ready = None;
+        }
+        let same_document = matches!(
+            &self.cad,
+            Some(existing)
+                if existing.file_id == parsed.file_id
+                    && existing.file_version_id == parsed.file_version_id
+        );
+        let preview_kept = if same_document {
+            self.cad.as_ref().expect("checked above").preview.clone()
+        } else {
+            None
+        };
+        let next = CadDocument {
+            file_id: parsed.file_id,
+            file_name: parsed.file_name,
+            file_version_id: parsed.file_version_id,
+            open: true,
+            phase: CadPhase::Loading,
+            can_save: None,
+            preview: preview_kept,
+        };
+        let changed = match &self.cad {
+            Some(existing) => {
+                existing.file_id != next.file_id
+                    || existing.file_name != next.file_name
+                    || existing.file_version_id != next.file_version_id
+                    || !existing.open
+            }
+            None => true,
+        };
+        if changed {
+            // The surface switched: open menus and the chat's search
+            // dialog are the previous surface's transient state (the pdf
+            // adopt's rule). A landing document also FULFILLS whatever
+            // producer request was pending (the fetch pipeline it
+            // triggered is done) and closes the pdf pane — one file page
+            // carries one file area (the destinations-exclusive
+            // lifecycle; React mounts the current file's viewer).
+            self.menu = None;
+            self.row_menu = None;
+            self.search_dialog = None;
+            self.cad_request = None;
+            if let Some(pdf) = &mut self.pdf {
+                pdf.open = false;
+            }
+            self.cad = Some(next);
+        }
+        Ok(if changed { 1 } else { 0 })
+    }
+
+    /// The portable core behind `apply_cad_source` (String errors): the
+    /// source response carries React's DwgFreeViewer load state — a
+    /// presigned url resolved (`ready`), a null one (`unavailable`), a
+    /// thrown fetch (`error`). Keyed to the open document's version: a
+    /// response for another version is a stale race and errors.
+    fn apply_cad_source_core(
+        &mut self,
+        file_version_id: &str,
+        status: &str,
+    ) -> Result<u32, String> {
+        let document = self
+            .cad
+            .as_mut()
+            .ok_or_else(|| "a cad source response arrived with no open cad document".to_string())?;
+        if document.file_version_id != file_version_id.trim() {
+            return Err(format!(
+                "the cad source response is for a different file version (open {}, response {})",
+                document.file_version_id,
+                file_version_id.trim()
+            ));
+        }
+        let phase = match status.trim() {
+            "ready" => CadPhase::Ready,
+            "unavailable" => CadPhase::Unavailable,
+            "error" => CadPhase::Error,
+            other => return Err(format!("unknown cad source status: {other}")),
+        };
+        if document.phase == phase {
+            return Ok(0);
+        }
+        document.phase = phase;
+        Ok(1)
+    }
+
+    /// The portable core behind `apply_cad_can_save` (String errors): the
+    /// read keys to the open file (getCadCanSaveAction is fileId-shaped);
+    /// another file's read is a stale race and errors.
+    fn apply_cad_can_save_core(&mut self, file_id: &str, allowed: bool) -> Result<u32, String> {
+        let document = self
+            .cad
+            .as_mut()
+            .ok_or_else(|| "a cad canSave read arrived with no open cad document".to_string())?;
+        if document.file_id != file_id.trim() {
+            return Err(format!(
+                "the cad canSave read is for a different file (open {}, read {})",
+                document.file_id,
+                file_id.trim()
+            ));
+        }
+        if document.can_save == Some(allowed) {
+            return Ok(0);
+        }
+        document.can_save = Some(allowed);
+        Ok(1)
+    }
+
+    /// The portable core behind `apply_cad_not_ready` (String errors):
+    /// the marker is file-id-keyed; a blank id is a protocol error like
+    /// the request's own rule. The pending drawing request the
+    /// resolution answered is fulfilled (the landing adopt's rule); the
+    /// document slot is untouched (React mounts no viewer here).
+    fn apply_cad_not_ready_core(&mut self, file_id: &str) -> Result<u32, String> {
+        let file_id = file_id.trim();
+        if file_id.is_empty() {
+            return Err("a cad not-ready adopt requires the file id it resolved".to_string());
+        }
+        if self.cad_not_ready.as_deref() == Some(file_id) {
+            return Ok(0);
+        }
+        self.cad_not_ready = Some(file_id.to_string());
+        self.cad_request = None;
+        Ok(1)
+    }
+
+    /// The portable core behind `bind_cad_preview` (String errors): the
+    /// pdf bind's guards — a non-blank asset id, positive finite decoded
+    /// dimensions, and the open document's version key. A rebind
+    /// replaces the raster (a decode retry's own asset).
+    fn bind_cad_preview_core(
+        &mut self,
+        file_version_id: &str,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, String> {
+        let asset_id = asset_id.trim();
+        if asset_id.is_empty() {
+            return Err("a preview bind requires its asset id".to_string());
+        }
+        if !(width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0) {
+            return Err("a preview bind requires positive finite dimensions".to_string());
+        }
+        let document = self
+            .cad
+            .as_mut()
+            .ok_or_else(|| "a preview bind arrived with no open cad document".to_string())?;
+        if document.file_version_id != file_version_id.trim() {
+            return Err(format!(
+                "a preview bind is for a different file version (open {}, bind {})",
+                document.file_version_id,
+                file_version_id.trim()
+            ));
+        }
+        let preview = CadPreview {
+            asset_id: asset_id.to_string(),
+            width,
+            height,
+        };
+        if document.preview.as_ref() == Some(&preview) {
+            return Ok(0);
+        }
+        document.preview = Some(preview);
+        Ok(1)
+    }
+
+    /// The portable core behind `close_cad` (a plain boolean). The
+    /// document's DATA stays published (the pdf lane's render-cache
+    /// rule) so a producer re-open shows the already bound preview.
+    fn close_cad_core(&mut self) -> bool {
+        match &mut self.cad {
+            Some(cad) if cad.open => {
+                cad.open = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The open pane's full-bleed panel rect (the geometry that needs no
     /// measurement): desktop takes the main column beside the sidebar
     /// (the React split view), mobile the whole frame.
@@ -10648,6 +11098,67 @@ impl AppInteractions {
             )
         } else {
             (0.0, 0.0, frame_w, frame_h)
+        })
+    }
+
+    /// The open drawing pane's full-bleed panel rect (the pdf lane's
+    /// geometry, read off the cad document).
+    fn cad_panel_rect(&self) -> Option<(f64, f64, f64, f64)> {
+        let cad = self.cad.as_ref()?;
+        if !cad.open {
+            return None;
+        }
+        let (frame_w, frame_h) = (self.spec.width, self.spec.height);
+        Some(if self.spec.sidebar_width > 0.0 {
+            (
+                self.spec.sidebar_width,
+                0.0,
+                frame_w - self.spec.sidebar_width,
+                frame_h,
+            )
+        } else {
+            (0.0, 0.0, frame_w, frame_h)
+        })
+    }
+
+    /// The open drawing pane's shared layout (the paint and the tap
+    /// hit-testing's one source): the full-bleed panel rect and the
+    /// header's action rects — the canSave-gated Save (the React xs
+    /// button, the row's rightmost action like React's headerActions)
+    /// and the Close control left of it (the tab strip's X side), 8px
+    /// apart (the pdf lane's action gap).
+    fn cad_layout(&self) -> Option<CadLayout> {
+        let (panel_x, panel_y, panel_w, panel_h) = self.cad_panel_rect()?;
+        let _ = panel_h;
+        let save_granted = self
+            .cad
+            .as_ref()
+            .is_some_and(|cad| cad.can_save == Some(true));
+        let action_y = panel_y + (CAD_HEADER_H - CAD_BUTTON_H) / 2.0;
+        let save = if save_granted {
+            Some((
+                panel_x + panel_w - CAD_HEADER_INSET - CAD_SAVE_W,
+                action_y,
+                CAD_SAVE_W,
+                CAD_BUTTON_H,
+            ))
+        } else {
+            None
+        };
+        let close_right_edge = match &save {
+            Some(save) => save.0 - CAD_ACTION_GAP,
+            None => panel_x + panel_w - CAD_HEADER_INSET,
+        };
+        let close = (
+            close_right_edge - CAD_CLOSE_W,
+            action_y,
+            CAD_CLOSE_W,
+            CAD_BUTTON_H,
+        );
+        Some(CadLayout {
+            panel: (panel_x, panel_y, panel_w, panel_h),
+            save,
+            close,
         })
     }
 
@@ -12676,21 +13187,27 @@ impl AppInteractions {
     /// default — and the fetch trigger carries the uploads slug for the
     /// bridge's resolve lane.
     /// The OPEN dispatch's viewer entry (the PDF lane's producer notes):
-    /// a PDF-like file's open fires request_pdf ONCE per open (the seq
-    /// models open→Close→re-open — every open bumps it), the surface
-    /// never throwing on a valid id; a non-PDF id would fetch file-info
-    /// and fail at render-pages, so only application/pdf dispatches —
-    /// React's viewer routing matched.
+    /// a viewer-mountable file's open fires its request ONCE per open
+    /// (the seq models open→Close→re-open — every open bumps it), the
+    /// surface never throwing on a valid id; a non-viewable id would
+    /// fetch file-info and fail at the viewer lane, so only the mimes
+    /// React's own viewer routing matches dispatch: application/pdf the
+    /// PDF lane, CAD mimes (`application/acad`, `image/vnd.dxf` —
+    /// React's mimeInfo isCad) the CAD drawing lane.
     fn dispatch_viewer_entry(&mut self, entry: &DriveRow) {
-        let is_pdf = entry
+        let mime = entry
             .mime_type
             .as_deref()
-            .map(|mime| mime.trim().eq_ignore_ascii_case("application/pdf"))
-            .unwrap_or(false);
-        if !is_pdf {
-            return;
+            .map(|mime| mime.trim().to_ascii_lowercase());
+        match mime.as_deref() {
+            Some("application/pdf") => {
+                let _ = self.request_pdf_core(&entry.id);
+            }
+            Some("application/acad") | Some("image/vnd.dxf") => {
+                let _ = self.request_cad_core(&entry.id);
+            }
+            _ => {}
         }
-        let _ = self.request_pdf_core(&entry.id);
     }
 
     /// Open one search hit (React's suggestion selection): a file opens
@@ -13443,22 +13960,22 @@ impl AppInteractions {
                             return;
                         }
                         // Drive slice 1: the file page's rows answer the
-                        // viewer entry's tap — the PDF lane's producer call
-                        // (request_pdf publishes pdfRequest and never touches
-                        // lastAction; the entry keeps the drive area's own
-                        // observable). The field rows and the slots beyond
-                        // the painted rows are dead.
+                        // viewer entry's tap — the mime-matched viewer
+                        // request (request_pdf/request_cad publish their
+                        // request keys and never touch lastAction; the
+                        // entry keeps the drive area's own observable).
+                        // The field rows and the slots beyond the painted
+                        // rows are dead.
                         if self.drive_screen && self.drive_file.is_some() {
                             let rows = self.drive_file_page_rows();
                             if let Some(text) = rows.get(row as usize) {
                                 if text == DRIVE_VIEWER_ENTRY_LABEL {
-                                    let file_id = self
-                                        .drive_file
-                                        .as_ref()
-                                        .map(|file| file.id.clone())
-                                        .unwrap_or_default();
-                                    self.last_action = format!("drive-viewer-entry:{file_id}");
-                                    let _ = self.request_pdf_core(&file_id);
+                                    let file = self.drive_file.clone();
+                                    if let Some(file) = file {
+                                        self.last_action =
+                                            format!("drive-viewer-entry:{}", file.id);
+                                        self.dispatch_viewer_entry(&file);
+                                    }
                                 }
                             }
                             return;
@@ -15417,6 +15934,12 @@ impl AppInteractions {
         if !mime_is_context_ready(category) {
             return vec!["This file is not ready to view yet".to_string()];
         }
+        // The viewer lane's versionless resolution (the CAD lane's
+        // not-ready adopt): React's mount else-branch — the file area
+        // carries the copy alone, no viewer affordance.
+        if self.cad_not_ready.as_deref() == Some(file.id.as_str()) {
+            return vec!["This file is not ready to view yet".to_string()];
+        }
         let mut rows = vec![drive_mime_type_name(
             file.mime_type.as_deref().unwrap_or(""),
         )];
@@ -15531,6 +16054,187 @@ impl AppInteractions {
 
     fn overlay_nodes(&mut self) -> Vec<SceneNode> {
         let mut nodes: Vec<SceneNode> = Vec::new();
+
+        // CAD viewers parity: the open drawing pane replaces the chat
+        // overlays wholesale (the pdf pane's rule — the pane is the
+        // surface now, and the chat's transient overlays return when the
+        // pane closes). Painted before the pdf pane so the two never
+        // interleave when both carry data: the pdf pane owns the frame
+        // whenever it is open (the destinations-exclusive lifecycle keeps
+        // one pane open).
+        if let Some(layout) = self.cad_layout() {
+            let cad = self
+                .cad
+                .as_ref()
+                .expect("layout implies the document")
+                .clone();
+            let (px, py, pw, ph) = layout.panel;
+            // The pane surface: the React FileViewerContainer's own
+            // bg-background — full-bleed, square corners, no floating
+            // shadow (the pane docks; it does not float).
+            nodes.push(SceneNode::Rect {
+                x: px,
+                y: py,
+                width: pw,
+                height: ph,
+                color_rgba: COLOR_WHITE,
+                z_index: Z_OVERLAY,
+            });
+            // The header band's border-b (the React header's own border).
+            nodes.push(SceneNode::Rect {
+                x: px,
+                y: py + CAD_HEADER_H,
+                width: pw,
+                height: 1.0,
+                color_rgba: COLOR_BORDER,
+                z_index: Z_OVERLAY + 1,
+            });
+            // The name: the React header's text-xs label at the left,
+            // truncating before the actions.
+            let name_max =
+                (layout.close.0 - CAD_ACTION_GAP) - (px + CAD_HEADER_INSET) - CAD_HEADER_INSET;
+            nodes.push(text_node(
+                cad.file_name.as_deref().unwrap_or("Drawing"),
+                px + CAD_HEADER_INSET,
+                py + (CAD_HEADER_H - 17.0) / 2.0,
+                12.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 4,
+                Some(name_max),
+            ));
+            // The actions at the right: the canSave-gated Save in React's
+            // clean disabled state (the shell cannot edit the drawing, so
+            // dirty stays false — the outline variant's disabled look:
+            // the surface-disabled wash, the transparent border, the
+            // text-disabled label), then the Close control left of it.
+            if let Some(save) = layout.save {
+                let (bx, by, bw, bh) = save;
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    6.0,
+                    COLOR_SAVE_DISABLED_WASH,
+                    COLOR_SAVE_DISABLED_WASH,
+                    0.0,
+                    Z_OVERLAY + 3,
+                ));
+                nodes.push(centered_text(
+                    "Save",
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    14.0,
+                    COLOR_MUTED,
+                    Z_OVERLAY + 4,
+                ));
+            }
+            {
+                let (bx, by, bw, bh) = layout.close;
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 3,
+                ));
+                nodes.push(centered_text(
+                    "Close",
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 4,
+                ));
+            }
+            // The viewport: bg-background (the pane's white), px-0 with
+            // the pt-[35px] top inset — the DwgFreeViewer's own
+            // viewportClassName. The phase paints the content.
+            let viewport = (px, py + CAD_VIEWPORT_TOP, pw, ph - CAD_VIEWPORT_TOP);
+            match cad.phase {
+                CadPhase::Loading => {
+                    // React's FileViewerLoading covers the viewport with
+                    // the drafting-sheet loader and its text-sm muted
+                    // shimmer label; the shell paints the label (the
+                    // brandmark/scan animation is the icon-asset lane's
+                    // gap, documented like the other glyph deviations).
+                    let (vx, vy, vw, vh) = viewport;
+                    nodes.push(centered_text(
+                        "Loading drawing…",
+                        vx,
+                        vy,
+                        vw,
+                        vh,
+                        14.0,
+                        COLOR_MUTED,
+                        Z_OVERLAY + 5,
+                    ));
+                }
+                CadPhase::Ready => {
+                    // The drawing's own embedded preview, aspect-fit and
+                    // centered in the viewport (the pdf rasters' fit
+                    // rule). A ready pane without a preview paints the
+                    // empty viewport (the DXF case — reported).
+                    if let Some(preview) = &cad.preview {
+                        let (vx, vy, vw, vh) = viewport;
+                        let scale = (vw / preview.width).min(vh / preview.height);
+                        let (dw, dh) = (preview.width * scale, preview.height * scale);
+                        nodes.push(SceneNode::Image {
+                            image_id: preview.asset_id.clone(),
+                            x: vx + (vw - dw) / 2.0,
+                            y: vy + (vh - dh) / 2.0,
+                            width: dw,
+                            height: dh,
+                            z_index: Z_OVERLAY + 4,
+                        });
+                    }
+                }
+                CadPhase::Unavailable | CadPhase::Error => {
+                    // React's load-state copy: the centered max-w-md
+                    // block — the WarningCircle duotone, the unavailable
+                    // headline, the state's own sub copy (space-y-3).
+                    // The shell paints the text pair centered (the icon
+                    // is the documented glyph gap; without it the pair
+                    // centers as one block).
+                    let (vx, vy, vw, vh) = viewport;
+                    let sub = match cad.phase {
+                        CadPhase::Unavailable => "Could not load this drawing for viewing.",
+                        _ => "An unexpected error stopped us from opening this DWG.",
+                    };
+                    let block_h = 20.0 + 12.0 + 20.0;
+                    let block_top = vy + (vh - block_h) / 2.0;
+                    nodes.push(centered_text(
+                        "This drawing is unavailable",
+                        vx,
+                        block_top,
+                        vw,
+                        20.0,
+                        14.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 5,
+                    ));
+                    nodes.push(centered_text(
+                        sub,
+                        vx,
+                        block_top + 32.0,
+                        vw,
+                        20.0,
+                        14.0,
+                        COLOR_MUTED,
+                        Z_OVERLAY + 5,
+                    ));
+                }
+            }
+            return nodes;
+        }
 
         // PDF phase 3 (Lane A): the open pages panel replaces the chat
         // overlays wholesale — the panel is the surface now, and the
@@ -26217,6 +26921,62 @@ struct DriveNav {
 /// the file id and the state's monotonic counter. Not a selection key: a
 /// re-tap of the same file after a close bumps the seq and retriggers.
 struct PdfRequest {
+    file_id: String,
+    seq: u64,
+}
+
+// ── CAD viewers parity: the drawing pane's data layer ───────────────────────
+// React mounts the DwgViewer for a CAD file's page (file-explorer-view.tsx:
+// kind file + mimeInfo.isCad + latestFileVersionId). The shell cannot run
+// the mlightcad embed (the React viewer's own canvas), so the pane paints
+// the drawing's OWN embedded preview image, parsed from the raw source
+// bytes the React viewer's source lane serves. The phase enum is React's
+// DwgFreeViewer load state; "loading" until a source adopt lands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CadPhase {
+    Loading,
+    Ready,
+    Unavailable,
+    Error,
+}
+
+impl CadPhase {
+    fn as_str(self) -> &'static str {
+        match self {
+            CadPhase::Loading => "loading",
+            CadPhase::Ready => "ready",
+            CadPhase::Unavailable => "unavailable",
+            CadPhase::Error => "error",
+        }
+    }
+}
+
+/// One decoded preview raster bound to the open drawing: the asset-table
+/// entry and the decoded dimensions (the paint aspect-fits with them).
+#[derive(Clone, PartialEq)]
+struct CadPreview {
+    asset_id: String,
+    width: f64,
+    height: f64,
+}
+
+/// The open CAD drawing — the file the Drive surface named (fileId), the
+/// version the source lane keyed on, and the load phase. `open` is the
+/// data-driven surface state (the tag-detail pattern: the producer decides
+/// what to view; the data decides when the surface appears).
+#[derive(Clone)]
+struct CadDocument {
+    file_id: String,
+    file_name: Option<String>,
+    file_version_id: String,
+    open: bool,
+    phase: CadPhase,
+    can_save: Option<bool>,
+    preview: Option<CadPreview>,
+}
+
+/// The pending drawing request (the pdfRequest seq pattern).
+struct CadRequest {
     file_id: String,
     seq: u64,
 }

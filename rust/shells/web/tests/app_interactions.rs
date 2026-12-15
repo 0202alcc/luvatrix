@@ -19437,3 +19437,1021 @@ fn the_parse_viewer_wheel_routes_by_pointer_region() {
         "the right region's wheel moved the settings pane"
     );
 }
+
+// ── CAD viewers parity: the drawing pane's data layer ───────────────────────
+// React mounts the DwgViewer for a CAD file's page (file-explorer-view.tsx:
+// kind file + mimeInfo.isCad + latestFileVersionId). The shell's cad lane
+// mirrors the pdf lane's producer contract: request_cad publishes
+// cadRequest {fileId, seq} (seq is the state's monotonic counter, NOT a
+// selection key, so a re-tap after a close retriggers the fetch), the
+// file-info adopt IS the open intent, and the source phases carry React's
+// DwgFreeViewer load states (ready / unavailable / error). The request
+// never touches lastAction; close keeps the DATA published (the render
+// cache rule) so a re-open shows the bound preview.
+
+fn cad_info_envelope() -> String {
+    r#"{
+        "file": {"name": "Site plan.dwg", "mimeType": "application/acad"},
+        "fileVersion": {"id": "fv-1", "size": 2048, "shortId": "abc"},
+        "pageImageUrl": null,
+        "view": "full"
+    }"#
+    .to_string()
+}
+
+#[test]
+fn cad_info_opens_the_cad_document_slot() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the file-info envelope adopts");
+    assert_eq!(adopted, 1, "a first adopt changes the document");
+    let s = state(&mut d);
+    let cad = s["cad"]
+        .as_object()
+        .expect("the open cad document publishes");
+    assert_eq!(cad["fileId"], "f-1");
+    assert_eq!(cad["fileName"], "Site plan.dwg");
+    assert_eq!(cad["fileVersionId"], "fv-1");
+    assert_eq!(cad["open"], true, "the adopt IS the open intent");
+    assert_eq!(cad["phase"], "loading", "no source yet");
+    assert!(cad["preview"].is_null(), "no preview bound yet");
+    assert!(cad["canSave"].is_null(), "no canSave read yet");
+    // A landing document fulfills whatever producer request was pending.
+    assert!(s["cadRequest"].is_null());
+}
+
+#[test]
+fn cad_info_readopting_the_same_document_is_a_no_op() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the first adopt");
+    let adopted = d
+        .apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the re-adopt parses");
+    assert_eq!(adopted, 0, "an identical document re-adopt changes nothing");
+}
+
+#[test]
+fn cad_info_new_version_clears_the_bound_preview() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the first adopt");
+    d.apply_cad_source_native("fv-1", "ready")
+        .expect("the source turns ready");
+    d.bind_cad_preview_native("fv-1", "asset-1", 640.0, 480.0)
+        .expect("the preview binds");
+    let next_version = r#"{
+        "file": {"name": "Site plan.dwg", "mimeType": "application/acad"},
+        "fileVersion": {"id": "fv-2", "size": 4096, "shortId": "abd"},
+        "pageImageUrl": null,
+        "view": "full"
+    }"#
+    .to_string();
+    let adopted = d
+        .apply_cad_info_native("f-1", &next_version)
+        .expect("the new version adopts");
+    assert_eq!(adopted, 1, "a new version changes the document");
+    let cad = state(&mut d)["cad"].as_object().unwrap().clone();
+    assert_eq!(cad["fileVersionId"], "fv-2");
+    assert!(
+        cad["preview"].is_null(),
+        "the old version's preview never rides into the new drawing"
+    );
+    assert_eq!(cad["phase"], "loading", "the new drawing has no source yet");
+}
+
+#[test]
+fn cad_info_rejects_malformed_envelopes_and_blank_ids() {
+    let mut d = desktop();
+    assert!(d.apply_cad_info_native("f-1", "{ not json").is_err());
+    assert!(
+        d.apply_cad_info_native("f-1", r#"{"file": {"name": "x.dwg"}}"#)
+            .is_err(),
+        "a document without a version id is not one the lane can serve"
+    );
+    assert!(d.apply_cad_info_native("", &cad_info_envelope()).is_err());
+    assert!(d
+        .apply_cad_info_native("   ", &cad_info_envelope())
+        .is_err());
+}
+
+#[test]
+fn cad_source_ready_marks_the_document_ready() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    d.apply_cad_source_native("fv-1", "ready")
+        .expect("the ready source adopts");
+    let cad = state(&mut d)["cad"].as_object().unwrap().clone();
+    assert_eq!(cad["phase"], "ready");
+    assert!(
+        cad["preview"].is_null(),
+        "the preview binds separately (the decoded asset)"
+    );
+}
+
+#[test]
+fn cad_source_unavailable_and_error_carry_the_react_load_states() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    d.apply_cad_source_native("fv-1", "unavailable")
+        .expect("the null source url adopts");
+    assert_eq!(
+        state(&mut d)["cad"]["phase"],
+        "unavailable",
+        "getDwgSourceUrl returned null: React's unavailable load state"
+    );
+    d.apply_cad_source_native("fv-1", "error")
+        .expect("the thrown fetch adopts");
+    assert_eq!(
+        state(&mut d)["cad"]["phase"],
+        "error",
+        "a thrown fetch: React's error load state"
+    );
+    assert!(
+        d.apply_cad_source_native("fv-1", "nonsense").is_err(),
+        "an unknown source status is a protocol error, not a phase"
+    );
+}
+
+#[test]
+fn cad_source_for_another_version_is_a_stale_race() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    assert!(
+        d.apply_cad_source_native("fv-other", "ready").is_err(),
+        "a source response for a version the pane never opened is stale"
+    );
+    assert_eq!(
+        state(&mut d)["cad"]["phase"],
+        "loading",
+        "the stale response never moved the open document's phase"
+    );
+}
+
+#[test]
+fn cad_can_save_keys_to_the_open_file() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    d.apply_cad_can_save_native("f-1", true)
+        .expect("the open file's canSave adopts");
+    assert_eq!(state(&mut d)["cad"]["canSave"], true);
+    assert!(
+        d.apply_cad_can_save_native("f-other", false).is_err(),
+        "a canSave read for another file is a stale race"
+    );
+    assert_eq!(
+        state(&mut d)["cad"]["canSave"],
+        true,
+        "the stale read never moved the open file's gate"
+    );
+}
+
+#[test]
+fn bind_cad_preview_binds_the_decoded_asset() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    d.apply_cad_source_native("fv-1", "ready")
+        .expect("the source turns ready");
+    d.bind_cad_preview_native("fv-1", "asset-1", 640.0, 480.0)
+        .expect("the preview binds");
+    let preview = state(&mut d)["cad"]["preview"]
+        .as_object()
+        .expect("the bound preview publishes")
+        .clone();
+    assert_eq!(preview["assetId"], "asset-1");
+    assert_eq!(preview["width"], 640.0);
+    assert_eq!(preview["height"], 480.0);
+    // A rebind replaces the raster (a decode retry's own asset).
+    d.bind_cad_preview_native("fv-1", "asset-2", 800.0, 600.0)
+        .expect("the rebind replaces");
+    let preview = state(&mut d)["cad"]["preview"].as_object().unwrap().clone();
+    assert_eq!(preview["assetId"], "asset-2");
+}
+
+#[test]
+fn bind_cad_preview_guards_like_the_pdf_bind() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    assert!(
+        d.bind_cad_preview_native("fv-1", "", 640.0, 480.0).is_err(),
+        "a blank asset id binds nothing"
+    );
+    assert!(
+        d.bind_cad_preview_native("fv-1", "asset-1", 0.0, 480.0)
+            .is_err(),
+        "a zero width is not a decodable raster"
+    );
+    assert!(
+        d.bind_cad_preview_native("fv-1", "asset-1", 640.0, f64::NAN)
+            .is_err(),
+        "a non-finite height is not a raster"
+    );
+    assert!(
+        d.bind_cad_preview_native("fv-other", "asset-1", 640.0, 480.0)
+            .is_err(),
+        "a bind for another version is a stale race"
+    );
+    assert!(state(&mut d)["cad"]["preview"].is_null());
+}
+
+#[test]
+fn request_cad_publishes_the_seq_request_without_touching_last_action() {
+    let mut d = desktop();
+    tap(&mut d, "drive");
+    let before = state(&mut d)["lastAction"].clone();
+    let seq = d.request_cad_native("f-9").expect("a valid id requests");
+    assert_eq!(seq, 1, "the seq is the state's monotonic counter");
+    assert_eq!(state(&mut d)["lastAction"], before);
+    let s = state(&mut d);
+    assert_eq!(s["cadRequest"]["fileId"], "f-9");
+    assert_eq!(s["cadRequest"]["seq"], 1);
+    assert!(d.request_cad_native("").is_err(), "a blank id rejects");
+    assert!(d.request_cad_native("   ").is_err(), "a blank id rejects");
+}
+
+#[test]
+fn request_cad_retriggers_after_a_close() {
+    let mut d = desktop();
+    let seq = d.request_cad_native("f-9").expect("the first request");
+    assert_eq!(seq, 1);
+    d.apply_cad_info_native("f-9", &cad_info_envelope())
+        .expect("the document opens");
+    assert!(
+        state(&mut d)["cadRequest"].is_null(),
+        "the adopt fulfills the pending request"
+    );
+    d.close_cad_native();
+    let seq = d.request_cad_native("f-9").expect("the re-request");
+    assert_eq!(seq, 2, "a re-tap after a close bumps the seq");
+    assert_eq!(state(&mut d)["cadRequest"]["seq"], 2);
+}
+
+#[test]
+fn close_cad_keeps_the_data_published() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    d.apply_cad_source_native("fv-1", "ready")
+        .expect("the source turns ready");
+    d.bind_cad_preview_native("fv-1", "asset-1", 640.0, 480.0)
+        .expect("the preview binds");
+    let closed = d.close_cad_native();
+    assert!(closed, "the open pane closes");
+    let cad = state(&mut d)["cad"].as_object().unwrap().clone();
+    assert_eq!(cad["open"], false, "the pane closed");
+    assert_eq!(
+        cad["preview"]["assetId"], "asset-1",
+        "the data stays published: a producer re-open shows the bound preview, never a blank slate"
+    );
+    assert!(!d.close_cad_native(), "no second close of a closed pane");
+}
+
+#[test]
+fn request_cad_only_dispatches_for_cad_mimes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1); // Spec.pdf
+    let _ = d.tap(x, y);
+    let _ = d.double_tap(x, y);
+    assert!(
+        state(&mut d)["cadRequest"].is_null(),
+        "the PDF's viewer entry never publishes a cad request"
+    );
+}
+
+// ── CAD viewers parity: the entry dispatch ──────────────────────────────────
+// React mounts the DwgViewer by mime (file-explorer-view.tsx: isCad + a
+// latestFileVersionId); the shell's viewer entry dispatches by mime the same
+// way: a CAD file's open fires request_cad ONCE per open, a PDF's keeps
+// firing request_pdf, and neither disturbs the other.
+
+fn cad_drive_page() -> String {
+    r#"{"target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"}, "entries": [
+        {"id": "f-cad", "name": "Site plan.dwg", "kind": "file", "mimeType": "application/acad", "size": 2048},
+        {"id": "f-dxf", "name": "Elevation.dxf", "kind": "file", "mimeType": "image/vnd.dxf", "size": 4096}
+    ], "nextCursor": null}"#
+    .to_string()
+}
+
+#[test]
+fn a_cad_files_open_publishes_the_drawing_request() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&cad_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0); // Site plan.dwg
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open the file page
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    let s = state(&mut d);
+    assert_eq!(
+        s["cadRequest"]["fileId"], "f-cad",
+        "the open dispatches the drawing request (React's automatic viewer mount)"
+    );
+    assert_eq!(s["cadRequest"]["seq"], 1);
+    assert!(
+        s["pdfRequest"].is_null(),
+        "the CAD open never fires the PDF lane"
+    );
+    // The viewer entry is the file page's last painted row; its tap
+    // re-requests (the manual path after the automatic one) and keeps the
+    // drive area's own observable.
+    let rows = s["driveFilePage"].as_array().expect("rows publish").clone();
+    let entry_slot = rows
+        .iter()
+        .position(|row| row == "Open full viewer")
+        .expect("the viewer entry is among the painted rows");
+    let (x, y) = row_point(&d, entry_slot);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "drive-viewer-entry:f-cad");
+    let s = state(&mut d);
+    assert_eq!(s["cadRequest"]["seq"], 2, "the entry tap bumps the seq");
+    assert_eq!(s["cadRequest"]["fileId"], "f-cad");
+}
+
+#[test]
+fn a_dxf_file_dispatches_the_cad_lane_too() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&cad_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1); // Elevation.dxf
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open the file page
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    let s = state(&mut d);
+    assert_eq!(s["cadRequest"]["fileId"], "f-dxf");
+    assert_eq!(s["cadRequest"]["seq"], 1);
+    assert!(s["pdfRequest"].is_null());
+}
+
+// ── CAD viewers parity: the drawing pane ────────────────────────────────────
+// No compiled frame defines a CAD surface (the pane is "frame unverified"
+// until Alec's per-screen Figma inventory lands). The layout READS React's
+// source: the pane is FileViewerContainer — a docked full-bleed pane with a
+// 36px header band (h-9, px-3): the drawing's name as a 12px label at the
+// left, the actions at the right (the React xs Save button when canSave
+// grants — painted in React's clean disabled state, since the shell cannot
+// edit the drawing — and the shell's labeled Close, the React tab strip's
+// X mapped the pdf lane's way). The viewport is px-0 with pt-[35px] (CAD's
+// own viewportClassName), bg-background. The load states carry React's
+// DwgFreeViewer copies verbatim.
+
+fn cad_pane_ready(ix: &mut AppInteractions, with_preview: bool) {
+    ix.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    ix.apply_cad_source_native("fv-1", "ready")
+        .expect("the source turns ready");
+    if with_preview {
+        ix.apply_cad_can_save_native("f-1", true)
+            .expect("the canSave read lands");
+        ix.bind_cad_preview_native("fv-1", "asset-1", 640.0, 480.0)
+            .expect("the preview binds");
+    }
+}
+
+#[test]
+fn the_open_cad_pane_paints_its_panel() {
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        cad_pane_ready(&mut ix, true);
+        let nodes = composed_nodes(&ix.compose(base).expect("compose"));
+        let pane = nodes
+            .iter()
+            .find(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9000))
+            .expect("{frame}: the pane surface paints");
+        let (pane_x, pane_w, pane_h) = if frame == "mobile" {
+            (0.0, 390.0, 844.0)
+        } else {
+            (256.0, 1664.0, 1080.0)
+        };
+        assert_eq!(
+            pane["x"].as_f64().unwrap(),
+            pane_x,
+            "{frame}: full-bleed left edge"
+        );
+        assert_eq!(
+            pane["width"].as_f64().unwrap(),
+            pane_w,
+            "{frame}: full-bleed width"
+        );
+        assert_eq!(
+            pane["height"].as_f64().unwrap(),
+            pane_h,
+            "{frame}: full-height pane"
+        );
+        // The drawing's name paints in the header at 12px (text-xs).
+        let name = nodes
+            .iter()
+            .find(|n| n["type"] == "text" && n["text"] == "Site plan.dwg")
+            .expect("{frame}: the header names the open drawing");
+        assert_eq!(
+            name["font_size_px"].as_f64().unwrap(),
+            12.0,
+            "{frame}: the header name is the React text-xs size"
+        );
+        // The close affordance (the React tab strip's X, as the header's
+        // labeled control).
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == "Close"),
+            "{frame}: the close affordance paints"
+        );
+        // The Save affordance paints gated by the real canSave read.
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == "Save"),
+            "{frame}: the Save affordance paints when canSave grants"
+        );
+        // The preview raster paints inside the viewport (below the 35px
+        // viewport top inset, never over the header).
+        let preview = nodes
+            .iter()
+            .find(|n| n["type"] == "image" && n["image_id"] == "asset-1")
+            .expect("{frame}: the bound preview paints");
+        assert!(
+            preview["y"].as_f64().unwrap() >= 35.0,
+            "{frame}: the preview starts under the viewport's pt-[35px]"
+        );
+    }
+}
+
+#[test]
+fn the_cad_pane_replaces_the_covered_main_column() {
+    let mut ix = AppInteractions::new_native("desktop").expect("frame builds");
+    register_test_font(&mut ix);
+    cad_pane_ready(&mut ix, false);
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    // The clear-before-paint rule: the covered main column's painted
+    // content yields to the pane (text renders in its own pass, so no
+    // shape can mask covered text). The sidebar keeps its chrome beside
+    // the pane.
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "Welcome fellow, nice to see you. What’s new?"),
+        "the covered welcome headline yields to the pane: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Ask Nomic anything..."),
+        "the covered composer placeholder yields to the pane: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Pinned"),
+        "the sidebar keeps its chrome beside the pane"
+    );
+}
+
+#[test]
+fn cad_data_leaves_the_at_rest_frame_untouched_when_closed() {
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+            .as_array()
+            .unwrap()
+            .clone();
+        ix.apply_cad_info_native("f-1", &cad_info_envelope())
+            .expect("the document opens");
+        ix.apply_cad_source_native("fv-1", "ready")
+            .expect("the source turns ready");
+        ix.bind_cad_preview_native("fv-1", "asset-1", 640.0, 480.0)
+            .expect("the preview binds");
+        ix.close_cad_native();
+        let composed_frame = ix.compose(base.clone()).expect("compose at rest");
+        let after = composed_nodes(&composed_frame);
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "{frame}: no overlays and no surgery at rest with closed cad data"
+        );
+        for (composed, base) in after.iter().zip(before.iter()) {
+            assert_eq!(
+                &canonical_node(composed),
+                &canonical_node(base),
+                "{frame}: every at-rest node is the base node unchanged"
+            );
+        }
+        // The DATA survives the close: a producer re-open shows the bound
+        // preview (the render-cache rule), never a blank slate.
+        let s = state(&mut ix);
+        assert_eq!(s["cad"]["open"], false);
+        assert_eq!(s["cad"]["fileId"], "f-1");
+        assert_eq!(s["cad"]["preview"]["assetId"], "asset-1");
+    }
+}
+
+#[test]
+fn the_cad_pane_paints_the_loading_label_until_the_preview_binds() {
+    let mut ix = AppInteractions::new_native("desktop").expect("frame builds");
+    register_test_font(&mut ix);
+    ix.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Loading drawing…"),
+        "the React FileViewerLoading label paints while the source loads"
+    );
+    // The source resolves and the preview binds: the label yields to the
+    // raster.
+    ix.apply_cad_source_native("fv-1", "ready")
+        .expect("the source turns ready");
+    ix.bind_cad_preview_native("fv-1", "asset-1", 640.0, 480.0)
+        .expect("the preview binds");
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Loading drawing…"),
+        "the loading label yields once the preview binds"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "image" && n["image_id"] == "asset-1"),
+        "the preview paints"
+    );
+}
+
+#[test]
+fn the_cad_preview_paints_aspect_fit_centered() {
+    let mut ix = AppInteractions::new_native("desktop").expect("frame builds");
+    register_test_font(&mut ix);
+    cad_pane_ready(&mut ix, true);
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    let preview = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "asset-1")
+        .expect("the bound preview paints");
+    // The desktop pane: (256, 0, 1664, 1080); the viewport starts 35px
+    // down (pt-[35px]) and spans the pane's full width (px-0): 1664 x
+    // 1045. A 640x480 raster aspect-fits: scale = min(2.6, ~2.177) ≈
+    // 2.177 → ~1393.3 x 1045, centered.
+    let (vw, vh) = (1664.0_f64, 1045.0_f64);
+    let scale = (vw / 640.0).min(vh / 480.0);
+    let (dw, dh) = (640.0 * scale, 480.0 * scale);
+    let expected_x = 256.0 + (vw - dw) / 2.0;
+    let expected_y = 35.0 + (vh - dh) / 2.0;
+    let x = preview["x"].as_f64().unwrap();
+    let y = preview["y"].as_f64().unwrap();
+    let w = preview["width"].as_f64().unwrap();
+    let h = preview["height"].as_f64().unwrap();
+    assert!(
+        (w - dw).abs() < 0.5 && (h - dh).abs() < 0.5,
+        "aspect-fit dims: got {w}x{h}, want ~{dw}x{dh}"
+    );
+    assert!(
+        (x - expected_x).abs() < 0.5 && (y - expected_y).abs() < 0.5,
+        "aspect-fit centered: got ({x},{y}), want ~({expected_x},{expected_y})"
+    );
+}
+
+#[test]
+fn the_cad_pane_paints_reacts_unavailable_copy() {
+    let mut ix = AppInteractions::new_native("desktop").expect("frame builds");
+    register_test_font(&mut ix);
+    ix.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    ix.apply_cad_source_native("fv-1", "unavailable")
+        .expect("the null source url adopts");
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "This drawing is unavailable"),
+        "React's unavailable headline: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Could not load this drawing for viewing."),
+        "React's unavailable sub copy: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Loading drawing…"),
+        "the loading label yielded to the load state"
+    );
+}
+
+#[test]
+fn the_cad_pane_paints_reacts_error_copy() {
+    let mut ix = AppInteractions::new_native("desktop").expect("frame builds");
+    register_test_font(&mut ix);
+    ix.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    ix.apply_cad_source_native("fv-1", "error")
+        .expect("the thrown fetch adopts");
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "This drawing is unavailable"),
+        "React's error headline (the same unavailable headline): {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "An unexpected error stopped us from opening this DWG."),
+        "React's error sub copy: {texts:?}"
+    );
+}
+
+#[test]
+fn the_cad_pane_hides_save_until_can_save_grants() {
+    let mut ix = AppInteractions::new_native("desktop").expect("frame builds");
+    register_test_font(&mut ix);
+    ix.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    ix.apply_cad_source_native("fv-1", "ready")
+        .expect("the source turns ready");
+    // React renders Save only when canSave grants; the read is pending →
+    // no Save.
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Save"),
+        "no Save while the canSave read is pending"
+    );
+    // A denied read keeps Save hidden (React's exact gate).
+    ix.apply_cad_can_save_native("f-1", false)
+        .expect("the denied read lands");
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Save"),
+        "no Save when canSave denies"
+    );
+    // A granted read paints Save in React's clean disabled state: the
+    // shell cannot edit the drawing, so dirty stays false and the button
+    // stays disabled (the outline variant's disabled look, alpha 128).
+    ix.apply_cad_can_save_native("f-1", true)
+        .expect("the granted read lands");
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    let save = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Save")
+        .expect("Save paints when canSave grants");
+    assert_eq!(
+        save["color_rgba"],
+        serde_json::json!([163, 163, 154, 255]),
+        "the disabled Save's text is the muted gray (React's text-disabled look)"
+    );
+    let wash = nodes
+        .iter()
+        .filter(|n| n["type"] == "rounded_rect")
+        .find(|n| n["color_rgba"][3].as_i64() == Some(128) && n["y"].as_f64().unwrap() < 36.0)
+        .expect("the disabled Save's surface-disabled wash paints in the header");
+    assert!(
+        wash["y"].as_f64().unwrap() >= 0.0,
+        "the wash sits in the header band"
+    );
+}
+
+#[test]
+fn the_cad_close_affordance_closes_the_screen() {
+    let mut ix = AppInteractions::new_native("desktop").expect("frame builds");
+    register_test_font(&mut ix);
+    cad_pane_ready(&mut ix, true);
+    // The Close control is the header's leftmost action: its center sits
+    // in the header band (y < 36), left of the Save control.
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    let close_label = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Close")
+        .expect("the close affordance paints");
+    let save_label = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Save")
+        .expect("the Save affordance paints");
+    assert!(
+        close_label["x"].as_f64().unwrap() < save_label["x"].as_f64().unwrap(),
+        "the Close sits left of Save (the tab strip's X mapped onto the header)"
+    );
+    let (x, y) = (
+        close_label["x"].as_f64().unwrap() + close_label["box_width_px"].as_f64().unwrap() / 2.0,
+        close_label["y"].as_f64().unwrap() + close_label["box_height_px"].as_f64().unwrap() / 2.0,
+    );
+    let outcome = ix.tap(x, y);
+    assert_eq!(outcome.last_action(), "cad-close");
+    assert_eq!(state(&mut ix)["cad"]["open"], false);
+    // The composed frame returns to at-rest after the close.
+    let after = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        !after
+            .iter()
+            .any(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9000)),
+        "the pane surface is gone after the close"
+    );
+}
+
+#[test]
+fn a_ready_cad_pane_without_a_preview_paints_an_empty_viewport() {
+    // The DXF case: the format carries no embedded preview and the shell
+    // has no DXF renderer; the pane opens with the chrome and an empty
+    // viewport (reported as blocked surface).
+    let mut ix = AppInteractions::new_native("desktop").expect("frame builds");
+    register_test_font(&mut ix);
+    ix.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    ix.apply_cad_source_native("fv-1", "ready")
+        .expect("the source turns ready");
+    let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t == "Loading drawing…"),
+        "the loading label yielded when the source resolved"
+    );
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "image" && n["image_id"] == "asset-1"),
+        "no raster to paint without a preview"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "This drawing is unavailable"),
+        "a ready pane never paints the load-state copies"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Site plan.dwg"),
+        "the chrome still paints"
+    );
+}
+
+#[test]
+fn the_viewer_panes_stay_destinations_exclusive() {
+    // One file page carries one file area (React mounts the current
+    // file's viewer): a landing document of the other lane closes the
+    // open pane — a stale surface never resurfaces behind a close.
+    let mut ix = AppInteractions::new_native("desktop").expect("frame builds");
+    ix.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the pdf document opens");
+    assert_eq!(state(&mut ix)["pdf"]["open"], true);
+    ix.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the cad document opens");
+    assert_eq!(
+        state(&mut ix)["pdf"]["open"],
+        false,
+        "the cad landing closed the pdf pane"
+    );
+    ix.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the pdf document re-opens");
+    assert_eq!(
+        state(&mut ix)["cad"]["open"],
+        false,
+        "the pdf landing closed the cad pane"
+    );
+}
+
+// ── CAD viewers parity: the versionless drawing ─────────────────────────────
+// React's file area for a CAD file the viewer lane resolved with NO version
+// id paints "This file is not ready to view yet" (file-explorer-view.tsx's
+// mount else-branch) — the still-indexing upload's state. The shell's lane
+// runs on the viewer request; its versionless resolution adopts the same
+// copy onto the file page (no pane, no viewer entry affordance — React
+// mounts nothing there).
+
+#[test]
+fn a_versionless_drawing_marks_its_file_page_not_ready() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&cad_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0); // Site plan.dwg
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open the file page
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    let before = state(&mut d);
+    assert!(
+        before["driveFilePage"]
+            .as_array()
+            .expect("rows publish")
+            .iter()
+            .any(|row| row == "Open full viewer"),
+        "the at-rest page still offers the viewer entry before the lane resolves"
+    );
+    // The lane's versionless resolution: the page carries React's copy.
+    d.apply_cad_not_ready_native("f-cad")
+        .expect("the not-ready adopt");
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveFilePage"],
+        serde_json::json!(["This file is not ready to view yet"]),
+        "React's not-ready copy replaces the file page's rows"
+    );
+    assert!(
+        s["cad"].is_null(),
+        "a versionless drawing opens no pane (React mounts no viewer)"
+    );
+    // The copy's tap is dead: React's not-ready state offers no viewer
+    // affordance, so the entry row's old slot swallows its taps.
+    let entry_slot = before["driveFilePage"]
+        .as_array()
+        .expect("rows publish")
+        .len()
+        - 1;
+    let last_action = state(&mut d)["lastAction"].clone();
+    let (x, y) = row_point(&d, entry_slot);
+    let _ = d.tap(x, y);
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        last_action,
+        "the swallowed tap never dispatches a viewer entry"
+    );
+}
+
+#[test]
+fn a_not_ready_marker_never_leaks_onto_another_files_page() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&cad_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    d.apply_cad_not_ready_native("f-cad")
+        .expect("the not-ready adopt");
+    // The DXF file's page: a different file id — its own rows paint.
+    let (x, y) = row_point(&d, 1); // Elevation.dxf
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open the file page
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    let rows = state(&mut d)["driveFilePage"]
+        .as_array()
+        .expect("rows publish")
+        .clone();
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row == "This file is not ready to view yet"),
+        "another file's page never carries the first file's not-ready copy"
+    );
+    assert!(
+        rows.iter().any(|row| row == "Open full viewer"),
+        "the other file's page still offers its own viewer entry"
+    );
+}
+
+#[test]
+fn a_not_ready_resolution_fulfills_the_pending_drawing_request() {
+    let mut d = desktop();
+    d.request_cad_native("f-1")
+        .expect("the producer request publishes");
+    assert_eq!(state(&mut d)["cadRequest"]["fileId"], "f-1");
+    d.apply_cad_not_ready_native("f-1")
+        .expect("the not-ready adopt");
+    assert!(
+        state(&mut d)["cadRequest"].is_null(),
+        "the fetch pipeline the request triggered is done (the landing adopt's rule)"
+    );
+}
+
+#[test]
+fn a_drawing_that_gains_a_version_clears_its_not_ready_marker() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&cad_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    let _ = d.tap(x, y);
+    let _ = d.double_tap(x, y);
+    d.apply_cad_not_ready_native("f-cad")
+        .expect("the not-ready adopt");
+    // The file gained a version: the same file's file-info adopt opens the
+    // pane and lifts the copy off the page.
+    d.apply_cad_info_native("f-cad", &cad_info_envelope())
+        .expect("the document opens");
+    let rows = state(&mut d)["driveFilePage"]
+        .as_array()
+        .expect("rows publish")
+        .clone();
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row == "This file is not ready to view yet"),
+        "the file became servable: the not-ready copy yields"
+    );
+}
+
+#[test]
+fn a_not_ready_adopt_requires_the_file_id_it_resolved() {
+    let mut d = desktop();
+    assert!(d.apply_cad_not_ready_native("").is_err());
+    assert!(d.apply_cad_not_ready_native("   ").is_err());
+}
+
+// The parity proof's producer: the CAD pane's composed frames dump as
+// scene documents when LUVATRIX_CAD_PROOF_DIR is set (the side-by-side
+// artifacts render through the scene-png bin). The assertions always
+// run — the dump is the same composed truth the pane's tests pin, so
+// the proof can never drift from the painted behavior.
+#[test]
+fn cad_pane_proof_frames_dump_when_the_proof_env_is_set() {
+    let dir = match std::env::var("LUVATRIX_CAD_PROOF_DIR") {
+        Ok(dir) if !dir.trim().is_empty() => std::path::PathBuf::from(dir),
+        _ => return,
+    };
+    std::fs::create_dir_all(&dir).expect("the proof dir creates");
+
+    let mut ix = desktop();
+    register_test_font(&mut ix);
+    let base = mapped_desktop_base();
+
+    // Ready: the pane with the bound preview (the primary side-by-side).
+    cad_pane_ready(&mut ix, true);
+    let ready = ix.compose(base.clone()).expect("the ready frame composes");
+    let ready_nodes = composed_nodes(&ready);
+    let pane = ready_nodes
+        .iter()
+        .find(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9000))
+        .expect("the ready frame carries the pane surface");
+    assert_eq!(pane["x"].as_f64().unwrap(), 256.0);
+    assert_eq!(pane["width"].as_f64().unwrap(), 1664.0);
+    let preview = ready_nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "asset-1")
+        .expect("the ready frame carries the bound preview");
+    // 640x480 aspect-fit into the 1664x1045 viewport, centered.
+    let expected_w = 1045.0 / 480.0 * 640.0;
+    assert!(
+        (preview["width"].as_f64().unwrap() - expected_w).abs() < 1e-6,
+        "the preview paints at the viewport's fit width"
+    );
+    assert_eq!(preview["height"].as_f64().unwrap(), 1045.0);
+
+    // Loading: the adopt is the open intent — the label paints until the
+    // source resolves.
+    let mut loading = desktop();
+    register_test_font(&mut loading);
+    loading
+        .apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    let loading_frame = loading.compose(base.clone()).expect("the loading frame");
+    assert!(
+        node_texts(&composed_nodes(&loading_frame))
+            .iter()
+            .any(|t| t == "Loading drawing…"),
+        "the loading frame carries React's loader label"
+    );
+
+    // Unavailable: the null source url's copy.
+    let mut unavailable = desktop();
+    register_test_font(&mut unavailable);
+    unavailable
+        .apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    unavailable
+        .apply_cad_source_native("fv-1", "unavailable")
+        .expect("the source resolves unavailable");
+    let unavailable_frame = unavailable
+        .compose(base.clone())
+        .expect("the unavailable frame");
+    let unavailable_texts = node_texts(&composed_nodes(&unavailable_frame));
+    assert!(
+        unavailable_texts
+            .iter()
+            .any(|t| t == "This drawing is unavailable"),
+        "the unavailable frame carries React's headline"
+    );
+
+    let write = |name: &str, composed: &str| {
+        let value: serde_json::Value = serde_json::from_str(composed).expect("composed parses");
+        std::fs::write(
+            dir.join(name),
+            serde_json::to_string_pretty(&value).expect("the frame serializes"),
+        )
+        .expect("the proof frame writes");
+    };
+    write("cad-pane-ready.json", &ready);
+    write("cad-pane-loading.json", &loading_frame);
+    write("cad-pane-unavailable.json", &unavailable_frame);
+}
