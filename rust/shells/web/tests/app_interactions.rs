@@ -4494,3 +4494,176 @@ fn a_title_event_updates_the_pinned_rows_title_live() {
         "the conversation's title reaches the pin row"
     );
 }
+
+// ── Round 18 (LUV-119 continuation): the search rows' React presentation ────
+// React's SearchChatsDialog groups results into recency buckets
+// (Today / Yesterday / Previous 7 Days / Previous 30 Days / Older, at
+// the viewer's LOCAL day boundary — groupSessionsByDate), bolds every
+// case-insensitive occurrence of the applied query in each title
+// (HighlightedText), and stamps each row with RelativeTime
+// (formatRelativeTimeShort: "just now", "Nm ago", "Nh ago", "Nd ago",
+// then the absolute UTC date). The shell painted a flat list of plain
+// titles.
+
+/// Five results, one per recency bucket, relative to the fixed clock.
+fn bucketed_search_results(now_ms: f64) -> String {
+    let at = |delta_ms: f64| {
+        // ISO from epoch-ms via days math; the fixtures span hours to
+        // weeks, so civil-date math stays exact here.
+        let secs = ((now_ms - delta_ms) / 1000.0) as i64;
+        let days = secs.div_euclid(86_400);
+        let rem = secs.rem_euclid(86_400);
+        // days_from_civil's inverse (Howard Hinnant's civil_from_days).
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097);
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = if m <= 2 { y + 1 } else { y };
+        format!(
+            "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z",
+            rem / 3600,
+            (rem % 3600) / 60,
+            rem % 60
+        )
+    };
+    format!(
+        r#"[
+            {{"id": "s-1", "title": "Quarterly planning", "updatedAt": "{}"}},
+            {{"id": "s-2", "title": "Deck review", "updatedAt": "{}"}},
+            {{"id": "s-3", "title": "Sprint retro", "updatedAt": "{}"}},
+            {{"id": "s-4", "title": "Budget draft", "updatedAt": "{}"}},
+            {{"id": "s-5", "title": "Old kickoff", "updatedAt": "{}"}}
+        ]"#,
+        at(3_600_000.0),          // 1h ago → Today
+        at(30.0 * 3_600_000.0),   // 30h ago → Yesterday
+        at(3.0 * 86_400_000.0),   // 3d ago → Previous 7 Days
+        at(20.0 * 86_400_000.0),  // 20d ago → Previous 30 Days
+        at(40.0 * 86_400_000.0),  // 40d ago → Older
+    )
+}
+
+#[test]
+fn search_results_group_by_react_s_recency_buckets() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+
+    // Without a day boundary the list stays flat (the glue sets the
+    // boundary attach-time; nothing groups before it lands).
+    assert_eq!(d.apply_search_results(bucketed_search_results(1_797_218_400_000.0)), 5);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        !node_texts(&nodes).iter().any(|t| t == "Today"),
+        "no buckets paint before the boundary lands"
+    );
+
+    // The glue feeds React's LOCAL midnight; buckets follow it.
+    let now_ms = 1_797_218_400_000.0; // 2026-12-14T03:20:00Z in the fixture
+    let midnight_ms = now_ms - 3.5 * 3_600_000.0; // local midnight 3.5h ago
+    assert!(d.set_search_day_boundary(now_ms, midnight_ms));
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for label in [
+        "Today",
+        "Yesterday",
+        "Previous 7 Days",
+        "Previous 30 Days",
+        "Older",
+    ] {
+        assert!(texts.iter().any(|t| t == label), "`{label}` paints: {texts:?}");
+    }
+
+    // The labels are group headings ABOVE their rows (the paint owns the
+    // geometry; the taps follow it): the Yesterday row's rect sits below
+    // the Yesterday heading, and the tap still selects the right chat.
+    let s = state(&mut d);
+    let rows = s["searchDialog"]["results"].as_array().unwrap();
+    let yesterday_row = rows
+        .iter()
+        .find(|r| r["id"] == "s-2")
+        .cloned()
+        .expect("the Yesterday row publishes");
+    assert_eq!(yesterday_row["bucket"], "Yesterday");
+    let outcome = d.tap(
+        yesterday_row["x"].as_f64().unwrap() + 40.0,
+        yesterday_row["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["lastAction"], "search-select:s-2");
+}
+
+#[test]
+fn search_rows_highlight_the_matched_term_in_weight() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+    d.set_search_day_boundary(1_797_218_400_000.0, 1_797_218_400_000.0 - 3.5 * 3_600_000.0);
+
+    // The applied query bolds every case-insensitive occurrence.
+    d.insert_text("PLAN".to_string());
+    let results = r#"[{"id": "s-1", "title": "Quarterly planning", "updatedAt": "2026-12-14T03:00:00.000Z"}]"#;
+    assert_eq!(d.apply_search_results(results.to_string()), 1);
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let segments: Vec<(String, i64)> = nodes
+        .iter()
+        .filter_map(|n| {
+            let text = n["text"].as_str()?;
+            if !["Quarterly ", "plan", "ning"].contains(&text) {
+                return None;
+            }
+            Some((text.to_string(), n["font_weight"].as_i64().unwrap_or(0)))
+        })
+        .collect();
+    assert!(
+        segments.contains(&("plan".to_string(), 600)),
+        "the matched term paints semibold: {segments:?}"
+    );
+    assert!(
+        segments.contains(&("Quarterly ".to_string(), 400)),
+        "the surrounding text stays regular: {segments:?}"
+    );
+    assert!(
+        segments.contains(&("ning".to_string(), 400)),
+        "the tail after the match stays regular: {segments:?}"
+    );
+
+    // No query: the title paints as one regular segment.
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    tap(&mut d2, "sidebar-search");
+    d2.apply_search_results(results.to_string());
+    let nodes = composed(&mut d2, &mapped_desktop_base());
+    let whole: Vec<&Value> = styled_text_nodes(&nodes, "Quarterly planning");
+    assert_eq!(whole.len(), 1, "an empty applied query paints one segment");
+}
+
+#[test]
+fn search_rows_carry_relative_time_stamps() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+    let now_ms = 1_797_218_400_000.0;
+    d.set_search_day_boundary(now_ms, now_ms - 3.5 * 3_600_000.0);
+    // 30 seconds → "just now"; 5 minutes → "5m ago"; 3 hours → "3h ago";
+    // 2 days → "2d ago"; 40 days → the absolute UTC date.
+    let results = r#"[
+            {"id": "s-1", "title": "Just now chat", "updatedAt": "2026-12-14T03:19:30.000Z"},
+            {"id": "s-2", "title": "Minutes chat", "updatedAt": "2026-12-14T03:15:00.000Z"},
+            {"id": "s-3", "title": "Hours chat", "updatedAt": "2026-12-14T00:20:00.000Z"},
+            {"id": "s-4", "title": "Days chat", "updatedAt": "2026-12-12T03:20:00.000Z"},
+            {"id": "s-5", "title": "Old chat", "updatedAt": "2026-11-04T03:20:00.000Z"}
+        ]"#;
+    assert_eq!(d.apply_search_results(results.to_string()), 5);
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for stamp in ["just now", "5m ago", "3h ago", "2d ago", "Nov 4, 2026"] {
+        assert!(texts.iter().any(|t| t == stamp), "`{stamp}` paints: {texts:?}");
+    }
+}
