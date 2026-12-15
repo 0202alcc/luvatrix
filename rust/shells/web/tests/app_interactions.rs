@@ -12936,10 +12936,12 @@ fn the_row_menu_offers_the_actions_this_lane_executes() {
             "Open in new tab",
             "Download",
             "Rename",
+            "Move",
             "Start session",
+            "Permissions",
             "Delete"
         ],
-        "the upload-owned admin document's menu"
+        "the upload-owned admin document's menu (the Drive slice's parked Move and Permissions ride its picker and panel)"
     );
 
     // A SharePoint-owned row: storage-blocked manage actions never offer.
@@ -15434,4 +15436,176 @@ fn the_zoom_edit_ride_escape_and_blur_like_the_page_field() {
         (state(&mut d)["pdf"]["zoom"].as_f64().unwrap() - 2.0).abs() < 1e-9,
         "the blur committed the changed draft"
     );
+}
+
+// ── Drive second pass: the /search page's Drive-area chrome ────────────────
+// The parked options arrive now that the Drive slice's sub-screens are in
+// the tree: React's FileListRowActionMenu's Move and Permissions ride the
+// Drive slice's move picker and share panel, and those sub-screens own the
+// region over the /search page (the screen chain's drive-move/drive-share
+// keys sit above search).
+
+#[test]
+fn the_search_row_menu_lists_move_and_permissions_in_react_s_order() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    let (x, y) = search_row_point(&d, 0);
+    assert_eq!(d.row_menu(x, y).last_action(), "search-row-menu-open");
+    let options: Vec<String> = search(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        options,
+        vec![
+            "Open in new tab",
+            "Download",
+            "Rename",
+            "Move",
+            "Start session",
+            "Permissions",
+            "Delete"
+        ],
+        "React's FileListRowActionMenu order: Move after Rename, Permissions after the Start session/Index group"
+    );
+}
+
+#[test]
+fn the_search_row_menus_move_opens_the_move_picker_over_the_page() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    let (x, y) = search_row_point(&d, 0);
+    d.row_menu(x, y);
+    assert!(
+        d.execute_search_menu_option("Move"),
+        "the option executes (no inert options)"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"],
+        "drive-move",
+        "the move picker owns the region over the /search page (the screen chain)"
+    );
+    let files = s["driveMove"]["files"].as_array().expect("the picker's carried files");
+    assert_eq!(files.len(), 1);
+    assert_eq!(
+        files[0], "file-docx",
+        "the picker carries the menu's row (React's openMoveDialog([file.id]))"
+    );
+}
+
+#[test]
+fn the_search_row_menus_permissions_opens_the_share_panel_over_the_page() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    let (x, y) = search_row_point(&d, 0);
+    d.row_menu(x, y);
+    assert!(d.execute_search_menu_option("Permissions"));
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"],
+        "drive-share",
+        "the share panel owns the region over the /search page"
+    );
+    assert_eq!(
+        s["driveShare"]["fileId"],
+        "file-docx",
+        "the panel shares the menu's row"
+    );
+}
+
+#[test]
+fn the_search_selection_bar_moves_the_movable_rows_to_the_picker() {
+    // React's selection Move: the allowed-items policy — the picker takes
+    // whichever selected rows allow the move and skips the rest (the
+    // storage-blocked ones stay behind).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    // Row 0 (the upload-owned admin document) is movable; row 1 (the
+    // SharePoint-owned row) is storage-blocked.
+    let (cx, cy) = search_row_checkbox_point(&d, 0);
+    d.tap(cx, cy);
+    let (cx, cy) = search_row_checkbox_point(&d, 1);
+    d.tap(cx, cy);
+    assert_eq!(search(&mut d)["selected"].as_array().unwrap().len(), 2);
+
+    // The bar's Move control (the flat bar's own zone; React's bar carries
+    // Move as its first action).
+    let outcome = d.tap(1348.0, 120.0);
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "drive-move",
+        "the move picker owns the region over the /search page"
+    );
+    let files = s["driveMove"]["files"].as_array().expect("the carried ids");
+    assert_eq!(
+        files.len(),
+        1,
+        "the storage-blocked row is skipped (React's allowed-items policy)"
+    );
+    assert_eq!(files[0], "file-docx");
+}
+
+#[test]
+fn the_search_selection_bar_offers_no_move_when_nothing_is_movable() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    // The SharePoint-owned row alone: React's moveSelection is empty, so
+    // the bar offers no Move control at all.
+    let (cx, cy) = search_row_checkbox_point(&d, 1);
+    d.tap(cx, cy);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        !texts.iter().any(|t| t == "Move"),
+        "no movable row — no Move control: {texts:?}"
+    );
+    d.tap(1348.0, 120.0);
+    assert_eq!(
+        state(&mut d)["screen"], "search",
+        "the hidden control's zone acts not (the page stays)"
+    );
+}
+
+#[test]
+fn the_search_selection_bars_permissions_opens_the_share_panel() {
+    // React's bar: Permissions is a single-selection action (the share
+    // dialog acts on one file), gated by the same manage capability.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    let (cx, cy) = search_row_checkbox_point(&d, 0);
+    d.tap(cx, cy);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(texts.iter().any(|t| t == "Permissions"), "{texts:?}");
+    let outcome = d.tap(1428.0, 120.0);
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "drive-share");
+    assert_eq!(s["driveShare"]["fileId"], "file-docx");
 }

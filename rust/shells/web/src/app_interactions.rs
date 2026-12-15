@@ -17756,12 +17756,21 @@ impl AppInteractions {
         }
         if can_manage {
             options.push(("Rename".to_string(), true));
+            // Drive second pass: the parked Move rides the Drive slice's
+            // move picker (React's canMove = the manage capability; the
+            // same block the rename shares).
+            options.push(("Move".to_string(), true));
         }
         if can_open && row.session_id.is_none() {
             options.push(("Start session".to_string(), true));
         }
         if let Some(action) = search_index_action(row) {
             options.push((action.to_string(), true));
+        }
+        if can_manage {
+            // The parked Permissions rides the Drive slice's share panel
+            // (React's canShare = the same manage capability).
+            options.push(("Permissions".to_string(), true));
         }
         if can_manage {
             options.push(("Delete".to_string(), true));
@@ -17794,6 +17803,27 @@ impl AppInteractions {
                 }
                 self.search_row_menu = None;
                 self.last_action = "search-rename-open".to_string();
+            }
+            // Drive second pass: the parked Move hands the row to the
+            // Drive slice's move picker; the panel/sub-screen owns the
+            // region over the page (the screen chain's drive-move key).
+            "Move" => {
+                self.search_row_menu = None;
+                self.search_bar_open = false;
+                self.open_move_picker(file_id);
+            }
+            // The parked Permissions hands the row to the Drive slice's
+            // share panel (the drive-share key).
+            "Permissions" => {
+                let is_folder = self
+                    .search_rows
+                    .iter()
+                    .find(|row| row.id == file_id)
+                    .map(|row| row.kind == "directory")
+                    .unwrap_or(false);
+                self.search_row_menu = None;
+                self.search_bar_open = false;
+                self.open_share_panel(file_id, is_folder);
             }
             "Delete" => {
                 if let Some(menu) = self.search_row_menu.as_mut() {
@@ -19411,6 +19441,41 @@ impl AppInteractions {
                 None,
             ));
         }
+        // Drive second pass: Move (React's bar's first action; hidden while
+        // no selected row allows the move) and Permissions (React's
+        // single-selection share action). The flat bar parks them beside
+        // the other labels; the executions carry React's exact rules.
+        let movable = self.search_selection_movable_ids();
+        if !movable.is_empty() {
+            nodes.push(text_node(
+                "Move",
+                bx + bw - 544.0,
+                by + 16.0,
+                13.0,
+                COLOR_TEXT,
+                z + 2,
+                None,
+            ));
+        }
+        if count == 1 {
+            let single_manageable = self
+                .search_rows
+                .iter()
+                .find(|row| row.id == self.search_selected[0])
+                .map(|row| row.manageable(&self.personal_uploads_folder_id))
+                .unwrap_or(false);
+            if single_manageable {
+                nodes.push(text_node(
+                    "Permissions",
+                    bx + bw - 464.0,
+                    by + 16.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z + 2,
+                    None,
+                ));
+            }
+        }
         // Download (a single selected row only, React's singleSelected rule)
         // and Delete (every selected item must allow it).
         if single_download_target(&self.search_selected, &self.search_rows).is_some() {
@@ -19487,6 +19552,39 @@ impl AppInteractions {
             self.last_action = format!("search-bar-start-session:{ids}");
             return Some(self.outcome(1));
         }
+        // Drive second pass: Move (React's allowed-items policy — the
+        // picker carries whichever selected rows allow the move) and
+        // Permissions (the single-selection share action).
+        if x >= bx + bw - 560.0 && x <= bx + bw - 496.0 {
+            let movable = self.search_selection_movable_ids();
+            if movable.is_empty() {
+                return Some(self.outcome(0));
+            }
+            self.search_bar_open = false;
+            self.open_move_picker_ids(movable);
+            return Some(self.outcome(1));
+        }
+        if count == 1 && x >= bx + bw - 480.0 && x <= bx + bw - 416.0 {
+            let single_manageable = self
+                .search_rows
+                .iter()
+                .find(|row| row.id == self.search_selected[0])
+                .map(|row| row.manageable(&self.personal_uploads_folder_id))
+                .unwrap_or(false);
+            if !single_manageable {
+                return Some(self.outcome(0));
+            }
+            let id = self.search_selected[0].clone();
+            let is_folder = self
+                .search_rows
+                .iter()
+                .find(|row| row.id == id)
+                .map(|row| row.kind == "directory")
+                .unwrap_or(false);
+            self.search_bar_open = false;
+            self.open_share_panel(id, is_folder);
+            return Some(self.outcome(1));
+        }
         // Download (a single selected row only).
         if count == 1 {
             if let Some(id) = single_download_target(&self.search_selected, &self.search_rows) {
@@ -19516,6 +19614,24 @@ impl AppInteractions {
                     .map(|row| row.manageable(&self.personal_uploads_folder_id))
                     .unwrap_or(false)
             })
+    }
+
+    /// React's selection Move's allowed-items policy: whichever selected
+    /// rows allow the move (the manage capability) ride the picker; the
+    /// storage-blocked ones stay behind (React's describeSkipped note has
+    /// no shell surface — the picker simply carries the movable subset).
+    fn search_selection_movable_ids(&self) -> Vec<String> {
+        self.search_selected
+            .iter()
+            .filter(|id| {
+                self.search_rows
+                    .iter()
+                    .find(|row| row.id.as_str() == id.as_str())
+                    .map(|row| row.manageable(&self.personal_uploads_folder_id))
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect()
     }
 
     fn paint_search_row_menu(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
