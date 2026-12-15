@@ -512,6 +512,9 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     settingsUsagePreset: null,
     settingsEmailCommit: null,
     settingsResetCommit: null,
+    settingsTheme: null,
+    settingsGuideSidebar: null,
+    settingsLogOut: null,
     driveNav: null,
     driveMenu: null,
     driveRename: null,
@@ -2067,6 +2070,9 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
         interactions,
         presentComposed,
       );
+      void feedSettingsIdentity(interactions);
+      feedSettingsAppearance(interactions);
+      presentComposed();
     } else if (
       state.screen !== "settings" &&
       seen.settingsScreen !== null
@@ -2150,6 +2156,49 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
       })();
     }
 
+    // The General page's appearance writes: the theme pick and the guide
+    // sidebar's switch publish their observables and the bridge binds
+    // them to the same localStorage keys React does (next-themes' theme,
+    // readShowGuideInSidebar's key + the visibility event).
+    if (
+      lastAction.startsWith("settings-theme:") &&
+      lastAction !== seen.settingsTheme
+    ) {
+      seen.settingsTheme = lastAction;
+      const theme = lastAction.slice("settings-theme:".length);
+      if (theme === "light" || theme === "dark" || theme === "system") {
+        try {
+          globalThis.localStorage.setItem("theme", theme);
+        } catch {
+          stats().errors += 1;
+        }
+      }
+    }
+    if (
+      lastAction.startsWith("settings-guide-sidebar:") &&
+      lastAction !== seen.settingsGuideSidebar
+    ) {
+      seen.settingsGuideSidebar = lastAction;
+      const shown = lastAction.endsWith(":true");
+      try {
+        globalThis.localStorage.setItem(
+          "getting-started-sidebar-visible",
+          String(shown),
+        );
+        globalThis.dispatchEvent(
+          new Event("getting-started-sidebar-visible-change"),
+        );
+      } catch {
+        stats().errors += 1;
+      }
+    }
+    // The General page's Log out ghost: the same sign-out POST the
+    // hamburger's menu item rides (the reload ends the wasm session).
+    if (lastAction.startsWith("settings-log-out:") && lastAction !== seen.settingsLogOut) {
+      seen.settingsLogOut = lastAction;
+      void signOut();
+    }
+
     // A pending followup flushes the moment the turn ends.
     const live =
       state.sessionStatus === "waiting" ||
@@ -2176,8 +2225,7 @@ const SETTINGS_PAGE_ACTIONS = {
   usage: "getNomicUsagePage",
 };
 
-export async function fetchSettingsPage(page, interactions, presentComposed) {
-  presentComposed = makePresentComposed(interactions, presentComposed);
+export async function fetchSettingsPage(page, interactions, presentComposed) {  presentComposed = makePresentComposed(interactions, presentComposed);
   const action = SETTINGS_PAGE_ACTIONS[page];
   if (!action) return;
   try {
@@ -2238,6 +2286,60 @@ export async function fetchSettingsPage(page, interactions, presentComposed) {
     }
   } catch (error) {
     console.warn(`settings scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// The General page's identity lane: the /api/docs-session read (the
+// greeting lane's own endpoint — React's ProfileCard rides the client
+// auth context, whose shell equivalent this is) feeds the wasm state's
+// set_profile_identity. Soft-degrading: a failed read leaves the card's
+// Loading… state alive.
+export async function feedSettingsIdentity(interactions) {
+  try {
+    const response = await fetch("/api/docs-session", {
+      credentials: "same-origin",
+    });
+    if (!response.ok) {
+      stats().settingsIdentitySkipped =
+        (stats().settingsIdentitySkipped ?? 0) + 1;
+      return;
+    }
+    const docs = await response.json();
+    interactions.set_profile_identity(
+      String(docs?.name ?? ""),
+      String(docs?.email ?? ""),
+    );
+    stats().settingsIdentityFeeds = (stats().settingsIdentityFeeds ?? 0) + 1;
+  } catch (error) {
+    console.warn(`settings identity feed failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// The appearance boot feed: the localStorage keys React binds adopt into
+// the wasm state before the page's first paint — the theme (next-themes'
+// `theme` key; anything unpersisted answers system) and the getting
+// started guide's sidebar visibility (readShowGuideInSidebar's exact
+// semantics: the absent key defaults ON and writes 'true' back).
+export function feedSettingsAppearance(interactions) {
+  try {
+    const stored = globalThis.localStorage.getItem("theme");
+    interactions.set_settings_theme(
+      stored === "light" || stored === "dark" || stored === "system"
+        ? stored
+        : "system",
+    );
+    let shown = globalThis.localStorage.getItem(
+      "getting-started-sidebar-visible",
+    );
+    if (shown === null) {
+      globalThis.localStorage.setItem("getting-started-sidebar-visible", "true");
+      shown = "true";
+    }
+    interactions.set_settings_guide_sidebar(shown !== "false");
+  } catch (error) {
+    console.warn(`settings appearance feed failed: ${error}`);
     stats().errors += 1;
   }
 }

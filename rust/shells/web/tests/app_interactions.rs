@@ -15569,6 +15569,7 @@ fn the_settings_rail_lists_the_carried_pages_and_switches_them() {
         slugs,
         vec![
             "overview",
+            "general",
             "notifications",
             "onboarding",
             "integrations",
@@ -15913,4 +15914,259 @@ fn the_settings_paint_covers_the_main_column_and_the_data_stays_at_rest() {
         texts.contains(&"Alec Candidato"),
         "the account card paints the scanned name"
     );
+}
+
+#[test]
+fn the_overview_preferences_button_routes_to_the_general_page() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    d.apply_settings_overview_native(&settings_overview_json())
+        .expect("the overview adopts");
+    // The account card's stacked CardAction: the badge pill rides above,
+    // the Preferences outline button routes to /settings/general.
+    let (ax, ay, aw, _) = (554.0, 180.0, 1322.0, 88.0);
+    d.tap(ax + aw - 20.0 - 52.0, ay + 58.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["settings"]["page"], "general",
+        "the Preferences button opens the General page (React's /settings/general)"
+    );
+}
+
+#[test]
+fn the_general_page_paints_the_account_and_appearance_cards() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let general = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "general")
+        .unwrap()
+        .clone();
+    d.tap(
+        general["x"].as_f64().unwrap() + 10.0,
+        general["y"].as_f64().unwrap() + 14.0,
+    );
+    let composed = d.compose(representative_desktop_base()).unwrap();
+    let scene: Value = serde_json::from_str(&composed).expect("the scene parses");
+    let texts: Vec<&str> = scene["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|node| node["text"].as_str())
+        .collect();
+    assert!(texts.contains(&"General"), "the page's title paints");
+    assert!(
+        texts.contains(&"Manage your account and appearance preferences."),
+        "the page's description paints"
+    );
+    assert!(
+        texts.contains(&"Account"),
+        "the account section's h3 paints"
+    );
+    assert!(
+        texts.contains(&"Appearance"),
+        "the appearance section's h3 paints"
+    );
+    assert!(texts.contains(&"Theme"), "the theme row's label paints");
+    assert!(
+        texts.contains(&"System"),
+        "the theme trigger paints next-themes' default (system) before a scan lands"
+    );
+    assert!(
+        texts.contains(&"Show getting started guide in sidebar"),
+        "the guide sidebar row's label paints"
+    );
+    assert!(
+        texts.contains(&"Display the onboarding checklist in the sidebar."),
+        "the guide sidebar row's description paints"
+    );
+    assert!(
+        texts.contains(&"Log out"),
+        "the profile card's button paints"
+    );
+}
+
+#[test]
+fn the_general_page_adopts_the_docs_session_identity() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let general = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "general")
+        .unwrap()
+        .clone();
+    d.tap(
+        general["x"].as_f64().unwrap() + 10.0,
+        general["y"].as_f64().unwrap() + 14.0,
+    );
+    d.set_profile_identity("Alec Candidato".to_string(), "alec@nomic.ai".to_string());
+    let s = state(&mut d);
+    let profile = &s["settings"]["profile"];
+    assert_eq!(profile["name"], "Alec Candidato");
+    assert_eq!(profile["email"], "alec@nomic.ai");
+    // The composed paint carries the identity (the ProfileCard's rows).
+    let composed = d.compose(representative_desktop_base()).unwrap();
+    let scene: Value = serde_json::from_str(&composed).expect("the scene parses");
+    let texts: Vec<&str> = scene["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|node| node["text"].as_str())
+        .collect();
+    assert!(
+        texts.contains(&"Alec Candidato"),
+        "the account card paints the adopted name"
+    );
+    assert!(
+        texts.contains(&"alec@nomic.ai"),
+        "the account card paints the adopted email"
+    );
+    // Empty strings stay absent (React's fullName trim; a missing name
+    // promotes the email to the title line).
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    open_settings(&mut d2);
+    d2.set_profile_identity(String::new(), "only@nomic.ai".to_string());
+    let s2 = state(&mut d2);
+    assert!(
+        s2["settings"]["profile"]["name"].is_null(),
+        "an empty name stays absent"
+    );
+    assert_eq!(s2["settings"]["profile"]["email"], "only@nomic.ai");
+}
+
+#[test]
+fn the_general_log_out_button_publishes_the_signout_action() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let general = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "general")
+        .unwrap()
+        .clone();
+    d.tap(
+        general["x"].as_f64().unwrap() + 10.0,
+        general["y"].as_f64().unwrap() + 14.0,
+    );
+    // The bridge's signOut watcher consumes any action ending "Log out"
+    // (the hamburger menu's mapping) — the button's action ends with it.
+    let action = d.tap(1760.0 + 48.0, 240.0 + 16.0).last_action();
+    assert!(
+        action.ends_with("Log out"),
+        "the Log out action ends with the watcher's contract: {action}"
+    );
+}
+
+#[test]
+fn the_general_theme_select_opens_switches_and_publishes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let general = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "general")
+        .unwrap()
+        .clone();
+    d.tap(
+        general["x"].as_f64().unwrap() + 10.0,
+        general["y"].as_f64().unwrap() + 14.0,
+    );
+    // The trigger opens the select's menu (React's SelectContent).
+    d.tap(1712.0 + 72.0, 380.0 + 18.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["settings"]["themeMenu"], true,
+        "the trigger opens the theme menu"
+    );
+    // Picking Dark sets the theme and publishes the observable the
+    // bridge's localStorage writer consumes; the menu closes.
+    let action = d.tap(1712.0 + 72.0, 462.0 + 18.0).last_action();
+    assert_eq!(action, "settings-theme:dark");
+    let s = state(&mut d);
+    assert_eq!(s["settings"]["theme"], "dark");
+    assert_eq!(
+        s["settings"]["themeMenu"], false,
+        "the pick closes the menu (React's Select)"
+    );
+    // Reopening and picking the current theme closes the menu without a
+    // republish (React's Select only fires onValueChange on a change).
+    d.tap(1712.0 + 72.0, 380.0 + 18.0);
+    let action = d.tap(1712.0 + 72.0, 462.0 + 18.0).last_action();
+    assert_eq!(
+        action, "settings-theme-menu-open",
+        "the same pick publishes nothing (React's Select only fires on a change)"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["settings"]["themeMenu"], false,
+        "the same pick still closes the menu"
+    );
+    assert_eq!(s["settings"]["theme"], "dark");
+    // An outside tap closes the open menu (the house dialogs' dismissal).
+    d.tap(1712.0 + 72.0, 380.0 + 18.0);
+    let s = state(&mut d);
+    assert_eq!(s["settings"]["themeMenu"], true);
+    d.tap(800.0, 700.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["settings"]["themeMenu"], false,
+        "an outside tap closes the menu"
+    );
+}
+
+#[test]
+fn the_general_theme_dial_rejects_unknown_values() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    assert!(d.set_settings_theme_native("sepia").is_err());
+    assert!(d.set_settings_theme_native("dark").is_ok());
+    assert_eq!(state(&mut d)["settings"]["theme"], "dark");
+}
+
+#[test]
+fn the_general_guide_sidebar_switch_toggles_and_publishes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_settings(&mut d);
+    let rail = state(&mut d)["settings"]["nav"].clone();
+    let general = rail
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["slug"] == "general")
+        .unwrap()
+        .clone();
+    d.tap(
+        general["x"].as_f64().unwrap() + 10.0,
+        general["y"].as_f64().unwrap() + 14.0,
+    );
+    // The default rides readShowGuideInSidebar: absent storage is ON.
+    assert_eq!(
+        state(&mut d)["settings"]["guideSidebar"],
+        true,
+        "the switch paints ON before a boot feed lands (the default)"
+    );
+    let action = d.tap(1820.0 + 18.0, 464.0 + 10.0).last_action();
+    assert_eq!(action, "settings-guide-sidebar:false");
+    assert_eq!(state(&mut d)["settings"]["guideSidebar"], false);
+    let action = d.tap(1820.0 + 18.0, 464.0 + 10.0).last_action();
+    assert_eq!(action, "settings-guide-sidebar:true");
+    assert_eq!(state(&mut d)["settings"]["guideSidebar"], true);
 }

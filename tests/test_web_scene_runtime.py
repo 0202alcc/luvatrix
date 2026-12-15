@@ -2613,6 +2613,56 @@ def test_shipped_shell_js_modules_parse_as_es_modules():
         )
 
 
+def test_data_bridge_carries_the_settings_identity_and_appearance_lanes():
+    """Settings (LPM-14, slice 2): the General page's lanes — the identity
+    rides /api/docs-session (React's ProfileCard's client auth context,
+    whose shell equivalent is the greeting lane's own endpoint), the
+    appearance state rides the localStorage keys React binds (next-themes'
+    ``theme`` and readShowGuideInSidebar's ``getting-started-sidebar-visible``,
+    the absent key writing ``true`` back), and the user picks publish the
+    observables the bridge's writers consume (grep gate over the shipped
+    source; the behavioral contracts live in the wasm state's rust
+    tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    # The identity lane: the docs-session read feeds the wasm state's
+    # profile dial.
+    assert re.search(
+        r'fetch\("/api/docs-session"[\s\S]{0,400}set_profile_identity', bridge
+    ), "the docs-session read feeds the identity dial"
+    assert "set_profile_identity" in bridge, "the identity dial is dialed"
+    # The appearance boot feed: the theme and the guide sidebar's stored
+    # values adopt before the first paint of the page.
+    assert "set_settings_theme" in bridge, "the theme dial is dialed"
+    assert "set_settings_guide_sidebar" in bridge, "the guide dial is dialed"
+    assert (
+        "getting-started-sidebar-visible" in bridge
+    ), "the guide switch binds React's storage key"
+    assert re.search(
+        r'getItem\("theme"\)[\s\S]{0,200}set_settings_theme', bridge
+    ), "the theme boot feed reads next-themes' key"
+    # The absent-key default (readShowGuideInSidebar writes 'true' back).
+    assert re.search(
+        r'getting-started-sidebar-visible[\s\S]{0,400}setItem\(\s*"getting-started-sidebar-visible",\s*"true"',
+        bridge,
+    ), "the absent guide key defaults ON and writes 'true' back"
+    # The user picks' observables drive the writes (the same keys back).
+    assert re.search(
+        r"settings-theme:[\s\S]{0,200}localStorage\.setItem\(\s*[\"']theme",
+        bridge,
+    ), "the theme pick writes next-themes' key"
+    assert re.search(
+        r"settings-guide-sidebar:[\s\S]{0,320}setItem",
+        bridge,
+    ), "the guide pick writes the storage key"
+    # The entry wiring: entering the settings area feeds both lanes.
+    assert re.search(
+        r'seen\.settingsScreen = "settings";[\s\S]{0,600}feedSettingsAppearance',
+        bridge,
+    ), "entering the settings area feeds the identity and appearance state"
+
+
 def _settings_dial_name(name: str) -> bool:
     """The settings lane's dial names (the seam gate's scope)."""
     return (

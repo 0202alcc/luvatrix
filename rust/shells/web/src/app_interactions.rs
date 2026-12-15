@@ -1520,6 +1520,17 @@ pub struct AppInteractions {
     /// The MCP page's scanned catalog rows (the raw McpPlugin objects;
     /// the member policy's derivations ride the shell).
     settings_mcp_plugins: Option<Vec<Value>>,
+    /// The General page's account identity (the /api/docs-session lane
+    /// the bridge feeds; null until it lands).
+    settings_profile: Option<SettingsProfile>,
+    /// The appearance state React binds to localStorage: the theme
+    /// (next-themes' `theme` key; the None default paints System) and
+    /// the getting-started guide's sidebar visibility
+    /// (readShowGuideInSidebar; the None default paints ON).
+    settings_theme: Option<String>,
+    settings_guide_sidebar: Option<bool>,
+    /// The theme select's open menu (React's SelectContent popup).
+    settings_theme_menu: bool,
     /// The usage page's scanned window (the range shell's range plus the
     /// summary tiles' props).
     settings_usage: Option<SettingsUsage>,
@@ -5565,6 +5576,36 @@ impl AppInteractions {
         self.apply_settings_usage_core(&json)
             .map_err(|err| JsValue::from_str(&err))
     }
+
+    /// Adopt the General page's account identity (the /api/docs-session
+    /// lane the bridge feeds — React's ProfileCard rides the client auth
+    /// context, whose shell equivalent is the greeting lane's endpoint).
+    /// Empty strings stay absent (React's fullName trim; a missing name
+    /// promotes the email to the title line).
+    pub fn set_profile_identity(&mut self, name: String, email: String) {
+        let name = name.trim();
+        let email = email.trim();
+        self.settings_profile = Some(SettingsProfile {
+            name: (!name.is_empty()).then(|| name.to_string()),
+            email: (!email.is_empty()).then(|| email.to_string()),
+        });
+    }
+
+    /// Adopt the appearance state React binds to localStorage: the theme
+    /// (next-themes' `theme` key; the boot feed reads it). An unknown
+    /// value errors (the shell's bounds — React's setTheme carries only
+    /// light | dark | system).
+    pub fn set_settings_theme(&mut self, theme: String) -> Result<(), JsValue> {
+        self.set_settings_theme_core(&theme)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the guide sidebar's stored visibility (the boot feed's
+    /// readShowGuideInSidebar semantics: the JS resolves the absent-key
+    /// default to true before the dial).
+    pub fn set_settings_guide_sidebar(&mut self, shown: bool) {
+        self.settings_guide_sidebar = Some(shown);
+    }
 }
 impl AppInteractions {
     /// The portable core behind the wasm constructor (String errors, so
@@ -6048,6 +6089,10 @@ impl AppInteractions {
             settings_reset_confirm: false,
             settings_integrations: None,
             settings_mcp_plugins: None,
+            settings_profile: None,
+            settings_theme: None,
+            settings_guide_sidebar: None,
+            settings_theme_menu: false,
             settings_usage: None,
             settings_usage_breakdown: None,
             settings_email_committed: None,
@@ -21158,6 +21203,7 @@ fn parse_workflows_page_data(json: &str) -> Result<Vec<ParsedWorkflow>, String> 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum SettingsPage {
     Overview,
+    General,
     Notifications,
     Onboarding,
     Integrations,
@@ -21169,6 +21215,7 @@ impl SettingsPage {
     pub(crate) fn slug(self) -> &'static str {
         match self {
             Self::Overview => "overview",
+            Self::General => "general",
             Self::Notifications => "notifications",
             Self::Onboarding => "onboarding",
             Self::Integrations => "integrations",
@@ -21180,6 +21227,7 @@ impl SettingsPage {
     fn label(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
+            Self::General => "General",
             Self::Notifications => "Notifications",
             Self::Onboarding => "Onboarding",
             Self::Integrations => "Integrations",
@@ -21251,6 +21299,17 @@ struct SettingsOverview {
 struct SettingsNotificationPref {
     group: String,
     enabled: bool,
+}
+
+/// The General page's account identity row (the /api/docs-session lane the
+/// bridge feeds — React's ProfileCard rides the client auth context, whose
+/// shell equivalent is the greeting lane's own endpoint). Empty strings
+/// stay absent (React's fullName trim; a missing name promotes the email
+/// to the title line).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct SettingsProfile {
+    name: Option<String>,
+    email: Option<String>,
 }
 
 /// The onboarding page's settings (the card's full shape).
@@ -21365,6 +21424,7 @@ impl AppInteractions {
         self.settings_screen = true;
         self.settings_page = SettingsPage::Overview;
         self.settings_reset_confirm = false;
+        self.settings_theme_menu = false;
         self.focus = false;
         self.caret_on = false;
         self.leave_workflows_screen();
@@ -21402,6 +21462,7 @@ impl AppInteractions {
         }
         self.settings_screen = false;
         self.settings_reset_confirm = false;
+        self.settings_theme_menu = false;
     }
 
     /// The rail's page switch (React's navigation to the route): a fresh
@@ -21413,6 +21474,7 @@ impl AppInteractions {
         }
         self.settings_page = page;
         self.settings_reset_confirm = false;
+        self.settings_theme_menu = false;
         self.settings_usage_breakdown = None;
         self.last_action = format!("settings-page:{}", page.slug());
     }
@@ -21480,6 +21542,39 @@ impl AppInteractions {
             onboarding.completed_count = 0;
         }
         self.last_action = "settings-reset-commit".to_string();
+        true
+    }
+
+    /// The theme select's pick (React's Select onValueChange): the state
+    /// adopts, the menu closes, and the observable carries the value the
+    /// bridge's localStorage writer binds. The current value's pick closes
+    /// without a republish (React's Select only fires on a change).
+    fn pick_settings_theme(&mut self, value: &str) -> bool {
+        if !self.settings_screen || self.settings_page != SettingsPage::General {
+            return false;
+        }
+        if !SETTINGS_THEME_OPTIONS.contains(&value) {
+            return false;
+        }
+        self.settings_theme_menu = false;
+        if self.settings_theme.as_deref() == Some(value) {
+            return true;
+        }
+        self.settings_theme = Some(value.to_string());
+        self.last_action = format!("settings-theme:{value}");
+        true
+    }
+
+    /// The guide sidebar's switch (React's Switch onCheckedChange): the
+    /// state flips and the observable carries it — the same localStorage
+    /// key the General page's switch binds (one setting, two rows).
+    fn toggle_settings_guide_sidebar(&mut self) -> bool {
+        if !self.settings_screen {
+            return false;
+        }
+        let shown = !self.settings_guide_sidebar.unwrap_or(true);
+        self.settings_guide_sidebar = Some(shown);
+        self.last_action = format!("settings-guide-sidebar:{shown}");
         true
     }
 
@@ -21687,6 +21782,20 @@ impl AppInteractions {
 
     pub fn apply_settings_usage_native(&mut self, json: &str) -> Result<u32, String> {
         self.apply_settings_usage_core(json)
+    }
+
+    /// The portable core behind `set_settings_theme` (String errors),
+    /// the native tests' entry.
+    pub fn set_settings_theme_native(&mut self, theme: &str) -> Result<(), String> {
+        self.set_settings_theme_core(theme)
+    }
+
+    fn set_settings_theme_core(&mut self, theme: &str) -> Result<(), String> {
+        if !SETTINGS_THEME_OPTIONS.contains(&theme) {
+            return Err("settings theme: unknown value".to_string());
+        }
+        self.settings_theme = Some(theme.to_string());
+        Ok(())
     }
 
     fn apply_settings_usage_core(&mut self, json: &str) -> Result<u32, String> {
@@ -21973,6 +22082,18 @@ impl AppInteractions {
                 Some(seq) => json!({ "seq": seq }),
                 None => Value::Null,
             },
+            "profile": self.settings_profile.as_ref().map(|profile| {
+                json!({
+                    "name": profile.name,
+                    "email": profile.email,
+                })
+            }),
+            "theme": self
+                .settings_theme
+                .clone()
+                .unwrap_or_else(|| "system".to_string()),
+            "guideSidebar": self.settings_guide_sidebar.unwrap_or(true),
+            "themeMenu": self.settings_theme_menu,
         })
     }
 
@@ -21988,6 +22109,7 @@ impl AppInteractions {
                 "Account",
                 &[
                     SettingsPage::Overview,
+                    SettingsPage::General,
                     SettingsPage::Notifications,
                     SettingsPage::Onboarding,
                 ],
@@ -22062,6 +22184,7 @@ impl AppInteractions {
         // The page's own affordances (each returns whether it acted).
         let acted = match self.settings_page {
             SettingsPage::Overview => self.dispatch_overview_tap(x, y),
+            SettingsPage::General => self.dispatch_general_tap(x, y),
             SettingsPage::Notifications => self.dispatch_notifications_tap(x, y),
             SettingsPage::Onboarding => self.dispatch_onboarding_tap(x, y),
             SettingsPage::Usage => self.dispatch_usage_tap(x, y),
@@ -22076,16 +22199,19 @@ impl AppInteractions {
     /// The overview page's acting links (React's CardLinks): Details →
     /// the usage page, Continue → the onboarding page, the notifications
     /// card's Manage → the notifications page, the connections card's
-    /// Manage → the integrations page and Browse → the MCPs page. The
-    /// account card's Preferences button (/settings/general) stays out —
-    /// the General page is a follow-up and the rail lists acting items
-    /// only (the no-inert rule).
+    /// Manage → the integrations page and Browse → the MCPs page, and
+    /// the account card's Preferences button → the General page
+    /// (React's /settings/general).
     fn dispatch_overview_tap(&mut self, x: f64, y: f64) -> bool {
         let hits = |(rx, ry, rw, rh): (f64, f64, f64, f64)| {
             x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
         };
         if self.settings_overview.is_none() {
             return false;
+        }
+        if hits(settings_overview_preferences_rect()) {
+            self.select_settings_page(SettingsPage::General);
+            return true;
         }
         if hits(settings_usage_details_rect()) {
             self.select_settings_page(SettingsPage::Usage);
@@ -22119,6 +22245,39 @@ impl AppInteractions {
         }
         if hits(settings_connections_browse_rect()) {
             self.select_settings_page(SettingsPage::Mcps);
+            return true;
+        }
+        false
+    }
+
+    /// The General page's affordances (React's ProfileCard and
+    /// AppearanceCard): the theme select's trigger and menu, the guide
+    /// sidebar's switch, and the Log out ghost.
+    fn dispatch_general_tap(&mut self, x: f64, y: f64) -> bool {
+        let hits = |(rx, ry, rw, rh): (f64, f64, f64, f64)| {
+            x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+        };
+        // The open menu owns its area (the house menus' rule): an option
+        // pick routes, an outside tap closes (swallowed either way).
+        if self.settings_theme_menu {
+            if let Some(value) = settings_general_theme_option_at(x, y) {
+                return self.pick_settings_theme(value);
+            }
+            self.settings_theme_menu = false;
+            return true;
+        }
+        if hits(settings_general_theme_trigger_rect()) {
+            self.settings_theme_menu = true;
+            self.last_action = "settings-theme-menu-open".to_string();
+            return true;
+        }
+        if hits(settings_general_guide_switch_rect()) {
+            return self.toggle_settings_guide_sidebar();
+        }
+        if hits(settings_general_logout_rect()) {
+            // The bridge's signOut watcher consumes any action ending
+            // "Log out" (the hamburger menu's mapping is the same shape).
+            self.last_action = "settings-log-out:Log out".to_string();
             return true;
         }
         false
@@ -22619,6 +22778,81 @@ fn settings_onboarding_reset_rect() -> (f64, f64, f64, f64) {
     )
 }
 
+/// The General page's cards (React's ProfileCard and AppearanceCard in
+/// the space-y-6 column: the account card's avatar row, the appearance
+/// card's theme row, divider, and guide-sidebar row).
+const SETTINGS_GENERAL_ACCOUNT_CARD: (f64, f64, f64, f64) = (554.0, 208.0, 1322.0, 96.0);
+const SETTINGS_GENERAL_APPEARANCE_CARD: (f64, f64, f64, f64) = (554.0, 356.0, 1322.0, 168.0);
+
+/// The theme select's trigger (React's SelectTrigger w-36 h-9) and its
+/// popup's rows (React's SelectContent: one h-9 row per option).
+const SETTINGS_THEME_TRIGGER_W: f64 = 144.0;
+const SETTINGS_THEME_TRIGGER_H: f64 = 36.0;
+const SETTINGS_THEME_MENU_ROW_H: f64 = 36.0;
+const SETTINGS_THEME_OPTIONS: [&str; 3] = ["light", "dark", "system"];
+const SETTINGS_THEME_LABELS: [&str; 3] = ["Light", "Dark", "System"];
+
+fn settings_general_theme_trigger_rect() -> (f64, f64, f64, f64) {
+    let (cx, cy, cw, _) = SETTINGS_GENERAL_APPEARANCE_CARD;
+    (
+        cx + cw - SETTINGS_CARD_PAD - SETTINGS_THEME_TRIGGER_W,
+        cy + 24.0,
+        SETTINGS_THEME_TRIGGER_W,
+        SETTINGS_THEME_TRIGGER_H,
+    )
+}
+
+fn settings_general_theme_menu_rect() -> (f64, f64, f64, f64) {
+    let (tx, ty, tw, th) = settings_general_theme_trigger_rect();
+    (
+        tx,
+        ty + th + 6.0,
+        tw,
+        SETTINGS_THEME_OPTIONS.len() as f64 * SETTINGS_THEME_MENU_ROW_H + 8.0,
+    )
+}
+
+fn settings_general_theme_option_at(x: f64, y: f64) -> Option<&'static str> {
+    let (mx, my, mw, _) = settings_general_theme_menu_rect();
+    if x < mx || x > mx + mw {
+        return None;
+    }
+    SETTINGS_THEME_OPTIONS
+        .iter()
+        .enumerate()
+        .find(|(index, _)| {
+            let ry = my + 4.0 + *index as f64 * SETTINGS_THEME_MENU_ROW_H;
+            y >= ry && y <= ry + SETTINGS_THEME_MENU_ROW_H
+        })
+        .map(|(_, value)| *value)
+}
+
+/// The guide sidebar's switch (the appearance card's second row's right
+/// end; the onboarding card's row binds the same state).
+fn settings_general_guide_switch_rect() -> (f64, f64, f64, f64) {
+    let (cx, cy, cw, _) = SETTINGS_GENERAL_APPEARANCE_CARD;
+    (
+        cx + cw - SETTINGS_CARD_PAD - SETTINGS_SWITCH_W,
+        cy + 108.0,
+        SETTINGS_SWITCH_W,
+        SETTINGS_SWITCH_H,
+    )
+}
+
+/// The profile card's Log out ghost (the card row's right end; React's
+/// ghost variant paints the label only, the destructive red).
+fn settings_general_logout_rect() -> (f64, f64, f64, f64) {
+    let (cx, cy, cw, _) = SETTINGS_GENERAL_ACCOUNT_CARD;
+    (cx + cw - SETTINGS_CARD_PAD - 96.0, cy + 32.0, 96.0, 32.0)
+}
+
+/// The overview account card's Preferences outline button (the stacked
+/// CardAction's second row under the badge pill).
+fn settings_overview_preferences_rect() -> (f64, f64, f64, f64) {
+    let (ax, ay, aw, _) = SETTINGS_ACCOUNT_CARD;
+    (ax + aw - SETTINGS_CARD_PAD - 104.0, ay + 46.0, 104.0, 28.0)
+}
+
 fn settings_confirm_button_rects() -> (Rect, Rect) {
     let (dx, dy, dw, dh) = SETTINGS_CONFIRM_BOX;
     (
@@ -22731,6 +22965,7 @@ impl AppInteractions {
         self.paint_settings_rail(&mut nodes, z(1));
         match self.settings_page {
             SettingsPage::Overview => self.paint_settings_overview(&mut nodes, z(1)),
+            SettingsPage::General => self.paint_settings_general(&mut nodes, z(1)),
             SettingsPage::Notifications => self.paint_settings_notifications(&mut nodes, z(1)),
             SettingsPage::Onboarding => self.paint_settings_onboarding(&mut nodes, z(1)),
             SettingsPage::Integrations => self.paint_settings_integrations(&mut nodes, z(1)),
@@ -22938,7 +23173,7 @@ impl AppInteractions {
             let bx = ax + aw - SETTINGS_CARD_PAD - badge_w;
             nodes.push(rounded(
                 bx,
-                ay + 30.0,
+                ay + 14.0,
                 badge_w,
                 26.0,
                 6.0,
@@ -22950,13 +23185,37 @@ impl AppInteractions {
             nodes.push(text_node(
                 badge,
                 bx + 12.0,
-                ay + 35.0,
+                ay + 19.0,
                 12.0,
                 COLOR_TEXT,
                 z + 2,
                 None,
             ));
         }
+        // The stacked CardAction's Preferences outline button (React's
+        // /settings/general route; the dispatch routes the tap).
+        let (px, py, pw, ph) = settings_overview_preferences_rect();
+        nodes.push(rounded(
+            px,
+            py,
+            pw,
+            ph,
+            6.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z + 1,
+        ));
+        nodes.push(centered_text(
+            "Preferences",
+            px,
+            py + 6.0,
+            pw,
+            16.0,
+            12.0,
+            COLOR_TEXT,
+            z + 2,
+        ));
         // The grid.
         self.paint_settings_usage_card(nodes, z + 1, overview.usage.as_ref());
         let getting_started_present = overview.getting_started.is_some();
@@ -23563,6 +23822,282 @@ impl AppInteractions {
                     COLOR_MUTED,
                     z + 1,
                     None,
+                ));
+            }
+        }
+    }
+
+    /// The General page (React's ProfileCard and AppearanceCard): the
+    /// account card rides the /api/docs-session identity the bridge feeds
+    /// (React's own client auth context), the appearance card binds the
+    /// localStorage keys (the theme select and the guide sidebar's
+    /// switch). The Loading… state matches the other pages'.
+    fn paint_settings_general(&mut self, nodes: &mut Vec<SceneNode>, z: i64) {
+        self.paint_settings_page_title(
+            nodes,
+            z,
+            "General",
+            "Manage your account and appearance preferences.",
+        );
+        // The account section: the h3 sits above the card (React's
+        // space-y-3 inside the ProfileCard wrapper).
+        nodes.push(text_node_weighted(
+            "Account",
+            SETTINGS_CONTENT_X,
+            SETTINGS_PAGE_TOP,
+            15.0,
+            COLOR_TEXT,
+            z,
+            None,
+            500,
+        ));
+        let (ax, ay, aw, ah) = SETTINGS_GENERAL_ACCOUNT_CARD;
+        self.paint_settings_card(nodes, z, SETTINGS_GENERAL_ACCOUNT_CARD);
+        nodes.push(SceneNode::Circle {
+            cx: ax + 20.0 + 24.0,
+            cy: ay + ah / 2.0,
+            radius: 24.0,
+            fill_rgba: COLOR_ROW_FILL,
+            stroke_rgba: COLOR_BORDER,
+            stroke_width: 1.0,
+            stroke_align: StrokeAlign::Inside,
+            z_index: z + 1,
+        });
+        if let Some(profile) = self.settings_profile.clone() {
+            let initial = profile
+                .name
+                .as_deref()
+                .and_then(|name| name.chars().next())
+                .or_else(|| {
+                    profile
+                        .email
+                        .as_deref()
+                        .and_then(|email| email.chars().next())
+                })
+                .map(|ch| ch.to_uppercase().to_string())
+                .unwrap_or_else(|| "?".to_string());
+            nodes.push(centered_text(
+                &initial,
+                ax + 20.0,
+                ay + ah / 2.0 - 12.0,
+                48.0,
+                24.0,
+                16.0,
+                COLOR_TEXT,
+                z + 2,
+            ));
+            let tx = ax + 84.0;
+            if let Some(name) = &profile.name {
+                nodes.push(text_node_weighted(
+                    name,
+                    tx,
+                    ay + 24.0,
+                    18.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    Some(aw - 260.0),
+                    600,
+                ));
+                if let Some(email) = &profile.email {
+                    nodes.push(text_node(
+                        email,
+                        tx,
+                        ay + 50.0,
+                        14.0,
+                        COLOR_MUTED,
+                        z + 1,
+                        Some(aw - 260.0),
+                    ));
+                }
+            } else if let Some(email) = &profile.email {
+                nodes.push(text_node_weighted(
+                    email,
+                    tx,
+                    ay + 24.0,
+                    18.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    Some(aw - 260.0),
+                    600,
+                ));
+            }
+        } else {
+            nodes.push(text_node(
+                "Loading…",
+                ax + SETTINGS_CARD_PAD,
+                ay + 24.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+        }
+        let (lx, ly, lw, _) = settings_general_logout_rect();
+        nodes.push(centered_text(
+            "Log out",
+            lx,
+            ly + 8.0,
+            lw,
+            16.0,
+            13.0,
+            COLOR_DESTRUCTIVE,
+            z + 1,
+        ));
+        // The appearance section: the theme row, the divider, the
+        // guide-sidebar row (React's space-y-6 with the border-t pt-6).
+        nodes.push(text_node_weighted(
+            "Appearance",
+            SETTINGS_CONTENT_X,
+            ay + ah + 24.0,
+            15.0,
+            COLOR_TEXT,
+            z,
+            None,
+            500,
+        ));
+        let (gx, gy, gw, _) = SETTINGS_GENERAL_APPEARANCE_CARD;
+        self.paint_settings_card(nodes, z, SETTINGS_GENERAL_APPEARANCE_CARD);
+        nodes.push(text_node_weighted(
+            "Theme",
+            gx + SETTINGS_CARD_PAD,
+            gy + 36.0,
+            15.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            500,
+        ));
+        let (tx, ty, tw, th) = settings_general_theme_trigger_rect();
+        let theme = self
+            .settings_theme
+            .clone()
+            .unwrap_or_else(|| "system".to_string());
+        let label = SETTINGS_THEME_LABELS[SETTINGS_THEME_OPTIONS
+            .iter()
+            .position(|option| *option == theme)
+            .unwrap_or(2)];
+        nodes.push(rounded(
+            tx,
+            ty,
+            tw,
+            th,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z + 1,
+        ));
+        nodes.push(text_node(
+            label,
+            tx + 12.0,
+            ty + 10.0,
+            13.0,
+            COLOR_TEXT,
+            z + 2,
+            Some(tw - 40.0),
+        ));
+        nodes.push(text_node(
+            "▾",
+            tx + tw - 20.0,
+            ty + 10.0,
+            13.0,
+            COLOR_MUTED,
+            z + 2,
+            None,
+        ));
+        nodes.push(SceneNode::Rect {
+            x: gx + 1.0,
+            y: gy + 84.0,
+            width: gw - 2.0,
+            height: 1.0,
+            color_rgba: COLOR_BORDER,
+            z_index: z + 1,
+        });
+        nodes.push(text_node_weighted(
+            "Show getting started guide in sidebar",
+            gx + SETTINGS_CARD_PAD,
+            gy + 116.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            Some(900.0),
+            500,
+        ));
+        nodes.push(text_node(
+            "Display the onboarding checklist in the sidebar.",
+            gx + SETTINGS_CARD_PAD,
+            gy + 138.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(900.0),
+        ));
+        let (sx, sy, sw, sh) = settings_general_guide_switch_rect();
+        let on = self.settings_guide_sidebar.unwrap_or(true);
+        nodes.push(rounded(
+            sx,
+            sy,
+            sw,
+            sh,
+            sh / 2.0,
+            if on { COLOR_RING } else { COLOR_TRACK },
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        nodes.push(SceneNode::Circle {
+            cx: if on { sx + sw - 11.0 } else { sx + 11.0 },
+            cy: sy + sh / 2.0,
+            radius: 8.0,
+            fill_rgba: COLOR_WHITE,
+            stroke_rgba: Rgba::TRANSPARENT,
+            stroke_width: 0.0,
+            stroke_align: StrokeAlign::Inside,
+            z_index: z + 2,
+        });
+        // The theme select's open popup (React's SelectContent).
+        if self.settings_theme_menu {
+            let (mx, my, mw, mh) = settings_general_theme_menu_rect();
+            nodes.push(SceneNode::Shadow {
+                x: mx,
+                y: my,
+                width: mw,
+                height: mh,
+                radius: 10.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: z + 3,
+            });
+            nodes.push(rounded(
+                mx,
+                my,
+                mw,
+                mh,
+                10.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 4,
+            ));
+            for (index, (value, label)) in SETTINGS_THEME_OPTIONS
+                .iter()
+                .zip(SETTINGS_THEME_LABELS.iter())
+                .enumerate()
+            {
+                let ry = my + 4.0 + index as f64 * SETTINGS_THEME_MENU_ROW_H;
+                let active = self.settings_theme.as_deref().unwrap_or("system") == *value;
+                nodes.push(text_node_weighted(
+                    label,
+                    mx + 16.0,
+                    ry + 10.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z + 5,
+                    None,
+                    if active { 600 } else { 400 },
                 ));
             }
         }
