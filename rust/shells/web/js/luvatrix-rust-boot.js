@@ -230,9 +230,16 @@ async function main() {
         getBaseJson: () => baseSceneJson,
         onDriveDrop: (files) => {
           // The dropped files ride the SAME upload lane the input change
-          // does (the drive area's drop target — React's DragDropWrapper's
-          // drop).
+          // does. The router: the parse screen's drop target feeds the
+          // parse upload lane (the tool's own drop zone — React's
+          // ParseDropZone's onDrop); every other surface feeds the drive
+          // area's lane.
+          const state = globalThis[STATE_KEY];
           const dataBridge = globalThis.__luvatrixNomicDataBridge;
+          if (state?.screen === "parse" && dataBridge?.parseUploadFiles) {
+            void dataBridge.parseUploadFiles(files);
+            return;
+          }
           if (dataBridge?.driveUploadFiles) {
             void dataBridge.driveUploadFiles(files);
           }
