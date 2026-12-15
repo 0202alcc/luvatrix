@@ -1616,11 +1616,40 @@ def test_data_bridge_carries_the_upload_lane():
         "the complete carries the parts and the parent"
     )
     assert re.search(
-        r"method:\s*[\"']PUT[\"']", bridge
-    ), "the part bytes PUT to the signed URL"
+        r'xhr\.open\(\s*[\'"]PUT', bridge
+    ), "the part bytes PUT to the signed URL (the XHR carries the progress events)"
+    assert re.search(
+        r"xhr\.send\(file\)", bridge
+    ), "the file's bytes ride the PUT"
     assert re.search(
         r"baseParentId", bridge
     ), "the viewed folder rides the complete (React's baseParentId)"
     assert re.search(
         r"driveUpload[\s\S]{0,400}?refetchDriveDirectory", bridge
     ), "the list refetches when the files land"
+
+
+def test_data_bridge_carries_the_upload_progress_lane():
+    """Drive slice 10: the uploads' progress rides the bridge — the input's
+    change begins the uploads (the names publish), the part PUT's progress
+    events (an XHR's upload onprogress — the presigned URL is cross-origin
+    the same way React's Uppy PUT is) feed the wasm state, and the last
+    completion ends them (grep gate over the shipped source)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"begin_drive_uploads\(", bridge
+    ), "the input's change begins the uploads"
+    assert re.search(
+        r"XMLHttpRequest", bridge
+    ), "the part PUT rides an XHR (the upload progress events)"
+    assert re.search(
+        r"upload\.onprogress", bridge
+    ), "the PUT's progress events feed the state"
+    assert re.search(
+        r"set_drive_upload_progress\(", bridge
+    ), "the percents feed the wasm state"
+    assert re.search(
+        r"end_drive_uploads\(", bridge
+    ), "the last completion ends the card"

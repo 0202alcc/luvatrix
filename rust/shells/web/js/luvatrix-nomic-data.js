@@ -1673,6 +1673,8 @@ function driveUploadInput(interactions, presentComposed) {
       const files = Array.from(input.files ?? []);
       input.value = "";
       if (files.length > 0) {
+        const names = files.map((file) => file.name);
+        interactions.begin_drive_uploads(JSON.stringify(names));
         void driveUploadFiles(files, interactions, presentComposed);
       }
     });
@@ -1688,6 +1690,7 @@ function driveUploadInput(interactions, presentComposed) {
 async function driveUploadFiles(files, interactions, presentComposed) {
   const state = readState();
   const baseParentId = state?.driveTarget?.id ?? undefined;
+  let done = 0;
   for (const file of files) {
     try {
       const initiateResponse = await fetch("/api/upload", {
@@ -1717,14 +1720,25 @@ async function driveUploadFiles(files, interactions, presentComposed) {
       }
       const sign = await signResponse.json();
 
-      const putResponse = await fetch(sign.url, {
-        method: "PUT",
-        body: file,
+      const etag = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("PUT", sign.url);
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable) {
+            const percent = Math.round((event.loaded / event.total) * 100);
+            interactions.set_drive_upload_progress(file.name, percent);
+          }
+        };
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve(xhr.getResponseHeader("ETag") ?? "");
+          } else {
+            reject(new Error(`part PUT failed (${xhr.status})`));
+          }
+        };
+        xhr.onerror = () => reject(new Error("part PUT failed (network)"));
+        xhr.send(file);
       });
-      if (!putResponse.ok) {
-        throw new Error(`part PUT failed (${putResponse.status})`);
-      }
-      const etag = putResponse.headers.get("ETag") ?? "";
 
       const completeResponse = await fetch("/api/upload", {
         method: "POST",
@@ -1743,9 +1757,14 @@ async function driveUploadFiles(files, interactions, presentComposed) {
         throw new Error(`complete failed (${completeResponse.status})`);
       }
       stats().driveUploads = (stats().driveUploads ?? 0) + 1;
+      done += 1;
+      if (done === files.length) {
+        interactions.end_drive_uploads();
+      }
     } catch (error) {
       console.warn(`upload failed: ${error}`);
       stats().errors += 1;
+      interactions.end_drive_uploads();
     }
   }
   await fetchAgentList(interactions, presentComposed);

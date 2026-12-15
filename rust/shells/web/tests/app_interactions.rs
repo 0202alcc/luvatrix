@@ -5789,3 +5789,73 @@ fn the_header_menu_carries_add_files_and_its_tap_publishes_the_intent() {
         "the intent the bridge's file input acts on"
     );
 }
+
+// ── Drive slice 10: the upload progress (React's per-file bars) ─────────────
+// React's upload flow shows each uploading file with a progress bar while
+// the parts transfer. The shell's mapping: the uploads' progress cluster
+// paints as a card at the region's top while an upload runs — the file's
+// name in the title style, its percent in the stamp slot, and the
+// progress bar as a filled rect (the bar's fill width proportional to the
+// percent). The bridge's part-PUT progress events (an XHR's upload
+// onprogress — the presigned URL is cross-origin the same way React's
+// Uppy PUT is) feed the state.
+
+#[test]
+fn the_upload_progress_card_paints_the_files_and_their_percents() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    // The uploads begin (the bridge's input change): the carried names
+    // publish at 0.
+    d.begin_drive_uploads_native(r#"["Spec.pdf", "Photo.png"]"#)
+        .expect("the uploads begin");
+    let s = state(&mut d);
+    let uploads = s["driveUploads"].as_array().expect("the uploads publish");
+    assert_eq!(uploads.len(), 2);
+    assert_eq!(uploads[0]["name"], "Spec.pdf");
+    assert_eq!(uploads[0]["percent"], 0);
+    // The progress rides in (the XHR's onprogress events).
+    d.set_drive_upload_progress_native("Spec.pdf", 40);
+    d.set_drive_upload_progress_native("Photo.png", 100);
+    let s = state(&mut d);
+    let uploads = s["driveUploads"].as_array().unwrap();
+    assert_eq!(uploads[0]["percent"], 40);
+    assert_eq!(uploads[1]["percent"], 100);
+    // The paint: the progress card (the names, the percent stamps, the
+    // bars' fills proportional).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(texts.iter().any(|t| t == "Spec.pdf"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "40%"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Photo.png"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "100%"), "{texts:?}");
+    // The bars: a filled rect per uploading file whose width is
+    // proportional (the 100% one is wider than the 40% one).
+    let bars: Vec<(f64, f64)> = nodes
+        .iter()
+        .filter(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9051))
+        .map(|n| {
+            (
+                n["width"].as_f64().unwrap_or(0.0),
+                n["x"].as_f64().unwrap_or(0.0),
+            )
+        })
+        .collect();
+    assert_eq!(bars.len(), 2, "two progress bars paint: {bars:?}");
+    assert!(
+        bars[1].0 > bars[0].0,
+        "the 100% bar is wider than the 40% bar: {bars:?}"
+    );
+    // The uploads end (the last completion): the card leaves.
+    d.end_drive_uploads();
+    let s = state(&mut d);
+    assert!(s["driveUploads"].as_array().unwrap().is_empty());
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t == "40%"),
+        "the progress card leaves when the uploads end: {texts:?}"
+    );
+}

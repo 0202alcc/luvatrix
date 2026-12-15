@@ -498,6 +498,14 @@ struct ShareInfo {
     nomic_support: Option<(String, Option<&'static str>)>,
 }
 
+/// Drive slice 10: one running upload's progress (the file's name and
+/// its transfer percent).
+#[derive(Clone)]
+struct UploadProgress {
+    name: String,
+    percent: u32,
+}
+
 /// Drive slice 8: one typeahead match (the organization person the
 /// combobox lists).
 #[derive(Clone)]
@@ -783,6 +791,9 @@ pub struct AppInteractions {
     drive_header_menu: Option<(f64, f64)>,
     drive_create_draft: Option<String>,
     drive_create_committed: Option<(String, String)>,
+    /// Drive slice 10: the running uploads' progress (React's per-file
+    /// bars) — the names and their percents, cleared when they end.
+    drive_uploads: Vec<UploadProgress>,
     /// Drive slice 3: the open share panel (the Permissions surface).
     share_panel: Option<SharePanel>,
     share_seq: u64,
@@ -1551,6 +1562,18 @@ impl AppInteractions {
                 }),
                 None => Value::Null,
             },
+            // Drive slice 10: the running uploads' progress (the names and
+            // their percents).
+            "driveUploads": self
+                .drive_uploads
+                .iter()
+                .map(|upload| {
+                    json!({
+                        "name": upload.name,
+                        "percent": upload.percent,
+                    })
+                })
+                .collect::<Vec<_>>(),
             "driveBarConfirm": match &self.drive_bar_confirm {
                 Some(_) => Value::from(
                     vec!["Continue", "Cancel"]
@@ -2488,6 +2511,7 @@ impl AppInteractions {
             drive_header_menu: None,
             drive_create_draft: None,
             drive_create_committed: None,
+            drive_uploads: Vec::new(),
             share_panel: None,
             share_seq: 0,
             share_invite_committed: None,
@@ -2532,6 +2556,39 @@ impl AppInteractions {
         self.request_pdf_core(file_id)
     }
 
+    /// Begin the drive uploads (the bridge's input change): the carried
+    /// names publish at 0.
+    pub fn begin_drive_uploads(&mut self, names_json: String) -> Result<u32, JsValue> {
+        self.begin_drive_uploads_core(&names_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Set one uploading file's percent (the bridge's part-PUT progress
+    /// events).
+    pub fn set_drive_upload_progress(&mut self, name: String, percent: u32) -> bool {
+        let percent = percent.clamp(0, 100);
+        let changed = self
+            .drive_uploads
+            .iter_mut()
+            .find(|upload| upload.name == name)
+            .is_some_and(|upload| {
+                if upload.percent == percent {
+                    false
+                } else {
+                    upload.percent = percent;
+                    true
+                }
+            });
+        changed
+    }
+
+    /// End the drive uploads (the last completion): the card leaves.
+    pub fn end_drive_uploads(&mut self) -> bool {
+        let had = !self.drive_uploads.is_empty();
+        self.drive_uploads.clear();
+        had
+    }
+
     /// Adopt the invite typeahead's matches (the bridge's
     /// `searchOrganizationPeople()` output). Returns the number of
     /// matches adopted; a malformed envelope adopts nothing and errors.
@@ -2564,6 +2621,17 @@ impl AppInteractions {
     /// Cancel the drive search capture, for the native test surface.
     pub fn cancel_drive_search_native(&mut self) -> TapOutcome {
         self.cancel_drive_search()
+    }
+
+    /// The uploads-begin with plain error text, for the native test
+    /// surface.
+    pub fn begin_drive_uploads_native(&mut self, names_json: &str) -> Result<u32, String> {
+        self.begin_drive_uploads_core(names_json)
+    }
+
+    /// The progress setter, for the native test surface.
+    pub fn set_drive_upload_progress_native(&mut self, name: &str, percent: u32) -> bool {
+        self.set_drive_upload_progress(name.to_string(), percent)
     }
 
     /// The typeahead parse with plain error text, for the native
@@ -3106,6 +3174,31 @@ impl AppInteractions {
         if let Some(search) = self.drive_search.as_mut() {
             search.results = hits;
         }
+        Ok(count)
+    }
+
+    /// The portable core behind `begin_drive_uploads` (String errors).
+    fn begin_drive_uploads_core(&mut self, names_json: &str) -> Result<u32, String> {
+        let value: Value = serde_json::from_str(names_json)
+            .map_err(|err| format!("invalid uploads envelope: {err}"))?;
+        let rows = value
+            .as_array()
+            .ok_or_else(|| "uploads data is not an array".to_string())?;
+        let uploads: Vec<UploadProgress> = rows
+            .iter()
+            .filter_map(|row| {
+                let name = row.as_str().map(str::trim)?;
+                if name.is_empty() {
+                    return None;
+                }
+                Some(UploadProgress {
+                    name: name.to_string(),
+                    percent: 0,
+                })
+            })
+            .collect();
+        let count = uploads.len() as u32;
+        self.drive_uploads = uploads;
         Ok(count)
     }
 
@@ -5772,6 +5865,85 @@ impl AppInteractions {
         // state-only (no compiled list region), the same constraint the
         // sessions data layer documents. An empty page paints React's
         // empty-folder copy.
+        // Drive slice 10: the upload progress card — React's per-file
+        // bars: the file's name in the title style, its percent in the
+        // stamp slot, and the bar as a filled rect whose width is
+        // proportional to the percent.
+        if !self.drive_uploads.is_empty() {
+            if let (Some(donors), true) = (self.session_donors.clone(), self.spec.name == "desktop")
+            {
+                let (bx, by, bw, bh) = {
+                    let count = self.drive_uploads.len() as f64;
+                    (12.0, donors.first_title_y - 6.0, 232.0, count * 28.0 + 12.0)
+                };
+                nodes.push(SceneNode::Shadow {
+                    x: bx,
+                    y: by,
+                    width: bw,
+                    height: bh,
+                    radius: 10.0,
+                    color_rgba: COLOR_SHADOW,
+                    offset_x: 0.0,
+                    offset_y: 6.0,
+                    blur_radius: 24.0,
+                    spread: 0.0,
+                    z_index: Z_OVERLAY + 44,
+                });
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    10.0,
+                    COLOR_WHITE,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    Z_OVERLAY + 45,
+                ));
+                let uploads = self.drive_uploads.clone();
+                for (index, upload) in uploads.iter().enumerate().take(donors.capacity) {
+                    let row_y = by + 6.0 + index as f64 * 28.0;
+                    nodes.push(clone_text_node(
+                        &donors.title,
+                        upload.name.clone(),
+                        Some(bx + 12.0),
+                        Some(row_y + 4.0),
+                        Some(120.0),
+                        Z_OVERLAY + 46,
+                    ));
+                    let percent = format!("{}%", upload.percent);
+                    let stamp_width = self.measure_width(&percent).max(1.0);
+                    nodes.push(clone_text_node(
+                        &donors.stamp,
+                        percent,
+                        Some((bx + bw - 14.0 - stamp_width).max(18.0)),
+                        Some(row_y + 4.0),
+                        None,
+                        Z_OVERLAY + 47,
+                    ));
+                    // The bar: the track + the fill (the width proportional).
+                    let bar_width = bw - 24.0;
+                    nodes.push(SceneNode::Rect {
+                        x: bx + 12.0,
+                        y: row_y + 20.0,
+                        width: bar_width,
+                        height: 4.0,
+                        color_rgba: Rgba(148, 163, 184, 255),
+                        z_index: Z_OVERLAY + 48,
+                    });
+                    let fill_width = (bar_width * upload.percent as f64 / 100.0).max(2.0);
+                    nodes.push(SceneNode::Rect {
+                        x: bx + 12.0,
+                        y: row_y + 20.0,
+                        width: fill_width,
+                        height: 4.0,
+                        color_rgba: Rgba(34, 197, 94, 255),
+                        z_index: Z_OVERLAY + 51,
+                    });
+                }
+            }
+        }
+
         // Drive slice 7: the header menu's card + the create capture's
         // edit card (the same idioms the bar/picker cards use).
         if self.drive_header_menu.is_some() {
