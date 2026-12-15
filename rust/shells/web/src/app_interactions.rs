@@ -5487,6 +5487,41 @@ impl AppInteractions {
         self.apply_archived_workflows_page_data_core(&workflows_json, now_ms)
             .map_err(|err| JsValue::from_str(&err))
     }
+
+    /// Close the named full-frame screen (the lanes' null page and the
+    /// screens' own back/continue outcomes). True when it closed.
+    pub fn close_misc_screen(&mut self, name: String) -> bool {
+        self.close_misc_screen_native(&name)
+    }
+
+    /// Adopt one full-frame page's scan (the bridge's
+    /// `get<Screen>PageData()` output; the shapes are the invoker's own).
+    /// A page's adopt OPENS its screen — the data landing is React's
+    /// navigation there. Returns 1 when the page adopted; 0 when the
+    /// screen is unknown to this branch (the lanes never dial an
+    /// unbuilt screen). A malformed envelope adopts nothing and errors.
+    pub fn apply_misc_page_data(
+        &mut self,
+        screen: String,
+        page_json: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_misc_page_data_native(&screen, &page_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// The request-access ack (the bridge's post-invoke outcome — React's
+    /// setRequested(true), including the "already pending" error's
+    /// settle). True when an open waiting/disabled screen took it.
+    pub fn set_misc_access_requested(&mut self) -> bool {
+        self.set_misc_access_requested_native()
+    }
+
+    /// The welcome continue's ack (the bridge's post-action outcome —
+    /// React's isLoading clears after the action attempt either way).
+    /// True when the open welcome card took it.
+    pub fn ack_welcome_continue(&mut self) -> bool {
+        self.ack_welcome_continue_native()
+    }
 }
 impl AppInteractions {
     /// The portable core behind the wasm constructor (String errors, so
@@ -16093,10 +16128,6 @@ impl AppInteractions {
 
     /// Close the named full-frame screen (the lanes' null page and the
     /// screens' own back/continue outcomes). True when it closed.
-    pub fn close_misc_screen(&mut self, name: String) -> bool {
-        self.close_misc_screen_native(&name)
-    }
-
     pub fn close_misc_screen_native(&mut self, name: &str) -> bool {
         let trimmed = name.trim();
         if self
@@ -16148,15 +16179,6 @@ impl AppInteractions {
     /// navigation there. Returns 1 when the page adopted; 0 when the
     /// screen is unknown to this branch (the lanes never dial an
     /// unbuilt screen). A malformed envelope adopts nothing and errors.
-    pub fn apply_misc_page_data(
-        &mut self,
-        screen: String,
-        page_json: String,
-    ) -> Result<u32, JsValue> {
-        self.apply_misc_page_data_native(&screen, &page_json)
-            .map_err(|err| JsValue::from_str(&err))
-    }
-
     pub fn apply_misc_page_data_native(
         &mut self,
         screen: &str,
@@ -16255,7 +16277,7 @@ impl AppInteractions {
     /// The request-access ack (the bridge's post-invoke outcome — React's
     /// setRequested(true), including the "already pending" error's
     /// settle). True when an open waiting/disabled screen took it.
-    pub fn set_misc_access_requested(&mut self) -> bool {
+    pub fn set_misc_access_requested_native(&mut self) -> bool {
         match &mut self.misc_screen {
             Some(MiscScreen::Waiting(data)) => {
                 data.pending_request = true;
@@ -16272,7 +16294,7 @@ impl AppInteractions {
     /// The welcome continue's ack (the bridge's post-action outcome —
     /// React's isLoading clears after the action attempt either way).
     /// True when the open welcome card took it.
-    pub fn ack_welcome_continue(&mut self) -> bool {
+    pub fn ack_welcome_continue_native(&mut self) -> bool {
         if let Some(MiscScreen::Welcome {
             continue_loading, ..
         }) = &mut self.misc_screen

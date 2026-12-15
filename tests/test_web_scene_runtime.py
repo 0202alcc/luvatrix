@@ -2636,3 +2636,111 @@ def test_data_bridge_carries_the_misc_page_lanes():
     # The sign-out observables publish instead of calling a nonexistent
     # endpoint (the reported missing-endpoint item).
     assert "signoutRequests" in bridge, "the sign-out observables count"
+
+
+def test_bridge_dials_live_in_the_wasm_bindgen_impl():
+    """The seam gate (the misc lanes' slice of the Drive PR's canonical
+    gate): every method the misc lanes dial on ``interactions.`` must be
+    exported by the generated wasm glue — the glue exports only the
+    ``#[wasm_bindgen]`` impl's methods, so a dial whose implementation
+    sits in a plain impl block throws (swallowed) at runtime and the
+    page never adopts, with every test green (the native tests call the
+    methods directly and bypass the generated glue). This branch binds
+    the dials its own lanes dial — the full-frame pages' four (the scan
+    covers the optional-chained ``?.()`` calls the canonical gate's
+    ``\\w+\\(`` regex reads past); the pre-existing cross-lane dial
+    moves ride the Drive PR's full-repo slice, one PR per area."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    # The misc lanes own the bridge file's tail: the banner through the
+    # file's end (the scan lane, the single-gate rescan, and the pages'
+    # observables).
+    section = bridge[bridge.index("// ── Misc parity"):]
+    dialed = sorted(set(re.findall(r"interactions\.(\w+)\??\.?\(", section)))
+    assert dialed, "the misc lanes dial the interactions surface"
+    assert "apply_misc_page_data" in dialed, "the scan dials the adopt"
+    assert "ack_welcome_continue" in dialed, "the optional-chained ack dials"
+    # The cross-area hand-off dial rides the Drive PR's full-repo slice:
+    # open_onboarding_screen is the onboarding area's export, the misc
+    # observables' call is typeof-guarded, and the lane degrades softly
+    # until that PR's move lands here at merge.
+    dialed.remove("open_onboarding_screen")
+
+    src = (
+        ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+
+    def skip_atom(src: str, i: int, n: int) -> int | None:
+        """The index past a comment, string, or char literal starting at
+        ``i`` — None when ``src[i]`` is none of them (structure)."""
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            end = src.find("\n", i)
+            return n if end < 0 else end + 1
+        if ch == "/" and nxt == "*":
+            end = src.find("*/", i)
+            return n if end < 0 else end + 2
+        if ch == '"':
+            # A raw string's prefix rides immediately before the quote
+            # (r"…", r#"…"#, br#"…"#).
+            k = i - 1
+            while k >= 0 and src[k] in "rb#":
+                k -= 1
+            prefix = src[k + 1 : i]
+            if "r" in prefix:
+                if "#" in prefix:
+                    end = src.find('"#', i + 1)
+                    return n if end < 0 else end + 2
+                j = i + 1
+                while j < n:
+                    if src[j] == "\\":
+                        j += 2
+                        continue
+                    if src[j] == '"':
+                        return j + 1
+                    j += 1
+                return n
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == '"':
+                    return j + 1
+                j += 1
+            return n
+        if ch == "'":
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == "'":
+                    return j + 1
+                j += 1
+            return n
+        return None
+
+    marker = "#[wasm_bindgen]\nimpl AppInteractions {"
+    start = src.index(marker) + len(marker)
+    i = start
+    depth = 1
+    n = len(src)
+    while i < n and depth > 0:
+        atom = skip_atom(src, i, n)
+        if atom is not None:
+            i = atom
+            continue
+        if src[i] == "{":
+            depth += 1
+        elif src[i] == "}":
+            depth -= 1
+        i += 1
+    span = src[start : i - 1]
+    missing = [name for name in dialed if not re.search(rf"pub fn {name}\(", span)]
+    assert not missing, (
+        "the misc lanes dial methods the generated glue never exports "
+        f"(they sit outside the #[wasm_bindgen] impl): {missing}"
+    )
