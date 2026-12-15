@@ -43,6 +43,36 @@ function reAuth() {
   globalThis.location.href = `/login?returnTo=${encodeURIComponent(path)}`;
 }
 
+// Round 19: the sticky composer model — React's model-preference-storage
+// keys and store semantics, keyed by the viewer's userId (harvested from
+// the chat-history rows the invoker already serves). "auto" stores under
+// the main key only; a concrete model also updates the concrete key.
+function modelPreferenceKey(userId) {
+  return `drive-next:assistant:model-preference:${userId}`;
+}
+function concreteModelPreferenceKey(userId) {
+  return `drive-next:assistant:concrete-model-preference:${userId}`;
+}
+function storeModelPreference(userId, model) {
+  if (typeof window === "undefined" || !userId || !model) return;
+  try {
+    window.localStorage.setItem(modelPreferenceKey(userId), model);
+    if (model !== "auto") {
+      window.localStorage.setItem(concreteModelPreferenceKey(userId), model);
+    }
+  } catch {
+    stats().errors += 1;
+  }
+}
+function readStoredModelPreference(userId) {
+  if (typeof window === "undefined" || !userId) return null;
+  try {
+    return window.localStorage.getItem(modelPreferenceKey(userId));
+  } catch {
+    return null;
+  }
+}
+
 function stats() {
   if (!globalThis[STATS_KEY]) {
     globalThis[STATS_KEY] = { frames: 0, lastFrameMs: 0, errors: 0 };
@@ -307,7 +337,146 @@ function base64Image(file) {
   });
 }
 
-function wireCoreUse(interactions, presentComposed) {
+// Round 19: restore the sticky model preference once both the served
+// picker options and the viewer's userId are known; isPickable's gate is
+// Rust's (set_selected_model rejects unpickable values).
+function restoreStickyModel(userId, interactions, presentComposed) {
+  if (!userId) return;
+  const stored = readStoredModelPreference(userId);
+  if (!stored) return;
+  if (interactions.set_selected_model(stored)) {
+    void presentComposed();
+  }
+}
+
+// Round 8: refresh the interactive chats in the list (merge by id — the
+// v0 refetch preserves them, this brings new/updated ones in).
+async function refreshInteractive(interactions, presentComposed) {
+  const actions = await loadServerActions();
+  if (!actions) return;
+  try {
+      const history = await actions.invoke("getChatHistoryAction", {});
+    const merged = interactions.merge_chat_history(JSON.stringify(history ?? {}));
+    // Round 19: the viewer's userId rides the history rows — the sticky
+    // preference keys use it, matching React's storage.
+    const historyUser =
+      history?.chatHistory?.find((item) => item?.userId)?.userId ?? null;
+    if (historyUser && historyUser !== seen.userId) {
+      seen.userId = historyUser;
+      restoreStickyModel(historyUser, interactions, presentComposed);
+    }
+    if (merged > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch {
+    stats().errors += 1;
+  }
+}
+
+// Round 8: the attach-time flag loads — the pinned section, the model
+// picker rows, and the interactive chat history. Every one degrades
+// soft while the invoker is not served.
+async function wireFlags(interactions, presentComposed) {
+  const actions = await loadServerActions();
+  if (!actions) {
+    stats().flagsSkipped = (stats().flagsSkipped ?? 0) + 1;
+    return;
+  }
+  try {
+    const pins = await actions.listPins();
+    if (interactions.apply_pins(JSON.stringify(pins ?? [])) > 0) {
+      await presentComposed();
+    }
+  } catch {
+    stats().errors += 1;
+  }
+  try {
+    const options = await actions.getPickerOptions();
+    if (interactions.set_model_options(JSON.stringify(options))) {
+      await presentComposed();
+    }
+  } catch {
+    // No picker options this deploy — the compiled demo rows stay.
+    stats().errors += 1;
+  }
+  // Round 12: the Add-to-project card's rows — getWritableProjects
+  // (React loads them through its project-list provider; the card opens
+  // later from the row menu, so no re-present rides this).
+  try {
+    const projects = await actions.invoke("getWritableProjects", {});
+    interactions.apply_writable_projects(JSON.stringify(projects ?? []));
+  } catch {
+    stats().errors += 1;
+  }
+  // Round 14: the instance capabilities — the share dialog's ORG copy
+  // reads selfServeMode (React's InstanceCapabilitiesProvider, extracted
+  // from the served flight stream by the invoker helper).
+  try {
+    const capabilities = await actions.getInstanceCapabilities();
+    if (capabilities && interactions.set_self_serve_mode(capabilities.selfServeMode === true)) {
+      await presentComposed();
+    }
+  } catch {
+    stats().errors += 1;
+  }
+  await refreshInteractive(interactions, presentComposed);
+}
+
+// Round 8: refresh the pinned section (after a pin/unpin).
+async function refreshPins(actions, interactions, presentComposed) {
+  try {
+    const pins = await actions.listPins();
+    interactions.apply_pins(JSON.stringify(pins ?? []));
+    await presentComposed();
+  } catch {
+    stats().errors += 1;
+  }
+}
+
+// Round 13: the confirmed delete — React's deleteAssistantSession server
+// action first (matching React exactly), the v0 DELETE kept as the
+// fail-soft fallback (the same transport every round used, and the only
+// one when the invoker is unserved). Either way the authoritative
+// refetch repaints; a failed delete keeps the row.
+function deleteSession(sessionId, interactions, presentComposed) {
+  (async () => {
+    const actions = await loadServerActions();
+    if (actions) {
+      try {
+        await actions.invoke("deleteAssistantSession", { sessionId });
+        stats().deletesOk = (stats().deletesOk ?? 0) + 1;
+        await refreshInteractive(interactions, presentComposed);
+        void fetchAgentList(interactions, presentComposed);
+        return;
+      } catch {
+        stats().errors += 1;
+      }
+    }
+    fetch(`/api/v0/agents/${encodeURIComponent(sessionId)}`, {
+      method: "DELETE",
+      credentials: "same-origin",
+    })
+      .then((response) => {
+        if (response.status === 401) {
+          reAuth();
+          return;
+        }
+        if (response.ok) {
+          stats().deletesOk = (stats().deletesOk ?? 0) + 1;
+          void fetchAgentList(interactions, presentComposed);
+        } else {
+          stats().errors += 1;
+        }
+      })
+      .catch(() => {
+        stats().errors += 1;
+      });
+  })();
+}
+
+function wireCoreUse(interactions, presentComposed, insertImageAsset) {
   const seen = {
     submit: null,
     blocked: null,
@@ -317,9 +486,67 @@ function wireCoreUse(interactions, presentComposed) {
     rename: null,
     tagRow: null,
     tagCreateCommit: null,
+    searchSubmit: null,
+    searchRequest: null,
+    driveIntegrations: null,
+    searchSuggestions: null,
+    searchOpenSession: null,
+    searchMenu: null,
+    searchRename: null,
+    searchBarDelete: null,
+    searchBarSession: null,
+    searchBarDownload: null,
+    // Projects slice 1's keys (the ladder's #446):
+    projectRow: null,
+    projectSession: null,
+    projectCreateCommit: null,
+    screen: null,
+    // Workflows parity's keys:
+    workflowsScreen: null,
+    workflowDelete: null,
+    workflowsArchivedView: null,
+    workflowUnarchive: null,
+    driveNav: null,
+    driveMenu: null,
+    driveRename: null,
+    moveNav: null,
+    moveEnsure: null,
+    moveCreate: null,
+    moveCommit: null,
+    deleteMoveHandoff: null,
+    shareRead: null,
+    shareRole: null,
+    shareRemove: null,
+    shareOrg: null,
+    shareInvite: null,
+    shareCopy: null,
+    driveSearchDraft: null,
+    driveBarDelete: null,
+    driveBarSession: null,
+    driveCreate: null,
+    driveHeaderSession: null,
+    inviteDraft: null,
+    driveHeaderUpload: null,
+    share: null,
+    searchSelect: null,
+    searchQuery: null,
+    searchQueryAt: 0,
+    searchFiredQuery: null,
+    searchInFlight: false,
+    searchRequestId: 0,
+    moveSelect: null,
+    deleteConfirm: null,
+    deleteMove: null,
+    shareFile: null,
+    userId: null,
+    model: null,
+    pdfOpenFull: null,
+    pdfRequest: null,
+    pdfEnsure: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
+  let pdfPagePending = null;
 
   const openSession = async (sessionId) => {
     try {
@@ -347,9 +574,168 @@ function wireCoreUse(interactions, presentComposed) {
     }
   };
 
+  // ── Global-search parity: the /search results page lane ─────────────────
+  // React's /search page (the drive-search submit intent's consumer): the
+  // same-origin /api/files/search read React's SearchResults drives, at
+  // React's own page size (20), and the row actions dial the same
+  // server-action invoker the Drive slice's lanes use.
+
+  const searchDownload = async (fileId) => {
+    try {
+      const response = await fetch(`/api/download?fileId=${encodeURIComponent(fileId)}`, {
+        headers: { Accept: "application/json" },
+        credentials: "same-origin",
+      });
+      const body = await response.json().catch(() => null);
+      if (!response.ok) {
+        stats().errors += 1;
+        return;
+      }
+      if (!body?.url) {
+        stats().errors += 1;
+        return;
+      }
+      stats().searchDownloads = (stats().searchDownloads ?? 0) + 1;
+      const link = document.createElement("a");
+      link.href = body.url;
+      link.target = "_blank";
+      link.rel = "noopener";
+      document.body.append(link);
+      link.click();
+      link.remove();
+    } catch (error) {
+      console.warn(`search download failed: ${error}`);
+      stats().errors += 1;
+    }
+  };
+
+  const searchStartSession = async (fileId, interactions, presentComposed) => {
+    try {
+      const actions = await loadServerActions();
+      if (!actions?.createAssistantSession) {
+        stats().searchSkipped = (stats().searchSkipped ?? 0) + 1;
+        return;
+      }
+      const envelope = await actions.createAssistantSession({ fileIds: [fileId] });
+      const id = envelope?.data?.id;
+      if (!id) {
+        stats().errors += 1;
+        return;
+      }
+      stats().searchSessions = (stats().searchSessions ?? 0) + 1;
+      interactions.bind_session(id);
+      interactions.leave_search_screen();
+      await presentComposed();
+      await fetchAgentList(interactions, presentComposed);
+    } catch (error) {
+      console.warn(`search start session failed: ${error}`);
+      stats().errors += 1;
+    }
+  };
+
+  const searchIndex = async (action, fileId, interactions, presentComposed) => {
+    try {
+      const actions = await loadServerActions();
+      const dial =
+        action === "Relaunch" ? actions?.relaunchIndexing : actions?.indexDocument;
+      if (!dial) {
+        stats().searchSkipped = (stats().searchSkipped ?? 0) + 1;
+        return;
+      }
+      await dial(fileId);
+      stats().searchIndexJobs = (stats().searchIndexJobs ?? 0) + 1;
+      interactions.refresh_search();
+      await presentComposed();
+    } catch (error) {
+      console.warn(`search index failed: ${error}`);
+      stats().errors += 1;
+      interactions.refresh_search();
+      publish(interactions);
+    }
+  };
+
+  const searchDelete = async (fileId, interactions, presentComposed) => {
+    try {
+      const actions = await loadServerActions();
+      if (!actions?.deleteFile) {
+        stats().searchSkipped = (stats().searchSkipped ?? 0) + 1;
+        return;
+      }
+      const result = await actions.deleteFile(fileId);
+      if (result?.success === true || (result?.deletedCount ?? 0) > 0) {
+        stats().searchDeletes = (stats().searchDeletes ?? 0) + 1;
+        interactions.remove_search_selection_ids(JSON.stringify([fileId]));
+      }
+      interactions.refresh_search();
+      await presentComposed();
+    } catch (error) {
+      console.warn(`search delete failed: ${error}`);
+      stats().errors += 1;
+      interactions.refresh_search();
+      publish(interactions);
+    }
+  };
+
+  const searchBarDelete = async (fileIds, interactions, presentComposed) => {
+    try {
+      const actions = await loadServerActions();
+      if (!actions?.deleteFile) {
+        stats().searchSkipped = (stats().searchSkipped ?? 0) + 1;
+        return;
+      }
+      const deleted = [];
+      for (const fileId of fileIds) {
+        try {
+          const result = await actions.deleteFile(fileId);
+          if (result?.success === true || (result?.deletedCount ?? 0) > 0) {
+            deleted.push(fileId);
+          }
+        } catch {
+          // The per-id rule: one failure never abandons the rest.
+        }
+      }
+      stats().searchDeletes = (stats().searchDeletes ?? 0) + deleted.length;
+      if (deleted.length > 0) {
+        interactions.remove_search_selection_ids(JSON.stringify(deleted));
+      }
+      interactions.refresh_search();
+      await presentComposed();
+    } catch (error) {
+      console.warn(`search bulk delete failed: ${error}`);
+      stats().errors += 1;
+      interactions.refresh_search();
+      publish(interactions);
+    }
+  };
+
+  const searchBarStartSession = async (fileIds, interactions, presentComposed) => {
+    try {
+      const actions = await loadServerActions();
+      if (!actions?.createAssistantSession) {
+        stats().searchSkipped = (stats().searchSkipped ?? 0) + 1;
+        return;
+      }
+      const envelope = await actions.createAssistantSession({ fileIds });
+      const id = envelope?.data?.id;
+      if (!id) {
+        stats().errors += 1;
+        return;
+      }
+      stats().searchSessions = (stats().searchSessions ?? 0) + 1;
+      interactions.bind_session(id);
+      interactions.leave_search_screen();
+      await presentComposed();
+      await fetchAgentList(interactions, presentComposed);
+    } catch (error) {
+      console.warn(`search start session failed: ${error}`);
+      stats().errors += 1;
+    }
+  };
+
   const sendPrompt = async (text) => {
     const state = readState();
     const active = state?.activeSession ?? null;
+    const kind = state?.activeSessionKind ?? null;
     const images = pending.images.splice(0, pending.images.length);
     const prompt = { text };
     if (images.length > 0) prompt.images = images;
@@ -359,30 +745,79 @@ function wireCoreUse(interactions, presentComposed) {
       state?.sessionStatus === "awaiting_tool";
     if (active && live) {
       // v0 followup only accepts terminal agents; hold the prompt until
-      // the running turn ends (the status frame triggers the flush).
-      pending.followup = { sessionId: active, prompt };
+      // the running turn ends (the status frame triggers the flush). The
+      // interactive queue accepts mid-turn submits by design, but holding
+      // keeps one code path and one visible rhythm.
+      pending.followup = { sessionId: active, kind, prompt };
       return;
     }
     try {
       if (active) {
-        const response = await fetch(
-          `/api/v0/agents/${encodeURIComponent(active)}/followup`,
-          {
-            method: "POST",
-            credentials: "same-origin",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ prompt }),
-          },
-        );
-        if (!response.ok) stats().errors += 1;
+        if (kind === "interactive") {
+          // Round 8: the React app's web chats submit through the durable
+          // assistant queue — the same route the React composer uses.
+          const response = await fetch(
+            `/api/assistant/${encodeURIComponent(active)}/submit`,
+            {
+              method: "POST",
+              credentials: "same-origin",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                clientRequestId: crypto.randomUUID(),
+                prompt: { text },
+              }),
+            },
+          );
+          if (!response.ok) stats().errors += 1;
+        } else {
+          const response = await fetch(
+            `/api/v0/agents/${encodeURIComponent(active)}/followup`,
+            {
+              method: "POST",
+              credentials: "same-origin",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ prompt }),
+            },
+          );
+          if (!response.ok) stats().errors += 1;
+        }
         // The watch stream (still open on the terminal session) drives
         // the reply; a fresh snapshot arrives on the next open.
       } else {
+        // Round 8: new sessions are INTERACTIVE (the React app's chats)
+        // through the drive-next invoker; the v0 background launch stays
+        // the fallback while the invoker is not served.
+        const actions = await loadServerActions();
+        if (actions) {
+          const settings = [];
+          const selected = readState()?.selectedModel;
+          if (selected && selected !== "auto") {
+            settings.push({ type: "settings.set", key: "model", value: selected });
+          }
+          const result = await actions.createAssistantSession({
+            query: text,
+            settingsMessages: settings.length > 0 ? settings : undefined,
+          });
+          if (!result?.success || !result?.assistantSessionId) {
+            stats().errors += 1;
+            return;
+          }
+          const id = result.assistantSessionId;
+          interactions.bind_session(id);
+          await presentComposed();
+          if (sessionWatch) sessionWatch.close();
+          sessionWatch = new SessionWatch(id, interactions, presentComposed);
+          void refreshInteractive(interactions, presentComposed);
+          return;
+        }
+        const launch = { prompt };
+        const selected = readState()?.selectedModel;
+        if (selected && selected !== "auto") launch.model = selected;
         const response = await fetch("/api/v0/agents", {
           method: "POST",
           credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ prompt }),
+          body: JSON.stringify(launch),
         });
         if (!response.ok) {
           stats().errors += 1;
@@ -405,8 +840,22 @@ function wireCoreUse(interactions, presentComposed) {
 
   const flushPendingFollowup = () => {
     if (!pending.followup) return;
-    const { sessionId, prompt } = pending.followup;
+    const { sessionId, kind, prompt } = pending.followup;
     pending.followup = null;
+    if (kind === "interactive") {
+      fetch(`/api/assistant/${encodeURIComponent(sessionId)}/submit`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientRequestId: crypto.randomUUID(),
+          prompt: { text: prompt.text },
+        }),
+      }).catch(() => {
+        stats().errors += 1;
+      });
+      return;
+    }
     fetch(`/api/v0/agents/${encodeURIComponent(sessionId)}/followup`, {
       method: "POST",
       credentials: "same-origin",
@@ -421,6 +870,19 @@ function wireCoreUse(interactions, presentComposed) {
     const state = readState();
     const active = state?.activeSession;
     if (!active) return;
+    if (state?.activeSessionKind === "interactive") {
+      // Round 8: the interactive chats stop through the assistant abort
+      // route (the React app's stop affordance).
+      fetch(`/api/assistant/abort`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: active }),
+      }).catch(() => {
+        stats().errors += 1;
+      });
+      return;
+    }
     fetch(`/api/v0/agents/${encodeURIComponent(active)}/stop`, {
       method: "POST",
       credentials: "same-origin",
@@ -494,10 +956,313 @@ function wireCoreUse(interactions, presentComposed) {
     }
     const row = state.selection?.["past-row"];
     if (row !== undefined && row !== null && row !== seen.row) {
-      seen.row = row;
-      const session = state.sessions?.[row];
-      if (session?.id) {
-        void openSession(session.id);
+      // Round 9: the combined painted rows — pin rows first, then the
+      // past rows. The dedupe key is the row's ID (pins arriving shift
+      // the indexes; an index alone would swallow the next open or fire
+      // the wrong one).
+      const combined = state.rows?.[row] ?? state.sessions?.[row];
+      if (combined?.id) {
+        seen.row = combined.id;
+        void openSession(combined.id);
+      }
+    }
+    // Round 8 — flag 1: the open search field's query drives the chat
+    // search (searchSessionsAction through the invoker); the 200ms tick
+    // is the debounce. An empty query lists recent chats, matching the
+    // React modal.
+    // Round 19: the picker's selection persists (React's sticky
+    // composer preference) — store on change.
+    const model = state.selectedModel;
+    if (model && model !== seen.model) {
+      seen.model = model;
+      storeModelPreference(seen.userId, model);
+    }
+    // Round 17: the search dialog's query drives searchSessionsAction —
+    // React's 250ms debounce from the last keystroke, one request in
+    // flight, and only the latest request may commit (the out-of-order
+    // guard). An empty query lists recent chats, matching the modal.
+    if (state.searchDialog) {
+      const query = String(state.searchDialog.query ?? "");
+      if (query !== seen.searchQuery) {
+        seen.searchQuery = query;
+        seen.searchQueryAt = Date.now();
+        if (interactions.set_search_loading(true)) {
+          void presentComposed();
+        }
+      }
+      if (
+        query !== seen.searchFiredQuery &&
+        Date.now() - (seen.searchQueryAt ?? 0) >= 250 &&
+        !seen.searchInFlight
+      ) {
+        seen.searchFiredQuery = query;
+        seen.searchInFlight = true;
+        const requestId = (seen.searchRequestId = (seen.searchRequestId ?? 0) + 1);
+        (async () => {
+          try {
+            const actions = await loadServerActions();
+            if (!actions) return;
+            const results = await actions.searchSessions(query);
+            if (seen.searchRequestId !== requestId) return; // a stale response
+            interactions.set_search_loading(false);
+            interactions.apply_search_page(JSON.stringify(results ?? []));
+            presentComposed();
+          } catch {
+            if (seen.searchRequestId !== requestId) return;
+            interactions.set_search_loading(false);
+            interactions.apply_search_page("[]");
+            presentComposed();
+            stats().errors += 1;
+          } finally {
+            seen.searchInFlight = false;
+          }
+        })();
+      }
+    }
+    // Round 8: selecting a search result opens that chat.
+    if (lastAction.startsWith("search-select:") && lastAction !== seen.searchSelect) {
+      seen.searchSelect = lastAction;
+      const sessionId = lastAction.slice("search-select:".length);
+      void openSession(sessionId);
+      return;
+    }
+    // Round 8 — flags 2+4: the row menu's Share fetches the sharing
+    // state and opens the share card; Pin/Unpin ride the pin actions.
+    if (
+      lastAction.startsWith("row-menu-select:") &&
+      lastAction !== seen.share
+    ) {
+      if (lastAction.endsWith(":Share")) {
+        seen.share = lastAction;
+        const sessionId = lastAction.slice("row-menu-select:".length, -":Share".length);
+        (async () => {
+          const actions = await loadServerActions();
+          if (!actions) return;
+          try {
+            // The action's result carries {sharing, canCollaborate,
+            // owner} — the session id is NOT in it, so the glue composes
+            // it into the state the wasm menu opens on.
+            const sharing = await actions.getSessionSharingState(sessionId);
+            const stateJson = JSON.stringify({
+              sessionId,
+              ...(sharing ?? {}),
+            });
+            interactions.open_share_dialog(stateJson);
+            presentComposed();
+          try {
+            const visibility = await actions.invoke("getSessionFileVisibilityInfo", { sessionId });
+            if (interactions.apply_share_visibility(JSON.stringify(visibility ?? {})) > 0) {
+              presentComposed();
+            }
+          } catch {
+            stats().errors += 1;
+          }
+          } catch {
+            stats().errors += 1;
+          }
+        })();
+        return;
+      }
+      if (lastAction.endsWith(":Pin") || lastAction.endsWith(":Unpin")) {
+        seen.share = lastAction;
+        const pin = lastAction.endsWith(":Pin");
+        const sessionId = lastAction.slice(
+          "row-menu-select:".length,
+          pin ? -":Pin".length : -":Unpin".length,
+        );
+        (async () => {
+          const actions = await loadServerActions();
+          if (!actions) return;
+          try {
+            if (pin) {
+              await actions.pinSession(sessionId);
+            } else {
+              await actions.unpinSession(sessionId);
+            }
+            await refreshPins(actions, interactions, presentComposed);
+          } catch {
+            stats().errors += 1;
+          }
+        })();
+        return;
+      }
+    }
+    // Round 14: the share dialog's Copy link — React writes the
+    // canonical session URL to the clipboard, flips the button to
+    // "Copied", and reverts it after two seconds.
+    if (lastAction.startsWith("share-copy:") && lastAction !== seen.shareCopy) {
+      seen.shareCopy = lastAction;
+      const sessionId = lastAction.slice("share-copy:".length);
+      (async () => {
+        try {
+          await navigator.clipboard.writeText(
+            `${globalThis.location.origin}/assistant/${encodeURIComponent(sessionId)}`,
+          );
+          interactions.set_share_link_copied(true);
+          presentComposed();
+          setTimeout(() => {
+            interactions.set_share_link_copied(false);
+            presentComposed();
+          }, 2000);
+        } catch {
+          stats().errors += 1;
+        }
+      })();
+      return;
+    }
+    // Round 15: the files view's actions — shareChatUploads shares the
+    // chat's uploads (one file, or every private file at once), then the
+    // visibility refetch repaints the lists.
+    if (lastAction.startsWith("share-file:") && lastAction !== seen.shareFile) {
+      seen.shareFile = lastAction;
+      const parts = lastAction.split(":"); // share-file <sessionId> <fileId|all>
+      const sessionId = parts[1];
+      const target = parts.slice(2).join(":");
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions) return;
+        try {
+          const state = JSON.parse(interactions.ui_state_json());
+          const privateFiles =
+            state.shareDialog?.visibility?.privateUploadFiles ?? [];
+          const fileIds =
+            target === "all"
+              ? privateFiles.map((file) => file.id)
+              : [target];
+          if (fileIds.length === 0) return;
+          await actions.invoke("shareChatUploads", { sessionId, fileIds });
+          const visibility = await actions.invoke("getSessionFileVisibilityInfo", { sessionId });
+          interactions.apply_share_visibility(JSON.stringify(visibility ?? {}));
+          presentComposed();
+        } catch {
+          stats().errors += 1;
+        }
+      })();
+      return;
+    }
+    // Round 8: a share selection maps back to the sharing action.
+    if (lastAction.startsWith("share-select:") && lastAction !== seen.share) {
+      seen.share = lastAction;
+      const parts = lastAction.split(":"); // share-select <id> <preset> [level]
+      const sessionId = parts[1];
+      const preset = parts[2];
+      const level = parts[3];
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions) return;
+        const sharing = level
+          ? { preset, level }
+          : { preset };
+        try {
+          await actions.updateSessionSharing(sessionId, sharing);
+          stats().sharesOk = (stats().sharesOk ?? 0) + 1;
+        } catch {
+          stats().errors += 1;
+        }
+      })();
+      return;
+    }
+    // Round 13: the row menu's Delete intent — React checks the chat's
+    // uploads first (getSessionUploads): uploads present open the delete
+    // confirmation; uploads null (or a failed/unserved check — the check
+    // is assistant-session-scoped, so v0 rows skip it) deletes
+    // immediately, as before.
+    // PDF phase 3 (Lane A): the pages screen's "Open full viewer"
+    // affordance publishes pdf-open-full — the full React viewer is NOT
+    // rebuilt in the shell; the link opens the document's drive-next
+    // viewer page (/drive/<fileId>) in a NEW tab (the React app's own
+    // new-tab rule), so the shell's session keeps running behind it.
+    const pdfOpenFull = state.selection?.["pdf-open-full"];
+    if (pdfOpenFull && pdfOpenFull !== seen.pdfOpenFull) {
+      seen.pdfOpenFull = pdfOpenFull;
+      stats().pdfViewerOpens = (stats().pdfViewerOpens ?? 0) + 1;
+      globalThis.open(
+        `/drive/${encodeURIComponent(pdfOpenFull)}`,
+        "_blank",
+        "noopener",
+      );
+    }
+    // PDF phase 3 (Lane A): the Drive file row's request — the pages
+    // panel's producer contract. The dedup keys on fileId:seq: a re-tap
+    // of the same file bumps the seq (the Rust state's monotonic
+    // counter), so a repeat re-fetches after a Close — a bare selection
+    // value could not distinguish it. The panel opens when the
+    // document's data lands (the data-driven open).
+    const pdfRequest = state.pdfRequest;
+    if (pdfRequest?.fileId) {
+      const requestKey = `${pdfRequest.fileId}:${pdfRequest.seq}`;
+      if (requestKey !== seen.pdfRequest) {
+        seen.pdfRequest = requestKey;
+        void fetchPdfPages(
+          pdfRequest.fileId,
+          interactions,
+          presentComposed,
+          insertImageAsset,
+        );
+      }
+    }
+    // PDF phase 3 (Lane A): React lazy-renders pages as the reader moves
+    // and re-renders at the zoom's sharpness. The ensure lane keeps the
+    // reader's window ([center-2, center+3], capped by the document)
+    // rasterized at the CURRENT zoom's dpi: it triggers when the zoom,
+    // the current page, or a deferred step's target changed, fetching
+    // only the pages whose raster is missing at that dpi (the route's
+    // per-dpi cache keys make re-zooms cheap). Deduped per
+    // (version, dpi, center); a FAILED ensure does not auto-retry (the
+    // pending key stays until its inputs change — the no-retry-storm
+    // rule). A deferred step's intent completes once its pages land.
+    const pdf = state.pdf;
+    if (pdf?.open) {
+      const pageAction = String(state.lastAction ?? "");
+      if (pageAction.startsWith("pdf-page:")) {
+        const target = Number(pageAction.slice("pdf-page:".length));
+        if (Number.isInteger(target) && target >= 1) {
+          pdfPagePending = target;
+        }
+      }
+      const zoom = Number(pdf.zoom);
+      const dpi =
+        Number.isFinite(zoom) && zoom > 0
+          ? Math.min(Math.max(Math.round(72 * zoom), 36), 300)
+          : 72;
+      const center =
+        pdfPagePending &&
+        pageAction === `pdf-page:${pdfPagePending}` &&
+        Number.isInteger(pdfPagePending)
+          ? pdfPagePending
+          : Number.isInteger(pdf.currentPage)
+            ? pdf.currentPage
+            : 1;
+      const ensureKey = `${pdf.fileVersionId}:${dpi}:${center}`;
+      if (ensureKey !== seen.pdfEnsure) {
+        seen.pdfEnsure = ensureKey;
+        void ensurePdfPages(
+          pdf.fileVersionId,
+          dpi,
+          center,
+          pdf.pageCount,
+          pdf.pages,
+          interactions,
+          presentComposed,
+          insertImageAsset,
+        ).then(() => {
+          const after = readState();
+          const pending = pdfPagePending;
+          if (
+            pending &&
+            after?.lastAction === `pdf-page:${pending}` &&
+            after?.pdf?.fileVersionId === pdf.fileVersionId
+          ) {
+            try {
+              const outcome = interactions.pdf_go_to_page(pending);
+              if (outcome.executed() > 0) void presentComposed();
+            } catch {
+              stats().errors += 1;
+            } finally {
+              pdfPagePending = null;
+            }
+          }
+        });
       }
     }
     // Tags slice 3: a tapped tag row fetches its detail — the detail
@@ -553,25 +1318,65 @@ function wireCoreUse(interactions, presentComposed) {
       seen.rowDelete = lastAction;
       const sessionId = lastAction.slice("row-menu-select:".length, -":Delete".length);
       stats().deletes = (stats().deletes ?? 0) + 1;
-      fetch(`/api/v0/agents/${encodeURIComponent(sessionId)}`, {
-        method: "DELETE",
-        credentials: "same-origin",
-      })
-        .then((response) => {
-          if (response.status === 401) {
-            reAuth();
-            return;
+      (async () => {
+        const actions = await loadServerActions();
+        if (actions) {
+          try {
+            const result = await actions.invoke("getSessionUploads", { sessionId });
+            if (result && result.uploads) {
+              interactions.open_delete_dialog(
+                JSON.stringify({ sessionId, uploads: result.uploads }),
+              );
+              presentComposed();
+              return;
+            }
+          } catch {
+            // The check is assistant-session-scoped; a v0 row (or an
+            // unserved action) deletes immediately.
           }
-          if (response.ok) {
-            stats().deletesOk = (stats().deletesOk ?? 0) + 1;
-            void fetchAgentList(interactions, presentComposed);
-          } else {
-            stats().errors += 1;
-          }
-        })
-        .catch(() => {
+        }
+        deleteSession(sessionId, interactions, presentComposed);
+      })();
+      return;
+    }
+    // Round 13: the delete confirmation's outcomes — the destructive
+    // choice deletes; the move choice hands off to the Drive area's
+    // move-files surface (a reported blocker) and deletes nothing.
+    if (lastAction.startsWith("delete-confirm:") && lastAction !== seen.deleteConfirm) {
+      seen.deleteConfirm = lastAction;
+      deleteSession(lastAction.slice("delete-confirm:".length), interactions, presentComposed);
+      return;
+    }
+    if (lastAction.startsWith("delete-continue:") && lastAction.endsWith(":move") && lastAction !== seen.deleteMove) {
+      seen.deleteMove = lastAction;
+      // The Drive hand-off: the move-files dialog is the Drive area's
+      // surface (PR-lane blocker, reported). Nothing deletes here.
+      stats().moveHandoffs = (stats().moveHandoffs ?? 0) + 1;
+      return;
+    }
+    // Round 12: the Add-to-project card's selection — moveAssistantSession,
+    // then the authoritative refreshes (the moved chat leaves the home
+    // list; React drives the same sidebar refresh).
+    if (lastAction.startsWith("move-select:") && lastAction !== seen.moveSelect) {
+      seen.moveSelect = lastAction;
+      const parts = lastAction.split(":"); // move-select <sessionId> <projectId>
+      const sessionId = parts[1];
+      const projectId = parts[2] === "null" ? null : parts.slice(2).join(":");
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions) {
+          stats().movesSkipped = (stats().movesSkipped ?? 0) + 1;
+          return;
+        }
+        try {
+          await actions.invoke("moveAssistantSession", { sessionId, projectId });
+          stats().movesOk = (stats().movesOk ?? 0) + 1;
+          await refreshInteractive(interactions, presentComposed);
+          void fetchAgentList(interactions, presentComposed);
+        } catch {
           stats().errors += 1;
-        });
+        }
+      })();
       return;
     }
     // Round 7: the rename commit — the row already adopted the title
@@ -609,6 +1414,640 @@ function wireCoreUse(interactions, presentComposed) {
       })();
       return;
     }
+    // ── Global-search parity: the /search results page's consumers ──────
+    // The Drive slice's submit intent opens the page with the seeded query
+    // (React's /search?q=… contract). The TAB form carries the
+    // integration scope (`drive-search-submit:<query>\t<slug>`): the last
+    // tab splits the pair — a trimmed query never ends in a tab, so the
+    // parse is unambiguous — and an intent without a tab keeps the plain
+    // open (the backward-compatible rule).
+    if (
+      lastAction.startsWith("drive-search-submit:") &&
+      lastAction !== seen.searchSubmit
+    ) {
+      seen.searchSubmit = lastAction;
+      const searchIntent = lastAction.slice("drive-search-submit:".length);
+      const searchTab = searchIntent.lastIndexOf("\t");
+      if (searchTab >= 0) {
+        interactions.open_search_screen_scoped(
+          searchIntent.slice(0, searchTab),
+          searchIntent.slice(searchTab + 1),
+        );
+      } else {
+        interactions.open_search_screen(searchIntent);
+      }
+      presentComposed();
+      return;
+    }
+    // The Drive lane's integrations seed: the published driveIntegrations
+    // set is the /search page's availableIntegrations (the Select's
+    // options and the scope's slug→id resolution read it) — the echo lands
+    // it in the search state, no separate invoker lane needed.
+    if (Array.isArray(state.driveIntegrations)) {
+      const integrationsKey = JSON.stringify(state.driveIntegrations);
+      if (integrationsKey !== seen.driveIntegrations) {
+        seen.driveIntegrations = integrationsKey;
+        interactions.apply_search_integrations(integrationsKey);
+        presentComposed();
+      }
+    }
+    // The results fetch trigger (React's performSearch parameters); the
+    // dedup keys on the whole contract plus the seq, so a re-toggle or a
+    // refresh retriggers while identical state stays quiet.
+    const searchRequest = state.searchRequest;
+    if (searchRequest && searchRequest.seq != null) {
+      const key = [
+        searchRequest.query,
+        searchRequest.fileTypes,
+        searchRequest.statuses,
+        searchRequest.integrationId,
+        searchRequest.offset,
+        searchRequest.append,
+        searchRequest.seq,
+      ].join(":");
+      if (key !== seen.searchRequest) {
+        seen.searchRequest = key;
+        void fetchSearchPage(searchRequest, interactions, presentComposed);
+      }
+    }
+    // The typeahead's trigger rides the bridge's 300ms debounce (React's
+    // own delay); a stale generation's response is discarded.
+    const suggestionsRequest = state.searchSuggestionsRequest;
+    if (suggestionsRequest && suggestionsRequest.seq != null) {
+      const key = `${suggestionsRequest.query}:${suggestionsRequest.seq}`;
+      if (key !== seen.searchSuggestions) {
+        seen.searchSuggestions = key;
+        if (searchSuggestionsTimer) clearTimeout(searchSuggestionsTimer);
+        const generation = ++searchSuggestionsGeneration;
+        searchSuggestionsTimer = setTimeout(() => {
+          void fetchSearchSuggestions(
+            suggestionsRequest.query,
+            generation,
+            interactions,
+            presentComposed,
+          );
+        }, 300);
+      }
+    }
+    // A chat-upload hit's open: the session lane the sidebar rows ride.
+    const searchOpenSession = state.searchOpenSession;
+    if (
+      searchOpenSession?.sessionId &&
+      `${searchOpenSession.sessionId}:${searchOpenSession.seq}` !==
+        seen.searchOpenSession
+    ) {
+      seen.searchOpenSession = `${searchOpenSession.sessionId}:${searchOpenSession.seq}`;
+      void openSession(searchOpenSession.sessionId);
+    }
+    // The row menu's actions — every item acts (the no-invert rule): the
+    // menu's observable keys are the search-menu:<fileId>:<action> strings.
+    if (
+      lastAction.startsWith("search-menu:") &&
+      lastAction !== seen.searchMenu
+    ) {
+      seen.searchMenu = lastAction;
+      const searchRest = lastAction.slice("search-menu:".length);
+      const searchSeparator = searchRest.lastIndexOf(":");
+      const searchFileId = searchRest.slice(0, searchSeparator);
+      const searchAction = searchRest.slice(searchSeparator + 1);
+      if (searchAction === "Open in new tab") {
+        stats().searchOpens = (stats().searchOpens ?? 0) + 1;
+        globalThis.open(`/drive/${encodeURIComponent(searchFileId)}`, "_blank", "noopener");
+      } else if (searchAction.startsWith("Open in ")) {
+        const rows = Array.isArray(state.searchPage?.rows)
+          ? state.searchPage.rows
+          : [];
+        const row = rows.find((entry) => entry.id === searchFileId);
+        if (row?.sourceUrl) {
+          stats().searchSourceOpens = (stats().searchSourceOpens ?? 0) + 1;
+          globalThis.open(row.sourceUrl, "_blank", "noopener");
+        }
+      } else if (searchAction === "Download") {
+        void searchDownload(searchFileId);
+      } else if (searchAction === "Start session") {
+        void searchStartSession(searchFileId, interactions, presentComposed);
+      } else if (searchAction === "Index" || searchAction === "Relaunch") {
+        void searchIndex(searchAction, searchFileId, interactions, presentComposed);
+      } else if (searchAction === "Delete confirmed") {
+        void searchDelete(searchFileId, interactions, presentComposed);
+      }
+    }
+    // The row rename's commit — the invoker's renameFile, then the page
+    // refetches (the optimistic paint stays local until the truth lands).
+    const searchRename = state.searchPage?.renameCommitted;
+    if (
+      searchRename?.fileId &&
+      searchRename.name &&
+      `${searchRename.fileId}:${searchRename.name}` !== seen.searchRename
+    ) {
+      seen.searchRename = `${searchRename.fileId}:${searchRename.name}`;
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions?.renameFile) {
+          stats().searchSkipped = (stats().searchSkipped ?? 0) + 1;
+          interactions.refresh_search();
+          publish(interactions);
+          return;
+        }
+        try {
+          await actions.renameFile(searchRename.fileId, searchRename.name);
+          stats().searchRenames = (stats().searchRenames ?? 0) + 1;
+        } catch (error) {
+          console.warn(`search rename failed: ${error}`);
+          stats().errors += 1;
+        }
+        interactions.refresh_search();
+        publish(interactions);
+      })();
+      return;
+    }
+    // The selection bar's delete confirm and Start session.
+    if (
+      lastAction === "search-bar-delete-confirmed" &&
+      lastAction !== seen.searchBarDelete
+    ) {
+      seen.searchBarDelete = lastAction;
+      const selected = Array.isArray(state.searchPage?.selected)
+        ? state.searchPage.selected
+        : [];
+      void searchBarDelete(selected, interactions, presentComposed);
+      return;
+    }
+    if (
+      lastAction.startsWith("search-bar-start-session:") &&
+      lastAction !== seen.searchBarSession
+    ) {
+      seen.searchBarSession = lastAction;
+      const ids = lastAction
+        .slice("search-bar-start-session:".length)
+        .split(",")
+        .filter(Boolean);
+      void searchBarStartSession(ids, interactions, presentComposed);
+      return;
+    }
+    if (
+      lastAction.startsWith("search-bar-download:") &&
+      lastAction !== seen.searchBarDownload
+    ) {
+      seen.searchBarDownload = lastAction;
+      void searchDownload(lastAction.slice("search-bar-download:".length));
+      return;
+    }
+    // Drive slice 1: the drive area's fetch trigger — the published
+    // driveNav ({path, seq}, or {id, seq} for the resolve lane). The
+    // dedup keys on path/id:seq, so a re-open or a re-tap retriggers the
+    // fetch (the pdfRequest seq pattern); the closed area publishes null
+    // and fetches nothing.
+    const driveNav = state.driveNav;
+    if (driveNav && driveNav.seq != null) {
+      const key = `${driveNav.path ?? ""}:${driveNav.id ?? ""}:${driveNav.seq}`;
+      if (key !== seen.driveNav) {
+        seen.driveNav = key;
+        void fetchDriveDirectory(driveNav, interactions, presentComposed);
+      }
+    }
+    // Drive slice 2: the row menu's actions — every item acts (the
+    // no-inert rule), and every mutation refetches the current directory
+    // page so the paint returns to the truth. The menu's own observable
+    // keys are the state's drive-menu:<fileId>:<action> strings.
+    const menuAction = String(state.lastAction ?? "");
+    if (menuAction.startsWith("drive-menu:") && menuAction !== seen.driveMenu) {
+      seen.driveMenu = menuAction;
+      const fileId = menuAction.slice("drive-menu:".length, menuAction.lastIndexOf(":"));
+      const action = menuAction.slice(menuAction.lastIndexOf(":") + 1);
+      if (action === "Download") {
+        void driveDownload(fileId);
+      } else if (action === "Start session") {
+        void driveStartSession(fileId, interactions, presentComposed);
+      } else if (action === "Index") {
+        void driveIndexDocument(fileId, interactions, presentComposed);
+      } else if (action === "Relaunch") {
+        void driveRelaunchIndexing(fileId, interactions, presentComposed);
+      } else if (action === "Delete confirmed") {
+        void driveDelete(fileId, interactions, presentComposed);
+      } else if (action.startsWith("Open in ")) {
+        const rows = Array.isArray(state.driveRows) ? state.driveRows : [];
+        const row = rows.find((entry) => entry.id === fileId);
+        if (row?.sourceUrl) {
+          stats().driveSourceOpens = (stats().driveSourceOpens ?? 0) + 1;
+          globalThis.open(row.sourceUrl, "_blank", "noopener");
+        }
+      }
+    }
+    // Drive slice 2: the rename commit — the one-shot observable calls
+    // actions.renameFile and refetches (the optimistic paint stays local
+    // until the truth lands).
+    const renameCommit = state.driveRenameCommitted;
+    if (
+      renameCommit?.fileId &&
+      renameCommit.name &&
+      `${renameCommit.fileId}:${renameCommit.name}` !== seen.driveRename
+    ) {
+      seen.driveRename = `${renameCommit.fileId}:${renameCommit.name}`;
+      void driveRename(
+        renameCommit.fileId,
+        renameCommit.name,
+        interactions,
+        presentComposed,
+      );
+    }
+    // Drive slice 3: the move picker's own browse — the published
+    // driveMove.nav trigger ({path|id, projectId?, seq}), the resolve
+    // lane scoped when a project root is in play.
+    const moveState = state.driveMove;
+    if (moveState?.nav && moveState.nav.seq != null) {
+      const nav = moveState.nav;
+      const key = `${nav.path ?? ""}:${nav.id ?? ""}:${nav.projectId ?? ""}:${nav.seq}`;
+      if (key !== seen.moveNav) {
+        seen.moveNav = key;
+        void fetchMoveDirectory(nav, interactions, presentComposed);
+      }
+    }
+    // The ensure lane: a project root the viewer never opened has no
+    // folder yet — ensureProjectRootFolder creates it, then the picker
+    // reads the new root in the project's namespace.
+    const moveEnsureAction = String(state.lastAction ?? "");
+    if (
+      moveEnsureAction.startsWith("drive-move-ensure:") &&
+      moveEnsureAction !== seen.moveEnsure
+    ) {
+      seen.moveEnsure = moveEnsureAction;
+      void driveEnsureProjectRoot(
+        moveEnsureAction.slice("drive-move-ensure:".length),
+        interactions,
+        presentComposed,
+      );
+    }
+    // The create-folder lane: the one-shot capture commit dials
+    // createFolder under the viewed folder and refetches the picker's
+    // page (React's dialog auto-selects the new folder; the destination
+    // follows the view here).
+    const moveCreateState = state.driveMoveCreate;
+    if (
+      moveCreateState?.parentId &&
+      moveCreateState.name &&
+      `${moveCreateState.parentId}:${moveCreateState.name}` !== seen.moveCreate
+    ) {
+      seen.moveCreate = `${moveCreateState.parentId}:${moveCreateState.name}`;
+      void driveCreateFolder(
+        moveCreateState.parentId,
+        moveCreateState.name,
+        interactions,
+        presentComposed,
+      );
+    }
+    // The move commit lane: moveFiles with the item and the destination,
+    // then the list refetches so the moved item leaves it.
+    const moveCommitAction = String(state.lastAction ?? "");
+    if (
+      moveCommitAction.startsWith("drive-move-commit:") &&
+      moveCommitAction !== seen.moveCommit
+    ) {
+      seen.moveCommit = moveCommitAction;
+      const moveRest = moveCommitAction.slice("drive-move-commit:".length);
+      const moveSeparator = moveRest.lastIndexOf(":");
+      const moveFileId = moveRest.slice(0, moveSeparator);
+      const moveDestination = moveRest.slice(moveSeparator + 1);
+      void driveMoveCommit(moveFileId, moveDestination, interactions, presentComposed);
+    }
+    // Drive slice 3: the Assistant delete flow's Move hand-off —
+    // delete-continue:{sessionId}:move hands the session's uploads to the
+    // Drive area's move-files surface (React's delete-session dialog
+    // routing the move choice there). The picker opens in its session
+    // mode and the uploads fill it through the same lane the delete
+    // check rides.
+    if (
+      lastAction.startsWith("delete-continue:") &&
+      lastAction.endsWith(":move") &&
+      lastAction !== seen.deleteMoveHandoff
+    ) {
+      seen.deleteMoveHandoff = lastAction;
+      void driveSessionMove(
+        lastAction.slice("delete-continue:".length, -":move".length),
+        interactions,
+        presentComposed,
+      );
+    }
+    // Drive slice 3: the share panel's lanes — the read trigger, the
+    // copy link, the role upsert, the revoke, the org scope save, and the
+    // invite commit; every mutation refetches the info so the panel
+    // returns to the truth (React's loadInfo rule).
+    const share = state.driveShare;
+    if (share?.readSeq != null && `${share.fileId}:${share.readSeq}` !== seen.shareRead) {
+      seen.shareRead = `${share.fileId}:${share.readSeq}`;
+      lastShareFileId = share.fileId;
+      void fetchSharingInfo(share.fileId, interactions, presentComposed);
+    }
+    if (
+      lastAction === "drive-share-copy-link" &&
+      lastAction !== seen.shareCopy
+    ) {
+      seen.shareCopy = lastAction;
+      void driveShareCopyLink(share?.copyLink ?? "");
+    }
+    if (
+      lastAction.startsWith("drive-share-role:") &&
+      lastAction !== seen.shareRole
+    ) {
+      seen.shareRole = lastAction;
+      const shareRoleParts = lastAction.slice("drive-share-role:".length).split(":");
+      void driveShareRole(shareRoleParts[0], shareRoleParts[1], interactions, presentComposed);
+    }
+    if (
+      lastAction.startsWith("drive-share-remove:") &&
+      lastAction !== seen.shareRemove
+    ) {
+      seen.shareRemove = lastAction;
+      void driveShareRemove(
+        lastAction.slice("drive-share-remove:".length),
+        interactions,
+        presentComposed,
+      );
+    }
+    if (
+      lastAction.startsWith("drive-share-org:") &&
+      lastAction !== seen.shareOrg
+    ) {
+      seen.shareOrg = lastAction;
+      void driveShareOrgScope(
+        lastAction.slice("drive-share-org:".length),
+        interactions,
+        presentComposed,
+      );
+    }
+    const shareInvite = state.shareInviteCommitted;
+    if (
+      shareInvite?.email &&
+      `${shareInvite.email}:${shareInvite.access}` !== seen.shareInvite
+    ) {
+      seen.shareInvite = `${shareInvite.email}:${shareInvite.access}`;
+      void driveShareInvite(
+        shareInvite.email,
+        shareInvite.access,
+        interactions,
+        presentComposed,
+      );
+    }
+    // Drive slice 4: the drive search — the published draft debounces
+    // (React's 300ms) into the /api/files/search read, the hits landing
+    // in the wasm state's suggestions.
+    const driveSearchState = state.driveSearch;
+    const driveSearchDraft = driveSearchState ? String(driveSearchState.draft ?? "") : null;
+    if (driveSearchDraft !== seen.driveSearchDraft) {
+        seen.driveSearchDraft = driveSearchDraft;
+        if (driveSearchTimer) clearTimeout(driveSearchTimer);
+        if (driveSearchDraft && driveSearchDraft.trim().length > 0) {
+            const generation = ++driveSearchGeneration;
+            driveSearchTimer = setTimeout(() => {
+                void fetchDriveSearch(driveSearchDraft, generation, interactions, presentComposed);
+            }, 300);
+        }
+    }
+    // Drive slice 6: the selection bar's bulk actions — the confirmed
+    // delete dials the delete action per id (React's Promise.all rule),
+    // Start session creates with every selected id attached, and the
+    // picker opens carrying the selection (the state's own arm). The list
+    // refetches after the deletes.
+    if (
+      lastAction.startsWith("drive-bar-delete:") &&
+      lastAction !== seen.driveBarDelete
+    ) {
+      seen.driveBarDelete = lastAction;
+      void driveBarDelete(
+        lastAction.slice("drive-bar-delete:".length).split(","),
+        interactions,
+        presentComposed,
+      );
+    }
+    if (
+      lastAction.startsWith("drive-bar-session:") &&
+      lastAction !== seen.driveBarSession
+    ) {
+      seen.driveBarSession = lastAction;
+      void driveBarSession(
+        lastAction.slice("drive-bar-session:".length).split(","),
+        interactions,
+        presentComposed,
+      );
+    }
+    // Drive slice 7: the header menu's actions — the create capture's
+    // commit dials createFolder under the viewed folder and refetches,
+    // Start session creates with the folder attached (the bridge's
+    // create-and-bind, the row-menu lane's own shape).
+    const driveCreateState = state.driveCreateCommitted;
+    if (
+      driveCreateState?.parentId &&
+      driveCreateState.name &&
+      `${driveCreateState.parentId}:${driveCreateState.name}` !== seen.driveCreate
+    ) {
+      seen.driveCreate = `${driveCreateState.parentId}:${driveCreateState.name}`;
+      void driveHeaderCreateFolder(
+        driveCreateState.parentId,
+        driveCreateState.name,
+        interactions,
+        presentComposed,
+      );
+    }
+    if (
+      lastAction.startsWith("drive-header-session:") &&
+      lastAction !== seen.driveHeaderSession
+    ) {
+      seen.driveHeaderSession = lastAction;
+      void driveHeaderSession(
+        lastAction.slice("drive-header-session:".length),
+        interactions,
+        presentComposed,
+      );
+    }
+    // Drive slice 8: the invite typeahead — the published invite draft
+    // (≥ the search floor) debounces into the organization people search,
+    // the matches landing in the panel's suggestions.
+    const inviteDraft = share ? String(share.invite ?? "") : null;
+    if (inviteDraft !== seen.inviteDraft) {
+        seen.inviteDraft = inviteDraft;
+        if (inviteTimer) clearTimeout(inviteTimer);
+        if (inviteDraft && inviteDraft.trim().length >= 3 && inviteDraft.includes("@")) {
+            const generation = ++inviteGeneration;
+            inviteTimer = setTimeout(() => {
+                void fetchInviteSuggestions(inviteDraft.trim(), generation, interactions, presentComposed);
+            }, 300);
+        }
+    }
+    // Drive slice 9: the header's Add files intent — the bridge's own
+    // multi-file input opens (raw File objects, the upload lane's bytes
+    // source; the chat's image input stays data-URL-scoped).
+    if (
+      lastAction === "drive-header-upload" &&
+      lastAction !== seen.driveHeaderUpload
+    ) {
+      seen.driveHeaderUpload = lastAction;
+      driveUploadInput(interactions, presentComposed);
+    }
+    // Projects slice 1: entering the projects screen fetches the scanned
+    // list (the fresh truth on every entry, like the list-watch's
+    // reseed); the screen opens list-first, the paint follows the data.
+    if (state.screen !== seen.screen) {
+      const enteredProjects =
+        state.screen === "projects" && seen.screen !== "projects";
+      seen.screen = state.screen;
+      if (enteredProjects) {
+        stats().projectsFetches = (stats().projectsFetches ?? 0) + 1;
+        void fetchProjects(interactions, presentComposed);
+      }
+    }
+    // Projects slice 1: a tapped project row fetches its detail — the
+    // detail screen opens when the data lands (apply_project_detail
+    // drives the transition).
+    const projectRow = state.selection?.["project-row"];
+    if (
+      state.screen === "projects" &&
+      projectRow !== undefined &&
+      projectRow !== null &&
+      projectRow !== seen.projectRow
+    ) {
+      seen.projectRow = projectRow;
+      const projectId = state.selectedProjectId;
+      if (projectId) {
+        stats().projectDetailFetches = (stats().projectDetailFetches ?? 0) + 1;
+        void fetchProjectDetail(projectId, interactions, presentComposed);
+      }
+    }
+    // Projects slice 2: a tapped project-session row opens its session —
+    // the same open-session flow the sidebar rows ride (the transcript
+    // paints, the watch streams), now scoped by the project detail.
+    const projectSessionId = state.selectedProjectSessionId;
+    if (projectSessionId && projectSessionId !== seen.projectSession) {
+      seen.projectSession = projectSessionId;
+      stats().projectSessionOpens = (stats().projectSessionOpens ?? 0) + 1;
+      void openSession(projectSessionId);
+    }
+    // Projects slice 1: the create capture's one-shot commit — the
+    // committed name creates the project (the React create action's
+    // payload), and Projects slice 5 mirrors React's post-create
+    // redirect: the fresh list adopts first (the region label's source of
+    // truth), then the created project opens its detail by id and its
+    // sessions fetch.
+    if (
+      state.projectCreateCommitted &&
+      state.projectCreateCommitted !== seen.projectCreateCommit
+    ) {
+      seen.projectCreateCommit = state.projectCreateCommitted;
+      stats().projectCreates = (stats().projectCreates ?? 0) + 1;
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions?.createProject) {
+          stats().projectCreatesSkipped = (stats().projectCreatesSkipped ?? 0) + 1;
+          return;
+        }
+        try {
+          const created = await actions.createProject({
+            name: state.projectCreateCommitted,
+          });
+          stats().projectCreatesOk = (stats().projectCreatesOk ?? 0) + 1;
+          const newId = created?.id;
+          if (newId) {
+            await fetchProjects(interactions, presentComposed);
+            if (interactions.open_project_detail(newId)) {
+              await presentComposed();
+              void fetchProjectDetail(newId, interactions, presentComposed);
+            }
+          } else {
+            void fetchProjects(interactions, presentComposed);
+          }
+        } catch (error) {
+          console.warn(`create project via server action failed: ${error}`);
+          stats().errors += 1;
+          void fetchProjects(interactions, presentComposed);
+        }
+      })();
+    }
+    // Workflows parity: the confirmed delete — the one-shot
+    // workflowDeleteCommitted observable calls deleteWorkflow (the
+    // React table's Delete rides the same deleteAssistantAction) and
+    // the authoritative refetch repaints; a missing invoker or a
+    // failed call skips the vanish (the row stays until the truth
+    // lands). The wasm state consumes the observable on the next list
+    // adopt either way.
+    const deleteCommit = state.workflowDeleteCommitted;
+    if (deleteCommit && deleteCommit !== seen.workflowDelete) {
+      seen.workflowDelete = deleteCommit;
+      stats().workflowDeletes = (stats().workflowDeletes ?? 0) + 1;
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions?.deleteWorkflow) {
+          stats().workflowDeletesSkipped = (stats().workflowDeletesSkipped ?? 0) + 1;
+          void fetchWorkflows(interactions, presentComposed);
+          return;
+        }
+        try {
+          await actions.deleteWorkflow(deleteCommit);
+          stats().workflowDeletesOk = (stats().workflowDeletesOk ?? 0) + 1;
+        } catch (error) {
+          console.warn(`delete workflow via invoker failed: ${error}`);
+          stats().errors += 1;
+        }
+        void fetchWorkflows(interactions, presentComposed);
+      })();
+    }
+
+    // Workflows parity: opening the workflows screen fetches the scanned
+    // list — the rows feed the wasm state's apply_workflows_page_data
+    // and the paint follows. Every (re)open refetches (the React page
+    // refetches on navigation); leaving the screen resets the watch so
+    // a return refetches too.
+    if (state.screen === "workflows" && seen.workflowsScreen !== "workflows") {
+      seen.workflowsScreen = "workflows";
+      void fetchWorkflows(interactions, presentComposed);
+    } else if (state.screen !== "workflows" && seen.workflowsScreen !== null) {
+      seen.workflowsScreen = null;
+    }
+
+    // Workflows parity: the archived browse mode loads its list lazily —
+    // every mode-on (re)fetches (React's hook revalidates per enable);
+    // leaving the mode resets the watch.
+    if (
+      state.workflowsArchivedView === true &&
+      seen.workflowsArchivedView !== true
+    ) {
+      seen.workflowsArchivedView = true;
+      void fetchArchivedWorkflows(interactions, presentComposed);
+    } else if (
+      state.workflowsArchivedView !== true &&
+      seen.workflowsArchivedView !== null
+    ) {
+      seen.workflowsArchivedView = null;
+    }
+
+    // Workflows parity: the confirmed unarchive — the one-shot
+    // workflowUnarchiveCommitted observable calls unarchiveWorkflow (no
+    // dialog in React) and refetches BOTH lists (the archived cache
+    // drops the row; the active list regains it). A missing invoker
+    // still refetches; the wasm state consumes the observable on the
+    // next archived adopt either way.
+    const unarchiveCommit = state.workflowUnarchiveCommitted;
+    if (unarchiveCommit && unarchiveCommit !== seen.workflowUnarchive) {
+      seen.workflowUnarchive = unarchiveCommit;
+      stats().workflowUnarchives = (stats().workflowUnarchives ?? 0) + 1;
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions?.unarchiveWorkflow) {
+          stats().workflowUnarchivesSkipped =
+            (stats().workflowUnarchivesSkipped ?? 0) + 1;
+        } else {
+          try {
+            await actions.unarchiveWorkflow(unarchiveCommit);
+            stats().workflowUnarchivesOk =
+              (stats().workflowUnarchivesOk ?? 0) + 1;
+          } catch (error) {
+            console.warn(`unarchive workflow via invoker failed: ${error}`);
+            stats().errors += 1;
+          }
+        }
+        void fetchArchivedWorkflows(interactions, presentComposed);
+        void fetchWorkflows(interactions, presentComposed);
+      })();
+    }
+
     // A pending followup flushes the moment the turn ends.
     const live =
       state.sessionStatus === "waiting" ||
@@ -618,13 +2057,329 @@ function wireCoreUse(interactions, presentComposed) {
   }, 200);
 }
 
-export async function attachNomicData({ interactions, presentComposed }) {
+// ── Global-search parity: the /search page's reads ──────────────────────────
+// The same-origin /api/files/search read React's SearchResults and
+// FileSearchBar drive (the results page at React's page size 20, the
+// typeahead at its limit 10).
+
+const SEARCH_PAGE_SIZE = 20;
+const SEARCH_SUGGESTIONS_LIMIT = 10;
+let searchSuggestionsTimer = null;
+let searchSuggestionsGeneration = 0;
+
+/** The results page's fetch: React's performSearch parameters — the empty
+ * `query` is omitted (the API schema is min(1).optional(); `query=` 422s). */
+async function fetchSearchPage(request, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const params = new URLSearchParams({
+      limit: String(SEARCH_PAGE_SIZE),
+      offset: String(request.offset ?? 0),
+    });
+    if (request.query) params.set("query", request.query);
+    if (request.fileTypes) params.set("fileTypes", request.fileTypes);
+    if (request.statuses) params.set("statuses", request.statuses);
+    // React's precedence: the resolved scope's integrationId rides the
+    // request (the degraded rule — an unmatched slug or an absent set —
+    // sends nothing).
+    if (request.integrationId) params.append("integrationId", request.integrationId);
+    const response = await fetch(`/api/files/search?${params.toString()}`, {
+      credentials: "same-origin",
+    });
+    if (response.status === 401) {
+      reAuth();
+      return;
+    }
+    if (!response.ok) {
+      stats().errors += 1;
+      interactions.search_fetch_failed();
+      publish(interactions);
+      return;
+    }
+    const data = await response.json();
+    stats().searches = (stats().searches ?? 0) + 1;
+    interactions.apply_search_page(JSON.stringify(data), Date.now());
+    // The loading/skeleton transitions matter even on an empty page: always
+    // re-present.
+    await presentComposed();
+  } catch (error) {
+    console.warn(`search page failed: ${error}`);
+    stats().errors += 1;
+    interactions.search_fetch_failed();
+    publish(interactions);
+  }
+}
+
+/** The typeahead's read (React's FileSearchBar debounce effect). */
+async function fetchSearchSuggestions(query, generation, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const params = new URLSearchParams({
+      query,
+      limit: String(SEARCH_SUGGESTIONS_LIMIT),
+      includeBreadcrumbs: "true",
+    });
+    const response = await fetch(`/api/files/search?${params.toString()}`, {
+      credentials: "same-origin",
+    });
+    if (generation !== searchSuggestionsGeneration) return;
+    if (response.status === 401) {
+      reAuth();
+      return;
+    }
+    if (!response.ok) {
+      stats().errors += 1;
+      return;
+    }
+    const data = await response.json();
+    stats().searchTypeahead = (stats().searchTypeahead ?? 0) + 1;
+    interactions.apply_search_suggestions(JSON.stringify(data), Date.now());
+    await presentComposed();
+  } catch (error) {
+    console.warn(`search suggestions failed: ${error}`);
+// ── PDF viewer phase 3 (Lane A): the render-pages lane ──────────────────────
+// The drive-next render route (POST /api/files/render-pages, #11357) is a
+// PLAIN same-origin API route — no server action, no invoker. The document
+// resolves through the file-info lane first (GET /api/file-info?fileId=…,
+// the same read the invoker's phase-1 getFileVersionId makes): its
+// fileVersion.id keys the render route, pageCount bounds the first page
+// window, and view reports the permission the route gates on. The rasters
+// are presigned S3 urls — cross-origin by design (the React app loads them
+// the same way), never proxied through app state.
+//
+// Soft-degrading like every lane: a failed resolve or render leaves the
+// painted surface alive, and the shared reAuth handles an expired session.
+
+const PDF_PAGE_WINDOW = 20;
+
+// One render window: POST the route for the page list at the dpi, adopt
+// the results, bind the decoded rasters, and present. Shared by the
+// first window (fetchPdfPages, 72dpi) and the lazy-render ensure lane
+// (the reader's window at the current zoom's dpi).
+async function renderPdfWindow(
+  versionId,
+  pages,
+  dpi,
+  interactions,
+  presentComposed,
+  insertImageAsset,
+) {
+  const renderResponse = await fetch("/api/files/render-pages", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ fileVersionId: versionId, pages, dpi, format: "jpg" }),
+  });
+  if (renderResponse.status === 401) {
+    reAuth();
+    return;
+  }
+  if (!renderResponse.ok) {
+    stats().errors += 1;
+    return;
+  }
+  const envelope = await renderResponse.json();
+  stats().pdfFetches = (stats().pdfFetches ?? 0) + 1;
+  const adopted = interactions.apply_render_pages(
+    versionId,
+    JSON.stringify(envelope),
+  );
+  if (adopted > 0) {
+    await presentComposed();
+  } else {
+    publish(interactions);
+  }
+
+  // The rasters: each rendered page's presigned url is fetched here
+  // (credentials omitted — the url's own signature authenticates), the
+  // bytes decode through the boot's asset seam, and the decoded raster
+  // binds to its page so the paint emits the image node. A failed
+  // raster leaves the placeholder card; a boot without the seam
+  // degrades soft (the placeholders stay).
+  if (typeof insertImageAsset !== "function") {
+    return;
+  }
+  let bound = 0;
+  const results = Array.isArray(envelope?.results) ? envelope.results : [];
+  for (const result of results) {
+    const page = Number(result?.page);
+    const url = typeof result?.url === "string" ? result.url : "";
+    const renderable =
+      result?.status === "rendered" || result?.status === "cached";
+    if (!Number.isInteger(page) || page < 1 || !renderable || !url) {
+      continue;
+    }
+    try {
+      const rasterResponse = await fetch(url, { credentials: "omit" });
+      if (!rasterResponse.ok) {
+        stats().pdfRasterFailures = (stats().pdfRasterFailures ?? 0) + 1;
+        continue;
+      }
+      const bytes = await rasterResponse.arrayBuffer();
+      const raster = await insertImageAsset(
+        bytes,
+        `pdf-${versionId}-${page}-r${dpi}`,
+      );
+      if (!raster) {
+        stats().pdfRasterFailures = (stats().pdfRasterFailures ?? 0) + 1;
+        continue;
+      }
+      interactions.bind_page_raster(
+        versionId,
+        page,
+        raster.synthetic,
+        raster.width,
+        raster.height,
+        dpi,
+      );
+      bound += 1;
+    } catch (error) {
+      console.warn(`pdf raster failed: ${error}`);
+      stats().pdfRasterFailures = (stats().pdfRasterFailures ?? 0) + 1;
+    }
+  }
+  stats().pdfRasters = (stats().pdfRasters ?? 0) + bound;
+  if (bound > 0) {
+    await presentComposed();
+  } else {
+    publish(interactions);
+  }
+}
+
+export async function fetchPdfPages(
+  fileId,
+  interactions,
+  presentComposed,
+  insertImageAsset,
+) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const id = String(fileId ?? "").trim();
+    if (!id) {
+      stats().pdfSkipped = (stats().pdfSkipped ?? 0) + 1;
+      return;
+    }
+    // 1. The document: the version id the render route keys on, the page
+    // count the viewer paginates over, the permission view.
+    const infoResponse = await fetch(
+      `/api/file-info?fileId=${encodeURIComponent(id)}`,
+      { credentials: "same-origin" },
+    );
+    if (infoResponse.status === 401) {
+      reAuth();
+      return;
+    }
+    if (!infoResponse.ok) {
+      stats().errors += 1;
+      return;
+    }
+    const info = await infoResponse.json();
+    const versionId = String(info?.fileVersion?.id ?? "").trim();
+    if (!versionId) {
+      stats().errors += 1;
+      return;
+    }
+    const opened = interactions.apply_file_info(id, JSON.stringify(info));
+    if (opened > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+
+    // 2. The first page window (the route caps a call at 20 pages; the
+    // remaining pages ride later windows as the reader approaches).
+    const pageCount = Number(info?.fileVersion?.pageCount);
+    const windowEnd = Number.isFinite(pageCount) && pageCount > 0
+      ? Math.min(Math.trunc(pageCount), PDF_PAGE_WINDOW)
+      : PDF_PAGE_WINDOW;
+    const pages = Array.from({ length: windowEnd }, (_, index) => index + 1);
+    await renderPdfWindow(versionId, pages, 72, interactions, presentComposed, insertImageAsset);
+  } catch (error) {
+    console.warn(`pdf render-pages failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// The lazy-render lane: keep the reader's window ([center-2, center+3],
+// capped by the document) rasterized at the given dpi — fetching ONLY
+// the pages whose raster is missing at that sharpness (the route's
+// per-dpi cache keys make re-zooms cheap). A no-op when the window is
+// already sharp; the caller dedups per (version, dpi, center).
+async function ensurePdfPages(
+  versionId,
+  dpi,
+  center,
+  pageCount,
+  knownPages,
+  interactions,
+  presentComposed,
+  insertImageAsset,
+) {
+  try {
+    const from = Math.max(1, center - 2);
+    const to = Math.min(
+      Number.isInteger(pageCount) && pageCount > 0 ? pageCount : center + 3,
+      center + 3,
+    );
+    if (to < from) return;
+    const missing = [];
+    for (let page = from; page <= to; page++) {
+      const row = Array.isArray(knownPages)
+        ? knownPages.find((candidate) => Number(candidate?.page) === page)
+        : null;
+      if (!row?.raster || Number(row.raster.dpi) !== dpi) {
+        missing.push(page);
+      }
+    }
+    if (missing.length === 0) return;
+    await renderPdfWindow(
+      versionId,
+      missing,
+      dpi,
+      interactions,
+      presentComposed,
+      insertImageAsset,
+    );
+  } catch (error) {
+    console.warn(`pdf ensure failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+export async function attachNomicData({
+  interactions,
+  presentComposed,
+  insertImageAsset,
+}) {
   presentComposed = makePresentComposed(interactions, presentComposed);
   publish(interactions);
+  // Global-search parity: the viewer's personal uploads folder id (the
+  // provider's own mount fetch; the row specials read it).
+  (async () => {
+    const actions = await loadServerActions();
+    if (!actions?.getPersonalUploadsFolderId) return;
+    try {
+      const id = await actions.getPersonalUploadsFolderId();
+      if (id && interactions.set_personal_uploads_folder_id(String(id))) {
+        presentComposed();
+      }
+    } catch (error) {
+      console.warn(`personal uploads id failed: ${error}`);
+      stats().errors += 1;
+    }
+  })();
   await fetchGreeting(interactions, presentComposed);
+  await fetchPersonalUploadsFolderId(interactions);
+  await fetchWritableProjects(interactions);
   await fetchAgentList(interactions, presentComposed);
   openListWatch(interactions, presentComposed);
-  wireCoreUse(interactions, presentComposed);
+  wireCoreUse(interactions, presentComposed, insertImageAsset);
+  // Round 8: the five flags' attach-time loads (pins, picker rows,
+  // interactive history) — soft-skipped while the invoker is unserved.
+  void wireFlags(interactions, presentComposed);
+  globalThis.__luvatrixNomicDataBridge = {
+    driveUploadFiles,
+  };
   return { stats: () => stats() };
 }
 
@@ -664,6 +2419,1007 @@ export async function fetchTags(interactions, presentComposed) {
     }
   } catch (error) {
     console.warn(`tags scan failed: ${error}`);
+
+// ── Drive slice 1: the drive directory lanes ────────────────────────────────
+// The drive area reads the React explorer's own server actions through the
+// invoker: readBrowserDirectory (the provider's every-navigation read) and,
+// for a row whose shape carried no path, resolveExplorerLocation (the same
+// resolve the provider runs before browsing). The FilesystemResult envelope
+// unwraps here like React's unwrapFilesystemResult: only the success status
+// applies; an unavailable target or a failed call leaves the painted surface
+// alive (soft-degrading like every lane).
+export async function fetchDriveDirectory(nav, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  lastDriveFetch = nav;
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.readBrowserDirectory) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    let path = nav?.path ?? null;
+    if (!path && nav?.id) {
+      const resolved = await actions.resolveExplorerLocation(nav.id);
+      if (resolved?.status !== "success") {
+        stats().driveUnavailable = (stats().driveUnavailable ?? 0) + 1;
+        return;
+      }
+      path = resolved.value;
+    }
+    if (!path) {
+      stats().driveUnavailable = (stats().driveUnavailable ?? 0) + 1;
+      return;
+    }
+    const page = await actions.readBrowserDirectory({ path });
+    if (page?.status !== "success") {
+      // React's "Could not open this location" case: the explorer keeps
+      // its painted state; so does the shell.
+      stats().driveUnavailable = (stats().driveUnavailable ?? 0) + 1;
+      return;
+    }
+    stats().driveFetches = (stats().driveFetches ?? 0) + 1;
+    const adopted = interactions.apply_drive_directory(
+      JSON.stringify(page.value),
+      Date.now(),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`drive directory fetch failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Drive slice 2: the row menu's write lanes ───────────────────────────────
+// The same actions the React row menu and its dialogs call, through the
+// invoker; every mutation refetches the current directory page (the
+// driveNav key the observer already dedups on — a manual refetch bumps
+// nothing, it just re-runs the same read).
+
+/** The drive area's current fetch (re-run after mutations). */
+let lastDriveFetch = null;
+
+/** The move picker's current fetch (re-run after its mutations). */
+let lastMoveFetch = null;
+
+/** The drive search's debounce timer (React's 300ms) and its in-flight
+ * generation guard. */
+let driveSearchTimer = null;
+let driveSearchGeneration = 0;
+
+/** The invite typeahead's debounce timer and generation guard. */
+let inviteTimer = null;
+let inviteGeneration = 0;
+
+function refetchDriveDirectory(interactions, presentComposed) {
+  if (!lastDriveFetch) return;
+  void fetchDriveDirectory(lastDriveFetch, interactions, presentComposed);
+}
+
+/** Download a stored file's original — the same GET lane React's
+ * use-file-download drives: the route answers {url}, and the browser
+ * saves it from a new tab (PDF.js can't replace the page). */
+async function driveDownload(fileId) {
+  try {
+    const response = await fetch(`/api/download?fileId=${encodeURIComponent(fileId)}`, {
+      headers: { Accept: "application/json" },
+      credentials: "same-origin",
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok) {
+      stats().errors += 1;
+      console.warn(
+        typeof body?.error === "string"
+          ? body.error
+          : `download failed (${response.status})`,
+      );
+      return;
+    }
+    if (typeof body?.url !== "string" || body.url.length === 0) {
+      stats().errors += 1;
+      return;
+    }
+    stats().driveDownloads = (stats().driveDownloads ?? 0) + 1;
+    const link = document.createElement("a");
+    link.href = body.url;
+    link.target = "_blank"; // PDF.js opens even attachments in place of the page
+    link.rel = "noopener";
+    document.body.append(link);
+    link.click();
+    link.remove();
+  } catch (error) {
+    console.warn(`download failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** Start a session with the file attached — createAssistantSessionAction
+ * with fileIds (the Drive Start-session flow); the created session binds
+ * into the chat surface the navigation already landed on. */
+async function driveStartSession(fileId, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.createAssistantSession) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const envelope = await actions.createAssistantSession({ fileIds: [fileId] });
+    const id = envelope?.data?.id;
+    if (!id) {
+      stats().errors += 1;
+      return;
+    }
+    stats().driveSessions = (stats().driveSessions ?? 0) + 1;
+    interactions.bind_session(id);
+    await presentComposed();
+    await fetchAgentList(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`start session failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** Index a document or folder (the Index dialog's confirm path — the
+ * action returns VOID, so resolution itself is the success signal). The
+ * page refetches so the status dots return to the truth. */
+async function driveIndexDocument(fileId, interactions, presentComposed) {
+  await runDriveIndex("indexDocument", fileId, interactions, presentComposed);
+}
+
+/** Relaunch a file's failed indexing operations. The page refetches the
+ * same way. */
+async function driveRelaunchIndexing(fileId, interactions, presentComposed) {
+  await runDriveIndex("relaunchIndexing", fileId, interactions, presentComposed);
+}
+
+/** The shared index lane: dial the action, count it, refetch. */
+async function runDriveIndex(action, fileId, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.[action]) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    await actions[action](fileId);
+    stats().driveIndexes = (stats().driveIndexes ?? 0) + 1;
+    refetchDriveDirectory(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`${action} failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** Delete a file/folder (soft) after the menu's confirmation step — the
+ * React menu's handleDelete rule: a partial folder delete answers
+ * {success: false} with deletedCount > 0 and still refetches (the rows
+ * that did delete must leave the list). */
+async function driveDelete(fileId, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.deleteFile) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const result = await actions.deleteFile(fileId);
+    const deleted = result?.success === true || (result?.deletedCount ?? 0) > 0;
+    if (deleted) {
+      stats().driveDeletes = (stats().driveDeletes ?? 0) + 1;
+    } else {
+      stats().errors += 1;
+    }
+    refetchDriveDirectory(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`delete failed: ${error}`);
+    stats().errors += 1;
+    refetchDriveDirectory(interactions, presentComposed);
+  }
+}
+
+/** Commit a rename — actions.renameFile, then the refetch (the React
+ * menu's optimistic setFiles is the refetch here: the truth lands and
+ * repaints). */
+async function driveRename(fileId, name, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.renameFile) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    await actions.renameFile(fileId, name);
+    stats().driveRenames = (stats().driveRenames ?? 0) + 1;
+    refetchDriveDirectory(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`rename failed: ${error}`);
+    stats().errors += 1;
+    refetchDriveDirectory(interactions, presentComposed);
+  }
+}
+
+// ── Drive slice 2: the capability lane ──────────────────────────────────────
+// The row-menu capability rule's own input: the viewer's personal uploads
+// folder id, fetched once at attach (the React provider's mount-time
+// read) and adopted into the wasm state. Soft-degrading like every lane.
+async function fetchPersonalUploadsFolderId(interactions) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getPersonalUploadsFolderId) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const envelope = await actions.getPersonalUploadsFolderId();
+    if (envelope?.status !== "success") return;
+    const id = typeof envelope.value === "string" ? envelope.value : "";
+    interactions.set_personal_uploads_folder_id(id);
+  } catch (error) {
+    console.warn(`personal uploads read failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Drive slice 3: the move picker's lanes ──────────────────────────────────
+// The picker is the drive lanes' second consumer: its own browse rides the
+// same readBrowserDirectory read (the project scope riding both the resolve
+// and the read), the root switcher's rows ride getWritableProjects, the
+// create capture dials createFolder, and the commit dials moveFiles — every
+// mutation refetching the page it mutated.
+
+/** The writable projects for the root switcher (React's dialog fetches
+ * them on mount). */
+async function fetchWritableProjects(interactions) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getWritableProjects) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const envelope = await actions.getWritableProjects();
+    if (envelope?.status !== "success") return;
+    stats().moveFetches = (stats().moveFetches ?? 0) + 1;
+    interactions.apply_move_projects(JSON.stringify(envelope.value));
+  } catch (error) {
+    console.warn(`writable projects read failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** The picker's directory page: resolve an id location first (scoped when
+ * a project root is in play), then read the page (scoped the same way),
+ * and feed the wasm state's picker. */
+export async function fetchMoveDirectory(nav, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  lastMoveFetch = nav;
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.readBrowserDirectory) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const scope = nav?.projectId ? { projectId: nav.projectId } : {};
+    let path = nav?.path ?? null;
+    if (!path && nav?.id) {
+      const resolved = await actions.resolveExplorerLocation(nav.id, scope);
+      if (resolved?.status !== "success") {
+        stats().driveUnavailable = (stats().driveUnavailable ?? 0) + 1;
+        return;
+      }
+      path = resolved.value;
+    }
+    if (!path) {
+      stats().driveUnavailable = (stats().driveUnavailable ?? 0) + 1;
+      return;
+    }
+    const page = await actions.readBrowserDirectory({ ...scope, path });
+    if (page?.status !== "success") {
+      stats().driveUnavailable = (stats().driveUnavailable ?? 0) + 1;
+      return;
+    }
+    stats().moveFetches = (stats().moveFetches ?? 0) + 1;
+    const adopted = interactions.apply_move_directory(
+      JSON.stringify(page.value),
+      Date.now(),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`move directory fetch failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** A project root the viewer never opened: ensureProjectRootFolder
+ * creates it, then the picker reads the new root in the project's
+ * namespace. */
+async function driveEnsureProjectRoot(projectId, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.ensureProjectRootFolder) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const result = await actions.ensureProjectRootFolder({ projectId });
+    const folderId = result?.folderId;
+    if (!folderId) {
+      stats().errors += 1;
+      return;
+    }
+    await fetchMoveDirectory(
+      { id: folderId, projectId, seq: Date.now() },
+      interactions,
+      presentComposed,
+    );
+  } catch (error) {
+    console.warn(`ensure project root failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** The create-folder capture's commit: createFolder under the viewed
+ * folder, then the picker's page refetches (the new folder lands in the
+ * list; the destination follows the view). */
+async function driveCreateFolder(parentId, name, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.createFolder) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    await actions.createFolder(parentId, name);
+    stats().moveCreates = (stats().moveCreates ?? 0) + 1;
+    refetchMoveDirectory(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`create folder failed: ${error}`);
+    stats().errors += 1;
+    refetchMoveDirectory(interactions, presentComposed);
+  }
+}
+
+/** The picker's own refetch (the last move fetch re-runs). */
+function refetchMoveDirectory(interactions, presentComposed) {
+  if (!lastMoveFetch) return;
+  void fetchMoveDirectory(lastMoveFetch, interactions, presentComposed);
+}
+
+/** The Move-here commit: moveFiles with the item and the destination
+ * folder, then the LIST refetches so the moved item leaves it (the picker
+ * is already closed by the state's own arm). */
+async function driveMoveCommit(fileId, destination, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.moveFiles) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const result = await actions.moveFiles([fileId], destination);
+    if (result?.success === false) {
+      stats().errors += 1;
+      console.warn(String(result.error ?? "the move failed"));
+      return;
+    }
+    stats().moveCommits = (stats().moveCommits ?? 0) + 1;
+    refetchDriveDirectory(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`move failed: ${error}`);
+    stats().errors += 1;
+    refetchDriveDirectory(interactions, presentComposed);
+  }
+}
+
+/** The delete flow's Move hand-off: open the picker's session mode, then
+ * fetch the session's uploads through the same getSessionUploads lane the
+ * delete check rides and fill the carried files. A failed fetch leaves
+ * the picker pending (the request stays published — the pdfRequest
+ * rule). */
+async function driveSessionMove(sessionId, interactions, presentComposed) {
+  try {
+    interactions.begin_session_move(sessionId);
+    await presentComposed();
+    const actions = await loadServerActions();
+    if (!actions) {
+      stats().moveHandoffsSkipped = (stats().moveHandoffsSkipped ?? 0) + 1;
+      return;
+    }
+    const result = await actions.invoke("getSessionUploads", { sessionId });
+    if (result?.uploads) {
+      const filled = interactions.fill_move_session_uploads(
+        JSON.stringify(result.uploads),
+      );
+      stats().moveHandoffFiles = (stats().moveHandoffFiles ?? 0) + filled;
+      await presentComposed();
+    }
+  } catch (error) {
+    console.warn(`session move hand-off failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Drive slice 3: the share panel's lanes ──────────────────────────────────
+// The Permissions surface rides the invoker: the read lands the panel's
+// info, and every mutation refetches it (React's loadInfo rule).
+
+/** The share panel's current read (re-run after its mutations). */
+let lastShareFileId = null;
+
+/** The sharing read: getFileSharingInfo lands the panel's info. */
+async function fetchSharingInfo(fileId, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getFileSharingInfo) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const info = await actions.getFileSharingInfo(fileId);
+    stats().shareReads = (stats().shareReads ?? 0) + 1;
+    const adopted = interactions.apply_sharing_info(JSON.stringify(info));
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`sharing read failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+function refetchSharingInfo(interactions, presentComposed) {
+  if (!lastShareFileId) return;
+  void fetchSharingInfo(lastShareFileId, interactions, presentComposed);
+}
+
+/** The copy link: the drive route into the clipboard (React's
+ * handleCopyLink; the toast is the React app's own UI). */
+async function driveShareCopyLink(copyLink) {
+  try {
+    const origin = `${globalThis.location.protocol}//${globalThis.location.host}`;
+    await navigator.clipboard.writeText(`${origin}${copyLink}`);
+    stats().shareCopies = (stats().shareCopies ?? 0) + 1;
+  } catch (error) {
+    console.warn(`copy link failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** The role upsert: addFileCollaborator by the collaborator's email (the
+ * same action React's role change rides), then the info refetches. */
+async function driveShareRole(userId, access, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.addFileCollaborator) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const shareState = readState();
+    const people = shareState?.driveShare?.info?.collaborators ?? [];
+    const person = people.find((entry) => entry.userId === userId);
+    if (!person?.email) {
+      stats().errors += 1;
+      return;
+    }
+    const result = await actions.addFileCollaborator(lastShareFileId, {
+      email: person.email,
+      access,
+    });
+    if (result?.success === false) {
+      stats().errors += 1;
+      console.warn(String(result.error ?? "the access change failed"));
+    } else {
+      stats().shareRoles = (stats().shareRoles ?? 0) + 1;
+    }
+    refetchSharingInfo(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`access change failed: ${error}`);
+    stats().errors += 1;
+    refetchSharingInfo(interactions, presentComposed);
+  }
+}
+
+/** The revoke: removeFileCollaborator by the collaborator's user id, then
+ * the info refetches (an inherited access answers {success:false} with
+ * the backend's reason — surfaced, never a false success). */
+async function driveShareRemove(userId, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.removeFileCollaborator) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const result = await actions.removeFileCollaborator(lastShareFileId, {
+      collaboratorUserId: userId,
+    });
+    if (result?.success === false) {
+      stats().errors += 1;
+      console.warn(String(result.error ?? "the remove failed"));
+    } else {
+      stats().shareRemoves = (stats().shareRemoves ?? 0) + 1;
+    }
+    refetchSharingInfo(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`remove failed: ${error}`);
+    stats().errors += 1;
+    refetchSharingInfo(interactions, presentComposed);
+  }
+}
+
+/** The org scope save: setFileGeneralAccess — invited-only is null (the
+ * action's own shape), then the info refetches. */
+async function driveShareOrgScope(scope, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.setFileGeneralAccess) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const access = scope === "none" ? null : scope;
+    await actions.setFileGeneralAccess(lastShareFileId, access);
+    stats().shareScopes = (stats().shareScopes ?? 0) + 1;
+    refetchSharingInfo(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`scope save failed: ${error}`);
+    stats().errors += 1;
+    refetchSharingInfo(interactions, presentComposed);
+  }
+}
+
+/** The invite commit: addFileCollaborator by the typed email with the
+ * capture's access level, then the info refetches (the new collaborator
+ * lands in the list). */
+async function driveShareInvite(email, access, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.addFileCollaborator) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const result = await actions.addFileCollaborator(lastShareFileId, {
+      email,
+      access,
+    });
+    if (result?.success === false) {
+      stats().errors += 1;
+      console.warn(String(result.error ?? "the invite failed"));
+    } else {
+      stats().shareInvites = (stats().shareInvites ?? 0) + 1;
+    }
+    refetchSharingInfo(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`invite failed: ${error}`);
+    stats().errors += 1;
+    refetchSharingInfo(interactions, presentComposed);
+  }
+}
+
+// ── Drive slice 4: the drive search lane ────────────────────────────────────
+// The same-origin /api/files/search read React's FileSearchBar drives.
+
+/** The drive search: the debounced query's hits land in the wasm state's
+ * suggestions; a stale generation's response is dropped (React's
+ * isCurrentSearch rule). */
+async function fetchDriveSearch(query, generation, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const params = new URLSearchParams({
+      query,
+      limit: "10",
+      includeBreadcrumbs: "true",
+    });
+    const response = await fetch(`/api/files/search?${params.toString()}`, {
+      credentials: "same-origin",
+    });
+    if (generation !== driveSearchGeneration) return;
+    if (!response.ok) {
+      stats().errors += 1;
+      return;
+    }
+    const data = await response.json();
+    stats().driveSearches = (stats().driveSearches ?? 0) + 1;
+    const adopted = interactions.apply_drive_search_results(
+      JSON.stringify(data),
+      Date.now(),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`drive search failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Drive slice 6: the selection bar's bulk lanes ───────────────────────────
+// React's bar's deletes run per id (the same per-id rule its row menu
+// rides); Start session creates with the selection attached.
+
+/** The bulk delete: deleteFileAction per id, then the list refetches (the
+ * React bar's per-id deletes, the succeeded ids leaving the list). */
+async function driveBarDelete(fileIds, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.deleteFile) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    let deleted = 0;
+    for (const fileId of fileIds) {
+      try {
+        const result = await actions.deleteFile(fileId);
+        if (result?.success === true || (result?.deletedCount ?? 0) > 0) {
+          deleted += 1;
+        }
+      } catch {
+        // The per-id rule: one failure never abandons the rest.
+      }
+    }
+    stats().barDeletes = (stats().barDeletes ?? 0) + deleted;
+    refetchDriveDirectory(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`bulk delete failed: ${error}`);
+    stats().errors += 1;
+    refetchDriveDirectory(interactions, presentComposed);
+  }
+}
+
+/** The bulk Start session: createAssistantSession with every selected id
+ * attached (the Drive Start-session flow's multi shape). */
+async function driveBarSession(fileIds, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.createAssistantSession) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const envelope = await actions.createAssistantSession({ fileIds });
+    const id = envelope?.data?.id;
+    if (!id) {
+      stats().errors += 1;
+      return;
+    }
+    stats().barSessions = (stats().barSessions ?? 0) + 1;
+    interactions.bind_session(id);
+    await presentComposed();
+    await fetchAgentList(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`bulk session start failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Drive slice 7: the header bar's lanes ───────────────────────────────────
+// The header's Create folder dials createFolder under the viewed folder
+// (the same action the move picker's create rides) and refetches; Start
+// session creates with the folder attached.
+
+/** The header's create-folder commit: createFolder under the viewed
+ * folder, then the LIST refetches (the new folder lands in it — the
+ * picker's own create lane refetches the picker's page instead). */
+async function driveHeaderCreateFolder(parentId, name, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.createFolder) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    await actions.createFolder(parentId, name);
+    stats().driveCreates = (stats().driveCreates ?? 0) + 1;
+    refetchDriveDirectory(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`create folder failed: ${error}`);
+    stats().errors += 1;
+    refetchDriveDirectory(interactions, presentComposed);
+  }
+}
+
+/** The header's Start session: createAssistantSession with the folder
+ * attached (the row-menu lane's own shape), the created session binding
+ * into the chat the navigation already landed on. */
+async function driveHeaderSession(folderId, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.createAssistantSession) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const envelope = await actions.createAssistantSession({ fileIds: [folderId] });
+    const id = envelope?.data?.id;
+    if (!id) {
+      stats().errors += 1;
+      return;
+    }
+    stats().driveSessions = (stats().driveSessions ?? 0) + 1;
+    interactions.bind_session(id);
+    await presentComposed();
+    await fetchAgentList(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`header session start failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Drive slice 8: the invite typeahead's lane ──────────────────────────────
+// The combobox's typeahead: searchOrganizationPeople scoped to the
+// caller's tenant organization, the matches landing in the panel.
+
+/** The invite typeahead: the debounced query's matches land in the
+ * panel's suggestions; a stale generation's response is dropped. */
+async function fetchInviteSuggestions(query, generation, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.searchOrganizationPeople) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const envelope = await actions.searchOrganizationPeople(query, 5);
+    if (generation !== inviteGeneration) return;
+    if (envelope?.status !== "success") return;
+    stats().inviteSearches = (stats().inviteSearches ?? 0) + 1;
+    const adopted = interactions.apply_invite_suggestions(
+      JSON.stringify(envelope.value),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`invite search failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Drive slice 9: the upload lane ──────────────────────────────────────────
+// React's upload flow rides /api/upload's multipart S3 protocol directly —
+// initiate → signPart → the PUT → complete — no invoker change (the route
+// is same-origin). One part per file (the whole file as part 1 — the S3
+// multipart's last-part rule makes a single part always valid).
+
+/** The bridge's own multi-file input (raw File objects — the chat's
+ * image input reads data URLs, the upload needs the bytes); the listener
+ * closes over the current interactions/presentComposed pair. */
+function driveUploadInput(interactions, presentComposed) {
+  let input = document.getElementById("luvatrix-drive-upload-input");
+  if (!input) {
+    input = document.createElement("input");
+    input.id = "luvatrix-drive-upload-input";
+    input.type = "file";
+    input.multiple = true;
+    input.style.display = "none";
+    document.body.appendChild(input);
+    input.addEventListener("change", () => {
+      const files = Array.from(input.files ?? []);
+      input.value = "";
+      if (files.length > 0) {
+        const names = files.map((file) => file.name);
+        interactions.begin_drive_uploads(JSON.stringify(names));
+        void driveUploadFiles(files, interactions, presentComposed);
+      }
+    });
+  }
+  input.click();
+}
+
+/** The multipart S3 protocol for the files: initiate → signPart → the
+ * PUT → complete with the viewed folder as the base parent (React's
+ * baseParentId rule — the server lands root uploads in the viewer's own
+ * uploads folder); the list refetches when the files land (React's
+ * handleUploadSuccess rule). */
+async function driveUploadFiles(files, interactions, presentComposed) {
+  const state = readState();
+  const baseParentId = state?.driveTarget?.id ?? undefined;
+  let done = 0;
+  for (const file of files) {
+    try {
+      const initiateResponse = await fetch("/api/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ action: "initiate", fileName: file.name }),
+      });
+      if (!initiateResponse.ok) {
+        throw new Error(`initiate failed (${initiateResponse.status})`);
+      }
+      const session = await initiateResponse.json();
+
+      const signResponse = await fetch("/api/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          action: "signPart",
+          key: session.key,
+          uploadId: session.uploadId,
+          partNumber: 1,
+        }),
+      });
+      if (!signResponse.ok) {
+        throw new Error(`signPart failed (${signResponse.status})`);
+      }
+      const sign = await signResponse.json();
+
+      const etag = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("PUT", sign.url);
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable) {
+            const percent = Math.round((event.loaded / event.total) * 100);
+            interactions.set_drive_upload_progress(file.name, percent);
+          }
+        };
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve(xhr.getResponseHeader("ETag") ?? "");
+          } else {
+            reject(new Error(`part PUT failed (${xhr.status})`));
+          }
+        };
+        xhr.onerror = () => reject(new Error("part PUT failed (network)"));
+        xhr.send(file);
+      });
+
+      const completeResponse = await fetch("/api/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          action: "complete",
+          key: session.key,
+          uploadId: session.uploadId,
+          parts: [{ PartNumber: 1, ETag: etag }],
+          fileName: file.name,
+          baseParentId,
+        }),
+      });
+      if (!completeResponse.ok) {
+        throw new Error(`complete failed (${completeResponse.status})`);
+      }
+      stats().driveUploads = (stats().driveUploads ?? 0) + 1;
+      done += 1;
+      if (done === files.length) {
+        interactions.end_drive_uploads();
+      }
+    } catch (error) {
+      console.warn(`upload failed: ${error}`);
+      stats().errors += 1;
+      interactions.end_drive_uploads();
+    }
+  }
+  await fetchAgentList(interactions, presentComposed);
+  refetchDriveDirectory(interactions, presentComposed);
+}
+
+// ── Projects slice 1: the projects lanes (recovered from 7c3be3ea) ──────────
+
+export async function fetchProjects(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getProjectsPageData) {
+      stats().projectsSkipped = (stats().projectsSkipped ?? 0) + 1;
+      return;
+    }
+    const projects = await actions.getProjectsPageData();
+    stats().projectsFetches = (stats().projectsFetches ?? 0) + 1;
+    const adopted = interactions.apply_projects_page_data(
+      JSON.stringify(projects),
+      Date.now(),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`projects scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Projects slice 1: the project detail lane ───────────────────────────────
+// A tapped project row fetches its detail through the invoker's
+// getProjectSessions (the project provider's own load — {allSessions,
+// sessions}, the same query shape the React project page renders) and feeds
+// the wasm state's apply_project_detail; the detail screen opens when the
+// data lands. Soft-degrading like every lane.
+
+export async function fetchProjectDetail(projectId, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getProjectSessions) {
+      stats().projectDetailSkipped = (stats().projectDetailSkipped ?? 0) + 1;
+      return;
+    }
+    const detail = await actions.getProjectSessions(projectId);
+    stats().projectDetailFetches = (stats().projectDetailFetches ?? 0) + 1;
+    const adopted = interactions.apply_project_detail(
+      JSON.stringify(detail),
+      Date.now(),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`project detail failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Workflows parity: the workflows lanes ──────────────────────────────
+
+
+
+// ── Workflows parity: the scanned workflows list ────────────────────────────
+// The workflows surface reads the /workflows list through the invoker's
+// getWorkflowsPageData() (the /workflows page's server-rendered flight scan —
+// the same rows the React browse surface renders, normalized to the
+// workflows-page shape: {id, name, description, inputs, outputs,
+// workflowClass, isArchived, isAdmin, isOwner, hasReleasedVersion, isNomic,
+// lastActivityAt, projectId}) and feeds the wasm state's
+// apply_workflows_page_data. Soft-degrading like every lane: a missing
+// invoker or a failed scan leaves the painted surface alive.
+export async function fetchWorkflows(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getWorkflowsPageData) {
+      stats().workflowsSkipped = (stats().workflowsSkipped ?? 0) + 1;
+      return;
+    }
+    const workflows = await actions.getWorkflowsPageData();
+    stats().workflowsFetches = (stats().workflowsFetches ?? 0) + 1;
+    const adopted = interactions.apply_workflows_page_data(
+      JSON.stringify(workflows),
+      Date.now(),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`workflows scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Workflows parity: the archived browse mode's lazy lane ──────────────────
+// The Status filter's Archived selection switches the page into the
+// archived-only mode; React loads that list lazily (the archived hook's
+// read runs only while the mode is on). The lane dials the invoker's
+// listArchivedWorkflows and feeds the wasm state's
+// apply_archived_workflows_page_data — the same normalization the page
+// scan produces. Soft-degrading like every lane.
+export async function fetchArchivedWorkflows(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.listArchivedWorkflows) {
+      stats().archivedSkipped = (stats().archivedSkipped ?? 0) + 1;
+      return;
+    }
+    const archived = await actions.listArchivedWorkflows();
+    stats().archivedFetches = (stats().archivedFetches ?? 0) + 1;
+    const adopted = interactions.apply_archived_workflows_page_data(
+      JSON.stringify(archived),
+      Date.now(),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`archived workflows fetch failed: ${error}`);
     stats().errors += 1;
   }
 }

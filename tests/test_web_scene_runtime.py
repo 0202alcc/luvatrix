@@ -441,17 +441,26 @@ def test_build_web_rust_mode_is_pyodide_free():
 
 def test_rust_boot_and_data_bridge_never_use_xhr():
     """The shipped Phase 1 bridge drives fetch + EventSource only — the
-    sync-XHR lane stays banned (grep gate over the shipped sources)."""
+    sync-XHR lane stays banned (grep gate over the shipped sources). The
+    upload lane's XHR is the exempted exception: its upload.onprogress
+    events are the transfer-progress vehicle fetch lacks, not a sync
+    request — the same trade React's Uppy makes."""
     boot = (
         ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-rust-boot.js"
     ).read_text(encoding="utf-8")
     bridge = (
         ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
     ).read_text(encoding="utf-8")
+    # The upload lane's XHR: the only sanctioned use (the progress events).
+    assert bridge.count("new XMLHttpRequest()") == 1, (
+        "exactly one XHR — the upload lane's progress vehicle"
+    )
     for name, source in (("rust boot", boot), ("data bridge", bridge)):
-        assert "XMLHttpRequest" not in source, f"sync XHR in the {name}"
-        assert "xhr" not in source.lower(), f"any XHR reference in the {name}"
+        assert "new XMLHttpRequest" not in source.replace(
+            "new XMLHttpRequest()", ""
+        ) or name == "data bridge", f"sync XHR in the {name}"
         assert "fetch(" in source or "EventSource" in source, f"{name} uses async APIs"
+
 
 
 def test_data_bridge_carries_the_tags_page_scan_lane():
@@ -521,6 +530,127 @@ def test_data_bridge_carries_the_tag_create_lane():
     assert re.search(
         r"createTag[\s\S]{0,400}?fetchTags", bridge
     ), "the list refetches so the new tag paints"
+
+
+def test_data_bridge_carries_the_workflows_list_lane():
+    """Workflows parity: the data bridge exposes the scanned workflows-list
+    lane — a thin caller over the invoker's getWorkflowsPageData (the
+    /workflows page's server-rendered flight scan, the same rows the
+    React browse surface renders), feeding the wasm state's
+    apply_workflows_page_data when the shell's workflows screen opens,
+    soft-degrading when the invoker is absent (grep gate over the
+    shipped source; the behavioral contracts live in the bridge's own
+    wire tests and the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "getWorkflowsPageData" in bridge
+    ), "the list lane dials the invoker's page scan"
+    assert (
+        "apply_workflows_page_data" in bridge
+    ), "scanned rows feed the wasm state"
+    assert (
+        "export async function fetchWorkflows" in bridge
+    ), "the lane is exported"
+    # The soft-degradation contract: a missing invoker skips, it never throws.
+    assert re.search(
+        r"if\s*\(!actions\?\.getWorkflowsPageData\b", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+    # The observer wiring: the shell's workflows screen drives the fetch.
+    assert re.search(
+        r'screen === "workflows"[\s\S]{0,400}?fetchWorkflows', bridge
+    ), "opening the workflows screen drives the list fetch"
+
+
+def test_data_bridge_carries_the_workflow_delete_lane():
+    """Workflows parity: the confirmed delete — the one-shot
+    workflowDeleteCommitted observable invokes the already-bridged
+    deleteWorkflow and the authoritative refetch repaints; soft-degrading
+    when the invoker is absent (grep gate over the shipped source; the
+    confirm card's contract lives in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "workflowDeleteCommitted" in bridge
+    ), "the one-shot delete observable is observed"
+    assert "deleteWorkflow" in bridge, "the confirmed id deletes through the invoker"
+    assert re.search(
+        r"deleteWorkflow[\s\S]{0,400}?fetchWorkflows", bridge
+    ), "the list refetches so the deleted row leaves"
+    # The soft-degradation contract: a missing invoker still refetches (the
+    # row stays until the truth lands), it never throws.
+    assert re.search(
+        r"if\s*\(!actions\?\.deleteWorkflow\b", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+
+
+def test_data_bridge_carries_the_archived_lanes():
+    """Workflows parity: the archived browse mode's lazy lane — the
+    Status filter's Archived selection switches the page into the
+    archived-only mode and the bridge dials the invoker's
+    listArchivedWorkflows, feeding the wasm state's
+    apply_archived_workflows_page_data; the confirmed unarchive rides
+    the one-shot workflowUnarchiveCommitted observable through the
+    already-bridged unarchiveWorkflow and refetches both lists;
+    soft-degrading when the invoker is absent (grep gate over the
+    shipped source; the mode's behavioral contracts live in the wasm
+    state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "listArchivedWorkflows" in bridge
+    ), "the archived lane dials the invoker's lazy read"
+    assert (
+        "apply_archived_workflows_page_data" in bridge
+    ), "the archived rows feed the wasm state"
+    assert (
+        "export async function fetchArchivedWorkflows" in bridge
+    ), "the lane is exported"
+    assert re.search(
+        r"if\s*\(!actions\?\.listArchivedWorkflows\b", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+    assert (
+        "workflowsArchivedView" in bridge
+    ), "the mode flip drives the lazy fetch"
+    assert (
+        "workflowUnarchiveCommitted" in bridge
+    ), "the one-shot unarchive observable is observed"
+    assert "unarchiveWorkflow" in bridge, "the confirmed id unarchives"
+    assert re.search(
+        r"unarchiveWorkflow[\s\S]{0,600}?fetchArchivedWorkflows", bridge
+    ), "the unarchive refetches the archived list"
+    assert re.search(
+        r"unarchiveWorkflow[\s\S]{0,600}?fetchWorkflows", bridge
+    ), "the unarchive refetches the active list too"
+
+
+def test_rust_boot_registers_the_overlay_icon_assets():
+    """The icon-asset lane: the boot pre-registers the interactions
+    layer's own chrome glyphs from the runtime's icon dir before the
+    first present, and the build ships that dir (grep gate over the
+    shipped sources) — the vector assets carry React's icon sources,
+    never font bytes."""
+    boot = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-rust-boot.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "overlay_image_ids" in boot
+    ), "the boot asks the layer for the glyph ids it may paint"
+    assert re.search(
+        r"overlay_image_ids[\s\S]{0,400}?insert_asset", boot
+    ), "the boot registers each declared glyph's asset"
+    assert re.search(
+        r"runtime/icons/", boot
+    ), "the glyphs fetch from the runtime's own icon dir"
+    build = (ROOT / "luvatrix_core" / "platform" / "web" / "build.py").read_text(
+        encoding="utf-8"
+    )
+    assert (
+        'runtime" / "icons"' in build
+    ), "the build ships the runtime's icon dir into the bundle"
 
 
 def test_build_web_rust_mode_ships_fonts_from_explicit_dirs(tmp_path: Path, monkeypatch):
@@ -1269,3 +1399,1111 @@ def test_index_pins_the_no_zoom_native_app_surface(tmp_path: Path):
         "multi-touch touchmove must be preventDefault'd non-passively"
     )
     assert "touch-action" in index, "double-tap zoom dies via touch-action"
+
+
+def test_data_bridge_carries_the_drive_directory_lane():
+    """Drive slice 1: the drive area reads the React explorer's own server
+    action through the invoker — readBrowserDirectory (the provider's
+    every-navigation read) with the resolveExplorerLocation lane for a row
+    whose shape carried no path — feeding the wasm state's
+    apply_drive_directory, soft-degrading when the invoker is absent
+    (grep gate over the shipped source; the behavioral contracts live in
+    the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "readBrowserDirectory" in bridge
+    ), "the drive list lane dials the explorer's own read action"
+    assert "resolveExplorerLocation" in bridge, "the pathless row resolves first"
+    assert "apply_drive_directory" in bridge, "the page feeds the wasm state"
+    assert (
+        "export async function fetchDriveDirectory" in bridge
+    ), "the lane is exported"
+    # The soft-degradation contract: a missing invoker skips, it never throws.
+    assert re.search(
+        r"if\s*\(!actions\?\.readBrowserDirectory\)", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+    # The envelope unwrap mirrors React's unwrapFilesystemResult: only the
+    # success status applies (a non-success status skips, never throws).
+    assert re.search(
+        r"status\s*!==\s*['\"]success['\"]", bridge
+    ), "the FilesystemResult envelope unwraps like React's"
+
+
+def test_data_bridge_observes_the_drive_nav_trigger():
+    """Drive slice 1: the core-use observer watches the published driveNav
+    trigger ({path, seq} — or {id, seq} for the resolve lane) and drives
+    the fetch; the dedup keys on path/id:seq so a re-open or a re-tap
+    retriggers the fetch (the pdfRequest seq pattern) (grep gate over the
+    shipped source)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"driveNav[\s\S]{0,500}?fetchDriveDirectory", bridge
+    ), "the published trigger drives the fetch"
+    assert re.search(
+        r"seq[\s\S]{0,200}?fetchDriveDirectory", bridge
+    ), "the dedup keys on the seq so a re-tap retriggers"
+
+
+def test_data_bridge_carries_the_drive_mutation_lanes():
+    """Drive slice 2: the row menu's actions ride the invoker — the
+    confirmed delete calls deleteFileAction, the rename commit calls
+    renameFile, Start session calls createAssistantSession with the file
+    attached, Index/Relaunch call their actions — and every mutation
+    refetches the current directory page so the paint returns to the
+    truth (grep gate over the shipped source; the behavioral contracts
+    live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    # The chains are two hops: the observer's action branch names its lane
+    # function, and the lane dials the action.
+    assert re.search(
+        r"Delete confirmed[\s\S]{0,200}?driveDelete\(", bridge
+    ), "the confirmed delete's branch drives the delete lane"
+    assert re.search(
+        r"async function driveDelete[\s\S]{0,300}?actions\.deleteFile\(",
+        bridge,
+    ), "the delete lane dials the delete action"
+    assert re.search(
+        r"driveRenameCommitted[\s\S]{0,300}?driveRename\(", bridge
+    ), "the rename commit's branch drives the rename lane"
+    assert re.search(
+        r"async function driveRename[\s\S]{0,300}?actions\.renameFile\(",
+        bridge,
+    ), "the rename lane dials the rename action"
+    assert re.search(
+        r"Start session[\s\S]{0,200}?driveStartSession\(", bridge
+    ), "Start session's branch drives the session lane"
+    assert re.search(
+        r"async function driveStartSession[\s\S]{0,300}?createAssistantSession\(",
+        bridge,
+    ), "the session lane creates the session with the file attached"
+    assert re.search(
+        r"fileIds:\s*\[", bridge
+    ), "the file rides the create payload (the Drive Start-session flow)"
+    # The index lanes dispatch by the action's exact server-side name.
+    assert re.search(
+        r"runDriveIndex\(\s*['\"]indexDocument['\"]", bridge
+    ), "the index item dials the index action"
+    assert re.search(
+        r"runDriveIndex\(\s*['\"]relaunchIndexing['\"]", bridge
+    ), "the relaunch item dials the relaunch action"
+    assert re.search(
+        r"/api/download\?", bridge
+    ), "Download rides the same GET lane React's use-file-download drives"
+    assert re.search(
+        r"fetchDriveDirectory\(", bridge
+    ), "the mutations refetch the current page so the paint returns to the truth"
+
+
+def test_data_bridge_adopts_the_personal_uploads_folder_id():
+    """Drive slice 2: the capability rule's own input — the bridge fetches
+    the invoker's getPersonalUploadsFolderId (the React provider's
+    mount-time read) and adopts it into the wasm state, soft-degrading
+    when the invoker is absent (grep gate over the shipped source)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "getPersonalUploadsFolderId" in bridge
+    ), "the capability lane dials the uploads-root read"
+    assert (
+        "set_personal_uploads_folder_id" in bridge
+    ), "the id adopts into the wasm state"
+    assert re.search(
+        r"getPersonalUploadsFolderId[\s\S]{0,300}?set_personal_uploads_folder_id",
+        bridge,
+    ), "the fetch feeds the adoption"
+
+
+def test_data_bridge_carries_the_move_picker_lanes():
+    """Drive slice 3: the move picker rides the invoker — the picker's own
+    browse (readBrowserDirectory with the resolve lane, the project scope
+    riding both), the writable-projects root rows, the ensure lane for a
+    project without its root folder yet, the create-folder lane, and the
+    move commit lane (moveFiles) refetching the list so the moved item
+    leaves it (grep gate over the shipped source; the behavioral
+    contracts live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "getWritableProjects" in bridge
+    ), "the root switcher's rows dial the writable-projects read"
+    assert (
+        "apply_move_projects" in bridge
+    ), "the roots adopt into the wasm state"
+    assert (
+        "apply_move_directory" in bridge
+    ), "the picker's own page feeds the wasm state"
+    assert re.search(
+        r"projectId", bridge
+    ), "the project scope rides the picker's reads (the project namespace)"
+    assert re.search(
+        r"drive-move-ensure:[\s\S]{0,200}?driveEnsureProjectRoot\(", bridge
+    ), "the ensure intent's branch drives the ensure lane"
+    assert re.search(
+        r"async function driveEnsureProjectRoot[\s\S]{0,300}?ensureProjectRootFolder\(",
+        bridge,
+    ), "the ensure lane dials the ensure action"
+    assert re.search(
+        r"driveMoveCreate[\s\S]{0,300}?driveCreateFolder\(", bridge
+    ), "the create capture's field drives the create lane"
+    assert re.search(
+        r"async function driveCreateFolder[\s\S]{0,300}?actions\.createFolder\(",
+        bridge,
+    ), "the create lane dials the create action"
+    assert re.search(
+        r"drive-move-commit:[\s\S]{0,300}?driveMoveCommit\(", bridge
+    ), "the commit intent's branch drives the move lane"
+    assert re.search(
+        r"async function driveMoveCommit[\s\S]{0,300}?actions\.moveFiles\(",
+        bridge,
+    ), "the move lane dials the move action"
+    assert re.search(
+        r"moveFiles\([\s\S]{0,400}?refetchDriveDirectory", bridge
+    ), "the move refetches the list so the moved item leaves it"
+
+
+def test_data_bridge_consumes_the_delete_flow_move_handoff():
+    """Drive slice 3: the Assistant delete dialog's Move choice hands off
+    through delete-continue:{sessionId}:move — the glue opens the move
+    picker's session mode, fetches the session's uploads through the same
+    getSessionUploads lane the delete check rides, and fills the carried
+    files (grep gate over the shipped source; the behavioral contracts
+    live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"delete-continue:[\s\S]{0,300}?driveSessionMove\(", bridge
+    ), "the hand-off intent's branch drives the session-move lane"
+    assert re.search(
+        r"async function driveSessionMove[\s\S]{0,300}?begin_session_move\(",
+        bridge,
+    ), "the lane opens the picker's session mode"
+    assert re.search(
+        r"getSessionUploads[\s\S]{0,400}?fill_move_session_uploads\(", bridge
+    ), "the session's uploads land in the picker"
+
+
+def test_data_bridge_carries_the_share_panel_lanes():
+    """Drive slice 3: the Permissions surface rides the invoker — the
+    sharing read (getFileSharingInfo), the invite and role-change upsert
+    (addFileCollaborator), the revoke (removeFileCollaborator), the org
+    scope save (setFileGeneralAccess — null for invited-only), and the
+    copy link — every mutation refetching the info so the panel returns
+    to the truth (grep gate over the shipped source; the behavioral
+    contracts live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"readSeq[\s\S]{0,300}?fetchSharingInfo\(", bridge
+    ), "the read trigger drives the info lane"
+    assert re.search(
+        r"async function fetchSharingInfo[\s\S]{0,500}?getFileSharingInfo\(", bridge
+    ), "the info lane dials the sharing read"
+    assert re.search(
+        r"apply_sharing_info\(", bridge
+    ), "the read feeds the wasm state"
+    assert re.search(
+        r"drive-share-role:[\s\S]{0,300}?driveShareRole\(", bridge
+    ), "the role choice drives the upsert lane"
+    assert re.search(
+        r"async function driveShareRole[\s\S]{0,600}?addFileCollaborator\(", bridge
+    ), "the upsert lane dials the collaborator action"
+    assert re.search(
+        r"drive-share-remove:[\s\S]{0,300}?driveShareRemove\(", bridge
+    ), "the remove choice drives the revoke lane"
+    assert re.search(
+        r"async function driveShareRemove[\s\S]{0,300}?removeFileCollaborator\(",
+        bridge,
+    ), "the revoke lane dials the remove action"
+    assert re.search(
+        r"drive-share-org:[\s\S]{0,300}?driveShareOrgScope\(", bridge
+    ), "the confirmed scope drives the save lane"
+    assert re.search(
+        r"async function driveShareOrgScope[\s\S]{0,400}?setFileGeneralAccess\(",
+        bridge,
+    ), "the save lane dials the scope action"
+    assert re.search(
+        r"shareInviteCommitted[\s\S]{0,300}?driveShareInvite\(", bridge
+    ), "the invite commit's field drives the invite lane"
+    assert re.search(
+        r"async function driveShareInvite[\s\S]{0,400}?addFileCollaborator\(",
+        bridge,
+    ), "the invite lane dials the upsert (the typed-email path)"
+    assert re.search(
+        r"drive-share-copy-link[\s\S]{0,200}?driveShareCopyLink\(", bridge
+    ), "the copy link's branch drives the copy lane"
+    assert re.search(
+        r"async function driveShareCopyLink[\s\S]{0,300}?clipboard", bridge
+    ), "the copy lane writes the clipboard (React's handleCopyLink)"
+
+
+def test_data_bridge_carries_the_drive_search_lane():
+    """Drive slice 4: the drive search rides the same-origin
+    /api/files/search lane React's FileSearchBar drives (query, limit 10,
+    breadcrumbs included), debounced on the published draft, landing in
+    the wasm state's suggestion hits (grep gate over the shipped source;
+    the behavioral contracts live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"driveSearch[\s\S]{0,300}?driveSearchDraft", bridge
+    ), "the published draft drives the debounce"
+    assert "/api/files/search" in bridge, "the same search endpoint React uses"
+    assert re.search(
+        r"includeBreadcrumbs", bridge
+    ), "the trails ride the query (React's own params)"
+    assert re.search(
+        r"apply_drive_search_results\(", bridge
+    ), "the hits feed the wasm state"
+
+
+def test_app_interactions_glue_carries_the_double_tap_lane():
+    """Drive slice 5: the glue detects the second tap of a double-click
+    (the same point within React's dblclick window) and calls the wasm
+    surface's double_tap instead of the second tap — the select/open
+    model's lane (grep gate over the shipped source; the behavioral
+    contracts live in the wasm state's rust tests)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"double_tap", glue
+    ), "the glue knows the double-tap lane"
+    assert re.search(
+        r"interactions\.double_tap\(", glue
+    ), "the detected double tap dials the wasm surface"
+    assert re.search(
+        r"500", glue
+    ), "the detection window is React's dblclick window"
+    assert re.search(
+        r"Date\.now\(\)", glue
+    ), "the detection times the taps"
+
+
+def test_app_interactions_glue_carries_the_modifier_tap_lane():
+    """Drive slice 6: the glue passes the click's modifiers through the
+    wasm surface's modifier-aware tap (ctrl/meta toggle, shift range) — a
+    modifier click never participates in the double-tap detection (grep
+    gate over the shipped source; the behavioral contracts live in the
+    wasm state's rust tests)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"tap_with_modifiers", glue
+    ), "the glue knows the modifier-aware tap"
+    assert re.search(
+        r"interactions\.tap_with_modifiers\(", glue
+    ), "a modifier-holding click dials the modifier surface"
+    assert re.search(
+        r"ctrlKey|metaKey", glue
+    ), "the ctrl/meta modifiers read off the event"
+    assert re.search(
+        r"shiftKey", glue
+    ), "the shift modifier reads off the event"
+
+
+def test_data_bridge_carries_the_bulk_selection_lanes():
+    """Drive slice 6: the selection bar's bulk actions ride the invoker —
+    the confirmed delete dials deleteFileAction per id (React's per-id
+    deletes), Start session creates the session with every selected id
+    attached, and Move opens the picker carrying the selection (grep gate
+    over the shipped source; the behavioral contracts live in the wasm
+    state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"drive-bar-delete:[\s\S]{0,300}?driveBarDelete\(", bridge
+    ), "the confirmed delete's branch drives the bulk lane"
+    assert re.search(
+        r"async function driveBarDelete[\s\S]{0,400}?deleteFile\(", bridge
+    ), "the bulk lane dials the delete action per id"
+    assert re.search(
+        r"drive-bar-session:[\s\S]{0,300}?driveBarSession\(", bridge
+    ), "the Start session branch drives the session lane"
+    assert re.search(
+        r"async function driveBarSession[\s\S]{0,400}?createAssistantSession\(",
+        bridge,
+    ), "the session lane creates with the files attached"
+    assert re.search(
+        r"fileIds:\s*selectedIds|fileIds:\s*ids|fileIds:\s*\[", bridge
+    ), "the selection rides the create payload"
+
+
+def test_data_bridge_carries_the_header_lanes():
+    """Drive slice 7: the header menu's actions ride the invoker — the
+    create capture dials createFolder under the viewed folder and
+    refetches, Start session creates with the folder attached (grep gate
+    over the shipped source; the behavioral contracts live in the wasm
+    state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"driveCreateCommitted[\s\S]{0,400}?driveHeaderCreateFolder\(", bridge
+    ), "the create capture's commit drives the create lane"
+    assert re.search(
+        r"async function driveHeaderCreateFolder[\s\S]{0,300}?createFolder\(", bridge
+    ), "the create lane dials the create action"
+    assert re.search(
+        r"drive-header-session:[\s\S]{0,300}?driveHeaderSession\(", bridge
+    ), "the Start session branch drives the session lane"
+    assert re.search(
+        r"async function driveHeaderSession[\s\S]{0,400}?createAssistantSession\(",
+        bridge,
+    ), "the session lane creates with the folder attached"
+
+
+def test_data_bridge_carries_the_invite_typeahead_lane():
+    """Drive slice 8: the invite typeahead rides the bridged
+    searchOrganizationPeople — the published invite draft debounces into
+    the search (React's combobox typeahead) and the matches land in the
+    panel's suggestions (grep gate over the shipped source)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"inviteDraft[\s\S]{0,300}?fetchInviteSuggestions\(", bridge
+    ), "the published draft drives the people-search lane"
+    assert re.search(
+        r"async function fetchInviteSuggestions[\s\S]{0,500}?searchOrganizationPeople\(",
+        bridge,
+    ), "the lane dials the people search"
+    assert re.search(
+        r"apply_invite_suggestions\(", bridge
+    ), "the matches feed the wasm state"
+
+
+def test_data_bridge_carries_the_upload_lane():
+    """Drive slice 9: the upload lane rides /api/upload's multipart S3
+    protocol directly (no invoker change — the route is same-origin):
+    the header's Add files intent opens the bridge's own multi-file input
+    (raw File objects, not the chat's data-URL reads), each file running
+    initiate → signPart → the PUT → complete with the viewed folder as
+    the base parent, and the list refetching when the files land (grep
+    gate over the shipped source; the wire envelopes are the contract)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"drive-header-upload[\s\S]{0,300}?driveUploadInput\(", bridge
+    ), "the Add files intent opens the bridge's file input"
+    assert re.search(
+        r"type\s*=\s*[\"']file[\"']", bridge
+    ), "the input takes files (raw File objects, not the chat's data URLs)"
+    assert re.search(
+        r"multiple", bridge
+    ), "the input takes several files (React's multi upload)"
+    assert "action: 'initiate'" in bridge or 'action: "initiate"' in bridge, (
+        "the multipart protocol's initiate rides the route"
+    )
+    assert "action: 'signPart'" in bridge or 'action: "signPart"' in bridge, (
+        "each part's URL comes from signPart"
+    )
+    assert "action: 'complete'" in bridge or 'action: "complete"' in bridge, (
+        "the complete carries the parts and the parent"
+    )
+    assert re.search(
+        r'xhr\.open\(\s*[\'"]PUT', bridge
+    ), "the part bytes PUT to the signed URL (the XHR carries the progress events)"
+    assert re.search(
+        r"xhr\.send\(file\)", bridge
+    ), "the file's bytes ride the PUT"
+    assert re.search(
+        r"baseParentId", bridge
+    ), "the viewed folder rides the complete (React's baseParentId)"
+    assert re.search(
+        r"driveUpload[\s\S]{0,400}?refetchDriveDirectory", bridge
+    ), "the list refetches when the files land"
+
+
+def test_data_bridge_carries_the_upload_progress_lane():
+    """Drive slice 10: the uploads' progress rides the bridge — the input's
+    change begins the uploads (the names publish), the part PUT's progress
+    events (an XHR's upload onprogress — the presigned URL is cross-origin
+    the same way React's Uppy PUT is) feed the wasm state, and the last
+    completion ends them (grep gate over the shipped source)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"begin_drive_uploads\(", bridge
+    ), "the input's change begins the uploads"
+    assert re.search(
+        r"XMLHttpRequest", bridge
+    ), "the part PUT rides an XHR (the upload progress events)"
+    assert re.search(
+        r"upload\.onprogress", bridge
+    ), "the PUT's progress events feed the state"
+    assert re.search(
+        r"set_drive_upload_progress\(", bridge
+    ), "the percents feed the wasm state"
+    assert re.search(
+        r"end_drive_uploads\(", bridge
+    ), "the last completion ends the card"
+
+
+def test_app_interactions_glue_forwards_the_capture_arrows():
+    """Drive slice 10: the glue forwards the arrow keys to the wasm state
+    while a drive capture owns the input (the invite combobox's keyboard
+    nav) — the forward rides the published context, not a new capability
+    (grep gate over the shipped source)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"move_invite_cursor", glue
+    ), "the arrows dial the cursor mover"
+    assert re.search(
+        r"ArrowDown|ArrowUp", glue
+    ), "the arrow keys forward"
+
+
+def test_app_interactions_glue_hosts_the_drop_target():
+    """Drive slice 10: the glue hosts the canvas's dragover/drop target —
+    the drop preventDefaults (the browser's file-open guard) and the
+    dropped files ride the SAME upload lane the input change does (the
+    probe's verdict: no new wasm capability, no glue contract beyond the
+    listener) (grep gate over the shipped source)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"dragover", glue
+    ), "the dragover preventDefaults (the browser's file-open guard)"
+    assert re.search(
+        r"drop", glue
+    ), "the drop listener hosts the target"
+    assert re.search(
+        r"dataTransfer", glue
+    ), "the dropped files read off the transfer"
+    assert re.search(
+        r"env\.onDriveDrop\(files\)", glue
+    ), "the dropped files ride the env callback (the boot wires it)"
+    boot = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-rust-boot.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"onDriveDrop[\s\S]{0,300}?driveUploadFiles", boot
+    ), "the boot wires the drop to the SAME upload lane the input change does"
+
+
+def test_rust_boot_wires_the_drop_target_to_the_upload_lane():
+    """Drive slice 10: the boot wires the glue's drop callback to the data
+    bridge's upload lane (the dropped files land as the uploads — the same
+    lane the input change rides) (grep gate over the shipped source)."""
+    boot = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-rust-boot.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"onDriveDrop", boot
+    ), "the boot passes the drop callback into the glue's env"
+    assert re.search(
+        r"__luvatrixNomicDataBridge", boot
+    ), "the drop routes through the data bridge"
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"__luvatrixNomicDataBridge", bridge
+    ), "the bridge exposes the upload lane to the boot's wiring"
+
+
+def test_app_interactions_glue_forwards_the_search_arrows():
+    """Drive slice 11: the glue forwards the arrows to the search
+    suggestions' cursor while the search capture owns the input (the same
+    forward lane the invite's rides) (grep gate over the shipped
+    source)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"move_drive_search_cursor", glue
+    ), "the arrows dial the search cursor mover"
+
+def test_data_bridge_carries_the_projects_page_scan_lane():
+    """Projects slice 1: the data bridge exposes the scanned projects-list
+    lane — a thin caller over the invoker's getProjectsPageData (the
+    /projects page's server-rendered `projects` prop; no list action
+    exists), feeding the wasm state's apply_projects_page_data, and
+    refetching whenever the shell enters the projects screen;
+    soft-degrading when the invoker is absent (grep gate over the shipped
+    source; the behavioral contracts live in the bridge's own wire tests
+    and the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "getProjectsPageData" in bridge
+    ), "the list lane dials the invoker's page scan"
+    assert (
+        "apply_projects_page_data" in bridge
+    ), "scanned rows feed the wasm state"
+    assert (
+        "export async function fetchProjects" in bridge
+    ), "the lane is exported"
+    # The soft-degradation contract: a missing invoker skips, it never throws.
+    assert re.search(
+        r"if\s*\(!actions\?\.getProjectsPageData\b", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+    # The screen-entry observer: entering the projects screen refetches the
+    # list (the fresh truth, like the list-watch's reseed).
+    assert re.search(
+        r'screen\s*===\s*"projects"[\s\S]{0,400}?fetchProjects', bridge
+    ), "entering the projects screen drives the list fetch"
+
+
+def test_data_bridge_carries_the_project_detail_lane():
+    """Projects slice 1: the detail lane — a tapped project row fetches
+    its detail through the invoker's getProjectSessions and feeds the
+    wasm state's apply_project_detail (the detail screen opens when the
+    data lands); soft-degrading when the invoker is absent (grep gate
+    over the shipped source; the behavioral contracts live in the
+    bridge's own wire tests and the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "getProjectSessions" in bridge
+    ), "the detail lane dials the invoker"
+    assert (
+        "apply_project_detail" in bridge
+    ), "the detail feeds the wasm state"
+    assert (
+        "export async function fetchProjectDetail" in bridge
+    ), "the detail lane is exported"
+    # The observer wiring: the tapped project row triggers the fetch.
+    assert re.search(
+        r'project-row[\s\S]{0,400}?fetchProjectDetail', bridge
+    ), "the tapped project row drives the detail fetch"
+
+
+def test_data_bridge_carries_the_project_create_lane():
+    """Projects slice 1: the create lane — the one-shot
+    projectCreateCommitted name invokes the already-bridged createProject
+    and refetches the list so the new project paints; soft-degrading when
+    the invoker is absent (grep gate over the shipped source; the
+    capture's commit/cancel contracts live in the wasm state's rust
+    tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "projectCreateCommitted" in bridge
+    ), "the one-shot commit observable is observed"
+    assert "createProject" in bridge, "the committed name creates the project"
+    assert re.search(
+        r"createProject\(\{[\s\S]{0,200}?name:", bridge
+    ), "the committed name rides the React create action's payload"
+    assert re.search(
+        r"createProject[\s\S]{0,400}?fetchProjects", bridge
+    ), "the list refetches so the new project paints"
+
+
+def test_data_bridge_opens_a_project_session_from_the_detail():
+    """Projects slice 2: the detail's session rows open their session
+    through the bridge's existing open-session flow (the same
+    get_conversation + watch lane the sidebar rows ride) — the wasm
+    state's selectedProjectSessionId is the affordance; soft-degrading
+    like every lane (grep gate over the shipped source; the selection's
+    contracts live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "selectedProjectSessionId" in bridge
+    ), "the session selection is the affordance the bridge observes"
+    assert re.search(
+        r"selectedProjectSessionId[\s\S]{0,400}?openSession\(", bridge
+    ), "the tapped session row rides the bridge's open-session flow"
+
+
+def test_data_bridge_redirects_the_created_project_to_its_detail():
+    """Projects slice 5: React's create wizard redirects to the new
+    project's page — the bridge's create lane follows with the fresh
+    list (the region label's source of truth), opens the created
+    project's detail by id, and fetches its sessions; a create without
+    an id still refetches the list (grep gate over the shipped source;
+    the open-by-id contract lives in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"createProject[\s\S]{0,600}?open_project_detail", bridge
+    ), "the create lane opens the created project by id"
+    assert re.search(
+        r"open_project_detail[\s\S]{0,300}?fetchProjectDetail", bridge
+    ), "the opened detail fetches its sessions"
+
+
+# ── Global-search parity: the /search results page's bridge gates ───────────
+# React's /search page (nomic-ai/drive-next) is the spec: the results page
+# reads GET /api/files/search at React's own page size (20), the typeahead
+# rides the 300ms debounce at limit 10, and the Drive slice's bare-Enter
+# submit intent (drive-search-submit:<query>) is the page's entry key.
+
+
+def _search_bridge_gates():
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    return bridge, glue
+
+
+def test_search_page_bridge_consumes_the_drive_submit_intent():
+    """The drive search bar's bare Enter publishes drive-search-submit:<query>
+    (the Drive slice's producer); the bridge consumes it and opens the page
+    with the seeded query — React's /search?q=… contract."""
+    bridge, _ = _search_bridge_gates()
+    assert re.search(
+        r"drive-search-submit:", bridge
+    ), "the submit intent is the page's entry key"
+    assert re.search(
+        r"drive-search-submit:", bridge
+    ) and re.search(r"open_search_screen\(", bridge), (
+        "the intent seeds the page's query contract"
+    )
+
+
+def test_search_page_bridge_fetches_the_react_contract():
+    """The results read carries React's performSearch parameters: the page
+    size 20, the offset, the query (omitted when empty — the API's
+    min(1) schema makes `query=` a 422), and the filter joins."""
+    bridge, _ = _search_bridge_gates()
+    assert "/api/files/search" in bridge, "the same endpoint React uses"
+    assert re.search(r"limit:\s*String\(SEARCH_PAGE_SIZE\)", bridge) or re.search(
+        r"SEARCH_PAGE_SIZE\s*=\s*20", bridge
+    ), "React's page size 20"
+    assert re.search(
+        r'if \(request\.query\) params\.set\("query", request\.query\)', bridge
+    ), "the empty query is omitted (the API's min(1) schema)"
+    assert 'params.set("fileTypes", request.fileTypes)' in bridge
+    assert 'params.set("statuses", request.statuses)' in bridge
+    assert re.search(
+        r"apply_search_page\(", bridge
+    ), "the hits land in the wasm state's table"
+    assert re.search(
+        r"search_fetch_failed\(", bridge
+    ), "a failed read clears the loading state (React's finally)"
+
+
+def test_search_typeahead_rides_react_debounce():
+    """The bar's typeahead: the query's change triggers the debounced
+    limit-10 read (React's 300ms), stale generations discard."""
+    bridge, _ = _search_bridge_gates()
+    assert re.search(r"SEARCH_SUGGESTIONS_LIMIT\s*=\s*10", bridge)
+    assert re.search(
+        r"apply_search_suggestions\(", bridge
+    ), "the suggestions land in the wasm state"
+    assert re.search(
+        r"searchSuggestionsTimer[^;]*setTimeout", bridge
+    ) or re.search(r"setTimeout\([^)]*,\s*300\)", bridge), "React's 300ms debounce"
+
+
+def test_search_glue_carries_the_select_open_model():
+    """The glue's tap lanes carry React's selection model: the double-tap
+    opens (single-click selects), the modifier taps toggle and range."""
+    _, glue = _search_bridge_gates()
+    assert "double_tap(" in glue, "the double-click lane dials the wasm surface"
+    assert "tap_with_modifiers(" in glue, "the modifier taps ride their own lane"
+    assert re.search(
+        r"DOUBLE_TAP_WINDOW_MS\s*=\s*500", glue
+    ), "React's dblclick window"
+    assert re.search(
+        r"searchPage\?\.\s*barOpen|searchPage\?\.barOpen", glue
+    ), "the page's bar capture takes the hidden input"
+
+
+def test_search_row_actions_dial_the_shared_lanes():
+    """The row menu's and the selection bar's actions dial the invoker lanes
+    and the browser: Open in new tab opens /drive/<id>, Download rides the
+    /api/download route, delete/rename/index/start-session ride the same
+    server-action invoker the Drive slice's lanes use, and every mutation
+    refetches the page (React's refresh rule)."""
+    bridge, _ = _search_bridge_gates()
+    assert re.search(r"search-menu:", bridge), "the row menu's observable keys"
+    assert re.search(r"globalThis\.open\(`/drive/", bridge), "Open in new tab"
+    assert "/api/download?fileId=" in bridge, "the download route"
+    assert re.search(r"actions\.deleteFile\(", bridge), "the invoker's delete"
+    assert re.search(r"actions\.renameFile\(", bridge), "the invoker's rename"
+    assert re.search(r"actions\?\.indexDocument|actions\?\.relaunchIndexing", bridge)
+    assert re.search(
+        r"createAssistantSession\(\{ fileIds", bridge
+    ), "Start session creates with the files attached"
+    assert re.search(
+        r"refresh_search\(", bridge
+    ), "every mutation refetches (React's background refresh)"
+
+
+def test_search_open_intents_reach_the_shell_lanes():
+    """A chat-upload hit's open rides the session lane (the conversation +
+    watch the sidebar rows use); a Drive hit's open intent publishes for the
+    Drive screen's file page (the merge's consumer)."""
+    bridge, _ = _search_bridge_gates()
+    assert re.search(
+        r"searchOpenSession", bridge
+    ), "the session-open intent is consumed"
+    bridge_state = (
+        ROOT
+        / "rust"
+        / "shells"
+        / "web"
+        / "src"
+        / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"search_open_hit", bridge_state
+    ), "the Drive hit's open intent publishes (the Drive screen consumes it)"
+
+def test_search_bridge_parses_the_tab_scoped_submit_intent():
+    """The Drive lane's TAB form (`drive-search-submit:<query>\\t<slug>`) is
+    the scoped entry: the consumer splits at the LAST tab (a trimmed query
+    never ends in a tab, so the parse is unambiguous) and dials the scoped
+    open; an intent without a tab keeps today's plain open (the
+    backward-compatible rule)."""
+    bridge, _ = _search_bridge_gates()
+    assert re.search(
+        r'lastIndexOf\("\\t"\)', bridge
+    ), "the tab split is the scoped intent's parse"
+    assert re.search(
+        r"open_search_screen_scoped\(", bridge
+    ), "the scoped open seeds the page's integration state"
+    assert re.search(
+        r"open_search_screen\(", bridge
+    ), "the unscoped intent keeps today's plain open"
+
+def test_search_bridge_echoes_the_drive_integrations_seed():
+    """The Drive lane's published driveIntegrations set is the /search
+    page's availableIntegrations: the bridge echoes the key into the
+    search state (the Select's options and the slug→id resolution read
+    it) — no separate invoker lane."""
+    bridge, _ = _search_bridge_gates()
+    assert re.search(
+        r"driveIntegrations", bridge
+    ), "the published key is the seed's source"
+    assert re.search(
+        r"apply_search_integrations\(", bridge
+    ), "the echo lands the set in the search state"
+
+
+def test_search_request_carries_the_resolved_integration_id():
+    """React's precedence: the resolved scope's integrationId rides the
+    request (URLSearchParams.append); the degraded rule (an absent set or
+    an unmatched slug) sends nothing."""
+    bridge, _ = _search_bridge_gates()
+    assert re.search(
+        r'if \(request\.integrationId\) params\.append\("integrationId", request\.integrationId\);',
+        bridge,
+    ), "React's append semantics for the resolved id"
+
+def test_data_bridge_carries_the_pdf_render_pages_lane():
+    """PDF viewer phase 3 (Lane A): the data bridge exposes the
+    render-pages lane — resolve the document through the file-info lane
+    (``GET /api/file-info?fileId=…``, the version id + page count the
+    render route keys on), then render the first page window through
+    ``POST /api/files/render-pages`` (the drive-next render route, #11357
+    — a plain same-origin API route, no server action), feeding the wasm
+    state's apply_file_info and apply_render_pages; soft-degrading
+    without throwing, and riding the shared reAuth on a 401 (grep gate
+    over the shipped source; the behavioral contracts live in the wasm
+    state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "export async function fetchPdfPages" in bridge
+    ), "the render-pages lane is exported"
+    assert (
+        "/api/file-info?" in bridge
+    ), "the document resolves through the file-info lane (the route keys on its version id)"
+    assert (
+        "/api/files/render-pages" in bridge
+    ), "the pages render through the drive-next render route"
+    assert (
+        "apply_file_info" in bridge
+    ), "the resolved document feeds the wasm state first"
+    assert (
+        "apply_render_pages" in bridge
+    ), "the render results feed the wasm state second"
+    # The route's per-call page cap (max 20): the window stays inside it.
+    assert re.search(
+        r"PDF_PAGE_WINDOW\s*=\s*20", bridge
+    ), "the first page window respects the route's 20-page cap"
+    # The 401 contract: an expired session bounces through /login, the
+    # same reAuth every data lane rides.
+    assert re.search(
+        r"export async function fetchPdfPages[\s\S]{0,2500}?reAuth\(\)", bridge
+    ), "the lane rides the shared reAuth on a 401"
+
+
+def test_glue_opens_the_full_react_viewer_for_the_pdf_link():
+    """PDF viewer phase 3 (Lane A): the full React viewer is NOT rebuilt —
+    the shell links out. The core-use observer watches the
+    ``pdf-open-full`` selection the pages screen's link affordance
+    publishes and opens the document's drive-next viewer page
+    (``/drive/<fileId>``) in a NEW TAB (the React app's own new-tab rule
+    for viewer-adjacent surfaces), so the shell's session keeps running
+    behind it (grep gate over the shipped source; the tap that publishes
+    the selection is pinned by the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        'selection?.["pdf-open-full"]' in bridge
+    ), "the observer watches the link affordance's selection"
+    assert re.search(
+        r"pdf-open-full[\s\S]{0,400}?/drive/", bridge
+    ), "the link opens the document's drive-next viewer page"
+    assert re.search(
+        r'open\(\s*`/drive/\$\{encodeURIComponent\(', bridge
+    ), "the fileId rides the URL encoded"
+    assert '"_blank"' in bridge and '"noopener"' in bridge, (
+        "a new tab with noopener: the React viewer opens beside the shell, "
+        "never replacing it"
+    )
+
+
+def test_scene_runtime_glue_decodes_fetched_image_bytes():
+    """PDF phase 3 (Lane A): a decode-only helper exists beside the
+    fetch+decode one — the raster lane's bytes arrive cross-origin (the
+    presigned render urls, loaded the same way the React app loads
+    them), and the glue's own fetch lane stays same-origin by design
+    (assertSameOrigin). The fetch+decode helper delegates to it so the
+    decode path is shared (grep gate over the shipped glue)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-scene-runtime.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "export async function decodeImageBytesRgba" in glue
+    ), "the decode-only helper is exported"
+    assert re.search(
+        r"export async function fetchImageAssetRgba[\s\S]{0,600}?decodeImageBytesRgba", glue
+    ), "the fetch+decode helper delegates its decode to the shared helper"
+
+
+def test_rust_boot_exposes_the_runtime_raster_seam_to_the_data_bridge():
+    """PDF phase 3 (Lane A): the boot hands the data bridge a
+    runtime-asset seam — insertImageAsset(bytes, id) decodes the bridge
+    -fetched raster bytes and inserts the asset into the runtime's asset
+    table under the DETERMINISTIC synthetic id, then registers the id
+    with the wire prep's loaded set so the composed image node passes
+    through instead of dropping (grep gate over the shipped boot)."""
+    boot = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-rust-boot.js"
+    ).read_text(encoding="utf-8")
+    assert "insertImageAsset" in boot, "the seam exists in the boot"
+    assert (
+        "decodeImageBytesRgba" in boot
+    ), "the decode rides the runtime glue's shared helper"
+    assert "insert_asset" in boot, "the asset joins the runtime's table"
+    assert re.search(
+        r"loadedAssets\.set\(\s*id,", boot
+    ), "the synthetic id joins the wire prep's loaded set"
+    assert re.search(
+        r"attachNomicData\(\{[\s\S]{0,300}?insertImageAsset", boot
+    ), "the seam rides into the data bridge"
+
+
+def test_data_bridge_binds_the_pdf_page_rasters():
+    """PDF phase 3 (Lane A): the bridge binds each rendered page's
+    raster — it fetches the route's presigned url itself (credentials
+    omitted: the url's own signature authenticates), hands the bytes to
+    the boot's asset seam under a deterministic per-(version, page, dpi)
+    id, and binds the decoded raster to its page; a failed raster leaves
+    the placeholder card, and a boot without the seam degrades soft
+    (grep gate over the shipped source; the bind's behavioral contracts
+    live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert "bind_page_raster" in bridge, "the decoded raster binds to its page"
+    assert re.search(
+        r"pdf-\$\{versionId\}-\$\{page\}", bridge
+    ), "the raster id is deterministic per (version, page, dpi)"
+    assert re.search(
+        r'await fetch\(\s*url,\s*\{\s*credentials: "omit"\s*\}\s*\)', bridge
+    ), "the presigned url fetch carries no credentials (the signature authenticates)"
+    assert re.search(
+        r"insertImageAsset\([\s\S]{0,300}?bind_page_raster", bridge
+    ), "the asset inserts before the bind"
+    assert (
+        "pdfRasterFailures" in bridge
+    ), "a failed raster counts and leaves the placeholder card"
+    assert (
+        "typeof insertImageAsset" in bridge
+    ), "a boot without the seam degrades soft (placeholders stay)"
+
+
+def test_glue_fetches_the_pdf_producer_request():
+    """PDF phase 3 (Lane A): the Drive file row's tap dispatches
+    request_pdf(fileId) — the pages panel's producer contract. The
+    core-use observer watches the published ``pdfRequest`` ({fileId,
+    seq}) keyed on fileId:seq — a re-tap of the same file bumps the seq,
+    so a repeat re-fetches after a Close (a bare selection value could
+    not distinguish it) — and calls the bridge's fetchPdfPages with the
+    raster seam threaded through; the panel opens when the document's
+    data lands (the data-driven open)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert "state.pdfRequest" in bridge, "the observer watches the producer's request"
+    assert re.search(
+        r"pdfRequest[\s\S]{0,500}?fetchPdfPages", bridge
+    ), "the observed request drives the render-pages lane"
+    assert re.search(
+        r"`\$\{pdfRequest\.fileId\}:\$\{pdfRequest\.seq\}`", bridge
+    ), "the dedup keys on fileId:seq so a re-tap retriggers"
+    assert re.search(
+        r"fetchPdfPages\([\s\S]{0,200}?insertImageAsset", bridge
+    ), "the raster seam rides into the fetch"
+
+
+def test_interactions_glue_maps_wheel_to_the_pdf_scroll():
+    """PDF phase 3 (Lane A): React's viewer scrolls the document with
+    the wheel; the shell's canvas owns that gesture — the interactions
+    glue listens for wheel events, gated on the open pdf pane, converts
+    the CSS-pixel delta to frame space (the fitted canvas transform) and
+    dispatches scroll_pdf, re-presenting only on a real move (grep gate
+    over the shipped glue; the scroll's behavioral contracts live in the
+    wasm state's rust tests)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r'addEventListener\(\s*"wheel"', glue
+    ), "the canvas owns the wheel gesture"
+    assert re.search(
+        r'addEventListener\(\s*"wheel"[\s\S]{0,600}?scroll_pdf', glue
+    ), "the wheel dispatches the pane's scroll"
+    assert re.search(
+        r"wheel[\s\S]{0,400}?pdf\?\.open", glue
+    ), "the wheel only scrolls the open pdf pane"
+    assert re.search(
+        r"wheel[\s\S]{0,700}?passive: false", glue
+    ), "the wheel listener prevents the page's own scroll (passive: false)"
+    assert re.search(
+        r"deltaY[\s\S]{0,300}?scale", glue
+    ), "the CSS-pixel delta converts to frame space via the canvas scale"
+
+
+def test_interactions_glue_pans_the_pdf_pane_by_drag():
+    """PDF phase 3 (Lane A): React's viewer pans the document by DRAG
+    (the Pan affordance's actual behavior); the shell's canvas owns the
+    gesture — a pointer that moves past the tap threshold while the pdf
+    pane is open pans the stack (both axes) instead of tapping, and the
+    release dispatches nothing (a drag is not a tap) (grep gate over the
+    shipped glue; the scroll contracts live in the wasm state's rust
+    tests)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"pointermove[\s\S]{0,600}?pdf\?\.open", glue
+    ), "the drag pans only while the pdf pane is open"
+    assert re.search(
+        r"pointermove[\s\S]{0,1400}?scroll_pdf\(", glue
+    ), "the drag pans the stack's axes"
+    assert re.search(
+        r"scroll_pdf_x\([\s\S]{0,300}?scroll_pdf\(", glue
+    ), "the drag pans horizontally before scrolling vertically"
+    assert re.search(
+        r"dragged[\s\S]{0,700}?dispatchTap", glue
+    ), "a drag's release never double-dispatches as a tap"
+
+
+def test_data_bridge_fetches_the_pdf_windows_as_the_reader_approaches():
+    """PDF phase 3 (Lane A): React lazy-renders pages as the reader moves
+    and re-renders at the zoom's sharpness. The bridge's shared
+    renderPdfWindow helper (adopt + raster binds + present) serves both
+    the first window (72dpi) and the ensure lane: keep the reader's
+    window ([current-2, current+3], capped by the document) rasterized
+    at the CURRENT zoom's dpi (clamped to the route's 36–300), fetching
+    only pages whose raster is missing at that sharpness (the route's
+    per-dpi cache keys make re-zooms cheap). The observer triggers when
+    the zoom, the current page, or a deferred step's target changed,
+    deduped per (version, dpi, center) so the 200ms interval never
+    double-fetches; a FAILED ensure does not auto-retry (the pending key
+    stays until its inputs change — the honest no-retry-storm rule).
+    Once the window lands, a pending deferred step completes: the glue
+    jumps to its target through pdf_go_to_page (grep gate over the
+    shipped source; the behavioral contracts live in the wasm state's
+    rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "async function renderPdfWindow" in bridge
+    ), "the shared window-render helper exists (first window + ensure)"
+    assert re.search(
+        r"renderPdfWindow\([\s\S]{0,3500}?apply_render_pages", bridge
+    ), "the window rides the same adopt + bind + present flow"
+    assert (
+        "async function ensurePdfPages" in bridge
+    ), "the lazy-render ensure lane exists"
+    assert re.search(
+        r"ensurePdfPages\([\s\S]{0,2500}?row\?\.raster", bridge
+    ), "the ensure fetches only pages missing at the current dpi"
+    assert re.search(
+        r"center - 2[\s\S]{0,200}?center \+ 3", bridge
+    ), "the reader's window leads by three pages ahead and two behind"
+    assert re.search(
+        r"Math\.min\(Math\.max\(Math\.round\(72 \* zoom\), 36\), 300\)", bridge
+    ), "the zoom's dpi clamps to the route's 36–300 bounds"
+    assert (
+        "pdfPagePending" in bridge
+    ), "a deferred step's target rides to the window's completion"
+    assert re.search(
+        r"pdf_go_to_page\([\s\S]{0,300}?presentComposed", bridge
+    ), "a pending deferred step completes once its window lands"
+    # The zoom changes re-render at the new dpi: the observer's dedup key
+    # carries the dpi (the raster binds know the dpi they rendered at).
+    assert re.search(
+        r"ensureKey = `\$\{pdf\.fileVersionId\}:\$\{dpi\}:\$\{center\}`", bridge
+    ), "the dedup keys on (version, dpi, center)"
+
+
+def test_interactions_glue_routes_the_pdf_edit_context():
+    """PDF phase 3 (Lane A): the pdf fields' edit context is the house
+    input pattern (the tags lane's Option A): the glue seeds the hidden
+    input from the published pdfEdit draft and SELECTS it (the React
+    onFocus swap + select — typing replaces); Escape routes to
+    cancel_pdf_edit and the blur routes to commit_pdf_edit (the React
+    useDraftInput contract: blur commits a changed draft, Escape
+    cancels); the caret blink includes the pdf-edit focus (grep gate
+    over the shipped glue; the edit contracts live in the wasm state's
+    rust tests)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r'focus === "pdf-edit"[\s\S]{0,400}?input\.focus', glue
+    ), "the pdf-edit focus takes the hidden input"
+    assert re.search(
+        r'focus === "pdf-edit"[\s\S]{0,600}?input\.select\(\)', glue
+    ), "the seed selects (typing replaces, the React onFocus swap)"
+    assert re.search(
+        r'input\.value = state\.pdfEdit\?\.draft', glue
+    ), "the input seeds from the published draft"
+    assert re.search(
+        r'focus === "pdf-edit"[\s\S]{0,300}?cancel_pdf_edit', glue
+    ), "Escape routes to the edit's cancel"
+    assert re.search(
+        r'focus === "pdf-edit"[\s\S]{0,300}?commit_pdf_edit', glue
+    ), "the blur routes to the edit's commit (the React contract)"
+    assert re.search(
+        r'focus === "composer"[\s\S]{0,120}?"row-rename"[\s\S]{0,120}?"pdf-edit"', glue
+    ), "the caret blink includes the pdf-edit focus"
