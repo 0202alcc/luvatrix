@@ -4154,3 +4154,305 @@ fn the_zoom_menu_dismisses_on_an_outside_tap() {
         "the dismissal never reaches the covered composer"
     );
 }
+
+// ── PDF viewer phase 3 (Lane A): the inline inputs (the house pattern) ──────
+// Alec's decision: the input machinery is the tags lane's Option A — a new
+// input context mirroring the inline rename (tap the field, type, Enter
+// commits, Escape cancels) — now the house pattern. The pdf fields commit
+// EXACTLY like React's useDraftInput inputs: the draft belongs to the value
+// it was typed against (a value that changes underneath drops the draft
+// instead of committing over it), Enter and blur COMMIT a changed draft
+// through the field's validation, Escape cancels.
+
+#[test]
+fn tapping_the_page_readout_opens_its_edit_seeded() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let readout = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "1" && n["z_index"].as_i64() == Some(9004))
+        .expect("the page readout paints")
+        .clone();
+    let x = readout["x"].as_f64().unwrap() + readout["box_width_px"].as_f64().unwrap() / 2.0;
+    let y = readout["y"].as_f64().unwrap() + readout["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.executed(), 1, "the readout's tap opens the edit");
+    let s = state(&mut d);
+    assert_eq!(s["focus"], "pdf-edit", "the edit takes the input context");
+    assert_eq!(s["pdfEdit"]["field"], "page");
+    assert_eq!(s["pdfEdit"]["draft"], "1", "seeded with the current page");
+    assert_eq!(s["pdfEdit"]["from"], "1");
+    // The caret rides the draft's end (the rename's caret pattern).
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9006)),
+        "the edit's caret paints at the draft's end"
+    );
+}
+
+#[test]
+fn the_page_edit_commits_clamped_like_react() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // A valid page within the document: the commit pages there (the
+    // scroll lands the target's card at the viewport top when answered).
+    d.open_pdf_page_edit();
+    d.set_text("2".to_string());
+    let outcome = d.submit();
+    assert_eq!(outcome.executed(), 1, "the commit terminates the edit");
+    assert_eq!(state(&mut d)["pdfEdit"], Value::Null, "the edit closed");
+    assert_eq!(
+        state(&mut d)["pdf"]["currentPage"],
+        2,
+        "the commit paged to 2"
+    );
+    assert_eq!(state(&mut d)["lastAction"], "pdf-page:2");
+    // A page past the document clamps to the page count (13 of 12 → 12).
+    d.open_pdf_page_edit();
+    d.set_text("13".to_string());
+    d.submit();
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "pdf-page:12",
+        "the commit clamps to the page count"
+    );
+    // parseInt semantics (React's parse): a trailing garbage suffix
+    // parses as its leading integer.
+    d.open_pdf_page_edit();
+    d.set_text("13abc".to_string());
+    d.submit();
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "pdf-page:12",
+        "parseInt reads the leading 13"
+    );
+}
+
+#[test]
+fn the_page_edit_rejects_like_react() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    for bad in ["0", "abc", "", "  "] {
+        d.open_pdf_page_edit();
+        d.set_text(bad.to_string());
+        d.submit();
+        let s = state(&mut d);
+        assert_eq!(s["pdfEdit"], Value::Null, "the edit closed on '{bad}'");
+        assert_eq!(s["pdf"]["currentPage"], 1, "'{bad}' never pages");
+        assert_eq!(
+            s["pdf"]["scroll"].as_f64().unwrap(),
+            0.0,
+            "'{bad}' never scrolls"
+        );
+    }
+}
+
+#[test]
+fn the_draft_drops_when_the_value_changes_underneath() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    d.open_pdf_page_edit();
+    // The value changes underneath (a wheel scroll pages the view).
+    let _ = d.scroll_pdf_native(800.0);
+    assert_eq!(state(&mut d)["pdf"]["currentPage"], 2);
+    // The stale draft (typed against "1") drops instead of committing
+    // over the new value (React's useDraftInput staleness rule).
+    d.set_text("1".to_string());
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(s["pdfEdit"], Value::Null, "the stale draft dropped");
+    assert_eq!(s["pdf"]["currentPage"], 2, "the view never jumped");
+}
+
+#[test]
+fn escape_cancels_the_pdf_edit_and_blur_commits_it() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // Escape: the draft discards, the edit ends, nothing changes.
+    d.open_pdf_page_edit();
+    d.set_text("3".to_string());
+    d.cancel_pdf_edit();
+    let s = state(&mut d);
+    assert_eq!(s["pdfEdit"], Value::Null);
+    assert_eq!(
+        s["pdf"]["currentPage"], 1,
+        "the cancelled draft never paged"
+    );
+    // Blur commits a CHANGED draft (the React useDraftInput contract —
+    // unlike the rename's blur-abandon, these fields commit).
+    d.open_pdf_page_edit();
+    d.set_text("3".to_string());
+    d.commit_pdf_edit();
+    assert_eq!(
+        state(&mut d)["pdf"]["currentPage"],
+        3,
+        "the blur committed the changed draft"
+    );
+    // Blur with an UNCHANGED draft: no commit, no jump (the draft equals
+    // the value — React's onCommit only fires when they differ).
+    d.open_pdf_page_edit();
+    d.commit_pdf_edit();
+    assert_eq!(
+        state(&mut d)["pdf"]["currentPage"],
+        3,
+        "an unchanged draft never re-pages"
+    );
+}
+
+#[test]
+fn the_pdf_edit_never_leaks_into_the_composer_or_search() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    d.open_pdf_page_edit();
+    d.insert_text("5".to_string());
+    let s = state(&mut d);
+    assert_eq!(
+        s["pdfEdit"]["draft"], "15",
+        "the edit's context receives the typing (seeded with the page, appended)"
+    );
+    assert_eq!(s["text"], "", "the composer's text stays untouched");
+    assert_eq!(s["search"], Value::Null, "the search field stays untouched");
+}
+
+// ── the zoom percent field (the same house machinery, React's contract) ─────
+
+#[test]
+fn tapping_the_zoom_readout_opens_its_edit_seeded_without_suffix() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let readout = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "100%")
+        .expect("the zoom readout paints")
+        .clone();
+    let x = readout["x"].as_f64().unwrap() + readout["box_width_px"].as_f64().unwrap() / 2.0;
+    let y = readout["y"].as_f64().unwrap() + readout["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.executed(), 1, "the readout's tap opens the edit");
+    let s = state(&mut d);
+    assert_eq!(s["focus"], "pdf-edit");
+    assert_eq!(s["pdfEdit"]["field"], "zoom");
+    assert_eq!(
+        s["pdfEdit"]["draft"], "100",
+        "seeded with the percent WITHOUT its suffix (the React editing display)"
+    );
+    assert_eq!(s["pdfEdit"]["from"], "100");
+}
+
+#[test]
+fn the_zoom_edit_commits_clamped_like_react() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    // A valid percent: the commit zooms (the display rounds).
+    d.open_pdf_zoom_edit();
+    d.set_text("150".to_string());
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(s["pdfEdit"], Value::Null, "the edit closed");
+    assert!((s["pdf"]["zoom"].as_f64().unwrap() - 1.5).abs() < 1e-9, "150% committed");
+    assert_eq!(s["lastAction"], "pdf-zoom:150%");
+    // Past the route's ceiling: clamped (1000% → the 416% ceiling).
+    d.open_pdf_zoom_edit();
+    d.set_text("1000".to_string());
+    d.submit();
+    let zoom = state(&mut d)["pdf"]["zoom"].as_f64().unwrap();
+    assert!((zoom - 300.0 / 72.0).abs() < 1e-6, "the commit clamps to the route's ceiling");
+    assert_eq!(state(&mut d)["lastAction"], "pdf-zoom:417%");
+    // parseFloat semantics: a decimal works.
+    d.open_pdf_zoom_edit();
+    d.set_text("87.5".to_string());
+    d.submit();
+    assert!((state(&mut d)["pdf"]["zoom"].as_f64().unwrap() - 0.875).abs() < 1e-9);
+}
+
+#[test]
+fn the_zoom_edit_rejects_like_react() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    for bad in ["0", "-5", "abc", "", "."] {
+        d.open_pdf_zoom_edit();
+        d.set_text(bad.to_string());
+        d.submit();
+        let s = state(&mut d);
+        assert_eq!(s["pdfEdit"], Value::Null, "the edit closed on '{bad}'");
+        assert!(
+            (s["pdf"]["zoom"].as_f64().unwrap() - 1.0).abs() < 1e-9,
+            "'{bad}' never zooms"
+        );
+    }
+}
+
+#[test]
+fn the_zoom_draft_drops_when_the_value_changes_underneath() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    d.open_pdf_zoom_edit();
+    // The value changes underneath (a wheel zoom-out while editing).
+    d.pdf_zoom_set_native(0.75);
+    // The stale draft (typed against "100") drops.
+    d.set_text("150".to_string());
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(s["pdfEdit"], Value::Null, "the stale draft dropped");
+    assert!(
+        (s["pdf"]["zoom"].as_f64().unwrap() - 0.75).abs() < 1e-9,
+        "the view never re-zoomed"
+    );
+}
+
+#[test]
+fn the_zoom_edit_ride_escape_and_blur_like_the_page_field() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    d.open_pdf_zoom_edit();
+    d.set_text("150".to_string());
+    d.cancel_pdf_edit();
+    assert!(
+        (state(&mut d)["pdf"]["zoom"].as_f64().unwrap() - 1.0).abs() < 1e-9,
+        "the cancelled draft never zoomed"
+    );
+    d.open_pdf_zoom_edit();
+    d.set_text("200".to_string());
+    d.commit_pdf_edit();
+    assert!(
+        (state(&mut d)["pdf"]["zoom"].as_f64().unwrap() - 2.0).abs() < 1e-9,
+        "the blur committed the changed draft"
+    );
+}

@@ -117,6 +117,13 @@ export function attachAppInteractions(env) {
         // row's current title as the draft.
         input.focus({ preventScroll: true });
         input.value = state.rename?.draft || "";
+      } else if (state.focus === "pdf-edit") {
+        // PDF phase 3 (Lane A): the pdf fields' edit context (the house
+        // input pattern) takes the keyboard, seeded from the published
+        // draft and SELECTED — typing replaces, the React onFocus swap.
+        input.focus({ preventScroll: true });
+        input.value = state.pdfEdit?.draft || "";
+        input.select();
       } else if (state.searchOpen) {
         // The open search field takes the keyboard too.
         input.focus({ preventScroll: true });
@@ -261,18 +268,32 @@ export function attachAppInteractions(env) {
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
       event.preventDefault();
+      const before = globalThis[STATE_KEY];
+      const wasPdfEdit = before?.focus === "pdf-edit";
       const outcome = interactions.submit();
       publish();
       if (outcome.executed() > 0) {
-        input.value = "";
+        if (wasPdfEdit) {
+          // The React inputs' Enter: the commit ends the edit — the
+          // field blurs (the blur path finds no edit and no-ops).
+          input.blur();
+        } else {
+          input.value = "";
+        }
         presentComposed();
       }
     } else if (event.key === "Escape") {
       // Round 7: Escape abandons an open rename (a no-op otherwise).
+      // The house input pattern: an open pdf edit's Escape cancels it.
       event.preventDefault();
-      const outcome = interactions.cancel_rename();
+      const state = globalThis[STATE_KEY];
+      const outcome =
+        state?.focus === "pdf-edit"
+          ? interactions.cancel_pdf_edit()
+          : interactions.cancel_rename();
       publish();
       if (outcome.executed() > 0) {
+        input.blur();
         presentComposed();
       }
     }
@@ -280,8 +301,15 @@ export function attachAppInteractions(env) {
   input.addEventListener("blur", () => {
     // Round 7: blurring mid-rename abandons the edit (the Rust layer's
     // blur path keeps the composer semantics for the composer itself).
-    interactions.cancel_rename();
-    interactions.blur_composer();
+    // The house input pattern: blurring a pdf edit COMMITS it (the
+    // React useDraftInput contract — blur commits a changed draft).
+    const state = globalThis[STATE_KEY];
+    if (state?.focus === "pdf-edit") {
+      interactions.commit_pdf_edit();
+    } else {
+      interactions.cancel_rename();
+      interactions.blur_composer();
+    }
     publish();
     presentComposed();
   });
@@ -289,9 +317,15 @@ export function attachAppInteractions(env) {
   // The caret blink: the composer is drawn in-canvas, so the blink is a
   // re-present driven here every 500ms while the composer is focused
   // (Rust owns the caret's position and phase; the page only ticks it).
+  // The rename's and the pdf fields' inline drafts blink the same way.
   setInterval(() => {
     const state = globalThis[STATE_KEY];
-    if (state && (state.focus === "composer" || state.focus === "row-rename")) {
+    if (
+      state &&
+      (state.focus === "composer" ||
+        state.focus === "row-rename" ||
+        state.focus === "pdf-edit")
+    ) {
       interactions.toggle_caret();
       publish();
       presentComposed();

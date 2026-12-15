@@ -494,6 +494,88 @@ struct PdfRequest {
     seq: u32,
 }
 
+/// The pdf pane's inline edit contexts (the house input pattern — the
+/// tags lane's Option A, mirroring the inline rename): the page-number
+/// field and the zoom percent field. The draft belongs to the value it
+/// was typed against (React's useDraftInput staleness rule: a value
+/// that changes underneath drops the draft instead of committing over
+/// it); Enter and blur COMMIT a changed draft through the field's own
+/// validation, Escape cancels.
+#[derive(Clone, Copy, PartialEq)]
+enum PdfEditField {
+    Page,
+    Zoom,
+}
+
+#[derive(Clone)]
+struct PdfEdit {
+    field: PdfEditField,
+    from: String,
+    draft: String,
+}
+
+/// React's `parseInt(text, 10)`: an optional sign, then leading digits —
+/// the parse stops at the first non-digit; no digits at all is NaN
+/// (None).
+fn parse_int_react(text: &str) -> Option<i64> {
+    let trimmed = text.trim();
+    let (sign, rest) = match trimmed.strip_prefix('-') {
+        Some(rest) => (-1i64, rest),
+        None => (1i64, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse::<i64>().ok().map(|value| sign * value)
+}
+
+/// React's `parseFloat`: an optional sign, leading digits with an
+/// optional fraction, an optional exponent — no leading number is NaN
+/// (None).
+fn parse_float_react(text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    let (sign, rest) = match trimmed.strip_prefix('-') {
+        Some(rest) => (-1.0f64, rest),
+        None => (1.0f64, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    let mut digits = String::new();
+    let mut chars = rest.chars().peekable();
+    while let Some(digit) = chars.peek().filter(|c| c.is_ascii_digit()) {
+        digits.push(*digit);
+        chars.next();
+    }
+    if chars.peek() == Some(&'.') {
+        digits.push('.');
+        chars.next();
+        while let Some(digit) = chars.peek().filter(|c| c.is_ascii_digit()) {
+            digits.push(*digit);
+            chars.next();
+        }
+    }
+    if digits.is_empty() || digits == "." {
+        return None;
+    }
+    // The exponent, when present, must carry digits.
+    if matches!(chars.peek(), Some('e') | Some('E')) {
+        let mut exponent = String::new();
+        exponent.push('e');
+        chars.next();
+        if matches!(chars.peek(), Some('+') | Some('-')) {
+            exponent.push(chars.next().expect("peeked above"));
+        }
+        let mantissa_digits: String = chars.by_ref().take_while(|c| c.is_ascii_digit()).collect();
+        if mantissa_digits.is_empty() {
+            // A dangling exponent ("1e") stops the parse before it —
+            // parseFloat reads the mantissa alone.
+            return digits.parse::<f64>().ok().map(|value| sign * value);
+        }
+        exponent.push_str(&mantissa_digits);
+        digits.push_str(&exponent);
+    }
+    digits.parse::<f64>().ok().map(|value| sign * value)
+}
+
 /// PDF viewer phase 3 (Lane A): the open PDF document — the file the
 /// Drive surface named (fileId), the version the render route keys on
 /// (fileVersionId), the page count the viewer paginates over, and the
@@ -612,6 +694,8 @@ struct PdfLayout {
     zoom_out: (f64, f64, f64, f64),
     zoom_trigger: (f64, f64, f64, f64),
     zoom_in: (f64, f64, f64, f64),
+    page_readout: (f64, f64, f64, f64),
+    zoom_readout: (f64, f64, f64, f64),
 }
 
 /// One stacked page card in frame coordinates: (page, x, y, width,
@@ -711,6 +795,9 @@ pub struct AppInteractions {
     pdf_scroll_x: f64,
     /// The zoom presets menu (the React dropdown) open over the pill.
     pdf_menu_open: bool,
+    /// The pane's inline edit (the page-number or the zoom percent
+    /// field) — the house input context.
+    pdf_edit: Option<PdfEdit>,
 }
 
 #[wasm_bindgen]
@@ -850,6 +937,24 @@ impl AppInteractions {
                         self.last_action = "pdf-zoom-menu-open".to_string();
                         return self.outcome(1);
                     }
+                    // The readouts open their edit contexts (the house
+                    // input pattern) when not already editing.
+                    if self.pdf_edit.is_none() {
+                        if hits(layout.page_readout) {
+                            if self.open_pdf_edit_core(PdfEditField::Page) {
+                                self.last_action = "pdf-edit-open".to_string();
+                                return self.outcome(1);
+                            }
+                            return self.outcome(0);
+                        }
+                        if hits(layout.zoom_readout) {
+                            if self.open_pdf_edit_core(PdfEditField::Zoom) {
+                                self.last_action = "pdf-edit-open".to_string();
+                                return self.outcome(1);
+                            }
+                            return self.outcome(0);
+                        }
+                    }
                     if hits(layout.link) {
                         let file_id = self
                             .pdf
@@ -932,6 +1037,11 @@ impl AppInteractions {
         if let Some(rename) = self.rename.as_mut() {
             rename.draft.push_str(&text);
             self.last_action = "rename-type".to_string();
+        } else if let Some(edit) = self.pdf_edit.as_mut() {
+            // The house input pattern: the pdf fields' context receives
+            // the typing while it owns the input.
+            edit.draft.push_str(&text);
+            self.last_action = "pdf-edit-type".to_string();
         } else if self.search_open {
             let search = self.search.get_or_insert_with(String::new);
             search.push_str(&text);
@@ -948,6 +1058,9 @@ impl AppInteractions {
         if let Some(rename) = self.rename.as_mut() {
             rename.draft = text;
             self.last_action = "rename-type".to_string();
+        } else if let Some(edit) = self.pdf_edit.as_mut() {
+            edit.draft = text;
+            self.last_action = "pdf-edit-type".to_string();
         } else if self.search_open {
             self.search = Some(text);
             self.last_action = format!("search:{}", self.search.clone().unwrap_or_default());
@@ -982,6 +1095,17 @@ impl AppInteractions {
             self.rename_committed = Some((id.clone(), title.clone()));
             self.focus = false;
             self.last_action = format!("rename-commit:{id}");
+            return self.outcome(1);
+        }
+        // The house input pattern: an open pdf edit owns Enter — the
+        // commit (validated per the field), never a send. The edit ends
+        // whether the draft applied, dropped, or was rejected.
+        if self.pdf_edit.is_some() {
+            // The house input pattern: an open pdf edit owns Enter —
+            // the commit (validated per the field), never a send. The
+            // edit ends whether the draft applied, dropped, or was
+            // rejected.
+            self.commit_pdf_edit_core();
             return self.outcome(1);
         }
         match self.submit_draft() {
@@ -1070,6 +1194,8 @@ impl AppInteractions {
         }
         let focus = if self.rename.is_some() {
             Value::from("row-rename")
+        } else if self.pdf_edit.is_some() {
+            Value::from("pdf-edit")
         } else {
             self.focus.then_some("composer").into()
         };
@@ -1158,6 +1284,19 @@ impl AppInteractions {
                 Some(request) => json!({
                     "fileId": request.file_id,
                     "seq": request.seq,
+                }),
+                None => Value::Null,
+            },
+            // The house input pattern: the open pdf edit's context (the
+            // glue seeds the hidden input from the draft and selects it).
+            "pdfEdit": match &self.pdf_edit {
+                Some(edit) => json!({
+                    "field": match edit.field {
+                        PdfEditField::Page => "page",
+                        PdfEditField::Zoom => "zoom",
+                    },
+                    "draft": edit.draft,
+                    "from": edit.from,
                 }),
                 None => Value::Null,
             },
@@ -1286,6 +1425,51 @@ impl AppInteractions {
         self.request_pdf_core(&file_id)
             .map(|seq| seq as u32)
             .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Open the page-number edit (the readout's tap — the house input
+    /// pattern): the edit context takes the hidden input, seeded with
+    /// the page in view.
+    pub fn open_pdf_page_edit(&mut self) -> TapOutcome {
+        if self.open_pdf_edit_core(PdfEditField::Page) {
+            self.last_action = "pdf-edit-open".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Open the zoom percent edit (the readout's tap), seeded with the
+    /// rounded percent without its suffix (the React editing display).
+    pub fn open_pdf_zoom_edit(&mut self) -> TapOutcome {
+        if self.open_pdf_edit_core(PdfEditField::Zoom) {
+            self.last_action = "pdf-edit-open".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Commit the open pdf edit (the blur's path; Enter rides submit's
+    /// routing): the React useDraftInput contract — a stale draft drops,
+    /// an unchanged draft never fires, a changed draft applies through
+    /// the field's validation. The edit ends on every path.
+    pub fn commit_pdf_edit(&mut self) -> TapOutcome {
+        if self.commit_pdf_edit_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Cancel the open pdf edit (Escape): the draft discards, nothing
+    /// applies.
+    pub fn cancel_pdf_edit(&mut self) -> TapOutcome {
+        if self.cancel_pdf_edit_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
     }
 
     /// Bind one decoded page raster (the bridge's asset-table entry) to
@@ -1804,6 +1988,7 @@ impl AppInteractions {
             pdf_zoom: 1.0,
             pdf_scroll_x: 0.0,
             pdf_menu_open: false,
+            pdf_edit: None,
         }
     }
 }
@@ -2411,11 +2596,22 @@ impl AppInteractions {
         );
         // The zoom pill: bottom-3 above the pane's bottom edge, centered
         // in the pane — [out][readout][caret-up trigger][in] with the
-        // pill's own padding and gaps.
+        // pill's own padding and gaps. While the zoom field edits, its
+        // readout's box grows with the draft (the paint and the
+        // hit-testing share the same measure).
+        let zoom_draft = self
+            .pdf_edit
+            .as_ref()
+            .filter(|edit| edit.field == PdfEditField::Zoom)
+            .map(|edit| edit.draft.clone());
+        let zoom_readout_w = match zoom_draft.as_deref() {
+            Some(draft) => PDF_ZOOM_READOUT_W.max(self.measure_width(draft) + 8.0),
+            None => PDF_ZOOM_READOUT_W,
+        };
         let pill_w = PDF_PILL_PAD
             + PDF_ZOOM_BTN
             + PDF_PILL_GAP
-            + PDF_ZOOM_READOUT_W
+            + zoom_readout_w
             + PDF_PILL_GAP
             + PDF_ZOOM_TRIGGER
             + PDF_PILL_GAP
@@ -2429,8 +2625,14 @@ impl AppInteractions {
             PDF_ZOOM_BTN,
             PDF_ZOOM_BTN,
         );
+        let zoom_readout = (
+            zoom_out.0 + PDF_ZOOM_BTN + PDF_PILL_GAP,
+            pill_y + PDF_PILL_PAD,
+            zoom_readout_w,
+            PDF_ZOOM_BTN,
+        );
         let zoom_trigger = (
-            pill_x + PDF_PILL_PAD + PDF_ZOOM_BTN + PDF_PILL_GAP + PDF_ZOOM_READOUT_W + PDF_PILL_GAP,
+            zoom_readout.0 + zoom_readout_w + PDF_PILL_GAP,
             pill_y + (PDF_PILL_H - PDF_ZOOM_TRIGGER) / 2.0,
             PDF_ZOOM_TRIGGER,
             PDF_ZOOM_TRIGGER,
@@ -2441,6 +2643,23 @@ impl AppInteractions {
             PDF_ZOOM_BTN,
             PDF_ZOOM_BTN,
         );
+        // The page readout's box: the nav's number slot, grown with an
+        // open page-edit draft the same way.
+        let page_draft = self
+            .pdf_edit
+            .as_ref()
+            .filter(|edit| edit.field == PdfEditField::Page)
+            .map(|edit| edit.draft.clone());
+        let page_readout_w = match page_draft.as_deref() {
+            Some(draft) => num_w.max(self.measure_width(draft) + 8.0),
+            None => num_w,
+        };
+        let page_readout = (
+            prev.0 + prev.2 + PDF_NAV_GAP,
+            panel_y,
+            page_readout_w,
+            PDF_HEADER_H,
+        );
         Some(PdfLayout {
             panel: (panel_x, panel_y, panel_w, panel_h),
             link,
@@ -2450,6 +2669,8 @@ impl AppInteractions {
             zoom_out,
             zoom_trigger,
             zoom_in,
+            page_readout,
+            zoom_readout,
         })
     }
 
@@ -2672,6 +2893,105 @@ impl AppInteractions {
         let changed = (next - self.pdf_zoom).abs() > f64::EPSILON;
         self.pdf_zoom_set_core(next);
         changed
+    }
+
+    /// The edit context's current display value (the string the draft
+    /// started from, and the staleness check's comparison value): the
+    /// page field reads the page in view; the zoom field the rounded
+    /// percent, WITHOUT the % suffix (the React editing display).
+    fn pdf_edit_display(&mut self, field: PdfEditField) -> Option<String> {
+        match field {
+            PdfEditField::Page => self.pdf_current_page().map(|page| page.to_string()),
+            PdfEditField::Zoom => Some(format!("{}", (self.pdf_zoom * 100.0).round())),
+        }
+    }
+
+    /// Open an edit context (the readout's tap): seeded with the field's
+    /// current display value; the caret turns on. A field already being
+    /// edited does not re-open.
+    fn open_pdf_edit_core(&mut self, field: PdfEditField) -> bool {
+        if self
+            .pdf_edit
+            .as_ref()
+            .is_some_and(|edit| edit.field == field)
+        {
+            return false;
+        }
+        let Some(from) = self.pdf_edit_display(field) else {
+            return false;
+        };
+        self.pdf_edit = Some(PdfEdit {
+            field,
+            from: from.clone(),
+            draft: from,
+        });
+        self.caret_on = true;
+        true
+    }
+
+    /// Commit the open edit (Enter and the blur's shared path, the React
+    /// useDraftInput contract): the staleness rule drops a draft whose
+    /// value changed underneath; an unchanged draft never fires; a
+    /// changed draft applies through the field's validation — the page
+    /// field parses like parseInt and clamps to 1..pageCount (paging via
+    /// the deferred-step machinery), the zoom field parses like
+    /// parseFloat, requires > 0, and clamps to the route's dpi bounds.
+    /// The edit ends on every path.
+    fn commit_pdf_edit_core(&mut self) -> bool {
+        let Some(edit) = self.pdf_edit.take() else {
+            return false;
+        };
+        let current = self.pdf_edit_display(edit.field);
+        if current.as_deref() != Some(edit.from.as_str()) {
+            // The stale draft drops; the edit still ends.
+            self.last_action = "pdf-edit-drop".to_string();
+            return true;
+        }
+        if edit.draft == edit.from {
+            self.last_action = "pdf-edit-end".to_string();
+            return true; // an unchanged draft never commits
+        }
+        match edit.field {
+            PdfEditField::Page => {
+                let Some(parsed) = parse_int_react(&edit.draft).filter(|value| *value >= 1) else {
+                    self.last_action = "pdf-edit-reject".to_string();
+                    return true; // invalid: the edit ends, nothing pages
+                };
+                let page_count = self
+                    .pdf
+                    .as_ref()
+                    .and_then(|pdf| pdf.page_count)
+                    .map(|count| count as i64);
+                let clamped = match page_count {
+                    Some(count) => parsed.clamp(1, count.max(1)),
+                    None => parsed.max(1),
+                };
+                self.pdf_go_to_page_core(clamped as u64);
+                self.last_action = format!("pdf-page:{clamped}");
+            }
+            PdfEditField::Zoom => {
+                let Some(percent) = parse_float_react(&edit.draft)
+                    .filter(|value| value.is_finite() && *value > 0.0)
+                else {
+                    self.last_action = "pdf-edit-reject".to_string();
+                    return true; // invalid: the edit ends, nothing zooms
+                };
+                self.pdf_zoom_set_core(percent / 100.0);
+                self.last_action = format!("pdf-zoom:{}%", (self.pdf_zoom * 100.0).round());
+            }
+        }
+        true
+    }
+
+    /// Cancel the open edit (Escape): the draft discards, nothing
+    /// applies, the edit ends.
+    fn cancel_pdf_edit_core(&mut self) -> bool {
+        if self.pdf_edit.take().is_some() {
+            self.last_action = "pdf-edit-cancel".to_string();
+            true
+        } else {
+            false
+        }
     }
 
     /// Scroll the open pane's page stack (the glue's wheel lane). A
@@ -3105,10 +3425,21 @@ impl AppInteractions {
                 ));
                 // The readout: the number, then the muted "/ N" beside
                 // it — each in its measured box so the composite's
-                // geometry (and the hit-testing) read true.
-                let num_text = current.to_string();
-                let num_w = self.measure_width(&num_text);
-                let num_x = layout.prev.0 + layout.prev.2 + PDF_NAV_GAP;
+                // geometry (and the hit-testing) read true. While the
+                // page field edits, the draft paints in the readout's
+                // (grown) box with the caret at its end (the rename's
+                // caret pattern); the "/ N" span rides after.
+                let page_editing = self
+                    .pdf_edit
+                    .as_ref()
+                    .is_some_and(|edit| edit.field == PdfEditField::Page);
+                let num_text = if page_editing {
+                    self.pdf_edit.as_ref().expect("checked above").draft.clone()
+                } else {
+                    current.to_string()
+                };
+                let num_x = layout.page_readout.0;
+                let num_w = layout.page_readout.2;
                 nodes.push(centered_text(
                     &num_text,
                     num_x,
@@ -3119,6 +3450,17 @@ impl AppInteractions {
                     COLOR_TEXT,
                     Z_OVERLAY + 4,
                 ));
+                if page_editing && self.caret_on {
+                    let draft_w = self.measure_width(&num_text);
+                    nodes.push(SceneNode::Rect {
+                        x: num_x + num_w / 2.0 + draft_w / 2.0 + 1.0,
+                        y: py + (PDF_HEADER_H - 14.0) / 2.0,
+                        width: 2.0,
+                        height: 14.0,
+                        color_rgba: COLOR_TEXT,
+                        z_index: Z_OVERLAY + 6,
+                    });
+                }
                 if !count_text.is_empty() {
                     let count_w = self.measure_width(&count_text);
                     nodes.push(centered_text(
@@ -3277,17 +3619,54 @@ impl AppInteractions {
                     zoom_color(can_out),
                     Z_OVERLAY + 9,
                 ));
-                let percent = format!("{}%", (zoom * 100.0).round());
+                let percent = if self
+                    .pdf_edit
+                    .as_ref()
+                    .is_some_and(|edit| edit.field == PdfEditField::Zoom)
+                {
+                    // The editing display: the draft without its suffix
+                    // (the React onFocus swap).
+                    self.pdf_edit.as_ref().expect("checked above").draft.clone()
+                } else {
+                    format!("{}%", (zoom * 100.0).round())
+                };
                 nodes.push(centered_text(
                     &percent,
-                    ox + ow + PDF_PILL_GAP,
-                    oy,
-                    PDF_ZOOM_READOUT_W,
-                    PDF_ZOOM_BTN,
+                    layout.zoom_readout.0,
+                    layout.zoom_readout.1,
+                    layout.zoom_readout.2,
+                    layout.zoom_readout.3,
                     12.0,
-                    COLOR_MUTED,
+                    if self
+                        .pdf_edit
+                        .as_ref()
+                        .is_some_and(|edit| edit.field == PdfEditField::Zoom)
+                    {
+                        COLOR_TEXT
+                    } else {
+                        COLOR_MUTED
+                    },
                     Z_OVERLAY + 9,
                 ));
+                if self
+                    .pdf_edit
+                    .as_ref()
+                    .is_some_and(|edit| edit.field == PdfEditField::Zoom)
+                    && self.caret_on
+                {
+                    let draft_w = self.measure_width(&percent);
+                    nodes.push(SceneNode::Rect {
+                        x: layout.zoom_readout.0
+                            + layout.zoom_readout.2 / 2.0
+                            + draft_w / 2.0
+                            + 1.0,
+                        y: layout.zoom_readout.1 + (layout.zoom_readout.3 - 14.0) / 2.0,
+                        width: 2.0,
+                        height: 14.0,
+                        color_rgba: COLOR_TEXT,
+                        z_index: Z_OVERLAY + 9,
+                    });
+                }
                 let (ix_, iy, iw_, ih_) = layout.zoom_in;
                 nodes.push(centered_text(
                     "+",

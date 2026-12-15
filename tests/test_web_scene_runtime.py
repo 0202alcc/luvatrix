@@ -669,6 +669,39 @@ def test_interactions_glue_pans_the_pdf_pane_by_drag():
     ), "a drag's release never double-dispatches as a tap"
 
 
+def test_interactions_glue_routes_the_pdf_edit_context():
+    """PDF phase 3 (Lane A): the pdf fields' edit context is the house
+    input pattern (the tags lane's Option A): the glue seeds the hidden
+    input from the published pdfEdit draft and SELECTS it (the React
+    onFocus swap + select — typing replaces); Escape routes to
+    cancel_pdf_edit and the blur routes to commit_pdf_edit (the React
+    useDraftInput contract: blur commits a changed draft, Escape
+    cancels); the caret blink includes the pdf-edit focus (grep gate
+    over the shipped glue; the edit contracts live in the wasm state's
+    rust tests)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r'focus === "pdf-edit"[\s\S]{0,400}?input\.focus', glue
+    ), "the pdf-edit focus takes the hidden input"
+    assert re.search(
+        r'focus === "pdf-edit"[\s\S]{0,600}?input\.select\(\)', glue
+    ), "the seed selects (typing replaces, the React onFocus swap)"
+    assert re.search(
+        r'input\.value = state\.pdfEdit\?\.draft', glue
+    ), "the input seeds from the published draft"
+    assert re.search(
+        r'focus === "pdf-edit"[\s\S]{0,300}?cancel_pdf_edit', glue
+    ), "Escape routes to the edit's cancel"
+    assert re.search(
+        r'focus === "pdf-edit"[\s\S]{0,300}?commit_pdf_edit', glue
+    ), "the blur routes to the edit's commit (the React contract)"
+    assert re.search(
+        r'focus === "composer"[\s\S]{0,120}?"row-rename"[\s\S]{0,120}?"pdf-edit"', glue
+    ), "the caret blink includes the pdf-edit focus"
+
+
 def test_data_bridge_fetches_the_pdf_windows_as_the_reader_approaches():
     """PDF phase 3 (Lane A): React lazy-renders pages as the reader moves
     and re-renders at the zoom's sharpness. The bridge's shared
