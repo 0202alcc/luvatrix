@@ -1836,13 +1836,13 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     // create-and-bind, the row-menu lane's own shape).
     const driveCreateState = state.driveCreateCommitted;
     if (
-      driveCreateState?.parentId &&
-      driveCreateState.name &&
-      `${driveCreateState.parentId}:${driveCreateState.name}` !== seen.driveCreate
+      driveCreateState?.name &&
+      `${driveCreateState.parentId ?? ""}:${driveCreateState.name}` !==
+        seen.driveCreate
     ) {
-      seen.driveCreate = `${driveCreateState.parentId}:${driveCreateState.name}`;
+      seen.driveCreate = `${driveCreateState.parentId ?? ""}:${driveCreateState.name}`;
       void driveHeaderCreateFolder(
-        driveCreateState.parentId,
+        driveCreateState.parentId ?? null,
         driveCreateState.name,
         interactions,
         presentComposed,
