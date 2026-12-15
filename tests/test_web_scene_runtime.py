@@ -2657,6 +2657,26 @@ def test_data_bridge_carries_the_cad_drawing_lane():
     ), "the canSave lane skips soft without the invoker"
 
 
+def test_data_bridge_marks_a_versionless_drawing_not_ready():
+    """CAD viewers parity: React's file area for a CAD file whose file-info
+    resolved with NO version id paints "This file is not ready to view yet"
+    (file-explorer-view.tsx's mount else-branch — the still-indexing
+    upload's state). The bridge's drawing lane never drops that resolution
+    silently: it adopts the not-ready state onto the wasm surface and
+    re-presents, so the file page carries the copy."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"if\s*\(!versionId\)\s*\{[\s\S]{0,300}?apply_cad_not_ready\(",
+        bridge,
+    ), "the versionless resolution adopts the not-ready state"
+    assert re.search(
+        r"apply_cad_not_ready\([^)]*\);\s*await presentComposed\(\)",
+        bridge,
+    ), "the adopt re-presents so the file page repaints with the copy"
+
+
 def _run_node_module_script(script: str) -> dict:
     completed = subprocess.run(
         ["node", "--input-type=module"],

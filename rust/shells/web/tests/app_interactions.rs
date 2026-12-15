@@ -16229,3 +16229,140 @@ fn the_viewer_panes_stay_destinations_exclusive() {
         "the pdf landing closed the cad pane"
     );
 }
+
+// ── CAD viewers parity: the versionless drawing ─────────────────────────────
+// React's file area for a CAD file the viewer lane resolved with NO version
+// id paints "This file is not ready to view yet" (file-explorer-view.tsx's
+// mount else-branch) — the still-indexing upload's state. The shell's lane
+// runs on the viewer request; its versionless resolution adopts the same
+// copy onto the file page (no pane, no viewer entry affordance — React
+// mounts nothing there).
+
+#[test]
+fn a_versionless_drawing_marks_its_file_page_not_ready() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&cad_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0); // Site plan.dwg
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open the file page
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    let before = state(&mut d);
+    assert!(
+        before["driveFilePage"]
+            .as_array()
+            .expect("rows publish")
+            .iter()
+            .any(|row| row == "Open full viewer"),
+        "the at-rest page still offers the viewer entry before the lane resolves"
+    );
+    // The lane's versionless resolution: the page carries React's copy.
+    d.apply_cad_not_ready_native("f-cad")
+        .expect("the not-ready adopt");
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveFilePage"],
+        serde_json::json!(["This file is not ready to view yet"]),
+        "React's not-ready copy replaces the file page's rows"
+    );
+    assert!(
+        s["cad"].is_null(),
+        "a versionless drawing opens no pane (React mounts no viewer)"
+    );
+    // The copy's tap is dead: React's not-ready state offers no viewer
+    // affordance, so the entry row's old slot swallows its taps.
+    let entry_slot = before["driveFilePage"]
+        .as_array()
+        .expect("rows publish")
+        .len()
+        - 1;
+    let last_action = state(&mut d)["lastAction"].clone();
+    let (x, y) = row_point(&d, entry_slot);
+    let _ = d.tap(x, y);
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        last_action,
+        "the swallowed tap never dispatches a viewer entry"
+    );
+}
+
+#[test]
+fn a_not_ready_marker_never_leaks_onto_another_files_page() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&cad_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    d.apply_cad_not_ready_native("f-cad")
+        .expect("the not-ready adopt");
+    // The DXF file's page: a different file id — its own rows paint.
+    let (x, y) = row_point(&d, 1); // Elevation.dxf
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open the file page
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    let rows = state(&mut d)["driveFilePage"]
+        .as_array()
+        .expect("rows publish")
+        .clone();
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row == "This file is not ready to view yet"),
+        "another file's page never carries the first file's not-ready copy"
+    );
+    assert!(
+        rows.iter().any(|row| row == "Open full viewer"),
+        "the other file's page still offers its own viewer entry"
+    );
+}
+
+#[test]
+fn a_not_ready_resolution_fulfills_the_pending_drawing_request() {
+    let mut d = desktop();
+    d.request_cad_native("f-1")
+        .expect("the producer request publishes");
+    assert_eq!(state(&mut d)["cadRequest"]["fileId"], "f-1");
+    d.apply_cad_not_ready_native("f-1")
+        .expect("the not-ready adopt");
+    assert!(
+        state(&mut d)["cadRequest"].is_null(),
+        "the fetch pipeline the request triggered is done (the landing adopt's rule)"
+    );
+}
+
+#[test]
+fn a_drawing_that_gains_a_version_clears_its_not_ready_marker() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&cad_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    let _ = d.tap(x, y);
+    let _ = d.double_tap(x, y);
+    d.apply_cad_not_ready_native("f-cad")
+        .expect("the not-ready adopt");
+    // The file gained a version: the same file's file-info adopt opens the
+    // pane and lifts the copy off the page.
+    d.apply_cad_info_native("f-cad", &cad_info_envelope())
+        .expect("the document opens");
+    let rows = state(&mut d)["driveFilePage"]
+        .as_array()
+        .expect("rows publish")
+        .clone();
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row == "This file is not ready to view yet"),
+        "the file became servable: the not-ready copy yields"
+    );
+}
+
+#[test]
+fn a_not_ready_adopt_requires_the_file_id_it_resolved() {
+    let mut d = desktop();
+    assert!(d.apply_cad_not_ready_native("").is_err());
+    assert!(d.apply_cad_not_ready_native("   ").is_err());
+}
