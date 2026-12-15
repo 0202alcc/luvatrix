@@ -1889,10 +1889,19 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     if (state.screen !== seen.screen) {
       const enteredProjects =
         state.screen === "projects" && seen.screen !== "projects";
+      const enteredAdmin =
+        state.screen === "admin" && seen.screen !== "admin";
       seen.screen = state.screen;
       if (enteredProjects) {
         stats().projectsFetches = (stats().projectsFetches ?? 0) + 1;
         void fetchProjects(interactions, presentComposed);
+      }
+      // Admin parity (LPM-15): entering the admin surface fetches the
+      // /admin Overview's server-rendered page (the fresh truth on every
+      // entry, the projects precedent); the cards paint when it lands.
+      if (enteredAdmin) {
+        stats().adminFetches = (stats().adminFetches ?? 0) + 1;
+        void fetchAdminOverview(interactions, presentComposed);
       }
     }
     // Projects slice 1: a tapped project row fetches its detail — the
@@ -3357,6 +3366,38 @@ export async function fetchProjectDetail(projectId, interactions, presentCompose
     }
   } catch (error) {
     console.warn(`project detail failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Admin parity (LPM-15): the admin Overview lane ──────────────────────────
+// The admin surface reads the /admin route group's Overview through the
+// invoker's getAdminOverviewPageData() (the /admin page's server-rendered
+// flight scan — the setup steps, the usage metrics, the active-users chart
+// block, the pending-requests banner count, and the nav gates) and feeds
+// the wasm state's apply_admin_overview_data; the cards paint when the
+// data lands. Soft-degrading like every lane: a missing invoker or a
+// failed scan leaves the painted surface alive.
+export async function fetchAdminOverview(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getAdminOverviewPageData) {
+      stats().adminSkipped = (stats().adminSkipped ?? 0) + 1;
+      return;
+    }
+    const overview = await actions.getAdminOverviewPageData();
+    stats().adminFetches = (stats().adminFetches ?? 0) + 1;
+    const adopted = interactions.apply_admin_overview_data(
+      JSON.stringify(overview),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`admin overview scan failed: ${error}`);
     stats().errors += 1;
   }
 }
