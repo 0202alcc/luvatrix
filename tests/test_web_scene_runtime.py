@@ -2665,3 +2665,112 @@ def test_shipped_shell_js_modules_parse_as_es_modules():
             f"{name} does not parse as an ES module (the browser's load "
             f"goal): {completed.stderr.strip()[:400]}"
         )
+
+
+def test_projects_dials_live_in_the_wasm_bindgen_impl():
+    """The Projects lane's slice of the canonical dial gate (Drive's
+    #456 carries ``test_bridge_dials_live_in_the_wasm_bindgen_impl``
+    over every method the bridge dials; the cross-lane dial moves belong
+    to that PR, so this lane pins its own dials): every method the
+    shipped JS dials for the projects area must live inside the single
+    ``#[wasm_bindgen] impl AppInteractions`` — the generated glue
+    exports only that impl's methods, so a dial whose implementation
+    sits in a plain impl block throws (swallowed) at runtime and the
+    lane silently never adopts, with every test green. The scan covers
+    the optional-chained calls (``interactions.x?.()``) a plain
+    ``\\w+\\(`` regex reads past."""
+    src = (
+        ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+    lane_dials = (
+        "apply_projects_page_data",
+        "open_project_detail",
+        "apply_project_detail",
+        "set_viewer_id",
+    )
+    dialed = set()
+    for js in (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js",
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js",
+    ):
+        text = js.read_text(encoding="utf-8")
+        dialed.update(re.findall(r"interactions\.(\w+)\(", text))
+        dialed.update(re.findall(r"interactions\.(\w+)\?\.\(", text))
+    assert set(lane_dials) <= dialed, (
+        "every lane dial is dialed from the shipped JS (the gate tracks "
+        f"the shipped bytes, not a wish list): missing {sorted(set(lane_dials) - dialed)}"
+    )
+
+    def skip_atom(src: str, i: int, n: int) -> int | None:
+        """The index past a comment, string, or char literal starting at
+        ``i`` — None when ``src[i]`` is none of them (structure)."""
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            end = src.find("\n", i)
+            return n if end < 0 else end + 1
+        if ch == "/" and nxt == "*":
+            end = src.find("*/", i)
+            return n if end < 0 else end + 2
+        if ch == '"':
+            # A raw string's prefix rides immediately before the quote
+            # (r"…", r#"…"#, br#"…"#).
+            k = i - 1
+            while k >= 0 and src[k] in "rb#":
+                k -= 1
+            prefix = src[k + 1 : i]
+            if "r" in prefix:
+                if "#" in prefix:
+                    end = src.find('"#', i + 1)
+                    return n if end < 0 else end + 2
+                j = i + 1
+                while j < n:
+                    if src[j] == "\\":
+                        j += 2
+                        continue
+                    if src[j] == '"':
+                        return j + 1
+                    j += 1
+                return n
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == '"':
+                    return j + 1
+                j += 1
+            return n
+        if ch == "'":
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == "'":
+                    return j + 1
+                j += 1
+            return n
+        return None
+
+    marker = "#[wasm_bindgen]\nimpl AppInteractions {"
+    start = src.index(marker) + len(marker)
+    i = start
+    depth = 1
+    n = len(src)
+    while i < n and depth > 0:
+        atom = skip_atom(src, i, n)
+        if atom is not None:
+            i = atom
+            continue
+        if src[i] == "{":
+            depth += 1
+        elif src[i] == "}":
+            depth -= 1
+        i += 1
+    span = src[start : i - 1]
+    missing = [name for name in lane_dials if not re.search(rf"pub fn {name}\(", span)]
+    assert not missing, (
+        "the bridge dials projects methods the generated glue never "
+        f"exports (they sit outside the #[wasm_bindgen] impl): {missing}"
+    )
