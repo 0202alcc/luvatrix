@@ -373,19 +373,30 @@ fn model_selection_keeps_the_painted_chevron_and_updates_the_label() {
 // ── desktop sidebar: search, collapse, new session, items, rows ─────────────
 
 #[test]
-fn sidebar_search_opens_types_and_closes() {
+fn sidebar_search_opens_the_dialog_types_and_closes() {
     let mut d = desktop();
     register_test_font(&mut d);
+    // Round 17: the search control opens React's SearchChatsDialog — a
+    // centered command-palette modal, not an inline sidebar field. The
+    // input autofocuses (the glue takes the hidden native input).
     assert_eq!(tap(&mut d, "sidebar-search"), "search-open");
-    assert!(state(&mut d)["searchOpen"].as_bool().unwrap());
+    let s = state(&mut d);
+    assert!(s["searchDialog"].is_object(), "the dialog is open");
+    assert_eq!(s["searchDialog"]["query"], "");
+    assert_eq!(s["focus"], "search-dialog", "the input autofocuses");
 
     d.insert_text("invoice".to_string());
-    assert_eq!(state(&mut d)["search"], "invoice");
+    assert_eq!(state(&mut d)["searchDialog"]["query"], "invoice");
 
-    assert_eq!(tap(&mut d, "sidebar-search"), "search-close");
+    // An outside tap closes the dialog; reopening starts empty (React
+    // resets the query on open).
+    let outcome = d.tap(1087.0, 300.0);
     let s = state(&mut d);
-    assert_eq!(s["search"], Value::Null);
-    assert!(!s["searchOpen"].as_bool().unwrap());
+    assert!(s["searchDialog"].is_null(), "the outside tap closed the dialog");
+    assert!(outcome.executed() > 0, "the dismissal re-presents");
+
+    assert_eq!(tap(&mut d, "sidebar-search"), "search-open");
+    assert_eq!(state(&mut d)["searchDialog"]["query"], "", "a fresh open starts empty");
 }
 
 #[test]
@@ -979,33 +990,34 @@ fn overlay_placeholder_matches_the_painted_placeholder_style() {
 // the open menu, so the tap visibly did nothing).
 
 #[test]
-fn an_outside_tap_dismisses_the_open_search_and_repaints() {
+fn an_outside_tap_dismisses_the_open_search_dialog_and_repaints() {
     let mut d = desktop();
     register_test_font(&mut d);
     tap(&mut d, "sidebar-search");
-    assert_eq!(state(&mut d)["searchOpen"], true);
+    assert!(state(&mut d)["searchDialog"].is_object());
 
-    // A tap on empty main content (no control, no option) dismisses.
+    // A tap on empty main content (no control, no option) dismisses the
+    // modal.
     let outcome = d.tap(1087.0, 300.0);
     let s = state(&mut d);
-    assert_eq!(
-        s["searchOpen"], false,
-        "an outside tap closes the open search field"
+    assert!(
+        s["searchDialog"].is_null(),
+        "an outside tap closes the open dialog"
     );
-    assert_eq!(s["search"], serde_json::Value::Null);
     assert!(
         outcome.executed() > 0,
-        "the dismissal re-presents (executed > 0), else the canvas keeps showing the open toggle"
+        "the dismissal re-presents (executed > 0), else the canvas keeps showing the stale modal"
     );
 
-    // Re-open, then tap another control: the search still dismisses.
+    // Re-open, then tap another control: the modal still dismisses and
+    // the control's own action still lands.
     tap(&mut d, "sidebar-search");
-    assert_eq!(state(&mut d)["searchOpen"], true);
+    assert!(state(&mut d)["searchDialog"].is_object());
     let outcome = d.tap(330.0, 26.0); // the Home pill
     let s = state(&mut d);
-    assert_eq!(
-        s["searchOpen"], false,
-        "tapping another control closes the open search field"
+    assert!(
+        s["searchDialog"].is_null(),
+        "tapping another control closes the open dialog"
     );
     assert_eq!(s["lastAction"], "menu-open:home-pill");
     assert!(outcome.executed() > 0);
@@ -2575,46 +2587,65 @@ fn the_either_or_contract_holds_while_the_row_menu_is_open() {
 // ── Flag 1: chat search ─────────────────────────────────────────────────────
 
 #[test]
-fn search_results_adopt_and_paint_donor_styled() {
+fn search_results_adopt_paint_and_navigate() {
     let mut d = desktop();
     register_test_font(&mut d);
-    d.apply_agent_list(v0_agent_list(), NOW_MS)
-        .expect("v0 envelope parses");
-
-    // Open the search field and adopt results from searchSessionsAction.
     tap(&mut d, "sidebar-search");
+
+    // The glue adopts searchSessionsAction's results into the dialog.
     let results = r#"[{"id": "s-1", "title": "Quarterly planning", "updatedAt": "2026-12-14T03:00:00.000Z"}, {"id": "s-2", "title": null, "updatedAt": "2026-12-14T02:00:00.000Z"}]"#;
     assert_eq!(d.apply_search_results(results.to_string()), 2);
 
     let s = state(&mut d);
-    let search = s["searchResults"].as_array().unwrap();
-    assert_eq!(search.len(), 2);
-    assert_eq!(search[0]["id"], "s-1");
-    assert_eq!(search[0]["title"], "Quarterly planning");
-    assert_eq!(search[1]["title"], "New chat", "a null title falls back");
+    let results_state = s["searchDialog"]["results"].as_array().unwrap();
+    assert_eq!(results_state.len(), 2);
+    assert_eq!(results_state[0]["id"], "s-1");
+    assert_eq!(results_state[0]["title"], "Quarterly planning");
+    assert_eq!(results_state[1]["title"], "New chat", "a null title falls back");
 
-    // The results paint in the compiled row styling under the search box.
+    // The rows paint inside the dialog (the modal is the surface).
     let nodes = composed(&mut d, &mapped_desktop_base());
-    let hit = nodes
-        .iter()
-        .find(|n| n["type"] == "text" && n["text"].as_str() == Some("Quarterly planning"))
-        .expect("the search result paints");
-    assert!(hit["z_index"].as_i64().unwrap_or(0) > 9043);
-
-    // Selecting a result emits the open intent and closes the search.
-    let rect = s["geometry"]["searchResults"].as_array().unwrap()[0].clone();
-    let outcome = d.tap(
-        rect["x"].as_f64().unwrap() + 40.0,
-        rect["y"].as_f64().unwrap() + 10.0,
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Quarterly planning"),
+        "the search result paints in the dialog"
     );
+    assert!(
+        texts.iter().any(|t| t == "Search chats..."),
+        "React's placeholder paints while the query is empty"
+    );
+    assert!(
+        texts.iter().any(|t| t == "New chat"),
+        "React's New chat row leads the list"
+    );
+
+    // Selecting a result emits the open intent and closes the dialog.
+    let rect = s["searchDialog"]["results"][0].clone();
+    let outcome = d.tap(rect["x"].as_f64().unwrap() + 40.0, rect["y"].as_f64().unwrap() + 10.0);
     assert_eq!(outcome.executed(), 1);
     let s = state(&mut d);
     assert_eq!(s["lastAction"], "search-select:s-1");
-    assert_eq!(s["searchOpen"], false, "selecting closes the search");
-    assert_eq!(
-        s["searchResults"].as_array().unwrap().len(),
-        0,
-        "results clear with the search"
+    assert!(
+        s["searchDialog"].is_null(),
+        "selecting closes the dialog"
+    );
+
+    // New chat: the dialog's leading row emits its intent and starts a
+    // fresh session.
+    assert_eq!(tap(&mut d, "sidebar-search"), "search-open");
+    assert_eq!(d.apply_search_results(results.to_string()), 2);
+    let new_chat = state(&mut d)["searchDialog"]["newChat"].clone();
+    let outcome = d.tap(
+        new_chat["x"].as_f64().unwrap() + 10.0,
+        new_chat["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "search-new-chat");
+    assert!(s["searchDialog"].is_null(), "New chat closes the dialog");
+    assert!(
+        s["activeSession"].is_null(),
+        "New chat unbinds the active session"
     );
 }
 
@@ -2622,8 +2653,40 @@ fn search_results_adopt_and_paint_donor_styled() {
 fn search_results_fail_closed_on_garbage() {
     let mut d = desktop();
     register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
     assert_eq!(d.apply_search_results("not json".to_string()), 0);
     assert_eq!(d.apply_search_results("{}".to_string()), 0);
+}
+
+#[test]
+fn the_search_dialog_shows_react_s_loading_and_empty_states() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+
+    // Loading with no results: React's "Searching…" interim (the spinner
+    // glyph is the icon lane's; the interim paints the labeled state).
+    d.set_search_loading(true);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        node_texts(&nodes).iter().any(|t| t == "Searching…"),
+        "the loading state paints"
+    );
+
+    // Results clear the loading state; an empty result set shows
+    // React's empty copy.
+    d.set_search_loading(false);
+    d.apply_search_results("[]".to_string());
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t == "Searching…"),
+        "the loading state clears"
+    );
+    assert!(
+        texts.iter().any(|t| t == "No chats found."),
+        "the empty state paints"
+    );
 }
 
 // ── Flag 2: the pinned section ──────────────────────────────────────────────
