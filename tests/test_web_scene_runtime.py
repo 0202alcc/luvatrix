@@ -2597,3 +2597,42 @@ def test_shipped_shell_js_modules_parse_as_es_modules():
             f"{name} does not parse as an ES module (the browser's load "
             f"goal): {completed.stderr.strip()[:400]}"
         )
+
+
+def test_data_bridge_carries_the_misc_page_lanes():
+    """Misc parity: the full-frame pages' lanes — the invoker's
+    get*PageData scans feed the wasm state's apply_misc_page_data, each
+    scan answers its own redirect truth (null stays closed), the
+    rescan lane backs the waiting gate's Try again, and the pages'
+    observables wire in the glue (soft-degrading like every lane; the
+    grep gate over the shipped source — the behavioral contracts live
+    in the bridge's wire tests and the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert "export async function fetchMiscPageData" in bridge, (
+        "the attach-time scan lane is exported"
+    )
+    assert "export async function fetchMiscPageLane" in bridge, (
+        "the single-gate rescan lane is exported (the waiting gate's Try again)"
+    )
+    for method in (
+        "getWelcomePageData",
+        "getUnauthorizedPageData",
+        "getWaitingPageData",
+        "getDisabledPageData",
+        "getOrgSwitchPageData",
+        "getSetupPageData",
+    ):
+        assert method in bridge, f"the {method} lane dials the invoker"
+    assert "apply_misc_page_data" in bridge, "scans feed the wasm state"
+    assert "close_misc_screen" in bridge, "a redirected gate closes its screen"
+    assert "wireMiscObservables" in bridge, "the pages' observables wire in"
+    # The soft-degradation contract: a missing invoker skips, it never
+    # throws.
+    assert re.search(
+        r"if\s*\(!actions\?\.getWelcomePageData\)", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+    # The sign-out observables publish instead of calling a nonexistent
+    # endpoint (the reported missing-endpoint item).
+    assert "signoutRequests" in bridge, "the sign-out observables count"

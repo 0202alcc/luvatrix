@@ -2376,6 +2376,11 @@ export async function attachNomicData({
   await fetchPersonalUploadsFolderId(interactions);
   await fetchWritableProjects(interactions);
   await fetchAgentList(interactions, presentComposed);
+  // Misc parity: the full-frame pages' attach-time scan (each gate's
+  // own redirect truth decides whether its screen opens) and the
+  // pages' observables.
+  void fetchMiscPageData(interactions, presentComposed);
+  wireMiscObservables(interactions, presentComposed);
   openListWatch(interactions, presentComposed);
   wireCoreUse(interactions, presentComposed, insertImageAsset);
   // Round 8: the five flags' attach-time loads (pins, picker rows,
@@ -3456,4 +3461,253 @@ export async function fetchTagDetail(tagId, interactions, presentComposed) {
     console.warn(`tag detail failed: ${error}`);
     stats().errors += 1;
   }
+}
+
+// ── Misc parity: the full-frame pages' lanes ────────────────────────────────
+// The React routes served outside the dashboard layout (the first-run
+// welcome card, the auth gates, the organization chooser, the bare setup
+// page) read their server-rendered truth through the invoker's
+// get*PageData scans (the misc lane's dev-alec commits) and feed the wasm
+// state's apply_misc_page_data. Each scan answers its own redirect truth:
+// a page that is not the requested one (React's middleware redirect away)
+// carries no props and scans to null — the redirect IS the state's
+// absence, so the shell never opens that screen. Soft-degrading like
+// every lane: a missing invoker or a failed scan leaves the painted
+// surface alive.
+const MISC_PAGE_LANES = [
+  ["welcome", "getWelcomePageData"],
+  ["unauthorized", "getUnauthorizedPageData"],
+  ["waiting", "getWaitingPageData"],
+  ["disabled", "getDisabledPageData"],
+  ["org-switch", "getOrgSwitchPageData"],
+  ["setup", "getSetupPageData"],
+];
+
+export async function fetchMiscPageData(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getWelcomePageData) {
+      stats().miscSkipped = (stats().miscSkipped ?? 0) + 1;
+      return;
+    }
+    let adopted = 0;
+    for (const [screen, method] of MISC_PAGE_LANES) {
+      if (typeof actions[method] !== "function") {
+        stats().miscSkipped = (stats().miscSkipped ?? 0) + 1;
+        continue;
+      }
+      try {
+        const data = await actions[method]();
+        if (interactions.apply_misc_page_data(screen, JSON.stringify(data)) > 0) {
+          adopted += 1;
+        }
+      } catch (error) {
+        // The redirect truth or a soft scan failure: the screen stays
+        // closed either way.
+        stats().miscSkipped = (stats().miscSkipped ?? 0) + 1;
+      }
+    }
+    stats().miscFetches = (stats().miscFetches ?? 0) + 1;
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`misc pages scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/// One gate's own rescan (the waiting page's Try again — React's
+/// `<a href="/waiting">` remount).
+export async function fetchMiscPageLane(screen, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    const lane = MISC_PAGE_LANES.find(([name]) => name === screen);
+    if (!lane || typeof actions?.[lane[1]] !== "function") {
+      stats().miscSkipped = (stats().miscSkipped ?? 0) + 1;
+      return;
+    }
+    const data = await actions[lane[1]]();
+    if (interactions.apply_misc_page_data(screen, JSON.stringify(data)) > 0) {
+      await presentComposed();
+    } else {
+      // The page redirected away — the gate released (React's own
+      // navigation truth), so the shell's screen closes with it.
+      interactions.close_misc_screen(screen);
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`misc lane ${screen} failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// The pages' own constants (React's values; the shell's observables
+// carry the targets the bridge acts on).
+const MISC_SUPPORT_MAILTO = "mailto:support@nomic.ai";
+const MISC_HELP_CENTER_URL = "https://docs.nomic.ai/help";
+const MISC_INVITE_HELP_URL =
+  "https://docs.nomic.ai/help/access-and-login/invite-or-login-code";
+const MISC_SALES_PATH = "/api/contact-nomic";
+
+function miscOpenExternal(url) {
+  if (!url) return;
+  try {
+    globalThis.open(url, "_blank", "noopener");
+  } catch {
+    stats().errors += 1;
+  }
+}
+
+/// The full-frame pages' observables (the wasm state's lastAction keys):
+/// the external anchors open their targets, the sign-outs publish (the
+/// WorkOS signOut has no same-origin REST equivalent — the reported
+/// missing-endpoint item), the request-access commits ride the generic
+/// invoke, and the welcome continue performs React's action sequence.
+function wireMiscObservables(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  const seen = { lastAction: "" };
+  setInterval(() => {
+    const state = readState();
+    if (!state) return;
+    const lastAction = String(state.lastAction ?? "");
+    if (!lastAction || lastAction === seen.lastAction) return;
+    seen.lastAction = lastAction;
+    const misc = state.misc ?? {};
+    const act = async (work) => {
+      try {
+        await work();
+      } catch (error) {
+        console.warn(`misc observable failed: ${error}`);
+        stats().errors += 1;
+      }
+      interactions.ack_welcome_continue?.();
+      publish(interactions);
+    };
+    if (lastAction === "welcome-open-terms") {
+      miscOpenExternal(misc.termsUrl);
+      return;
+    }
+    if (lastAction === "welcome-open-privacy") {
+      miscOpenExternal(misc.privacyUrl);
+      return;
+    }
+    if (lastAction.startsWith("welcome-continue:")) {
+      const route = lastAction.slice("welcome-continue:".length);
+      void act(async () => {
+        const actions = await loadServerActions();
+        await actions?.invoke?.("recordWelcomePoliciesAccepted", {});
+        if (route === "assistant") {
+          await actions?.invoke?.("markOnboardingCompleted", {});
+          await actions?.invoke?.("enableGettingStartedForNewUser", {});
+          interactions.close_misc_screen("welcome");
+          return;
+        }
+        // The stepper routes live in the onboarding area's screen; the
+        // hand-off publishes here and opens it when the area's branch
+        // carries the open (the cross-area contract).
+        if (typeof interactions.open_onboarding_screen === "function") {
+          interactions.open_onboarding_screen(route === "login-rules" ? 0 : 3);
+        }
+      });
+      return;
+    }
+    if (
+      lastAction === "waiting-request-access" ||
+      lastAction === "disabled-request-access"
+    ) {
+      void act(async () => {
+        const actions = await loadServerActions();
+        try {
+          await actions?.invoke?.("requestOrgAccess", {});
+          interactions.set_misc_access_requested();
+        } catch (error) {
+          const message = String(error?.message ?? error);
+          if (message.includes("already have a pending")) {
+            interactions.set_misc_access_requested();
+          } else {
+            throw error;
+          }
+        }
+      });
+      return;
+    }
+    if (lastAction === "waiting-try-again") {
+      void fetchMiscPageLane("waiting", interactions, presentComposed);
+      return;
+    }
+    if (lastAction.startsWith("waiting-admin-mailto:")) {
+      miscOpenExternal(lastAction.slice("waiting-admin-mailto:".length));
+      return;
+    }
+    if (
+      lastAction === "waiting-contact-support" ||
+      lastAction === "disabled-contact-support" ||
+      lastAction === "unauthorized-contact-support"
+    ) {
+      miscOpenExternal(MISC_SUPPORT_MAILTO);
+      return;
+    }
+    if (lastAction === "unauthorized-contact-sales") {
+      miscOpenExternal(MISC_SALES_PATH);
+      return;
+    }
+    if (
+      lastAction === "unauthorized-signout" ||
+      lastAction === "waiting-signout" ||
+      lastAction === "disabled-signout" ||
+      lastAction === "org-switch-signout"
+    ) {
+      // WorkOS signOut({ returnTo }) has no same-origin REST
+      // equivalent — the observable publishes; the host's own session
+      // endpoint is the missing-endpoint item (reported).
+      stats().signoutRequests = (stats().signoutRequests ?? 0) + 1;
+      return;
+    }
+    if (lastAction.startsWith("org-switch-login:")) {
+      const organizationId = lastAction.slice("org-switch-login:".length);
+      try {
+        globalThis.location.href = `/login?organizationId=${encodeURIComponent(organizationId)}`;
+      } catch {
+        stats().errors += 1;
+      }
+      return;
+    }
+    if (lastAction === "org-switch-accept-invite") {
+      miscOpenExternal(misc.invite?.acceptUrl);
+      return;
+    }
+    if (lastAction === "org-switch-invite-help") {
+      miscOpenExternal(MISC_INVITE_HELP_URL);
+      return;
+    }
+    if (
+      lastAction === "waiting-help-center" ||
+      lastAction === "disabled-help-center" ||
+      lastAction === "not-found-help-center"
+    ) {
+      miscOpenExternal(MISC_HELP_CENTER_URL);
+      return;
+    }
+    if (lastAction === "error-copy-details") {
+      void act(async () => {
+        const details = String(misc.details ?? "");
+        if (details && globalThis.navigator?.clipboard) {
+          await globalThis.navigator.clipboard.writeText(details);
+        }
+      });
+      return;
+    }
+    if (lastAction === "error-retry") {
+      // React's reset(): the failed lane re-runs. The shell's screen
+      // already closed onto the chat surface; the misc scan re-runs so
+      // a still-standing gate reopens it (React's re-render truth).
+      void fetchMiscPageData(interactions, presentComposed);
+      return;
+    }
+  }, 250);
 }
