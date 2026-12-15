@@ -82,7 +82,28 @@ const PLUS_OPTIONS: &[&str] = &["Upload file", "Take photo", "Add from Drive"];
 const INTEGRATIONS_OPTIONS: &[&str] = &["Integrations/MCPs", "Connect MCP", "Manage tools"];
 const MODEL_OPTIONS: &[&str] = &["Sonnet 4.5", "Opus 4.5", "Haiku 4.5"];
 const HAMBURGER_OPTIONS: &[&str] = &["New chat", "Drive", "Search chats", "Settings", "Log out"];
-const HOME_OPTIONS: &[&str] = &["Home", "Projects", "Notifications", "Workflows", "Tags"];
+const HOME_OPTIONS: &[&str] = &[
+    "Home",
+    "Projects",
+    "Notifications",
+    "Workflows",
+    "Tags",
+    "Parse",
+];
+// ── Parse parity: React's provider constants (parse-settings-provider.tsx) ──
+/// React's DEFAULT_SETTINGS.layoutModel.
+const PARSE_DEFAULT_LAYOUT_MODEL: &str = "nomic-layout-20251215";
+/// React's DEFAULT_SETTINGS.summaryWordLimit.
+const PARSE_DEFAULT_WORD_LIMIT: u32 = 100;
+/// React's LAYOUT_MODEL_OPTIONS (the admin select's rows, in order).
+const PARSE_LAYOUT_MODEL_OPTIONS: &[&str] = &[
+    "nomic-layout-1",
+    "nomic-layout-20251203",
+    "nomic-layout-20251203.1",
+    "nomic-layout-20251215",
+    "nomic-layout-20260119",
+    "docling",
+];
 const MENU_ROW_HEIGHT: f64 = 29.0;
 /// A (x, y, w, h) rect in frame coordinates.
 type Rect = (f64, f64, f64, f64);
@@ -1469,6 +1490,83 @@ pub struct AppInteractions {
     search_integrations: Vec<SearchIntegration>,
     /// The integration Select's open menu (React's SelectContent).
     search_scope_menu_open: bool,
+    // ── Parse parity: the /developer/parse playground (React is the spec;
+    // no Figma frame carries the surface — the frozen v3 snapshot's frames
+    // are the Assistant chat pages only) ────────────────────────────────────
+    /// The screen flag: the home-pill's Parse destination opens the parse
+    /// playground, which owns the main column the way the workflows
+    /// surface does (Home and a new session return to the chat surface).
+    parse_screen: bool,
+    /// The loaded document (the upload's or an example's response): the
+    /// file version id the parse/read lanes key on and the file name the
+    /// header paints. None keeps the drop zone.
+    parse_file_version_id: Option<String>,
+    parse_file_name: Option<String>,
+    /// The right panel's tab (React's 'settings' | 'result').
+    parse_tab: ParseTab,
+    /// Whether a parse is running (the SSE lane in flight).
+    parse_is_parsing: bool,
+    /// The adopted parse result (the SSE stream's chunks — the UI's block
+    /// shape; the bridge feeds apply_parse_result with the SSE event's
+    /// payload). None until a parse completes or an example/JSON lands.
+    parse_result: Option<ParseResultData>,
+    /// The parse clock: the start ms the timer ticks from and the final
+    /// elapsed ms (None while no parse ran or while it runs).
+    parse_start_ms: Option<f64>,
+    parse_elapsed_ms: Option<f64>,
+    /// Whether the loaded document came from an example (React's
+    /// isFromExample — the example flow lands on the Result tab).
+    parse_is_from_example: bool,
+    /// The result view mode (React's 'ui' | 'json' toggle).
+    parse_view_json: bool,
+    /// The admin gate (React's isAdmin): the docs-session read's
+    /// showAdminSettings flag (the page itself is gated by the same
+    /// canAccessOrgAdminSurfaces the endpoint reports).
+    parse_is_admin: bool,
+    /// The settings (React's ParseSettingsProvider defaults — the single
+    /// source of truth the request composition reads).
+    parse_figure_summary: bool,
+    parse_table_summary: bool,
+    parse_word_limit: u32,
+    parse_layout_model: &'static str,
+    /// React's three-state paddle flag: None = not set (the server
+    /// default), Some(true/false) = the explicit value.
+    parse_paddle_postprocessing: Option<bool>,
+    parse_ocr_guided_vision: bool,
+    parse_use_additional_options: bool,
+    parse_additional_options_text: String,
+    parse_additional_options_error: Option<String>,
+    /// The layout-model select's open menu (React's SelectContent).
+    parse_layout_menu_open: bool,
+    /// The settings content's scroll offset (React's overflow-auto pane;
+    /// the wheel routes through the glue's parse branch).
+    parse_settings_scroll: f64,
+    /// The results content's scroll offset (its own overflow-auto pane).
+    parse_results_scroll: f64,
+    /// The painted toast card (React's sonner toasts: the API Access
+    /// info, the copy confirmations, the JSON load results). React
+    /// auto-dismisses; the shell's card persists until the next tap
+    /// anywhere (the documented deviation).
+    parse_toast: Option<ParseToast>,
+    /// The active inline edit on the parse form (the word-limit input or
+    /// the YAML editor — the house input pattern; the composer owns the
+    /// keystrokes while it is open).
+    parse_edit: Option<ParseEdit>,
+    /// The timer tick's clock (the bridge's 100ms parse interval feeds
+    /// it; None keeps the pill at its floor).
+    parse_now_ms: Option<f64>,
+    /// The selected result block (React's selectedBlock — the chunk and
+    /// the block indices; the viewer and the results sync on it).
+    parse_selected_block: Option<(usize, usize)>,
+    /// The one-shot request trigger (the bridge's POST /api/parse): the
+    /// file version id, the composed options, the monotonic seq.
+    parse_request: Option<ParseRequestTrigger>,
+    parse_seq: u64,
+    /// The one-shot copy payload (the composed text the clipboard
+    /// receives) and its seq.
+    parse_copy: Option<(String, u64)>,
+    /// The one-shot example-load intent (the example id and its seq).
+    parse_example_request: Option<(String, u64)>,
     /// PDF viewer phase 3 (Lane A): the open document and its rendered
     /// pages (None until a file-info adopt names one).
     pdf: Option<PdfDocument>,
@@ -1544,6 +1642,22 @@ struct SearchRenameEdit {
 struct SearchIntegration {
     id: String,
     service: String,
+}
+
+/// The parse playground's right-panel tab (React's 'settings' | 'result').
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParseTab {
+    Settings,
+    Result,
+}
+
+impl ParseTab {
+    fn label(self) -> &'static str {
+        match self {
+            ParseTab::Settings => "settings",
+            ParseTab::Result => "result",
+        }
+    }
 }
 #[wasm_bindgen]
 impl AppInteractions {
@@ -2190,6 +2304,11 @@ impl AppInteractions {
         if let Some(outcome) = self.dispatch_search_tap(x, y, is_double, modifiers) {
             return outcome;
         }
+        // Parse parity: the playground's own regions answer taps while the
+        // screen owns the main column (the sidebar's controls stay live).
+        if let Some(outcome) = self.dispatch_parse_tap(x, y, is_double, modifiers) {
+            return outcome;
+        }
         // A complete miss dismisses the open search field too.
         if self.projects_search_focus {
             self.projects_search_focus = false;
@@ -2313,6 +2432,24 @@ impl AppInteractions {
             // the typing while it owns the input.
             edit.draft.push_str(&text);
             self.last_action = "pdf-edit-type".to_string();
+        } else if let Some(edit) = self.parse_edit.as_mut() {
+            // Parse parity: the parse form's edit context receives the
+            // typing while it owns the input (the value applies live —
+            // React's controlled inputs update through onChange).
+            match edit.field {
+                ParseEditField::WordLimit => {
+                    edit.draft.push_str(&text);
+                    let draft = edit.draft.clone();
+                    self.set_parse_word_limit(draft);
+                    self.last_action = "parse-edit-type:word-limit".to_string();
+                }
+                ParseEditField::Yaml => {
+                    edit.draft.push_str(&text);
+                    let draft = edit.draft.clone();
+                    self.set_parse_additional_options(draft);
+                    self.last_action = "parse-edit-type:yaml".to_string();
+                }
+            }
         } else {
             self.text.push_str(&text);
             self.last_action = "type".to_string();
@@ -2392,6 +2529,23 @@ impl AppInteractions {
         } else if let Some(edit) = self.pdf_edit.as_mut() {
             edit.draft = text;
             self.last_action = "pdf-edit-type".to_string();
+        } else if let Some(edit) = self.parse_edit.as_mut() {
+            // Parse parity: the parse form's edit context takes the hidden
+            // input's full value while it owns the input.
+            match edit.field {
+                ParseEditField::WordLimit => {
+                    edit.draft = text;
+                    let draft = edit.draft.clone();
+                    self.set_parse_word_limit(draft);
+                    self.last_action = "parse-edit-type:word-limit".to_string();
+                }
+                ParseEditField::Yaml => {
+                    edit.draft = text;
+                    let draft = edit.draft.clone();
+                    self.set_parse_additional_options(draft);
+                    self.last_action = "parse-edit-type:yaml".to_string();
+                }
+            }
         } else {
             self.text = text;
             self.last_action = "type".to_string();
@@ -2631,6 +2785,28 @@ impl AppInteractions {
         if self.pdf_edit.is_some() {
             self.commit_pdf_edit_core();
             return self.outcome(1);
+        }
+        // Parse parity: the parse form's edit contexts own Enter. The
+        // YAML editor's Enter is a NEWLINE (React's textarea rule — the
+        // editor keeps editing); the word-limit field's Enter closes the
+        // edit (the value already applied live through the controlled
+        // input's onChange rule).
+        if let Some(edit) = self.parse_edit.as_mut() {
+            match edit.field {
+                ParseEditField::Yaml => {
+                    edit.draft.push('\n');
+                    let draft = edit.draft.clone();
+                    self.set_parse_additional_options(draft);
+                    self.last_action = "parse-edit-type:yaml".to_string();
+                    return self.outcome(1);
+                }
+                ParseEditField::WordLimit => {
+                    self.parse_edit = None;
+                    self.focus = false;
+                    self.last_action = "parse-edit-close:word-limit".to_string();
+                    return self.outcome(1);
+                }
+            }
         }
         match self.submit_draft() {
             Some(value) => {
@@ -3544,6 +3720,8 @@ impl AppInteractions {
             Value::from("search-dialog")
         } else if self.pdf_edit.is_some() {
             Value::from("pdf-edit")
+        } else if self.parse_edit.is_some() {
+            Value::from("parse-edit")
         } else {
             self.focus.then_some("composer").into()
         };
@@ -4281,6 +4459,8 @@ impl AppInteractions {
                 "tags"
             } else if self.search_screen {
                 "search"
+            } else if self.parse_screen {
+                "parse"
             } else {
                 "chat"
             },
@@ -4699,6 +4879,11 @@ impl AppInteractions {
             // readable for the bridge. Keyed `searchPage` — the chat
             // search's own `searchDialog` state keeps its keys.
             "searchPage": self.search_state_json(),
+            // Parse parity: the /developer/parse playground's state (the
+            // home-pill Parse destination's surface; React is the spec).
+            // The block publishes even while the screen is closed so the
+            // one-shot intents stay readable for the bridge.
+            "parse": self.parse_state_json(),
             "geometry": self.geometry_json(&bubbles),
         });
         serde_json::to_string(&state).expect("ui state serializes")
@@ -5681,6 +5866,24 @@ impl AppInteractions {
                     continue;
                 }
             }
+            // Parse parity: the playground's main column replaces the chat
+            // surface's own chrome — the welcome headline and the composer
+            // card cluster yield while the tool is open (React's tool has
+            // neither).
+            if self.parse_screen && self.spec.name == "desktop" {
+                if Self::is_welcome(node) {
+                    continue;
+                }
+                if node_bbox(node).is_some_and(|(x, y, w, h)| {
+                    let (cx, cy, cw, ch) = self.spec.card;
+                    x >= cx - 6.0
+                        && y >= cy - 6.0
+                        && x + w <= cx + cw + 6.0
+                        && y + h <= cy + ch + 6.0
+                }) {
+                    continue;
+                }
+            }
             if self.collapsed && Self::is_sidebar_node(node, self.spec.sidebar_width) {
                 continue;
             }
@@ -5830,6 +6033,37 @@ impl AppInteractions {
             greeting_donor: None,
             session_donors: None,
             profile_donor: None,
+            parse_screen: false,
+            parse_file_version_id: None,
+            parse_file_name: None,
+            parse_tab: ParseTab::Settings,
+            parse_is_parsing: false,
+            parse_result: None,
+            parse_start_ms: None,
+            parse_elapsed_ms: None,
+            parse_is_from_example: false,
+            parse_view_json: false,
+            parse_is_admin: false,
+            parse_figure_summary: true,
+            parse_table_summary: false,
+            parse_word_limit: PARSE_DEFAULT_WORD_LIMIT,
+            parse_layout_model: PARSE_DEFAULT_LAYOUT_MODEL,
+            parse_paddle_postprocessing: None,
+            parse_ocr_guided_vision: false,
+            parse_use_additional_options: false,
+            parse_additional_options_text: String::new(),
+            parse_additional_options_error: None,
+            parse_layout_menu_open: false,
+            parse_settings_scroll: 0.0,
+            parse_results_scroll: 0.0,
+            parse_toast: None,
+            parse_edit: None,
+            parse_now_ms: None,
+            parse_selected_block: None,
+            parse_request: None,
+            parse_seq: 0,
+            parse_copy: None,
+            parse_example_request: None,
             row_menu: None,
             rename: None,
             rename_committed: None,
@@ -8468,6 +8702,16 @@ impl AppInteractions {
                 return false;
             }
         }
+        if self.parse_screen && self.spec.name == "desktop" {
+            // React's tool: the composer card cluster is not on the parse
+            // playground (the welcome and the composer yield); the card's
+            // controls stop answering taps while it is hidden. The
+            // sidebar's own affordances stay live.
+            if control.in_card && matches!(control.kind, Kind::Input | Kind::Submit | Kind::Menu(_))
+            {
+                return false;
+            }
+        }
         if control.id == "projects-search" {
             // Projects slice 4: the search input lives only while the
             // projects LIST owns its region (rows loaded, no detail).
@@ -8632,6 +8876,7 @@ impl AppInteractions {
             // opening Tags leaves the other screens.
             self.leave_workflows_screen();
             self.leave_search_screen();
+            self.leave_parse_screen();
             self.projects_screen = false;
             self.project_detail = None;
             self.project_create = None;
@@ -8657,6 +8902,43 @@ impl AppInteractions {
         if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
             self.tags_screen = false;
             self.tag_detail = None;
+        }
+        // Parse parity: the home-pill's Parse destination opens the parse
+        // playground; the destinations are exclusive (React navigates
+        // away), so opening Parse leaves every other screen.
+        if id == "home-pill" && option == "Parse" {
+            self.enter_parse_screen();
+            self.leave_workflows_screen();
+            self.leave_search_screen();
+            self.tags_screen = false;
+            self.tag_detail = None;
+            self.projects_screen = false;
+            self.project_detail = None;
+            self.project_create = None;
+            self.projects_search = String::new();
+            self.projects_search_focus = false;
+            self.drive_screen = false;
+            self.drive_nav = None;
+            self.drive_file = None;
+            self.drive_row_menu = None;
+            self.drive_rename = None;
+            self.drive_rename_committed = None;
+            self.move_picker = None;
+            self.move_root_menu = None;
+            self.move_create_committed = None;
+            self.share_panel = None;
+            self.drive_header_menu = None;
+            self.drive_create_draft = None;
+            self.drive_create_committed = None;
+            self.drive_selected.clear();
+            self.drive_last_selected_index = None;
+            self.drive_bar_confirm = None;
+        }
+        // Parse parity: the shell's Home and a new session navigate back
+        // into the chat surface, wherever the viewer was — the parse
+        // page unmounts with them (React's navigation away).
+        if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
+            self.leave_parse_screen();
         }
         self.ring = Some(menu_index);
         self.last_action = format!("menu-select:{id}:{option}");
@@ -9401,6 +9683,9 @@ impl AppInteractions {
                     self.move_root_menu = None;
                     self.move_create_committed = None;
                     self.share_panel = None;
+                    // Parse parity: a new session navigates back into the
+                    // chat surface, wherever the viewer was.
+                    self.leave_parse_screen();
                 }
                 if control.id == "drive" {
                     // Drive slice 1: the sidebar's Drive destination opens
@@ -9413,6 +9698,10 @@ impl AppInteractions {
                 if self.search_screen {
                     self.leave_search_screen();
                 }
+                // Parse parity: the sidebar's destinations are exclusive
+                // (React navigates away from /developer/parse) — every
+                // item tap leaves the parse playground.
+                self.leave_parse_screen();
             }
             Kind::Rows(pitch) => {
                 let row = ((y - control.y) / pitch).floor() as i64;
@@ -10326,6 +10615,67 @@ impl AppInteractions {
         self.workflows_show_archived = false;
         self.focus = false;
         self.caret_on = false;
+    }
+
+    /// Open the parse playground the way React mounts /developer/parse:
+    /// a fresh page state (no document, the Settings tab, the provider's
+    /// defaults), the composer unfocused (the tool has no composer). A
+    /// no-op when the screen is already open (React's same-route
+    /// navigation does not remount).
+    fn enter_parse_screen(&mut self) {
+        if self.parse_screen {
+            return;
+        }
+        self.parse_screen = true;
+        self.reset_parse_page_state();
+        self.focus = false;
+        self.caret_on = false;
+    }
+
+    /// Leave the parse playground (React's navigation away unmounts the
+    /// page — the whole client state resets). Returns whether the screen
+    /// changed.
+    fn leave_parse_screen(&mut self) -> bool {
+        if !self.parse_screen {
+            return false;
+        }
+        self.parse_screen = false;
+        self.reset_parse_page_state();
+        true
+    }
+
+    /// The parse page's fresh-mount state (React's remount rule: every
+    /// useState of the page client resets — the settings ride the
+    /// provider's mount defaults again).
+    fn reset_parse_page_state(&mut self) {
+        self.parse_file_version_id = None;
+        self.parse_file_name = None;
+        self.parse_tab = ParseTab::Settings;
+        self.parse_is_parsing = false;
+        self.parse_result = None;
+        self.parse_start_ms = None;
+        self.parse_elapsed_ms = None;
+        self.parse_is_from_example = false;
+        self.parse_view_json = false;
+        self.parse_figure_summary = true;
+        self.parse_table_summary = false;
+        self.parse_word_limit = PARSE_DEFAULT_WORD_LIMIT;
+        self.parse_layout_model = PARSE_DEFAULT_LAYOUT_MODEL;
+        self.parse_paddle_postprocessing = None;
+        self.parse_ocr_guided_vision = false;
+        self.parse_use_additional_options = false;
+        self.parse_additional_options_text = String::new();
+        self.parse_additional_options_error = None;
+        self.parse_layout_menu_open = false;
+        self.parse_settings_scroll = 0.0;
+        self.parse_results_scroll = 0.0;
+        self.parse_toast = None;
+        self.parse_edit = None;
+        self.parse_now_ms = None;
+        self.parse_selected_block = None;
+        self.parse_request = None;
+        self.parse_copy = None;
+        self.parse_example_request = None;
     }
 
     /// The portable core behind `apply_workflows_page_data` (String
@@ -11474,28 +11824,40 @@ impl AppInteractions {
     /// style (14px Switzer), measured with the runtime's layout pass
     /// when fonts are registered, else the conservative estimate.
     fn measure_width(&mut self, text: &str) -> f64 {
+        self.measure_width_at(text, PLACEHOLDER_FONT)
+    }
+
+    /// Size-aware single-line width (the parse surface paints 10-30px
+    /// text; the measurement rides the runtime's own layout pass).
+    fn measure_width_at(&mut self, text: &str, size: f64) -> f64 {
         if self.have_font && !text.is_empty() {
-            let probe = text_node(text, 0.0, 0.0, PLACEHOLDER_FONT, COLOR_TEXT, 0, None);
+            let probe = text_node(text, 0.0, 0.0, size, COLOR_TEXT, 0, None);
             if let Ok(Some(layout)) = layout_scene_node(&probe, (1.0, 1.0), &mut self.fonts) {
                 if let Some((x0, _, x1, _)) = layout.ink_box() {
                     return (x1 - x0).max(0.0);
                 }
             }
         }
-        text.chars().count() as f64 * PLACEHOLDER_FONT * 0.55
+        text.chars().count() as f64 * size * 0.55
     }
 
     /// Wrapped-line count for one display string, measured with the
     /// runtime's own layout pass when fonts are registered (so drawn text
     /// fits the emitted rects), else a conservative estimate.
     fn measure_lines(&mut self, text: &str, max_width: f64) -> usize {
+        self.measure_lines_at(text, BUBBLE_FONT, max_width)
+    }
+
+    /// Size-aware wrapped-line count (the parse surface's typed blocks
+    /// carry their own sizes).
+    fn measure_lines_at(&mut self, text: &str, size: f64, max_width: f64) -> usize {
         if self.have_font && !text.is_empty() {
-            let probe = text_node(text, 0.0, 0.0, BUBBLE_FONT, COLOR_TEXT, 0, Some(max_width));
+            let probe = text_node(text, 0.0, 0.0, size, COLOR_TEXT, 0, Some(max_width));
             if let Ok(Some(layout)) = layout_scene_node(&probe, (1.0, 1.0), &mut self.fonts) {
                 return layout.runs().len().max(1);
             }
         }
-        let est = text.chars().count() as f64 * BUBBLE_FONT * 0.55;
+        let est = text.chars().count() as f64 * size * 0.55;
         ((est / max_width).ceil() as usize).max(1)
     }
 
@@ -14496,6 +14858,11 @@ impl AppInteractions {
         // chrome, its own z-band above the overlays.
         if self.search_screen && self.spec.name == "desktop" {
             nodes.extend(self.search_overlay_nodes());
+        }
+        // Parse parity: the /developer/parse playground's main-column
+        // chrome, its own z-band above the overlays.
+        if self.parse_screen && self.spec.name == "desktop" {
+            nodes.extend(self.parse_overlay_nodes());
         }
         // Round 17: the search dialog — React's SearchChatsDialog built
         // from React's UI (no compiled modal donor): the centered card,
@@ -20655,6 +21022,469 @@ struct ParsedProjectSession {
     title: String,
     updated_at: Option<String>,
 }
+// ── Parse parity: the /developer/parse playground's state machine ───────────
+// React is the spec (apps/drive-next/src/components/parse/*): the tool loads
+// a document (the multipart upload's fileVersionId, or an example's), runs
+// POST /api/parse (the SSE stream's chunks), and renders the result as typed
+// blocks or JSON. The state machine owns the page's observable contract;
+// the bridge drives the endpoints.
+impl AppInteractions {
+    /// The parse block's published shape (the bridge's and the harnesses'
+    /// observable surface). Settings publish as their own sub-object —
+    /// React's ParseSettingsProvider is the single source of truth for
+    /// them, and the composed request options publish beside them.
+    fn parse_state_json(&mut self) -> Value {
+        json!({
+            "fileVersionId": self.parse_file_version_id,
+            "fileName": self.parse_file_name,
+            "tab": self.parse_tab.label(),
+            "isParsing": self.parse_is_parsing,
+            "elapsedMs": self.parse_elapsed_ms,
+            "isFromExample": self.parse_is_from_example,
+            "viewMode": if self.parse_view_json { "json" } else { "ui" },
+            "isAdmin": self.parse_is_admin,
+            "result": self.parse_result_json(),
+            "settings": {
+                "figureSummary": self.parse_figure_summary,
+                "tableSummary": self.parse_table_summary,
+                "summaryWordLimit": self.parse_word_limit,
+                "layoutModel": self.parse_layout_model,
+                "paddlePostprocessing": self.parse_paddle_postprocessing,
+                "ocrGuidedVision": self.parse_ocr_guided_vision,
+                "useAdditionalOptions": self.parse_use_additional_options,
+                "additionalOptions": self.parse_additional_options_text,
+                "additionalOptionsError": self.parse_additional_options_error,
+                "layoutMenuOpen": self.parse_layout_menu_open,
+            },
+            // The one-shot observables the bridge consumes (the same
+            // pattern the pdfRequest/driveNav triggers ride): the start
+            // request, the copy payload, the example load.
+            "parseRequest": match &self.parse_request {
+                Some(request) => json!({
+                    "fileVersionId": request.file_version_id,
+                    "options": request.options,
+                    "seq": request.seq,
+                }),
+                None => Value::Null,
+            },
+            "parseCopy": match &self.parse_copy {
+                Some((text, seq)) => json!({ "text": text, "seq": seq }),
+                None => Value::Null,
+            },
+            "parseExample": match &self.parse_example_request {
+                Some((example_id, seq)) => json!({ "exampleId": example_id, "seq": seq }),
+                None => Value::Null,
+            },
+            // The surface's tappable rects (the workflowsTabs geometry
+            // pattern): the harnesses and the tests tap the painted
+            // geometry, never invented coordinates.
+            "parseControls": self.parse_controls_json(),
+        })
+    }
+
+    /// The parse surface's tappable rects as the published geometry (the
+    /// same layout pass the paint and the taps share).
+    fn parse_controls_json(&mut self) -> Value {
+        if !self.parse_screen || self.spec.name != "desktop" {
+            return Value::Array(Vec::new());
+        }
+        let layout = self.parse_layout();
+        let names = |hit: &ParseHit| -> String {
+            match hit {
+                ParseHit::Tab(label) => format!("tab-{}", label.to_lowercase()),
+                ParseHit::ApiAccess => "api-access".to_string(),
+                ParseHit::Docs => "docs".to_string(),
+                ParseHit::UploadZone => "upload-zone".to_string(),
+                ParseHit::RemoveDocument => "remove-document".to_string(),
+                ParseHit::SwitchFigure => "switch-figure".to_string(),
+                ParseHit::SwitchTable => "switch-table".to_string(),
+                ParseHit::WordLimit => "word-limit".to_string(),
+                ParseHit::LayoutSelect => "layout-select".to_string(),
+                ParseHit::PaddleCheckbox => "paddle-checkbox".to_string(),
+                ParseHit::SwitchPaddle => "switch-paddle".to_string(),
+                ParseHit::SwitchOcr => "switch-ocr".to_string(),
+                ParseHit::SwitchAdditional => "switch-additional".to_string(),
+                ParseHit::YamlEditor => "yaml-editor".to_string(),
+                ParseHit::ResetDefaults => "reset-defaults".to_string(),
+                ParseHit::UploadJson => "upload-json".to_string(),
+                ParseHit::StartParse => "start-parse".to_string(),
+                ParseHit::CopyOutputs => "copy-outputs".to_string(),
+                ParseHit::ViewToggle => "view-toggle".to_string(),
+                ParseHit::ExampleCard(index) => format!("example-card-{index}"),
+                ParseHit::TryExample(index) => format!("try-example-{index}"),
+            }
+        };
+        Value::Array(
+            self.parse_hit_rects(&layout)
+                .into_iter()
+                .filter(|(_, (_, _, w, h))| *w > 0.0 && *h > 0.0)
+                .map(|(hit, (x, y, w, h))| {
+                    json!({
+                        "id": names(&hit),
+                        "x": x,
+                        "y": y,
+                        "width": w,
+                        "height": h,
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    /// The adopted parse result as the published JSON (None until a
+    /// result lands; the blocks' full shape rides so the bridge and the
+    /// harnesses read the same truth the paint renders).
+    fn parse_result_json(&mut self) -> Value {
+        match &self.parse_result {
+            Some(result) => json!({
+                "status": "completed",
+                "chunks": result
+                    .chunks
+                    .iter()
+                    .map(|chunk| {
+                        json!({
+                            "content": chunk.content,
+                            "blocks": chunk.blocks.iter().map(|block| {
+                                let mut json = json!({
+                                    "type": block.block_type,
+                                    "content": block.content,
+                                    "bbox": {
+                                        "left": block.bbox.left,
+                                        "top": block.bbox.top,
+                                        "width": block.bbox.width,
+                                        "height": block.bbox.height,
+                                        "page": block.bbox.page,
+                                    },
+                                    "confidence": block.confidence,
+                                });
+                                if let Some(summary) = &block.summary {
+                                    json["summary"] = Value::from(summary.clone());
+                                }
+                                json
+                            }).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            }),
+            None => Value::Null,
+        }
+    }
+
+    /// Adopt the loaded document (the upload's or an example's response:
+    /// the file version id + the file name). React's handleFileUploaded:
+    /// the result drops, the example flag clears, the tab returns to
+    /// Settings. Returns whether the adopted document changed.
+    pub fn apply_parse_document(&mut self, file_version_id: String, file_name: String) -> bool {
+        self.apply_parse_document_core(&file_version_id, &file_name)
+    }
+
+    fn apply_parse_document_core(&mut self, file_version_id: &str, file_name: &str) -> bool {
+        let version = file_version_id.trim().to_string();
+        let name = file_name.trim().to_string();
+        if version.is_empty() || name.is_empty() {
+            return false;
+        }
+        let changed = self.parse_file_version_id.as_deref() != Some(version.as_str())
+            || self.parse_file_name.as_deref() != Some(name.as_str());
+        self.parse_file_version_id = Some(version);
+        self.parse_file_name = Some(name);
+        self.parse_result = None;
+        self.parse_is_from_example = false;
+        self.parse_tab = ParseTab::Settings;
+        self.parse_is_parsing = false;
+        self.parse_start_ms = None;
+        self.parse_elapsed_ms = None;
+        changed
+    }
+
+    /// The native shim the tests drive (the wasm String surface).
+    pub fn apply_parse_document_native(&mut self, file_version_id: &str, file_name: &str) -> bool {
+        self.apply_parse_document_core(file_version_id, file_name)
+    }
+
+    /// Adopt the docs-session read's admin gate (React's isAdmin: the
+    /// page's own `userInfo.role === 'admin'`, reported by the same
+    /// endpoint the greeting lane already reads). An unset call keeps
+    /// the false default.
+    pub fn set_parse_admin(&mut self, admin: bool) -> bool {
+        let changed = self.parse_is_admin != admin;
+        self.parse_is_admin = admin;
+        changed
+    }
+}
+
+// ── Parse parity: the playground's paint + taps ─────────────────────────────
+// React-derived geometry (no Figma frame carries the surface — the frozen
+// v3 snapshot's frames are the Assistant chat pages only). Every constant
+// below is derived from the React source's own Tailwind classes and the
+// shadcn primitives' classes (packages/components/src/ui/{switch,checkbox,
+// button}.tsx): the developer page's DeveloperToolHeader (px-6 py-3 border-b
+// with a 32px control row), the parse page client's two-panel flex row, the
+// drop zone's copy, the settings provider's cards (p-6, max-w-2xl), and the
+// results section's tabs/action bar. Mapped onto the desktop frame's main
+// column (x 276..1896) below the compiled app strip (y 0..52 — the app
+// chrome that stays, the /workflows and /search convention).
+//
+// React tokens (apps/drive-next/src/app/globals.css, converted from the
+// oklch primitives): --warning = yellow-600, --success = teal-600,
+// --border-default = #E1E1E1, --surface-subtle = gray-200. The house's
+// existing text/muted/primary/white constants already match React's
+// foreground/muted-foreground/primary/background tokens exactly.
+const PARSE_PAGE_X: f64 = 276.0;
+const PARSE_PAGE_RIGHT: f64 = 1896.0;
+/// The compiled app strip the parse chrome starts below.
+const PARSE_HEADER_TOP: f64 = 52.0;
+/// DeveloperToolHeader: py-3 (12+12) around a 32px control row, + 1px
+/// border-b → 57.
+const PARSE_HEADER_H: f64 = 57.0;
+/// The two-panel row's top (below the header band's border).
+const PARSE_ROW_TOP: f64 = PARSE_HEADER_TOP + PARSE_HEADER_H;
+/// The left panel's header (px-4 py-3 around a 20px text line, + 1px
+/// border-b → 53).
+const PARSE_LEFT_HEADER_H: f64 = 53.0;
+/// The tabs row (px-4 pt-4 pb-2 + the 2px underline → 46).
+const PARSE_TABS_ROW_H: f64 = 46.0;
+/// The bottom action bar (px-4 py-3 around a 32px button, + 1px border-t → 57).
+const PARSE_ACTION_BAR_H: f64 = 57.0;
+/// The examples strip's heading block (px-6 pt-4 pb-2 around a 20px line).
+const PARSE_STRIP_HEADING_H: f64 = 44.0;
+/// One example card's height (p-3 + the title row + the 2-line description
+/// + the full-width Try button).
+const PARSE_EXAMPLE_CARD_H: f64 = 144.0;
+/// The examples strip's total height (heading + cards + pb-4).
+const PARSE_STRIP_H: f64 = PARSE_STRIP_HEADING_H + PARSE_EXAMPLE_CARD_H + 16.0;
+/// React's --border-default (#E1E1E1) — the parse surface's own border
+/// token (the compiled chrome's COLOR_BORDER is the compiled capture's
+/// ink; this surface paints React's token).
+const PARSE_BORDER: Rgba = Rgba(225, 225, 225, 255);
+/// React's --warning (--yellow-600, oklch 55.4% 0.121 66 → sRGB).
+const PARSE_WARNING: Rgba = Rgba(161, 98, 7, 255);
+/// React's --success (--teal-600, oklch 55.8% 0.068 169 → sRGB).
+const PARSE_SUCCESS: Rgba = Rgba(73, 129, 109, 255);
+/// React's --surface-subtle (gray-200) — the switch's unchecked track.
+const PARSE_SURFACE_SUBTLE: Rgba = Rgba(225, 225, 225, 255);
+/// The action bar's bg-muted/50 (muted teal-600@8% composited on the
+/// background, then 50% over the page).
+const PARSE_BAR_FILL: Rgba = Rgba(243, 245, 244, 255);
+/// The JSON upload panel's bg-muted/30.
+const PARSE_PANEL_MUTED: Rgba = Rgba(244, 247, 246, 255);
+/// The layout-select menu's row pitch (the house menu idiom's row height).
+const PARSE_MENU_ROW_HEIGHT: f64 = 29.0;
+/// React's DocsButton href (DEVELOPER_DOCS.parse) — published for the
+/// bridge's link-out affordance.
+const PARSE_DOCS_URL: &str = "https://docs.nomic.ai/api/parse";
+/// React's API Access toast (the button's always-same info toast).
+const PARSE_API_ACCESS_TITLE: &str = "API access requires a Nomic API key";
+const PARSE_API_ACCESS_BODY: &str =
+    "Production API access is provisioned through Nomic-issued API keys. Contact Nomic for access.";
+
+/// The parse result's UI shape (React's types.ts + use-parse-session's
+/// conversion): the chunks with only their bbox-carrying blocks.
+#[derive(Clone)]
+struct ParseResultData {
+    chunks: Vec<ParseChunkData>,
+}
+
+/// The one-shot start-parse trigger (the bridge's POST /api/parse).
+#[derive(Clone)]
+struct ParseRequestTrigger {
+    file_version_id: String,
+    options: Value,
+    seq: u64,
+}
+
+#[derive(Clone)]
+struct ParseChunkData {
+    content: String,
+    blocks: Vec<ParseBlockData>,
+}
+
+#[derive(Clone)]
+struct ParseBlockData {
+    block_type: String,
+    content: String,
+    bbox: ParseBboxData,
+    confidence: Option<f64>,
+    summary: Option<String>,
+}
+
+#[derive(Clone)]
+struct ParseBboxData {
+    left: f64,
+    top: f64,
+    width: f64,
+    height: f64,
+    page: u32,
+}
+
+/// The painted toast card (React's sonner toast: a kind, a title, a
+/// description).
+#[derive(Clone)]
+struct ParseToast {
+    kind: ParseToastKind,
+    title: String,
+    description: String,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ParseToastKind {
+    Info,
+    Success,
+}
+
+/// One example card's data (React's sampleExamples — the copy verbatim).
+struct ParseExample {
+    id: &'static str,
+    title: &'static str,
+    subtitle: &'static str,
+    tags: &'static [&'static str],
+    description: &'static str,
+}
+
+const PARSE_EXAMPLES: &[ParseExample] = &[
+    ParseExample {
+        id: "oil-gas-texas",
+        title: "Oil & Gas Permits",
+        subtitle: "Texas Permit Reports",
+        tags: &["Forms", "Tables"],
+        description:
+            "Texas oil and gas permit reports with well data, operator information, and regulatory details.",
+    },
+    ParseExample {
+        id: "scientific-paper",
+        title: "Scientific Paper",
+        subtitle: "Research Paper",
+        tags: &["Academic", "ML"],
+        description: "Scientific paper with titles, tables, figures and text.",
+    },
+    ParseExample {
+        id: "perry-trail-bid-drawings",
+        title: "Construction Bid Drawings",
+        subtitle: "Trail Extension & Boardwalk",
+        tags: &["Engineering", "Drawings"],
+        description:
+            "Architectural bid drawings for a trail extension project with footbridge, boardwalk plans, and structural details.",
+    },
+];
+
+/// The parse page's computed geometry — every rect the paint draws and the
+/// taps hit, derived from the document state (the strip's presence and the
+/// action bar's position move with it).
+struct ParseLayout {
+    row_bottom: f64,
+    mid_x: f64,
+    /// The left content region (inset-3 inside the left panel).
+    left_content: (f64, f64, f64, f64),
+    /// The right content region (below the tabs row / result header, above
+    /// the action bar).
+    right_content: (f64, f64, f64, f64),
+    action_bar_y: f64,
+    strip_shown: bool,
+}
+
+impl AppInteractions {
+    /// The page's geometry, shared by the paint and the hit tests.
+    fn parse_layout(&mut self) -> ParseLayout {
+        let height = self.spec.height;
+        // React's strip rule: it paints only when no document AND no
+        // result stands (`{!hasDocument && !hasResult && ...}`).
+        let strip_shown = self.parse_file_version_id.is_none() && self.parse_result.is_none();
+        let row_bottom = if strip_shown {
+            height - PARSE_STRIP_H
+        } else {
+            height
+        };
+        let action_bar_y = row_bottom - PARSE_ACTION_BAR_H;
+        let mid_x = PARSE_PAGE_X + (PARSE_PAGE_RIGHT - PARSE_PAGE_X) / 2.0;
+        let left_header_bottom = PARSE_ROW_TOP + PARSE_LEFT_HEADER_H;
+        let tabs_bottom = PARSE_ROW_TOP + PARSE_TABS_ROW_H;
+        let right_content_top = if self.parse_tab == ParseTab::Result {
+            // The result tab's header band (px-4 py-3 around the heading +
+            // subheading + optional timer).
+            tabs_bottom + PARSE_RESULT_HEADER_H
+        } else {
+            tabs_bottom
+        };
+        ParseLayout {
+            row_bottom,
+            mid_x,
+            left_content: (
+                PARSE_PAGE_X + PARSE_CONTENT_INSET,
+                left_header_bottom + 1.0 + PARSE_CONTENT_INSET,
+                mid_x - PARSE_PAGE_X - 2.0 * PARSE_CONTENT_INSET - 1.0,
+                row_bottom - (left_header_bottom + 1.0 + PARSE_CONTENT_INSET) - PARSE_CONTENT_INSET,
+            ),
+            right_content: (
+                mid_x + 16.0,
+                right_content_top
+                    + if self.parse_tab == ParseTab::Settings {
+                        16.0
+                    } else {
+                        0.0
+                    },
+                PARSE_PAGE_RIGHT - 16.0 - (mid_x + 16.0),
+                action_bar_y
+                    - (right_content_top
+                        + if self.parse_tab == ParseTab::Settings {
+                            16.0
+                        } else {
+                            0.0
+                        }),
+            ),
+            action_bar_y,
+            strip_shown,
+        }
+    }
+
+    /// The tab row's per-label rect (the paint and the taps share it; the
+    /// labels measure through the runtime's layout pass). Public for the
+    /// tests (they read the geometry to place their taps).
+    pub fn parse_tab_rect(&mut self, label: String) -> Option<[f64; 4]> {
+        if !self.parse_screen || self.spec.name != "desktop" {
+            return None;
+        }
+        let mut x = PARSE_PAGE_X + 16.0;
+        for candidate in ["Settings", "Result"] {
+            let width = self.measure_width(candidate) + 2.0;
+            if candidate == label {
+                return Some([x, PARSE_ROW_TOP + 16.0, width, 30.0]);
+            }
+            x += width + 24.0;
+        }
+        None
+    }
+}
+
+/// The parse page's React-derived geometry constants (the vertical metrics
+/// the settings form stacks with).
+const PARSE_CONTENT_INSET: f64 = 12.0;
+/// The result tab's header band (px-4 py-3 around the heading block).
+const PARSE_RESULT_HEADER_H: f64 = 66.0;
+/// The settings card's padding (p-6) and the content column's width
+/// (max-w-2xl = 672px).
+const PARSE_CARD_PADDING: f64 = 24.0;
+const PARSE_CARD_WIDTH: f64 = 672.0;
+/// The settings rows' vertical metrics (the label/desc line heights and
+/// the space-y gaps).
+const PARSE_LABEL_LINE: f64 = 20.0;
+const PARSE_SMALL_LINE: f64 = 16.0;
+const PARSE_ROW_GAP: f64 = 16.0;
+/// The switches' geometry (shadcn default size: h-6 w-11, the 20px thumb).
+const PARSE_SWITCH_W: f64 = 44.0;
+const PARSE_SWITCH_H: f64 = 24.0;
+/// The checkbox's geometry (size-4, rounded-control).
+const PARSE_CHECKBOX_SIZE: f64 = 16.0;
+/// The input/select trigger's height (shadcn h-9).
+const PARSE_INPUT_H: f64 = 36.0;
+/// The button heights (shadcn default h-8; the h-7 overrides on the
+/// tab row's small buttons).
+const PARSE_BUTTON_H: f64 = 32.0;
+const PARSE_SMALL_BUTTON_H: f64 = 28.0;
+/// The word-limit input's width (w-24).
+const PARSE_WORD_INPUT_W: f64 = 96.0;
+/// The YAML editor's height (min-h-32).
+const PARSE_YAML_H: f64 = 128.0;
+
 // ── Projects slice 4: the list's search filter ──────────────────────────────
 // React's /projects search matches a project's name OR its project number,
 // case-insensitively; the matched rows are the table's visible ones.
@@ -20960,4 +21790,2634 @@ fn parse_workflows_page_data(json: &str) -> Result<Vec<ParsedWorkflow>, String> 
         });
     }
     Ok(workflows)
+}
+
+// ── Parse parity: the playground's hit targets, paint, and taps ─────────────
+// The paint and the hit tests share one layout pass (the pdf pane's
+// pattern): the layout builder computes every rect the React-derived
+// geometry names; the paint emits it, the taps read it. The settings
+// content and the results content scroll (React's overflow-auto panes);
+// the scroll offsets translate both.
+
+/// One tappable target on the parse surface.
+#[derive(Clone, PartialEq)]
+enum ParseHit {
+    Tab(&'static str),
+    ApiAccess,
+    Docs,
+    UploadZone,
+    RemoveDocument,
+    SwitchFigure,
+    SwitchTable,
+    WordLimit,
+    LayoutSelect,
+    PaddleCheckbox,
+    SwitchPaddle,
+    SwitchOcr,
+    SwitchAdditional,
+    YamlEditor,
+    ResetDefaults,
+    UploadJson,
+    StartParse,
+    CopyOutputs,
+    ViewToggle,
+    ExampleCard(usize),
+    TryExample(usize),
+}
+
+/// The parse page's settings stack's computed boxes (the scrolled
+/// content's geometry).
+struct ParseSettingsLayout {
+    vision_card: (f64, f64, f64, f64),
+    switch_figure: (f64, f64, f64, f64),
+    switch_table: (f64, f64, f64, f64),
+    word_input: (f64, f64, f64, f64),
+    admin_card: Option<(f64, f64, f64, f64)>,
+    layout_select: Option<(f64, f64, f64, f64)>,
+    paddle_checkbox: Option<(f64, f64, f64, f64)>,
+    switch_paddle: Option<(f64, f64, f64, f64)>,
+    switch_ocr: Option<(f64, f64, f64, f64)>,
+    switch_additional: Option<(f64, f64, f64, f64)>,
+    yaml_box: Option<(f64, f64, f64, f64)>,
+    reset_button: (f64, f64, f64, f64),
+    json_panel: Option<(f64, f64, f64, f64)>,
+    upload_json_button: Option<(f64, f64, f64, f64)>,
+}
+
+impl AppInteractions {
+    /// The settings form's stack (the shared layout pass). Returns the
+    /// card boxes and every control rect, with the scroll offset applied.
+    fn parse_settings_stack(&mut self, content: (f64, f64, f64, f64)) -> ParseSettingsLayout {
+        let (cx, cy, cw, _ch) = content;
+        let card_w = PARSE_CARD_WIDTH.min(cw);
+        let card_x = cx;
+        let mut y = cy;
+        let scroll = self.parse_settings_scroll;
+        // The scroll offset lifts the stack; rects record the SHIFTED
+        // positions (what the paint draws and the taps hit).
+        let shift = |y: f64| y - scroll;
+        // ── the Vision Summary Options card ──
+        let vision_top = shift(y);
+        let inner_x = card_x + PARSE_CARD_PADDING;
+        let title_y = vision_top + PARSE_CARD_PADDING;
+        let desc_y = title_y + PARSE_LABEL_LINE + 4.0;
+        let row1_top = desc_y + PARSE_SMALL_LINE + PARSE_ROW_GAP;
+        let switch_w = PARSE_SWITCH_W;
+        let switch_figure = (
+            inner_x + 672.0 - 2.0 * PARSE_CARD_PADDING - switch_w,
+            row1_top + (PARSE_LABEL_LINE + 4.0 + PARSE_SMALL_LINE - PARSE_SWITCH_H) / 2.0,
+            switch_w,
+            PARSE_SWITCH_H,
+        );
+        let row2_top = row1_top + PARSE_LABEL_LINE + 4.0 + PARSE_SMALL_LINE + PARSE_ROW_GAP;
+        let switch_table = (switch_figure.0, row2_top + 8.0, switch_w, PARSE_SWITCH_H);
+        let word_label_y =
+            row2_top + PARSE_LABEL_LINE + 4.0 + PARSE_SMALL_LINE + PARSE_ROW_GAP + 8.0;
+        let word_input = (
+            inner_x,
+            word_label_y + PARSE_LABEL_LINE + 8.0,
+            PARSE_WORD_INPUT_W,
+            PARSE_INPUT_H,
+        );
+        let help_y = word_input.1 + PARSE_INPUT_H + 8.0;
+        let vision_bottom = help_y + PARSE_SMALL_LINE + PARSE_CARD_PADDING;
+        let vision_card = (card_x, vision_top, card_w, vision_bottom - vision_top);
+        y = vision_bottom + PARSE_ROW_GAP;
+
+        // ── the admin cards (the flag gates them) ──
+        let mut admin_card = None;
+        let mut layout_select = None;
+        let mut paddle_checkbox = None;
+        let mut switch_paddle = None;
+        let mut switch_ocr = None;
+        let mut switch_additional = None;
+        let mut yaml_box = None;
+        if self.parse_is_admin {
+            let admin_top = shift(y);
+            let ay = admin_top + PARSE_CARD_PADDING;
+            // The header block + its border.
+            let after_header = ay + PARSE_LABEL_LINE + 4.0 + PARSE_SMALL_LINE + 8.0 + 1.0;
+            // Layout Detection Model (label + select + help).
+            let label_y = after_header + PARSE_ROW_GAP;
+            let select_y = label_y + PARSE_LABEL_LINE + 8.0;
+            let select = (
+                inner_x,
+                select_y,
+                672.0 - 2.0 * PARSE_CARD_PADDING,
+                PARSE_INPUT_H,
+            );
+            layout_select = Some(select);
+            let help_y = select_y + PARSE_INPUT_H + 8.0;
+            // Paddle row (only for the nomic-layout-* models).
+            let paddle_y = help_y + PARSE_SMALL_LINE + PARSE_ROW_GAP;
+            let mut after_paddle = paddle_y;
+            if self.parse_layout_model.starts_with("nomic-layout-") {
+                paddle_checkbox = Some((
+                    inner_x,
+                    paddle_y + 12.0,
+                    PARSE_CHECKBOX_SIZE,
+                    PARSE_CHECKBOX_SIZE,
+                ));
+                switch_paddle = Some((
+                    select.0 + select.2 - switch_w,
+                    paddle_y + 8.0,
+                    switch_w,
+                    PARSE_SWITCH_H,
+                ));
+                after_paddle = paddle_y + PARSE_LABEL_LINE + 4.0 + PARSE_SMALL_LINE;
+            }
+            // OCR-Guided Vision row.
+            let ocr_y = after_paddle + PARSE_ROW_GAP;
+            switch_ocr = Some((
+                select.0 + select.2 - switch_w,
+                ocr_y + 8.0,
+                switch_w,
+                PARSE_SWITCH_H,
+            ));
+            // Additional Experimental Options + its YAML editor.
+            let additional_y = ocr_y + PARSE_LABEL_LINE + 4.0 + PARSE_SMALL_LINE + PARSE_ROW_GAP;
+            switch_additional = Some((
+                select.0 + select.2 - switch_w,
+                additional_y + 2.0,
+                switch_w,
+                PARSE_SWITCH_H,
+            ));
+            let mut admin_bottom = additional_y + PARSE_LABEL_LINE + 4.0 + PARSE_SMALL_LINE;
+            if self.parse_use_additional_options {
+                let yaml_label_y = admin_bottom + 8.0;
+                let yaml_y = yaml_label_y + PARSE_SMALL_LINE + 8.0;
+                yaml_box = Some((inner_x, yaml_y, select.2, PARSE_YAML_H));
+                admin_bottom = yaml_y + PARSE_YAML_H + 8.0 + PARSE_SMALL_LINE;
+            }
+            admin_bottom += PARSE_CARD_PADDING;
+            admin_card = Some((card_x, admin_top, card_w, admin_bottom - admin_top));
+            y = admin_bottom + PARSE_ROW_GAP;
+        }
+
+        // ── the Reset to Defaults row ──
+        let at_defaults = self.parse_settings_at_defaults();
+        let reset_y = shift(y);
+        let reset_w =
+            self.measure_width("Reset to Defaults") + 16.0 + (if at_defaults { 0.0 } else { 20.0 });
+        let reset_button = (card_x + card_w - reset_w, reset_y, reset_w, PARSE_BUTTON_H);
+        y += PARSE_BUTTON_H + PARSE_ROW_GAP;
+
+        // ── the admin JSON panel ──
+        let mut json_panel = None;
+        let mut upload_json_button = None;
+        if self.parse_is_admin {
+            let panel_top = shift(y);
+            let py = panel_top + PARSE_CARD_PADDING;
+            let title_y = py;
+            let desc_y = title_y + PARSE_LABEL_LINE + 4.0;
+            let button_y = desc_y + PARSE_SMALL_LINE + 12.0;
+            let button_w = self.measure_width_at("Upload JSON", 12.0) + 16.0 + 16.0 + 20.0;
+            upload_json_button = Some((inner_x, button_y, button_w, PARSE_BUTTON_H));
+            let panel_bottom = button_y + PARSE_BUTTON_H + PARSE_CARD_PADDING;
+            json_panel = Some((card_x, panel_top, card_w, panel_bottom - panel_top));
+        }
+
+        ParseSettingsLayout {
+            vision_card,
+            switch_figure,
+            switch_table,
+            word_input,
+            admin_card,
+            layout_select,
+            paddle_checkbox,
+            switch_paddle,
+            switch_ocr,
+            switch_additional,
+            yaml_box,
+            reset_button,
+            json_panel,
+            upload_json_button,
+        }
+    }
+
+    /// React's isAtDefaults (the reset button's disabled rule).
+    fn parse_settings_at_defaults(&self) -> bool {
+        self.parse_figure_summary
+            && !self.parse_table_summary
+            && self.parse_word_limit == PARSE_DEFAULT_WORD_LIMIT
+            && self.parse_layout_model == PARSE_DEFAULT_LAYOUT_MODEL
+            && self.parse_paddle_postprocessing.is_none()
+            && !self.parse_ocr_guided_vision
+            && !self.parse_use_additional_options
+            && self.parse_additional_options_text.is_empty()
+    }
+}
+
+// ── Parse parity: the paint ──────────────────────────────────────────────────
+impl AppInteractions {
+    /// The parse playground's overlay paint (the React-derived chrome over
+    /// the compiled desktop frame's main column).
+    fn parse_overlay_nodes(&mut self) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = Z_OVERLAY + 400;
+        let layout = self.parse_layout();
+
+        // ── the header band (DeveloperToolHeader) ──
+        nodes.push(rounded(
+            PARSE_PAGE_X,
+            PARSE_HEADER_TOP,
+            PARSE_PAGE_RIGHT - PARSE_PAGE_X,
+            PARSE_HEADER_H - 1.0,
+            0.0,
+            COLOR_WHITE,
+            Rgba::TRANSPARENT,
+            0.0,
+            z,
+        ));
+        nodes.push(rounded(
+            PARSE_PAGE_X,
+            PARSE_ROW_TOP - 1.0,
+            PARSE_PAGE_RIGHT - PARSE_PAGE_X,
+            1.0,
+            0.0,
+            PARSE_BORDER,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        nodes.push(text_node_weighted(
+            "Parse",
+            PARSE_PAGE_X + 24.0,
+            PARSE_HEADER_TOP + 16.0,
+            16.0,
+            COLOR_TEXT,
+            z + 2,
+            None,
+            600,
+        ));
+        // The description truncates before the right group (React's
+        // min-w-0 truncate in the flex-1 title group).
+        let docs_x = PARSE_PAGE_RIGHT - 24.0 - PARSE_DOCS_W;
+        nodes.push(text_node(
+            "Turn PDFs and images into structured, citable chunks. Try a document, then call the same settings from the API.",
+            PARSE_PAGE_X + 24.0 + self.measure_width_at("Parse", 16.0) + 12.0,
+            PARSE_HEADER_TOP + 18.0,
+            14.0,
+            COLOR_MUTED,
+            z + 2,
+            Some(docs_x - PARSE_PAGE_X - 24.0 - self.measure_width_at("Parse", 16.0) - 12.0 - 12.0),
+        ));
+        // The Docs button (outline sm: h-8, radius 8, border, 14px label
+        // + the book/arrow glyphs as the interim shape marks).
+        nodes.push(rounded(
+            docs_x,
+            PARSE_HEADER_TOP + 12.0,
+            PARSE_DOCS_W,
+            PARSE_BUTTON_H,
+            8.0,
+            COLOR_WHITE,
+            PARSE_BORDER,
+            1.0,
+            z + 2,
+        ));
+        nodes.push(centered_text(
+            "Docs",
+            docs_x,
+            PARSE_HEADER_TOP + 12.0,
+            PARSE_DOCS_W,
+            PARSE_BUTTON_H,
+            14.0,
+            COLOR_TEXT,
+            z + 3,
+        ));
+
+        // ── the two-panel row ──
+        // The left panel's surface + its right border (React's border-r).
+        nodes.push(rounded(
+            PARSE_PAGE_X,
+            PARSE_ROW_TOP,
+            layout.mid_x - PARSE_PAGE_X,
+            layout.row_bottom - PARSE_ROW_TOP,
+            0.0,
+            COLOR_WHITE,
+            Rgba::TRANSPARENT,
+            0.0,
+            z,
+        ));
+        nodes.push(rounded(
+            layout.mid_x,
+            PARSE_ROW_TOP,
+            1.0,
+            layout.row_bottom - PARSE_ROW_TOP,
+            0.0,
+            PARSE_BORDER,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        // The right panel's surface.
+        nodes.push(rounded(
+            layout.mid_x + 1.0,
+            PARSE_ROW_TOP,
+            PARSE_PAGE_RIGHT - layout.mid_x - 1.0,
+            layout.row_bottom - PARSE_ROW_TOP,
+            0.0,
+            COLOR_WHITE,
+            Rgba::TRANSPARENT,
+            0.0,
+            z,
+        ));
+
+        // ── the left panel's header ──
+        nodes.push(rounded(
+            PARSE_PAGE_X,
+            PARSE_ROW_TOP,
+            layout.mid_x - PARSE_PAGE_X,
+            PARSE_LEFT_HEADER_H - 1.0,
+            0.0,
+            COLOR_WHITE,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 2,
+        ));
+        nodes.push(rounded(
+            PARSE_PAGE_X,
+            PARSE_ROW_TOP + PARSE_LEFT_HEADER_H,
+            layout.mid_x - PARSE_PAGE_X,
+            1.0,
+            0.0,
+            PARSE_BORDER,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 2,
+        ));
+        let has_document = self.parse_file_version_id.is_some();
+        if let Some(name) = &self.parse_file_name {
+            nodes.push(text_node(
+                name,
+                PARSE_PAGE_X + 16.0,
+                PARSE_ROW_TOP + 16.0,
+                14.0,
+                COLOR_TEXT,
+                z + 3,
+                Some(layout.mid_x - PARSE_PAGE_X - 16.0 - 16.0 - 28.0 - 8.0),
+            ));
+            // The clear affordance (React's trash icon button): the
+            // interim labeled control (the icon lane owns the glyph).
+            nodes.push(rounded(
+                layout.mid_x - 16.0 - 28.0,
+                PARSE_ROW_TOP + 12.0,
+                28.0,
+                28.0,
+                6.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 3,
+            ));
+            nodes.push(centered_text(
+                "Remove document",
+                layout.mid_x - 16.0 - 28.0,
+                PARSE_ROW_TOP + 12.0,
+                28.0,
+                28.0,
+                8.0,
+                COLOR_MUTED,
+                z + 4,
+            ));
+        } else {
+            nodes.push(text_node(
+                "Upload a document to try Nomic Parse",
+                PARSE_PAGE_X + 16.0,
+                PARSE_ROW_TOP + 16.0,
+                14.0,
+                COLOR_MUTED,
+                z + 3,
+                None,
+            ));
+        }
+
+        // ── the left panel's content (the drop zone, or the viewer once
+        // the pages lane lands) ──
+        let (lx, ly, lw, lh) = layout.left_content;
+        if !has_document {
+            // React's ParseDropZone: the dashed rounded card filling the
+            // inset region; the copy verbatim. The dashed stroke paints
+            // as a solid 2px hairline in the shell's border color (the
+            // dash pattern rides the paint layer's shape vocabulary).
+            nodes.push(rounded(
+                lx,
+                ly,
+                lw,
+                lh,
+                8.0,
+                COLOR_WHITE,
+                PARSE_BORDER,
+                2.0,
+                z + 2,
+            ));
+            nodes.push(centered_text(
+                "Drop a file here, or click to browse",
+                lx,
+                ly + lh / 2.0 - 34.0,
+                lw,
+                28.0,
+                18.0,
+                COLOR_TEXT,
+                z + 3,
+            ));
+            nodes.push(centered_text(
+                "Supports PDF, PNG, JPG, WebP, and TIFF (max 50MB)",
+                lx,
+                ly + lh / 2.0 + 6.0,
+                lw,
+                22.0,
+                14.0,
+                COLOR_MUTED,
+                z + 3,
+            ));
+        }
+
+        // ── the right panel's tab row ──
+        let settings_active = self.parse_tab == ParseTab::Settings;
+        for label in ["Settings", "Result"] {
+            if let Some(rect) = self.parse_tab_rect(label.to_string()) {
+                let active = (label == "Settings") == settings_active;
+                nodes.push(text_node_weighted(
+                    label,
+                    rect[0],
+                    rect[1],
+                    14.0,
+                    if active { COLOR_TEXT } else { COLOR_MUTED },
+                    z + 3,
+                    None,
+                    500,
+                ));
+                if active {
+                    nodes.push(rounded(
+                        rect[0],
+                        rect[1] + 28.0,
+                        rect[2],
+                        2.0,
+                        0.0,
+                        COLOR_TEXT,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        z + 3,
+                    ));
+                }
+            }
+        }
+        // The API Access button (outline, h-7 px-2.5, 12px label + the
+        // book glyph's interim mark).
+        let api_x = PARSE_PAGE_RIGHT - 16.0 - PARSE_API_W;
+        nodes.push(rounded(
+            api_x,
+            PARSE_ROW_TOP + 16.0,
+            PARSE_API_W,
+            PARSE_SMALL_BUTTON_H,
+            8.0,
+            COLOR_WHITE,
+            PARSE_BORDER,
+            1.0,
+            z + 3,
+        ));
+        nodes.push(centered_text(
+            "API Access",
+            api_x,
+            PARSE_ROW_TOP + 16.0,
+            PARSE_API_W,
+            PARSE_SMALL_BUTTON_H,
+            12.0,
+            COLOR_TEXT,
+            z + 4,
+        ));
+
+        // ── the tab bodies ──
+        if settings_active {
+            self.paint_parse_settings(&mut nodes, &layout, z);
+        } else {
+            self.paint_parse_result_states(&mut nodes, &layout, z);
+        }
+
+        // ── the bottom action bar ──
+        nodes.push(rounded(
+            layout.mid_x + 1.0,
+            layout.action_bar_y,
+            PARSE_PAGE_RIGHT - layout.mid_x - 1.0,
+            PARSE_ACTION_BAR_H - 1.0,
+            0.0,
+            PARSE_BAR_FILL,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 4,
+        ));
+        nodes.push(rounded(
+            layout.mid_x + 1.0,
+            layout.action_bar_y,
+            PARSE_PAGE_RIGHT - layout.mid_x - 1.0,
+            1.0,
+            0.0,
+            PARSE_BORDER,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 5,
+        ));
+        // The Start Parse button: React's default variant (primary) —
+        // destructive + "Stop Parse" while a parse runs; disabled
+        // (React's disabled tokens) without a document.
+        let enabled = has_document;
+        let (fill, label) = if self.parse_is_parsing {
+            (COLOR_DESTRUCTIVE, "Stop Parse")
+        } else {
+            (COLOR_PRIMARY, "Start Parse")
+        };
+        let paint_fill = if enabled || self.parse_is_parsing {
+            fill
+        } else {
+            Rgba(243, 243, 240, 255)
+        };
+        let label_color = if enabled || self.parse_is_parsing {
+            COLOR_WHITE
+        } else {
+            Rgba(163, 163, 154, 255)
+        };
+        let (bx, by, bw, bh) = parse_start_button_rect(layout.action_bar_y, self.parse_is_parsing);
+        nodes.push(rounded(
+            bx,
+            by,
+            bw,
+            bh,
+            8.0,
+            paint_fill,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 5,
+        ));
+        nodes.push(centered_text(
+            label,
+            bx,
+            by,
+            bw,
+            bh,
+            14.0,
+            label_color,
+            z + 6,
+        ));
+
+        // ── the examples strip (no document, no result) ──
+        if layout.strip_shown {
+            nodes.push(rounded(
+                PARSE_PAGE_X,
+                layout.row_bottom,
+                PARSE_PAGE_RIGHT - PARSE_PAGE_X,
+                1.0,
+                0.0,
+                PARSE_BORDER,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 5,
+            ));
+            nodes.push(centered_text(
+                "Explore existing examples",
+                PARSE_PAGE_X,
+                layout.row_bottom + 16.0,
+                PARSE_PAGE_RIGHT - PARSE_PAGE_X,
+                20.0,
+                14.0,
+                COLOR_MUTED,
+                z + 5,
+            ));
+            for (index, example) in PARSE_EXAMPLES.iter().enumerate() {
+                let (cx, cy, cw, ch) =
+                    parse_example_card_rect(index, layout.row_bottom + PARSE_STRIP_HEADING_H);
+                nodes.push(rounded(
+                    cx,
+                    cy,
+                    cw,
+                    ch,
+                    8.0,
+                    COLOR_WHITE,
+                    PARSE_BORDER,
+                    1.0,
+                    z + 5,
+                ));
+                // The icon slot's interim mark (the phosphor glyph's
+                // outline slot): a small muted square outline.
+                nodes.push(rounded(
+                    cx + 12.0,
+                    cy + 12.0,
+                    20.0,
+                    20.0,
+                    4.0,
+                    Rgba::TRANSPARENT,
+                    COLOR_MUTED,
+                    1.0,
+                    z + 6,
+                ));
+                nodes.push(text_node_weighted(
+                    example.title,
+                    cx + 12.0 + 20.0 + 8.0,
+                    cy + 12.0,
+                    14.0,
+                    COLOR_TEXT,
+                    z + 6,
+                    Some(cw - 12.0 - 28.0 - 8.0 - 90.0),
+                    600,
+                ));
+                nodes.push(text_node(
+                    example.subtitle,
+                    cx + 12.0 + 20.0 + 8.0,
+                    cy + 12.0 + 20.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z + 6,
+                    Some(cw - 12.0 - 28.0 - 8.0 - 90.0),
+                ));
+                // The tags (the right-aligned badges).
+                let mut tag_right = cx + cw - 12.0;
+                for tag in example.tags {
+                    let tag_w = self.measure_width_at(tag, 12.0) + 12.0;
+                    tag_right -= tag_w;
+                    nodes.push(rounded(
+                        tag_right,
+                        cy + 12.0,
+                        tag_w,
+                        18.0,
+                        4.0,
+                        Rgba(244, 246, 245, 255),
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        z + 6,
+                    ));
+                    nodes.push(centered_text(
+                        tag,
+                        tag_right,
+                        cy + 12.0,
+                        tag_w,
+                        18.0,
+                        12.0,
+                        COLOR_MUTED,
+                        z + 7,
+                    ));
+                    tag_right -= 4.0;
+                }
+                // The description (line-clamp-2: two lines).
+                nodes.push(text_node(
+                    example.description,
+                    cx + 12.0,
+                    cy + 58.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z + 6,
+                    Some(cw - 24.0),
+                ));
+                // The Try button (outline sm, full width).
+                nodes.push(rounded(
+                    cx + 12.0,
+                    cy + ch - 12.0 - 32.0,
+                    cw - 24.0,
+                    32.0,
+                    8.0,
+                    COLOR_WHITE,
+                    PARSE_BORDER,
+                    1.0,
+                    z + 6,
+                ));
+                nodes.push(centered_text(
+                    "Try this example",
+                    cx + 12.0,
+                    cy + ch - 12.0 - 32.0,
+                    cw - 24.0,
+                    32.0,
+                    12.0,
+                    COLOR_TEXT,
+                    z + 7,
+                ));
+            }
+        }
+
+        // ── the toast card (React's sonner toasts) ──
+        if let Some(toast) = &self.parse_toast {
+            let (tx, ty, tw, th) = parse_toast_rect(self.spec.height);
+            let accent = match toast.kind {
+                ParseToastKind::Info => COLOR_PRIMARY,
+                ParseToastKind::Success => PARSE_SUCCESS,
+            };
+            nodes.push(rounded(
+                tx,
+                ty,
+                tw,
+                th,
+                10.0,
+                COLOR_WHITE,
+                PARSE_BORDER,
+                1.0,
+                z + 60,
+            ));
+            nodes.push(rounded(
+                tx,
+                ty,
+                3.0,
+                th,
+                0.0,
+                accent,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 61,
+            ));
+            nodes.push(text_node_weighted(
+                &toast.title,
+                tx + 14.0,
+                ty + 12.0,
+                13.0,
+                COLOR_TEXT,
+                z + 62,
+                Some(tw - 28.0),
+                500,
+            ));
+            nodes.push(text_node(
+                &toast.description,
+                tx + 14.0,
+                ty + 12.0 + 18.0,
+                12.0,
+                COLOR_MUTED,
+                z + 62,
+                Some(tw - 28.0),
+            ));
+        }
+        nodes
+    }
+
+    /// The settings tab's paint (the scrolled content).
+    fn paint_parse_settings(&mut self, nodes: &mut Vec<SceneNode>, layout: &ParseLayout, z: i64) {
+        if self.parse_file_version_id.is_none() {
+            // React's empty state (no document: the prompt to upload).
+            let (cx, cy, cw, ch) = layout.right_content;
+            nodes.push(centered_text(
+                "Upload a document to configure parse settings",
+                cx,
+                cy + ch / 2.0 - 30.0,
+                cw,
+                20.0,
+                14.0,
+                COLOR_MUTED,
+                z + 8,
+            ));
+            nodes.push(centered_text(
+                "You can adjust settings before starting the parse process",
+                cx,
+                cy + ch / 2.0 + 2.0,
+                cw,
+                20.0,
+                14.0,
+                Rgba(163, 163, 154, 179),
+                z + 8,
+            ));
+            return;
+        }
+        let content = layout.right_content;
+        let stack = self.parse_settings_stack(content);
+        let (cx, cy, cw, ch) = content;
+        // The content pane clips nothing in the shell's shape vocabulary —
+        // the scroll keeps the stack inside the pane; a scroll past the
+        // stack's end clamps (the glue's wheel routes here).
+        nodes.push(rounded(
+            cx,
+            cy,
+            cw,
+            ch,
+            0.0,
+            COLOR_WHITE,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 5,
+        ));
+
+        // The Vision Summary Options card.
+        let (vx, vy, vw, vh) = stack.vision_card;
+        nodes.push(rounded(
+            vx,
+            vy,
+            vw,
+            vh,
+            8.0,
+            COLOR_WHITE,
+            PARSE_BORDER,
+            1.0,
+            z + 6,
+        ));
+        let inner_x = vx + PARSE_CARD_PADDING;
+        let title_y = vy + PARSE_CARD_PADDING;
+        nodes.push(text_node_weighted(
+            "Vision Summary Options",
+            inner_x,
+            title_y,
+            16.0,
+            COLOR_TEXT,
+            z + 7,
+            None,
+            500,
+        ));
+        nodes.push(text_node(
+            "Configure AI-powered summaries for figures and tables",
+            inner_x,
+            title_y + PARSE_LABEL_LINE + 4.0,
+            14.0,
+            COLOR_MUTED,
+            z + 7,
+            None,
+        ));
+        // The Figure Summaries row.
+        let row1_top = title_y + PARSE_LABEL_LINE + 4.0 + PARSE_SMALL_LINE + PARSE_ROW_GAP;
+        nodes.push(text_node(
+            "Figure Summaries",
+            inner_x,
+            row1_top,
+            14.0,
+            COLOR_TEXT,
+            z + 7,
+            None,
+        ));
+        nodes.push(text_node(
+            "Generate summaries for figures and charts",
+            inner_x,
+            row1_top + PARSE_LABEL_LINE + 4.0,
+            12.0,
+            COLOR_MUTED,
+            z + 7,
+            None,
+        ));
+        self.paint_switch(nodes, stack.switch_figure, self.parse_figure_summary, z + 7);
+        // The Table Summaries row.
+        let row2_top = row1_top + PARSE_LABEL_LINE + 4.0 + PARSE_SMALL_LINE + PARSE_ROW_GAP;
+        nodes.push(text_node(
+            "Table Summaries",
+            inner_x,
+            row2_top,
+            14.0,
+            COLOR_TEXT,
+            z + 7,
+            None,
+        ));
+        nodes.push(text_node(
+            "Generate summaries for tables",
+            inner_x,
+            row2_top + PARSE_LABEL_LINE + 4.0,
+            12.0,
+            COLOR_MUTED,
+            z + 7,
+            None,
+        ));
+        self.paint_switch(nodes, stack.switch_table, self.parse_table_summary, z + 7);
+        // The Summary Word Limit row.
+        let word_label_y =
+            row2_top + PARSE_LABEL_LINE + 4.0 + PARSE_SMALL_LINE + PARSE_ROW_GAP + 8.0;
+        nodes.push(text_node(
+            "Summary Word Limit",
+            inner_x,
+            word_label_y,
+            14.0,
+            COLOR_TEXT,
+            z + 7,
+            None,
+        ));
+        let (ix_, iy_, iw_, ih_) = stack.word_input;
+        nodes.push(rounded(
+            ix_,
+            iy_,
+            iw_,
+            ih_,
+            8.0,
+            COLOR_WHITE,
+            PARSE_BORDER,
+            1.0,
+            z + 7,
+        ));
+        let editing = self
+            .parse_edit
+            .as_ref()
+            .is_some_and(|edit| edit.field == ParseEditField::WordLimit);
+        let limit_text = if editing {
+            self.parse_edit
+                .as_ref()
+                .expect("checked above")
+                .draft
+                .clone()
+        } else {
+            self.parse_word_limit.to_string()
+        };
+        nodes.push(text_node(
+            &limit_text,
+            ix_ + 12.0,
+            iy_ + (PARSE_INPUT_H - 20.0) / 2.0,
+            14.0,
+            COLOR_TEXT,
+            z + 8,
+            Some(iw_ - 24.0),
+        ));
+        if editing && self.caret_on {
+            let draft_w = self.measure_width_at(&limit_text, 14.0);
+            nodes.push(rounded(
+                ix_ + 12.0 + draft_w + 1.0,
+                iy_ + (PARSE_INPUT_H - 14.0) / 2.0,
+                1.0,
+                14.0,
+                0.0,
+                COLOR_TEXT,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 9,
+            ));
+        }
+        nodes.push(text_node(
+            "words",
+            ix_ + iw_ + 12.0,
+            iy_ + (PARSE_INPUT_H - 20.0) / 2.0,
+            14.0,
+            COLOR_MUTED,
+            z + 8,
+            None,
+        ));
+        nodes.push(text_node(
+            "Maximum words per summary (10-100)",
+            inner_x,
+            iy_ + PARSE_INPUT_H + 8.0,
+            12.0,
+            COLOR_MUTED,
+            z + 7,
+            None,
+        ));
+
+        // The admin cards.
+        if let Some(admin) = stack.admin_card {
+            let (ax, ay, aw, ah) = admin;
+            nodes.push(rounded(
+                ax,
+                ay,
+                aw,
+                ah,
+                8.0,
+                COLOR_WHITE,
+                PARSE_BORDER,
+                1.0,
+                z + 6,
+            ));
+            let inner_x = ax + PARSE_CARD_PADDING;
+            let y = ay + PARSE_CARD_PADDING;
+            nodes.push(text_node_weighted(
+                "Internal Options",
+                inner_x,
+                y,
+                14.0,
+                COLOR_TEXT,
+                z + 7,
+                None,
+                500,
+            ));
+            nodes.push(text_node(
+                "For internal evaluation purposes.",
+                inner_x,
+                y + PARSE_LABEL_LINE + 4.0,
+                12.0,
+                COLOR_MUTED,
+                z + 7,
+                None,
+            ));
+            let header_bottom = y + PARSE_LABEL_LINE + 4.0 + PARSE_SMALL_LINE + 8.0;
+            nodes.push(rounded(
+                inner_x,
+                header_bottom,
+                aw - 2.0 * PARSE_CARD_PADDING,
+                1.0,
+                0.0,
+                PARSE_BORDER,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 7,
+            ));
+            // The Layout Detection Model select.
+            if let Some(select) = stack.layout_select {
+                let label_y = header_bottom + 1.0 + PARSE_ROW_GAP;
+                nodes.push(text_node(
+                    "Layout Detection Model",
+                    inner_x,
+                    label_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z + 7,
+                    None,
+                ));
+                let (sx, sy, sw, sh) = select;
+                nodes.push(rounded(
+                    sx,
+                    sy,
+                    sw,
+                    sh,
+                    8.0,
+                    COLOR_WHITE,
+                    PARSE_BORDER,
+                    1.0,
+                    z + 7,
+                ));
+                nodes.push(text_node(
+                    self.parse_layout_model,
+                    sx + 12.0,
+                    sy + (sh - 20.0) / 2.0,
+                    14.0,
+                    COLOR_TEXT,
+                    z + 8,
+                    Some(sw - 40.0),
+                ));
+                // The trigger's chevron (the interim text caret mark).
+                nodes.push(centered_text(
+                    "v",
+                    sx + sw - 24.0,
+                    sy + 8.0,
+                    16.0,
+                    20.0,
+                    10.0,
+                    COLOR_MUTED,
+                    z + 8,
+                ));
+                // The open menu (React's SelectContent — the option rows).
+                if self.parse_layout_menu_open {
+                    let menu_h =
+                        PARSE_LAYOUT_MODEL_OPTIONS.len() as f64 * PARSE_MENU_ROW_HEIGHT + 12.0;
+                    nodes.push(rounded(
+                        sx,
+                        sy + sh + 4.0,
+                        sw,
+                        menu_h,
+                        8.0,
+                        COLOR_WHITE,
+                        PARSE_BORDER,
+                        1.0,
+                        z + 40,
+                    ));
+                    for (index, option) in PARSE_LAYOUT_MODEL_OPTIONS.iter().enumerate() {
+                        let oy = sy + sh + 4.0 + 6.0 + index as f64 * PARSE_MENU_ROW_HEIGHT;
+                        nodes.push(text_node(
+                            option,
+                            sx + 12.0,
+                            oy + 6.0,
+                            14.0,
+                            COLOR_TEXT,
+                            z + 41,
+                            Some(sw - 24.0),
+                        ));
+                        if *option == self.parse_layout_model {
+                            nodes.push(rounded(
+                                sx + sw - 24.0,
+                                oy + 10.0,
+                                8.0,
+                                8.0,
+                                4.0,
+                                COLOR_PRIMARY,
+                                Rgba::TRANSPARENT,
+                                0.0,
+                                z + 41,
+                            ));
+                        }
+                    }
+                }
+                let help = if self.parse_layout_model.starts_with("nomic-layout-") {
+                    "Advanced model for improved accuracy on complex documents"
+                } else {
+                    "Standard layout detection"
+                };
+                nodes.push(text_node(
+                    help,
+                    inner_x,
+                    sy + sh + 8.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z + 7,
+                    None,
+                ));
+                // The Paddle Postprocessing row (nomic-layout models only).
+                if self.parse_layout_model.starts_with("nomic-layout-") {
+                    let paddle_y = sy + sh + 8.0 + PARSE_SMALL_LINE + PARSE_ROW_GAP;
+                    if let Some(checkbox) = stack.paddle_checkbox {
+                        let checked = self.parse_paddle_postprocessing.is_some();
+                        self.paint_checkbox(nodes, checkbox, checked, z + 7);
+                        nodes.push(text_node(
+                            "Paddle Postprocessing",
+                            checkbox.0 + PARSE_CHECKBOX_SIZE + 12.0,
+                            paddle_y,
+                            14.0,
+                            COLOR_TEXT,
+                            z + 7,
+                            None,
+                        ));
+                        nodes.push(text_node(
+                            if checked {
+                                "Legacy double-postprocessing"
+                            } else {
+                                "Not set (using server default)"
+                            },
+                            checkbox.0 + PARSE_CHECKBOX_SIZE + 12.0,
+                            paddle_y + PARSE_LABEL_LINE + 4.0,
+                            12.0,
+                            COLOR_MUTED,
+                            z + 7,
+                            None,
+                        ));
+                    }
+                    if let Some(switch) = stack.switch_paddle {
+                        let checked = self.parse_paddle_postprocessing.unwrap_or(false);
+                        self.paint_switch(nodes, switch, checked, z + 7);
+                    }
+                }
+                // The OCR-Guided Vision row.
+                let ocr_y = {
+                    let paddle_block = if self.parse_layout_model.starts_with("nomic-layout-") {
+                        PARSE_LABEL_LINE + 4.0 + PARSE_SMALL_LINE
+                    } else {
+                        0.0
+                    };
+                    let select_bottom = sy + sh + 8.0 + PARSE_SMALL_LINE;
+                    select_bottom + paddle_block + PARSE_ROW_GAP
+                };
+                nodes.push(text_node(
+                    "OCR-Guided Vision",
+                    inner_x,
+                    ocr_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z + 7,
+                    None,
+                ));
+                nodes.push(text_node(
+                    "Pass OCR text as hints to guide vision model transcription",
+                    inner_x,
+                    ocr_y + PARSE_LABEL_LINE + 4.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z + 7,
+                    None,
+                ));
+                if let Some(switch) = stack.switch_ocr {
+                    self.paint_switch(nodes, switch, self.parse_ocr_guided_vision, z + 7);
+                }
+                // The Additional Experimental Options row.
+                let additional_y =
+                    ocr_y + PARSE_LABEL_LINE + 4.0 + PARSE_SMALL_LINE + PARSE_ROW_GAP;
+                nodes.push(text_node_weighted(
+                    "Additional Experimental Options",
+                    inner_x,
+                    additional_y,
+                    14.0,
+                    COLOR_TEXT,
+                    z + 7,
+                    None,
+                    500,
+                ));
+                nodes.push(text_node(
+                    "Override any experimental option with custom YAML",
+                    inner_x,
+                    additional_y + PARSE_LABEL_LINE + 4.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z + 7,
+                    None,
+                ));
+                if let Some(switch) = stack.switch_additional {
+                    self.paint_switch(nodes, switch, self.parse_use_additional_options, z + 7);
+                }
+                if self.parse_use_additional_options {
+                    if let Some(yaml) = stack.yaml_box {
+                        let (yx, yy, yw, yh) = yaml;
+                        nodes.push(text_node(
+                            "YAML Configuration",
+                            inner_x,
+                            yy - PARSE_SMALL_LINE - 8.0,
+                            12.0,
+                            COLOR_MUTED,
+                            z + 7,
+                            None,
+                        ));
+                        // The editor's dark surface (React's #24292e).
+                        nodes.push(rounded(
+                            yx,
+                            yy,
+                            yw,
+                            yh,
+                            6.0,
+                            Rgba(36, 41, 46, 255),
+                            if self.parse_additional_options_error.is_some() {
+                                COLOR_DESTRUCTIVE
+                            } else {
+                                Rgba::TRANSPARENT
+                            },
+                            if self.parse_additional_options_error.is_some() {
+                                2.0
+                            } else {
+                                0.0
+                            },
+                            z + 7,
+                        ));
+                        let editing_yaml = self
+                            .parse_edit
+                            .as_ref()
+                            .is_some_and(|edit| edit.field == ParseEditField::Yaml);
+                        let text = if editing_yaml {
+                            self.parse_edit
+                                .as_ref()
+                                .expect("checked above")
+                                .draft
+                                .clone()
+                        } else if self.parse_additional_options_text.is_empty() {
+                            "layout_model: docling\nuse_paddle_postprocessing: false".to_string()
+                        } else {
+                            self.parse_additional_options_text.clone()
+                        };
+                        for (line_index, line) in text.lines().take(7).enumerate() {
+                            nodes.push(text_node(
+                                line,
+                                yx + 12.0,
+                                yy + 12.0 + line_index as f64 * 21.0,
+                                14.0,
+                                Rgba(195, 200, 205, 255),
+                                z + 8,
+                                Some(yw - 24.0),
+                            ));
+                        }
+                        if editing_yaml {
+                            let draft = self
+                                .parse_edit
+                                .as_ref()
+                                .expect("checked above")
+                                .draft
+                                .clone();
+                            let line_index = draft.matches('\n').count().min(6);
+                            let line_text = draft.lines().nth(line_index).unwrap_or("");
+                            let caret_x = yx + 12.0 + self.measure_width_at(line_text, 14.0);
+                            nodes.push(rounded(
+                                caret_x + 1.0,
+                                yy + 12.0 + line_index as f64 * 21.0,
+                                1.0,
+                                17.0,
+                                0.0,
+                                COLOR_WHITE,
+                                Rgba::TRANSPARENT,
+                                0.0,
+                                z + 9,
+                            ));
+                        }
+                        if let Some(error) = &self.parse_additional_options_error {
+                            nodes.push(text_node(
+                                error,
+                                inner_x,
+                                yy + yh + 8.0,
+                                12.0,
+                                COLOR_DESTRUCTIVE,
+                                z + 8,
+                                None,
+                            ));
+                        } else {
+                            nodes.push(text_node(
+                                "Values here will override UI settings above",
+                                inner_x,
+                                yy + yh + 8.0,
+                                12.0,
+                                COLOR_MUTED,
+                                z + 8,
+                                None,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        // The Reset to Defaults button (ghost, right-aligned; disabled at
+        // the defaults).
+        let at_defaults = self.parse_settings_at_defaults();
+        let (rx, ry, rw, rh) = stack.reset_button;
+        nodes.push(rounded(
+            rx,
+            ry,
+            rw,
+            rh,
+            8.0,
+            if at_defaults {
+                Rgba::TRANSPARENT
+            } else {
+                Rgba(238, 240, 239, 255)
+            },
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 6,
+        ));
+        nodes.push(centered_text(
+            "Reset to Defaults",
+            rx,
+            ry,
+            rw,
+            rh,
+            14.0,
+            if at_defaults {
+                Rgba(163, 163, 154, 179)
+            } else {
+                COLOR_TEXT
+            },
+            z + 7,
+        ));
+
+        // The admin JSON panel.
+        if let Some(panel) = stack.json_panel {
+            let (px, py, pw, ph) = panel;
+            nodes.push(rounded(
+                px,
+                py,
+                pw,
+                ph,
+                8.0,
+                PARSE_PANEL_MUTED,
+                PARSE_BORDER,
+                1.0,
+                z + 6,
+            ));
+            nodes.push(text_node_weighted(
+                "Load Parse Result from JSON",
+                px + PARSE_CARD_PADDING,
+                py + PARSE_CARD_PADDING,
+                16.0,
+                COLOR_TEXT,
+                z + 7,
+                None,
+                500,
+            ));
+            nodes.push(text_node(
+                "Upload a JSON response from a local parse run for visualization",
+                px + PARSE_CARD_PADDING,
+                py + PARSE_CARD_PADDING + PARSE_LABEL_LINE + 4.0,
+                14.0,
+                COLOR_MUTED,
+                z + 7,
+                None,
+            ));
+            if let Some(button) = stack.upload_json_button {
+                let (bx, by, bw, bh) = button;
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    8.0,
+                    COLOR_WHITE,
+                    PARSE_BORDER,
+                    1.0,
+                    z + 7,
+                ));
+                nodes.push(centered_text(
+                    "Upload JSON",
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    12.0,
+                    COLOR_TEXT,
+                    z + 8,
+                ));
+            }
+        }
+    }
+
+    /// One switch (shadcn default size: the 44x24 track, the 20px thumb;
+    /// checked = primary track, unchecked = the subtle track).
+    fn paint_switch(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        rect: (f64, f64, f64, f64),
+        checked: bool,
+        z: i64,
+    ) {
+        let (x, y, w, h) = rect;
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            h,
+            h / 2.0,
+            if checked {
+                COLOR_PRIMARY
+            } else {
+                PARSE_SURFACE_SUBTLE
+            },
+            Rgba::TRANSPARENT,
+            0.0,
+            z,
+        ));
+        let thumb = 20.0;
+        let thumb_x = if checked {
+            x + w - thumb - 2.0
+        } else {
+            x + 2.0
+        };
+        nodes.push(rounded(
+            thumb_x,
+            y + (h - thumb) / 2.0,
+            thumb,
+            thumb,
+            thumb / 2.0,
+            COLOR_WHITE,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+    }
+
+    /// One checkbox (size-4 rounded-control; checked = primary fill; the
+    /// check glyph's interim shape mark paints as the white inner square).
+    fn paint_checkbox(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        rect: (f64, f64, f64, f64),
+        checked: bool,
+        z: i64,
+    ) {
+        let (x, y, w, h) = rect;
+        nodes.push(rounded(
+            x,
+            y,
+            w,
+            h,
+            4.0,
+            if checked { COLOR_PRIMARY } else { COLOR_WHITE },
+            if checked { COLOR_PRIMARY } else { PARSE_BORDER },
+            1.0,
+            z,
+        ));
+        if checked {
+            nodes.push(rounded(
+                x + 4.0,
+                y + 4.0,
+                w - 8.0,
+                h - 8.0,
+                1.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+        }
+    }
+
+    /// The result tab's non-result paint (the header band, the timer pill,
+    /// the empty/parsing states; the result blocks paint with the results
+    /// slice).
+    fn paint_parse_result_states(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        layout: &ParseLayout,
+        z: i64,
+    ) {
+        let (cx, cy, cw, _ch) = layout.right_content;
+        // The header: the heading + subheading (+ the timer while a parse
+        // runs or finished).
+        nodes.push(text_node_weighted(
+            "Parse Results",
+            cx,
+            cy + 12.0,
+            16.0,
+            COLOR_TEXT,
+            z + 6,
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            "Nomic Parse transforms your complex files into structured, LLM-ready data.",
+            cx,
+            cy + 12.0 + 24.0 + 2.0,
+            12.0,
+            COLOR_MUTED,
+            z + 6,
+            Some(cw - 16.0),
+        ));
+        if self.parse_is_parsing {
+            let seconds = self
+                .parse_start_ms
+                .and_then(|start| self.parse_now_ms.map(|now| (now - start).max(1000.0)))
+                .unwrap_or(1000.0);
+            let pill_w = 8.0
+                + 8.0
+                + 6.0
+                + 6.0
+                + self.measure_width_at(&parse_elapsed_label(seconds), 12.0)
+                + 14.0;
+            nodes.push(rounded(
+                cx,
+                cy + 12.0 + 24.0 + 2.0 + 16.0 + 4.0,
+                pill_w,
+                22.0,
+                4.0,
+                Rgba(161, 98, 7, 26),
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 6,
+            ));
+            nodes.push(rounded(
+                cx + 8.0,
+                cy + 12.0 + 24.0 + 2.0 + 16.0 + 4.0 + 8.0,
+                6.0,
+                6.0,
+                3.0,
+                PARSE_WARNING,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 7,
+            ));
+            nodes.push(text_node(
+                &parse_elapsed_label(seconds),
+                cx + 8.0 + 6.0 + 6.0,
+                cy + 12.0 + 24.0 + 2.0 + 16.0 + 4.0 + 4.0,
+                12.0,
+                PARSE_WARNING,
+                z + 7,
+                None,
+            ));
+        } else if let Some(elapsed) = self.parse_elapsed_ms {
+            let seconds = elapsed.max(1000.0);
+            let text = format!("Parsed in {}", parse_elapsed_words(seconds));
+            let pill_w = 8.0 + 6.0 + 6.0 + self.measure_width_at(&text, 12.0) + 14.0;
+            nodes.push(rounded(
+                cx,
+                cy + 12.0 + 24.0 + 2.0 + 16.0 + 4.0,
+                pill_w,
+                22.0,
+                4.0,
+                Rgba(73, 129, 109, 26),
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 6,
+            ));
+            nodes.push(rounded(
+                cx + 8.0,
+                cy + 12.0 + 24.0 + 2.0 + 16.0 + 4.0 + 8.0,
+                6.0,
+                6.0,
+                3.0,
+                PARSE_SUCCESS,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 7,
+            ));
+            nodes.push(text_node(
+                &text,
+                cx + 8.0 + 6.0 + 6.0,
+                cy + 12.0 + 24.0 + 2.0 + 16.0 + 4.0 + 4.0,
+                12.0,
+                PARSE_SUCCESS,
+                z + 7,
+                None,
+            ));
+        }
+        if self.parse_is_parsing {
+            // The parsing state: the spinner's interim shape mark (a ring
+            // outline — the glyph lane owns the animated icon) + the copy.
+            let (cx, cy, cw, ch) = layout.right_content;
+            nodes.push(centered_text(
+                "Parsing document...",
+                cx,
+                cy + ch / 2.0 - 8.0,
+                cw,
+                20.0,
+                14.0,
+                COLOR_MUTED,
+                z + 8,
+            ));
+            return;
+        }
+        if self.parse_result.is_none() {
+            let (cx, cy, cw, ch) = layout.right_content;
+            nodes.push(centered_text(
+                "Upload a document and click \"Start Parse\" to begin",
+                cx,
+                cy + ch / 2.0 - 30.0,
+                cw,
+                20.0,
+                14.0,
+                COLOR_MUTED,
+                z + 8,
+            ));
+            nodes.push(centered_text(
+                "We'll extract the content and structure of your document",
+                cx,
+                cy + ch / 2.0 + 2.0,
+                cw,
+                20.0,
+                14.0,
+                Rgba(163, 163, 154, 179),
+                z + 8,
+            ));
+        }
+    }
+}
+
+/// The Docs button's width (px-3 + the 16px glyph + gap-2 + "Docs" +
+/// gap-2 + the 12px arrow glyph; the measured label rides in).
+const PARSE_DOCS_W: f64 = 104.0;
+/// The API Access button's width (px-2.5 + the 14px glyph + gap-1.5 +
+/// the 12px label).
+const PARSE_API_W: f64 = 108.0;
+
+/// The Start Parse button's rect (right-aligned in the action bar).
+fn parse_start_button_rect(action_bar_y: f64, parsing: bool) -> (f64, f64, f64, f64) {
+    let label = if parsing { "Stop Parse" } else { "Start Parse" };
+    // px-3 (24) + gap-2 (8) + the label + the spinner slot while parsing.
+    let width = 24.0
+        + (if parsing { 16.0 + 6.0 } else { 0.0 })
+        + label.chars().count() as f64 * 14.0 * 0.55
+        + 8.0;
+    (
+        PARSE_PAGE_RIGHT - 16.0 - width,
+        action_bar_y + 12.0,
+        width,
+        PARSE_BUTTON_H,
+    )
+}
+
+/// One example card's rect (3 columns, gap-4, px-6; the row sits at the
+/// strip's cards y).
+fn parse_example_card_rect(index: usize, cards_y: f64) -> (f64, f64, f64, f64) {
+    let row_width = PARSE_PAGE_RIGHT - PARSE_PAGE_X - 48.0;
+    let card_w = ((row_width - 32.0) / 3.0).floor();
+    let x = PARSE_PAGE_X + 24.0 + index as f64 * (card_w + 16.0);
+    (x, cards_y, card_w, PARSE_EXAMPLE_CARD_H)
+}
+
+/// The toast card's rect (bottom-right of the main column, React's sonner
+/// default).
+fn parse_toast_rect(height: f64) -> (f64, f64, f64, f64) {
+    let width = 360.0;
+    let height_ = 58.0;
+    (
+        PARSE_PAGE_RIGHT - 16.0 - width,
+        height - height_ - 16.0,
+        width,
+        height_,
+    )
+}
+
+/// The timer pill's text while parsing ("Parsing for N", React's
+/// formatElapsedMs rounded to whole seconds).
+fn parse_elapsed_label(ms: f64) -> String {
+    format!("Parsing for {}", parse_elapsed_words(ms))
+}
+
+/// React's formatElapsedSeconds (packages/components/src/lib/utils.ts):
+/// whole seconds, "N second(s)", "N minute(s) and M second(s)", "N hour(s)
+/// and M minute(s)".
+fn parse_elapsed_words(ms: f64) -> String {
+    let seconds = (ms / 1000.0).round() as i64;
+    let s = |n: i64, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+    if seconds < 60 {
+        return s(seconds, "second");
+    }
+    if seconds < 3600 {
+        let minutes = seconds / 60;
+        let remaining = seconds % 60;
+        if remaining == 0 {
+            return s(minutes, "minute");
+        }
+        return format!("{} and {}", s(minutes, "minute"), s(remaining, "second"));
+    }
+    let hours = seconds / 3600;
+    let remaining_minutes = (seconds % 3600) / 60;
+    if remaining_minutes == 0 {
+        return s(hours, "hour");
+    }
+    format!(
+        "{} and {}",
+        s(hours, "hour"),
+        s(remaining_minutes, "minute")
+    )
+}
+
+/// The parse form's active inline edit (the house input pattern: the
+/// composer owns the keystrokes while it is open).
+#[derive(Clone)]
+struct ParseEdit {
+    field: ParseEditField,
+    draft: String,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ParseEditField {
+    WordLimit,
+    Yaml,
+}
+
+// ── Parse parity: the settings actions + the taps ───────────────────────────
+impl AppInteractions {
+    /// Toggle the Figure Summaries switch (React's onCheckedChange).
+    pub fn toggle_parse_figure_summary(&mut self) -> bool {
+        self.parse_figure_summary = !self.parse_figure_summary;
+        true
+    }
+
+    /// Toggle the Table Summaries switch.
+    pub fn toggle_parse_table_summary(&mut self) -> bool {
+        self.parse_table_summary = !self.parse_table_summary;
+        true
+    }
+
+    /// The Paddle checkbox's toggle (React's onCheckedChange: checked =
+    /// Some(true), unchecked = None — the server default).
+    pub fn toggle_parse_paddle_checkbox(&mut self) -> bool {
+        self.parse_paddle_postprocessing = if self.parse_paddle_postprocessing.is_some() {
+            None
+        } else {
+            Some(true)
+        };
+        true
+    }
+
+    /// The Paddle switch's toggle (only meaningful when the checkbox
+    /// carries a value — React disables it while null).
+    pub fn toggle_parse_paddle_switch(&mut self) -> bool {
+        if let Some(value) = self.parse_paddle_postprocessing {
+            self.parse_paddle_postprocessing = Some(!value);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Toggle the OCR-Guided Vision switch.
+    pub fn toggle_parse_ocr_guided_vision(&mut self) -> bool {
+        self.parse_ocr_guided_vision = !self.parse_ocr_guided_vision;
+        true
+    }
+
+    /// Toggle the Additional Experimental Options switch.
+    pub fn toggle_parse_additional_options(&mut self) -> bool {
+        self.parse_use_additional_options = !self.parse_use_additional_options;
+        true
+    }
+
+    /// The layout-model select's trigger toggle (React's Select opens its
+    /// content; a second trigger tap closes it).
+    pub fn toggle_parse_layout_menu(&mut self) -> bool {
+        self.parse_layout_menu_open = !self.parse_layout_menu_open;
+        true
+    }
+
+    /// Select one layout model (React's onValueChange; the menu closes).
+    pub fn select_parse_layout_model(&mut self, index: usize) -> bool {
+        let Some(model) = PARSE_LAYOUT_MODEL_OPTIONS.get(index) else {
+            return false;
+        };
+        self.parse_layout_menu_open = false;
+        if self.parse_layout_model != *model {
+            self.parse_layout_model = model;
+            // Switching away from the nomic-layout family drops the
+            // paddle row's state with it (React renders the row only for
+            // the family; the value stays meaningful only inside it).
+            if !model.starts_with("nomic-layout-") {
+                self.parse_paddle_postprocessing = None;
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Reset every setting to the provider's defaults (React's
+    /// resetToDefaults; disabled at the defaults).
+    pub fn reset_parse_settings(&mut self) -> bool {
+        if self.parse_settings_at_defaults() {
+            return false;
+        }
+        self.parse_figure_summary = true;
+        self.parse_table_summary = false;
+        self.parse_word_limit = PARSE_DEFAULT_WORD_LIMIT;
+        self.parse_layout_model = PARSE_DEFAULT_LAYOUT_MODEL;
+        self.parse_paddle_postprocessing = None;
+        self.parse_ocr_guided_vision = false;
+        self.parse_use_additional_options = false;
+        self.parse_additional_options_text = String::new();
+        self.parse_additional_options_error = None;
+        true
+    }
+
+    /// The word-limit field's live edit (React's onChange: parseInt
+    /// semantics, 10..=100 — an out-of-range or unparseable draft never
+    /// updates the value, the controlled input's swallow rule).
+    pub fn set_parse_word_limit(&mut self, text: String) {
+        let value = text.trim().parse::<i64>().ok();
+        if let Some(value) = value {
+            if (10..=100).contains(&value) {
+                self.parse_word_limit = value as u32;
+            }
+        }
+    }
+
+    /// The YAML editor's live edit (React's handleAdditionalOptionsChange:
+    /// the text stores, the validation re-runs — "Must be a YAML object"
+    /// for a non-object top level, the parse error's message otherwise;
+    /// empty is valid).
+    pub fn set_parse_additional_options(&mut self, text: String) {
+        self.parse_additional_options_text = text;
+        self.parse_additional_options_error =
+            validate_parse_yaml(&self.parse_additional_options_text).err();
+    }
+
+    /// Open one of the form's edit contexts (the field seeds from its
+    /// display; the glue selects the input — typing replaces).
+    pub fn open_parse_edit(&mut self, field: &'static str) -> bool {
+        let field = match field {
+            "word-limit" => ParseEditField::WordLimit,
+            "yaml" => ParseEditField::Yaml,
+            _ => return false,
+        };
+        if self.parse_edit.is_some() {
+            return false;
+        }
+        let draft = match field {
+            ParseEditField::WordLimit => self.parse_word_limit.to_string(),
+            ParseEditField::Yaml => self.parse_additional_options_text.clone(),
+        };
+        self.parse_edit = Some(ParseEdit { field, draft });
+        self.focus = true;
+        self.caret_on = true;
+        true
+    }
+
+    /// Close the edit context (blur: the draft's value already applied
+    /// live; nothing further commits — React's controlled inputs keep
+    /// their value).
+    pub fn close_parse_edit(&mut self) -> bool {
+        let had = self.parse_edit.is_some();
+        self.parse_edit = None;
+        if had {
+            self.focus = false;
+        }
+        had
+    }
+
+    /// The timer tick (the bridge's 100ms interval while a parse runs):
+    /// the painted "Parsing for N" recomputes from the carried clock.
+    pub fn parse_tick(&mut self, now_ms: f64) -> bool {
+        self.parse_now_ms = Some(now_ms);
+        self.parse_is_parsing
+    }
+}
+
+/// The YAML subset validator (React validates with js-yaml: an error
+/// message for malformed input, "Must be a YAML object" for a non-object
+/// top level, None when valid or empty). The shell validates the
+/// block-style subset the options actually carry: `key: value` lines,
+/// 2-space nested maps, `- item` lists, scalars (numbers, true/false,
+/// null, quoted or bare strings) — the documented deviation (js-yaml's
+/// full grammar — anchors, flow style, multi-line scalars — is not
+/// implemented).
+fn validate_parse_yaml(text: &str) -> Result<(), String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let value = parse_yaml_subset(text)?;
+    if !matches!(value, YamlValue::Map(_)) {
+        return Err("Must be a YAML object".to_string());
+    }
+    Ok(())
+}
+
+/// One parsed YAML value (the subset's shape).
+#[derive(Debug, Clone, PartialEq)]
+enum YamlValue {
+    Scalar(String),
+    List(Vec<YamlValue>),
+    Map(Vec<(String, YamlValue)>),
+}
+
+/// Parse the block-style YAML subset into a value tree. Errors carry the
+/// line number and the problem, phrased like js-yaml's ("Invalid YAML
+/// syntax" falls back to the message React's catch stores — the provider
+/// stores `err.message`).
+fn parse_yaml_subset(text: &str) -> Result<YamlValue, String> {
+    let mut lines: Vec<(usize, &str)> = text
+        .lines()
+        .enumerate()
+        .map(|(i, line)| (i + 1, line))
+        .filter(|(_, line)| {
+            let trimmed = line.trim();
+            !trimmed.is_empty() && !trimmed.starts_with('#')
+        })
+        .collect();
+    if lines.is_empty() {
+        return Ok(YamlValue::Map(Vec::new()));
+    }
+    let (first_line_no, first) = lines[0];
+    let base_indent = indent_of(first);
+    if first.trim_start().starts_with("- ") || first.trim() == "-" {
+        // A top-level list: valid YAML, and the object check rejects it.
+        let mut items = Vec::new();
+        for (line_no, line) in lines.iter() {
+            let trimmed = line.trim_start();
+            if indent_of(line) != base_indent || !(trimmed.starts_with("- ") || trimmed == "-") {
+                return Err(format!("Invalid YAML syntax (line {line_no})"));
+            }
+            let value = trimmed.strip_prefix("- ").unwrap_or("").trim();
+            items.push(YamlValue::Scalar(scalar_value(value)));
+        }
+        return Ok(YamlValue::List(items));
+    }
+    parse_yaml_map(&mut lines, base_indent, first_line_no)
+}
+
+fn parse_yaml_map(
+    lines: &mut Vec<(usize, &str)>,
+    indent: usize,
+    first_line_no: usize,
+) -> Result<YamlValue, String> {
+    let mut entries: Vec<(String, YamlValue)> = Vec::new();
+    while !lines.is_empty() {
+        let (line_no, line) = lines[0];
+        let line_indent = indent_of(line);
+        if line_indent < indent {
+            break;
+        }
+        if line_indent > indent {
+            return Err(format!("Invalid YAML syntax (line {line_no})"));
+        }
+        let trimmed = line.trim();
+        let (key, rest) = match trimmed.split_once(':') {
+            Some((key, rest)) => (key.trim(), rest.trim()),
+            None => return Err(format!("Invalid YAML syntax (line {line_no})")),
+        };
+        if key.is_empty() || key.contains(' ') {
+            return Err(format!("Invalid YAML syntax (line {line_no})"));
+        }
+        lines.remove(0);
+        if rest.is_empty() {
+            // A nested block (a map or a list at a deeper indent) or an
+            // empty value (null).
+            let child_indent = lines.first().map(|(_, line)| indent_of(line));
+            match child_indent {
+                Some(child) if child > indent => {
+                    let (child_line_no, child_line) = (lines[0].0, lines[0].1);
+                    let child_line = child_line.trim_start();
+                    if child_line.starts_with("- ") || child_line == "-" {
+                        let mut items = Vec::new();
+                        while let Some(&(n, l)) = lines.first() {
+                            if indent_of(l) != child {
+                                break;
+                            }
+                            let trimmed = l.trim_start();
+                            if !(trimmed.starts_with("- ") || trimmed == "-") {
+                                return Err(format!("Invalid YAML syntax (line {n})"));
+                            }
+                            items.push(YamlValue::Scalar(scalar_value(
+                                trimmed.strip_prefix("- ").unwrap_or("").trim(),
+                            )));
+                            lines.remove(0);
+                        }
+                        entries.push((key.to_string(), YamlValue::List(items)));
+                    } else {
+                        let value = parse_yaml_map(lines, child, child_line_no)?;
+                        entries.push((key.to_string(), value));
+                    }
+                }
+                _ => entries.push((key.to_string(), YamlValue::Scalar("null".to_string()))),
+            }
+        } else {
+            // The flow-style scalars js-yaml would parse (a `[`/`{` value,
+            // or a quote-opened string) must carry balanced delimiters —
+            // an unclosed bracket or quote is the parse error class.
+            if rest.starts_with('[') || rest.starts_with('{') {
+                let opens = rest.matches('[').count() + rest.matches('{').count();
+                let closes = rest.matches(']').count() + rest.matches('}').count();
+                if opens != closes {
+                    return Err(format!("Invalid YAML syntax (line {line_no})"));
+                }
+            }
+            let quotes = rest.matches('"').count();
+            if quotes % 2 == 1 {
+                return Err(format!("Invalid YAML syntax (line {line_no})"));
+            }
+            entries.push((key.to_string(), YamlValue::Scalar(scalar_value(rest))));
+        }
+    }
+    if entries.is_empty() && first_line_no > 0 {
+        return Err(format!("Invalid YAML syntax (line {first_line_no})"));
+    }
+    Ok(YamlValue::Map(entries))
+}
+
+fn indent_of(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// One YAML scalar: quoted strings strip their quotes; true/false/null
+/// normalize; everything else stores as its text (the options' consumers
+/// are the server's schema — React hands js-yaml's object straight to the
+/// request body the same way).
+fn scalar_value(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        return trimmed[1..trimmed.len() - 1].to_string();
+    }
+    trimmed.to_string()
+}
+
+// ── Parse parity: the taps ───────────────────────────────────────────────────
+impl AppInteractions {
+    /// Every tappable rect on the parse surface, in paint order
+    /// (topmost first). Rects with zero extent (context-hidden controls)
+    /// never act. A control scrolled out of its pane cannot act (the
+    /// intersection with the pane's own region is what the tap hits).
+    fn parse_hit_rects(&mut self, layout: &ParseLayout) -> Vec<(ParseHit, (f64, f64, f64, f64))> {
+        let mut hits: Vec<(ParseHit, (f64, f64, f64, f64))> = Vec::new();
+        // The header band's Docs button.
+        let docs_x = PARSE_PAGE_RIGHT - 24.0 - PARSE_DOCS_W;
+        hits.push((
+            ParseHit::Docs,
+            (
+                docs_x,
+                PARSE_HEADER_TOP + 12.0,
+                PARSE_DOCS_W,
+                PARSE_BUTTON_H,
+            ),
+        ));
+        // The tab row.
+        for label in ["Result", "Settings"] {
+            if let Some(rect) = self.parse_tab_rect(label.to_string()) {
+                hits.push((ParseHit::Tab(label), (rect[0], rect[1], rect[2], rect[3])));
+            }
+        }
+        // The API Access button.
+        let api_x = PARSE_PAGE_RIGHT - 16.0 - PARSE_API_W;
+        hits.push((
+            ParseHit::ApiAccess,
+            (
+                api_x,
+                PARSE_ROW_TOP + 16.0,
+                PARSE_API_W,
+                PARSE_SMALL_BUTTON_H,
+            ),
+        ));
+        // The left panel: the remove affordance with a document, else the
+        // whole drop zone.
+        if self.parse_file_version_id.is_some() {
+            hits.push((
+                ParseHit::RemoveDocument,
+                (layout.mid_x - 16.0 - 28.0, PARSE_ROW_TOP + 12.0, 28.0, 28.0),
+            ));
+        } else {
+            hits.push((ParseHit::UploadZone, layout.left_content));
+        }
+        // The tab bodies.
+        if self.parse_tab == ParseTab::Settings {
+            if self.parse_file_version_id.is_some() {
+                let stack = self.parse_settings_stack(layout.right_content);
+                hits.push((ParseHit::SwitchFigure, stack.switch_figure));
+                hits.push((ParseHit::SwitchTable, stack.switch_table));
+                hits.push((ParseHit::WordLimit, stack.word_input));
+                if let Some(select) = stack.layout_select {
+                    hits.push((ParseHit::LayoutSelect, select));
+                }
+                if let Some(checkbox) = stack.paddle_checkbox {
+                    hits.push((ParseHit::PaddleCheckbox, checkbox));
+                }
+                if self.parse_paddle_postprocessing.is_some() {
+                    if let Some(switch) = stack.switch_paddle {
+                        hits.push((ParseHit::SwitchPaddle, switch));
+                    }
+                }
+                if let Some(switch) = stack.switch_ocr {
+                    hits.push((ParseHit::SwitchOcr, switch));
+                }
+                if let Some(switch) = stack.switch_additional {
+                    hits.push((ParseHit::SwitchAdditional, switch));
+                }
+                if let Some(yaml) = stack.yaml_box {
+                    hits.push((ParseHit::YamlEditor, yaml));
+                }
+                if !self.parse_settings_at_defaults() {
+                    hits.push((ParseHit::ResetDefaults, stack.reset_button));
+                }
+                if let Some(button) = stack.upload_json_button {
+                    hits.push((ParseHit::UploadJson, button));
+                }
+            }
+        } else if self.parse_result.is_some() {
+            // The result header's two controls (right-aligned, the Copy
+            // Parse Outputs left of the view toggle).
+            let right_edge = PARSE_PAGE_RIGHT - 16.0;
+            let toggle_label = if self.parse_view_json {
+                "Visual"
+            } else {
+                "Show JSON"
+            };
+            let toggle_w = 10.0 + 14.0 + 6.0 + self.measure_width_at(toggle_label, 12.0) + 10.0;
+            let copy_w =
+                10.0 + 14.0 + 6.0 + self.measure_width_at("Copy Parse Outputs", 12.0) + 10.0;
+            let header_y = PARSE_ROW_TOP + PARSE_TABS_ROW_H;
+            hits.push((
+                ParseHit::ViewToggle,
+                (
+                    right_edge - toggle_w,
+                    header_y + 12.0,
+                    toggle_w,
+                    PARSE_SMALL_BUTTON_H,
+                ),
+            ));
+            hits.push((
+                ParseHit::CopyOutputs,
+                (
+                    right_edge - toggle_w - 6.0 - copy_w,
+                    header_y + 12.0,
+                    copy_w,
+                    PARSE_SMALL_BUTTON_H,
+                ),
+            ));
+        }
+        // The action bar's primary button (disabled — not a hit target —
+        // without a document; React's disabled affordance paints but
+        // never acts).
+        if self.parse_file_version_id.is_some() {
+            let (bx, by, bw, bh) =
+                parse_start_button_rect(layout.action_bar_y, self.parse_is_parsing);
+            hits.push((ParseHit::StartParse, (bx, by, bw, bh)));
+        }
+        // The examples strip: each Try button inside its card (the Try
+        // rect routes first, so the card hit never shadows it).
+        if layout.strip_shown {
+            for index in 0..PARSE_EXAMPLES.len() {
+                let (cx, cy, cw, ch) =
+                    parse_example_card_rect(index, layout.row_bottom + PARSE_STRIP_HEADING_H);
+                hits.push((
+                    ParseHit::TryExample(index),
+                    (cx + 12.0, cy + ch - 12.0 - 32.0, cw - 24.0, 32.0),
+                ));
+                hits.push((ParseHit::ExampleCard(index), (cx, cy, cw, ch)));
+            }
+        }
+        hits
+    }
+
+    /// The layout-select trigger's rect (recomputed from the settings
+    /// stack — the same rect the paint draws).
+    fn parse_layout_trigger_rect(&mut self, layout: &ParseLayout) -> (f64, f64, f64, f64) {
+        let stack = self.parse_settings_stack(layout.right_content);
+        stack.layout_select.unwrap_or((0.0, 0.0, 0.0, 0.0))
+    }
+
+    /// The word-limit input's rect (the edit context's owning box).
+    fn parse_word_input_rect(&mut self, layout: &ParseLayout) -> (f64, f64, f64, f64) {
+        let stack = self.parse_settings_stack(layout.right_content);
+        stack.word_input
+    }
+
+    /// The YAML editor's rect (the edit context's owning box).
+    fn parse_yaml_rect(&mut self, layout: &ParseLayout) -> (f64, f64, f64, f64) {
+        let stack = self.parse_settings_stack(layout.right_content);
+        stack.yaml_box.unwrap_or((0.0, 0.0, 0.0, 0.0))
+    }
+
+    /// The parse surface's region guard (called beside
+    /// dispatch_search_tap in tap_dispatch): the open menu routes first,
+    /// then the edit context's outside-tap swallow, then the targets in
+    /// paint order; a miss returns None so the sidebar's own controls
+    /// keep working.
+    fn dispatch_parse_tap(
+        &mut self,
+        x: f64,
+        y: f64,
+        _is_double: bool,
+        _modifiers: Option<TapModifiers>,
+    ) -> Option<TapOutcome> {
+        if !self.parse_screen || self.spec.name != "desktop" {
+            return None;
+        }
+        let layout = self.parse_layout();
+        // The open layout-select menu routes first: an option hit selects
+        // (React's onValueChange; the menu closes); a trigger hit closes
+        // (the toggle's absorb); an outside tap closes it and swallows
+        // itself (the house menus' dismissal).
+        if self.parse_layout_menu_open {
+            let (mx, my, mw, mh) = {
+                let trigger = self.parse_layout_trigger_rect(&layout);
+                (
+                    trigger.0,
+                    trigger.1 + trigger.3 + 4.0,
+                    trigger.2,
+                    PARSE_LAYOUT_MODEL_OPTIONS.len() as f64 * PARSE_MENU_ROW_HEIGHT + 12.0,
+                )
+            };
+            if x >= mx && x <= mx + mw && y >= my && y <= my + mh {
+                let index = (((y - (my + 6.0)) / PARSE_MENU_ROW_HEIGHT).floor() as usize)
+                    .min(PARSE_LAYOUT_MODEL_OPTIONS.len() - 1);
+                let changed = self.select_parse_layout_model(index);
+                if changed {
+                    self.last_action = format!("parse-layout-model:{}", self.parse_layout_model);
+                } else {
+                    self.last_action = "parse-layout-menu-close".to_string();
+                }
+                return Some(self.outcome(1));
+            }
+            let trigger = self.parse_layout_trigger_rect(&layout);
+            let inside_trigger = x >= trigger.0
+                && x <= trigger.0 + trigger.2
+                && y >= trigger.1
+                && y <= trigger.1 + trigger.3;
+            self.parse_layout_menu_open = false;
+            if inside_trigger {
+                self.last_action = "parse-layout-menu-close".to_string();
+                return Some(self.outcome(1));
+            }
+            self.last_action = "parse-layout-menu-outside-close".to_string();
+            return Some(self.outcome(1));
+        }
+        // An open edit context swallows the outside tap first (the house
+        // pattern: an edit abandoned by tapping away never also acts). A
+        // tap back into the owning field's box keeps the edit alive (the
+        // rename's own-field rule) — the reopen is a no-op state change
+        // (the edit was never dropped; the box's tap just doesn't act).
+        if self.parse_edit.is_some() {
+            let field = self.parse_edit.as_ref().expect("checked above").field;
+            let owned = match field {
+                ParseEditField::WordLimit => self.parse_word_input_rect(&layout),
+                ParseEditField::Yaml => self.parse_yaml_rect(&layout),
+            };
+            let inside_owned =
+                x >= owned.0 && x <= owned.0 + owned.2 && y >= owned.1 && y <= owned.1 + owned.3;
+            if inside_owned {
+                self.last_action = "parse-edit-keep".to_string();
+                return Some(self.outcome(1));
+            }
+            self.close_parse_edit();
+            self.last_action = "parse-edit-cancel".to_string();
+            return Some(self.outcome(1));
+        }
+        // The targets, in paint order (topmost first).
+        let hits = self.parse_hit_rects(&layout);
+        for (hit, rect) in hits {
+            let (hx, hy, hw, hh) = rect;
+            if hw <= 0.0 || hh <= 0.0 {
+                continue;
+            }
+            if x >= hx && x <= hx + hw && y >= hy && y <= hy + hh {
+                if self.execute_parse_hit(hit) {
+                    // The toast card persists until the next acting tap
+                    // (the documented auto-dismiss deviation).
+                    self.parse_toast = None;
+                    return Some(self.outcome(1));
+                }
+                return Some(self.outcome(0));
+            }
+        }
+        // A miss: the toast clears too (the next tap anywhere).
+        if self.parse_toast.take().is_some() {
+            self.last_action = "parse-toast-clear".to_string();
+            return Some(self.outcome(1));
+        }
+        None
+    }
+
+    /// Execute one parse tap. Returns whether the tap acted (executed=1)
+    /// or was blocked (executed=0 — the disabled affordance's contract).
+    fn execute_parse_hit(&mut self, hit: ParseHit) -> bool {
+        match hit {
+            ParseHit::Tab(label) => {
+                let tab = if label == "Settings" {
+                    ParseTab::Settings
+                } else {
+                    ParseTab::Result
+                };
+                if self.parse_tab == tab {
+                    return false;
+                }
+                self.parse_tab = tab;
+                self.parse_layout_menu_open = false;
+                self.last_action = format!("parse-tab:{}", tab.label());
+                true
+            }
+            ParseHit::ApiAccess => {
+                // React's always-same info toast (the button has no other
+                // behavior).
+                self.parse_toast = Some(ParseToast {
+                    kind: ParseToastKind::Info,
+                    title: PARSE_API_ACCESS_TITLE.to_string(),
+                    description: PARSE_API_ACCESS_BODY.to_string(),
+                });
+                self.last_action = "parse-api-access-info".to_string();
+                true
+            }
+            ParseHit::Docs => {
+                self.set_selection("parse-docs-open".to_string(), Value::from(PARSE_DOCS_URL));
+                self.last_action = "parse-docs-open".to_string();
+                true
+            }
+            ParseHit::UploadZone => {
+                self.last_action = "parse-upload-intent".to_string();
+                true
+            }
+            ParseHit::RemoveDocument => {
+                // React's handleClearFile: the whole document state resets
+                // (the result, the selection, the clock, the example flag,
+                // the Settings tab).
+                self.parse_file_version_id = None;
+                self.parse_file_name = None;
+                self.parse_result = None;
+                self.parse_selected_block = None;
+                self.parse_start_ms = None;
+                self.parse_elapsed_ms = None;
+                self.parse_is_from_example = false;
+                self.parse_tab = ParseTab::Settings;
+                self.last_action = "parse-document-clear".to_string();
+                true
+            }
+            ParseHit::SwitchFigure => {
+                self.toggle_parse_figure_summary();
+                self.last_action =
+                    format!("parse-setting:figureSummary:{}", self.parse_figure_summary);
+                true
+            }
+            ParseHit::SwitchTable => {
+                self.toggle_parse_table_summary();
+                self.last_action =
+                    format!("parse-setting:tableSummary:{}", self.parse_table_summary);
+                true
+            }
+            ParseHit::PaddleCheckbox => {
+                self.toggle_parse_paddle_checkbox();
+                self.last_action = "parse-setting:paddleCheckbox".to_string();
+                true
+            }
+            ParseHit::SwitchPaddle => {
+                if self.toggle_parse_paddle_switch() {
+                    self.last_action = "parse-setting:paddleSwitch".to_string();
+                    true
+                } else {
+                    false
+                }
+            }
+            ParseHit::SwitchOcr => {
+                self.toggle_parse_ocr_guided_vision();
+                self.last_action = format!(
+                    "parse-setting:ocrGuidedVision:{}",
+                    self.parse_ocr_guided_vision
+                );
+                true
+            }
+            ParseHit::SwitchAdditional => {
+                self.toggle_parse_additional_options();
+                self.last_action = format!(
+                    "parse-setting:useAdditionalOptions:{}",
+                    self.parse_use_additional_options
+                );
+                true
+            }
+            ParseHit::LayoutSelect => {
+                self.toggle_parse_layout_menu();
+                self.last_action = if self.parse_layout_menu_open {
+                    "parse-layout-menu-open".to_string()
+                } else {
+                    "parse-layout-menu-close".to_string()
+                };
+                true
+            }
+            ParseHit::WordLimit => {
+                if self.open_parse_edit("word-limit") {
+                    self.last_action = "parse-edit-open:word-limit".to_string();
+                    true
+                } else {
+                    false
+                }
+            }
+            ParseHit::YamlEditor => {
+                if self.open_parse_edit("yaml") {
+                    self.last_action = "parse-edit-open:yaml".to_string();
+                    true
+                } else {
+                    false
+                }
+            }
+            ParseHit::ResetDefaults => {
+                if self.reset_parse_settings() {
+                    self.last_action = "parse-settings-reset".to_string();
+                    true
+                } else {
+                    false
+                }
+            }
+            ParseHit::UploadJson => {
+                self.last_action = "parse-json-upload-intent".to_string();
+                true
+            }
+            ParseHit::StartParse => self.execute_parse_start(),
+            ParseHit::CopyOutputs => self.execute_parse_copy(),
+            ParseHit::ViewToggle => {
+                self.parse_view_json = !self.parse_view_json;
+                self.last_action = format!(
+                    "parse-view-toggle:{}",
+                    if self.parse_view_json { "json" } else { "ui" }
+                );
+                true
+            }
+            ParseHit::ExampleCard(index) | ParseHit::TryExample(index) => {
+                self.execute_parse_example(index)
+            }
+        }
+    }
+
+    /// The Start/Stop Parse action (React's handleParse): a running parse
+    /// stops (the bridge aborts the SSE fetch; the state resets to the
+    /// Settings tab); otherwise the request publishes for the bridge.
+    fn execute_parse_start(&mut self) -> bool {
+        if self.parse_is_parsing {
+            // React's stop branch: the abort, the state cleared, the
+            // Settings tab back.
+            self.parse_is_parsing = false;
+            self.parse_result = None;
+            self.parse_start_ms = None;
+            self.parse_elapsed_ms = None;
+            self.parse_tab = ParseTab::Settings;
+            self.last_action = "parse-stop".to_string();
+            return true;
+        }
+        let Some(file_version_id) = self.parse_file_version_id.clone() else {
+            // React's button is disabled without a document; the tap is
+            // the disabled affordance's blocked contract.
+            return false;
+        };
+        self.parse_seq += 1;
+        self.parse_request = Some(ParseRequestTrigger {
+            file_version_id,
+            options: self.parse_compose_options(),
+            seq: self.parse_seq,
+        });
+        self.parse_tab = ParseTab::Result;
+        self.parse_is_parsing = true;
+        self.parse_result = None;
+        self.parse_start_ms = None;
+        self.parse_elapsed_ms = None;
+        self.last_action = format!("parse-start:{}", self.parse_seq);
+        true
+    }
+
+    /// The Copy Parse Outputs action: the composed payload publishes
+    /// one-shot (the bridge writes the clipboard) and the success toast
+    /// paints (React's toast.success with the per-mode description).
+    fn execute_parse_copy(&mut self) -> bool {
+        let Some(result) = &self.parse_result else {
+            return false;
+        };
+        let text = if self.parse_view_json {
+            // JSON without the embed fields (React's filteredResult).
+            let chunks: Vec<Value> = result
+                .chunks
+                .iter()
+                .map(|chunk| {
+                    json!({
+                        "content": chunk.content,
+                        "blocks": chunk.blocks.iter().map(|block| json!({
+                            "type": block.block_type,
+                            "content": block.content,
+                            "bbox": {
+                                "left": block.bbox.left,
+                                "top": block.bbox.top,
+                                "width": block.bbox.width,
+                                "height": block.bbox.height,
+                                "page": block.bbox.page,
+                            },
+                            "confidence": block.confidence,
+                        })).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            serde_json::to_string_pretty(&json!({ "chunks": chunks })).unwrap_or_default()
+        } else {
+            // The concatenated content: each chunk's blocks joined by
+            // newlines, the chunks joined by blank lines.
+            result
+                .chunks
+                .iter()
+                .map(|chunk| {
+                    chunk
+                        .blocks
+                        .iter()
+                        .map(|block| block.content.clone())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        };
+        self.parse_seq += 1;
+        self.parse_copy = Some((text, self.parse_seq));
+        self.parse_toast = Some(ParseToast {
+            kind: ParseToastKind::Success,
+            title: "Copied to clipboard".to_string(),
+            description: if self.parse_view_json {
+                "JSON has been copied to your clipboard".to_string()
+            } else {
+                "Parse content has been copied to your clipboard".to_string()
+            },
+        });
+        self.last_action = format!("parse-copy:{}", self.parse_seq);
+        true
+    }
+
+    /// One example card's action (the card and its Try button share it —
+    /// React's stopPropagation'd button runs the same load): the load
+    /// intent publishes for the bridge.
+    fn execute_parse_example(&mut self, index: usize) -> bool {
+        let Some(example) = PARSE_EXAMPLES.get(index) else {
+            return false;
+        };
+        self.parse_seq += 1;
+        self.parse_example_request = Some((example.id.to_string(), self.parse_seq));
+        self.last_action = format!("parse-example-load:{}", example.id);
+        true
+    }
+
+    /// React's getParseOptions — the composed request options (the
+    /// experimental options object cleaned of its unset values, the YAML
+    /// overrides merged in last).
+    fn parse_compose_options(&self) -> Value {
+        let mut experimental = serde_json::Map::new();
+        experimental.insert(
+            "layout_model".to_string(),
+            Value::from(self.parse_layout_model),
+        );
+        if let Some(paddle) = self.parse_paddle_postprocessing {
+            experimental.insert("use_paddle_postprocessing".to_string(), Value::from(paddle));
+        }
+        if self.parse_ocr_guided_vision {
+            experimental.insert("ocr_guided_vision".to_string(), Value::from(true));
+        }
+        if self.parse_use_additional_options
+            && !self.parse_additional_options_text.trim().is_empty()
+            && self.parse_additional_options_error.is_none()
+        {
+            if let Ok(YamlValue::Map(entries)) =
+                parse_yaml_subset(&self.parse_additional_options_text)
+            {
+                for (key, value) in entries {
+                    experimental.insert(key, yaml_value_to_json(value));
+                }
+            }
+        }
+        let mut options = serde_json::Map::new();
+        options.insert(
+            "figure_summary".to_string(),
+            json!({ "enabled": self.parse_figure_summary }),
+        );
+        options.insert(
+            "table_summary".to_string(),
+            json!({ "enabled": self.parse_table_summary }),
+        );
+        options.insert(
+            "summary_word_limit".to_string(),
+            Value::from(self.parse_word_limit),
+        );
+        if !experimental.is_empty() {
+            options.insert(
+                "_experimental_options".to_string(),
+                Value::Object(experimental),
+            );
+        }
+        Value::Object(options)
+    }
+}
+
+/// A YAML subset value as request JSON (the scalars keep their text; the
+/// consumers are the server's schema — React hands js-yaml's values to
+/// the request body the same way).
+fn yaml_value_to_json(value: YamlValue) -> Value {
+    match value {
+        YamlValue::Scalar(text) => yaml_scalar_to_json(&text),
+        YamlValue::List(items) => Value::Array(items.into_iter().map(yaml_value_to_json).collect()),
+        YamlValue::Map(entries) => {
+            let mut map = serde_json::Map::new();
+            for (key, value) in entries {
+                map.insert(key, yaml_value_to_json(value));
+            }
+            Value::Object(map)
+        }
+    }
+}
+
+fn yaml_scalar_to_json(text: &str) -> Value {
+    match text {
+        "true" => Value::Bool(true),
+        "false" => Value::Bool(false),
+        "null" | "~" | "" => Value::Null,
+        other => {
+            if let Ok(number) = other.parse::<f64>() {
+                if other
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || "+-.eE".contains(c))
+                {
+                    return serde_json::Number::from_f64(number)
+                        .map(Value::Number)
+                        .unwrap_or(Value::String(other.to_string()));
+                }
+            }
+            Value::String(other.to_string())
+        }
+    }
 }
