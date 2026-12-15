@@ -5774,6 +5774,25 @@ impl AppInteractions {
                     continue;
                 }
             }
+            // Codes parity: the /codes pages replace the chat surface's
+            // own chrome the same way — the welcome headline and the
+            // composer card cluster yield while the destination is open
+            // (React's pages have neither), and the app's sidebar
+            // persists underneath.
+            if self.codes_screen && self.spec.name == "desktop" {
+                if Self::is_welcome(node) {
+                    continue;
+                }
+                if node_bbox(node).is_some_and(|(x, y, w, h)| {
+                    let (cx, cy, cw, ch) = self.spec.card;
+                    x >= cx - 6.0
+                        && y >= cy - 6.0
+                        && x + w <= cx + cw + 6.0
+                        && y + h <= cy + ch + 6.0
+                }) {
+                    continue;
+                }
+            }
             if self.collapsed && Self::is_sidebar_node(node, self.spec.sidebar_width) {
                 continue;
             }
@@ -14481,6 +14500,56 @@ impl AppInteractions {
                 }
             }
         }
+        // Codes parity: the /codes pages are main-column surfaces (React's
+        // own layout — the standing visual rule). The layout chrome ("Codes
+        // Explorer" + the four nav tabs) and each page's content paint from
+        // the adopted scans; the welcome headline and the composer card
+        // yield (masked above), and the app's sidebar persists. FRAME
+        // UNVERIFIED: the Figma frame inventory has not confirmed any codes
+        // frame (the compiled v3 snapshot carries only the Assistant
+        // pages), so the chrome's styles are React-derived pending the
+        // inventory — restated per screen in the PR body. Mobile stays
+        // state-only (its page paint is its own slice).
+        if self.codes_screen && self.spec.name == "desktop" {
+            // ── the layout chrome (shared by every page) ──
+            nodes.push(text_node_weighted(
+                "Codes Explorer",
+                CODES_PAGE_X,
+                CODES_LAYOUT_TITLE_Y,
+                30.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 50,
+                None,
+                700,
+            ));
+            nodes.push(text_node(
+                "Browse building codes, jurisdictions, and legislative documents",
+                CODES_PAGE_X,
+                CODES_LAYOUT_DESC_Y,
+                14.0,
+                COLOR_MUTED,
+                Z_OVERLAY + 50,
+                Some(CODES_PAGE_RIGHT - CODES_PAGE_X),
+            ));
+            for (label, page, tx, ty, tw, th) in self.codes_tabs() {
+                let _ = page;
+                nodes.push(text_node(
+                    label,
+                    tx,
+                    ty + (th - 20.0) / 2.0,
+                    14.0,
+                    COLOR_PRIMARY,
+                    Z_OVERLAY + 51,
+                    Some(tw + 2.0),
+                ));
+            }
+            match self.codes_page {
+                CodesPage::Explorer => self.paint_codes_explorer(&mut nodes),
+                CodesPage::Jurisdictions => self.paint_codes_jurisdictions(&mut nodes),
+                CodesPage::Documents => self.paint_codes_documents(&mut nodes),
+                CodesPage::ModelCodes => self.paint_codes_model_codes(&mut nodes),
+            }
+        }
         // Phase 1 (PLT-4026):
 
         // Phase 1 (PLT-4026): the woven profile name — the docs-session
@@ -21150,15 +21219,6 @@ impl CodesPage {
             Self::ModelCodes => "Model Codes",
         }
     }
-    fn from_label(label: &str) -> Option<Self> {
-        Some(match label {
-            "Explorer" => Self::Explorer,
-            "Jurisdictions" => Self::Jurisdictions,
-            "Documents" => Self::Documents,
-            "Model Codes" => Self::ModelCodes,
-            _ => return None,
-        })
-    }
 }
 
 /// A hit's process state — search-data's own three states (the folder
@@ -22788,7 +22848,7 @@ impl AppInteractions {
     }
 
     fn codes_copy_rect() -> (f64, f64) {
-        (CODES_PAGE_RIGHT - 24.0 - CODES_COPY_W, 336.0)
+        (CODES_PAGE_RIGHT - 24.0 - CODES_COPY_W, CODES_COPY_Y)
     }
 
     /// The family dropdown's own rows: the search field (the capture's
@@ -23193,6 +23253,1917 @@ impl AppInteractions {
             CodesPage::Jurisdictions => self.codes_jurisdictions_dispatch(x, y),
             CodesPage::Documents => self.codes_documents_dispatch(x, y),
             CodesPage::ModelCodes => self.codes_model_codes_dispatch(x, y),
+        }
+    }
+}
+
+impl AppInteractions {
+    /// Paint one React badge pill and return its width (the row's next
+    /// x). React's Badge: a rounded (6px) pill with 12px medium ink and
+    /// 8px side padding; the variant's fill/ink/border are the caller's.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_codes_badge(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        text: &str,
+        x: f64,
+        y: f64,
+        height: f64,
+        fill: Rgba,
+        ink: Rgba,
+        border: Rgba,
+        z: i64,
+    ) -> f64 {
+        let width = 16.0 + self.measure_width(text).max(8.0);
+        nodes.push(rounded(
+            x,
+            y,
+            width,
+            height,
+            6.0,
+            fill,
+            border,
+            if border == Rgba::TRANSPARENT { 0.0 } else { 1.0 },
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            text,
+            x + 8.0,
+            y + (height - 18.0) / 2.0,
+            12.0,
+            ink,
+            z + 1,
+            Some(width - 16.0),
+            500,
+        ));
+        width
+    }
+
+    /// Paint one segmented progress bar (React's rounded-full flex bar:
+    /// emerald/amber/rose/slate segments over the muted track).
+    #[allow(clippy::too_many_arguments)]
+    fn paint_codes_bar(
+        nodes: &mut Vec<SceneNode>,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        segments: &[(usize, Rgba)],
+        z: i64,
+    ) {
+        let total: usize = segments.iter().map(|(count, _)| *count).sum();
+        nodes.push(rounded(
+            x,
+            y,
+            width,
+            height,
+            height / 2.0,
+            COLOR_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z,
+        ));
+        if total == 0 {
+            return;
+        }
+        let mut cx = x;
+        for (count, color) in segments {
+            if *count == 0 {
+                continue;
+            }
+            let w = width * (*count as f64) / total as f64;
+            nodes.push(rounded(
+                cx,
+                y,
+                w.max(1.0),
+                height,
+                height / 2.0,
+                *color,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            cx += w;
+        }
+    }
+
+    /// The explorer page's paint (React's own layout: the h1, the four
+    /// stat cards, the query card, the coverage cards, the agent view).
+    fn paint_codes_explorer(&mut self, nodes: &mut Vec<SceneNode>) {
+        let z = Z_OVERLAY + 60;
+        nodes.push(text_node_weighted(
+            "Codes Data Explorer",
+            CODES_PAGE_X,
+            CODES_PAGE_TOP,
+            24.0,
+            COLOR_TEXT,
+            z,
+            None,
+            700,
+        ));
+        nodes.push(text_node(
+            "Browse building codes, jurisdictions, adoptions, and legislative documents. Query to see what the AI agent would receive.",
+            CODES_PAGE_X,
+            CODES_PAGE_TOP + 36.0,
+            14.0,
+            COLOR_MUTED,
+            z,
+            Some(CODES_PAGE_RIGHT - CODES_PAGE_X),
+        ));
+        // The four stat cards (React's grid-cols-4 gap-4; the counts are
+        // the scanned lists' lengths, the Adoptions card carries the
+        // "Query below" badge — React's own copy).
+        let cards: [(&str, &str, bool); 4] = [
+            ("Jurisdictions", "States, cities, and counties", false),
+            ("Model Codes", "Building and safety codes", false),
+            ("Adoptions", "Jurisdiction code adoptions", true),
+            ("Documents", "Legislative documents", true),
+        ];
+        for (index, (title, description, badge_card)) in cards.iter().enumerate() {
+            let cx = CODES_PAGE_X + index as f64 * (CODES_STAT_CARD_W + CODES_STAT_CARD_GAP);
+            nodes.push(rounded(
+                cx,
+                CODES_STAT_CARD_Y,
+                CODES_STAT_CARD_W,
+                CODES_STAT_CARD_H,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z,
+            ));
+            nodes.push(text_node_weighted(
+                title,
+                cx + 58.0,
+                CODES_STAT_CARD_Y + 18.0,
+                18.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(CODES_STAT_CARD_W - 74.0),
+                600,
+            ));
+            nodes.push(text_node(
+                description,
+                cx + 16.0,
+                CODES_STAT_CARD_Y + 46.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(CODES_STAT_CARD_W - 32.0),
+            ));
+            let (jurisdictions, codes) = self.codes_stats();
+            let count = match *title {
+                "Jurisdictions" => jurisdictions,
+                "Model Codes" => codes,
+                _ => 0,
+            };
+            if *badge_card {
+                self.paint_codes_badge(
+                    nodes,
+                    "Query below",
+                    cx + 16.0,
+                    CODES_STAT_CARD_Y + 74.0,
+                    26.0,
+                    CODES_COLOR_BADGE_SOFT,
+                    COLOR_TEXT,
+                    Rgba::TRANSPARENT,
+                    z + 1,
+                );
+            } else {
+                nodes.push(text_node_weighted(
+                    &count.to_string(),
+                    cx + 16.0,
+                    CODES_STAT_CARD_Y + 66.0,
+                    30.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    None,
+                    700,
+                ));
+            }
+            if *title != "Adoptions" {
+                let (lx, ly) = self.codes_view_all_rect(index);
+                nodes.push(text_node(
+                    "View All →",
+                    lx,
+                    ly + 1.0,
+                    13.0,
+                    COLOR_PRIMARY,
+                    z + 1,
+                    Some(CODES_VIEW_ALL_W + 8.0),
+                ));
+            }
+        }
+        // The query card (React's CodesQueryExplorer card).
+        let card_y = 402.0;
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            card_y,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            96.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Query by Jurisdiction",
+            CODES_PAGE_X + 52.0,
+            card_y + 22.0,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            "Select a jurisdiction to see what the agent would search. This uses the exact same function the agent uses.",
+            CODES_PAGE_X + 24.0,
+            card_y + 50.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(CODES_PAGE_RIGHT - CODES_PAGE_X - 48.0),
+        ));
+        for (label, which, _optional) in [
+            ("Jurisdiction", "jurisdiction", false),
+            ("Code Year (optional)", "codeYear", true),
+            ("Code Family (optional)", "codeFamily", true),
+        ] {
+            let (tx, _ty, tw, _th) = Self::codes_select_trigger_rect(which);
+            nodes.push(text_node(
+                label,
+                tx,
+                card_y + 84.0,
+                14.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(tw),
+            ));
+        }
+        // The three triggers paint their current selection (React's
+        // SelectValue: the placeholder when none).
+        let (selected_jurisdiction, selected_year, selected_family) = match &self.codes_explorer {
+            Some(explorer) => (
+                explorer.selected_jurisdiction.clone(),
+                explorer.selected_code_year,
+                explorer.selected_code_family.clone(),
+            ),
+            None => (None, None, None),
+        };
+        let jurisdiction_name = selected_jurisdiction.as_deref().and_then(|slug| {
+            self.codes_explorer
+                .as_ref()
+                .and_then(|e| e.jurisdictions.iter().find(|j| j.slug == slug))
+                .map(|j| j.name.clone())
+        });
+        for (label, which, current) in [
+            ("Select jurisdiction", "jurisdiction", jurisdiction_name),
+            ("Most recent", "codeYear", selected_year.map(|y| y.to_string())),
+            ("All families", "codeFamily", selected_family),
+        ] {
+            let (tx, ty, tw, th) = Self::codes_select_trigger_rect(which);
+            let disabled = which == "codeYear" && selected_jurisdiction.is_none();
+            nodes.push(rounded(
+                tx,
+                ty,
+                tw,
+                th,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z + 1,
+            ));
+            nodes.push(text_node(
+                current.as_deref().unwrap_or(label),
+                tx + 12.0,
+                ty + 8.0,
+                14.0,
+                if current.is_some() {
+                    COLOR_TEXT
+                } else {
+                    COLOR_MUTED
+                },
+                z + 2,
+                Some(tw - 24.0),
+            ));
+            let _ = disabled;
+        }
+        // The queried page's results (React's own sections, from the
+        // server's fresh scan).
+        let Some(explorer) = self.codes_explorer.clone() else {
+            return;
+        };
+        let Some(result) = &explorer.search_result else {
+            return;
+        };
+        let mut included = 0usize;
+        let mut unprocessed = 0usize;
+        let mut missing = 0usize;
+        for mc in &result.relevant_model_codes {
+            match mc.state {
+                CodesEntryState::Included => included += 1,
+                CodesEntryState::Unprocessed => unprocessed += 1,
+                CodesEntryState::Missing => missing += 1,
+            }
+        }
+        let coverage_y = 560.0;
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            coverage_y,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            96.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Model Code Coverage",
+            CODES_PAGE_X + 16.0,
+            coverage_y + 16.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        let legend: Vec<String> = vec![
+            format!("Processed ({included})"),
+            format!("Unprocessed ({unprocessed})"),
+            format!("Missing ({missing})"),
+        ];
+        let mut legend_x = CODES_PAGE_RIGHT - 24.0;
+        for text in legend.iter().rev() {
+            let width = self.measure_width(text);
+            legend_x -= width;
+            nodes.push(text_node(
+                text,
+                legend_x,
+                coverage_y + 18.0,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+            legend_x -= 12.0;
+        }
+        Self::paint_codes_bar(
+            nodes,
+            CODES_PAGE_X + 16.0,
+            coverage_y + 56.0,
+            CODES_PAGE_RIGHT - CODES_PAGE_X - 32.0,
+            12.0,
+            &[
+                (included, CODES_COLOR_EMERALD),
+                (unprocessed, CODES_COLOR_AMBER),
+                (missing, CODES_COLOR_ROSE),
+            ],
+            z + 1,
+        );
+        // The legislative coverage card (the docs' own loop).
+        let mut doc_processed = 0usize;
+        let mut doc_unprocessed = 0usize;
+        let mut doc_missing = 0usize;
+        for doc in &result.relevant_legislation {
+            match doc.state {
+                CodesEntryState::Included => doc_processed += 1,
+                CodesEntryState::Unprocessed => doc_unprocessed += 1,
+                CodesEntryState::Missing => doc_missing += 1,
+            }
+        }
+        let doc_total = doc_processed + doc_unprocessed + doc_missing;
+        if doc_total > 0 {
+            let leg_y = coverage_y + 112.0;
+            nodes.push(rounded(
+                CODES_PAGE_X,
+                leg_y,
+                CODES_PAGE_RIGHT - CODES_PAGE_X,
+                112.0,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z,
+            ));
+            nodes.push(text_node_weighted(
+                "Legislative Document Coverage",
+                CODES_PAGE_X + 16.0,
+                leg_y + 16.0,
+                14.0,
+                COLOR_TEXT,
+                z + 1,
+                None,
+                600,
+            ));
+            nodes.push(text_node(
+                &format!("{doc_total} documents"),
+                CODES_PAGE_RIGHT - 24.0 - self.measure_width(&format!("{doc_total} documents")),
+                leg_y + 16.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+            Self::paint_codes_bar(
+                nodes,
+                CODES_PAGE_X + 16.0,
+                leg_y + 44.0,
+                CODES_PAGE_RIGHT - CODES_PAGE_X - 32.0,
+                12.0,
+                &[
+                    (doc_processed, CODES_COLOR_EMERALD),
+                    (doc_unprocessed, CODES_COLOR_AMBER),
+                    (doc_missing, CODES_COLOR_ROSE),
+                ],
+                z + 1,
+            );
+            let legend_line = format!(
+                "{} processed    {} unprocessed    {} missing",
+                doc_processed, doc_unprocessed, doc_missing
+            );
+            nodes.push(text_node(
+                &legend_line,
+                CODES_PAGE_X + 16.0,
+                leg_y + 76.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+        }
+        // The agent view (React's bordered card: the file-version ids,
+        // the model-code badge groups, the legislative docs).
+        let agent_y = coverage_y + 240.0;
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            agent_y,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            220.0,
+            8.0,
+            COLOR_WHITE,
+            Rgba(105, 154, 137, 51),
+            2.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "What the Agent Sees",
+            CODES_PAGE_X + 24.0,
+            agent_y + 20.0,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            "This is exactly what the AI agent receives when querying with these parameters (using getCodesSearchData)",
+            CODES_PAGE_X + 24.0,
+            agent_y + 44.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            Some(CODES_PAGE_RIGHT - CODES_PAGE_X - 48.0),
+        ));
+        let ids = &result.file_version_ids;
+        nodes.push(text_node_weighted(
+            &format!("All File Version IDs ({})", ids.len()),
+            CODES_PAGE_X + 24.0,
+            agent_y + 72.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            500,
+        ));
+        if ids.is_empty() {
+            nodes.push(text_node(
+                "No processed files available",
+                CODES_PAGE_X + 24.0,
+                agent_y + 96.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+        } else {
+            let joined = ids.join(", ");
+            nodes.push(rounded(
+                CODES_PAGE_X + 24.0,
+                agent_y + 94.0,
+                CODES_PAGE_RIGHT - CODES_PAGE_X - 48.0,
+                44.0,
+                6.0,
+                COLOR_TRACK,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            nodes.push(text_node(
+                &joined,
+                CODES_PAGE_X + 32.0,
+                agent_y + 108.0,
+                12.0,
+                COLOR_MUTED,
+                z + 2,
+                Some(CODES_PAGE_RIGHT - CODES_PAGE_X - 64.0),
+            ));
+        }
+        // The model-code badges (React's grouping: direct first, then the
+        // inherited groups per source jurisdiction, each sorted by state).
+        let mut badge_y = agent_y + 156.0;
+        nodes.push(text_node_weighted(
+            &format!("Model Codes ({})", result.relevant_model_codes.len()),
+            CODES_PAGE_X + 24.0,
+            badge_y,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            500,
+        ));
+        badge_y += 24.0;
+        let direct: Vec<&CodesModelCodeHit> = Self::codes_sorted_hits(&result.relevant_model_codes)
+            .into_iter()
+            .filter(|hit| hit.inclusion_reason == "code")
+            .collect();
+        if !direct.is_empty() {
+            nodes.push(text_node(
+                "Direct adoptions:",
+                CODES_PAGE_X + 24.0,
+                badge_y,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+            badge_y += 24.0;
+        }
+        let mut x = CODES_PAGE_X + 24.0;
+        for mc in &direct {
+            let text = Self::codes_hit_badge_text(mc);
+            if x + 120.0 > CODES_PAGE_RIGHT - 24.0 {
+                x = CODES_PAGE_X + 24.0;
+                badge_y += 26.0;
+            }
+            let w = self.paint_codes_badge(
+                nodes,
+                &text,
+                x,
+                badge_y,
+                22.0,
+                COLOR_WHITE,
+                COLOR_TEXT,
+                CODES_COLOR_BADGE_OUTLINE,
+                z + 1,
+            );
+            x += w + 8.0;
+        }
+        badge_y += 30.0;
+        // The inherited groups (React's per-source grouping).
+        let mut sources: Vec<&str> = Vec::new();
+        for mc in &result.relevant_model_codes {
+            if mc.inclusion_reason == "parent"
+                && !sources.iter().any(|s| *s == mc.source_jurisdiction.as_str())
+            {
+                sources.push(mc.source_jurisdiction.as_str());
+            }
+        }
+        for source in sources {
+            nodes.push(text_node(
+                &format!("Inherited from {source}:"),
+                CODES_PAGE_X + 24.0,
+                badge_y,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+            badge_y += 20.0;
+            let mut x = CODES_PAGE_X + 24.0;
+            for mc in Self::codes_sorted_hits(&result.relevant_model_codes) {
+                if mc.inclusion_reason != "parent" || mc.source_jurisdiction != source {
+                    continue;
+                }
+                let text = Self::codes_hit_badge_text(mc);
+                if x + 120.0 > CODES_PAGE_RIGHT - 24.0 {
+                    x = CODES_PAGE_X + 24.0;
+                    badge_y += 26.0;
+                }
+                let w = self.paint_codes_badge(
+                    nodes,
+                    &text,
+                    x,
+                    badge_y,
+                    22.0,
+                    COLOR_WHITE,
+                    COLOR_TEXT,
+                    CODES_COLOR_BADGE_OUTLINE,
+                    z + 1,
+                );
+                x += w + 8.0;
+            }
+            badge_y += 30.0;
+        }
+        // The legislative docs (the same grouping).
+        nodes.push(text_node_weighted(
+            &format!(
+                "Legislative Documents ({})",
+                result.relevant_legislation.len()
+            ),
+            CODES_PAGE_X + 24.0,
+            badge_y,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            500,
+        ));
+        badge_y += 24.0;
+        for doc in Self::codes_sorted_legislation(&result.relevant_legislation) {
+            let label = format!("{} {}", doc.doc_hash, doc.name);
+            let _ = label;
+            nodes.push(text_node(
+                &doc.name,
+                CODES_PAGE_X + 24.0,
+                badge_y,
+                13.0,
+                COLOR_PRIMARY,
+                z + 1,
+                Some(360.0),
+            ));
+            nodes.push(text_node(
+                &doc.doc_type,
+                CODES_PAGE_X + 396.0,
+                badge_y,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(140.0),
+            ));
+            nodes.push(text_node(
+                &doc.doc_hash,
+                CODES_PAGE_X + 548.0,
+                badge_y,
+                12.0,
+                COLOR_MUTED,
+                z + 1,
+                Some(200.0),
+            ));
+            badge_y += 22.0;
+        }
+    }
+
+    /// The hits in React's own order (sortByState: included, then
+    /// unprocessed, then missing).
+    fn codes_sorted_hits(
+        hits: &[CodesModelCodeHit],
+    ) -> Vec<&CodesModelCodeHit> {
+        let mut sorted: Vec<&CodesModelCodeHit> = hits.iter().collect();
+        sorted.sort_by_key(|hit| match hit.state {
+            CodesEntryState::Included => 0,
+            CodesEntryState::Unprocessed => 1,
+            CodesEntryState::Missing => 2,
+        });
+        sorted
+    }
+
+    fn codes_hit_badge_text(hit: &CodesModelCodeHit) -> String {
+        match hit.code_version_year {
+            Some(year) => format!("{}_{}", hit.pub_prefix, year),
+            None => hit.pub_prefix.clone(),
+        }
+    }
+
+    fn codes_sorted_legislation(
+        docs: &[CodesLegislationHit],
+    ) -> Vec<&CodesLegislationHit> {
+        let mut sorted: Vec<&CodesLegislationHit> = docs.iter().collect();
+        sorted.sort_by_key(|doc| match doc.state {
+            CodesEntryState::Included => 0,
+            CodesEntryState::Unprocessed => 1,
+            CodesEntryState::Missing => 2,
+        });
+        sorted
+    }
+}
+
+impl AppInteractions {
+    /// The jurisdictions page's paint (React's server-rendered table).
+    fn paint_codes_jurisdictions(&mut self, nodes: &mut Vec<SceneNode>) {
+        let z = Z_OVERLAY + 60;
+        let (count, top_level) = self.codes_jurisdiction_headline();
+        nodes.push(text_node_weighted(
+            "Jurisdictions",
+            CODES_PAGE_X,
+            CODES_PAGE_TOP,
+            24.0,
+            COLOR_TEXT,
+            z,
+            None,
+            700,
+        ));
+        nodes.push(text_node(
+            &format!("{count} jurisdictions across {top_level} top-level regions"),
+            CODES_PAGE_X,
+            CODES_PAGE_TOP + 36.0,
+            14.0,
+            COLOR_MUTED,
+            z,
+            None,
+        ));
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            CODES_JUR_CARD_TOP,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            620.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "All Jurisdictions",
+            CODES_PAGE_X + 24.0,
+            CODES_JUR_CARD_TITLE_Y,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        for (header, hx) in [
+            ("Name", 300.0),
+            ("Slug", 560.0),
+            ("Parent", 800.0),
+            ("Children", 1040.0),
+            ("Code Years", CODES_JUR_YEARS_X),
+        ] {
+            nodes.push(text_node(
+                header,
+                hx,
+                CODES_JUR_HEADER_Y,
+                14.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+        }
+        let rows = self.codes_jurisdiction_rows();
+        for (index, row) in rows.iter().enumerate() {
+            let ry = Self::codes_jur_row_y(index);
+            nodes.push(text_node_weighted(
+                &row.name,
+                300.0,
+                ry + 6.0,
+                14.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(220.0),
+                500,
+            ));
+            nodes.push(rounded(
+                560.0,
+                ry + 4.0,
+                16.0 + self.measure_width(&row.slug).max(8.0),
+                22.0,
+                4.0,
+                COLOR_TRACK,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            nodes.push(text_node(
+                &row.slug,
+                568.0,
+                ry + 9.0,
+                12.0,
+                COLOR_MUTED,
+                z + 2,
+                None,
+            ));
+            match &row.parent_slug {
+                Some(parent) => {
+                    let w = self.paint_codes_badge(
+                        nodes,
+                        parent,
+                        800.0,
+                        ry + 4.0,
+                        22.0,
+                        COLOR_WHITE,
+                        COLOR_TEXT,
+                        CODES_COLOR_BADGE_OUTLINE,
+                        z + 1,
+                    );
+                    let _ = w;
+                }
+                None => nodes.push(text_node(
+                    "—",
+                    800.0,
+                    ry + 6.0,
+                    14.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    None,
+                )),
+            }
+            if row.children > 0 {
+                let text = format!("{} children", row.children);
+                self.paint_codes_badge(
+                    nodes,
+                    &text,
+                    1040.0,
+                    ry + 4.0,
+                    22.0,
+                    CODES_COLOR_BADGE_SOFT,
+                    COLOR_TEXT,
+                    Rgba::TRANSPARENT,
+                    z + 1,
+                );
+            } else {
+                nodes.push(text_node(
+                    "—",
+                    1040.0,
+                    ry + 6.0,
+                    14.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    None,
+                ));
+            }
+            if row.year_badges.is_empty() {
+                nodes.push(text_node(
+                    "—",
+                    CODES_JUR_YEARS_X,
+                    ry + 6.0,
+                    14.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    None,
+                ));
+            }
+            for (year, bx, by, bw, _bh) in &row.year_badges {
+                nodes.push(rounded(
+                    *bx,
+                    *by,
+                    *bw,
+                    CODES_BADGE_HEIGHT,
+                    6.0,
+                    COLOR_PRIMARY,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                nodes.push(text_node(
+                    &year.to_string(),
+                    bx + 8.0,
+                    by + 2.0,
+                    12.0,
+                    COLOR_WHITE,
+                    z + 2,
+                    Some(*bw - 16.0),
+                ));
+            }
+        }
+    }
+
+    /// The jurisdictions headline's own derivation (React's page: the
+    /// total count and the top-level regions' count).
+    fn codes_jurisdiction_headline(&self) -> (usize, usize) {
+        match &self.codes_explorer {
+            Some(explorer) => {
+                let top_level = explorer
+                    .jurisdictions
+                    .iter()
+                    .filter(|j| j.parent_slug.is_none())
+                    .count();
+                (explorer.jurisdictions.len(), top_level)
+            }
+            None => (0, 0),
+        }
+    }
+
+    /// The documents page's paint (the filter row, the coverage card,
+    /// the type-count cards, the documents table).
+    fn paint_codes_documents(&mut self, nodes: &mut Vec<SceneNode>) {
+        let z = Z_OVERLAY + 60;
+        let (count, jurisdiction_count) = match &self.codes_documents {
+            Some(page) => {
+                let mut jurisdictions: Vec<&str> = Vec::new();
+                for doc in &page.documents {
+                    if !jurisdictions.contains(&doc.jurisdiction_slug.as_str()) {
+                        jurisdictions.push(&doc.jurisdiction_slug);
+                    }
+                }
+                (page.documents.len(), jurisdictions.len())
+            }
+            None => (0, 0),
+        };
+        nodes.push(text_node_weighted(
+            "Legislative Documents",
+            CODES_PAGE_X,
+            CODES_PAGE_TOP,
+            24.0,
+            COLOR_TEXT,
+            z,
+            None,
+            700,
+        ));
+        nodes.push(text_node(
+            &format!("{count} documents across {jurisdiction_count} jurisdictions"),
+            CODES_PAGE_X,
+            CODES_PAGE_TOP + 36.0,
+            14.0,
+            COLOR_MUTED,
+            z,
+            None,
+        ));
+        // The filter row (React's label + Select w-[280px]).
+        nodes.push(text_node(
+            "Jurisdiction",
+            292.0,
+            240.0,
+            14.0,
+            COLOR_TEXT,
+            z,
+            None,
+        ));
+        let (tx, ty, tw, th) = Self::codes_documents_trigger_rect();
+        nodes.push(rounded(
+            tx,
+            ty,
+            tw,
+            th,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        let selected_name = self
+            .codes_documents_jurisdiction
+            .as_deref()
+            .and_then(|slug| {
+                self.codes_documents.as_ref().and_then(|page| {
+                    page.jurisdictions
+                        .iter()
+                        .find(|j| j.slug == slug)
+                        .map(|j| j.name.clone())
+                })
+            });
+        nodes.push(text_node(
+            selected_name.as_deref().unwrap_or("All jurisdictions"),
+            tx + 12.0,
+            ty + 8.0,
+            14.0,
+            if selected_name.is_some() {
+                COLOR_TEXT
+            } else {
+                COLOR_MUTED
+            },
+            z + 1,
+            Some(tw - 24.0),
+        ));
+        if self.codes_documents_jurisdiction.is_some() {
+            let (_, _, _, types) = self.codes_documents_columns();
+            let visible = self.codes_documents_view().0.len();
+            nodes.push(text_node(
+                &format!("{visible} documents"),
+                tx + tw + 16.0,
+                ty + 8.0,
+                14.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+            let _ = types;
+        }
+        // The coverage card (the filtered set's own stats).
+        let (_, (processed, unprocessed, missing), _) = self.codes_documents_view();
+        let total = processed + unprocessed + missing;
+        if total > 0 {
+            nodes.push(rounded(
+                CODES_PAGE_X,
+                292.0,
+                CODES_PAGE_RIGHT - CODES_PAGE_X,
+                112.0,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z,
+            ));
+            nodes.push(text_node_weighted(
+                "Coverage",
+                CODES_PAGE_X + 24.0,
+                308.0,
+                16.0,
+                COLOR_TEXT,
+                z + 1,
+                None,
+                600,
+            ));
+            Self::paint_codes_bar(
+                nodes,
+                CODES_PAGE_X + 24.0,
+                344.0,
+                CODES_PAGE_RIGHT - CODES_PAGE_X - 48.0,
+                16.0,
+                &[
+                    (processed, CODES_COLOR_EMERALD),
+                    (unprocessed, CODES_COLOR_AMBER),
+                    (missing, CODES_COLOR_ROSE),
+                ],
+                z + 1,
+            );
+            let mut legend_x = CODES_PAGE_X + 24.0;
+            for (text, color) in [
+                (format!("Processed: {processed}"), CODES_COLOR_EMERALD),
+                (format!("Unprocessed: {unprocessed}"), CODES_COLOR_AMBER),
+                (format!("Missing: {missing}"), CODES_COLOR_ROSE),
+            ] {
+                nodes.push(rounded(
+                    legend_x,
+                    380.0,
+                    12.0,
+                    12.0,
+                    6.0,
+                    color,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 1,
+                ));
+                let w = self.measure_width(&text);
+                nodes.push(text_node(
+                    &text,
+                    legend_x + 18.0,
+                    378.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    None,
+                ));
+                let _ = w;
+                let next = legend_x + 18.0 + self.measure_width(&text) + 24.0;
+                legend_x = next;
+            }
+        }
+        // The per-type count cards (React's grid-cols-3).
+        let types = self.codes_documents_view().2;
+        for (index, (kind, count)) in types.iter().enumerate() {
+            let cx = CODES_PAGE_X + index as f64 * (529.0 + 16.0);
+            nodes.push(rounded(
+                cx,
+                424.0,
+                529.0,
+                88.0,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z,
+            ));
+            let (fill, ink, border) = match Self::codes_type_badge_colors(kind) {
+                0 => (COLOR_PRIMARY, COLOR_WHITE, Rgba::TRANSPARENT),
+                1 => (CODES_COLOR_BADGE_SOFT, COLOR_TEXT, Rgba::TRANSPARENT),
+                _ => (COLOR_WHITE, COLOR_TEXT, CODES_COLOR_BADGE_OUTLINE),
+            };
+            self.paint_codes_badge(nodes, kind, cx + 24.0, 424.0 + 30.0, 24.0, fill, ink, border, z + 1);
+            nodes.push(text_node_weighted(
+                &count.to_string(),
+                cx + 529.0 - 24.0 - self.measure_width(&count.to_string()),
+                424.0 + 24.0,
+                24.0,
+                COLOR_TEXT,
+                z + 1,
+                None,
+                700,
+            ));
+        }
+        // The documents table (React's Card + Table).
+        let table_y = 528.0;
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            table_y,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            480.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        let title = match &self.codes_documents_jurisdiction {
+            None => "All Documents".to_string(),
+            Some(slug) => {
+                let name = self
+                    .codes_documents
+                    .as_ref()
+                    .and_then(|page| {
+                        page.jurisdictions
+                            .iter()
+                            .find(|j| j.slug == *slug)
+                            .map(|j| j.name.clone())
+                    })
+                    .unwrap_or_else(|| slug.clone());
+                format!("Documents for {name}")
+            }
+        };
+        nodes.push(text_node_weighted(
+            &title,
+            CODES_PAGE_X + 24.0,
+            table_y + 24.0,
+            16.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        let unfiltered = self.codes_documents_jurisdiction.is_none();
+        let mut headers: Vec<(&str, f64)> = vec![
+            ("Status", 300.0),
+            ("Title", 560.0),
+            ("Type", 1060.0),
+        ];
+        if unfiltered {
+            headers.push(("Jurisdiction", 1180.0));
+        }
+        headers.extend([("Effective Date", 1340.0), ("Affected Codes", 1520.0)]);
+        for (header, hx) in &headers {
+            nodes.push(text_node(
+                header,
+                *hx,
+                table_y + 60.0,
+                14.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+        }
+        let (visible, _, _) = self.codes_documents_view();
+        let page = self.codes_documents.clone();
+        let Some(page) = page else {
+            return;
+        };
+        for (row_index, doc_index) in visible.iter().enumerate() {
+            let doc = &page.documents[*doc_index];
+            let ry = table_y + 100.0 + row_index as f64 * 44.0;
+            // The status badge: processed emerald, unprocessed amber,
+            // missing outline (React's own mapping).
+            let entry = page
+                .coverage
+                .iter()
+                .find(|entry| entry.hash == doc.hash);
+            let (fill, ink, border) = match entry {
+                Some(entry) if entry.processed => (CODES_COLOR_EMERALD, COLOR_WHITE, Rgba::TRANSPARENT),
+                Some(entry) if entry.has_files => (CODES_COLOR_AMBER, COLOR_WHITE, Rgba::TRANSPARENT),
+                _ => (COLOR_WHITE, COLOR_MUTED, CODES_COLOR_BADGE_OUTLINE),
+            };
+            self.paint_codes_badge(nodes, &doc.hash, 300.0, ry, 24.0, fill, ink, border, z + 1);
+            nodes.push(text_node(
+                &doc.title,
+                560.0,
+                ry + 5.0,
+                14.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(480.0),
+            ));
+            let (fill, ink, border) = match Self::codes_type_badge_colors(&doc.doc_type) {
+                0 => (COLOR_PRIMARY, COLOR_WHITE, Rgba::TRANSPARENT),
+                1 => (CODES_COLOR_BADGE_SOFT, COLOR_TEXT, Rgba::TRANSPARENT),
+                _ => (COLOR_WHITE, COLOR_TEXT, CODES_COLOR_BADGE_OUTLINE),
+            };
+            self.paint_codes_badge(nodes, &doc.doc_type, 1060.0, ry, 24.0, fill, ink, border, z + 1);
+            if unfiltered {
+                nodes.push(text_node(
+                    &doc.jurisdiction_slug,
+                    1180.0,
+                    ry + 6.0,
+                    12.0,
+                    COLOR_MUTED,
+                    z + 1,
+                    Some(140.0),
+                ));
+            }
+            let date = doc
+                .effective_date
+                .as_deref()
+                .map(codes_effective_date_label)
+                .unwrap_or_else(|| "—".to_string());
+            nodes.push(text_node(
+                &date,
+                1340.0,
+                ry + 5.0,
+                14.0,
+                COLOR_TEXT,
+                z + 1,
+                Some(160.0),
+            ));
+            let mut ax = 1520.0;
+            for (title, year) in doc.affected_codes.iter().take(3) {
+                let text = format!("{title} {year}");
+                let w = self.paint_codes_badge(
+                    nodes,
+                    &text,
+                    ax,
+                    ry,
+                    22.0,
+                    COLOR_WHITE,
+                    COLOR_TEXT,
+                    CODES_COLOR_BADGE_OUTLINE,
+                    z + 1,
+                );
+                ax += w + 6.0;
+            }
+            if doc.affected_codes.len() > 3 {
+                let text = format!("+{}", doc.affected_codes.len() - 3);
+                self.paint_codes_badge(
+                    nodes,
+                    &text,
+                    ax,
+                    ry,
+                    22.0,
+                    CODES_COLOR_BADGE_SOFT,
+                    COLOR_TEXT,
+                    Rgba::TRANSPARENT,
+                    z + 1,
+                );
+            }
+        }
+    }
+
+    /// React's badge-variant map as a paint triple index (0 default,
+    /// 1 secondary, 2 outline).
+    fn codes_type_badge_colors(doc_type: &str) -> u8 {
+        match codes_document_badge_kind(doc_type) {
+            "default" => 0,
+            "secondary" => 1,
+            _ => 2,
+        }
+    }
+
+    /// The documents table's column plan (kept with the paint).
+    fn codes_documents_columns(&self) -> (f64, f64, f64, usize) {
+        (300.0, 560.0, 1060.0, 6)
+    }
+}
+
+/// React's `new Date(effectiveDate).toLocaleDateString()` for the
+/// documents table (the shell's deterministic locale form).
+fn codes_effective_date_label(iso: &str) -> String {
+    let date = iso.split('T').next().unwrap_or(iso);
+    let mut parts = date.split('-');
+    let year = parts.next().unwrap_or("");
+    let month = parts.next().unwrap_or("");
+    let day = parts.next().unwrap_or("");
+    match (year.parse::<i64>(), month.parse::<u32>(), day.parse::<u32>()) {
+        (Ok(y), Ok(m), Ok(d)) => format!("{m}/{d}/{y}"),
+        _ => date.to_string(),
+    }
+}
+
+impl AppInteractions {
+    /// The model-codes page's paint (the processed items, the JSON card
+    /// with its Copy affordance, the progress card, the family filter,
+    /// and the code cards with their adoption accordions).
+    fn paint_codes_model_codes(&mut self, nodes: &mut Vec<SceneNode>) {
+        let z = Z_OVERLAY + 60;
+        let count = self
+            .codes_model_codes
+            .as_ref()
+            .map(|page| page.codes.len())
+            .unwrap_or(0);
+        nodes.push(text_node_weighted(
+            "Model Codes",
+            CODES_PAGE_X,
+            CODES_PAGE_TOP,
+            24.0,
+            COLOR_TEXT,
+            z,
+            None,
+            700,
+        ));
+        nodes.push(text_node(
+            &format!("{count} model codes with adoption information"),
+            CODES_PAGE_X,
+            CODES_PAGE_TOP + 36.0,
+            14.0,
+            COLOR_MUTED,
+            z,
+            None,
+        ));
+        // The processed items card (React's emerald-tinted badges).
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            232.0,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            76.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Processed Items",
+            CODES_PAGE_X + 24.0,
+            248.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        let items = self.codes_processed_items();
+        if items.is_empty() {
+            nodes.push(text_node(
+                "No processed items yet",
+                CODES_PAGE_X + 24.0,
+                276.0,
+                13.0,
+                COLOR_MUTED,
+                z + 1,
+                None,
+            ));
+        }
+        let mut bx = CODES_PAGE_X + 24.0;
+        for (short_title, year) in items.iter().take(24) {
+            let text = format!("{short_title} ({year})");
+            if bx + 160.0 > CODES_PAGE_RIGHT - 24.0 {
+                break;
+            }
+            let w = self.paint_codes_badge(
+                nodes,
+                &text,
+                bx,
+                272.0,
+                22.0,
+                Rgba(236, 253, 245, 255),
+                Rgba(6, 78, 59, 255),
+                Rgba(167, 243, 208, 255),
+                z + 1,
+            );
+            bx += w + 8.0;
+        }
+        // The processed items JSON card (the Copy affordance paints
+        // React's own label; the payload rides the published state).
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            324.0,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            256.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Processed Items JSON",
+            CODES_PAGE_X + 24.0,
+            340.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        let (copy_x, copy_y) = Self::codes_copy_rect();
+        nodes.push(rounded(
+            copy_x,
+            copy_y,
+            CODES_COPY_W,
+            CODES_COPY_H,
+            6.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z + 1,
+        ));
+        nodes.push(text_node(
+            if self.codes_copy_committed { "Copied!" } else { "Copy" },
+            copy_x + 16.0,
+            copy_y + 6.0,
+            13.0,
+            COLOR_TEXT,
+            z + 2,
+            Some(CODES_COPY_W - 24.0),
+        ));
+        nodes.push(rounded(
+            CODES_PAGE_X + 24.0,
+            376.0,
+            CODES_PAGE_RIGHT - CODES_PAGE_X - 48.0,
+            192.0,
+            6.0,
+            COLOR_TRACK,
+            Rgba::TRANSPARENT,
+            0.0,
+            z + 1,
+        ));
+        let json_text = self.codes_processed_json();
+        let first_line = json_text.lines().next().unwrap_or("[]").to_string();
+        nodes.push(text_node(
+            &format!("{first_line}  …(the full list rides the clipboard payload)"),
+            CODES_PAGE_X + 32.0,
+            390.0,
+            12.0,
+            COLOR_MUTED,
+            z + 2,
+            Some(CODES_PAGE_RIGHT - CODES_PAGE_X - 64.0),
+        ));
+        // The progress card (React's own four-state loop).
+        let (processed, unprocessed, empty, missing) = self.codes_model_progress();
+        let total = processed + unprocessed + empty + missing;
+        nodes.push(rounded(
+            CODES_PAGE_X,
+            596.0,
+            CODES_PAGE_RIGHT - CODES_PAGE_X,
+            100.0,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        nodes.push(text_node_weighted(
+            "Code Processing Progress",
+            CODES_PAGE_X + 24.0,
+            612.0,
+            14.0,
+            COLOR_TEXT,
+            z + 1,
+            None,
+            600,
+        ));
+        nodes.push(text_node(
+            &format!("{total} total code versions"),
+            CODES_PAGE_RIGHT - 24.0 - self.measure_width(&format!("{total} total code versions")),
+            612.0,
+            13.0,
+            COLOR_MUTED,
+            z + 1,
+            None,
+        ));
+        Self::paint_codes_bar(
+            nodes,
+            CODES_PAGE_X + 24.0,
+            644.0,
+            CODES_PAGE_RIGHT - CODES_PAGE_X - 48.0,
+            16.0,
+            &[
+                (processed, CODES_COLOR_EMERALD),
+                (unprocessed, CODES_COLOR_AMBER),
+                (empty, CODES_COLOR_SLATE),
+                (missing, CODES_COLOR_ROSE),
+            ],
+            z + 1,
+        );
+        let mut legend_x = CODES_PAGE_X + 24.0;
+        for (text, color) in [
+            (
+                format!(
+                    "Processed: {processed} ({:.1}%)",
+                    if total > 0 { processed as f64 * 100.0 / total as f64 } else { 0.0 }
+                ),
+                CODES_COLOR_EMERALD,
+            ),
+            (
+                format!(
+                    "Unprocessed: {unprocessed} ({:.1}%)",
+                    if total > 0 { unprocessed as f64 * 100.0 / total as f64 } else { 0.0 }
+                ),
+                CODES_COLOR_AMBER,
+            ),
+            (
+                format!(
+                    "Empty folder: {empty} ({:.1}%)",
+                    if total > 0 { empty as f64 * 100.0 / total as f64 } else { 0.0 }
+                ),
+                CODES_COLOR_SLATE,
+            ),
+            (
+                format!(
+                    "Missing: {missing} ({:.1}%)",
+                    if total > 0 { missing as f64 * 100.0 / total as f64 } else { 0.0 }
+                ),
+                CODES_COLOR_ROSE,
+            ),
+        ] {
+            nodes.push(rounded(
+                legend_x,
+                680.0,
+                12.0,
+                12.0,
+                6.0,
+                color,
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 1,
+            ));
+            nodes.push(text_node(
+                &text,
+                legend_x + 18.0,
+                678.0,
+                13.0,
+                COLOR_TEXT,
+                z + 1,
+                None,
+            ));
+            legend_x += 18.0 + self.measure_width(&text) + 28.0;
+        }
+        // The family filter bar (React's sticky row).
+        nodes.push(text_node_weighted(
+            "Filter by Family:",
+            292.0,
+            716.0,
+            14.0,
+            COLOR_TEXT,
+            z,
+            None,
+            500,
+        ));
+        let (fx, fy, fw, fh) = Self::codes_families_trigger_rect();
+        nodes.push(rounded(
+            fx,
+            fy,
+            fw,
+            fh,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z,
+        ));
+        let trigger_label = if self.codes_family_selected.is_empty() {
+            "All families".to_string()
+        } else {
+            format!("{} families", self.codes_family_selected.len())
+        };
+        nodes.push(text_node(
+            &trigger_label,
+            fx + 12.0,
+            fy + 8.0,
+            14.0,
+            if self.codes_family_selected.is_empty() {
+                COLOR_MUTED
+            } else {
+                COLOR_TEXT
+            },
+            z + 1,
+            Some(fw - 24.0),
+        ));
+        if !self.codes_family_selected.is_empty() {
+            let (clear_x, clear_y) = Self::codes_families_clear_rect();
+            nodes.push(text_node(
+                "Clear",
+                clear_x,
+                clear_y,
+                14.0,
+                COLOR_PRIMARY,
+                z + 1,
+                Some(48.0),
+            ));
+        }
+        // The open dropdown: the search field, then the narrowed
+        // checkbox rows.
+        if self.codes_families_open {
+            let rows = self.codes_family_rows();
+            let total_h = rows
+                .last()
+                .map(|(_, _, _, _, oy, _, oh)| oy + oh - (fy + fh))
+                .unwrap_or(0.0);
+            nodes.push(rounded(
+                fx,
+                fy + fh + 4.0,
+                fw.max(240.0),
+                total_h + 12.0,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z + 1,
+            ));
+            for (value, label, checked, ox, oy, ow, oh) in rows {
+                if value == "__search__" {
+                    nodes.push(rounded(
+                        ox + 8.0,
+                        oy + 4.0,
+                        ow - 16.0,
+                        oh - 8.0,
+                        6.0,
+                        COLOR_TRACK,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        z + 2,
+                    ));
+                    let draft = label;
+                    nodes.push(text_node(
+                        if draft.is_empty() {
+                            "Search families..."
+                        } else {
+                            &draft
+                        },
+                        ox + 18.0,
+                        oy + 9.0,
+                        13.0,
+                        if draft.is_empty() {
+                            COLOR_MUTED
+                        } else {
+                            COLOR_TEXT
+                        },
+                        z + 3,
+                        Some(ow - 36.0),
+                    ));
+                } else {
+                    nodes.push(rounded(
+                        ox + 12.0,
+                        oy + 7.0,
+                        14.0,
+                        14.0,
+                        3.0,
+                        if checked { COLOR_PRIMARY } else { COLOR_WHITE },
+                        COLOR_BORDER,
+                        1.0,
+                        z + 2,
+                    ));
+                    nodes.push(text_node(
+                        &label,
+                        ox + 34.0,
+                        oy + 5.0,
+                        14.0,
+                        COLOR_TEXT,
+                        z + 2,
+                        Some(ow - 46.0),
+                    ));
+                }
+            }
+        }
+        // The code cards (React's per-code card + accordion).
+        for card in self.codes_model_card_layouts() {
+            nodes.push(rounded(
+                CODES_PAGE_X,
+                card.top,
+                CODES_PAGE_RIGHT - CODES_PAGE_X,
+                card.height,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z,
+            ));
+            nodes.push(text_node_weighted(
+                &card.short_title,
+                CODES_PAGE_X + 16.0,
+                card.top + 16.0,
+                16.0,
+                COLOR_TEXT,
+                z + 1,
+                None,
+                600,
+            ));
+            let card_page = self.codes_model_codes.clone();
+            if let Some(page) = card_page.as_ref() {
+                if let Some(code) = page
+                    .codes
+                    .iter()
+                    .find(|code| code.short_title == card.short_title)
+                {
+                    let publisher_x = CODES_PAGE_X
+                        + 16.0
+                        + 16.0
+                        + self.measure_width(&code.short_title)
+                        + 8.0;
+                    self.paint_codes_badge(
+                        nodes,
+                        &code.publisher,
+                        publisher_x,
+                        card.top + 14.0,
+                        20.0,
+                        COLOR_WHITE,
+                        COLOR_TEXT,
+                        CODES_COLOR_BADGE_OUTLINE,
+                        z + 1,
+                    );
+                    if let Some(long_title) = &code.long_title {
+                        nodes.push(text_node(
+                            long_title,
+                            CODES_PAGE_X + 16.0,
+                            card.top + 42.0,
+                            13.0,
+                            COLOR_MUTED,
+                            z + 1,
+                            Some(900.0),
+                        ));
+                    }
+                    let family_w = self.measure_width(&code.family);
+                    self.paint_codes_badge(
+                        nodes,
+                        &code.family,
+                        CODES_PAGE_RIGHT - 24.0 - family_w - 16.0,
+                        card.top + 14.0,
+                        20.0,
+                        CODES_COLOR_BADGE_SOFT,
+                        COLOR_TEXT,
+                        Rgba::TRANSPARENT,
+                        z + 1,
+                    );
+                    // The years row (the state-colored badges).
+                    nodes.push(text_node_weighted(
+                        "Years",
+                        CODES_PAGE_X + 16.0,
+                        card.top + 80.0,
+                        14.0,
+                        COLOR_TEXT,
+                        z + 1,
+                        None,
+                        500,
+                    ));
+                    let mut yx = CODES_PAGE_X + 16.0;
+                    for year in &code.years {
+                        let info = page
+                            .available_years
+                            .iter()
+                            .find(|(prefix, _)| *prefix == code.pub_prefix)
+                            .and_then(|(_, years)| years.iter().find(|info| info.year == *year));
+                        let (fill, ink, border) = match &info {
+                            Some(info) if info.processed => {
+                                (CODES_COLOR_EMERALD, COLOR_WHITE, Rgba::TRANSPARENT)
+                            }
+                            Some(info) if !info.has_pdfs => {
+                                (CODES_COLOR_SLATE, COLOR_WHITE, Rgba::TRANSPARENT)
+                            }
+                            Some(_) => (CODES_COLOR_AMBER, COLOR_WHITE, Rgba::TRANSPARENT),
+                            None => (COLOR_WHITE, COLOR_MUTED, CODES_COLOR_BADGE_OUTLINE),
+                        };
+                        let text = year.to_string();
+                        let w = self.paint_codes_badge(
+                            nodes, &text, yx, card.top + 104.0, 22.0, fill, ink, border, z + 1,
+                        );
+                        yx += w + 6.0;
+                    }
+                }
+            }
+            // The adoption section (React's accordion, the open rows
+            // under their trigger).
+            let adoptions_page = self.codes_model_codes.clone();
+            if let Some(page) = adoptions_page.as_ref() {
+                let adoptions: Vec<&CodesAdoption> = page
+                    .code_adoptions
+                    .iter()
+                    .filter(|a| a.code_version_code_short_title == card.short_title)
+                    .collect();
+                nodes.push(text_node_weighted(
+                    if adoptions.is_empty() {
+                        "No adoption data available"
+                    } else {
+                        "Adoption Jurisdictions"
+                    },
+                    CODES_PAGE_X + 16.0,
+                    card.top + 136.0,
+                    14.0,
+                    if adoptions.is_empty() {
+                        COLOR_MUTED
+                    } else {
+                        COLOR_TEXT
+                    },
+                    z + 1,
+                    None,
+                    500,
+                ));
+                let jurisdictions = &page.jurisdictions;
+                for (key, label, ty, th) in &card.triggers {
+                    let year_adoptions: Vec<&&CodesAdoption> = adoptions
+                        .iter()
+                        .filter(|a| {
+                            format!(
+                                "{}-{}",
+                                a.code_version_code_short_title,
+                                a.code_version_year
+                                    .map(|value| value.to_string())
+                                    .unwrap_or_else(|| "self-published".to_string())
+                            ) == *key
+                        })
+                        .collect();
+                    nodes.push(text_node_weighted(
+                        label,
+                        CODES_PAGE_X + 16.0,
+                        ty + 12.0,
+                        14.0,
+                        COLOR_TEXT,
+                        z + 1,
+                        None,
+                        500,
+                    ));
+                    let count_text = format!(
+                        "{} adoption{}",
+                        year_adoptions.len(),
+                        if year_adoptions.len() == 1 { "" } else { "s" }
+                    );
+                    let count_w = self.measure_width(&count_text) + 16.0;
+                    let label_width = self.measure_width(label);
+                    self.paint_codes_badge(
+                        nodes,
+                        &count_text,
+                        CODES_PAGE_X + 16.0 + label_width + 12.0,
+                        ty + 10.0,
+                        20.0,
+                        CODES_COLOR_BADGE_SOFT,
+                        COLOR_TEXT,
+                        Rgba::TRANSPARENT,
+                        z + 1,
+                    );
+                    let _ = count_w;
+                    nodes.push(rounded(
+                        CODES_PAGE_X + 16.0,
+                        ty + th,
+                        CODES_PAGE_RIGHT - CODES_PAGE_X - 32.0,
+                        1.0,
+                        0.0,
+                        COLOR_BORDER,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        z + 1,
+                    ));
+                    if self.codes_accordions_open.contains(key) {
+                        let mut row_y = ty + th + 8.0;
+                        for adoption in year_adoptions {
+                            let name = jurisdictions
+                                .iter()
+                                .find(|j| j.slug == adoption.jurisdiction_slug)
+                                .map(|j| j.name.clone())
+                                .unwrap_or_else(|| adoption.jurisdiction_slug.clone());
+                            let name_text = match adoption.jurisdiction_code_year {
+                                Some(cycle) => format!("{name} {cycle}"),
+                                None => name,
+                            };
+                            nodes.push(rounded(
+                                CODES_PAGE_X + 16.0,
+                                row_y,
+                                CODES_PAGE_RIGHT - CODES_PAGE_X - 32.0,
+                                40.0,
+                                6.0,
+                                COLOR_TRACK,
+                                Rgba::TRANSPARENT,
+                                0.0,
+                                z + 1,
+                            ));
+                            nodes.push(text_node_weighted(
+                                &name_text,
+                                CODES_PAGE_X + 28.0,
+                                row_y + 4.0,
+                                14.0,
+                                COLOR_TEXT,
+                                z + 2,
+                                Some(600.0),
+                                500,
+                            ));
+                            if let Some(effective) = &adoption.effective_start_date {
+                                nodes.push(text_node(
+                                    &format!(
+                                        "Effective: {}",
+                                        codes_effective_date_label(effective)
+                                    ),
+                                    CODES_PAGE_X + 28.0,
+                                    row_y + 22.0,
+                                    12.0,
+                                    COLOR_MUTED,
+                                    z + 2,
+                                    None,
+                                ));
+                            }
+                            let state_text = adoption.adoption_state.replace('_', " ");
+                            let state_w = self.measure_width(&state_text) + 16.0;
+                            let (fill, ink, border) =
+                                match codes_adoption_badge_kind(&adoption.adoption_state) {
+                                    "default" => {
+                                        (COLOR_PRIMARY, COLOR_WHITE, Rgba::TRANSPARENT)
+                                    }
+                                    "secondary" => {
+                                        (CODES_COLOR_BADGE_SOFT, COLOR_TEXT, Rgba::TRANSPARENT)
+                                    }
+                                    _ => (COLOR_WHITE, COLOR_TEXT, CODES_COLOR_BADGE_OUTLINE),
+                                };
+                            self.paint_codes_badge(
+                                nodes,
+                                &state_text,
+                                CODES_PAGE_RIGHT - 24.0 - state_w,
+                                row_y + 9.0,
+                                22.0,
+                                fill,
+                                ink,
+                                border,
+                                z + 2,
+                            );
+                            row_y += 44.0;
+                        }
+                    }
+                }
+            }
         }
     }
 }

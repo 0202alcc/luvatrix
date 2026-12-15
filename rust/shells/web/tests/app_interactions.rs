@@ -16214,3 +16214,398 @@ fn the_copy_affordance_publishes_the_clipboard_payload() {
     assert_eq!(parsed[0]["adoptingJurisdictionCount"], 2,
         "the adopting jurisdictions count is the unique set across the code's adoptions");
 }
+
+// ── Codes parity: the pages' paint (React-derived; frame unverified) ────────
+// Alec's standing visual rule: the default is whatever the React app does.
+// The Figma frame inventory has not confirmed any codes frame yet (the
+// compiled v3 snapshot carries only the Assistant pages), so the chrome's
+// styles are React-derived pending the inventory — every screen's call is
+// restated in the PR body. The pages are main-column surfaces: the welcome
+// headline and the composer card yield (React's pages have neither), and
+// the app's sidebar persists underneath. Mobile stays state-only.
+
+#[test]
+fn the_codes_pages_paint_reacts_layout_chrome_over_the_chat_surface() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_explorer_page_data_native(&codes_explorer_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Codes Explorer"),
+        "the layout's h1 paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.starts_with("Browse building codes, jurisdictions")),
+        "the layout's description paints: {texts:?}"
+    );
+    for tab in ["Explorer", "Jurisdictions", "Documents", "Model Codes"] {
+        assert!(
+            texts.iter().any(|t| *t == tab),
+            "the layout's {tab} tab paints: {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|t| t.starts_with("Welcome fellow")),
+        "the welcome headline yields to the page: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Ask Nomic anything..."),
+        "the composer card yields to the page: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("Habitat House Residential Drawing")),
+        "the sidebar's session rows persist: {texts:?}"
+    );
+    // Home returns: the chat surface is whole again.
+    tap_pill_option(&mut d, "Home");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t.starts_with("Welcome fellow")),
+        "the welcome headline returns: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| *t == "Codes Explorer"),
+        "the layout chrome leaves with the screen: {texts:?}"
+    );
+}
+
+#[test]
+fn the_codes_pages_are_state_only_on_mobile() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_codes_explorer_page_data_native(&codes_explorer_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut m, "home-pill", "Codes");
+    let texts = node_texts(&composed(&mut m, &mapped_desktop_base()));
+    assert!(
+        !texts.iter().any(|t| t == "Codes Explorer"),
+        "the pages' paint is its own slice (state-only on mobile): {texts:?}"
+    );
+}
+
+#[test]
+fn the_explorer_page_paints_reacts_stat_cards_and_query_card() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_explorer_page_data_native(&codes_explorer_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Codes Data Explorer"),
+        "the page's own h1 paints over the layout's: {texts:?}"
+    );
+    for card in ["Jurisdictions", "Model Codes", "Adoptions", "Documents"] {
+        assert!(
+            texts.iter().any(|t| *t == card),
+            "the {card} stat card paints: {texts:?}"
+        );
+    }
+    assert!(
+        texts.iter().filter(|t| **t == "3").count() >= 1,
+        "the jurisdictions count paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "View All →"),
+        "the cards' View All links paint: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Query below"),
+        "the Adoptions card's badge paints (React's copy)"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Query by Jurisdiction"),
+        "the query card's title paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Select jurisdiction"),
+        "the jurisdiction select's placeholder paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Most recent"),
+        "the year select's placeholder paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "All families"),
+        "the family select's placeholder paints: {texts:?}"
+    );
+}
+
+#[test]
+fn the_explorer_query_paints_reacts_coverage_and_agent_view() {
+    // The queried page's scan: the selections ride the props (the URL
+    // flow's server truth), the coverage bars and the agent view render
+    // from the fresh result.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let mut queried = codes_explorer_page_data();
+    queried = queried.replace(
+        "\"searchResult\": null,",
+        r#""searchResult": {
+            "fileVersionIds": ["fv-1", "fv-2"],
+            "relevantModelCodes": [
+                {"pubPrefix": "icc_ibc", "codeVersionYear": 2018, "state": "included",
+                 "inclusionReason": "code",
+                 "sourceJurisdiction": {"slug": "chicago", "name": "Chicago"}},
+                {"pubPrefix": "icc_ifc", "codeVersionYear": 2021, "state": "missing",
+                 "inclusionReason": "parent",
+                 "sourceJurisdiction": {"slug": "illinois", "name": "Illinois"}}
+            ],
+            "relevantLegislation": [
+                {"hash": "abc123def456789a", "type": "NEW_ADOPTION",
+                 "name": "Chicago 2019 ordinance", "state": "unprocessed",
+                 "inclusionReason": "code",
+                 "sourceJurisdiction": {"slug": "chicago", "name": "Chicago"}}
+            ]
+        },"#,
+    );
+    d.apply_codes_explorer_page_data_native(&queried)
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Model Code Coverage"),
+        "the coverage card's title paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Legislative Document Coverage"),
+        "the legislative coverage card's title paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "What the Agent Sees"),
+        "the agent view's card paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "All File Version IDs (2)"),
+        "the file-version ids' count paints (the deduped list): {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Direct adoptions:"),
+        "the direct group paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Inherited from Illinois:"),
+        "the inherited group paints with its source: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "icc_ibc_2018"),
+        "the badge reads pubPrefix_year (React's own badge copy): {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Legislative Documents (1)"),
+        "the legislative docs' count paints: {texts:?}"
+    );
+}
+
+#[test]
+fn the_jurisdictions_page_paints_reacts_table() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_explorer_page_data_native(&codes_explorer_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "jurisdictions");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().filter(|t| **t == "Jurisdictions").count() >= 1,
+        "the page's h1 paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "3 jurisdictions across 1 top-level regions"),
+        "the page's count line paints (React's own derivation: the top-level
+         count is the jurisdictions whose parentSlug is null in the scanned
+         list): {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "All Jurisdictions"),
+        "the card's title paints: {texts:?}"
+    );
+    for header in ["Name", "Slug", "Parent", "Children", "Code Years"] {
+        assert!(
+            texts.iter().any(|t| *t == header),
+            "the {header} header paints: {texts:?}"
+        );
+    }
+    for name in ["Chicago", "Illinois", "Boston"] {
+        assert!(
+            texts.iter().any(|t| *t == name),
+            "the {name} row paints: {texts:?}"
+        );
+    }
+    assert!(
+        texts.iter().any(|t| t == "1 children"),
+        "Illinois's children badge paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "2021"),
+        "Illinois's year badge paints: {texts:?}"
+    );
+}
+
+#[test]
+fn the_documents_page_paints_reacts_table_and_coverage() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_documents_page_data_native(&codes_documents_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "documents");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Legislative Documents"),
+        "the page's h1 paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "2 documents across 2 jurisdictions"),
+        "the page's count line paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Coverage"),
+        "the coverage card paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Processed: 1"),
+        "the coverage legend paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "All Documents"),
+        "the unfiltered table's title paints: {texts:?}"
+    );
+    for header in [
+        "Status",
+        "Title",
+        "Type",
+        "Jurisdiction",
+        "Effective Date",
+        "Affected Codes",
+    ] {
+        assert!(
+            texts.iter().any(|t| *t == header),
+            "the {header} header paints: {texts:?}"
+        );
+    }
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Chicago building ordinance"),
+        "the document row's title paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "+1"),
+        "the fourth affected code rides the +N badge (React's slice(0, 3)): {texts:?}"
+    );
+}
+
+#[test]
+fn the_model_codes_page_paints_reacts_sections() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_model_codes_page_data_native(&codes_model_codes_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "model-codes");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().filter(|t| **t == "Model Codes").count() >= 1,
+        "the page's h1 paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "2 model codes with adoption information"),
+        "the page's count line paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Processed Items"),
+        "the processed items card paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Processed Items JSON"),
+        "the JSON card paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Copy"),
+        "the copy affordance paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Code Processing Progress"),
+        "the progress card paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("total code versions")),
+        "the progress count line paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Filter by Family:"),
+        "the family filter bar paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "IBC") && texts.iter().any(|t| t == "icc"),
+        "the code card's shortTitle and publisher badge paint: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Years"),
+        "the years section paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Adoption Jurisdictions"),
+        "the adoptions section paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "2018"),
+        "the accordion's year trigger paints: {texts:?}"
+    );
+    // React's accordion: the adoption rows render under their OPEN year
+    // group (the trigger tap opens it, the state test pins the key).
+    let trigger = &state(&mut d)["codes"]["modelCodes"]["cards"]
+        .as_array()
+        .unwrap()[0]["triggers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["year"] == "2018")
+        .expect("the IBC card carries the 2018 group")
+        .clone();
+    d.tap(
+        600.0,
+        trigger["y"].as_f64().unwrap() + trigger["height"].as_f64().unwrap() / 2.0,
+    );
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Chicago 2019"),
+        "the adoption row's jurisdiction + cycle year paints (React's own \
+         composition): {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "ADOPTED WITHOUT AMENDMENTS"),
+        "the adoption state badge paints (React's underscores→spaces): {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Effective: 6/12/2019"),
+        "the adoption row's effective date paints (React's toLocaleDateString): {texts:?}"
+    );
+}
