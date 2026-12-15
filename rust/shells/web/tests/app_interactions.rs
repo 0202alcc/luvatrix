@@ -16456,7 +16456,8 @@ fn dump_settings_proof_scenes() {
     // Usage: the 30d default window's summary tiles + the breakdown (the
     // chart carries the same 30-day series the overview card renders).
     open_rail_page(&mut d, "usage");
-    d.apply_settings_usage_native(&proof_usage_json()).expect("the window adopts");
+    d.apply_settings_usage_native(&proof_usage_json())
+        .expect("the window adopts");
     write_scene(&mut d, "settings-usage");
 }
 
@@ -16465,9 +16466,8 @@ fn dump_settings_proof_scenes() {
 fn proof_usage_json() -> String {
     let mut daily = String::from("[");
     let series = [
-        0.0, 0.8, 1.2, 0.6, 0.0, 1.9, 2.4, 1.1, 0.7, 0.0, 1.4, 2.2, 1.8,
-        0.9, 0.0, 0.5, 1.6, 2.8, 2.1, 1.3, 0.6, 0.0, 1.0, 1.7, 2.5, 1.9,
-        0.8, 1.2, 2.6, 3.1,
+        0.0, 0.8, 1.2, 0.6, 0.0, 1.9, 2.4, 1.1, 0.7, 0.0, 1.4, 2.2, 1.8, 0.9, 0.0, 0.5, 1.6, 2.8,
+        2.1, 1.3, 0.6, 0.0, 1.0, 1.7, 2.5, 1.9, 0.8, 1.2, 2.6, 3.1,
     ];
     for (index, spend) in series.iter().enumerate() {
         if index > 0 {
