@@ -6764,8 +6764,6 @@ impl AppInteractions {
         items
     }
 
-    /// The adopted results' painted rows (inside the dialog, below New
-    /// chat; the group labels take their own bands between them).
     // ── Round 23: the drag-gestures model — the registered sources and
     // drop zones, and the press/move/release state machine. The surface
     // that owns the regions publishes them (frame coordinates); the
@@ -6862,7 +6860,8 @@ impl AppInteractions {
         self.last_action = format!("drop:{}:{}", drag.source_id, zone.id);
         1
     }
-
+    /// The adopted results' painted rows (inside the dialog, below New
+    /// chat; the group labels take their own bands between them).
     fn search_result_rects(&self) -> Vec<(f64, f64, f64, f64)> {
         let Some(dialog) = &self.search_dialog else {
             return Vec::new();
