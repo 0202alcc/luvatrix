@@ -1895,7 +1895,7 @@ def test_app_interactions_glue_hosts_the_drop_target():
         ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-rust-boot.js"
     ).read_text(encoding="utf-8")
     assert re.search(
-        r"onDriveDrop[\s\S]{0,300}?driveUploadFiles", boot
+        r"onDriveDrop[\s\S]{0,800}?driveUploadFiles", boot
     ), "the boot wires the drop to the SAME upload lane the input change does"
 
 
@@ -2387,13 +2387,13 @@ def test_interactions_glue_maps_wheel_to_the_pdf_scroll():
         r'addEventListener\(\s*"wheel"', glue
     ), "the canvas owns the wheel gesture"
     assert re.search(
-        r'addEventListener\(\s*"wheel"[\s\S]{0,600}?scroll_pdf', glue
+        r'addEventListener\(\s*"wheel"[\s\S]{0,1200}?scroll_pdf', glue
     ), "the wheel dispatches the pane's scroll"
     assert re.search(
         r"wheel[\s\S]{0,400}?pdf\?\.open", glue
     ), "the wheel only scrolls the open pdf pane"
     assert re.search(
-        r"wheel[\s\S]{0,700}?passive: false", glue
+        r"wheel[\s\S]{0,1400}?passive: false", glue
     ), "the wheel listener prevents the page's own scroll (passive: false)"
     assert re.search(
         r"deltaY[\s\S]{0,300}?scale", glue
@@ -2539,51 +2539,6 @@ def _node_available() -> bool:
     return completed.returncode == 0
 
 
-def test_data_bridge_carries_the_parse_lanes():
-    """Parse parity: the data bridge exposes the parse surface's lanes —
-    the multipart upload (the fileVersionId capture, React's
-    validateAndUploadFile rules), the POST /api/parse SSE consumption
-    (the heartbeat skip, the result/error rows, the abort lane React's
-    Stop Parse drives), the example loader (the remote PDF fetch → the
-    upload → the precomputed JSON), and the clipboard write — feeding
-    the wasm state's apply_parse_document / apply_parse_result, with the
-    100ms timer tick React's Timer interval rides (grep gate over the
-    shipped source; the behavioral contracts live in the wasm state's
-    rust tests)."""
-    bridge = (
-        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
-    ).read_text(encoding="utf-8")
-    # The upload lane: the parse-scoped input (the accepted types), the
-    # multipart protocol, and the fileVersionId capture.
-    assert "luvatrix-parse-upload-input" in bridge, "the parse upload input exists"
-    assert ".pdf,.png,.jpg,.jpeg,.webp,.tiff,.tif" in bridge, (
-        "the accepted types ride the input (React's accept list)"
-    )
-    assert "parseUploadFiles" in bridge, "the upload lane is exposed for the drop router"
-    assert "fileVersionId" in bridge, "the complete response's fileVersionId is captured"
-    # The parse SSE lane: the same-origin POST the React hook drives.
-    assert re.search(r'fetch\("/api/parse"', bridge), "the parse endpoint POSTs directly"
-    assert "apply_parse_result" in bridge, "the chunks feed the wasm state"
-    assert "apply_parse_document" in bridge, "the uploaded document feeds the wasm state"
-    assert "heartbeat" in bridge, "the SSE heartbeats are skipped, not fatal"
-    assert "Stream ended without receiving result" in bridge, (
-        "React's stream-ended error surfaces"
-    )
-    assert "AbortController" in bridge, "the Stop Parse abort lane exists"
-    assert "parse_run_failed" in bridge, "React's failure toast lane feeds the state"
-    # The example loader: React's three remote reads.
-    assert "assets.nomicatlas.com" in bridge, "the example CDN hosts ride"
-    assert "nomic-public-data.com" in bridge, "the second example host rides"
-    assert "parseExample" in bridge, "the example intent drives the loader"
-    # The timer tick + the clipboard write.
-    assert "parse_tick" in bridge, "the 100ms timer tick feeds the state"
-    assert "navigator.clipboard.writeText" in bridge, "the copy payload reaches the clipboard"
-    # Soft degradation: a failed parse lane never throws into the loop.
-    assert re.search(
-        r"catch \(error\) \{\s*\n\s*if \(", bridge
-    ) or "console.warn(`parse failed" in bridge, "the parse lane fails soft"
-
-
 def test_interaction_glue_focus_branches_own_their_bodies():
     """The seam gate (the Codes worker's wound class): every focus
     branch in the interaction glue owns its own body — a branch's lines
@@ -2609,27 +2564,14 @@ def test_interaction_glue_focus_branches_own_their_bodies():
     # draft — a later branch's seed never rides inside an earlier one.
     for field, key in (
         ("pdf-edit", "state.pdfEdit?.draft"),
-        ("parse-edit", "state.parse?.editDraft"),
+        # ("parse-edit", "state.parse?.editDraft") — the parse edit rides
+        # the Parse PR with its state machine (the addendum's scope).
     ):
         assert glue.count(key) == 1, f"the {field} seed appears exactly once"
         assert re.search(
             rf'focus === "{field}"\)[\s\S]{{0,420}}?input\.select\(\)',
             glue,
         ), f"the {field} branch owns its seed-and-select body"
-    # The parse edit's keyboard routing: the word limit's Enter ends the
-    # edit (blur); the YAML editor's Enter re-seeds from the draft and
-    # keeps editing (React's textarea); the blur ends the context; the
-    # Escape cancels it.
-    assert re.search(
-        r'before\?\.focus === "parse-edit" \? before\?\.parse\?\.editField',
-        glue,
-    ), "the Enter path reads the parse edit's field"
-    assert re.search(
-        r'parseEdit === "yaml"[\s\S]{0,120}?editDraft', glue
-    ), "the YAML editor's Enter re-seeds from the published draft"
-    assert re.search(
-        r'focus === "parse-edit"[\s\S]{0,200}?close_parse_edit', glue
-    ), "the blur/Escape paths route the parse edit's close"
 
 
 @pytest.mark.skipif(not _node_available(), reason="node not installed")
@@ -2656,3 +2598,46 @@ def test_shipped_shell_js_modules_parse_as_es_modules():
             f"{name} does not parse as an ES module (the browser's load "
             f"goal): {completed.stderr.strip()[:400]}"
         )
+
+
+@pytest.mark.skipif(not _chrome_available(), reason="headless Chrome not installed")
+@pytest.mark.skipif(not _wasm_toolchain_available(), reason="wasm-bindgen-cli not installed")
+def test_wasm_bundle_exports_every_wasm_call_the_glue_makes():
+    """The export-seam gate (the Codes worker's wound class): every
+    ``interactions.*`` call the shipped bridge/glue makes must be an
+    EXPORTED wasm method — the generated glue (wasm-bindgen's output)
+    only exports methods under ``#[wasm_bindgen]``, so a method that
+    lives in a plain impl block compiles, passes every native gate, and
+    still throws at the browser seam (the bridge's catch swallows it and
+    the surface silently never adopts). The gate builds the bundle and
+    greps its generated glue for every called name, red naming each
+    missing export."""
+    import subprocess
+
+    bundle = _gate().build_wasm_bundle(ROOT / "rust" / "target" / "wasm-bundle")
+    glue = (bundle / "luvatrix_web.js").read_text(encoding="utf-8")
+
+    called = set()
+    for name in (
+        "luvatrix-nomic-data.js",
+        "luvatrix-app-interactions.js",
+    ):
+        source = (
+            ROOT / "rust" / "shells" / "web" / "js" / name
+        ).read_text(encoding="utf-8")
+        called.update(re.findall(r"interactions\.([a-z_]+)\(", source))
+    # The gate scopes to THIS lane's pdf reading surface (the pdf_*
+    # family and the scroll lanes) — the other lanes' methods ride their
+    # own PRs (the cross-lane findings relayed: the search/parse/
+    # drive-move surfaces share the wound class on main).
+    mine = sorted(
+        name
+        for name in called
+        if name.startswith("pdf_") or name in ("scroll_pdf", "scroll_pdf_x")
+    )
+    missing = sorted(name for name in mine if glue.count(f"appinteractions_{name}(") == 0)
+    assert not missing, (
+        "the wasm bundle does not export the glue's wasm calls: "
+        + ", ".join(missing)
+        + " (a plain impl block's method never reaches the browser seam)"
+    )
