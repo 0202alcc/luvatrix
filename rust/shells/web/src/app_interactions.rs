@@ -1357,6 +1357,12 @@ pub struct AppInteractions {
     drive_rename_committed: Option<(String, String)>,
     pdf_request: Option<PdfRequest>,
     pdf_seq: u64,
+    /// CAD viewers parity: the pending drawing request (the pdfRequest
+    /// seq pattern) and the open drawing pane's data (None until a
+    /// file-info adopt names one).
+    cad_request: Option<CadRequest>,
+    cad_seq: u64,
+    cad: Option<CadDocument>,
     /// Round 8: the pinned section's rows (listPins — session pins only
     /// while the compile has no project-row region).
     pins: Vec<PinRow>,
@@ -4396,6 +4402,34 @@ impl AppInteractions {
                 }),
                 None => Value::Null,
             },
+            // CAD viewers parity: the pending drawing request (the
+            // pdfRequest seq pattern; the bridge dedups on fileId:seq and
+            // a failed fetch leaves it published) and the open drawing
+            // pane's data (None until a file-info adopt names one).
+            "cadRequest": match &self.cad_request {
+                Some(request) => json!({
+                    "fileId": request.file_id,
+                    "seq": request.seq,
+                }),
+                None => Value::Null,
+            },
+            "cad": self.cad.as_ref().map(|cad| {
+                json!({
+                    "fileId": cad.file_id,
+                    "fileName": cad.file_name,
+                    "fileVersionId": cad.file_version_id,
+                    "open": cad.open,
+                    "phase": cad.phase.as_str(),
+                    "canSave": cad.can_save,
+                    "preview": cad.preview.as_ref().map(|preview| {
+                        json!({
+                            "assetId": preview.asset_id,
+                            "width": preview.width,
+                            "height": preview.height,
+                        })
+                    }),
+                })
+            }),
             // Drive slice 2: the open drive row menu (the file id + the
             // gated option rects, the harness's click targets).
             "driveRowMenu": match &self.drive_row_menu {
@@ -5030,6 +5064,74 @@ impl AppInteractions {
     pub fn close_pdf(&mut self) -> TapOutcome {
         if self.close_pdf_core() {
             self.last_action = "pdf-close".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Request the drawing pane (the CAD lane's producer contract): the
+    /// request publishes as `cadRequest` {fileId, seq} — the pdfRequest
+    /// seq pattern, never touching lastAction, erroring only on a blank
+    /// file id. Returns the request's seq.
+    pub fn request_cad(&mut self, file_id: String) -> Result<u32, JsValue> {
+        self.request_cad_core(&file_id)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Open (or refresh) the CAD drawing slot from the file-info lane
+    /// (`GET /api/file-info?fileId=…`): the version id the source lane
+    /// keys on and the name the chrome paints. The adopt IS the open
+    /// intent; a new version clears the bound preview. Returns 1 when
+    /// the document changed, 0 when identical.
+    pub fn apply_cad_info(&mut self, file_id: String, info_json: String) -> Result<u32, JsValue> {
+        self.apply_cad_info_core(&file_id, &info_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt one source-lane outcome for the open drawing (React's
+    /// DwgFreeViewer load states): `ready` (a presigned source url
+    /// resolved), `unavailable` (the action returned null), `error` (the
+    /// action threw). A response for a version other than the open
+    /// document's is a stale race and errors.
+    pub fn apply_cad_source(
+        &mut self,
+        file_version_id: String,
+        status: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_cad_source_core(&file_version_id, &status)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the drawing's save gate (the bridge's getCadCanSave lane):
+    /// keyed to the open file; another file's read is a stale race.
+    pub fn apply_cad_can_save(&mut self, file_id: String, allowed: bool) -> Result<u32, JsValue> {
+        self.apply_cad_can_save_core(&file_id, allowed)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Bind one decoded preview raster (the bridge's asset-table entry)
+    /// to the open drawing: the paint emits the asset's image node,
+    /// aspect-fit into the viewport, and the loading label yields. A
+    /// bind for another version is a stale race and errors.
+    pub fn bind_cad_preview(
+        &mut self,
+        file_version_id: String,
+        asset_id: String,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, JsValue> {
+        self.bind_cad_preview_core(&file_version_id, &asset_id, width, height)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Close the open drawing pane (the pane's Close affordance, and the
+    /// shell's navigation paths as they land). The document's DATA stays
+    /// published (open=false) so a producer re-open shows the already
+    /// bound preview — never a blank slate.
+    pub fn close_cad(&mut self) -> TapOutcome {
+        if self.close_cad_core() {
+            self.last_action = "cad-close".to_string();
             self.outcome(1)
         } else {
             self.outcome(0)
@@ -5876,6 +5978,9 @@ impl AppInteractions {
             share_invite_committed: None,
             pdf_request: None,
             pdf_seq: 0,
+            cad_request: None,
+            cad_seq: 0,
+            cad: None,
             pins: Vec::new(),
             pins_shown: PINS_PAGE_SIZE,
             footer_more_rect: None,
@@ -6117,6 +6222,51 @@ impl AppInteractions {
         results_json: &str,
     ) -> Result<u32, String> {
         self.apply_render_pages_core(file_version_id, results_json)
+    }
+
+    /// The cad request with plain error text, for the native tests.
+    pub fn request_cad_native(&mut self, file_id: &str) -> Result<u32, String> {
+        self.request_cad_core(file_id)
+    }
+
+    /// The cad file-info parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_cad_info_native(&mut self, file_id: &str, info_json: &str) -> Result<u32, String> {
+        self.apply_cad_info_core(file_id, info_json)
+    }
+
+    /// The cad source adopt with plain error text, for the native tests.
+    pub fn apply_cad_source_native(
+        &mut self,
+        file_version_id: &str,
+        status: &str,
+    ) -> Result<u32, String> {
+        self.apply_cad_source_core(file_version_id, status)
+    }
+
+    /// The cad canSave adopt with plain error text, for the native tests.
+    pub fn apply_cad_can_save_native(
+        &mut self,
+        file_id: &str,
+        allowed: bool,
+    ) -> Result<u32, String> {
+        self.apply_cad_can_save_core(file_id, allowed)
+    }
+
+    /// The cad preview bind with plain error text, for the native tests.
+    pub fn bind_cad_preview_native(
+        &mut self,
+        file_version_id: &str,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, String> {
+        self.bind_cad_preview_core(file_version_id, asset_id, width, height)
+    }
+
+    /// The cad close with a plain boolean, for the native tests.
+    pub fn close_cad_native(&mut self) -> bool {
+        self.close_cad_core()
     }
 
     /// The project detail parse with plain error text, for the native
@@ -7846,6 +7996,186 @@ impl AppInteractions {
         match &mut self.pdf {
             Some(pdf) if pdf.open => {
                 pdf.open = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    // ── CAD viewers parity: the drawing pane's cores ────────────────────
+
+    /// The portable core behind `request_cad` (String errors). The
+    /// pdfRequest seq pattern: the seq is the state's monotonic counter,
+    /// deliberately NOT a selection key, so a re-tap of the same file
+    /// after a close retriggers the fetch. Never touches lastAction.
+    fn request_cad_core(&mut self, file_id: &str) -> Result<u32, String> {
+        let id = file_id.trim();
+        if id.is_empty() {
+            return Err("cad request needs a file id".to_string());
+        }
+        self.cad_seq += 1;
+        self.cad_request = Some(CadRequest {
+            file_id: id.to_string(),
+            seq: self.cad_seq,
+        });
+        Ok(self.cad_seq as u32)
+    }
+
+    /// The portable core behind `apply_cad_info` (String errors): the
+    /// file-info adopt IS the open intent (the pdf lane's rule). A new
+    /// version clears the bound preview (its raster belongs to the old
+    /// drawing); re-adopting the SAME version keeps it (the preview is
+    /// the cache the re-open shows).
+    fn apply_cad_info_core(&mut self, file_id: &str, info_json: &str) -> Result<u32, String> {
+        let parsed = parse_file_info(file_id, info_json)?;
+        let same_document = matches!(
+            &self.cad,
+            Some(existing)
+                if existing.file_id == parsed.file_id
+                    && existing.file_version_id == parsed.file_version_id
+        );
+        let preview_kept = if same_document {
+            self.cad.as_ref().expect("checked above").preview.clone()
+        } else {
+            None
+        };
+        let next = CadDocument {
+            file_id: parsed.file_id,
+            file_name: parsed.file_name,
+            file_version_id: parsed.file_version_id,
+            open: true,
+            phase: CadPhase::Loading,
+            can_save: None,
+            preview: preview_kept,
+        };
+        let changed = match &self.cad {
+            Some(existing) => {
+                existing.file_id != next.file_id
+                    || existing.file_name != next.file_name
+                    || existing.file_version_id != next.file_version_id
+                    || !existing.open
+            }
+            None => true,
+        };
+        if changed {
+            // The surface switched: open menus and the chat's search
+            // dialog are the previous surface's transient state (the pdf
+            // adopt's rule). A landing document also FULFILLS whatever
+            // producer request was pending (the fetch pipeline it
+            // triggered is done).
+            self.menu = None;
+            self.row_menu = None;
+            self.search_dialog = None;
+            self.cad_request = None;
+            self.cad = Some(next);
+        }
+        Ok(if changed { 1 } else { 0 })
+    }
+
+    /// The portable core behind `apply_cad_source` (String errors): the
+    /// source response carries React's DwgFreeViewer load state — a
+    /// presigned url resolved (`ready`), a null one (`unavailable`), a
+    /// thrown fetch (`error`). Keyed to the open document's version: a
+    /// response for another version is a stale race and errors.
+    fn apply_cad_source_core(
+        &mut self,
+        file_version_id: &str,
+        status: &str,
+    ) -> Result<u32, String> {
+        let document = self
+            .cad
+            .as_mut()
+            .ok_or_else(|| "a cad source response arrived with no open cad document".to_string())?;
+        if document.file_version_id != file_version_id.trim() {
+            return Err(format!(
+                "the cad source response is for a different file version (open {}, response {})",
+                document.file_version_id,
+                file_version_id.trim()
+            ));
+        }
+        let phase = match status.trim() {
+            "ready" => CadPhase::Ready,
+            "unavailable" => CadPhase::Unavailable,
+            "error" => CadPhase::Error,
+            other => return Err(format!("unknown cad source status: {other}")),
+        };
+        if document.phase == phase {
+            return Ok(0);
+        }
+        document.phase = phase;
+        Ok(1)
+    }
+
+    /// The portable core behind `apply_cad_can_save` (String errors): the
+    /// read keys to the open file (getCadCanSaveAction is fileId-shaped);
+    /// another file's read is a stale race and errors.
+    fn apply_cad_can_save_core(&mut self, file_id: &str, allowed: bool) -> Result<u32, String> {
+        let document = self
+            .cad
+            .as_mut()
+            .ok_or_else(|| "a cad canSave read arrived with no open cad document".to_string())?;
+        if document.file_id != file_id.trim() {
+            return Err(format!(
+                "the cad canSave read is for a different file (open {}, read {})",
+                document.file_id,
+                file_id.trim()
+            ));
+        }
+        if document.can_save == Some(allowed) {
+            return Ok(0);
+        }
+        document.can_save = Some(allowed);
+        Ok(1)
+    }
+
+    /// The portable core behind `bind_cad_preview` (String errors): the
+    /// pdf bind's guards — a non-blank asset id, positive finite decoded
+    /// dimensions, and the open document's version key. A rebind
+    /// replaces the raster (a decode retry's own asset).
+    fn bind_cad_preview_core(
+        &mut self,
+        file_version_id: &str,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+    ) -> Result<u32, String> {
+        let asset_id = asset_id.trim();
+        if asset_id.is_empty() {
+            return Err("a preview bind requires its asset id".to_string());
+        }
+        if !(width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0) {
+            return Err("a preview bind requires positive finite dimensions".to_string());
+        }
+        let document = self
+            .cad
+            .as_mut()
+            .ok_or_else(|| "a preview bind arrived with no open cad document".to_string())?;
+        if document.file_version_id != file_version_id.trim() {
+            return Err(format!(
+                "a preview bind is for a different file version (open {}, bind {})",
+                document.file_version_id,
+                file_version_id.trim()
+            ));
+        }
+        let preview = CadPreview {
+            asset_id: asset_id.to_string(),
+            width,
+            height,
+        };
+        if document.preview.as_ref() == Some(&preview) {
+            return Ok(0);
+        }
+        document.preview = Some(preview);
+        Ok(1)
+    }
+
+    /// The portable core behind `close_cad` (a plain boolean). The
+    /// document's DATA stays published (the pdf lane's render-cache
+    /// rule) so a producer re-open shows the already bound preview.
+    fn close_cad_core(&mut self) -> bool {
+        match &mut self.cad {
+            Some(cad) if cad.open => {
+                cad.open = false;
                 true
             }
             _ => false,
@@ -19752,6 +20082,62 @@ struct DriveNav {
 /// the file id and the state's monotonic counter. Not a selection key: a
 /// re-tap of the same file after a close bumps the seq and retriggers.
 struct PdfRequest {
+    file_id: String,
+    seq: u64,
+}
+
+// ── CAD viewers parity: the drawing pane's data layer ───────────────────────
+// React mounts the DwgViewer for a CAD file's page (file-explorer-view.tsx:
+// kind file + mimeInfo.isCad + latestFileVersionId). The shell cannot run
+// the mlightcad embed (the React viewer's own canvas), so the pane paints
+// the drawing's OWN embedded preview image, parsed from the raw source
+// bytes the React viewer's source lane serves. The phase enum is React's
+// DwgFreeViewer load state; "loading" until a source adopt lands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CadPhase {
+    Loading,
+    Ready,
+    Unavailable,
+    Error,
+}
+
+impl CadPhase {
+    fn as_str(self) -> &'static str {
+        match self {
+            CadPhase::Loading => "loading",
+            CadPhase::Ready => "ready",
+            CadPhase::Unavailable => "unavailable",
+            CadPhase::Error => "error",
+        }
+    }
+}
+
+/// One decoded preview raster bound to the open drawing: the asset-table
+/// entry and the decoded dimensions (the paint aspect-fits with them).
+#[derive(Clone, PartialEq)]
+struct CadPreview {
+    asset_id: String,
+    width: f64,
+    height: f64,
+}
+
+/// The open CAD drawing — the file the Drive surface named (fileId), the
+/// version the source lane keyed on, and the load phase. `open` is the
+/// data-driven surface state (the tag-detail pattern: the producer decides
+/// what to view; the data decides when the surface appears).
+#[derive(Clone)]
+struct CadDocument {
+    file_id: String,
+    file_name: Option<String>,
+    file_version_id: String,
+    open: bool,
+    phase: CadPhase,
+    can_save: Option<bool>,
+    preview: Option<CadPreview>,
+}
+
+/// The pending drawing request (the pdfRequest seq pattern).
+struct CadRequest {
     file_id: String,
     seq: u64,
 }

@@ -15524,11 +15524,14 @@ fn cad_info_rejects_malformed_envelopes_and_blank_ids() {
     let mut d = desktop();
     assert!(d.apply_cad_info_native("f-1", "{ not json").is_err());
     assert!(
-        d.apply_cad_info_native("f-1", r#"{"file": {"name": "x.dwg"}}"#).is_err(),
+        d.apply_cad_info_native("f-1", r#"{"file": {"name": "x.dwg"}}"#)
+            .is_err(),
         "a document without a version id is not one the lane can serve"
     );
     assert!(d.apply_cad_info_native("", &cad_info_envelope()).is_err());
-    assert!(d.apply_cad_info_native("   ", &cad_info_envelope()).is_err());
+    assert!(d
+        .apply_cad_info_native("   ", &cad_info_envelope())
+        .is_err());
 }
 
 #[test]
@@ -15639,7 +15642,8 @@ fn bind_cad_preview_guards_like_the_pdf_bind() {
         "a blank asset id binds nothing"
     );
     assert!(
-        d.bind_cad_preview_native("fv-1", "asset-1", 0.0, 480.0).is_err(),
+        d.bind_cad_preview_native("fv-1", "asset-1", 0.0, 480.0)
+            .is_err(),
         "a zero width is not a decodable raster"
     );
     assert!(
@@ -15701,8 +15705,7 @@ fn close_cad_keeps_the_data_published() {
     let cad = state(&mut d)["cad"].as_object().unwrap().clone();
     assert_eq!(cad["open"], false, "the pane closed");
     assert_eq!(
-        cad["preview"]["assetId"],
-        "asset-1",
+        cad["preview"]["assetId"], "asset-1",
         "the data stays published: a producer re-open shows the bound preview, never a blank slate"
     );
     assert!(!d.close_cad_native(), "no second close of a closed pane");
