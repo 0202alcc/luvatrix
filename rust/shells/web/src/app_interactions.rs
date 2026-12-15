@@ -13429,6 +13429,16 @@ impl AppInteractions {
                 1.0,
                 Z_OVERLAY + 44,
             ));
+            // React's leading icon (left-3, size-4) rides the icon lane;
+            // the text keeps its pl-9 offset beside it.
+            nodes.push(SceneNode::Image {
+                image_id: "icon-magnifying-glass".to_string(),
+                x: sx + 12.0,
+                y: sy + 10.0,
+                width: 16.0,
+                height: 16.0,
+                z_index: Z_OVERLAY + 45,
+            });
             let query = self.projects_search.clone();
             if query.is_empty() {
                 nodes.push(text_node(
@@ -13670,14 +13680,22 @@ impl AppInteractions {
                     0.0,
                     Z_OVERLAY + 41,
                 ));
+                nodes.push(SceneNode::Image {
+                    image_id: "icon-plus".to_string(),
+                    x: bx + 12.0,
+                    y: by + 8.0,
+                    width: 16.0,
+                    height: 16.0,
+                    z_index: Z_OVERLAY + 42,
+                });
                 nodes.push(text_node(
                     "New project",
-                    bx + 12.0,
+                    bx + 36.0,
                     by + 9.0,
                     14.0,
                     COLOR_WHITE,
-                    Z_OVERLAY + 42,
-                    Some(bw - 24.0),
+                    Z_OVERLAY + 43,
+                    Some(bw - 48.0),
                 ));
             }
         }

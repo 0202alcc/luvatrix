@@ -15435,3 +15435,69 @@ fn the_zoom_edit_ride_escape_and_blur_like_the_page_field() {
         "the blur committed the changed draft"
     );
 }
+
+// ── Projects second pass: the icon-lane glyphs on the two interim paints ────
+// The icon lane (PR #447, commit 09f4627a) carries Projects' two reported
+// glyphs as captured vector assets — icon-plus in the white ink (the
+// new-project button's glyph on the primary fill) and icon-magnifying-glass
+// in the muted ink (the search input's leading icon). The second pass swaps
+// the label-only interims for the real glyphs at React's own geometry: the
+// button's 16px icon, an 8px gap, then the label (React's size-4 icon +
+// gap-2 rhythm); the input's 16px leading icon at left-3 with the text at
+// React's pl-9. An unloaded icon drops from the wire — the surfaces stay
+// alive without it.
+
+#[test]
+fn the_hero_cta_carries_the_plus_glyph_and_reacts_label_offset() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native("[]", NOW_MS)
+        .expect("an empty scan is a valid scan");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let cta = d.control_rect("projects-hero-cta".to_string()).unwrap();
+    let icon = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-plus")
+        .expect("the plus glyph paints on the hero CTA");
+    assert_eq!(icon["x"], cta[0] + 12.0);
+    assert_eq!(icon["y"], cta[1] + 8.0);
+    assert_eq!(icon["width"], 16.0);
+    assert_eq!(icon["height"], 16.0);
+    // The label sits after the icon + the 8px gap (React's flex rhythm).
+    let label = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "New project")
+        .expect("the CTA label paints");
+    assert_eq!(label["x"], cta[0] + 36.0, "icon 16 + gap 8 + the label");
+}
+
+#[test]
+fn the_search_input_carries_the_magnifier_glyph() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let input = d.control_rect("projects-search".to_string()).unwrap();
+    let icon = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "image" && n["image_id"] == "icon-magnifying-glass"
+        })
+        .expect("the magnifier paints in the search input");
+    assert_eq!(icon["x"], input[0] + 12.0, "React's left-3");
+    assert_eq!(icon["y"], input[1] + 10.0);
+    assert_eq!(icon["width"], 16.0);
+    assert_eq!(icon["height"], 16.0);
+    // The typed value keeps the pl-9 text offset with the icon present.
+    let (sx, sy) = (input[0] + input[2] / 2.0, input[1] + input[3] / 2.0);
+    d.tap(sx, sy);
+    d.insert_text("seis".to_string());
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "seis"),
+        "the typed query paints at its React offset with the icon present"
+    );
+}
