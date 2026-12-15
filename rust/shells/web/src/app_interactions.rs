@@ -9116,21 +9116,27 @@ impl AppInteractions {
     /// default — and the fetch trigger carries the uploads slug for the
     /// bridge's resolve lane.
     /// The OPEN dispatch's viewer entry (the PDF lane's producer notes):
-    /// a PDF-like file's open fires request_pdf ONCE per open (the seq
-    /// models open→Close→re-open — every open bumps it), the surface
-    /// never throwing on a valid id; a non-PDF id would fetch file-info
-    /// and fail at render-pages, so only application/pdf dispatches —
-    /// React's viewer routing matched.
+    /// a viewer-mountable file's open fires its request ONCE per open
+    /// (the seq models open→Close→re-open — every open bumps it), the
+    /// surface never throwing on a valid id; a non-viewable id would
+    /// fetch file-info and fail at the viewer lane, so only the mimes
+    /// React's own viewer routing matches dispatch: application/pdf the
+    /// PDF lane, CAD mimes (`application/acad`, `image/vnd.dxf` —
+    /// React's mimeInfo isCad) the CAD drawing lane.
     fn dispatch_viewer_entry(&mut self, entry: &DriveRow) {
-        let is_pdf = entry
+        let mime = entry
             .mime_type
             .as_deref()
-            .map(|mime| mime.trim().eq_ignore_ascii_case("application/pdf"))
-            .unwrap_or(false);
-        if !is_pdf {
-            return;
+            .map(|mime| mime.trim().to_ascii_lowercase());
+        match mime.as_deref() {
+            Some("application/pdf") => {
+                let _ = self.request_pdf_core(&entry.id);
+            }
+            Some("application/acad") | Some("image/vnd.dxf") => {
+                let _ = self.request_cad_core(&entry.id);
+            }
+            _ => {}
         }
-        let _ = self.request_pdf_core(&entry.id);
     }
 
     /// Open one search hit (React's suggestion selection): a file opens
@@ -9876,22 +9882,22 @@ impl AppInteractions {
                             return;
                         }
                         // Drive slice 1: the file page's rows answer the
-                        // viewer entry's tap — the PDF lane's producer call
-                        // (request_pdf publishes pdfRequest and never touches
-                        // lastAction; the entry keeps the drive area's own
-                        // observable). The field rows and the slots beyond
-                        // the painted rows are dead.
+                        // viewer entry's tap — the mime-matched viewer
+                        // request (request_pdf/request_cad publish their
+                        // request keys and never touch lastAction; the
+                        // entry keeps the drive area's own observable).
+                        // The field rows and the slots beyond the painted
+                        // rows are dead.
                         if self.drive_screen && self.drive_file.is_some() {
                             let rows = self.drive_file_page_rows();
                             if let Some(text) = rows.get(row as usize) {
                                 if text == DRIVE_VIEWER_ENTRY_LABEL {
-                                    let file_id = self
-                                        .drive_file
-                                        .as_ref()
-                                        .map(|file| file.id.clone())
-                                        .unwrap_or_default();
-                                    self.last_action = format!("drive-viewer-entry:{file_id}");
-                                    let _ = self.request_pdf_core(&file_id);
+                                    let file = self.drive_file.clone();
+                                    if let Some(file) = file {
+                                        self.last_action =
+                                            format!("drive-viewer-entry:{}", file.id);
+                                        self.dispatch_viewer_entry(&file);
+                                    }
                                 }
                             }
                             return;
