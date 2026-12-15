@@ -112,6 +112,14 @@ async function fetchGreeting(interactions, presentComposed) {
     } else {
       publish(interactions);
     }
+    // Parse parity: the page's isAdmin gate rides the same read (the
+    // docs-session's showAdminSettings — canAccess && role === 'admin';
+    // React's DeveloperToolHeader page computes it behind its own gate).
+    // The flag gates the parse settings' admin options; a false flag is
+    // the default state (no admin cards).
+    if (interactions.set_parse_admin(docs?.showAdminSettings === true)) {
+      await presentComposed();
+    }
   } catch {
     stats().errors += 1;
   }

@@ -2578,6 +2578,16 @@ def test_data_bridge_carries_the_parse_lanes():
     # The timer tick + the clipboard write.
     assert "parse_tick" in bridge, "the 100ms timer tick feeds the state"
     assert "navigator.clipboard.writeText" in bridge, "the copy payload reaches the clipboard"
+    # The admin gate: React's isAdmin is the docs-session read's
+    # showAdminSettings flag — the greeting lane's own fetch carries it,
+    # so the lane feeds the wasm state's admin flag beside the name.
+    assert "set_parse_admin" in bridge, (
+        "the greeting lane feeds the docs-session's admin flag to the state"
+    )
+    assert re.search(
+        r"set_parse_admin\(\s*docs\?\.\s*showAdminSettings\s*===\s*true\s*\)",
+        bridge,
+    ), "the flag reads the docs-session's showAdminSettings field"
     # Soft degradation: a failed parse lane never throws into the loop.
     assert re.search(
         r"catch \(error\) \{\s*\n\s*if \(", bridge

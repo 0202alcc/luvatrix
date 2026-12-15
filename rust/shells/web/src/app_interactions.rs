@@ -5797,6 +5797,16 @@ impl AppInteractions {
         self.last_action = "parse-scroll".to_string();
         self.outcome(1)
     }
+
+    /// Adopt the docs-session read's admin gate (React's isAdmin: the
+    /// page's own `userInfo.role === 'admin'`, reported by the same
+    /// endpoint the greeting lane already reads). An unset call keeps
+    /// the false default.
+    pub fn set_parse_admin(&mut self, admin: bool) -> bool {
+        let changed = self.parse_is_admin != admin;
+        self.parse_is_admin = admin;
+        changed
+    }
 }
 impl AppInteractions {
     /// The portable core behind the wasm constructor (String errors, so
@@ -21352,7 +21362,6 @@ impl AppInteractions {
         }
     }
 
-
     fn apply_parse_document_core(&mut self, file_version_id: &str, file_name: &str) -> bool {
         let version = file_version_id.trim().to_string();
         let name = file_name.trim().to_string();
@@ -21375,16 +21384,6 @@ impl AppInteractions {
     /// The native shim the tests drive (the wasm String surface).
     pub fn apply_parse_document_native(&mut self, file_version_id: &str, file_name: &str) -> bool {
         self.apply_parse_document_core(file_version_id, file_name)
-    }
-
-    /// Adopt the docs-session read's admin gate (React's isAdmin: the
-    /// page's own `userInfo.role === 'admin'`, reported by the same
-    /// endpoint the greeting lane already reads). An unset call keeps
-    /// the false default.
-    pub fn set_parse_admin(&mut self, admin: bool) -> bool {
-        let changed = self.parse_is_admin != admin;
-        self.parse_is_admin = admin;
-        changed
     }
 }
 
@@ -23844,8 +23843,6 @@ impl AppInteractions {
         self.caret_on = true;
         true
     }
-
-
 }
 
 /// The YAML subset validator (React validates with js-yaml: an error
@@ -24612,7 +24609,6 @@ fn yaml_scalar_to_json(text: &str) -> Value {
 
 // ── Parse parity: the bridge-fed adoption lanes ─────────────────────────────
 impl AppInteractions {
-
     fn apply_parse_result_core(
         &mut self,
         result_json: &str,
@@ -24694,11 +24690,6 @@ impl AppInteractions {
     ) -> Result<u32, String> {
         self.apply_parse_result_core(result_json, elapsed_ms)
     }
-
-
-
-
-
 }
 
 // ── Parse parity: the results' rendering + the scroll ───────────────────────
@@ -24808,7 +24799,6 @@ impl AppInteractions {
             }
         }
     }
-
 
     pub fn scroll_parse_native(&mut self, delta: f64) -> u32 {
         self.scroll_parse(delta).executed()
