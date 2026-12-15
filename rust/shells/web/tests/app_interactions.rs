@@ -3827,12 +3827,23 @@ fn the_scoped_intent_seeds_the_integration_scope_react_way() {
         "the unscoped All trigger yields while scoped: {texts:?}"
     );
 
-    // The select's tap publishes the CURRENT scope (React's Select value).
+    // The select's menu opens on the trigger (React's Select); the option
+    // for another scope carries the navigation intent. The adopted set
+    // (without this page's scope) keeps the degraded no-id rule while the
+    // menu still lists its options.
+    d.apply_search_integrations_native(r#"[{"id": "int-gd", "service": "google-drive"}]"#)
+        .expect("the set parses");
     d.tap(1454.0, 76.0);
     assert_eq!(
+        search(&mut d)["scopeMenuOpen"],
+        Value::Bool(true),
+        "the trigger opens the options"
+    );
+    d.execute_search_scope_option("Google Drive");
+    assert_eq!(
         state(&mut d)["lastAction"],
-        "search-scope-select:sharepoint",
-        "the drive area's navigation intent carries the scope"
+        "search-scope-select:google-drive",
+        "the drive area's navigation intent carries the chosen scope"
     );
 }
 
@@ -3858,4 +3869,133 @@ fn an_empty_scope_degrades_to_the_unscoped_page() {
     d.open_search_screen_scoped("deck".to_string(), String::new());
     assert_eq!(search(&mut d)["integrationSlug"], Value::Null);
     assert_eq!(search(&mut d)["request"]["query"], "deck");
+}
+
+#[test]
+fn the_integrations_seed_resolves_the_scopes_id_react_way() {
+    // React's availableIntegrations: the scope's slug resolves against the
+    // set and the request carries the integrationId (the context-first
+    // precedence); a set landing after the page opened re-runs the search
+    // with the id (the effect's dependency rule).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.open_search_screen_scoped("deck".to_string(), "sharepoint".to_string());
+    assert_eq!(
+        search(&mut d)["request"]["integrationId"],
+        Value::Null,
+        "the set is absent: React's degraded no-id rule"
+    );
+
+    d.apply_search_integrations_native(
+        r#"[{"id": "int-sp-1", "service": "sharepoint"},
+            {"id": "int-gd", "service": "google-drive"}]"#,
+    )
+    .expect("the set parses");
+    let s = search(&mut d);
+    assert_eq!(
+        s["request"]["integrationId"], "int-sp-1",
+        "the scope's slug resolves against the adopted set"
+    );
+    assert_eq!(s["request"]["seq"], 2, "the seed re-runs the search");
+
+    // The set lands before the open: the first request carries the id.
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    d2.apply_search_integrations_native(r#"[{"id": "int-sp-1", "service": "sharepoint"}]"#)
+        .expect("the set parses");
+    d2.open_search_screen_scoped("deck".to_string(), "sharepoint".to_string());
+    assert_eq!(search(&mut d2)["request"]["integrationId"], "int-sp-1");
+    assert_eq!(
+        search(&mut d2)["request"]["seq"],
+        1,
+        "the first request rides it"
+    );
+}
+
+#[test]
+fn an_unmatched_slug_keeps_reacts_degraded_no_id_rule() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_search_integrations_native(r#"[{"id": "int-gd", "service": "google-drive"}]"#)
+        .expect("the set parses");
+    d.open_search_screen_scoped("deck".to_string(), "sharepoint".to_string());
+    assert_eq!(
+        search(&mut d)["request"]["integrationId"],
+        Value::Null,
+        "an unmatched slug contributes no integrationId (React's rule)"
+    );
+    assert_eq!(search(&mut d)["request"]["seq"], 1, "the search still runs");
+}
+
+#[test]
+fn the_select_lists_reacts_options_and_navigates_on_change() {
+    // React's SelectContent: "All Files" first, then the integrations; a
+    // change NAVIGATES the drive area (the intent), the current value's
+    // re-selection is no change and acts not.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_search_integrations_native(
+        r#"[{"id": "int-gd", "service": "google-drive"},
+            {"id": "int-sp-1", "service": "sharepoint"}]"#,
+    )
+    .expect("the set parses");
+    d.open_search_screen_scoped("deck".to_string(), "sharepoint".to_string());
+
+    assert_eq!(d.tap(1454.0, 76.0).last_action(), "search-scope-menu-open");
+    let options: Vec<String> = search(&mut d)["scopeMenuOptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(options, vec!["All Files", "Google Drive", "SharePoint"]);
+    // The open menu paints its options (the shell's menu idiom).
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    for option in ["All Files", "Google Drive", "SharePoint"] {
+        assert!(
+            texts.iter().any(|t| t == option),
+            "the {option} option paints: {texts:?}"
+        );
+    }
+
+    // The current scope's row: no change, no intent (the menu closes; each
+    // next option reopens it, React's Select closes on a selection).
+    d.execute_search_scope_option("SharePoint");
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "search-scope-unchanged",
+        "re-selecting the current value is no change (React's Select)"
+    );
+    // A different row navigates (React's onValueChange → the drive area).
+    d.tap(1454.0, 76.0);
+    d.execute_search_scope_option("Google Drive");
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "search-scope-select:google-drive"
+    );
+    // All Files navigates back to the drive root.
+    d.tap(1454.0, 76.0);
+    d.execute_search_scope_option("All Files");
+    assert_eq!(state(&mut d)["lastAction"], "search-scope-select:all");
+}
+
+#[test]
+fn the_tab_scoped_submit_contract_holds_end_to_end() {
+    // The producer's TAB form, pinned end to end through the consumer's
+    // contract: `drive-search-submit:<query>\t<slug>` seeds the scope (the
+    // bridge's tab split), the scope resolves against the adopted set, and
+    // the request carries the integrationId React's precedence produces.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_search_integrations_native(r#"[{"id": "int-sp-1", "service": "sharepoint"}]"#)
+        .expect("the set parses");
+    // The bridge's parse of the tab form lands here as the scoped open.
+    d.open_search_screen_scoped("site survey".to_string(), "sharepoint".to_string());
+    let s = search(&mut d);
+    assert_eq!(s["query"], "site survey");
+    assert_eq!(s["integrationSlug"], "sharepoint");
+    assert_eq!(s["request"]["integrationId"], "int-sp-1");
+    assert_eq!(s["request"]["fileTypes"], "");
+    assert_eq!(s["request"]["offset"], 0);
+    assert_eq!(s["request"]["append"], Value::Bool(false));
 }

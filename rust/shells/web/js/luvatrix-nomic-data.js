@@ -317,6 +317,7 @@ function wireCoreUse(interactions, presentComposed) {
     rename: null,
     searchSubmit: null,
     searchRequest: null,
+    driveIntegrations: null,
     searchSuggestions: null,
     searchOpenSession: null,
     searchMenu: null,
@@ -756,6 +757,18 @@ function wireCoreUse(interactions, presentComposed) {
       presentComposed();
       return;
     }
+    // The Drive lane's integrations seed: the published driveIntegrations
+    // set is the /search page's availableIntegrations (the Select's
+    // options and the scope's slug→id resolution read it) — the echo lands
+    // it in the search state, no separate invoker lane needed.
+    if (Array.isArray(state.driveIntegrations)) {
+      const integrationsKey = JSON.stringify(state.driveIntegrations);
+      if (integrationsKey !== seen.driveIntegrations) {
+        seen.driveIntegrations = integrationsKey;
+        interactions.apply_search_integrations(integrationsKey);
+        presentComposed();
+      }
+    }
     // The results fetch trigger (React's performSearch parameters); the
     // dedup keys on the whole contract plus the seq, so a re-toggle or a
     // refresh retriggers while identical state stays quiet.
@@ -765,6 +778,7 @@ function wireCoreUse(interactions, presentComposed) {
         searchRequest.query,
         searchRequest.fileTypes,
         searchRequest.statuses,
+        searchRequest.integrationId,
         searchRequest.offset,
         searchRequest.append,
         searchRequest.seq,
@@ -928,6 +942,10 @@ async function fetchSearchPage(request, interactions, presentComposed) {
     if (request.query) params.set("query", request.query);
     if (request.fileTypes) params.set("fileTypes", request.fileTypes);
     if (request.statuses) params.set("statuses", request.statuses);
+    // React's precedence: the resolved scope's integrationId rides the
+    // request (the degraded rule — an unmatched slug or an absent set —
+    // sends nothing).
+    if (request.integrationId) params.append("integrationId", request.integrationId);
     const response = await fetch(`/api/files/search?${params.toString()}`, {
       credentials: "same-origin",
     });

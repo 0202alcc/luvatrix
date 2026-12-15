@@ -1339,3 +1339,27 @@ def test_search_bridge_parses_the_tab_scoped_submit_intent():
     assert re.search(
         r"open_search_screen\(", bridge
     ), "the unscoped intent keeps today's plain open"
+
+def test_search_bridge_echoes_the_drive_integrations_seed():
+    """The Drive lane's published driveIntegrations set is the /search
+    page's availableIntegrations: the bridge echoes the key into the
+    search state (the Select's options and the slug→id resolution read
+    it) — no separate invoker lane."""
+    bridge, _ = _search_bridge_gates()
+    assert re.search(
+        r"driveIntegrations", bridge
+    ), "the published key is the seed's source"
+    assert re.search(
+        r"apply_search_integrations\(", bridge
+    ), "the echo lands the set in the search state"
+
+
+def test_search_request_carries_the_resolved_integration_id():
+    """React's precedence: the resolved scope's integrationId rides the
+    request (URLSearchParams.append); the degraded rule (an absent set or
+    an unmatched slug) sends nothing."""
+    bridge, _ = _search_bridge_gates()
+    assert re.search(
+        r'if \(request\.integrationId\) params\.append\("integrationId", request\.integrationId\);',
+        bridge,
+    ), "React's append semantics for the resolved id"

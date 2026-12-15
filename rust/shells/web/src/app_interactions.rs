@@ -599,11 +599,15 @@ pub struct AppInteractions {
     /// fetch; the Drive slice adopts the same value).
     personal_uploads_folder_id: Option<String>,
     /// React's `?integration=<slug>` scope: the page's provider scopes to
-    /// the integration (the producer's TAB-suffix intent seeds it). The
-    /// slug's integrationId cannot resolve without the
-    /// availableIntegrations lane, so React's own degraded rule applies:
-    /// the request contributes no integrationId.
+    /// the integration (the producer's TAB-suffix intent seeds it).
     search_integration_slug: Option<String>,
+    /// The available integrations (React's provider's availableIntegrations,
+    /// seeded from the Drive lane's published `driveIntegrations` key): the
+    /// Select's options and the scope's slug→id resolution read it. An
+    /// absent set or an unmatched slug keeps React's degraded no-id rule.
+    search_integrations: Vec<SearchIntegration>,
+    /// The integration Select's open menu (React's SelectContent).
+    search_scope_menu_open: bool,
 }
 
 /// One /search hit: the /api/files/search row the results table renders
@@ -633,6 +637,7 @@ struct SearchRequest {
     query: String,
     file_types: String,
     statuses: String,
+    integration_id: Option<String>,
     offset: u32,
     append: bool,
     seq: u64,
@@ -659,6 +664,14 @@ struct SearchRenameEdit {
 pub struct TapModifiers {
     pub ctrl: bool,
     pub shift: bool,
+}
+
+/// One available integration (React's availableIntegrations row: the id
+/// the request's integrationId carries, the service the slug resolves).
+#[derive(Clone)]
+struct SearchIntegration {
+    id: String,
+    service: String,
 }
 
 #[wasm_bindgen]
@@ -1688,6 +1701,8 @@ impl AppInteractions {
             search_bar_submitted: None,
             personal_uploads_folder_id: None,
             search_integration_slug: None,
+            search_integrations: Vec::new(),
+            search_scope_menu_open: false,
         }
     }
 }
@@ -3931,6 +3946,7 @@ impl AppInteractions {
         self.search_rename_committed = None;
         self.search_bar_open = false;
         self.search_integration_slug = None;
+        self.search_scope_menu_open = false;
     }
 
     /// Whether React's performSearch would call the API at all: a trimmed
@@ -3965,6 +3981,7 @@ impl AppInteractions {
             query: self.search_query.trim().to_string(),
             file_types: self.search_file_type_mimes().join(","),
             statuses: self.search_statuses.join(","),
+            integration_id: self.search_resolved_integration_id(),
             offset,
             append,
             seq: self.search_seq,
@@ -3993,6 +4010,7 @@ impl AppInteractions {
             query: trimmed,
             file_types: String::new(),
             statuses: String::new(),
+            integration_id: None,
             offset: 0,
             append: false,
             seq: self.search_suggestions_seq,
@@ -4237,6 +4255,134 @@ impl AppInteractions {
             return true;
         }
         false
+    }
+
+    /// The scope's slug resolved against the adopted set (React's
+    /// precedence: the context's integration id first, else the URL slug's
+    /// resolution; an absent set or an unmatched slug contributes none —
+    /// React's degraded rule).
+    fn search_resolved_integration_id(&self) -> Option<String> {
+        let slug = self.search_integration_slug.as_deref()?;
+        self.search_integrations
+            .iter()
+            .find(|integration| integration.service == slug)
+            .map(|integration| integration.id.clone())
+    }
+
+    /// Adopt the available integrations (the Drive lane's published
+    /// `driveIntegrations` set — the same rows React's provider holds).
+    /// Malformed rows drop; a changed set re-runs the page's search when
+    /// the scope's resolution changed (React's effect dependency rule).
+    /// Returns the adopted count.
+    pub fn apply_search_integrations(&mut self, integrations_json: String) -> Result<u32, JsValue> {
+        self.apply_search_integrations_core(&integrations_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// The parse with plain error text, for the native error-path tests.
+    pub fn apply_search_integrations_native(
+        &mut self,
+        integrations_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_search_integrations_core(integrations_json)
+    }
+
+    fn apply_search_integrations_core(&mut self, integrations_json: &str) -> Result<u32, String> {
+        let value: Value = serde_json::from_str(integrations_json)
+            .map_err(|err| format!("integrations set: {err}"))?;
+        let rows = value
+            .as_array()
+            .ok_or_else(|| "the integrations set is not an array".to_string())?;
+        let mut integrations: Vec<SearchIntegration> = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id = row
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty());
+            let service = row
+                .get("service")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|service| !service.is_empty());
+            if let (Some(id), Some(service)) = (id, service) {
+                if !integrations
+                    .iter()
+                    .any(|existing| existing.id == id && existing.service == service)
+                {
+                    integrations.push(SearchIntegration {
+                        id: id.to_string(),
+                        service: service.to_string(),
+                    });
+                }
+            }
+        }
+        let adopted = integrations.len() as u32;
+        let resolved_before = self.search_resolved_integration_id();
+        self.search_integrations = integrations;
+        let resolved_after = self.search_resolved_integration_id();
+        if resolved_before != resolved_after && self.search_screen && self.search_runs() {
+            // React's performSearch identity changes with
+            // availableIntegrations: the effect re-runs the search.
+            self.publish_search_request(false, 0);
+        }
+        Ok(adopted)
+    }
+
+    /// The Select's options (React's SelectContent): "All Files" first,
+    /// then each adopted integration's title in the set's order; a service
+    /// the configs don't know renders its own service string.
+    fn search_scope_options(&self) -> Vec<String> {
+        let mut options = vec!["All Files".to_string()];
+        for integration in &self.search_integrations {
+            let title = search_integration_title(&integration.service)
+                .map(str::to_string)
+                .unwrap_or_else(|| integration.service.clone());
+            if !options.contains(&title) {
+                options.push(title);
+            }
+        }
+        options
+    }
+
+    /// Execute one Select option (React's onValueChange: a CHANGE
+    /// navigates the drive area — the intent carries the chosen value;
+    /// the current value's re-selection is no change and acts not).
+    pub fn execute_search_scope_option(&mut self, label: &str) -> bool {
+        if !self.search_scope_menu_open {
+            return false;
+        }
+        let options = self.search_scope_options();
+        if !options.iter().any(|option| option == label) {
+            return false;
+        }
+        self.search_scope_menu_open = false;
+        // The label back to its value: "All Files" → all; a title → its
+        // service slug.
+        let value = if label == "All Files" {
+            "all".to_string()
+        } else {
+            self.search_integrations
+                .iter()
+                .find(|integration| {
+                    search_integration_title(&integration.service)
+                        .map(str::to_string)
+                        .as_deref()
+                        == Some(label)
+                        || integration.service == label
+                })
+                .map(|integration| integration.service.clone())
+                .unwrap_or_else(|| label.to_string())
+        };
+        if Some(value.as_str()) == self.search_integration_slug.as_deref()
+            || (value == "all" && self.search_integration_slug.is_none())
+        {
+            // No change: the Select stays on its value.
+            self.last_action = "search-scope-unchanged".to_string();
+            return true;
+        }
+        self.last_action = format!("search-scope-select:{value}");
+        true
     }
 
     /// The select-all checkbox's state over the selectable rows in view:
@@ -4859,7 +5005,18 @@ impl AppInteractions {
         }
         // The open dropdowns route first: an option toggles (React's
         // keep-open rule); an outside tap closes and keeps dispatching (the
-        // row-menu idiom).
+        // row-menu idiom). The Select's menu routes first of all — its
+        // options navigate the drive area (React's onValueChange).
+        if self.search_scope_menu_open {
+            if let Some(option) = self.search_scope_option_at(x, y) {
+                self.execute_search_scope_option(&option);
+                return Some(self.outcome(1));
+            }
+            self.search_scope_menu_open = false;
+            self.last_action = "search-scope-menu-close".to_string();
+            // The closing tap keeps dispatching (React's outside click
+            // reaches what was under it).
+        }
         if self.search_type_menu_open
             || self.search_status_menu_open
             || self.search_bar_filters_open
@@ -4930,16 +5087,17 @@ impl AppInteractions {
         // Every non-bar region click blurs the bar (React's rule): the
         // suggestions close, the query stays.
         self.close_search_suggestions();
-        // The integration Select's trigger: React's onValueChange navigates
-        // the drive area; the intent publishes here (the Drive screen
-        // consumes it after the merge).
+        // The integration Select's trigger: React's Select opens its
+        // options; a CHANGE navigates the drive area (the option taps'
+        // intents; the Drive screen consumes them after the merge).
         let (select_x, select_y, select_w, select_h) = SEARCH_SELECT_RECT;
         if x >= select_x && x <= select_x + select_w && y >= select_y && y <= select_y + select_h {
-            let scope = self
-                .search_integration_slug
-                .clone()
-                .unwrap_or_else(|| "all".to_string());
-            self.last_action = format!("search-scope-select:{scope}");
+            self.search_scope_menu_open = !self.search_scope_menu_open;
+            self.last_action = if self.search_scope_menu_open {
+                "search-scope-menu-open".to_string()
+            } else {
+                "search-scope-menu-close".to_string()
+            };
             return Some(self.outcome(1));
         }
         // The filter row's triggers and the Clear Filters control.
@@ -5144,6 +5302,19 @@ impl AppInteractions {
         None
     }
 
+    /// The Select's option rows below its trigger (React's SelectContent:
+    /// min-w-[8rem] — the shell's menu width floor).
+    fn search_scope_option_at(&self, x: f64, y: f64) -> Option<String> {
+        let (sel_x, sel_y, sel_w, sel_h) = SEARCH_SELECT_RECT;
+        let menu_width = sel_w.max(128.0);
+        let menu_top = sel_y + sel_h + 4.0;
+        if y < menu_top || x < sel_x || x > sel_x + menu_width {
+            return None;
+        }
+        let index = ((y - menu_top) / MENU_ROW_HEIGHT).floor() as usize;
+        self.search_scope_options().get(index).cloned()
+    }
+
     /// The Type dropdown's option rows below their trigger (the fixed MIME
     /// list's capitalized names).
     fn search_dropdown_option_at(
@@ -5266,6 +5437,13 @@ impl AppInteractions {
         json!({
             "query": self.search_query,
             "integrationSlug": self.search_integration_slug,
+            "integrations": self
+                .search_integrations
+                .iter()
+                .map(|integration| json!({"id": integration.id, "service": integration.service}))
+                .collect::<Vec<_>>(),
+            "scopeMenuOpen": self.search_scope_menu_open,
+            "scopeMenuOptions": self.search_scope_options(),
             "barOpen": self.search_bar_open,
             "suggestionsOpen": self.search_suggestions_open,
             "suggestions": suggestions,
@@ -5299,6 +5477,7 @@ impl AppInteractions {
                 "query": request.query,
                 "fileTypes": request.file_types,
                 "statuses": request.statuses,
+                "integrationId": request.integration_id,
                 "offset": request.offset,
                 "append": request.append,
                 "seq": request.seq,
@@ -5574,6 +5753,49 @@ impl AppInteractions {
         // ── the open row menu ──
         if self.search_row_menu.is_some() {
             self.paint_search_row_menu(&mut nodes, z(70));
+        }
+
+        // ── the Select's open options (React's SelectContent) ──
+        if self.search_scope_menu_open {
+            let (sel_x, sel_y, sel_w, sel_h) = SEARCH_SELECT_RECT;
+            let options = self.search_scope_options();
+            let menu_width = sel_w.max(128.0);
+            let height = options.len() as f64 * MENU_ROW_HEIGHT + 12.0;
+            nodes.push(SceneNode::Shadow {
+                x: sel_x,
+                y: sel_y + sel_h + 4.0,
+                width: menu_width,
+                height,
+                radius: 10.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: z(72),
+            });
+            nodes.push(rounded(
+                sel_x,
+                sel_y + sel_h + 4.0,
+                menu_width,
+                height,
+                10.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                z(73),
+            ));
+            for (index, option) in options.iter().enumerate() {
+                nodes.push(text_node(
+                    option,
+                    sel_x + 16.0,
+                    sel_y + sel_h + 10.0 + index as f64 * MENU_ROW_HEIGHT + 7.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z(74),
+                    Some(menu_width - 24.0),
+                ));
+            }
         }
 
         // ── the suggestions dropdown (React's listbox under the bar) ──
