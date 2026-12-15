@@ -2597,3 +2597,137 @@ def test_shipped_shell_js_modules_parse_as_es_modules():
             f"{name} does not parse as an ES module (the browser's load "
             f"goal): {completed.stderr.strip()[:400]}"
         )
+
+
+def test_data_bridge_carries_the_cad_drawing_lane():
+    """CAD viewers parity: the data bridge drives the drawing pane — the
+    cadRequest observer (the pdfRequest seq pattern: the dedup keys on
+    fileId:seq, a failed fetch leaves the request published) fetches the
+    file-info document, resolves the presigned source url through the
+    invoker's getDwgSourceUrl (the RAW drawing bytes — CAD mimes never
+    enter render-pages), reads the drawing's own embedded preview, decodes
+    it through the boot's asset seam, and binds it into the pane; the
+    canSave gate rides its own lane (getCadCanSave). Soft-degrading when
+    the invoker is absent (grep gate over the shipped source; the
+    behavioral contracts live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    # The observer wiring, with the seq dedup (the pdf observer's shape).
+    assert re.search(
+        r"const cadRequest = state\.cadRequest;[\s\S]{0,900}?fetchCadDrawing\(",
+        bridge,
+    ), "the cadRequest observer drives the drawing fetch"
+    assert re.search(
+        r"cadRequest\.fileId:\$\{cadRequest\.seq\}|`\$\{cadRequest\.fileId\}:\$\{cadRequest\.seq\}`",
+        bridge,
+    ), "the dedup keys on fileId:seq (a re-tap after a close retriggers)"
+    assert (
+        "export async function fetchCadDrawing" in bridge
+    ), "the drawing lane is exported"
+    assert (
+        "export async function fetchCadCanSave" in bridge
+    ), "the canSave lane is exported"
+    # The fetch chain: file-info, the invoker's source action, the raw
+    # bytes, the preview parser, the asset seam, the bind.
+    assert re.search(
+        r"fetchCadDrawing[\s\S]{0,3000}?/api/file-info\?fileId=",
+        bridge,
+    ), "the lane resolves the document through the same file-info lane"
+    assert "getDwgSourceUrl" in bridge, "the source url dials the invoker"
+    assert "apply_cad_info" in bridge, "the document feeds the wasm state"
+    assert "apply_cad_source" in bridge, "the source phases feed the wasm state"
+    assert "apply_cad_can_save" in bridge, "the canSave read feeds the wasm state"
+    assert "bind_cad_preview" in bridge, "the decoded preview binds into the pane"
+    assert "readDwgPreviewImage" in bridge, "the preview parser runs"
+    assert re.search(
+        r'credentials:\s*"omit"', bridge
+    ), "the presigned url's fetch omits credentials (the url's own signature authenticates)"
+    # React's load-state mapping: null url → unavailable, a thrown fetch
+    # → error, a resolved url → ready.
+    assert '"unavailable"' in bridge and '"error"' in bridge and '"ready"' in bridge, (
+        "the three load states carry React's mapping"
+    )
+    # The soft-degradation contract: a missing invoker skips, it never throws.
+    assert re.search(
+        r"if\s*\(!actions\?\.getDwgSourceUrl\b", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+    assert re.search(
+        r"if\s*\(!actions\?\.getCadCanSave\b", bridge
+    ), "the canSave lane skips soft without the invoker"
+
+
+def _run_node_module_script(script: str) -> dict:
+    completed = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    if completed.returncode != 0:
+        pytest.fail(f"node script failed:\n{completed.stdout}\n{completed.stderr}")
+    return json.loads(completed.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_dwg_preview_parser_reads_the_embedded_preview():
+    """The bridge's DWG preview parser (the operations/src/cad/
+    dwg-preview-image.ts port) EXECUTES against a synthetic DWG built in
+    this test: the AC10 magic, the preview address at 0x0D, the sentinel
+    directory, the DIB entry (code 2), the 8MB cap, and the BMP re-head
+    the browser decode lane needs (a DIB has no BMP file header)."""
+    import struct
+
+    sentinel = bytes(
+        [0x1F, 0x25, 0x6D, 0x07, 0xD4, 0x36, 0x28, 0x28,
+         0x9D, 0x57, 0xCA, 0x3F, 0x9D, 0x44, 0x10, 0x2B]
+    )
+    # The DIB: a 40-byte BITMAPINFOHEADER (2x1, 24bpp, bottom-up) + pixels.
+    width, height = 2, 1
+    stride = ((width * 24 + 31) // 32) * 4
+    dib = struct.pack("<IiiHHIIiiII", 40, width, height, 1, 24, 0, 0, 0, 0, 0, 0)
+    dib += b"\x10\x20\x30" + b"\x00" * (stride - 3)  # row 0: bottom-up first row
+    dib += b"\x30\x20\x10" + b"\x00" * (stride - 3)  # row 1
+    directory_size = 21 + 9
+    dib_address = 0x40
+    header = bytearray(0x40)
+    header[0:4] = b"AC10"
+    struct.pack_into("<I", header, 0x0D, dib_address)
+    directory = bytearray(sentinel)
+    directory += struct.pack("<I", directory_size)  # overall size (RL)
+    directory.append(1)  # entry count (RC)
+    directory += struct.pack("<BII", 2, dib_address + directory_size, len(dib))
+    dwg = bytearray(header)
+    dwg += b"\x00" * (dib_address - len(dwg))
+    dwg += directory
+    dwg += dib
+    assert len(dwg) == dib_address + directory_size + len(dib)
+
+    script = f"""
+import {{ readDwgPreviewImage, dibToBmp }} from {json.dumps(str(ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"))};
+const bytes = Uint8Array.from([{", ".join(str(b) for b in dwg)}]);
+const read = (start, end) => Promise.resolve(bytes.slice(start, end));
+const preview = await readDwgPreviewImage(read);
+const notDwg = await readDwgPreviewImage(
+  (start, end) => Promise.resolve(new Uint8Array(Math.max(0, end - start)).fill(0x42))
+);
+const bmp = preview && preview.format === "dib" ? dibToBmp(preview.bytes) : null;
+const result = {{
+  format: preview ? preview.format : null,
+  dibLength: preview ? preview.bytes.length : 0,
+  bmpLength: bmp ? bmp.length : 0,
+  bmpMagic: bmp ? String.fromCharCode(bmp[0], bmp[1]) : null,
+  pixelOffset: bmp ? bmp[10] | (bmp[11] << 8) | (bmp[12] << 16) : null,
+  notDwg: notDwg === null,
+}};
+console.log(JSON.stringify(result));
+"""
+    result = _run_node_module_script(script)
+    assert result["format"] == "dib", "the synthetic DWG carries a DIB preview"
+    assert result["dibLength"] == len(dib)
+    assert result["notDwg"], "a non-DWG byte stream yields null"
+    assert result["bmpMagic"] == "BM", "the re-headed BMP carries the file header"
+    assert result["bmpLength"] == 14 + len(dib)
+    assert result["pixelOffset"] == 14 + 40, "the pixels start after the 40-byte header"
