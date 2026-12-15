@@ -82,7 +82,14 @@ const PLUS_OPTIONS: &[&str] = &["Upload file", "Take photo", "Add from Drive"];
 const INTEGRATIONS_OPTIONS: &[&str] = &["Integrations/MCPs", "Connect MCP", "Manage tools"];
 const MODEL_OPTIONS: &[&str] = &["Sonnet 4.5", "Opus 4.5", "Haiku 4.5"];
 const HAMBURGER_OPTIONS: &[&str] = &["New chat", "Drive", "Search chats", "Settings", "Log out"];
-const HOME_OPTIONS: &[&str] = &["Home", "Projects", "Notifications", "Workflows", "Tags", "Codes"];
+const HOME_OPTIONS: &[&str] = &[
+    "Home",
+    "Projects",
+    "Notifications",
+    "Workflows",
+    "Tags",
+    "Codes",
+];
 const MENU_ROW_HEIGHT: f64 = 29.0;
 /// A (x, y, w, h) rect in frame coordinates.
 type Rect = (f64, f64, f64, f64);
@@ -21454,9 +21461,7 @@ fn parse_codes_codes(value: Option<&Value>) -> Vec<CodesCode> {
                         years: row
                             .get("years")
                             .and_then(Value::as_array)
-                            .map(|years| {
-                                years.iter().filter_map(Value::as_i64).collect::<Vec<_>>()
-                            })
+                            .map(|years| years.iter().filter_map(Value::as_i64).collect::<Vec<_>>())
                             .unwrap_or_default(),
                     })
                 })
@@ -21690,10 +21695,7 @@ fn parse_codes_documents_page_data(json: &str) -> Result<CodesDocumentsData, Str
                                 rows.iter()
                                     .filter_map(|ac| {
                                         Some((
-                                            ac.get("codeShortTitle")?
-                                                .as_str()?
-                                                .trim()
-                                                .to_string(),
+                                            ac.get("codeShortTitle")?.as_str()?.trim().to_string(),
                                             ac.get("codeYear")?.as_i64()?,
                                         ))
                                     })
@@ -21817,13 +21819,19 @@ impl AppInteractions {
     /// `/codes?params` flight scan — the CodesQueryExplorer client
     /// component's own props). Returns the number of jurisdictions
     /// adopted. A malformed envelope adopts nothing and errors.
-    pub fn apply_codes_explorer_page_data(&mut self, explorer_json: String) -> Result<u32, JsValue> {
+    pub fn apply_codes_explorer_page_data(
+        &mut self,
+        explorer_json: String,
+    ) -> Result<u32, JsValue> {
         self.apply_codes_explorer_page_data_core(&explorer_json)
             .map_err(|err| JsValue::from_str(&err))
     }
     /// The portable core behind `apply_codes_explorer_page_data` (String
     /// errors, the native tests' seam).
-    pub fn apply_codes_explorer_page_data_native(&mut self, explorer_json: &str) -> Result<u32, String> {
+    pub fn apply_codes_explorer_page_data_native(
+        &mut self,
+        explorer_json: &str,
+    ) -> Result<u32, String> {
         self.apply_codes_explorer_page_data_core(explorer_json)
     }
     fn apply_codes_explorer_page_data_core(&mut self, explorer_json: &str) -> Result<u32, String> {
@@ -21835,15 +21843,24 @@ impl AppInteractions {
 
     /// Adopt the documents page's scanned props. Returns the number of
     /// documents adopted. A malformed envelope adopts nothing and errors.
-    pub fn apply_codes_documents_page_data(&mut self, documents_json: String) -> Result<u32, JsValue> {
+    pub fn apply_codes_documents_page_data(
+        &mut self,
+        documents_json: String,
+    ) -> Result<u32, JsValue> {
         self.apply_codes_documents_page_data_core(&documents_json)
             .map_err(|err| JsValue::from_str(&err))
     }
     /// The portable core behind `apply_codes_documents_page_data`.
-    pub fn apply_codes_documents_page_data_native(&mut self, documents_json: &str) -> Result<u32, String> {
+    pub fn apply_codes_documents_page_data_native(
+        &mut self,
+        documents_json: &str,
+    ) -> Result<u32, String> {
         self.apply_codes_documents_page_data_core(documents_json)
     }
-    fn apply_codes_documents_page_data_core(&mut self, documents_json: &str) -> Result<u32, String> {
+    fn apply_codes_documents_page_data_core(
+        &mut self,
+        documents_json: &str,
+    ) -> Result<u32, String> {
         let parsed = parse_codes_documents_page_data(documents_json)?;
         let count = parsed.documents.len() as u32;
         self.codes_documents = Some(parsed);
@@ -21866,7 +21883,10 @@ impl AppInteractions {
     ) -> Result<u32, String> {
         self.apply_codes_model_codes_page_data_core(model_codes_json)
     }
-    fn apply_codes_model_codes_page_data_core(&mut self, model_codes_json: &str) -> Result<u32, String> {
+    fn apply_codes_model_codes_page_data_core(
+        &mut self,
+        model_codes_json: &str,
+    ) -> Result<u32, String> {
         let parsed = parse_codes_model_codes_page_data(model_codes_json)?;
         let count = parsed.codes.len() as u32;
         self.codes_model_codes = Some(parsed);
@@ -21980,7 +22000,13 @@ impl AppInteractions {
                 for year in &years {
                     let text = year.to_string();
                     let width = 16.0 + self.measure_width(&text).max(8.0);
-                    badges.push((*year, x, Self::codes_jur_row_y(index), width, CODES_BADGE_HEIGHT));
+                    badges.push((
+                        *year,
+                        x,
+                        Self::codes_jur_row_y(index),
+                        width,
+                        CODES_BADGE_HEIGHT,
+                    ));
                     x += width + CODES_BADGE_GAP;
                 }
                 CodesJurisdictionRow {
@@ -22211,10 +22237,7 @@ impl AppInteractions {
             );
             if self.codes_documents_select_open {
                 let width = tw.max(240.0);
-                let mut options = vec![(
-                    "__none__".to_string(),
-                    "All jurisdictions".to_string(),
-                )];
+                let mut options = vec![("__none__".to_string(), "All jurisdictions".to_string())];
                 if let Some(page) = &self.codes_documents {
                     let mut slugs: Vec<String> = Vec::new();
                     for doc in &page.documents {
@@ -22249,10 +22272,10 @@ impl AppInteractions {
                         .collect::<Vec<_>>()),
                 );
             }
-            let (filtered, (processed, unprocessed, missing), types) =
-                self.codes_documents_view();
+            let (filtered, (processed, unprocessed, missing), types) = self.codes_documents_view();
             documents.insert(
-                "visible".to_string(),                json!(filtered
+                "visible".to_string(),
+                json!(filtered
                     .iter()
                     .map(|&index| {
                         let doc = &self.codes_documents.as_ref().unwrap().documents[index];
@@ -22332,13 +22355,19 @@ impl AppInteractions {
         // items, the family filter, and the accordion triggers.
         if let Some(model_codes) = model_codes.as_object_mut() {
             let (copy_x, copy_y) = Self::codes_copy_rect();
-            model_codes.insert("copy".to_string(), json!({
-                "x": copy_x,
-                "y": copy_y,
-                "width": CODES_COPY_W,
-                "height": CODES_COPY_H,
-            }));
-            model_codes.insert("processedJson".to_string(), Value::from(self.codes_processed_json()));
+            model_codes.insert(
+                "copy".to_string(),
+                json!({
+                    "x": copy_x,
+                    "y": copy_y,
+                    "width": CODES_COPY_W,
+                    "height": CODES_COPY_H,
+                }),
+            );
+            model_codes.insert(
+                "processedJson".to_string(),
+                Value::from(self.codes_processed_json()),
+            );
             model_codes.insert(
                 "copySeq".to_string(),
                 json!(if self.codes_copy_seq > 0 {
@@ -22357,11 +22386,14 @@ impl AppInteractions {
                     "total": processed + unprocessed + empty + missing,
                 })
             });
-            model_codes.insert("processedItems".to_string(), json!(self
-                .codes_processed_items()
-                .iter()
-                .map(|(short_title, year)| json!({"shortTitle": short_title, "year": year}))
-                .collect::<Vec<_>>()));
+            model_codes.insert(
+                "processedItems".to_string(),
+                json!(self
+                    .codes_processed_items()
+                    .iter()
+                    .map(|(short_title, year)| json!({"shortTitle": short_title, "year": year}))
+                    .collect::<Vec<_>>()),
+            );
             let (fx, fy, fw, fh) = Self::codes_families_trigger_rect();
             let (clear_x, clear_y) = Self::codes_families_clear_rect();
             let selected = self.codes_family_selected.clone();
@@ -22421,20 +22453,23 @@ impl AppInteractions {
                     })
                     .unwrap_or_default()),
             );
-            model_codes.insert("cards".to_string(), json!(self
-                .codes_model_card_layouts()
-                .iter()
-                .map(|card| {
-                    json!({
-                        "shortTitle": card.short_title,
-                        "top": card.top,
-                        "height": card.height,
-                        "triggers": card.triggers.iter().map(|(key, label, ty, th)| {
-                            json!({"key": key, "year": label, "y": ty, "height": th})
-                        }).collect::<Vec<_>>(),
+            model_codes.insert(
+                "cards".to_string(),
+                json!(self
+                    .codes_model_card_layouts()
+                    .iter()
+                    .map(|card| {
+                        json!({
+                            "shortTitle": card.short_title,
+                            "top": card.top,
+                            "height": card.height,
+                            "triggers": card.triggers.iter().map(|(key, label, ty, th)| {
+                                json!({"key": key, "year": label, "y": ty, "height": th})
+                            }).collect::<Vec<_>>(),
+                        })
                     })
-                })
-                .collect::<Vec<_>>()));
+                    .collect::<Vec<_>>()),
+            );
         }
         json!({
             "page": self.codes_page.as_str(),
@@ -22492,10 +22527,7 @@ impl AppInteractions {
                 let mut rows = vec![("__none__".to_string(), selected.is_none())];
                 if let Some(explorer) = &self.codes_explorer {
                     for family in &explorer.code_families {
-                        rows.push((
-                            family.clone(),
-                            selected.as_deref() == Some(family.as_str()),
-                        ));
+                        rows.push((family.clone(), selected.as_deref() == Some(family.as_str())));
                     }
                 }
                 rows
@@ -22575,7 +22607,10 @@ impl AppInteractions {
 
     /// The open select's option rows (the menu paints under the trigger,
     /// the house menus' geometry; the placeholder row leads).
-    fn codes_select_option_rects(&mut self, which: &str) -> Vec<(String, String, bool, f64, f64, f64, f64)> {
+    fn codes_select_option_rects(
+        &mut self,
+        which: &str,
+    ) -> Vec<(String, String, bool, f64, f64, f64, f64)> {
         let options = self.codes_select_options_json();
         let Value::Array(rows) = options else {
             return Vec::new();
@@ -22840,7 +22875,10 @@ impl AppInteractions {
                 // React's Accordion type="single" collapsible: opening a
                 // group closes the card's other groups (the same code's
                 // keys share the short-title prefix).
-                let prefix = format!("{}-", key.split_once('-').map(|(title, _)| title).unwrap_or(&key));
+                let prefix = format!(
+                    "{}-",
+                    key.split_once('-').map(|(title, _)| title).unwrap_or(&key)
+                );
                 self.codes_accordions_open
                     .retain(|open| *open == key || !open.starts_with(&prefix));
                 self.codes_accordions_open.push(key.clone());
@@ -22870,7 +22908,10 @@ impl AppInteractions {
             .unwrap_or_default()
             .to_lowercase();
         let families: Vec<String> = {
-            let codes = self.codes_model_codes.as_ref().map(|page| page.codes.clone());
+            let codes = self
+                .codes_model_codes
+                .as_ref()
+                .map(|page| page.codes.clone());
             let mut families: Vec<String> = codes
                 .unwrap_or_default()
                 .iter()
@@ -22933,7 +22974,7 @@ impl AppInteractions {
     /// Adoption Jurisdictions section is React's single-collapsible
     /// accordion, keyed per code).
     fn codes_accordion_trigger_at(&mut self, x: f64, y: f64) -> Option<String> {
-        if x < CODES_PAGE_X + 16.0 || x > CODES_PAGE_RIGHT - 16.0 {
+        if !(CODES_PAGE_X + 16.0..=CODES_PAGE_RIGHT - 16.0).contains(&x) {
             return None;
         }
         for card in self.codes_model_card_layouts() {
@@ -22947,11 +22988,15 @@ impl AppInteractions {
     }
 }
 
+/// The documents page's derived view (the filtered indices, the
+/// coverage stats, the type counts in first-seen order).
+type CodesDocumentsView = (Vec<usize>, (usize, usize, usize), Vec<(String, usize)>);
+
 impl AppInteractions {
     /// The documents page's derived view (React's own client
     /// computations): the filtered indices, the coverage stats, and the
     /// type counts in first-seen order.
-    fn codes_documents_view(&self) -> (Vec<usize>, (usize, usize, usize), Vec<(String, usize)>) {
+    fn codes_documents_view(&self) -> CodesDocumentsView {
         let Some(page) = &self.codes_documents else {
             return (Vec::new(), (0, 0, 0), Vec::new());
         };
@@ -22972,10 +23017,7 @@ impl AppInteractions {
         let mut types: Vec<(String, usize)> = Vec::new();
         for &index in &filtered {
             let doc = &page.documents[index];
-            let entry = page
-                .coverage
-                .iter()
-                .find(|entry| entry.hash == doc.hash);
+            let entry = page.coverage.iter().find(|entry| entry.hash == doc.hash);
             match entry {
                 Some(entry) if entry.processed => processed += 1,
                 Some(entry) if entry.has_files => unprocessed += 1,
@@ -23212,7 +23254,9 @@ impl AppInteractions {
                 self.codes_documents_select_open = false;
                 self.last_action = format!(
                     "codes-documents-filter:{}",
-                    self.codes_documents_jurisdiction.clone().unwrap_or_default()
+                    self.codes_documents_jurisdiction
+                        .clone()
+                        .unwrap_or_default()
                 );
                 return Some(self.outcome(1));
             }
@@ -23291,7 +23335,11 @@ impl AppInteractions {
             6.0,
             fill,
             border,
-            if border == Rgba::TRANSPARENT { 0.0 } else { 1.0 },
+            if border == Rgba::TRANSPARENT {
+                0.0
+            } else {
+                1.0
+            },
             z,
         ));
         nodes.push(text_node_weighted(
@@ -23528,7 +23576,11 @@ impl AppInteractions {
         });
         for (label, which, current) in [
             ("Select jurisdiction", "jurisdiction", jurisdiction_name),
-            ("Most recent", "codeYear", selected_year.map(|y| y.to_string())),
+            (
+                "Most recent",
+                "codeYear",
+                selected_year.map(|y| y.to_string()),
+            ),
             ("All families", "codeFamily", selected_family),
         ] {
             let (tx, ty, tw, th) = Self::codes_select_trigger_rect(which);
@@ -23835,7 +23887,7 @@ impl AppInteractions {
         let mut sources: Vec<&str> = Vec::new();
         for mc in &result.relevant_model_codes {
             if mc.inclusion_reason == "parent"
-                && !sources.iter().any(|s| *s == mc.source_jurisdiction.as_str())
+                && !sources.contains(&mc.source_jurisdiction.as_str())
             {
                 sources.push(mc.source_jurisdiction.as_str());
             }
@@ -23927,9 +23979,7 @@ impl AppInteractions {
 
     /// The hits in React's own order (sortByState: included, then
     /// unprocessed, then missing).
-    fn codes_sorted_hits(
-        hits: &[CodesModelCodeHit],
-    ) -> Vec<&CodesModelCodeHit> {
+    fn codes_sorted_hits(hits: &[CodesModelCodeHit]) -> Vec<&CodesModelCodeHit> {
         let mut sorted: Vec<&CodesModelCodeHit> = hits.iter().collect();
         sorted.sort_by_key(|hit| match hit.state {
             CodesEntryState::Included => 0,
@@ -23946,9 +23996,7 @@ impl AppInteractions {
         }
     }
 
-    fn codes_sorted_legislation(
-        docs: &[CodesLegislationHit],
-    ) -> Vec<&CodesLegislationHit> {
+    fn codes_sorted_legislation(docs: &[CodesLegislationHit]) -> Vec<&CodesLegislationHit> {
         let mut sorted: Vec<&CodesLegislationHit> = docs.iter().collect();
         sorted.sort_by_key(|doc| match doc.state {
             CodesEntryState::Included => 0,
@@ -24340,7 +24388,17 @@ impl AppInteractions {
                 1 => (CODES_COLOR_BADGE_SOFT, COLOR_TEXT, Rgba::TRANSPARENT),
                 _ => (COLOR_WHITE, COLOR_TEXT, CODES_COLOR_BADGE_OUTLINE),
             };
-            self.paint_codes_badge(nodes, kind, cx + 24.0, 424.0 + 30.0, 24.0, fill, ink, border, z + 1);
+            self.paint_codes_badge(
+                nodes,
+                kind,
+                cx + 24.0,
+                424.0 + 30.0,
+                24.0,
+                fill,
+                ink,
+                border,
+                z + 1,
+            );
             nodes.push(text_node_weighted(
                 &count.to_string(),
                 cx + 529.0 - 24.0 - self.measure_width(&count.to_string()),
@@ -24392,11 +24450,8 @@ impl AppInteractions {
             600,
         ));
         let unfiltered = self.codes_documents_jurisdiction.is_none();
-        let mut headers: Vec<(&str, f64)> = vec![
-            ("Status", 300.0),
-            ("Title", 560.0),
-            ("Type", 1060.0),
-        ];
+        let mut headers: Vec<(&str, f64)> =
+            vec![("Status", 300.0), ("Title", 560.0), ("Type", 1060.0)];
         if unfiltered {
             headers.push(("Jurisdiction", 1180.0));
         }
@@ -24422,13 +24477,14 @@ impl AppInteractions {
             let ry = table_y + 100.0 + row_index as f64 * 44.0;
             // The status badge: processed emerald, unprocessed amber,
             // missing outline (React's own mapping).
-            let entry = page
-                .coverage
-                .iter()
-                .find(|entry| entry.hash == doc.hash);
+            let entry = page.coverage.iter().find(|entry| entry.hash == doc.hash);
             let (fill, ink, border) = match entry {
-                Some(entry) if entry.processed => (CODES_COLOR_EMERALD, COLOR_WHITE, Rgba::TRANSPARENT),
-                Some(entry) if entry.has_files => (CODES_COLOR_AMBER, COLOR_WHITE, Rgba::TRANSPARENT),
+                Some(entry) if entry.processed => {
+                    (CODES_COLOR_EMERALD, COLOR_WHITE, Rgba::TRANSPARENT)
+                }
+                Some(entry) if entry.has_files => {
+                    (CODES_COLOR_AMBER, COLOR_WHITE, Rgba::TRANSPARENT)
+                }
                 _ => (COLOR_WHITE, COLOR_MUTED, CODES_COLOR_BADGE_OUTLINE),
             };
             self.paint_codes_badge(nodes, &doc.hash, 300.0, ry, 24.0, fill, ink, border, z + 1);
@@ -24446,7 +24502,17 @@ impl AppInteractions {
                 1 => (CODES_COLOR_BADGE_SOFT, COLOR_TEXT, Rgba::TRANSPARENT),
                 _ => (COLOR_WHITE, COLOR_TEXT, CODES_COLOR_BADGE_OUTLINE),
             };
-            self.paint_codes_badge(nodes, &doc.doc_type, 1060.0, ry, 24.0, fill, ink, border, z + 1);
+            self.paint_codes_badge(
+                nodes,
+                &doc.doc_type,
+                1060.0,
+                ry,
+                24.0,
+                fill,
+                ink,
+                border,
+                z + 1,
+            );
             if unfiltered {
                 nodes.push(text_node(
                     &doc.jurisdiction_slug,
@@ -24529,7 +24595,11 @@ fn codes_effective_date_label(iso: &str) -> String {
     let year = parts.next().unwrap_or("");
     let month = parts.next().unwrap_or("");
     let day = parts.next().unwrap_or("");
-    match (year.parse::<i64>(), month.parse::<u32>(), day.parse::<u32>()) {
+    match (
+        year.parse::<i64>(),
+        month.parse::<u32>(),
+        day.parse::<u32>(),
+    ) {
         (Ok(y), Ok(m), Ok(d)) => format!("{m}/{d}/{y}"),
         _ => date.to_string(),
     }
@@ -24654,7 +24724,11 @@ impl AppInteractions {
             z + 1,
         ));
         nodes.push(text_node(
-            if self.codes_copy_seq > 0 { "Copied!" } else { "Copy" },
+            if self.codes_copy_seq > 0 {
+                "Copied!"
+            } else {
+                "Copy"
+            },
             copy_x + 16.0,
             copy_y + 6.0,
             13.0,
@@ -24736,28 +24810,44 @@ impl AppInteractions {
             (
                 format!(
                     "Processed: {processed} ({:.1}%)",
-                    if total > 0 { processed as f64 * 100.0 / total as f64 } else { 0.0 }
+                    if total > 0 {
+                        processed as f64 * 100.0 / total as f64
+                    } else {
+                        0.0
+                    }
                 ),
                 CODES_COLOR_EMERALD,
             ),
             (
                 format!(
                     "Unprocessed: {unprocessed} ({:.1}%)",
-                    if total > 0 { unprocessed as f64 * 100.0 / total as f64 } else { 0.0 }
+                    if total > 0 {
+                        unprocessed as f64 * 100.0 / total as f64
+                    } else {
+                        0.0
+                    }
                 ),
                 CODES_COLOR_AMBER,
             ),
             (
                 format!(
                     "Empty folder: {empty} ({:.1}%)",
-                    if total > 0 { empty as f64 * 100.0 / total as f64 } else { 0.0 }
+                    if total > 0 {
+                        empty as f64 * 100.0 / total as f64
+                    } else {
+                        0.0
+                    }
                 ),
                 CODES_COLOR_SLATE,
             ),
             (
                 format!(
                     "Missing: {missing} ({:.1}%)",
-                    if total > 0 { missing as f64 * 100.0 / total as f64 } else { 0.0 }
+                    if total > 0 {
+                        missing as f64 * 100.0 / total as f64
+                    } else {
+                        0.0
+                    }
                 ),
                 CODES_COLOR_ROSE,
             ),
@@ -24941,11 +25031,8 @@ impl AppInteractions {
                     .iter()
                     .find(|code| code.short_title == card.short_title)
                 {
-                    let publisher_x = CODES_PAGE_X
-                        + 16.0
-                        + 16.0
-                        + self.measure_width(&code.short_title)
-                        + 8.0;
+                    let publisher_x =
+                        CODES_PAGE_X + 16.0 + 16.0 + self.measure_width(&code.short_title) + 8.0;
                     self.paint_codes_badge(
                         nodes,
                         &code.publisher,
@@ -25010,7 +25097,15 @@ impl AppInteractions {
                         };
                         let text = year.to_string();
                         let w = self.paint_codes_badge(
-                            nodes, &text, yx, card.top + 104.0, 22.0, fill, ink, border, z + 1,
+                            nodes,
+                            &text,
+                            yx,
+                            card.top + 104.0,
+                            22.0,
+                            fill,
+                            ink,
+                            border,
+                            z + 1,
                         );
                         yx += w + 6.0;
                     }
@@ -25148,9 +25243,7 @@ impl AppInteractions {
                             let state_w = self.measure_width(&state_text) + 16.0;
                             let (fill, ink, border) =
                                 match codes_adoption_badge_kind(&adoption.adoption_state) {
-                                    "default" => {
-                                        (COLOR_PRIMARY, COLOR_WHITE, Rgba::TRANSPARENT)
-                                    }
+                                    "default" => (COLOR_PRIMARY, COLOR_WHITE, Rgba::TRANSPARENT),
                                     "secondary" => {
                                         (CODES_COLOR_BADGE_SOFT, COLOR_TEXT, Rgba::TRANSPARENT)
                                     }

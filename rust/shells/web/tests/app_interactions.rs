@@ -15588,11 +15588,10 @@ fn codes_explorer_page_data_adopts_the_scanned_props() {
     assert_eq!(codes[0]["pubPrefix"], "icc_ibc");
     assert_eq!(codes[0]["years"].as_array().unwrap().len(), 2);
     assert_eq!(
-        explorer["jurisdictionCodeYears"]["chicago"].as_array().unwrap(),
-        &[
-            serde_json::Value::from(2019),
-            serde_json::Value::from(2014)
-        ]
+        explorer["jurisdictionCodeYears"]["chicago"]
+            .as_array()
+            .unwrap(),
+        &[serde_json::Value::from(2019), serde_json::Value::from(2014)]
     );
     assert_eq!(
         explorer["codeFamilies"].as_array().unwrap(),
@@ -15607,9 +15606,12 @@ fn codes_explorer_page_data_adopts_the_scanned_props() {
 #[test]
 fn codes_explorer_page_data_rejects_malformed_envelopes() {
     let mut d = desktop();
-    assert!(d.apply_codes_explorer_page_data_native("{ not json").is_err());
+    assert!(d
+        .apply_codes_explorer_page_data_native("{ not json")
+        .is_err());
     assert!(
-        d.apply_codes_explorer_page_data_native(r#"{"jurisdictions": 5}"#).is_err(),
+        d.apply_codes_explorer_page_data_native(r#"{"jurisdictions": 5}"#)
+            .is_err(),
         "a non-object envelope adopts nothing"
     );
 }
@@ -15674,7 +15676,8 @@ fn codes_explorer_page_data_adopts_the_search_result() {
     );
     assert_eq!(docs[0]["type"], "NEW_ADOPTION");
     assert_eq!(s["codes"]["explorer"]["selectedJurisdiction"], "chicago");
-    assert_eq!(s["codes"]["explorer"]["selectedCodeYear"], 2019);}
+    assert_eq!(s["codes"]["explorer"]["selectedCodeYear"], 2019);
+}
 
 // ── Codes parity: the documents page's scanned data ─────────────────────────
 // /codes/documents: the DocumentsFilter client component's props
@@ -15725,7 +15728,10 @@ fn codes_documents_page_data_adopts_the_scanned_props() {
         true
     );
     assert_eq!(
-        s["codes"]["documents"]["jurisdictions"].as_array().unwrap().len(),
+        s["codes"]["documents"]["jurisdictions"]
+            .as_array()
+            .unwrap()
+            .len(),
         2
     );
 }
@@ -15733,7 +15739,9 @@ fn codes_documents_page_data_adopts_the_scanned_props() {
 #[test]
 fn codes_documents_page_data_rejects_malformed_envelopes() {
     let mut d = desktop();
-    assert!(d.apply_codes_documents_page_data_native("not json").is_err());
+    assert!(d
+        .apply_codes_documents_page_data_native("not json")
+        .is_err());
 }
 
 // ── Codes parity: the model-codes page's scanned data ───────────────────────
@@ -15792,14 +15800,8 @@ fn codes_model_codes_page_data_adopts_the_scanned_props() {
     assert_eq!(adoptions.len(), 3);
     assert_eq!(adoptions[0]["adoptionState"], "ADOPTED_WITHOUT_AMENDMENTS");
     assert_eq!(adoptions[0]["codeVersionYear"], 2018);
-    assert_eq!(
-        page["availableYears"]["icc_ibc"]["2024"]["processed"],
-        true
-    );
-    assert_eq!(
-        page["availableYears"]["icc_ibc"]["2024"]["fileId"],
-        "f-24"
-    );
+    assert_eq!(page["availableYears"]["icc_ibc"]["2024"]["processed"], true);
+    assert_eq!(page["availableYears"]["icc_ibc"]["2024"]["fileId"], "f-24");
 }
 
 #[test]
@@ -15967,13 +15969,15 @@ fn the_explorer_select_opens_and_its_choice_rides_the_url_flow() {
         "the choice is the selection (React's URL param)"
     );
     assert_eq!(
-        s["codes"]["explorer"]["selectedCodeYear"], Value::Null,
+        s["codes"]["explorer"]["selectedCodeYear"],
+        Value::Null,
         "a new jurisdiction clears the year (React's most-recent default)"
     );
     let request = &s["codes"]["explorer"]["selectionRequest"];
     assert_eq!(request["jurisdiction"], "chicago");
     assert_eq!(
-        request["codeYear"], Value::Null,
+        request["codeYear"],
+        Value::Null,
         "the refetch's params carry the cleared year"
     );
 }
@@ -16018,8 +16022,10 @@ fn the_documents_filter_is_pure_client_state() {
     tap_codes_tab(&mut d, "documents");
     let filter = state(&mut d)["codes"]["documents"]["filter"].clone();
     let (tx, ty) = (
-        filter["trigger"]["x"].as_f64().unwrap() + filter["trigger"]["width"].as_f64().unwrap() / 2.0,
-        filter["trigger"]["y"].as_f64().unwrap() + filter["trigger"]["height"].as_f64().unwrap() / 2.0,
+        filter["trigger"]["x"].as_f64().unwrap()
+            + filter["trigger"]["width"].as_f64().unwrap() / 2.0,
+        filter["trigger"]["y"].as_f64().unwrap()
+            + filter["trigger"]["height"].as_f64().unwrap() / 2.0,
     );
     d.tap(tx, ty);
     let options = state(&mut d)["codes"]["documents"]["filterOptions"]
@@ -16087,14 +16093,15 @@ fn the_family_multiselect_filters_and_the_search_narrows() {
     tap_codes_tab(&mut d, "model-codes");
     let families = state(&mut d)["codes"]["modelCodes"]["families"].clone();
     let (tx, ty) = (
-        families["trigger"]["x"].as_f64().unwrap() + families["trigger"]["width"].as_f64().unwrap() / 2.0,
-        families["trigger"]["y"].as_f64().unwrap() + families["trigger"]["height"].as_f64().unwrap() / 2.0,
+        families["trigger"]["x"].as_f64().unwrap()
+            + families["trigger"]["width"].as_f64().unwrap() / 2.0,
+        families["trigger"]["y"].as_f64().unwrap()
+            + families["trigger"]["height"].as_f64().unwrap() / 2.0,
     );
     d.tap(tx, ty);
     // The search field sits at the dropdown's top; typing narrows the
     // option rows (React's MultiSelect search).
-    let search = state(&mut d)["codes"]["modelCodes"]["familiesSearch"]
-        .clone();
+    let search = state(&mut d)["codes"]["modelCodes"]["familiesSearch"].clone();
     d.tap(
         search["x"].as_f64().unwrap() + 40.0,
         search["y"].as_f64().unwrap() + search["height"].as_f64().unwrap() / 2.0,
@@ -16121,7 +16128,10 @@ fn the_family_multiselect_filters_and_the_search_narrows() {
         "the checked family filters the list"
     );
     assert_eq!(
-        s["codes"]["modelCodes"]["visibleCodes"].as_array().unwrap().len(),
+        s["codes"]["modelCodes"]["visibleCodes"]
+            .as_array()
+            .unwrap()
+            .len(),
         1,
         "the cards list shows only the selected family's codes"
     );
@@ -16211,8 +16221,10 @@ fn the_copy_affordance_publishes_the_clipboard_payload() {
         json!([2024]),
         "only the processed year rides the docs list (React's own rule)"
     );
-    assert_eq!(parsed[0]["adoptingJurisdictionCount"], 2,
-        "the adopting jurisdictions count is the unique set across the code's adoptions");
+    assert_eq!(
+        parsed[0]["adoptingJurisdictionCount"], 2,
+        "the adopting jurisdictions count is the unique set across the code's adoptions"
+    );
 }
 
 // ── Codes parity: the pages' paint (React-derived; frame unverified) ────────
@@ -16374,9 +16386,7 @@ fn the_explorer_query_paints_reacts_coverage_and_agent_view() {
         "the coverage card's title paints: {texts:?}"
     );
     assert!(
-        texts
-            .iter()
-            .any(|t| t == "Legislative Document Coverage"),
+        texts.iter().any(|t| t == "Legislative Document Coverage"),
         "the legislative coverage card's title paints: {texts:?}"
     );
     assert!(
@@ -16384,9 +16394,7 @@ fn the_explorer_query_paints_reacts_coverage_and_agent_view() {
         "the agent view's card paints: {texts:?}"
     );
     assert!(
-        texts
-            .iter()
-            .any(|t| t == "All File Version IDs (2)"),
+        texts.iter().any(|t| t == "All File Version IDs (2)"),
         "the file-version ids' count paints (the deduped list): {texts:?}"
     );
     assert!(
@@ -16394,9 +16402,7 @@ fn the_explorer_query_paints_reacts_coverage_and_agent_view() {
         "the direct group paints: {texts:?}"
     );
     assert!(
-        texts
-            .iter()
-            .any(|t| t == "Inherited from Illinois:"),
+        texts.iter().any(|t| t == "Inherited from Illinois:"),
         "the inherited group paints with its source: {texts:?}"
     );
     assert!(
@@ -16404,9 +16410,7 @@ fn the_explorer_query_paints_reacts_coverage_and_agent_view() {
         "the badge reads pubPrefix_year (React's own badge copy): {texts:?}"
     );
     assert!(
-        texts
-            .iter()
-            .any(|t| t == "Legislative Documents (1)"),
+        texts.iter().any(|t| t == "Legislative Documents (1)"),
         "the legislative docs' count paints: {texts:?}"
     );
 }
@@ -16503,9 +16507,7 @@ fn the_documents_page_paints_reacts_table_and_coverage() {
         );
     }
     assert!(
-        texts
-            .iter()
-            .any(|t| t == "Chicago building ordinance"),
+        texts.iter().any(|t| t == "Chicago building ordinance"),
         "the document row's title paints: {texts:?}"
     );
     assert!(
@@ -16546,9 +16548,7 @@ fn the_model_codes_page_paints_reacts_sections() {
         "the copy affordance paints: {texts:?}"
     );
     assert!(
-        texts
-            .iter()
-            .any(|t| t == "Code Processing Progress"),
+        texts.iter().any(|t| t == "Code Processing Progress"),
         "the progress card paints: {texts:?}"
     );
     assert!(
@@ -16568,9 +16568,7 @@ fn the_model_codes_page_paints_reacts_sections() {
         "the years section paints: {texts:?}"
     );
     assert!(
-        texts
-            .iter()
-            .any(|t| t == "Adoption Jurisdictions"),
+        texts.iter().any(|t| t == "Adoption Jurisdictions"),
         "the adoptions section paints: {texts:?}"
     );
     assert!(
@@ -16599,9 +16597,7 @@ fn the_model_codes_page_paints_reacts_sections() {
          composition): {texts:?}"
     );
     assert!(
-        texts
-            .iter()
-            .any(|t| t == "ADOPTED WITHOUT AMENDMENTS"),
+        texts.iter().any(|t| t == "ADOPTED WITHOUT AMENDMENTS"),
         "the adoption state badge paints (React's underscores→spaces): {texts:?}"
     );
     assert!(
