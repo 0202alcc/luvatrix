@@ -600,6 +600,9 @@ pub struct TapModifiers {
 struct DriveSearch {
     draft: String,
     results: Vec<DriveRow>,
+    /// The keyboard highlight (React's selectedIndex) — None until an
+    /// arrow moves it; ArrowUp from the first clears it.
+    cursor: Option<usize>,
     seq: u64,
 }
 
@@ -1215,16 +1218,27 @@ impl AppInteractions {
             self.last_action = "drive-move-create-commit".to_string();
             return self.outcome(1);
         }
-        // Drive slice 4: the drive search capture owns Enter — the first
-        // suggestion opens (React's suggestion selection); no results or
-        // an empty draft is a recorded no-op.
+        // Drive slice 11: the drive search capture owns Enter — the
+        // HIGHLIGHTED suggestion opens (React's selectedIndex rule) and a
+        // bare Enter submits to /search?q= (the global results page's
+        // intent — the page lands in the parallel worker's PR); an empty
+        // draft is a recorded no-op (React's rule on Drive pages).
         if let Some(search) = self.drive_search.take() {
             self.focus = false;
-            let Some(first) = search.results.into_iter().next() else {
+            let highlighted = search
+                .cursor
+                .and_then(|cursor| search.results.get(cursor))
+                .cloned();
+            if let Some(hit) = highlighted {
+                self.open_drive_hit(hit);
+                return self.outcome(1);
+            }
+            let query = search.draft.trim().to_string();
+            if query.is_empty() {
                 self.last_action = "drive-search-empty".to_string();
                 return self.outcome(1);
-            };
-            self.open_drive_hit(first);
+            }
+            self.last_action = format!("drive-search-submit:{query}");
             return self.outcome(1);
         }
         // Drive slice 7: the list-level create capture owns Enter the same
@@ -1625,6 +1639,9 @@ impl AppInteractions {
                         "draft": search.draft,
                         "seq": search.seq,
                     });
+                    if let Some(cursor) = search.cursor {
+                        json["cursor"] = Value::from(cursor);
+                    }
                     json["results"] = Value::from(
                         search
                             .results
@@ -1981,6 +1998,35 @@ impl AppInteractions {
     ) -> Result<u32, JsValue> {
         self.apply_drive_search_results_core(&results_json, now_ms)
             .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Move the search suggestions' keyboard highlight (the glue forwards
+    /// the arrows while the capture owns the input). Positive is down;
+    /// ArrowUp from the first CLEARS the highlight (React's prev > 0
+    /// rule) and the position clamps at the end.
+    pub fn move_drive_search_cursor(&mut self, delta: i64) -> bool {
+        let Some(search) = self.drive_search.as_mut() else {
+            return false;
+        };
+        if search.results.is_empty() {
+            return false;
+        }
+        let count = search.results.len() as i64;
+        let next = match (search.cursor, delta) {
+            (Some(current), 1) => (current as i64 + 1).min(count - 1) as usize,
+            (Some(0), -1) => {
+                // ArrowUp from the first: the highlight clears.
+                search.cursor = None;
+                return true;
+            }
+            (Some(current), -1) => (current as i64 - 1).max(0) as usize,
+            (None, 1) => 0,
+            (None, -1) => return false,
+            _ => return false,
+        };
+        let changed = search.cursor != Some(next);
+        search.cursor = Some(next);
+        changed
     }
 
     /// Cancel the drive search capture (Escape / blur / the toggle). The
@@ -2659,6 +2705,11 @@ impl AppInteractions {
         self.apply_drive_search_results_core(results_json, now_ms)
     }
 
+    /// The search cursor mover, for the native test surface.
+    pub fn move_drive_search_cursor_native(&mut self, delta: i64) -> bool {
+        self.move_drive_search_cursor(delta)
+    }
+
     /// Cancel the drive search capture, for the native test surface.
     pub fn cancel_drive_search_native(&mut self) -> TapOutcome {
         self.cancel_drive_search()
@@ -3219,6 +3270,7 @@ impl AppInteractions {
         let count = hits.len() as u32;
         if let Some(search) = self.drive_search.as_mut() {
             search.results = hits;
+            search.cursor = None;
         }
         Ok(count)
     }
@@ -4230,6 +4282,7 @@ impl AppInteractions {
                         self.drive_search = Some(DriveSearch {
                             draft: String::new(),
                             results: Vec::new(),
+                            cursor: None,
                             seq: 1,
                         });
                         self.focus = true;
@@ -6499,8 +6552,24 @@ impl AppInteractions {
                     _ => 18.0,
                 };
                 let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
+                let cursor = self.drive_search.as_ref().and_then(|search| search.cursor);
                 for (index, row) in hits.into_iter().enumerate().take(donors.capacity) {
                     let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                    if cursor == Some(index) {
+                        // The keyboard highlight (React's bg-accent
+                        // suggestion row — the shell's marker in the dot
+                        // slot, the glyph register's language).
+                        nodes.push(SceneNode::Circle {
+                            cx: donors.dot_center.0,
+                            cy: row_y + donors.dot_center.1,
+                            radius: donors.dot_radius,
+                            fill_rgba: Rgba(59, 130, 246, 255),
+                            stroke_rgba: Rgba::TRANSPARENT,
+                            stroke_width: 0.0,
+                            stroke_align: StrokeAlign::Inside,
+                            z_index: Z_OVERLAY + 43,
+                        });
+                    }
                     nodes.push(clone_text_node(
                         &donors.title,
                         row.name.clone(),

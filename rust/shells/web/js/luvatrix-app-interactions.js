@@ -254,6 +254,19 @@ export function attachAppInteractions(env) {
       presentComposed();
       return;
     }
+    if (
+      driveState?.driveSearch?.draft != null &&
+      (event.key === "ArrowDown" || event.key === "ArrowUp")
+    ) {
+      // The search suggestions' keyboard nav (React's combobox rules —
+      // the mover clamps and clears on ArrowUp from the first).
+      event.preventDefault();
+      interactions.move_drive_search_cursor(event.key === "ArrowDown" ? 1 : -1);
+      const state = JSON.parse(interactions.ui_state_json());
+      globalThis[STATE_KEY] = state;
+      presentComposed();
+      return;
+    }
     if (event.key === "Enter") {
       event.preventDefault();
       const outcome = interactions.submit();

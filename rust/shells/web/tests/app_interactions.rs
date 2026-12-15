@@ -5066,43 +5066,27 @@ fn the_search_results_adopt_and_their_taps_navigate() {
 }
 
 #[test]
-fn enter_selects_the_first_suggestion_and_a_folder_hit_navigates() {
+fn enter_selects_the_highlighted_and_a_folder_hit_navigates() {
     let mut d = desktop();
     register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
     tap(&mut d, "drive");
     tap(&mut d, "sidebar-search");
     d.insert_text("spec".to_string());
     d.apply_drive_search_results_native(&drive_search_hits(), NOW_MS)
         .expect("the hits adopt");
-    // Enter selects the first suggestion (React's suggestion selection).
+    // The highlight moves; Enter opens the HIGHLIGHTED hit.
+    d.move_drive_search_cursor_native(1);
+    d.move_drive_search_cursor_native(1); // the second hit (the folder)
     let outcome = d.submit();
     assert_eq!(
         outcome.last_action(),
-        "drive-search-open:f-9",
-        "the first hit opens (a file → its page)"
-    );
-    assert_eq!(state(&mut d)["screen"], "drive-file");
-
-    // A directory hit navigates INTO it.
-    d = desktop();
-    register_test_font(&mut d);
-    tap(&mut d, "drive");
-    tap(&mut d, "sidebar-search");
-    d.insert_text("spec".to_string());
-    d.apply_drive_search_results_native(&drive_search_hits(), NOW_MS)
-        .expect("the hits adopt");
-    let (x, y) = row_point(&d, 1); // the directory hit
-    let outcome = d.tap(x, y);
-    assert_eq!(
-        outcome.last_action(),
         "drive-search-open:f-8",
-        "the suggestion's observable carries the hit's id"
+        "the highlighted hit opens (the folder hit navigates into itself)"
     );
     let s = state(&mut d);
-    assert_eq!(
-        s["driveNav"]["path"], "/Specs folder",
-        "the folder hit navigates into itself (the row's own path)"
-    );
+    assert_eq!(s["driveNav"]["path"], "/Specs folder");
     assert_eq!(s["driveNav"]["seq"], 2);
 }
 
@@ -5964,4 +5948,101 @@ fn the_shell_holds_the_drop_lane_contract() {
     assert_eq!(uploads.len(), 1);
     assert_eq!(uploads[0]["name"], "Dropped.pdf");
     assert_eq!(uploads[0]["percent"], 0);
+}
+
+// ── Drive slice 11: the search suggestions' keyboard nav + the bare-Enter
+// submit (the verified React behavior) ───────────────────────────────────────
+// React's FileSearchBar keydown: ArrowDown moves the highlight (clamped at
+// the end), ArrowUp moves up and from the first CLEARS it, Enter opens the
+// HIGHLIGHTED suggestion, and a bare Enter (no highlight) submits to
+// /search?q= — the global results page (landing in the parallel worker's
+// PR; the shell publishes the submit intent carrying the query).
+
+#[test]
+fn the_search_arrows_move_the_highlight_and_arrow_up_clears_it() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec".to_string());
+    d.apply_drive_search_results_native(&drive_search_hits(), NOW_MS)
+        .expect("the hits adopt");
+    // No highlight until an arrow moves (React's initial -1).
+    assert!(state(&mut d)["driveSearch"]["cursor"].is_null());
+    d.move_drive_search_cursor_native(1);
+    assert_eq!(state(&mut d)["driveSearch"]["cursor"], 0);
+    d.move_drive_search_cursor_native(1);
+    assert_eq!(
+        state(&mut d)["driveSearch"]["cursor"],
+        1,
+        "the highlight clamps at the end"
+    );
+    d.move_drive_search_cursor_native(1);
+    assert_eq!(state(&mut d)["driveSearch"]["cursor"], 1, "the clamp holds");
+    // ArrowUp from the first CLEARS the highlight (React's prev > 0 rule).
+    d.move_drive_search_cursor_native(-1);
+    assert_eq!(state(&mut d)["driveSearch"]["cursor"], 0);
+    d.move_drive_search_cursor_native(-1);
+    assert!(
+        state(&mut d)["driveSearch"]["cursor"].is_null(),
+        "ArrowUp from the first clears the highlight"
+    );
+}
+
+#[test]
+fn enter_opens_the_highlighted_and_bare_enter_submits_the_query() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec draft".to_string());
+    d.apply_drive_search_results_native(&drive_search_hits(), NOW_MS)
+        .expect("the hits adopt");
+    // The bare Enter (no highlight): the /search submit intent (the global
+    // results page lands in the parallel worker's PR — the shell
+    // publishes the query).
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "drive-search-submit:spec draft",
+        "the bare Enter submits the query (React's handleSearch)"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "drive",
+        "the /search page's routing is the other PR's — the shell stays put"
+    );
+    assert!(
+        state(&mut d)["driveSearch"].is_null(),
+        "the capture closes with the submit"
+    );
+
+    // The highlighted Enter: the highlighted hit opens (React's rule).
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec".to_string());
+    d.apply_drive_search_results_native(&drive_search_hits(), NOW_MS)
+        .expect("the hits adopt");
+    d.move_drive_search_cursor_native(1); // highlight the first
+    d.move_drive_search_cursor_native(1); // the second
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveNav"]["path"], "/Specs folder",
+        "the highlighted hit opens (React's selectedIndex rule — the folder hit navigates)"
+    );
+    assert_eq!(
+        s["driveNav"]["seq"], 3,
+        "the re-open bumped the root (2), the folder open bumped again (3)"
+    );
+
+    // The empty-draft Enter: a recorded no-op (React's rule on Drive pages).
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "drive-search-empty");
 }

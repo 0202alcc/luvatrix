@@ -1727,3 +1727,16 @@ def test_rust_boot_wires_the_drop_target_to_the_upload_lane():
     assert re.search(
         r"__luvatrixNomicDataBridge", bridge
     ), "the bridge exposes the upload lane to the boot's wiring"
+
+
+def test_app_interactions_glue_forwards_the_search_arrows():
+    """Drive slice 11: the glue forwards the arrows to the search
+    suggestions' cursor while the search capture owns the input (the same
+    forward lane the invite's rides) (grep gate over the shipped
+    source)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"move_drive_search_cursor", glue
+    ), "the arrows dial the search cursor mover"
