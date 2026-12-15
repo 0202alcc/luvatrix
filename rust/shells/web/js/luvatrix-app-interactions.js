@@ -145,10 +145,11 @@ export function attachAppInteractions(env) {
         // row's current title as the draft.
         input.focus({ preventScroll: true });
         input.value = state.rename?.draft || "";
-      } else if (state.searchOpen) {
-        // The open search field takes the keyboard too.
+      } else if (state.focus === "search-dialog") {
+        // Round 17: the search dialog's input takes the keyboard
+        // (React's autoFocus).
         input.focus({ preventScroll: true });
-        input.value = state.search || "";
+        input.value = state.searchDialog?.query || "";
       } else if (state.lastAction === "search-close") {
         input.blur();
       }
