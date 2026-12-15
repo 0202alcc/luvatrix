@@ -3058,22 +3058,51 @@ fn submitting_the_page_bar_researches_and_closing_the_query_exits() {
 }
 
 #[test]
-fn the_bar_sliders_menu_toggles_the_same_contract() {
-    // React's FileSearchBar sliders menu: the Status submenu first, then the
-    // Type submenu; the trigger's badge counts both categories together.
+fn the_bar_sliders_toggles_stay_local_until_submit() {
+    // React's FileSearchBar holds its own filter state: the sliders menu's
+    // toggles update the bar's badges only — the URL (and the results
+    // re-search) changes when the bar SUBMITS, which carries the bar's
+    // filters into the contract. The results row's own dropdowns are the
+    // surface that pushes immediately.
     let mut d = desktop();
     register_test_font(&mut d);
     open_search(&mut d, "site");
     assert_eq!(d.tap(1808.0, 76.0).last_action(), "search-bar-filters-open");
 
-    d.toggle_search_filter("statuses", "FAILED");
-    d.toggle_search_filter("fileTypes", "Docx");
+    d.toggle_search_bar_filter("statuses", "FAILED");
+    d.toggle_search_bar_filter("fileTypes", "Docx");
     let s = search(&mut d);
-    assert_eq!(s["statuses"].as_array().unwrap().len(), 1);
-    assert_eq!(s["fileTypes"].as_array().unwrap().len(), 1);
     assert_eq!(
-        s["request"]["statuses"], "FAILED",
-        "the bar's toggles feed the same request contract"
+        s["barStatuses"].as_array().unwrap(),
+        &[Value::from("FAILED")]
+    );
+    assert_eq!(
+        s["barFileTypes"].as_array().unwrap(),
+        &[Value::from("Docx")]
+    );
+    assert_eq!(
+        s["request"]["statuses"], "",
+        "the bar's toggle is local: the results contract is untouched"
+    );
+    assert_eq!(s["statuses"].as_array().unwrap().len(), 0);
+
+    // The submit carries the bar's filters into the contract (React's
+    // handleSearch URL push) — the magnifying-glass button submits without
+    // needing the field focused.
+    let outcome = d.tap(1848.0, 76.0);
+    assert_eq!(outcome.last_action(), "search-bar-submit:site");
+    let s = search(&mut d);
+    assert_eq!(s["request"]["statuses"], "FAILED");
+    assert_eq!(
+        s["request"]["fileTypes"],
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-word.document.macroenabled.12,application/vnd.openxmlformats-officedocument.wordprocessingml.template,application/vnd.ms-word.template.macroenabled.12",
+        "React's docx entry expands to its full MIME family"
+    );
+    assert_eq!(s["statuses"].as_array().unwrap(), &[Value::from("FAILED")]);
+    assert_eq!(
+        s["barStatuses"].as_array().unwrap(),
+        &[Value::from("FAILED")],
+        "the two surfaces agree after the submit (React's URL sync)"
     );
 }
 

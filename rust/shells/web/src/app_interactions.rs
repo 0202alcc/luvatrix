@@ -551,6 +551,12 @@ pub struct AppInteractions {
     search_file_types: Vec<String>,
     /// The Status filter (React's READY/RUNNING/FAILED/UNLEARNED).
     search_statuses: Vec<String>,
+    /// The header bar's OWN filter state (React's FileSearchBar holds its
+    /// selectedFilters locally; the toggles are local until the submit
+    /// carries them into the URL contract, and the URL's changes sync
+    /// them back).
+    search_bar_file_types: Vec<String>,
+    search_bar_statuses: Vec<String>,
     /// The results page's dropdown states.
     search_type_menu_open: bool,
     search_status_menu_open: bool,
@@ -1652,6 +1658,8 @@ impl AppInteractions {
             search_rows: Vec::new(),
             search_file_types: Vec::new(),
             search_statuses: Vec::new(),
+            search_bar_file_types: Vec::new(),
+            search_bar_statuses: Vec::new(),
             search_type_menu_open: false,
             search_status_menu_open: false,
             search_bar_filters_open: false,
@@ -3881,6 +3889,8 @@ impl AppInteractions {
         self.search_suggestions_open = false;
         self.search_file_types.clear();
         self.search_statuses.clear();
+        self.search_bar_file_types.clear();
+        self.search_bar_statuses.clear();
         self.search_selected.clear();
         self.search_last_selected_index = None;
         self.search_has_more = false;
@@ -3965,6 +3975,35 @@ impl AppInteractions {
         });
     }
 
+    /// React's FileSearchBar toggleFilter: the bar holds its filters
+    /// locally — the toggles update the bar's badges and stay local until
+    /// the submit carries them into the contract (React's URL push); the
+    /// URL's own changes (the results row's pushes, the submit) sync them
+    /// back. No re-search fires here.
+    pub fn toggle_search_bar_filter(&mut self, category: &str, value: &str) -> bool {
+        if !self.search_screen {
+            return false;
+        }
+        let list = match category {
+            "fileTypes" => &mut self.search_bar_file_types,
+            "statuses" => &mut self.search_bar_statuses,
+            _ => return false,
+        };
+        if let Some(position) = list.iter().position(|item| item == value) {
+            list.remove(position);
+        } else {
+            list.push(value.to_string());
+        }
+        true
+    }
+
+    /// Sync the bar's local filters from the results contract (React's
+    /// URL-params sync effect: the URL's changes overwrite the bar's
+    /// local state).
+    fn sync_search_bar_filters_from_contract(&mut self) {
+        self.search_bar_file_types = self.search_file_types.clone();
+        self.search_bar_statuses = self.search_statuses.clone();
+    }
     /// Toggle one Type/Status filter (React's toggleFilter: the menus stay
     /// open, the badge counts, the request re-runs from offset 0, and the
     /// selection clears with the contract change). Clearing the last
@@ -4012,9 +4051,11 @@ impl AppInteractions {
             "fileTypes" => self.search_file_types = list,
             _ => self.search_statuses = list,
         }
-        // React's URL-params effect: the selection clears with the change.
+        // React's URL-params effect: the selection clears with the change,
+        // and the bar's own state syncs from the URL.
         self.search_selected.clear();
         self.search_last_selected_index = None;
+        self.sync_search_bar_filters_from_contract();
         if !self.search_runs() {
             // The last filter cleared with no query: the exit path.
             self.leave_search_screen();
@@ -4033,6 +4074,8 @@ impl AppInteractions {
         }
         self.search_file_types.clear();
         self.search_statuses.clear();
+        self.search_bar_file_types.clear();
+        self.search_bar_statuses.clear();
         self.search_selected.clear();
         self.search_last_selected_index = None;
         self.search_bar_filters_open = false;
@@ -4414,6 +4457,10 @@ impl AppInteractions {
             return "search-bar-exit".to_string();
         }
         self.search_query = trimmed;
+        // React's handleSearch pushes the bar's own filters into the URL;
+        // the URL's change then syncs both surfaces to it.
+        self.search_file_types = self.search_bar_file_types.clone();
+        self.search_statuses = self.search_bar_statuses.clone();
         self.search_selected.clear();
         self.search_last_selected_index = None;
         self.publish_search_request(false, 0);
@@ -5196,6 +5243,8 @@ impl AppInteractions {
             "cursor": self.search_cursor,
             "fileTypes": self.search_file_types,
             "statuses": self.search_statuses,
+            "barFileTypes": self.search_bar_file_types,
+            "barStatuses": self.search_bar_statuses,
             "rows": rows,
             "selected": self.search_selected,
             "lastSelectedIndex": self.search_last_selected_index,
@@ -5387,10 +5436,10 @@ impl AppInteractions {
                 z_index: z(5),
             });
         }
-        if self.search_has_filters() {
+        if !self.search_bar_file_types.is_empty() || !self.search_bar_statuses.is_empty() {
             // The trigger's count badge (both categories together, React's
-            // getFilterCount).
-            let count = self.search_file_types.len() + self.search_statuses.len();
+            // getFilterCount on the bar's own state).
+            let count = self.search_bar_file_types.len() + self.search_bar_statuses.len();
             nodes.push(rounded(
                 SEARCH_BAR_SLIDERS_ZONE.0 + 22.0,
                 bar_y + 4.0,
