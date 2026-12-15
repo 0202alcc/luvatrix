@@ -3068,6 +3068,19 @@ impl AppInteractions {
         utc_absolute_date(updated_ms)
     }
 
+    /// Round 21: the streaming reveal's primitive — replace the
+    /// in-flight assistant bubble's text with the smoothed prefix (the
+    /// glue's reveal controller drives it; React's useStreamingText is
+    /// the behavior being matched). Returns 1 when an in-flight
+    /// assistant row took the text, 0 when none exists (fail soft).
+    pub fn set_streaming_text(&mut self, text: String) -> u32 {
+        let Some(index) = self.thread.iter().rposition(|m| m.role == "assistant") else {
+            return 0;
+        };
+        self.thread[index].text = text;
+        1
+    }
+
     /// Round 17: the glue's search-in-flight flag — React shows
     /// "Searching…" while a request runs with no results yet.
     pub fn set_search_loading(&mut self, loading: bool) -> bool {

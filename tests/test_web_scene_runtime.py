@@ -2507,3 +2507,24 @@ def test_interactions_glue_routes_the_pdf_edit_context():
     assert re.search(
         r'focus === "composer"[\s\S]{0,120}?"row-rename"[\s\S]{0,120}?"pdf-edit"', glue
     ), "the caret blink includes the pdf-edit focus"
+
+def test_streaming_reveal_ships_react_s_pacing_with_the_throttled_present():
+    """Round 21 (LPM-11): the shipped data bridge carries the streaming
+    reveal — React's useStreamingText pacing (the EMA constants, the
+    reveal-rate floor, the word-boundary snap) with the wasm-lane
+    deviation: the canvas re-present is throttled (REVEAL_PRESENT_MS)
+    instead of per-frame."""
+    source = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    for marker in (
+        "REVEAL_EMA_ALPHA = 0.3",
+        "REVEAL_DEFAULT_INTERVAL_MS = 150",
+        "REVEAL_DEFAULT_BATCH_SIZE = 30",
+        "REVEAL_MAX_INTERVAL_MS = 1000",
+        "REVEAL_MIN_CHARS_PER_MS = 0.03",
+        "REVEAL_PRESENT_MS = 100",
+        "function snapToWordBoundary",
+        "class StreamingReveal",
+    ):
+        assert marker in source, f"the shipped bridge lacks {marker}"
