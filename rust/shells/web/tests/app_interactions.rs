@@ -16028,7 +16028,10 @@ fn the_hub_survives_a_callout_reentry_with_a_fresh_view() {
 /// side-by-sides' render half. Four scenes: the sidebar callout at rest
 /// (mid-progress, the hub closed — every dashboard page's sidebar), the
 /// hub's step-1 LearnBasics card, the mid-progress UpNext card + the
-/// task list, and the all-complete done card.
+/// task list, and the all-complete done card. The base is the mapped
+/// desktop golden (the compiled frame's own sidebar chrome — the
+/// Pinned/Past-sessions rows and the profile strip the callout sits
+/// above), the same base the onboarding paint tests compose against.
 #[test]
 fn dump_onboarding_proof_scenes() {
     use std::env;
@@ -16037,7 +16040,7 @@ fn dump_onboarding_proof_scenes() {
         Err(_) => return,
     };
     let write_scene = |ix: &mut AppInteractions, name: &str| {
-        let composed = ix.compose(representative_desktop_base()).unwrap();
+        let composed = ix.compose(mapped_desktop_base()).unwrap();
         std::fs::write(format!("{out_dir}/{name}.json"), composed).unwrap();
     };
     let mut d = desktop();
