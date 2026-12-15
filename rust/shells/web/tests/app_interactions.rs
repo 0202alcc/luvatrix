@@ -9232,11 +9232,11 @@ fn the_projects_screen_owns_nothing_without_data_or_off_desktop() {
     let nodes = composed(&mut d, &base);
     // The welcome headline is REPLACED by the hero's headline (the same
     // donor, the same weave the greeting rides): base - welcome + ring +
-    // hero headline + button + button label.
+    // hero headline + button + icon + button label.
     assert_eq!(
         nodes.len(),
-        at_rest.len() - 1 + 4,
-        "the hero (headline + React's button) plus the pill's tap ring"
+        at_rest.len() - 1 + 5,
+        "the hero (headline + React's button with its glyph) plus the pill's tap ring"
     );
     let texts = node_texts(&nodes);
     assert!(
@@ -9252,7 +9252,7 @@ fn the_projects_screen_owns_nothing_without_data_or_off_desktop() {
     d.apply_projects_page_data_native("[]", NOW_MS)
         .expect("an empty scan is a valid scan");
     let nodes = composed(&mut d, &base);
-    assert_eq!(nodes.len(), at_rest.len() - 1 + 4);
+    assert_eq!(nodes.len(), at_rest.len() - 1 + 5);
     let texts = node_texts(&nodes);
     assert!(
         texts.iter().any(|t| t == "Projects") && texts.iter().any(|t| t == "New project"),
