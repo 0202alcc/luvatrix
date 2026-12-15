@@ -1198,6 +1198,13 @@ pub struct AppInteractions {
     /// and project-create contexts ride).
     codes_families_open: bool,
     codes_family_search: Option<String>,
+    /// Codes parity: the family multi-select's checked families (React's
+    /// selectedFamilies — the codes list filters to them; empty is all).
+    codes_family_selected: Vec<String>,
+    /// Codes parity: the explorer's selection request counter (the
+    /// one-shot the glue refetches the /codes?params scan on; React's
+    /// router.push rides the URL).
+    codes_selection_request_seq: u64,
     /// Codes parity: the model-codes accordion's open year entries
     /// (React's single-collapsible accordion, keyed per code's
     /// shortTitle + year).
@@ -2116,6 +2123,17 @@ impl AppInteractions {
                 }
             }
         }
+        // Codes parity: the destination's own chrome routes before the
+        // frame's controls — the layout's nav tabs, the pages' selects
+        // and their open option menus, the stat cards' View All links,
+        // the jurisdictions' year badges, the model-codes list's
+        // accordion triggers and copy affordance; an outside tap keeps
+        // dispatching (the menus' own dismissal rule).
+        if self.codes_screen && self.spec.name == "desktop" {
+            if let Some(page) = self.codes_dispatch(x, y) {
+                return page;
+            }
+        }
         // PDF phase 3 (Lane A): the open pages screen owns the area it
         // covers — its affordances dispatch, other covered taps are
         // swallowed (the covered composer must not focus through the
@@ -2360,6 +2378,12 @@ impl AppInteractions {
             // the typing while it owns the input.
             edit.draft.push_str(&text);
             self.last_action = "pdf-edit-type".to_string();
+        } else if self.codes_families_open && self.codes_family_search.is_some() {
+            // Codes parity: the multi-select's search filters live
+            // (React's MultiSelect search input).
+            let draft = self.codes_family_search.get_or_insert_with(String::new);
+            draft.push_str(&text);
+            self.last_action = format!("codes-family-search:{}", draft);
         } else {
             self.text.push_str(&text);
             self.last_action = "type".to_string();
@@ -2439,6 +2463,12 @@ impl AppInteractions {
         } else if let Some(edit) = self.pdf_edit.as_mut() {
             edit.draft = text;
             self.last_action = "pdf-edit-type".to_string();
+        } else if self.codes_families_open && self.codes_family_search.is_some() {
+            self.codes_family_search = Some(text);
+            self.last_action = format!(
+                "codes-family-search:{}",
+                self.codes_family_search.clone().unwrap_or_default()
+            );
         } else {
             self.text = text;
             self.last_action = "type".to_string();
@@ -3591,6 +3621,10 @@ impl AppInteractions {
             Value::from("search-dialog")
         } else if self.pdf_edit.is_some() {
             Value::from("pdf-edit")
+        } else if self.codes_families_open && self.codes_family_search.is_some() {
+            // Codes parity: the multi-select's inner search owns the
+            // input while it is open (React's MultiSelect search field).
+            Value::from("codes-family-search")
         } else {
             self.focus.then_some("composer").into()
         };
@@ -5877,6 +5911,8 @@ impl AppInteractions {
             codes_documents_select_open: false,
             codes_families_open: false,
             codes_family_search: None,
+            codes_family_selected: Vec::new(),
+            codes_selection_request_seq: 0,
             codes_accordions_open: Vec::new(),
             codes_copy_committed: false,
             workflows: Vec::new(),
@@ -22180,5 +22216,733 @@ impl AppInteractions {
                 json!({"value": value, "label": label, "checked": checked})
             })
             .collect::<Vec<_>>())
+    }
+}
+
+/// The codes pages' React-derived state colors (the components' own
+/// tailwind tokens: emerald-500 / amber-500 / rose-500 / slate-400 for
+/// the progress bars and state badges; the compiled frame's muted track
+/// stands in for bg-muted, the shell's existing idiom).
+const CODES_COLOR_EMERALD: Rgba = Rgba(16, 185, 129, 255);
+const CODES_COLOR_AMBER: Rgba = Rgba(245, 158, 11, 255);
+const CODES_COLOR_ROSE: Rgba = Rgba(244, 63, 94, 255);
+const CODES_COLOR_SLATE: Rgba = Rgba(148, 163, 184, 255);
+const CODES_COLOR_BADGE_OUTLINE: Rgba = Rgba(220, 218, 210, 255);
+const CODES_COLOR_BADGE_SOFT: Rgba = Rgba(236, 240, 236, 255);
+
+/// The explorer's three selects (React's CardContent row: space-y-2
+/// labels over h-9 SelectTriggers — w-[220px], w-[180px], w-[220px] in
+/// flex gap-4 from the card's 24px padding).
+const CODES_SELECT_ROW_Y: f64 = 506.0;
+const CODES_SELECT_H: f64 = 36.0;
+const CODES_SELECT_MENU_ROW_H: f64 = 29.0;
+/// The stat cards' View All links (React's CardContent's text-sm
+/// text-primary link under the count; the Adoptions card carries none).
+const CODES_STAT_CARD_Y: f64 = 236.0;
+const CODES_STAT_CARD_H: f64 = 150.0;
+const CODES_STAT_CARD_W: f64 = 393.0;
+const CODES_STAT_CARD_GAP: f64 = 16.0;
+const CODES_VIEW_ALL_W: f64 = 72.0;
+const CODES_VIEW_ALL_H: f64 = 18.0;
+/// The jurisdictions table's Code Years cell x (the header's fifth
+/// column) — the year badges' home.
+/// The model-codes accordion's copy affordance.
+const CODES_COPY_W: f64 = 88.0;
+const CODES_COPY_H: f64 = 30.0;
+
+impl AppInteractions {
+    /// One select trigger's rect (React's own widths, in the query
+    /// card's content row).
+    fn codes_select_trigger_rect(which: &str) -> (f64, f64, f64, f64) {
+        match which {
+            "jurisdiction" => (300.0, CODES_SELECT_ROW_Y, 220.0, CODES_SELECT_H),
+            "codeYear" => (536.0, CODES_SELECT_ROW_Y, 180.0, CODES_SELECT_H),
+            _ => (732.0, CODES_SELECT_ROW_Y, 220.0, CODES_SELECT_H),
+        }
+    }
+
+    /// The open select's option rows (the menu paints under the trigger,
+    /// the house menus' geometry; the placeholder row leads).
+    fn codes_select_option_rects(&mut self, which: &str) -> Vec<(String, String, bool, f64, f64, f64, f64)> {
+        let options = self.codes_select_options_json();
+        let Value::Array(rows) = options else {
+            return Vec::new();
+        };
+        let (tx, ty, trigger_w, trigger_h) = Self::codes_select_trigger_rect(which);
+        let width = trigger_w.max(200.0);
+        rows.iter()
+            .enumerate()
+            .map(|(index, row)| {
+                (
+                    row["value"].as_str().unwrap_or_default().to_string(),
+                    row["label"].as_str().unwrap_or_default().to_string(),
+                    row["checked"].as_bool().unwrap_or(false),
+                    tx,
+                    ty + trigger_h + 4.0 + index as f64 * CODES_SELECT_MENU_ROW_H,
+                    width,
+                    CODES_SELECT_MENU_ROW_H,
+                )
+            })
+            .collect()
+    }
+
+    fn codes_select_option_at(&mut self, x: f64, y: f64) -> Option<String> {
+        let which = self.codes_select_open?;
+        for (value, _, _, ox, oy, ow, oh) in self.codes_select_option_rects(which) {
+            if x >= ox && x <= ox + ow && y >= oy && y <= oy + oh {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    /// One select choice lands the way React's updateParams does: the
+    /// selection rides the URL, the year resets with a new jurisdiction,
+    /// the placeholder clears all three, and the page refetches with the
+    /// params (the glue's scan request).
+    fn apply_codes_select_option(&mut self, value: &str) {
+        let Some(which) = self.codes_select_open else {
+            return;
+        };
+        self.codes_select_open = None;
+        let placeholder = value == "__none__";
+        if let Some(explorer) = self.codes_explorer.as_mut() {
+            match which {
+                "jurisdiction" => {
+                    if placeholder {
+                        explorer.selected_jurisdiction = None;
+                        explorer.selected_code_year = None;
+                        explorer.selected_code_family = None;
+                    } else {
+                        explorer.selected_jurisdiction = Some(value.to_string());
+                        // React's rule: selecting a jurisdiction clears
+                        // the year (the "most recent" default) and keeps
+                        // the family.
+                        explorer.selected_code_year = None;
+                    }
+                }
+                "codeYear" => {
+                    explorer.selected_code_year = if placeholder {
+                        None
+                    } else {
+                        value.parse::<i64>().ok()
+                    };
+                }
+                _ => {
+                    explorer.selected_code_family = if placeholder {
+                        None
+                    } else {
+                        Some(value.to_string())
+                    };
+                }
+            }
+        }
+        self.codes_selection_request_seq += 1;
+        self.last_action = format!("codes-select:{which}:{value}");
+    }
+
+    /// The layout tab under a tap (every page paints the same four).
+    fn codes_tab_at(&mut self, x: f64, y: f64) -> Option<CodesPage> {
+        self.codes_tabs()
+            .into_iter()
+            .find(|(_, _, tx, ty, tw, th)| x >= *tx && x <= tx + tw && y >= *ty && y <= ty + th)
+            .map(|(_, page, _, _, _, _)| page)
+    }
+
+    /// Switch the open page (React's route navigation inside the
+    /// layout): the transient states die with the page, and the glue's
+    /// page observer fetches the new route's scan.
+    fn select_codes_page(&mut self, page: CodesPage) {
+        if self.codes_page == page {
+            return;
+        }
+        self.codes_page = page;
+        self.codes_select_open = None;
+        self.codes_documents_select_open = false;
+        self.codes_families_open = false;
+        self.codes_family_search = None;
+        self.codes_accordions_open.clear();
+        self.last_action = format!("codes-page:{}", page.as_str());
+    }
+
+    /// The explorer page's own taps: the three select triggers and the
+    /// stat cards' View All links (the Adoptions card carries none).
+    fn codes_explorer_dispatch(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        for which in ["jurisdiction", "codeYear", "codeFamily"] {
+            let (tx, ty, tw, th) = Self::codes_select_trigger_rect(which);
+            if x >= tx && x <= tx + tw && y >= ty && y <= ty + th {
+                // The year select stays disabled until a jurisdiction is
+                // picked (React's disabled prop).
+                let enabled = which != "codeYear"
+                    || self
+                        .codes_explorer
+                        .as_ref()
+                        .and_then(|e| e.selected_jurisdiction.clone())
+                        .is_some_and(|slug| {
+                            !self
+                                .codes_explorer
+                                .as_ref()
+                                .map(|e| {
+                                    e.jurisdiction_code_years
+                                        .iter()
+                                        .any(|(candidate, _)| *candidate == slug)
+                                })
+                                .unwrap_or(false)
+                        });
+                if enabled {
+                    self.codes_select_open = Some(match which {
+                        "jurisdiction" => "jurisdiction",
+                        "codeYear" => "codeYear",
+                        _ => "codeFamily",
+                    });
+                    self.last_action = format!("codes-select-open:{which}");
+                    return Some(self.outcome(1));
+                }
+                self.last_action = "codes-select-disabled:codeYear".to_string();
+                return Some(self.outcome(1));
+            }
+        }
+        for (index, page) in [
+            (0usize, CodesPage::Jurisdictions),
+            (1, CodesPage::ModelCodes),
+            (3, CodesPage::Documents),
+        ] {
+            let (lx, ly) = self.codes_view_all_rect(index);
+            if x >= lx && x <= lx + CODES_VIEW_ALL_W && y >= ly && y <= ly + CODES_VIEW_ALL_H {
+                self.select_codes_page(page);
+                return Some(self.outcome(1));
+            }
+        }
+        None
+    }
+
+    /// One stat card's View All link rect (card index → the link's rect).
+    fn codes_view_all_rect(&self, card_index: usize) -> (f64, f64) {
+        let x = CODES_PAGE_X + card_index as f64 * (CODES_STAT_CARD_W + CODES_STAT_CARD_GAP) + 16.0;
+        (x, CODES_STAT_CARD_Y + 108.0)
+    }
+
+    /// The jurisdictions page's own taps: the year badges (React's
+    /// Code Years links — each navigates to the explorer with the
+    /// selection applied).
+    fn codes_jurisdictions_dispatch(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        let rows = self.codes_jurisdiction_rows();
+        for row in &rows {
+            for (year, bx, by, bw, bh) in &row.year_badges {
+                if x >= *bx && x <= bx + bw && y >= *by && y <= by + bh {
+                    self.codes_page = CodesPage::Explorer;
+                    if let Some(explorer) = self.codes_explorer.as_mut() {
+                        explorer.selected_jurisdiction = Some(row.slug.clone());
+                        explorer.selected_code_year = Some(*year);
+                    }
+                    self.codes_selection_request_seq += 1;
+                    self.last_action = format!("codes-year-badge:{}:{year}", row.slug);
+                    return Some(self.outcome(1));
+                }
+            }
+        }
+        None
+    }
+
+    /// The documents page's own taps: the jurisdiction filter's trigger
+    /// (the select is pure client state — no refetch in React).
+    fn codes_documents_dispatch(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        let (tx, ty, tw, th) = Self::codes_documents_trigger_rect();
+        if x >= tx && x <= tx + tw && y >= ty && y <= ty + th {
+            self.codes_documents_select_open = !self.codes_documents_select_open;
+            self.last_action = if self.codes_documents_select_open {
+                "codes-documents-filter-open".to_string()
+            } else {
+                "codes-documents-filter-close".to_string()
+            };
+            return Some(self.outcome(1));
+        }
+        None
+    }
+
+    fn codes_documents_trigger_rect() -> (f64, f64, f64, f64) {
+        (332.0, 232.0, 280.0, 36.0)
+    }
+
+    fn codes_documents_option_at(&mut self, x: f64, y: f64) -> Option<String> {
+        let (tx, ty, tw, _) = Self::codes_documents_trigger_rect();
+        let width = tw.max(240.0);
+        let mut rows = vec![("__none__".to_string(), "All jurisdictions".to_string())];
+        if let Some(page) = &self.codes_documents {
+            // React's dropdown lists the documents' own jurisdictions
+            // (the unique slugs, name-sorted).
+            let mut slugs: Vec<String> = Vec::new();
+            for doc in &page.documents {
+                if !slugs.iter().any(|s| s == &doc.jurisdiction_slug) {
+                    slugs.push(doc.jurisdiction_slug.clone());
+                }
+            }
+            let mut named: Vec<(String, String)> = page
+                .jurisdictions
+                .iter()
+                .filter(|j| slugs.contains(&j.slug))
+                .map(|j| (j.slug.clone(), j.name.clone()))
+                .collect();
+            named.sort_by(|a, b| a.1.cmp(&b.1));
+            rows.extend(named);
+        }
+        rows.iter()
+            .enumerate()
+            .find(|(index, _)| {
+                let oy = ty + 36.0 + 4.0 + *index as f64 * CODES_SELECT_MENU_ROW_H;
+                y >= oy && y <= oy + CODES_SELECT_MENU_ROW_H && x >= tx && x <= tx + width
+            })
+            .map(|(_, (value, _))| value.clone())
+    }
+
+    /// The model-codes page's own taps: the family filter's trigger, the
+    /// accordion triggers, the copy affordance.
+    fn codes_model_codes_dispatch(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        let (fx, fy, fw, fh) = Self::codes_families_trigger_rect();
+        if x >= fx && x <= fx + fw && y >= fy && y <= fy + fh {
+            self.codes_families_open = !self.codes_families_open;
+            if self.codes_families_open && self.codes_family_search.is_none() {
+                self.codes_family_search = Some(String::new());
+            }
+            self.last_action = if self.codes_families_open {
+                "codes-families-open".to_string()
+            } else {
+                "codes-families-close".to_string()
+            };
+            return Some(self.outcome(1));
+        }
+        let (cx, cy) = Self::codes_copy_rect();
+        if x >= cx && x <= cx + CODES_COPY_W && y >= cy && y <= cy + CODES_COPY_H {
+            // React's Copy button: the docs JSON rides the clipboard and
+            // the label reads "Copied!" for 2s. The state publishes the
+            // one-shot; the glue writes the clipboard payload.
+            self.codes_copy_committed = true;
+            self.last_action = "codes-copy-processed-json".to_string();
+            return Some(self.outcome(1));
+        }
+        if let Some(key) = self.codes_accordion_trigger_at(x, y) {
+            if self.codes_accordions_open.contains(&key) {
+                self.codes_accordions_open.retain(|open| *open != key);
+                self.last_action = format!("codes-accordion-close:{key}");
+            } else {
+                self.codes_accordions_open.push(key.clone());
+                self.last_action = format!("codes-accordion-open:{key}");
+            }
+            return Some(self.outcome(1));
+        }
+        None
+    }
+
+    fn codes_families_trigger_rect() -> (f64, f64, f64, f64) {
+        (420.0, 708.0, 448.0, 36.0)
+    }
+
+    fn codes_copy_rect() -> (f64, f64) {
+        (CODES_PAGE_RIGHT - 24.0 - CODES_COPY_W, 336.0)
+    }
+
+    /// The family dropdown's own rows: the search field (the capture's
+    /// seam), the Clear action when selections exist, and the family
+    /// checkboxes (live-filtered by the search draft).
+    fn codes_family_rows(&mut self) -> Vec<(String, String, bool, f64, f64, f64, f64)> {
+        let (fx, fy, fw, fh) = Self::codes_families_trigger_rect();
+        let draft = self
+            .codes_family_search
+            .clone()
+            .unwrap_or_default()
+            .to_lowercase();
+        let families: Vec<String> = {
+            let codes = self.codes_model_codes.as_ref().map(|page| page.codes.clone());
+            let mut families: Vec<String> = codes
+                .unwrap_or_default()
+                .iter()
+                .map(|code| code.family.clone())
+                .collect();
+            families.sort();
+            families.dedup();
+            families
+        };
+        let mut rows = Vec::new();
+        // The search field rides the dropdown's top.
+        rows.push((
+            "__search__".to_string(),
+            draft.clone(),
+            false,
+            fx,
+            fy + fh + 4.0,
+            fw.max(240.0),
+            30.0,
+        ));
+        let mut y = fy + fh + 4.0 + 30.0;
+        for family in families {
+            if !draft.is_empty() && !family.to_lowercase().contains(&draft) {
+                continue;
+            }
+            rows.push((
+                family.clone(),
+                family.clone(),
+                self.codes_family_selected.contains(&family),
+                fx,
+                y,
+                fw.max(240.0),
+                CODES_SELECT_MENU_ROW_H,
+            ));
+            y += CODES_SELECT_MENU_ROW_H;
+        }
+        rows
+    }
+
+    fn codes_family_option_at(&mut self, x: f64, y: f64) -> Option<String> {
+        for (value, _, _, ox, oy, ow, oh) in self.codes_family_rows() {
+            if value == "__search__" {
+                continue;
+            }
+            if x >= ox && x <= ox + ow && y >= oy && y <= oy + oh {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    fn codes_family_search_rect(&mut self) -> Option<(f64, f64, f64, f64)> {
+        self.codes_family_rows()
+            .into_iter()
+            .find(|(value, ..)| value == "__search__")
+            .map(|(_, _, _, x, y, w, h)| (x, y, w, h))
+    }
+
+    /// The model-codes accordion trigger under a tap (each code card's
+    /// Adoption Jurisdictions section is React's single-collapsible
+    /// accordion, keyed per code).
+    fn codes_accordion_trigger_at(&mut self, x: f64, y: f64) -> Option<String> {
+        if x < CODES_PAGE_X + 16.0 || x > CODES_PAGE_RIGHT - 16.0 {
+            return None;
+        }
+        for card in self.codes_model_card_layouts() {
+            for (key, _, ty, th) in &card.triggers {
+                if y >= *ty && y <= ty + th {
+                    return Some(key.clone());
+                }
+            }
+        }
+        None
+    }
+}
+
+impl AppInteractions {
+    /// The documents page's derived view (React's own client
+    /// computations): the filtered indices, the coverage stats, and the
+    /// type counts in first-seen order.
+    fn codes_documents_view(&self) -> (Vec<usize>, (usize, usize, usize), Vec<(String, usize)>) {
+        let Some(page) = &self.codes_documents else {
+            return (Vec::new(), (0, 0, 0), Vec::new());
+        };
+        let filtered: Vec<usize> = page
+            .documents
+            .iter()
+            .enumerate()
+            .filter(|(_, doc)| {
+                self.codes_documents_jurisdiction
+                    .as_deref()
+                    .is_none_or(|slug| doc.jurisdiction_slug == slug)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let mut processed = 0;
+        let mut unprocessed = 0;
+        let mut missing = 0;
+        let mut types: Vec<(String, usize)> = Vec::new();
+        for &index in &filtered {
+            let doc = &page.documents[index];
+            let entry = page
+                .coverage
+                .iter()
+                .find(|entry| entry.hash == doc.hash);
+            match entry {
+                Some(entry) if entry.processed => processed += 1,
+                Some(entry) if entry.has_files => unprocessed += 1,
+                _ => missing += 1,
+            }
+            if let Some((_, count)) = types.iter_mut().find(|(kind, _)| *kind == doc.doc_type) {
+                *count += 1;
+            } else {
+                types.push((doc.doc_type.clone(), 1));
+            }
+        }
+        (filtered, (processed, unprocessed, missing), types)
+    }
+
+    /// The model-codes list's own progress loop (model-codes-list.tsx):
+    /// (processed, unprocessed, empty, missing) over every code year.
+    fn codes_model_progress(&self) -> (usize, usize, usize, usize) {
+        let Some(page) = &self.codes_model_codes else {
+            return (0, 0, 0, 0);
+        };
+        let mut processed = 0;
+        let mut unprocessed = 0;
+        let mut empty = 0;
+        let mut missing = 0;
+        for code in &page.codes {
+            for year in &code.years {
+                let info = page
+                    .available_years
+                    .iter()
+                    .find(|(prefix, _)| *prefix == code.pub_prefix)
+                    .and_then(|(_, years)| years.iter().find(|info| info.year == *year));
+                match info {
+                    None => missing += 1,
+                    Some(info) if !info.has_pdfs => empty += 1,
+                    Some(info) if info.processed => processed += 1,
+                    Some(_) => unprocessed += 1,
+                }
+            }
+        }
+        (processed, unprocessed, empty, missing)
+    }
+
+    /// The processed items (shortTitle, year) React's Processed Items
+    /// list paints: every year whose folder status says processed,
+    /// shortTitle-ascending then year-descending.
+    fn codes_processed_items(&self) -> Vec<(String, i64)> {
+        let Some(page) = &self.codes_model_codes else {
+            return Vec::new();
+        };
+        let mut items: Vec<(String, i64)> = Vec::new();
+        for code in &page.codes {
+            for year in &code.years {
+                let processed = page
+                    .available_years
+                    .iter()
+                    .find(|(prefix, _)| *prefix == code.pub_prefix)
+                    .and_then(|(_, years)| years.iter().find(|info| info.year == *year))
+                    .is_some_and(|info| info.processed);
+                if processed {
+                    items.push((code.short_title.clone(), *year));
+                }
+            }
+        }
+        items.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+        items
+    }
+
+    /// The docs JSON the page's Copy button carries
+    /// (buildSupportedCodesDocumentationList's output, JSON.stringify'd
+    /// with 2-space indent — React's own serialization).
+    fn codes_processed_json(&self) -> String {
+        let Some(page) = &self.codes_model_codes else {
+            return "[]".to_string();
+        };
+        let items: Vec<Value> = page
+            .codes
+            .iter()
+            .map(|code| {
+                let mut supported = Vec::new();
+                let mut unsupported = Vec::new();
+                for year in &code.years {
+                    let info = page
+                        .available_years
+                        .iter()
+                        .find(|(prefix, _)| *prefix == code.pub_prefix)
+                        .and_then(|(_, years)| years.iter().find(|info| info.year == *year));
+                    match info {
+                        Some(info) if info.processed => supported.push(*year),
+                        Some(_) => unsupported.push(*year),
+                        None => {}
+                    }
+                }
+                supported.sort_by(|a, b| b.cmp(a));
+                unsupported.sort_by(|a, b| b.cmp(a));
+                let jurisdictions: Vec<&str> = page
+                    .code_adoptions
+                    .iter()
+                    .filter(|a| a.code_version_code_short_title == code.short_title)
+                    .map(|a| a.jurisdiction_slug.as_str())
+                    .collect();
+                let mut adopting = jurisdictions.clone();
+                adopting.sort();
+                adopting.dedup();
+                json!({
+                    "shortTitle": code.short_title,
+                    "longTitle": code.long_title,
+                    "family": code.family,
+                    "supportedYears": supported,
+                    "unsupportedYears": unsupported,
+                    "adoptingJurisdictionCount": adopting.len(),
+                })
+            })
+            .collect();
+        serde_json::to_string_pretty(&items).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    /// One model-code card's layout: the stacked cards' fixed sections
+    /// (the paint and the accordion triggers share the geometry; the
+    /// open accordions grow their card).
+    fn codes_model_card_layouts(&self) -> Vec<CodesModelCard> {
+        let page = match &self.codes_model_codes {
+            Some(page) => page.clone(),
+            None => return Vec::new(),
+        };
+        let mut cards = Vec::new();
+        let mut top = CODES_MODELS_CARDS_TOP;
+        for code in &page.codes {
+            // The code's adoptions grouped by version year (React's
+            // adoptionsByCode; years sort descending, the self-published
+            // null group last).
+            let mut by_year: Vec<(Option<i64>, Vec<usize>)> = Vec::new();
+            for (index, adoption) in page.code_adoptions.iter().enumerate() {
+                if adoption.code_version_code_short_title != code.short_title {
+                    continue;
+                }
+                match by_year
+                    .iter_mut()
+                    .find(|(year, _)| *year == adoption.code_version_year)
+                {
+                    Some((_, rows)) => rows.push(index),
+                    None => by_year.push((adoption.code_version_year, vec![index])),
+                }
+            }
+            by_year.sort_by(|a, b| match (a.0, b.0) {
+                (Some(x), Some(y)) => y.cmp(&x),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            });
+            let header_h = 64.0 + if code.long_title.is_some() { 24.0 } else { 0.0 };
+            let years_h = 56.0;
+            let has_adoptions = !by_year.is_empty();
+            let adopt_label_h = if has_adoptions { 32.0 } else { 28.0 };
+            let mut triggers = Vec::new();
+            let mut acc_y = top + header_h + years_h + adopt_label_h;
+            for (year, rows) in &by_year {
+                let label = year
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "Self-published".to_string());
+                let key = format!(
+                    "{}-{}",
+                    code.short_title,
+                    year.map(|value| value.to_string())
+                        .unwrap_or_else(|| "self-published".to_string())
+                );
+                let open = self.codes_accordions_open.contains(&key);
+                triggers.push((key, label, acc_y, 44.0));
+                acc_y += 44.0;
+                if open {
+                    acc_y += rows.len() as f64 * 44.0 + 8.0;
+                }
+            }
+            let height = if has_adoptions {
+                acc_y - top + 16.0
+            } else {
+                header_h + years_h + adopt_label_h + 16.0
+            };
+            cards.push(CodesModelCard {
+                short_title: code.short_title.clone(),
+                top,
+                height,
+                triggers,
+            });
+            top += height + 16.0;
+        }
+        cards
+    }
+}
+
+/// One model-code card's laid-out geometry (the paint and the tap
+/// dispatch read the same layout).
+struct CodesModelCard {
+    short_title: String,
+    top: f64,
+    height: f64,
+    /// The accordion's year triggers: (key, year label, y, height).
+    triggers: Vec<(String, String, f64, f64)>,
+}
+/// The model-codes page's stacked sections' geometry (the processed
+/// card, the JSON card, the progress card, the filter bar, the cards).
+const CODES_MODELS_CARDS_TOP: f64 = 768.0;
+const CODES_COPY_Y: f64 = 340.0;
+
+impl AppInteractions {
+    /// The families filter's Clear link rect (React's beside-the-trigger
+    /// clear, shown only while selections exist).
+    fn codes_families_clear_rect() -> (f64, f64) {
+        let (_, fy, fw, _) = Self::codes_families_trigger_rect();
+        (fy + fw + 12.0, 708.0 + 8.0)
+    }
+
+    /// The codes destination's own chrome dispatch. Some(outcome) when
+    /// the tap landed on codes chrome; None keeps dispatching (React's
+    /// page lets unrelated taps through its own chrome the same way).
+    fn codes_dispatch(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        // The open explorer select routes first (the house menus' rule);
+        // an outside tap closes it and keeps dispatching.
+        if self.codes_select_open.is_some() {
+            if let Some(value) = self.codes_select_option_at(x, y) {
+                self.apply_codes_select_option(&value);
+                return Some(self.outcome(1));
+            }
+            self.codes_select_open = None;
+            self.last_action = "codes-select-close".to_string();
+            return Some(self.outcome(1));
+        }
+        if self.codes_documents_select_open {
+            if let Some(slug) = self.codes_documents_option_at(x, y) {
+                self.codes_documents_jurisdiction = if slug == "__none__" {
+                    None
+                } else {
+                    Some(slug.clone())
+                };
+                self.codes_documents_select_open = false;
+                self.last_action = format!(
+                    "codes-documents-filter:{}",
+                    self.codes_documents_jurisdiction.clone().unwrap_or_default()
+                );
+                return Some(self.outcome(1));
+            }
+            self.codes_documents_select_open = false;
+            self.last_action = "codes-documents-filter-close".to_string();
+            return Some(self.outcome(1));
+        }
+        if self.codes_families_open {
+            // The search field keeps the capture's focus (React's search
+            // input inside the dropdown).
+            if let Some((sx, sy, sw, sh)) = self.codes_family_search_rect() {
+                if x >= sx && x <= sx + sw && y >= sy && y <= sy + sh {
+                    self.last_action = "codes-family-search-focus".to_string();
+                    return Some(self.outcome(1));
+                }
+            }
+            if let Some(family) = self.codes_family_option_at(x, y) {
+                if self.codes_family_selected.contains(&family) {
+                    self.codes_family_selected.retain(|kept| *kept != family);
+                } else {
+                    self.codes_family_selected.push(family.clone());
+                }
+                self.last_action = format!("codes-family-toggle:{family}");
+                return Some(self.outcome(1));
+            }
+            if !self.codes_family_selected.is_empty() {
+                let (clear_x, clear_y) = Self::codes_families_clear_rect();
+                if x >= clear_x && x <= clear_x + 48.0 && y >= clear_y && y <= clear_y + 20.0 {
+                    self.codes_family_selected.clear();
+                    self.last_action = "codes-families-clear".to_string();
+                    return Some(self.outcome(1));
+                }
+            }
+            self.codes_families_open = false;
+            self.codes_family_search = None;
+            self.last_action = "codes-families-close".to_string();
+            return Some(self.outcome(1));
+        }
+        // The layout's nav tabs (every page's chrome).
+        if let Some(page) = self.codes_tab_at(x, y) {
+            self.select_codes_page(page);
+            return Some(self.outcome(1));
+        }
+        match self.codes_page {
+            CodesPage::Explorer => self.codes_explorer_dispatch(x, y),
+            CodesPage::Jurisdictions => self.codes_jurisdictions_dispatch(x, y),
+            CodesPage::Documents => self.codes_documents_dispatch(x, y),
+            CodesPage::ModelCodes => self.codes_model_codes_dispatch(x, y),
+        }
     }
 }
