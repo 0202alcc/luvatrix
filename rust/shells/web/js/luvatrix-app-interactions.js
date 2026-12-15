@@ -148,6 +148,8 @@ export function attachAppInteractions(env) {
       } else if (state.focus === "search-dialog") {
         // Round 17: the search dialog's input takes the keyboard
         // (React's autoFocus).
+        input.focus({ preventScroll: true });
+        input.value = state.searchDialog?.query || "";
       } else if (state.focus === "pdf-edit") {
         // PDF phase 3 (Lane A): the pdf fields' edit context (the house
         // input pattern) takes the keyboard, seeded from the published
@@ -155,8 +157,14 @@ export function attachAppInteractions(env) {
         input.focus({ preventScroll: true });
         input.value = state.pdfEdit?.draft || "";
         input.select();
+      } else if (state.focus === "parse-edit") {
+        // Parse parity: the parse form's edit context (the word limit +
+        // the YAML editor) takes the keyboard the same way — seeded from
+        // the published draft and SELECTED (typing replaces; the React
+        // controlled input's onFocus swap).
         input.focus({ preventScroll: true });
-        input.value = state.searchDialog?.query || "";
+        input.value = state.parse?.editDraft || "";
+        input.select();
       } else if (state.searchPage?.barOpen) {
         // Global-search parity: the results page's header bar binds the
         // live query (React's controlled input).
@@ -176,13 +184,6 @@ export function attachAppInteractions(env) {
       env.onMiss(x, y);
     }
   }
-
-  // The double-tap lane (the select/open model): the second tap of a
-  // double-click — the same point within React's dblclick window — dials
-  // the wasm surface's double_tap instead of a second tap.
-  const DOUBLE_TAP_WINDOW_MS = 500;
-  const DOUBLE_TAP_SLOP_PX = 8;
-  let lastTap = null;
 
   // Round 7 (PLT-4026): a LONG-PRESS (>= 450ms, < 8px drift) opens the
   // minimal row menu instead of tapping; right-click does the same on
@@ -302,7 +303,28 @@ export function attachAppInteractions(env) {
     "wheel",
     (event) => {
       const state = globalThis[STATE_KEY];
-      if (!state?.pdf?.open) return;
+      if (!state?.pdf?.open) {
+        // Parse parity: the parse surface's scrolled panes (the settings
+        // content and the results content — React's overflow-auto
+        // regions) scroll with the wheel while the tool is open. Slice
+        // 7 (the viewer): with a document loaded the viewer's pane owns
+        // the left region's wheel (React's Apryse viewer), so the
+        // pointer's frame x routes the delta.
+        if (state?.screen === "parse") {
+          event.preventDefault();
+          const rect = canvas.getBoundingClientRect();
+          const frameWidth = state.geometry.frame.width;
+          const scale = rect.width / frameWidth;
+          const deltaY = event.deltaY / scale;
+          const frameX = (event.clientX - rect.left) / scale;
+          const outcome = interactions.scroll_parse_at(deltaY, frameX);
+          globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+          if (outcome.executed() > 0) {
+            presentComposed();
+          }
+        }
+        return;
+      }
       event.preventDefault();
       const rect = canvas.getBoundingClientRect();
       const frameWidth = state.geometry.frame.width;
@@ -375,6 +397,8 @@ export function attachAppInteractions(env) {
       event.preventDefault();
       const before = globalThis[STATE_KEY];
       const wasPdfEdit = before?.focus === "pdf-edit";
+      const parseEdit =
+        before?.focus === "parse-edit" ? before?.parse?.editField : null;
       const outcome = interactions.submit();
       publish();
       if (outcome.executed() > 0) {
@@ -382,6 +406,17 @@ export function attachAppInteractions(env) {
           // The React inputs' Enter: the commit ends the edit — the
           // field blurs (the blur path finds no edit and no-ops).
           input.blur();
+        } else if (parseEdit != null) {
+          // The parse form's fields: the word limit's Enter ends the
+          // edit (blur); the YAML editor's Enter was a NEWLINE (the
+          // wasm state appended it) — the input re-seeds from the
+          // published draft and keeps editing (React's textarea).
+          const state = globalThis[STATE_KEY];
+          if (parseEdit === "yaml") {
+            input.value = state?.parse?.editDraft || "";
+          } else {
+            input.blur();
+          }
         } else {
           input.value = "";
         }
@@ -403,7 +438,9 @@ export function attachAppInteractions(env) {
       const outcome =
         state?.focus === "pdf-edit"
           ? interactions.cancel_pdf_edit()
-          : interactions.cancel_rename();
+          : state?.focus === "parse-edit"
+            ? interactions.close_parse_edit()
+            : interactions.cancel_rename();
       publish();
       if (outcome.executed() > 0) {
         input.blur();
@@ -416,9 +453,13 @@ export function attachAppInteractions(env) {
     // blur path keeps the composer semantics for the composer itself).
     // The house input pattern: blurring a pdf edit COMMITS it (the
     // React useDraftInput contract — blur commits a changed draft).
+    // The parse form's fields: the value already applied live — the
+    // blur just ends the edit context.
     const state = globalThis[STATE_KEY];
     if (state?.focus === "pdf-edit") {
       interactions.commit_pdf_edit();
+    } else if (state?.focus === "parse-edit") {
+      interactions.close_parse_edit();
     } else {
       interactions.cancel_search_capture();
       interactions.cancel_rename();
@@ -439,8 +480,9 @@ export function attachAppInteractions(env) {
       (state.focus === "composer" ||
         state.focus === "row-rename" ||
         state.focus === "pdf-edit" ||
+        state.focus === "parse-edit" ||
         state.searchPage?.barOpen ||
-        )
+        state.searchPage?.rename)
     ) {
       interactions.toggle_caret();
       publish();

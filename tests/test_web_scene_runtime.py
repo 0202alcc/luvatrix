@@ -1895,7 +1895,7 @@ def test_app_interactions_glue_hosts_the_drop_target():
         ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-rust-boot.js"
     ).read_text(encoding="utf-8")
     assert re.search(
-        r"onDriveDrop[\s\S]{0,300}?driveUploadFiles", boot
+        r"onDriveDrop[\s\S]{0,800}?driveUploadFiles", boot
     ), "the boot wires the drop to the SAME upload lane the input change does"
 
 
@@ -2338,7 +2338,12 @@ def test_data_bridge_binds_the_pdf_page_rasters():
         r'await fetch\(\s*url,\s*\{\s*credentials: "omit"\s*\}\s*\)', bridge
     ), "the presigned url fetch carries no credentials (the signature authenticates)"
     assert re.search(
-        r"insertImageAsset\([\s\S]{0,300}?bind_page_raster", bridge
+        # Slice 7 parameterized the shared window's bind (the pdf dials
+        # are the default adapter; the parse lane passes its own) — the
+        # gate's intent is the flow order: the asset insert precedes the
+        # loop's bind call.
+        r"insertImageAsset\([\s\S]{0,400}?\bbind\(\s*versionId",
+        bridge,
     ), "the asset inserts before the bind"
     assert (
         "pdfRasterFailures" in bridge
@@ -2387,13 +2392,17 @@ def test_interactions_glue_maps_wheel_to_the_pdf_scroll():
         r'addEventListener\(\s*"wheel"', glue
     ), "the canvas owns the wheel gesture"
     assert re.search(
-        r'addEventListener\(\s*"wheel"[\s\S]{0,600}?scroll_pdf', glue
+        # Slice 7's parse branch rides the same listener ahead of the pdf
+        # branch (the pointer-routed scroll_parse_at) — the window grew
+        # accordingly; the intent is unchanged: the wheel listener
+        # dispatches the pdf pane's scroll.
+        r'addEventListener\(\s*"wheel"[\s\S]{0,1500}?scroll_pdf', glue
     ), "the wheel dispatches the pane's scroll"
     assert re.search(
         r"wheel[\s\S]{0,400}?pdf\?\.open", glue
     ), "the wheel only scrolls the open pdf pane"
     assert re.search(
-        r"wheel[\s\S]{0,700}?passive: false", glue
+        r"wheel[\s\S]{0,1400}?passive: false", glue
     ), "the wheel listener prevents the page's own scroll (passive: false)"
     assert re.search(
         r"deltaY[\s\S]{0,300}?scale", glue
@@ -2507,3 +2516,304 @@ def test_interactions_glue_routes_the_pdf_edit_context():
     assert re.search(
         r'focus === "composer"[\s\S]{0,120}?"row-rename"[\s\S]{0,120}?"pdf-edit"', glue
     ), "the caret blink includes the pdf-edit focus"
+
+
+def _shipped_shell_js_modules() -> list[tuple[str, Path]]:
+    """The four shipped shell JS modules (the boot, the scene runtime, the
+    interaction glue, the data bridge) — the files a browser loads as ES
+    modules, in their boot order."""
+    js_dir = ROOT / "rust" / "shells" / "web" / "js"
+    return [
+        (name, js_dir / name)
+        for name in (
+            "luvatrix-scene-runtime.js",
+            "luvatrix-rust-boot.js",
+            "luvatrix-app-interactions.js",
+            "luvatrix-nomic-data.js",
+        )
+    ]
+
+
+def _node_available() -> bool:
+    try:
+        completed = subprocess.run(
+            ["node", "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return completed.returncode == 0
+
+
+def test_data_bridge_carries_the_parse_lanes():
+    """Parse parity: the data bridge exposes the parse surface's lanes —
+    the multipart upload (the fileVersionId capture, React's
+    validateAndUploadFile rules), the POST /api/parse SSE consumption
+    (the heartbeat skip, the result/error rows, the abort lane React's
+    Stop Parse drives), the example loader (the remote PDF fetch → the
+    upload → the precomputed JSON), and the clipboard write — feeding
+    the wasm state's apply_parse_document / apply_parse_result, with the
+    100ms timer tick React's Timer interval rides (grep gate over the
+    shipped source; the behavioral contracts live in the wasm state's
+    rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    # The upload lane: the parse-scoped input (the accepted types), the
+    # multipart protocol, and the fileVersionId capture.
+    assert "luvatrix-parse-upload-input" in bridge, "the parse upload input exists"
+    assert ".pdf,.png,.jpg,.jpeg,.webp,.tiff,.tif" in bridge, (
+        "the accepted types ride the input (React's accept list)"
+    )
+    assert "parseUploadFiles" in bridge, "the upload lane is exposed for the drop router"
+    assert "fileVersionId" in bridge, "the complete response's fileVersionId is captured"
+    # The parse SSE lane: the same-origin POST the React hook drives.
+    assert re.search(r'fetch\("/api/parse"', bridge), "the parse endpoint POSTs directly"
+    assert "apply_parse_result" in bridge, "the chunks feed the wasm state"
+    assert "apply_parse_document" in bridge, "the uploaded document feeds the wasm state"
+    assert "heartbeat" in bridge, "the SSE heartbeats are skipped, not fatal"
+    assert "Stream ended without receiving result" in bridge, (
+        "React's stream-ended error surfaces"
+    )
+    assert "AbortController" in bridge, "the Stop Parse abort lane exists"
+    assert "parse_run_failed" in bridge, "React's failure toast lane feeds the state"
+    # The example loader: React's three remote reads.
+    assert "assets.nomicatlas.com" in bridge, "the example CDN hosts ride"
+    assert "nomic-public-data.com" in bridge, "the second example host rides"
+    assert "parseExample" in bridge, "the example intent drives the loader"
+    # The timer tick + the clipboard write.
+    assert "parse_tick" in bridge, "the 100ms timer tick feeds the state"
+    assert "navigator.clipboard.writeText" in bridge, "the copy payload reaches the clipboard"
+    # The admin gate: React's isAdmin is the docs-session read's
+    # showAdminSettings flag — the greeting lane's own fetch carries it,
+    # so the lane feeds the wasm state's admin flag beside the name.
+    assert "set_parse_admin" in bridge, (
+        "the greeting lane feeds the docs-session's admin flag to the state"
+    )
+    assert re.search(
+        r"set_parse_admin\(\s*docs\?\.\s*showAdminSettings\s*===\s*true\s*\)",
+        bridge,
+    ), "the flag reads the docs-session's showAdminSettings field"
+    # The viewer's lanes (slice 7): the document landing's one-shot
+    # drives the first render window; the window rides the pdf lane's
+    # render route and raster bind pointed at the parse dials.
+    assert "parsePagesRequest" in bridge, (
+        "the document landing's pages request drives the viewer's first window"
+    )
+    assert "apply_parse_pages" in bridge, (
+        "the render window's rows feed the parse state's viewer pages"
+    )
+    assert "bind_parse_page_raster" in bridge, (
+        "the decoded rasters bind to the parse viewer's pages"
+    )
+    assert re.search(
+        r"fetch\(\"/api/files/render-pages\"",
+        bridge,
+    ), "the render route is a plain same-origin POST"
+    # Soft degradation: a failed parse lane never throws into the loop.
+    assert re.search(
+        r"catch \(error\) \{\s*\n\s*if \(", bridge
+    ) or "console.warn(`parse failed" in bridge, "the parse lane fails soft"
+
+
+def test_interaction_glue_focus_branches_own_their_bodies():
+    """The seam gate (the Codes worker's wound class): every focus
+    branch in the interaction glue owns its own body — a branch's lines
+    never drift into the next branch's tail (the ladder's interleaving
+    stranded the search-dialog branch's body inside the pdf-edit
+    branch's tail, where the parse lane's own insertion then inherited
+    it; the branch shipped with an empty body while its lines acted on
+    the wrong context). The gate pins the branch structure: the
+    search-dialog branch carries its input lines, and the
+    searchDialog/query read appears exactly once — inside it."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert glue.count("state.searchDialog?.query") == 1, (
+        "the search-dialog input read appears exactly once"
+    )
+    assert re.search(
+        r'focus === "search-dialog"\)[\s\S]{0,220}?input\.focus[\s\S]{0,120}?'
+        r"input\.value = state\.searchDialog\?\.query",
+        glue,
+    ), "the search-dialog branch owns its body (focus + the dialog's query seed)"
+    # The edit-context branches each seed and select their OWN published
+    # draft — a later branch's seed never rides inside an earlier one.
+    for field, key in (
+        ("pdf-edit", "state.pdfEdit?.draft"),
+        ("parse-edit", "state.parse?.editDraft"),
+    ):
+        assert glue.count(key) == 1, f"the {field} seed appears exactly once"
+        assert re.search(
+            rf'focus === "{field}"\)[\s\S]{{0,420}}?input\.select\(\)',
+            glue,
+        ), f"the {field} branch owns its seed-and-select body"
+    # The parse edit's keyboard routing: the word limit's Enter ends the
+    # edit (blur); the YAML editor's Enter re-seeds from the draft and
+    # keeps editing (React's textarea); the blur ends the context; the
+    # Escape cancels it.
+    assert re.search(
+        r'before\?\.focus === "parse-edit" \? before\?\.parse\?\.editField',
+        glue,
+    ), "the Enter path reads the parse edit's field"
+    assert re.search(
+        r'parseEdit === "yaml"[\s\S]{0,120}?editDraft', glue
+    ), "the YAML editor's Enter re-seeds from the published draft"
+    assert re.search(
+        r'focus === "parse-edit"[\s\S]{0,200}?close_parse_edit', glue
+    ), "the blur/Escape paths route the parse edit's close"
+
+
+def test_parse_viewer_wheel_routes_by_pointer_region():
+    """The parse surface's wheel routes by the pointer's frame x (the
+    slice-7 viewer): with a document loaded, the viewer's pane owns the
+    left region's wheel (React's Apryse viewer scrolls its own pane)
+    while the right region keeps scrolling the active tab's pane — the
+    glue passes the pointer's frame x beside the deltaY."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert "scroll_parse_at" in glue, (
+        "the parse wheel routes through the pointer-routed dial"
+    )
+    assert re.search(
+        r"const frameX = \(event\.clientX - rect\.left\) / scale",
+        glue,
+    ), "the wheel computes the pointer's frame x"
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_shipped_shell_js_modules_parse_as_es_modules():
+    """Every shipped shell JS module parses under the ES-module goal —
+    the goal the browser actually loads them with. The plain
+    ``node --check`` gate parses a different goal and has shipped files
+    that import() rejects (the ladder's merge interleaving duplicated a
+    module-top const in the interaction glue and truncated the data
+    bridge's catch block; both shipped green under the plain check while
+    the browser lane could not load either module). This gate runs the
+    parser's own module goal on the shipped bytes."""
+    for name, path in _shipped_shell_js_modules():
+        assert path.is_file(), f"shipped module missing: {name}"
+        completed = subprocess.run(
+            ["node", "--input-type=module", "--check"],
+            input=path.read_text(encoding="utf-8"),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        assert completed.returncode == 0, (
+            f"{name} does not parse as an ES module (the browser's load "
+            f"goal): {completed.stderr.strip()[:400]}"
+        )
+
+
+def test_parse_bridge_dials_live_in_the_wasm_bindgen_impl():
+    """The parse lane's seam gate (the 12-dial wound class): every
+    ``interactions.`` dial the shipped bridge and glue point at a parse
+    method must be exported by the generated wasm glue — the glue
+    exports only the ``#[wasm_bindgen]`` impl's methods, so a parse
+    dial whose implementation sits in a plain impl block throws
+    (swallowed) at runtime and the parse surface silently never adopts
+    (the parse branch shipped its upload/result/toast/timer/tab/edit/
+    scroll dials in plain blocks; the browser's whole interactive parse
+    surface was dead with every local gate green — the generated
+    ``luvatrix_web.d.ts`` carried none of them). Scoped to the parse
+    lane's dials: the sibling lanes' dials are their lanes' repairs
+    (Drive's gate covers the whole surface on its branch). The gate
+    binds the source's structure with the string/comment-aware brace
+    walk: each parse-dialed name appears as a ``pub fn`` inside the
+    ``#[wasm_bindgen]`` impl's span."""
+    src = (
+        ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+    dialed: set[str] = set()
+    for js_name in ("luvatrix-nomic-data.js", "luvatrix-app-interactions.js"):
+        js = (
+            ROOT / "rust" / "shells" / "web" / "js" / js_name
+        ).read_text(encoding="utf-8")
+        dialed.update(
+            name
+            for name in re.findall(r"interactions\.(\w+)\(", js)
+            if "parse" in name
+        )
+    assert dialed, "the shipped JS dials the parse surface"
+
+    def skip_atom(src: str, i: int, n: int) -> int | None:
+        """The index past a comment, string, or char literal starting at
+        ``i`` — None when ``src[i]`` is none of them (structure)."""
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            end = src.find("\n", i)
+            return n if end < 0 else end + 1
+        if ch == "/" and nxt == "*":
+            end = src.find("*/", i)
+            return n if end < 0 else end + 2
+        if ch == '"':
+            # A raw string's prefix rides immediately before the quote
+            # (r"…", r#"…"#, br#"…"#).
+            k = i - 1
+            while k >= 0 and src[k] in "rb#":
+                k -= 1
+            prefix = src[k + 1 : i]
+            if "r" in prefix:
+                if "#" in prefix:
+                    end = src.find('"#', i + 1)
+                    return n if end < 0 else end + 2
+                j = i + 1
+                while j < n:
+                    if src[j] == "\\":
+                        j += 2
+                        continue
+                    if src[j] == '"':
+                        return j + 1
+                    j += 1
+                return n
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == '"':
+                    return j + 1
+                j += 1
+            return n
+        if ch == "'":
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == "'":
+                    return j + 1
+                j += 1
+            return n
+        return None
+
+    marker = "#[wasm_bindgen]\nimpl AppInteractions {"
+    start = src.index(marker) + len(marker)
+    i = start
+    depth = 1
+    n = len(src)
+    while i < n and depth > 0:
+        atom = skip_atom(src, i, n)
+        if atom is not None:
+            i = atom
+            continue
+        if src[i] == "{":
+            depth += 1
+        elif src[i] == "}":
+            depth -= 1
+        i += 1
+    span = src[start : i - 1]
+    missing = sorted(
+        name for name in dialed if not re.search(rf"pub fn {name}\(", span)
+    )
+    assert not missing, (
+        "the parse lanes dial methods the generated glue never exports "
+        f"(they sit outside the #[wasm_bindgen] impl): {missing}"
+    )

@@ -15435,3 +15435,1612 @@ fn the_zoom_edit_ride_escape_and_blur_like_the_page_field() {
         "the blur committed the changed draft"
     );
 }
+
+// ── Parse parity: the /developer/parse playground's navigation ──────────────
+// React's parse tool lives under the developer center (/developer/parse; the
+// (developer) layout's own sidebar carries it under Playground). In the
+// one-app shell the same destination hangs off the home-pill destinations
+// menu (the Tags/Projects precedent — React's own path runs through the
+// developer sidebar whose rows target the unbuilt Developer area, so the
+// no-inert rule keeps that chrome unpainted), the shell's Home returns from
+// it, and a new session navigates back into the chat. State first: the
+// published ui_state carries `screen` ("parse" in the destinations chain)
+// and the parse block; the paint follows.
+
+#[test]
+fn the_home_pill_reaches_the_parse_surface() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(
+        tap_menu_option(&mut d, "home-pill", "Parse"),
+        "menu-select:home-pill:Parse"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "parse",
+        "the Parse destination opens the parse screen"
+    );
+}
+
+#[test]
+fn the_parse_destination_exists_on_mobile_too() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    tap_menu_option(&mut m, "home-pill", "Parse");
+    assert_eq!(
+        state(&mut m)["screen"], "parse",
+        "the destination exists on both frames (state-only paint on mobile, like the other screens)"
+    );
+}
+
+#[test]
+fn home_returns_from_the_parse_surface_to_the_chat() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    assert_eq!(state(&mut d)["screen"], "parse");
+    assert_eq!(
+        tap_menu_option(&mut d, "home-pill", "Home"),
+        "menu-select:home-pill:Home"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "the shell's Home is the way back"
+    );
+}
+
+#[test]
+fn a_new_session_leaves_the_parse_surface() {
+    // React parity: starting a new chat navigates back into the chat
+    // surface, wherever the viewer was.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    assert_eq!(state(&mut d)["screen"], "parse");
+    assert_eq!(tap(&mut d, "new-session"), "select:new-session");
+    assert_eq!(state(&mut d)["screen"], "chat");
+}
+
+#[test]
+fn entering_parse_leaves_the_other_destinations() {
+    // The destinations are exclusive (React navigates away): opening Parse
+    // leaves every other screen, and each other destination leaves Parse.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Workflows");
+    assert_eq!(state(&mut d)["screen"], "workflows");
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "parse",
+        "Parse leaves the workflows surface"
+    );
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    assert_eq!(state(&mut d)["screen"], "tags", "Tags leaves Parse");
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    assert_eq!(state(&mut d)["screen"], "parse", "Parse leaves Tags");
+    tap(&mut d, "drive");
+    assert_eq!(state(&mut d)["screen"], "drive", "the drive area opens");
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "parse",
+        "Parse leaves the drive area"
+    );
+}
+
+#[test]
+fn the_parse_state_publishes_its_block_at_rest_defaults() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    let parse = state(&mut d)["parse"].clone();
+    assert!(parse.is_object(), "the parse block publishes");
+    assert_eq!(parse["fileVersionId"], Value::Null, "no document yet");
+    assert_eq!(parse["fileName"], Value::Null, "no file name yet");
+    assert_eq!(parse["tab"], "settings", "React's initial tab");
+    assert_eq!(parse["isParsing"], false, "no parse is running");
+    assert_eq!(parse["elapsedMs"], Value::Null, "no clock yet");
+    assert_eq!(
+        parse["isFromExample"], false,
+        "a fresh mount is not an example"
+    );
+    assert_eq!(parse["viewMode"], "ui", "React's initial result view");
+    assert_eq!(
+        parse["isAdmin"], false,
+        "the docs-session flag has not landed"
+    );
+    assert_eq!(parse["result"], Value::Null, "no parse result yet");
+    let settings = &parse["settings"];
+    assert_eq!(settings["figureSummary"], true, "React's default");
+    assert_eq!(settings["tableSummary"], false, "React's default");
+    assert_eq!(settings["summaryWordLimit"], 100, "React's default");
+    assert_eq!(
+        settings["layoutModel"], "nomic-layout-20251215",
+        "React's default layout model"
+    );
+    assert_eq!(
+        settings["paddlePostprocessing"],
+        Value::Null,
+        "React's not-set default"
+    );
+    assert_eq!(settings["ocrGuidedVision"], false, "React's default");
+    assert_eq!(settings["useAdditionalOptions"], false, "React's default");
+    assert_eq!(settings["additionalOptions"], "", "React's default");
+    assert_eq!(settings["additionalOptionsError"], Value::Null, "no error");
+}
+
+#[test]
+fn leaving_parse_unmounts_the_surface_state() {
+    // React's navigation away unmounts the page: the next entry mounts
+    // fresh (the loaded document, the result, the clock, and the view
+    // mode reset; the tags/search screens' own rules).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-example", "Oil & Gas Permits.pdf");
+    tap_menu_option(&mut d, "home-pill", "Home");
+    assert_eq!(state(&mut d)["screen"], "chat");
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    let parse = state(&mut d)["parse"].clone();
+    assert_eq!(
+        parse["fileVersionId"],
+        Value::Null,
+        "the fresh mount has no document"
+    );
+    assert_eq!(
+        parse["fileName"],
+        Value::Null,
+        "the fresh mount has no file name"
+    );
+}
+
+#[test]
+fn the_parse_screen_silences_the_composer_cluster() {
+    // React's page has no composer: the card cluster's controls stop
+    // answering taps while the parse screen owns the main column (the
+    // workflows/search rule).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    let (x, y) = center(&d, "composer-input");
+    d.tap(x, y);
+    let s = state(&mut d);
+    assert_ne!(
+        s["lastAction"], "focus",
+        "the covered composer never focuses through the parse surface"
+    );
+}
+
+#[test]
+fn the_parse_state_leaves_the_at_rest_frame_untouched() {
+    // The parse screen's data is a DATA-layer change — until the parse
+    // surface paints, the at-rest frame must stay byte-identical on both
+    // frames (the same invariant the sessions/tags/projects/drive data
+    // layers pin). A loaded document alone paints nothing.
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            representative_mobile_base()
+        } else {
+            representative_desktop_base()
+        };
+        let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+            .as_array()
+            .unwrap()
+            .clone();
+        ix.apply_parse_document_native("fv-example", "demo.pdf");
+        assert_eq!(
+            state(&mut ix)["parse"]["fileVersionId"],
+            "fv-example",
+            "the document adopted"
+        );
+        let composed_frame = ix.compose(base.clone()).expect("compose at rest");
+        let after = composed_nodes(&composed_frame);
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "{frame}: no overlays and no surgery at rest with parse data present"
+        );
+        assert_eq!(ix.overlay_nodes_json(), "[]");
+        for (composed, base) in after.iter().zip(before.iter()) {
+            assert_eq!(
+                &canonical_node(composed),
+                &canonical_node(base),
+                "{frame}: at-rest node identical through the schema"
+            );
+        }
+    }
+}
+
+// ── Parse parity: the playground's paint (React-derived chrome mapped onto
+// the desktop frame's main column, x 276..1896 — the frozen v3 Figma
+// snapshot carries no parse frame, so every measurement below is derived
+// from the React source's Tailwind classes and is called out as
+// React-derived in the PR body) ─────────────────────────────────────────────
+
+fn composed_texts(ix: &mut AppInteractions) -> Vec<String> {
+    let composed = ix.compose(representative_desktop_base()).unwrap();
+    composed_nodes(&composed)
+        .iter()
+        .filter_map(|n| n["text"].as_str().map(String::from))
+        .collect()
+}
+
+#[test]
+fn the_parse_screen_paints_the_header_band() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    let texts = composed_texts(&mut d);
+    assert!(
+        texts.iter().any(|t| t == "Parse"),
+        "the DeveloperToolHeader's title paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("Turn PDFs and images into structured, citable chunks")),
+        "the header's description paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Docs"),
+        "the header's Docs button paints: {texts:?}"
+    );
+}
+
+#[test]
+fn the_parse_screen_yields_the_chat_chrome() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    let texts = composed_texts(&mut d);
+    assert!(
+        !texts.iter().any(|t| t.contains("Welcome fellow")),
+        "the welcome headline yields while the tool is open"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Ask Nomic anything..."),
+        "the composer card cluster yields while the tool is open"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Home"),
+        "the compiled app strip (the Home pill) stays — it is the app chrome"
+    );
+}
+
+#[test]
+fn the_parse_screen_paints_the_two_panel_chrome() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    let texts = composed_texts(&mut d);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Upload a document to try Nomic Parse"),
+        "the left panel's header paints React's copy: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Drop a file here, or click to browse"),
+        "the drop zone's primary copy paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Supports PDF, PNG, JPG, WebP, and TIFF (max 50MB)"),
+        "the drop zone's accepted-types copy paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Settings") && texts.iter().any(|t| t == "Result"),
+        "the right panel's tabs paint: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "API Access"),
+        "the tab row's API Access button paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Start Parse"),
+        "the bottom action bar's primary action paints: {texts:?}"
+    );
+}
+
+#[test]
+fn the_parse_screen_paints_the_examples_strip_without_a_document() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    let texts = composed_texts(&mut d);
+    assert!(
+        texts.iter().any(|t| t == "Explore existing examples"),
+        "the strip's heading paints: {texts:?}"
+    );
+    for title in [
+        "Oil & Gas Permits",
+        "Scientific Paper",
+        "Construction Bid Drawings",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == title),
+            "the {title} example card paints: {texts:?}"
+        );
+    }
+    assert!(
+        texts.iter().filter(|t| *t == "Try this example").count() == 3,
+        "each card carries its own Try button"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Texas Permit Reports"),
+        "the example card's subtitle paints"
+    );
+}
+
+#[test]
+fn a_loaded_document_swaps_the_strip_for_the_file_header() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    let texts = composed_texts(&mut d);
+    assert!(
+        !texts.iter().any(|t| t == "Explore existing examples"),
+        "the examples strip yields once a document is loaded (React's own rule)"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Quarterly Report.pdf"),
+        "the left header paints the loaded file's name: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Remove document"),
+        "the header's clear affordance paints (the trash glyph's interim labeled control)"
+    );
+}
+
+#[test]
+fn the_parse_screen_paints_the_vision_settings_card() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    let texts = composed_texts(&mut d);
+    for label in [
+        "Vision Summary Options",
+        "Configure AI-powered summaries for figures and tables",
+        "Figure Summaries",
+        "Generate summaries for figures and charts",
+        "Table Summaries",
+        "Generate summaries for tables",
+        "Summary Word Limit",
+        "words",
+        "Maximum words per summary (10-100)",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == label),
+            "the settings card paints {label:?}: {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn the_parse_screen_paints_the_admin_options_only_when_the_flag_lands() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    let without = composed_texts(&mut d);
+    assert!(
+        !without.iter().any(|t| t == "Internal Options"),
+        "the admin-only card stays off without the flag"
+    );
+    assert!(
+        !without.iter().any(|t| t == "Load Parse Result from JSON"),
+        "the admin-only JSON upload stays off without the flag"
+    );
+    d.set_parse_admin(true);
+    let with = composed_texts(&mut d);
+    for label in [
+        "Internal Options",
+        "For internal evaluation purposes.",
+        "Layout Detection Model",
+        "nomic-layout-20251215",
+        "Advanced model for improved accuracy on complex documents",
+        "Paddle Postprocessing",
+        "Not set (using server default)",
+        "OCR-Guided Vision",
+        "Pass OCR text as hints to guide vision model transcription",
+        "Additional Experimental Options",
+        "Override any experimental option with custom YAML",
+        "Load Parse Result from JSON",
+        "Upload JSON",
+    ] {
+        assert!(
+            with.iter().any(|t| t == label),
+            "the admin card paints {label:?}: {with:?}"
+        );
+    }
+}
+
+#[test]
+fn the_parse_screen_paints_the_result_tab_states() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    // The tab tap: the Result tab opens (the empty state until a parse ran).
+    let (tx, ty) = parse_tab_center(&mut d, "Result");
+    d.tap(tx, ty);
+    assert_eq!(state(&mut d)["parse"]["tab"], "result", "the tab switches");
+    let texts = composed_texts(&mut d);
+    assert!(
+        texts.iter().any(|t| t == "Parse Results"),
+        "the result tab's heading paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t
+                == "Nomic Parse transforms your complex files into structured, LLM-ready data."),
+        "the result tab's subheading paints"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Upload a document and click \"Start Parse\" to begin"),
+        "React's empty-state copy paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "We'll extract the content and structure of your document"),
+        "the empty state's second line paints"
+    );
+}
+
+#[test]
+fn the_result_tab_without_a_document_still_paints_its_states() {
+    // React's result tab is reachable with no document at all (the tab is
+    // never disabled); the same empty state paints.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    let (tx, ty) = parse_tab_center(&mut d, "Result");
+    d.tap(tx, ty);
+    let texts = composed_texts(&mut d);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Upload a document and click \"Start Parse\" to begin"),
+        "the empty state paints without a document too"
+    );
+}
+
+fn parse_tab_center(ix: &mut AppInteractions, label: &str) -> (f64, f64) {
+    ix.parse_tab_rect(label.to_string())
+        .map(|r| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0))
+        .unwrap_or_else(|| panic!("the {label} tab rect exists"))
+}
+
+// ── Parse parity: the taps (the published geometry is what taps hit) ────────
+
+fn parse_control(ix: &mut AppInteractions, id: &str) -> (f64, f64, f64, f64) {
+    let controls = state(ix)["parse"]["parseControls"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let control = controls
+        .iter()
+        .find(|c| c["id"] == id)
+        .unwrap_or_else(|| panic!("the {id} control rect publishes"))
+        .clone();
+    (
+        control["x"].as_f64().unwrap(),
+        control["y"].as_f64().unwrap(),
+        control["width"].as_f64().unwrap(),
+        control["height"].as_f64().unwrap(),
+    )
+}
+
+fn tap_parse_control(ix: &mut AppInteractions, id: &str) -> String {
+    let (x, y, w, h) = parse_control(ix, id);
+    ix.tap(x + w / 2.0, y + h / 2.0).last_action()
+}
+
+#[test]
+fn the_settings_switches_toggle_on_tap() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    assert_eq!(
+        tap_parse_control(&mut d, "switch-figure"),
+        "parse-setting:figureSummary:false"
+    );
+    assert_eq!(state(&mut d)["parse"]["settings"]["figureSummary"], false);
+    assert_eq!(
+        tap_parse_control(&mut d, "switch-table"),
+        "parse-setting:tableSummary:true"
+    );
+    assert_eq!(state(&mut d)["parse"]["settings"]["tableSummary"], true);
+    // The toggles toggle back.
+    assert_eq!(
+        tap_parse_control(&mut d, "switch-figure"),
+        "parse-setting:figureSummary:true"
+    );
+    assert_eq!(state(&mut d)["parse"]["settings"]["figureSummary"], true);
+}
+
+#[test]
+fn the_word_limit_field_edits_like_the_house_input() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    assert_eq!(
+        tap_parse_control(&mut d, "word-limit"),
+        "parse-edit-open:word-limit"
+    );
+    assert_eq!(
+        state(&mut d)["focus"],
+        "parse-edit",
+        "the edit owns the input"
+    );
+    // The controlled input's onChange rule: a valid value applies; an
+    // out-of-range or unparseable one never updates the value.
+    d.set_text("50".to_string());
+    assert_eq!(state(&mut d)["parse"]["settings"]["summaryWordLimit"], 50);
+    d.set_text("5".to_string());
+    assert_eq!(
+        state(&mut d)["parse"]["settings"]["summaryWordLimit"],
+        50,
+        "the out-of-range draft never updates the value"
+    );
+    d.set_text("abc".to_string());
+    assert_eq!(
+        state(&mut d)["parse"]["settings"]["summaryWordLimit"],
+        50,
+        "the unparseable draft never updates the value"
+    );
+    d.set_text("100".to_string());
+    assert_eq!(state(&mut d)["parse"]["settings"]["summaryWordLimit"], 100);
+    // Enter closes the edit (the value already applied live).
+    let outcome = d.submit();
+    assert!(outcome.executed() > 0);
+    assert_eq!(
+        state(&mut d)["focus"],
+        Value::Null,
+        "the edit released the input"
+    );
+    // A tap outside the field ends the edit and swallows itself (the
+    // house's abandoned-edit rule).
+    tap_parse_control(&mut d, "word-limit");
+    let (bx, by, _bw, bh) = parse_control(&mut d, "start-parse");
+    d.tap(bx - 40.0, by + bh / 2.0);
+    assert_eq!(
+        state(&mut d)["focus"],
+        Value::Null,
+        "the outside tap cancelled the edit"
+    );
+    assert_eq!(state(&mut d)["lastAction"], "parse-edit-cancel");
+}
+
+#[test]
+fn the_yaml_editor_edits_and_validates_like_react() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    d.set_parse_admin(true);
+    // The editor exists only while the Additional options switch is on.
+    assert!(
+        parse_control_opt(&mut d, "yaml-editor").is_none(),
+        "no editor while the switch is off"
+    );
+    assert_eq!(
+        tap_parse_control(&mut d, "switch-additional"),
+        "parse-setting:useAdditionalOptions:true"
+    );
+    assert_eq!(
+        tap_parse_control(&mut d, "yaml-editor"),
+        "parse-edit-open:yaml"
+    );
+    d.set_text("layout_model: docling".to_string());
+    let settings = state(&mut d)["parse"]["settings"].clone();
+    assert_eq!(settings["additionalOptions"], "layout_model: docling");
+    assert_eq!(
+        settings["additionalOptionsError"],
+        Value::Null,
+        "a valid object validates"
+    );
+    // A non-object top level: React's "Must be a YAML object".
+    d.set_text("- a\n- b".to_string());
+    assert_eq!(
+        state(&mut d)["parse"]["settings"]["additionalOptionsError"],
+        "Must be a YAML object"
+    );
+    // Malformed input: the parser's error message.
+    d.set_text("key: [unclosed".to_string());
+    let error = state(&mut d)["parse"]["settings"]["additionalOptionsError"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.starts_with("Invalid YAML syntax"),
+        "the malformed draft carries the parse error: {error}"
+    );
+    // Empty is valid (no additional options).
+    d.set_text(String::new());
+    assert_eq!(
+        state(&mut d)["parse"]["settings"]["additionalOptionsError"],
+        Value::Null
+    );
+}
+
+fn parse_control_opt(ix: &mut AppInteractions, id: &str) -> Option<(f64, f64, f64, f64)> {
+    let controls = state(ix)["parse"]["parseControls"]
+        .as_array()
+        .unwrap()
+        .clone();
+    controls.iter().find(|c| c["id"] == id).map(|control| {
+        (
+            control["x"].as_f64().unwrap(),
+            control["y"].as_f64().unwrap(),
+            control["width"].as_f64().unwrap(),
+            control["height"].as_f64().unwrap(),
+        )
+    })
+}
+
+#[test]
+fn the_layout_select_menu_routes_like_react() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    d.set_parse_admin(true);
+    assert_eq!(
+        tap_parse_control(&mut d, "layout-select"),
+        "parse-layout-menu-open"
+    );
+    assert_eq!(state(&mut d)["parse"]["settings"]["layoutMenuOpen"], true);
+    // The menu's fifth option (index 4) is nomic-layout-20260119; a
+    // nomic-layout model keeps the paddle row alive.
+    // The menu's options publish inside the open menu's box; the tap
+    // routes through the open-menu branch.
+    let select = parse_control(&mut d, "layout-select");
+    let menu_y = select.1 + select.3 + 4.0 + 6.0;
+    d.tap(select.0 + select.2 / 2.0, menu_y + 4.0 * 29.0 + 14.0);
+    let settings = state(&mut d)["parse"]["settings"].clone();
+    assert_eq!(
+        settings["layoutModel"], "nomic-layout-20260119",
+        "the option applied"
+    );
+    assert_eq!(settings["layoutMenuOpen"], false, "the menu closed");
+    // Switching to docling (the last option) clears the paddle row's
+    // state (React renders the row only inside the nomic-layout family).
+    tap_parse_control(&mut d, "layout-select");
+    d.tap(select.0 + select.2 / 2.0, menu_y + 5.0 * 29.0 + 14.0);
+    let settings = state(&mut d)["parse"]["settings"].clone();
+    assert_eq!(settings["layoutModel"], "docling");
+    assert_eq!(settings["paddlePostprocessing"], Value::Null);
+}
+
+#[test]
+fn the_paddle_row_never_applies_outside_the_nomic_family() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    d.set_parse_admin(true);
+    // The default model is a nomic-layout one: the checkbox + the switch
+    // publish.
+    assert!(
+        parse_control_opt(&mut d, "paddle-checkbox").is_some(),
+        "the paddle row publishes for the nomic family"
+    );
+    assert_eq!(
+        tap_parse_control(&mut d, "paddle-checkbox"),
+        "parse-setting:paddleCheckbox"
+    );
+    assert_eq!(
+        state(&mut d)["parse"]["settings"]["paddlePostprocessing"],
+        true
+    );
+    // The switch toggles the explicit value.
+    assert_eq!(
+        tap_parse_control(&mut d, "switch-paddle"),
+        "parse-setting:paddleSwitch"
+    );
+    assert_eq!(
+        state(&mut d)["parse"]["settings"]["paddlePostprocessing"],
+        false
+    );
+    // Unchecking the checkbox returns to the not-set default.
+    assert_eq!(
+        tap_parse_control(&mut d, "paddle-checkbox"),
+        "parse-setting:paddleCheckbox"
+    );
+    assert_eq!(
+        state(&mut d)["parse"]["settings"]["paddlePostprocessing"],
+        Value::Null
+    );
+    // The disabled switch's contract: with no value the switch is not a
+    // hit target (React disables it) — the tap misses and acts nothing.
+    assert!(
+        parse_control_opt(&mut d, "switch-paddle").is_none(),
+        "the disabled switch is not a hit target"
+    );
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "parse-setting:paddleCheckbox",
+        "the disabled switch's tap acted nothing"
+    );
+}
+
+#[test]
+fn the_reset_button_resets_and_disables_at_the_defaults() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    // At the defaults the button is disabled (React's isAtDefaults rule):
+    // it is not a hit target.
+    assert!(
+        parse_control_opt(&mut d, "reset-defaults").is_none(),
+        "no reset affordance at the defaults"
+    );
+    tap_parse_control(&mut d, "switch-table");
+    assert!(
+        parse_control_opt(&mut d, "reset-defaults").is_some(),
+        "the reset affordance appears once a setting moves"
+    );
+    assert_eq!(
+        tap_parse_control(&mut d, "reset-defaults"),
+        "parse-settings-reset"
+    );
+    let settings = state(&mut d)["parse"]["settings"].clone();
+    assert_eq!(settings["tableSummary"], false, "the defaults restored");
+    assert!(
+        parse_control_opt(&mut d, "reset-defaults").is_none(),
+        "the affordance disappears at the defaults again"
+    );
+}
+
+#[test]
+fn the_start_parse_button_gates_and_publishes_the_request() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    // Without a document the button is disabled (React's disabled rule):
+    // not a hit target at all.
+    assert!(
+        parse_control_opt(&mut d, "start-parse").is_none(),
+        "no start affordance without a document"
+    );
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    assert_eq!(tap_parse_control(&mut d, "start-parse"), "parse-start:1");
+    let parse = state(&mut d)["parse"].clone();
+    assert_eq!(
+        parse["tab"], "result",
+        "the Result tab opens (React's rule)"
+    );
+    assert_eq!(parse["isParsing"], true);
+    let request = parse["parseRequest"].clone();
+    assert_eq!(request["fileVersionId"], "fv-doc-1");
+    assert_eq!(request["seq"], 1);
+    // The composed options (React's getParseOptions contract, defaults).
+    let options = request["options"].clone();
+    assert_eq!(options["figure_summary"]["enabled"], true);
+    assert_eq!(options["table_summary"]["enabled"], false);
+    assert_eq!(options["summary_word_limit"], 100);
+    assert_eq!(
+        options["_experimental_options"]["layout_model"], "nomic-layout-20251215",
+        "the default layout model rides"
+    );
+    assert!(
+        options["_experimental_options"]["use_paddle_postprocessing"].is_null(),
+        "the not-set paddle value stays out of the request"
+    );
+    // While parsing the button reads Stop Parse and stops (React's
+    // abort branch: the state resets to the Settings tab).
+    assert_eq!(tap_parse_control(&mut d, "start-parse"), "parse-stop");
+    let parse = state(&mut d)["parse"].clone();
+    assert_eq!(parse["isParsing"], false);
+    assert_eq!(parse["tab"], "settings");
+    assert_eq!(parse["result"], Value::Null);
+    // A changed settings set composes the changed request (the changes
+    // ride the Settings tab before the next start).
+    d.set_parse_admin(true);
+    tap_parse_control(&mut d, "layout-select");
+    let select = parse_control(&mut d, "layout-select");
+    d.tap(
+        select.0 + select.2 / 2.0,
+        select.1 + select.3 + 10.0 + 6.0 + 5.0 * 29.0 + 14.0,
+    );
+    tap_parse_control(&mut d, "switch-ocr");
+    assert_eq!(tap_parse_control(&mut d, "start-parse"), "parse-start:2");
+    let options = state(&mut d)["parse"]["parseRequest"]["options"].clone();
+    assert_eq!(options["_experimental_options"]["layout_model"], "docling");
+    assert_eq!(options["_experimental_options"]["ocr_guided_vision"], true);
+}
+
+#[test]
+fn the_examples_cards_publish_their_load_intent() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    assert_eq!(
+        tap_parse_control(&mut d, "try-example-0"),
+        "parse-example-load:oil-gas-texas"
+    );
+    let example = state(&mut d)["parse"]["parseExample"].clone();
+    assert_eq!(example["exampleId"], "oil-gas-texas");
+    assert_eq!(example["seq"], 1);
+    // The card body carries the same action (React's card onClick).
+    assert_eq!(
+        tap_parse_control(&mut d, "example-card-1"),
+        "parse-example-load:scientific-paper"
+    );
+}
+
+#[test]
+fn the_api_access_button_paints_its_toast_and_a_tap_clears_it() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    assert_eq!(
+        tap_parse_control(&mut d, "api-access"),
+        "parse-api-access-info"
+    );
+    // The toast publishes React's exact copy.
+    // (The toast's paint rides the composed frame; the observable here is
+    // the button's action + the toast's clear rule.)
+    let (lx, ly, _lw, _lh) = parse_control(&mut d, "upload-zone");
+    d.tap(lx + 5.0, ly + 5.0);
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "parse-upload-intent",
+        "a later tap acts AND the toast is gone"
+    );
+}
+
+#[test]
+fn the_docs_button_publishes_the_docs_link() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    assert_eq!(tap_parse_control(&mut d, "docs"), "parse-docs-open");
+    assert_eq!(
+        state(&mut d)["selection"]["parse-docs-open"],
+        "https://docs.nomic.ai/api/parse"
+    );
+}
+
+#[test]
+fn the_document_clear_resets_the_page() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    assert_eq!(
+        tap_parse_control(&mut d, "remove-document"),
+        "parse-document-clear"
+    );
+    let parse = state(&mut d)["parse"].clone();
+    assert_eq!(parse["fileVersionId"], Value::Null);
+    assert_eq!(parse["fileName"], Value::Null);
+    assert_eq!(parse["tab"], "settings");
+    assert_eq!(parse["result"], Value::Null);
+    // The examples strip returns (React's own rule: no document, no
+    // result → the strip paints).
+    let texts = composed_texts(&mut d);
+    assert!(texts.iter().any(|t| t == "Explore existing examples"));
+}
+
+// ── Parse parity: the result adoption (the bridge's SSE payloads) ───────────
+
+fn parse_result_envelope() -> String {
+    // The SSE result event's data shape: {chunks: [...]} — the API
+    // chunks carry type/content/bbox/confidence/summary; blocks without
+    // a bbox drop (React's convertApiChunksToParseResult filter).
+    r#"{
+        "chunks": [
+            {
+                "content": "Page one",
+                "blocks": [
+                    {"type": "Title", "content": "Quarterly Report", "bbox": {"left": 10, "top": 20, "width": 300, "height": 40, "page": 1}, "confidence": 0.95},
+                    {"type": "Text", "content": "Body text without a box", "confidence": 0.9},
+                    {"type": "Section Header", "content": "Findings", "bbox": {"left": 10, "top": 80, "width": 200, "height": 30, "page": 1}, "confidence": 0.8, "summary": "A summary line"}
+                ]
+            },
+            {
+                "content": "Page two",
+                "blocks": [
+                    {"type": "Table", "content": "<table><tr><th>A</th></tr></table>", "bbox": {"left": 5, "top": 10, "width": 400, "height": 120, "page": 2}, "confidence": null}
+                ]
+            }
+        ]
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_parse_result_adopts_with_the_no_bbox_filter_and_finishes_the_run() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    tap_parse_control(&mut d, "start-parse");
+    assert_eq!(state(&mut d)["parse"]["isParsing"], true);
+    let adopted = d
+        .apply_parse_result_native(&parse_result_envelope(), 4200.0)
+        .expect("the result adopts");
+    assert_eq!(adopted, 2, "the chunks adopt");
+    let parse = state(&mut d)["parse"].clone();
+    assert_eq!(parse["isParsing"], false, "the run finished");
+    assert_eq!(
+        parse["elapsedMs"], 4200.0,
+        "the bridge carries the measured elapsed"
+    );
+    let result = parse["result"].clone();
+    assert_eq!(result["chunks"].as_array().unwrap().len(), 2);
+    let first_blocks = result["chunks"][0]["blocks"].as_array().unwrap();
+    assert_eq!(
+        first_blocks.len(),
+        2,
+        "the block without a bbox drops (React's filter rule)"
+    );
+    assert_eq!(first_blocks[0]["type"], "Title");
+    assert_eq!(first_blocks[0]["bbox"]["page"], 1);
+    assert_eq!(first_blocks[0]["confidence"], 0.95);
+    assert_eq!(first_blocks[1]["summary"], "A summary line");
+    // The published result is the painted truth (the ui_state result
+    // mirrors the adoption).
+    assert_eq!(parse["result"], result);
+}
+
+#[test]
+fn the_parse_result_rejects_malformed_envelopes_and_keeps_the_state() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    assert!(d.apply_parse_result_native("not json", 0.0).is_err());
+    assert!(d
+        .apply_parse_result_native("{\"chunks\": \"nope\"}", 0.0)
+        .is_err());
+    assert_eq!(state(&mut d)["parse"]["result"], Value::Null);
+    // The stream-ended-without-result error path: React's Error surfaces
+    // through the toast lane (the bridge's catch); the state keeps the
+    // run's shape until the bridge's failure adopt lands.
+    assert_eq!(
+        state(&mut d)["parse"]["isParsing"],
+        false,
+        "the adoption attempt ended the run"
+    );
+}
+
+#[test]
+fn an_empty_result_rejects_like_react() {
+    // React's startParse throws "No chunks returned from parse" when the
+    // stream carries no chunks; the shell's adopt rejects the same way.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    assert!(d
+        .apply_parse_result_native("{\"chunks\": []}", 0.0)
+        .is_err());
+    assert_eq!(state(&mut d)["parse"]["result"], Value::Null);
+}
+
+#[test]
+fn the_uploading_state_swaps_the_drop_zone_copy() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    assert!(d.set_parse_uploading(true), "the uploading state sets");
+    let texts = composed_texts(&mut d);
+    assert!(
+        texts.iter().any(|t| t == "Uploading..."),
+        "React's uploading copy paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Please wait while your file is uploaded"),
+        "the uploading sub-copy paints"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "Drop a file here, or click to browse"),
+        "the idle copy yields while the upload runs"
+    );
+    d.set_parse_uploading(false);
+    let texts = composed_texts(&mut d);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Drop a file here, or click to browse"),
+        "the idle copy returns when the upload ends"
+    );
+}
+
+#[test]
+fn a_failed_upload_clears_the_uploading_state_and_keeps_the_zone() {
+    // The bridge's catch: the uploading state clears; the drop zone
+    // stays (the same surface the retry rides).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.set_parse_uploading(true);
+    d.set_parse_uploading(false);
+    let texts = composed_texts(&mut d);
+    assert!(texts
+        .iter()
+        .any(|t| t == "Drop a file here, or click to browse"));
+}
+
+#[test]
+fn an_example_load_publishes_its_arrival_shape() {
+    // React's handleExampleLoaded: the example's document + the
+    // precomputed result land together; the example flag stands, the
+    // Result tab opens, the clock reads 0 (the precomputed result needs
+    // no parse run).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-example-1", "vision-transformers.pdf");
+    let adopted = d
+        .apply_parse_result_native(&parse_result_envelope(), 0.0)
+        .expect("the precomputed result adopts");
+    assert_eq!(adopted, 2);
+    d.mark_parse_from_example();
+    let parse = state(&mut d)["parse"].clone();
+    assert_eq!(parse["isFromExample"], true);
+    assert_eq!(
+        parse["elapsedMs"], 0.0,
+        "the precomputed result's clock reads 0"
+    );
+}
+
+#[test]
+fn the_parse_toast_publishes_and_clears() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.set_parse_toast(
+        "success".to_string(),
+        "Upload successful".to_string(),
+        "doc.pdf has been uploaded".to_string(),
+    );
+    let parse = state(&mut d)["parse"].clone();
+    assert_eq!(parse["toast"]["kind"], "success");
+    assert_eq!(parse["toast"]["title"], "Upload successful");
+    assert_eq!(parse["toast"]["description"], "doc.pdf has been uploaded");
+    // The toast paints React's copy.
+    let texts = composed_texts(&mut d);
+    assert!(texts.iter().any(|t| t == "Upload successful"));
+    assert!(texts.iter().any(|t| t == "doc.pdf has been uploaded"));
+    // The error kind paints in the destructive accent (the lane's shape).
+    d.set_parse_toast(
+        "error".to_string(),
+        "Parse failed".to_string(),
+        "the service error".to_string(),
+    );
+    let parse = state(&mut d)["parse"].clone();
+    assert_eq!(parse["toast"]["kind"], "error");
+    // An unknown kind degrades to the info accent, never a panic.
+    d.set_parse_toast("weird".to_string(), "t".to_string(), "d".to_string());
+    assert_eq!(state(&mut d)["parse"]["toast"]["kind"], "info");
+}
+
+#[test]
+fn a_failed_parse_run_ends_the_run_with_reacts_error_toast() {
+    // React's catch: toast.error('Parse failed', {description: message});
+    // the parsing state ends. The aborted run surfaces nothing (React's
+    // AbortError swallow — the stop already reset the state).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    tap_parse_control(&mut d, "start-parse");
+    d.parse_run_failed("Failed to fetch chunks".to_string());
+    let parse = state(&mut d)["parse"].clone();
+    assert_eq!(parse["isParsing"], false);
+    assert_eq!(parse["result"], Value::Null);
+    assert_eq!(parse["toast"]["kind"], "error");
+    assert_eq!(parse["toast"]["title"], "Parse failed");
+    assert_eq!(parse["toast"]["description"], "Failed to fetch chunks");
+}
+
+#[test]
+fn an_example_arrival_opens_the_result_tab() {
+    // React's handleExampleLoaded: setActiveTab('result') — the example
+    // flow lands on the Result tab with its precomputed content.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-example-1", "vision-transformers.pdf");
+    d.mark_parse_from_example();
+    assert_eq!(state(&mut d)["parse"]["tab"], "result");
+}
+
+#[test]
+fn the_parse_content_panes_scroll_like_react() {
+    // React's overflow-auto regions scroll with the wheel — and only
+    // when the content overflows: a short pane's wheel is a no-op (the
+    // browser's own rule React inherits).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    // The non-admin stack fits the pane: no overflow, no scroll.
+    assert_eq!(
+        d.scroll_parse_native(120.0),
+        0,
+        "a fitting pane never scrolls"
+    );
+    // The admin stack (the Internal Options card + the JSON panel) is
+    // taller than the pane: the scroll acts and clamps at both ends.
+    d.set_parse_admin(true);
+    assert_eq!(
+        d.scroll_parse_native(40.0),
+        1,
+        "the overflowing pane scrolls"
+    );
+    assert!(
+        state(&mut d)["parse"]["settingsScroll"].as_f64().unwrap() > 0.0,
+        "the settings offset moved"
+    );
+    let moved = state(&mut d)["parse"]["settingsScroll"].as_f64().unwrap();
+    assert_eq!(d.scroll_parse_native(-10000.0), 1);
+    assert_eq!(
+        state(&mut d)["parse"]["settingsScroll"].as_f64().unwrap(),
+        0.0,
+        "the scroll clamps at the top"
+    );
+    assert_eq!(d.scroll_parse_native(10000.0), 1);
+    let maxed = state(&mut d)["parse"]["settingsScroll"].as_f64().unwrap();
+    assert!(
+        maxed > moved,
+        "the scroll reaches the stack's end (the admin stack is taller than the pane)"
+    );
+    // The result pane carries its own offset: no result, no overflow.
+    let (tx, ty) = parse_tab_center(&mut d, "Result");
+    d.tap(tx, ty);
+    assert_eq!(
+        d.scroll_parse_native(80.0),
+        0,
+        "the empty result pane never scrolls"
+    );
+    // An adopted result stacks the chunk cards: the pane overflows and
+    // scrolls; the settings offset persists across the tab switch
+    // (React's panes own their scroll positions independently).
+    // A tall result (many text blocks) overflows the pane and scrolls.
+    let mut tall = String::from("{\"chunks\": [");
+    for index in 0..40 {
+        if index > 0 {
+            tall.push(',');
+        }
+        tall.push_str(&format!(
+            "{{\"content\": \"row {index}\", \"blocks\": [{{\"type\": \"Text\", \"content\": \"row {index} text\", \"bbox\": {{\"left\": 0, \"top\": 0, \"width\": 10, \"height\": 10, \"page\": 1}}, \"confidence\": 0.9}}]}}"
+        ));
+    }
+    tall.push_str("]}");
+    d.apply_parse_result_native(&tall, 4200.0)
+        .expect("the result adopts");
+    assert_eq!(d.scroll_parse_native(80.0), 1, "the result pane scrolls");
+    assert_eq!(
+        state(&mut d)["parse"]["resultsScroll"].as_f64().unwrap(),
+        80.0,
+        "the result pane's offset moves"
+    );
+    assert_eq!(
+        state(&mut d)["parse"]["settingsScroll"].as_f64().unwrap(),
+        maxed,
+        "the settings offset persists across the tab switch"
+    );
+    assert_eq!(d.scroll_parse_native(-80.0), 1);
+    assert_eq!(
+        state(&mut d)["parse"]["resultsScroll"].as_f64().unwrap(),
+        0.0
+    );
+}
+
+#[test]
+fn dump_parse_proof_scenes() {
+    use std::env;
+    let out_dir = match env::var("PARSE_PROOF_DIR") {
+        Ok(dir) => dir,
+        Err(_) => return,
+    };
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // State A: the empty tool (the drop zone + the examples strip).
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    let composed_a = d.compose(representative_desktop_base()).unwrap();
+    std::fs::write(format!("{out_dir}/parse-empty.json"), composed_a).unwrap();
+    // State B: a loaded document + the settings (admin).
+    d.apply_parse_document_native("fv-proof", "Quarterly Report.pdf");
+    d.set_parse_admin(true);
+    let composed_b = d.compose(representative_desktop_base()).unwrap();
+    std::fs::write(format!("{out_dir}/parse-settings.json"), composed_b).unwrap();
+    // State C: the result (the adopted chunks, the ui view).
+    let result = r#"{"chunks":[
+        {"content":"Page one","blocks":[
+            {"type":"Title","content":"Quarterly Report","bbox":{"left":10,"top":20,"width":300,"height":40,"page":1},"confidence":0.98},
+            {"type":"Section Header","content":"Findings","bbox":{"left":10,"top":80,"width":200,"height":30,"page":1},"confidence":0.91,"summary":"Q3 performance summary"},
+            {"type":"Text","content":"Revenue grew 14% quarter over quarter, driven by the platform segment and improved retention across enterprise accounts.","bbox":{"left":10,"top":120,"width":620,"height":90,"page":1},"confidence":0.97},
+            {"type":"List Item","content":"Platform revenue up 18% with record net retention","bbox":{"left":10,"top":220,"width":600,"height":30,"page":1},"confidence":0.93},
+            {"type":"List Item","content":"Enterprise accounts expanded in 11 of 14 tracked regions","bbox":{"left":10,"top":250,"width":600,"height":30,"page":1},"confidence":0.92},
+            {"type":"Table","content":"<table><tr><th>Segment</th><th>Revenue</th><th>Change</th></tr><tr><td>Platform</td><td>$4.2M</td><td>+18%</td></tr><tr><td>Services</td><td>$1.1M</td><td>+3%</td></tr></table>","bbox":{"left":10,"top":290,"width":620,"height":120,"page":1},"confidence":null,"summary":"Revenue by segment"},
+            {"type":"Figure","content":"Chart 3 — quarterly revenue trend","bbox":{"left":10,"top":420,"width":620,"height":200,"page":1},"confidence":0.88,"summary":"Figure 1: Revenue trend"}
+        ]},
+        {"content":"Page two","blocks":[
+            {"type":"Section Header","content":"Outlook","bbox":{"left":10,"top":20,"width":200,"height":30,"page":2},"confidence":0.9},
+            {"type":"Text","content":"The pipeline supports the full-year target; hiring continues in the platform group.","bbox":{"left":10,"top":60,"width":620,"height":60,"page":2},"confidence":0.95}
+        ]}
+    ]}"#;
+    d.apply_parse_result_native(result, 4200.0).unwrap();
+    // The Result tab opens (the parse ran; React's flow).
+    if let Some(rect) = d.parse_tab_rect("Result".to_string()) {
+        d.tap(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    }
+    let composed_c = d.compose(representative_desktop_base()).unwrap();
+    std::fs::write(format!("{out_dir}/parse-result.json"), composed_c).unwrap();
+    // State D: the viewer (the document's rendered pages, the bbox
+    // washes, and a selected block) — the bridge's pages answer binds
+    // the rasters and a viewer block tap selects it (the stronger
+    // wash + border).
+    d.apply_parse_pages_native("fv-proof", &parse_pages_envelope())
+        .expect("the pages adopt");
+    d.bind_parse_page_raster_native("fv-proof", 1.0, "asset-1", 612.0, 792.0, 72.0)
+        .expect("the raster binds");
+    d.bind_parse_page_raster_native("fv-proof", 2.0, "asset-2", 612.0, 792.0, 72.0)
+        .expect("the raster binds");
+    let (vx, vy, vw, vh) = parse_control(&mut d, "viewer-block-0-0");
+    d.tap(vx + vw / 2.0, vy + vh / 2.0);
+    let composed_d = d.compose(representative_desktop_base()).unwrap();
+    std::fs::write(format!("{out_dir}/parse-viewer.json"), composed_d).unwrap();
+}
+
+// ── Parse slice 7: the left panel's viewer ──────────────────────────────────
+// React's ParseViewer mounts with the document (fileVersionId + fileName):
+// the document's pages render with one bbox annotation per result block,
+// colored by the block's type; a block tap selects it and scrolls the
+// results list to it; a results-block tap selects it and the viewer moves
+// to the block's page (React's focus/focusTrigger zoom). The pages ride
+// the pdf lane's render route (POST /api/files/render-pages) keyed to the
+// parse document's file version id.
+
+fn parse_pages_envelope() -> String {
+    // The render route's envelope: two rendered pages of the parse
+    // document (the statuses are the route's own).
+    r#"{
+        "results": [
+            {"page": 1, "status": "cached", "url": "https://raster.example/1.jpg"},
+            {"page": 2, "status": "rendered", "url": "https://raster.example/2.jpg"}
+        ]
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_parse_document_landing_publishes_the_pages_request() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    assert_eq!(
+        state(&mut d)["parse"]["parsePagesRequest"],
+        Value::Null,
+        "no request before a document"
+    );
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    let request = state(&mut d)["parse"]["parsePagesRequest"].clone();
+    assert_eq!(
+        request["fileVersionId"], "fv-doc-1",
+        "the request keys the loaded document's version"
+    );
+    let seq = request["seq"]
+        .as_u64()
+        .expect("the one-shot carries its seq");
+    // React's handleFileUploaded runs on every upload — each document
+    // state set republishes (a fresh upload is a fresh file version).
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    let republished = state(&mut d)["parse"]["parsePagesRequest"]["seq"]
+        .as_u64()
+        .expect("the republished request carries its seq");
+    assert!(
+        republished > seq,
+        "every document adopt republishes with a fresh seq"
+    );
+    // Leaving the surface clears it (the page's remount rule).
+    tap_menu_option(&mut d, "home-pill", "Home");
+    assert_eq!(
+        state(&mut d)["parse"]["parsePagesRequest"],
+        Value::Null,
+        "the leave clears the pending request"
+    );
+}
+
+#[test]
+fn the_parse_viewer_pages_adopt_with_the_version_guard() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    assert!(
+        d.apply_parse_pages_native("fv-doc-1", &parse_pages_envelope())
+            .is_err(),
+        "pages arrived with no loaded parse document"
+    );
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    let adopted = d
+        .apply_parse_pages_native("fv-doc-1", &parse_pages_envelope())
+        .expect("the window's rows adopt");
+    assert_eq!(adopted, 2, "both rendered pages adopt");
+    let pages = state(&mut d)["parse"]["viewer"]["pages"]
+        .as_array()
+        .expect("the viewer publishes its pages")
+        .clone();
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[0]["page"], 1);
+    assert_eq!(pages[0]["rasterDpi"], Value::Null, "no raster is bound yet");
+    assert!(
+        d.apply_parse_pages_native("fv-other", &parse_pages_envelope())
+            .is_err(),
+        "a foreign version's pages reject"
+    );
+    assert_eq!(
+        state(&mut d)["parse"]["viewer"]["pages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "the rejected adopt keeps the loaded pages"
+    );
+    // The pdf lane's rule: a raster belongs to its page until a new
+    // bind replaces it — a re-adopt never blanks a bound page.
+    d.bind_parse_page_raster_native("fv-doc-1", 1.0, "asset-1", 612.0, 792.0, 72.0)
+        .expect("the raster binds");
+    d.apply_parse_pages_native("fv-doc-1", &parse_pages_envelope())
+        .expect("the re-adopt succeeds");
+    assert_eq!(
+        state(&mut d)["parse"]["viewer"]["pages"][0]["rasterDpi"],
+        72.0,
+        "the re-adopt keeps the bound raster"
+    );
+}
+
+#[test]
+fn the_parse_raster_bind_keys_to_the_parse_document() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    assert!(
+        d.bind_parse_page_raster_native("fv-doc-1", 1.0, "asset-1", 612.0, 792.0, 72.0)
+            .is_err(),
+        "a raster bind with no loaded parse document rejects"
+    );
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    assert!(
+        d.bind_parse_page_raster_native("fv-other", 1.0, "asset-1", 612.0, 792.0, 72.0)
+            .is_err(),
+        "a foreign version's raster rejects"
+    );
+    assert!(
+        d.bind_parse_page_raster_native("fv-doc-1", 1.5, "asset-1", 612.0, 792.0, 72.0)
+            .is_err(),
+        "a fractional page number rejects"
+    );
+    assert!(
+        d.bind_parse_page_raster_native("fv-doc-1", 0.0, "asset-1", 612.0, 792.0, 72.0)
+            .is_err(),
+        "a non-1-based page number rejects"
+    );
+    d.apply_parse_pages_native("fv-doc-1", &parse_pages_envelope())
+        .expect("the pages adopt");
+    d.bind_parse_page_raster_native("fv-doc-1", 1.0, "asset-1", 612.0, 792.0, 72.0)
+        .expect("the raster binds");
+    let pages = state(&mut d)["parse"]["viewer"]["pages"]
+        .as_array()
+        .expect("the viewer publishes its pages")
+        .clone();
+    assert_eq!(pages[0]["rasterDpi"], 72.0, "the bind lands on its page");
+    assert_eq!(pages[1]["rasterDpi"], Value::Null, "the other page waits");
+}
+
+#[test]
+fn the_parse_viewer_paints_the_loaded_pages_and_the_bbox_highlights() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    d.apply_parse_pages_native("fv-doc-1", &parse_pages_envelope())
+        .expect("the pages adopt");
+    d.bind_parse_page_raster_native("fv-doc-1", 1.0, "asset-1", 612.0, 792.0, 72.0)
+        .expect("the raster binds");
+    let composed = d.compose(representative_desktop_base()).unwrap();
+    let nodes = composed_nodes(&composed);
+    // The bound raster paints inside the viewer's pane, aspect-fit at
+    // the page's shape (the Letter page's 612x792 raster).
+    let raster = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "asset-1")
+        .unwrap_or_else(|| panic!("the bound raster paints: {composed:?}"));
+    let (rw, rh) = (
+        raster["width"].as_f64().unwrap(),
+        raster["height"].as_f64().unwrap(),
+    );
+    assert!(
+        (rh / rw - 792.0 / 612.0).abs() < 0.01,
+        "the raster aspect-fits its card at the page's shape"
+    );
+    // The document alone paints no bbox highlights (the blocks come
+    // from the result — React's allBlocks).
+    let pre_result_washes = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "rounded_rect" && n["color_rgba"]["a"].as_f64().is_some_and(|a| a < 255.0)
+        })
+        .count();
+    let (rx, ry, rw2, rh2) = parse_control(&mut d, "tab-result");
+    d.tap(rx + rw2 / 2.0, ry + rh2 / 2.0);
+    d.apply_parse_result_native(&parse_result_envelope(), 1200.0)
+        .expect("the result adopts");
+    let composed = d.compose(representative_desktop_base()).unwrap();
+    let nodes = composed_nodes(&composed);
+    // The Title block's highlight rides the Title color (React's
+    // BLOCK_TYPE_RGB: 59,130,246) — its translucent wash paints over
+    // page one inside the viewer's pane.
+    let title_wash = nodes.iter().any(|n| {
+        n["type"] == "rounded_rect"
+            && n["color_rgba"][0] == 59
+            && n["color_rgba"][1] == 130
+            && n["color_rgba"][2] == 246
+            && n["color_rgba"][3].as_f64().is_some_and(|a| a < 255.0)
+    });
+    assert!(
+        title_wash,
+        "the Title block's highlight carries its type color: {composed:?}"
+    );
+    assert!(
+        nodes
+            .iter()
+            .filter(|n| {
+                n["type"] == "rounded_rect"
+                    && n["color_rgba"][3].as_f64().is_some_and(|a| a < 255.0)
+            })
+            .count()
+            > pre_result_washes,
+        "the result's blocks add their bbox highlights"
+    );
+}
+
+#[test]
+fn a_viewer_block_tap_selects_and_scrolls_the_results() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    d.apply_parse_pages_native("fv-doc-1", &parse_pages_envelope())
+        .expect("the pages adopt");
+    // A tall result (the pane overflows) whose blocks spread down the
+    // page one card at distinct bbox tops — each block's highlight is
+    // its own tap target.
+    let mut tall = String::from("{\"chunks\": [");
+    for index in 0..40 {
+        if index > 0 {
+            tall.push(',');
+        }
+        let top = 20 + index * 40;
+        tall.push_str(&format!(
+            "{{\"content\": \"row {index}\", \"blocks\": [{{\"type\": \"Text\", \"content\": \"row {index} text\", \"bbox\": {{\"left\": 10, \"top\": {top}, \"width\": 300, \"height\": 30, \"page\": 1}}, \"confidence\": 0.9}}]}}"
+        ));
+    }
+    tall.push_str("]}");
+    d.apply_parse_result_native(&tall, 1200.0)
+        .expect("the result adopts");
+    // The result opens the Result tab (React's flow); the viewer
+    // publishes its block rects beside the other controls.
+    let (tx, ty, tw, th) = parse_control(&mut d, "tab-result");
+    d.tap(tx + tw / 2.0, ty + th / 2.0);
+    let block = parse_control(&mut d, "viewer-block-0-0");
+    assert!(
+        block.2 > 0.0 && block.3 > 0.0,
+        "the viewer's block rect publishes"
+    );
+    let (rx, ry, rw, rh) = parse_control(&mut d, "result-block-0-0");
+    assert!(rw > 0.0 && rh > 0.0, "the results' block rect publishes");
+    let _ = (rx, ry);
+    // Tapping the viewer's eighth block (a visible highlight, whose
+    // results row sits deep enough that centering moves the pane)
+    // selects it and the results list scrolls so it centers (React's
+    // scrollIntoView center on the block's data-block-id anchor) — the
+    // first chunk's block sits at the pane's top, where centering
+    // clamps to the already-at-top offset.
+    let (vx, vy, vw, vh) = parse_control(&mut d, "viewer-block-7-0");
+    d.tap(vx + vw / 2.0, vy + vh / 2.0);
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "parse-block-select",
+        "the viewer's block tap selects"
+    );
+    let results_scroll = state(&mut d)["parse"]["resultsScroll"].as_f64().unwrap();
+    assert!(
+        results_scroll > 0.0,
+        "the viewer tap scrolled the results to the block"
+    );
+}
+
+#[test]
+fn a_result_block_tap_selects_and_scrolls_the_viewer() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    d.apply_parse_pages_native("fv-doc-1", &parse_pages_envelope())
+        .expect("the pages adopt");
+    d.bind_parse_page_raster_native("fv-doc-1", 1.0, "asset-1", 612.0, 792.0, 72.0)
+        .expect("the raster binds");
+    d.bind_parse_page_raster_native("fv-doc-1", 2.0, "asset-2", 612.0, 792.0, 72.0)
+        .expect("the raster binds");
+    d.apply_parse_result_native(&parse_result_envelope(), 1200.0)
+        .expect("the result adopts");
+    let (tx, ty, tw, th) = parse_control(&mut d, "tab-result");
+    d.tap(tx + tw / 2.0, ty + th / 2.0);
+    // The viewer starts at the top (page one fills the viewport).
+    assert_eq!(state(&mut d)["parse"]["viewer"]["center"], 1);
+    // Page two's block (the Table, chunk 1): tapping it selects and the
+    // viewer moves to the block's page (React's focus zoom analog).
+    let (rx, ry, rw, rh) = parse_control(&mut d, "result-block-1-0");
+    d.tap(rx + rw / 2.0, ry + rh / 2.0);
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "parse-block-select",
+        "the results' block tap selects"
+    );
+    assert!(
+        state(&mut d)["parse"]["viewer"]["center"].as_u64().unwrap() >= 2,
+        "the viewer moved to the selected block's page"
+    );
+}
+
+#[test]
+fn the_parse_viewer_wheel_routes_by_pointer_region() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    d.apply_parse_pages_native("fv-doc-1", &parse_pages_envelope())
+        .expect("the pages adopt");
+    d.bind_parse_page_raster_native("fv-doc-1", 1.0, "asset-1", 612.0, 792.0, 72.0)
+        .expect("the raster binds");
+    d.bind_parse_page_raster_native("fv-doc-1", 2.0, "asset-2", 612.0, 792.0, 72.0)
+        .expect("the raster binds");
+    // The left region's wheel scrolls the viewer (React's Apryse
+    // viewer owns its pane's wheel).
+    let left_x = state(&mut d)["parse"]["viewer"]["region"][0]
+        .as_f64()
+        .expect("the viewer publishes its pane region");
+    let before = state(&mut d)["parse"]["viewer"]["scroll"].as_f64().unwrap();
+    let outcome = d.scroll_parse_at_native(240.0, left_x + 10.0);
+    assert!(outcome > 0, "the viewer's wheel scrolls");
+    let after = state(&mut d)["parse"]["viewer"]["scroll"].as_f64().unwrap();
+    assert!(after > before, "the viewer's offset moved");
+    // The right region's wheel scrolls the active tab's pane (the
+    // settings content here — the admin stack is the tall one, the
+    // non-admin stack fits the pane and its wheel is a no-op).
+    d.set_parse_admin(true);
+    let right_x = parse_control(&mut d, "switch-figure").0;
+    let settings_before = state(&mut d)["parse"]["settingsScroll"].as_f64().unwrap();
+    let outcome = d.scroll_parse_at_native(240.0, right_x);
+    assert!(outcome > 0, "the right region's wheel scrolls the pane");
+    assert!(
+        state(&mut d)["parse"]["settingsScroll"].as_f64().unwrap() > settings_before,
+        "the right region's wheel moved the settings pane"
+    );
+}
