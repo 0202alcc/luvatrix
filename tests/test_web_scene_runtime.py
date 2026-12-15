@@ -2507,3 +2507,51 @@ def test_interactions_glue_routes_the_pdf_edit_context():
     assert re.search(
         r'focus === "composer"[\s\S]{0,120}?"row-rename"[\s\S]{0,120}?"pdf-edit"', glue
     ), "the caret blink includes the pdf-edit focus"
+
+
+# ── Developer parity: the /dev tools landing's bridge gates ─────────────────
+# drive-next's /dev route group (apps/drive-next/src/app/dev/**) is the
+# sysadmin tools surface; the landing renders its stats INLINE (the
+# component's own getStats() prisma counts — no named flight prop, no list
+# action, no API route), so the bridge reads the page's flight scan through
+# the invoker's getDevPageData and feeds the wasm state's
+# apply_dev_page_data (the paint follows; the scan fails closed).
+
+def _dev_bridge_gates():
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js"
+        / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    return bridge, glue
+
+
+def test_data_bridge_carries_the_dev_page_scan_lane():
+    """Developer slice 2: the data bridge exposes the /dev landing's
+    scan lane — a thin caller over the invoker's getDevPageData (the
+    page's own server-rendered state), feeding the wasm state's
+    apply_dev_page_data, and fetching whenever the shell enters the dev
+    screen; soft-degrading when the invoker is absent (grep gate over the
+    shipped source; the behavioral contracts live in the bridge's own
+    wire tests and the wasm state's rust tests)."""
+    bridge, _glue = _dev_bridge_gates()
+    assert (
+        "getDevPageData" in bridge
+    ), "the dev lane dials the invoker's page scan"
+    assert (
+        "apply_dev_page_data" in bridge
+    ), "the scanned landing feeds the wasm state"
+    assert (
+        "export async function fetchDevPageData" in bridge
+    ), "the lane is exported"
+    # The soft-degradation contract: a missing invoker skips, it never throws.
+    assert re.search(
+        r"if\s*\(!actions\?\.getDevPageData\b", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+    # The screen-entry observer: entering the dev screen fetches the
+    # landing (the fresh truth, like the projects/workflows entries).
+    assert re.search(
+        r'screen\s*===\s*"dev"[\s\S]{0,400}?fetchDevPageData', bridge
+    ), "entering the dev screen drives the landing fetch"
