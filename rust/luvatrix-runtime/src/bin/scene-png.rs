@@ -61,11 +61,8 @@ fn parse_args() -> Result<Args, String> {
                 );
             }
             "--font-dir" => {
-                args.font_dirs.push(
-                    raw.next()
-                        .ok_or("--font-dir needs a path")?
-                        .into(),
-                );
+                args.font_dirs
+                    .push(raw.next().ok_or("--font-dir needs a path")?.into());
             }
             other => return Err(format!("unknown argument {other:?}")),
         }
@@ -113,7 +110,11 @@ fn crc32(tag: &[u8], data: &[u8]) -> u32 {
     for (i, entry) in table.iter_mut().enumerate() {
         let mut c = i as u32;
         for _ in 0..8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
         }
         *entry = c;
     }
