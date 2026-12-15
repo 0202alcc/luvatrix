@@ -2139,3 +2139,301 @@ def test_search_request_carries_the_resolved_integration_id():
         r'if \(request\.integrationId\) params\.append\("integrationId", request\.integrationId\);',
         bridge,
     ), "React's append semantics for the resolved id"
+
+def test_data_bridge_carries_the_pdf_render_pages_lane():
+    """PDF viewer phase 3 (Lane A): the data bridge exposes the
+    render-pages lane — resolve the document through the file-info lane
+    (``GET /api/file-info?fileId=…``, the version id + page count the
+    render route keys on), then render the first page window through
+    ``POST /api/files/render-pages`` (the drive-next render route, #11357
+    — a plain same-origin API route, no server action), feeding the wasm
+    state's apply_file_info and apply_render_pages; soft-degrading
+    without throwing, and riding the shared reAuth on a 401 (grep gate
+    over the shipped source; the behavioral contracts live in the wasm
+    state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "export async function fetchPdfPages" in bridge
+    ), "the render-pages lane is exported"
+    assert (
+        "/api/file-info?" in bridge
+    ), "the document resolves through the file-info lane (the route keys on its version id)"
+    assert (
+        "/api/files/render-pages" in bridge
+    ), "the pages render through the drive-next render route"
+    assert (
+        "apply_file_info" in bridge
+    ), "the resolved document feeds the wasm state first"
+    assert (
+        "apply_render_pages" in bridge
+    ), "the render results feed the wasm state second"
+    # The route's per-call page cap (max 20): the window stays inside it.
+    assert re.search(
+        r"PDF_PAGE_WINDOW\s*=\s*20", bridge
+    ), "the first page window respects the route's 20-page cap"
+    # The 401 contract: an expired session bounces through /login, the
+    # same reAuth every data lane rides.
+    assert re.search(
+        r"export async function fetchPdfPages[\s\S]{0,2500}?reAuth\(\)", bridge
+    ), "the lane rides the shared reAuth on a 401"
+
+
+def test_glue_opens_the_full_react_viewer_for_the_pdf_link():
+    """PDF viewer phase 3 (Lane A): the full React viewer is NOT rebuilt —
+    the shell links out. The core-use observer watches the
+    ``pdf-open-full`` selection the pages screen's link affordance
+    publishes and opens the document's drive-next viewer page
+    (``/drive/<fileId>``) in a NEW TAB (the React app's own new-tab rule
+    for viewer-adjacent surfaces), so the shell's session keeps running
+    behind it (grep gate over the shipped source; the tap that publishes
+    the selection is pinned by the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        'selection?.["pdf-open-full"]' in bridge
+    ), "the observer watches the link affordance's selection"
+    assert re.search(
+        r"pdf-open-full[\s\S]{0,400}?/drive/", bridge
+    ), "the link opens the document's drive-next viewer page"
+    assert re.search(
+        r'open\(\s*`/drive/\$\{encodeURIComponent\(', bridge
+    ), "the fileId rides the URL encoded"
+    assert '"_blank"' in bridge and '"noopener"' in bridge, (
+        "a new tab with noopener: the React viewer opens beside the shell, "
+        "never replacing it"
+    )
+
+
+def test_scene_runtime_glue_decodes_fetched_image_bytes():
+    """PDF phase 3 (Lane A): a decode-only helper exists beside the
+    fetch+decode one — the raster lane's bytes arrive cross-origin (the
+    presigned render urls, loaded the same way the React app loads
+    them), and the glue's own fetch lane stays same-origin by design
+    (assertSameOrigin). The fetch+decode helper delegates to it so the
+    decode path is shared (grep gate over the shipped glue)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-scene-runtime.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "export async function decodeImageBytesRgba" in glue
+    ), "the decode-only helper is exported"
+    assert re.search(
+        r"export async function fetchImageAssetRgba[\s\S]{0,600}?decodeImageBytesRgba", glue
+    ), "the fetch+decode helper delegates its decode to the shared helper"
+
+
+def test_rust_boot_exposes_the_runtime_raster_seam_to_the_data_bridge():
+    """PDF phase 3 (Lane A): the boot hands the data bridge a
+    runtime-asset seam — insertImageAsset(bytes, id) decodes the bridge
+    -fetched raster bytes and inserts the asset into the runtime's asset
+    table under the DETERMINISTIC synthetic id, then registers the id
+    with the wire prep's loaded set so the composed image node passes
+    through instead of dropping (grep gate over the shipped boot)."""
+    boot = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-rust-boot.js"
+    ).read_text(encoding="utf-8")
+    assert "insertImageAsset" in boot, "the seam exists in the boot"
+    assert (
+        "decodeImageBytesRgba" in boot
+    ), "the decode rides the runtime glue's shared helper"
+    assert "insert_asset" in boot, "the asset joins the runtime's table"
+    assert re.search(
+        r"loadedAssets\.set\(\s*id,", boot
+    ), "the synthetic id joins the wire prep's loaded set"
+    assert re.search(
+        r"attachNomicData\(\{[\s\S]{0,300}?insertImageAsset", boot
+    ), "the seam rides into the data bridge"
+
+
+def test_data_bridge_binds_the_pdf_page_rasters():
+    """PDF phase 3 (Lane A): the bridge binds each rendered page's
+    raster — it fetches the route's presigned url itself (credentials
+    omitted: the url's own signature authenticates), hands the bytes to
+    the boot's asset seam under a deterministic per-(version, page, dpi)
+    id, and binds the decoded raster to its page; a failed raster leaves
+    the placeholder card, and a boot without the seam degrades soft
+    (grep gate over the shipped source; the bind's behavioral contracts
+    live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert "bind_page_raster" in bridge, "the decoded raster binds to its page"
+    assert re.search(
+        r"pdf-\$\{versionId\}-\$\{page\}", bridge
+    ), "the raster id is deterministic per (version, page, dpi)"
+    assert re.search(
+        r'await fetch\(\s*url,\s*\{\s*credentials: "omit"\s*\}\s*\)', bridge
+    ), "the presigned url fetch carries no credentials (the signature authenticates)"
+    assert re.search(
+        r"insertImageAsset\([\s\S]{0,300}?bind_page_raster", bridge
+    ), "the asset inserts before the bind"
+    assert (
+        "pdfRasterFailures" in bridge
+    ), "a failed raster counts and leaves the placeholder card"
+    assert (
+        "typeof insertImageAsset" in bridge
+    ), "a boot without the seam degrades soft (placeholders stay)"
+
+
+def test_glue_fetches_the_pdf_producer_request():
+    """PDF phase 3 (Lane A): the Drive file row's tap dispatches
+    request_pdf(fileId) — the pages panel's producer contract. The
+    core-use observer watches the published ``pdfRequest`` ({fileId,
+    seq}) keyed on fileId:seq — a re-tap of the same file bumps the seq,
+    so a repeat re-fetches after a Close (a bare selection value could
+    not distinguish it) — and calls the bridge's fetchPdfPages with the
+    raster seam threaded through; the panel opens when the document's
+    data lands (the data-driven open)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert "state.pdfRequest" in bridge, "the observer watches the producer's request"
+    assert re.search(
+        r"pdfRequest[\s\S]{0,500}?fetchPdfPages", bridge
+    ), "the observed request drives the render-pages lane"
+    assert re.search(
+        r"`\$\{pdfRequest\.fileId\}:\$\{pdfRequest\.seq\}`", bridge
+    ), "the dedup keys on fileId:seq so a re-tap retriggers"
+    assert re.search(
+        r"fetchPdfPages\([\s\S]{0,200}?insertImageAsset", bridge
+    ), "the raster seam rides into the fetch"
+
+
+def test_interactions_glue_maps_wheel_to_the_pdf_scroll():
+    """PDF phase 3 (Lane A): React's viewer scrolls the document with
+    the wheel; the shell's canvas owns that gesture — the interactions
+    glue listens for wheel events, gated on the open pdf pane, converts
+    the CSS-pixel delta to frame space (the fitted canvas transform) and
+    dispatches scroll_pdf, re-presenting only on a real move (grep gate
+    over the shipped glue; the scroll's behavioral contracts live in the
+    wasm state's rust tests)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r'addEventListener\(\s*"wheel"', glue
+    ), "the canvas owns the wheel gesture"
+    assert re.search(
+        r'addEventListener\(\s*"wheel"[\s\S]{0,600}?scroll_pdf', glue
+    ), "the wheel dispatches the pane's scroll"
+    assert re.search(
+        r"wheel[\s\S]{0,400}?pdf\?\.open", glue
+    ), "the wheel only scrolls the open pdf pane"
+    assert re.search(
+        r"wheel[\s\S]{0,700}?passive: false", glue
+    ), "the wheel listener prevents the page's own scroll (passive: false)"
+    assert re.search(
+        r"deltaY[\s\S]{0,300}?scale", glue
+    ), "the CSS-pixel delta converts to frame space via the canvas scale"
+
+
+def test_interactions_glue_pans_the_pdf_pane_by_drag():
+    """PDF phase 3 (Lane A): React's viewer pans the document by DRAG
+    (the Pan affordance's actual behavior); the shell's canvas owns the
+    gesture — a pointer that moves past the tap threshold while the pdf
+    pane is open pans the stack (both axes) instead of tapping, and the
+    release dispatches nothing (a drag is not a tap) (grep gate over the
+    shipped glue; the scroll contracts live in the wasm state's rust
+    tests)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"pointermove[\s\S]{0,600}?pdf\?\.open", glue
+    ), "the drag pans only while the pdf pane is open"
+    assert re.search(
+        r"pointermove[\s\S]{0,1400}?scroll_pdf\(", glue
+    ), "the drag pans the stack's axes"
+    assert re.search(
+        r"scroll_pdf_x\([\s\S]{0,300}?scroll_pdf\(", glue
+    ), "the drag pans horizontally before scrolling vertically"
+    assert re.search(
+        r"dragged[\s\S]{0,700}?dispatchTap", glue
+    ), "a drag's release never double-dispatches as a tap"
+
+
+def test_data_bridge_fetches_the_pdf_windows_as_the_reader_approaches():
+    """PDF phase 3 (Lane A): React lazy-renders pages as the reader moves
+    and re-renders at the zoom's sharpness. The bridge's shared
+    renderPdfWindow helper (adopt + raster binds + present) serves both
+    the first window (72dpi) and the ensure lane: keep the reader's
+    window ([current-2, current+3], capped by the document) rasterized
+    at the CURRENT zoom's dpi (clamped to the route's 36–300), fetching
+    only pages whose raster is missing at that sharpness (the route's
+    per-dpi cache keys make re-zooms cheap). The observer triggers when
+    the zoom, the current page, or a deferred step's target changed,
+    deduped per (version, dpi, center) so the 200ms interval never
+    double-fetches; a FAILED ensure does not auto-retry (the pending key
+    stays until its inputs change — the honest no-retry-storm rule).
+    Once the window lands, a pending deferred step completes: the glue
+    jumps to its target through pdf_go_to_page (grep gate over the
+    shipped source; the behavioral contracts live in the wasm state's
+    rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "async function renderPdfWindow" in bridge
+    ), "the shared window-render helper exists (first window + ensure)"
+    assert re.search(
+        r"renderPdfWindow\([\s\S]{0,3500}?apply_render_pages", bridge
+    ), "the window rides the same adopt + bind + present flow"
+    assert (
+        "async function ensurePdfPages" in bridge
+    ), "the lazy-render ensure lane exists"
+    assert re.search(
+        r"ensurePdfPages\([\s\S]{0,2500}?row\?\.raster", bridge
+    ), "the ensure fetches only pages missing at the current dpi"
+    assert re.search(
+        r"center - 2[\s\S]{0,200}?center \+ 3", bridge
+    ), "the reader's window leads by three pages ahead and two behind"
+    assert re.search(
+        r"Math\.min\(Math\.max\(Math\.round\(72 \* zoom\), 36\), 300\)", bridge
+    ), "the zoom's dpi clamps to the route's 36–300 bounds"
+    assert (
+        "pdfPagePending" in bridge
+    ), "a deferred step's target rides to the window's completion"
+    assert re.search(
+        r"pdf_go_to_page\([\s\S]{0,300}?presentComposed", bridge
+    ), "a pending deferred step completes once its window lands"
+    # The zoom changes re-render at the new dpi: the observer's dedup key
+    # carries the dpi (the raster binds know the dpi they rendered at).
+    assert re.search(
+        r"ensureKey = `\$\{pdf\.fileVersionId\}:\$\{dpi\}:\$\{center\}`", bridge
+    ), "the dedup keys on (version, dpi, center)"
+
+
+def test_interactions_glue_routes_the_pdf_edit_context():
+    """PDF phase 3 (Lane A): the pdf fields' edit context is the house
+    input pattern (the tags lane's Option A): the glue seeds the hidden
+    input from the published pdfEdit draft and SELECTS it (the React
+    onFocus swap + select — typing replaces); Escape routes to
+    cancel_pdf_edit and the blur routes to commit_pdf_edit (the React
+    useDraftInput contract: blur commits a changed draft, Escape
+    cancels); the caret blink includes the pdf-edit focus (grep gate
+    over the shipped glue; the edit contracts live in the wasm state's
+    rust tests)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r'focus === "pdf-edit"[\s\S]{0,400}?input\.focus', glue
+    ), "the pdf-edit focus takes the hidden input"
+    assert re.search(
+        r'focus === "pdf-edit"[\s\S]{0,600}?input\.select\(\)', glue
+    ), "the seed selects (typing replaces, the React onFocus swap)"
+    assert re.search(
+        r'input\.value = state\.pdfEdit\?\.draft', glue
+    ), "the input seeds from the published draft"
+    assert re.search(
+        r'focus === "pdf-edit"[\s\S]{0,300}?cancel_pdf_edit', glue
+    ), "Escape routes to the edit's cancel"
+    assert re.search(
+        r'focus === "pdf-edit"[\s\S]{0,300}?commit_pdf_edit', glue
+    ), "the blur routes to the edit's commit (the React contract)"
+    assert re.search(
+        r'focus === "composer"[\s\S]{0,120}?"row-rename"[\s\S]{0,120}?"pdf-edit"', glue
+    ), "the caret blink includes the pdf-edit focus"

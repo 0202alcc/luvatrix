@@ -148,6 +148,13 @@ export function attachAppInteractions(env) {
       } else if (state.focus === "search-dialog") {
         // Round 17: the search dialog's input takes the keyboard
         // (React's autoFocus).
+      } else if (state.focus === "pdf-edit") {
+        // PDF phase 3 (Lane A): the pdf fields' edit context (the house
+        // input pattern) takes the keyboard, seeded from the published
+        // draft and SELECTED — typing replaces, the React onFocus swap.
+        input.focus({ preventScroll: true });
+        input.value = state.pdfEdit?.draft || "";
+        input.select();
         input.focus({ preventScroll: true });
         input.value = state.searchDialog?.query || "";
       } else if (state.searchPage?.barOpen) {
@@ -182,6 +189,12 @@ export function attachAppInteractions(env) {
   // desktop mice. The Rust layer owns what opens (it fails closed where
   // no row renders — the plain tap path is untouched).
   let press = null;
+  // PDF phase 3 (Lane A): the open pane's DRAG pan — React's viewer pans
+  // the document by dragging (the Pan affordance's actual behavior). A
+  // pointer that moves past the tap-drift threshold while the pane is
+  // open pans the stack (both axes, the content following the pointer);
+  // the release dispatches nothing — a drag is not a tap.
+  let pdfDrag = null;
   canvas.addEventListener("pointerdown", (event) => {
     // Only the primary button taps or long-presses — the right button
     // owns the contextmenu path below, and its pointerup must never
@@ -191,11 +204,42 @@ export function attachAppInteractions(env) {
       return;
     }
     press = { t: Date.now(), x: event.clientX, y: event.clientY };
+    const state = globalThis[STATE_KEY];
+    if (state?.pdf?.open) {
+      pdfDrag = { x: event.clientX, y: event.clientY, dragged: false };
+    }
+  });
+  canvas.addEventListener("pointermove", (event) => {
+    if (pdfDrag === null) return;
+    const state = globalThis[STATE_KEY];
+    if (!state?.pdf?.open) {
+      pdfDrag = null;
+      return;
+    }
+    const rect = canvas.getBoundingClientRect();
+    const scale = rect.width / state.geometry.frame.width;
+    const dx = (event.clientX - pdfDrag.x) / scale;
+    const dy = (event.clientY - pdfDrag.y) / scale;
+    if (dx === 0 && dy === 0) return;
+    pdfDrag = { x: event.clientX, y: event.clientY, dragged: true };
+    // The content follows the pointer: the scroll offsets move opposite
+    // the pointer's travel.
+    interactions.scroll_pdf_x(-dx);
+    interactions.scroll_pdf(-dy);
+    globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+    presentComposed();
   });
   canvas.addEventListener("pointerup", (event) => {
     if (event.button !== 0) return;
     const p = press;
     press = null;
+    const drag = pdfDrag;
+    pdfDrag = null;
+    if (drag?.dragged) {
+      // A drag's release dispatches nothing (a drag is not a tap).
+      event.preventDefault();
+      return;
+    }
     if (p) {
       const held = Date.now() - p.t;
       const drift = Math.hypot(event.clientX - p.x, event.clientY - p.y);
@@ -248,6 +292,32 @@ export function attachAppInteractions(env) {
   canvas.addEventListener("touchend", (event) => event.preventDefault(), {
     passive: false,
   });
+
+  // PDF phase 3 (Lane A): the open pane's wheel scroll — React's viewer
+  // scrolls the document with the wheel; the shell's canvas owns that
+  // gesture. Gated on the open pdf pane; the CSS-pixel deltas convert
+  // to frame space via the fitted canvas transform (deltaY scrolls the
+  // stack; deltaX pans a zoomed card); only real moves re-present.
+  canvas.addEventListener(
+    "wheel",
+    (event) => {
+      const state = globalThis[STATE_KEY];
+      if (!state?.pdf?.open) return;
+      event.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const frameWidth = state.geometry.frame.width;
+      const scale = rect.width / frameWidth;
+      const deltaY = event.deltaY / scale;
+      const deltaX = event.deltaX / scale;
+      const outcome = interactions.scroll_pdf(deltaY);
+      if (deltaX !== 0) interactions.scroll_pdf_x(deltaX);
+      globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+      if (outcome.executed() > 0) {
+        presentComposed();
+      }
+    },
+    { passive: false },
+  );
 
   input.addEventListener("input", () => {
     interactions.set_text(input.value);
@@ -303,14 +373,23 @@ export function attachAppInteractions(env) {
     }
     if (event.key === "Enter") {
       event.preventDefault();
+      const before = globalThis[STATE_KEY];
+      const wasPdfEdit = before?.focus === "pdf-edit";
       const outcome = interactions.submit();
       publish();
       if (outcome.executed() > 0) {
-        input.value = "";
+        if (wasPdfEdit) {
+          // The React inputs' Enter: the commit ends the edit — the
+          // field blurs (the blur path finds no edit and no-ops).
+          input.blur();
+        } else {
+          input.value = "";
+        }
         presentComposed();
       }
     } else if (event.key === "Escape") {
       // Round 7: Escape abandons an open rename (a no-op otherwise).
+      // The house input pattern: an open pdf edit's Escape cancels it.
       event.preventDefault();
       // Global-search parity: Escape on the page's bar closes only the
       // typeahead (React's rule — the field keeps its focus and value).
@@ -320,9 +399,14 @@ export function attachAppInteractions(env) {
         presentComposed();
         return;
       }
-      const outcome = interactions.cancel_rename();
+      const state = globalThis[STATE_KEY];
+      const outcome =
+        state?.focus === "pdf-edit"
+          ? interactions.cancel_pdf_edit()
+          : interactions.cancel_rename();
       publish();
       if (outcome.executed() > 0) {
+        input.blur();
         presentComposed();
       }
     }
@@ -330,13 +414,16 @@ export function attachAppInteractions(env) {
   input.addEventListener("blur", () => {
     // Round 7: blurring mid-rename abandons the edit (the Rust layer's
     // blur path keeps the composer semantics for the composer itself).
-    // Global-search parity: the bar's blur closes the suggestions while
-    // the query stays (React's 200ms delayed close, collapsed to the
-    // blur's tick), and the page's row rename abandons like the session
-    // rename does.
-    interactions.cancel_search_capture();
-    interactions.cancel_rename();
-    interactions.blur_composer();
+    // The house input pattern: blurring a pdf edit COMMITS it (the
+    // React useDraftInput contract — blur commits a changed draft).
+    const state = globalThis[STATE_KEY];
+    if (state?.focus === "pdf-edit") {
+      interactions.commit_pdf_edit();
+    } else {
+      interactions.cancel_search_capture();
+      interactions.cancel_rename();
+      interactions.blur_composer();
+    }
     publish();
     presentComposed();
   });
@@ -344,14 +431,16 @@ export function attachAppInteractions(env) {
   // The caret blink: the composer is drawn in-canvas, so the blink is a
   // re-present driven here every 500ms while the composer is focused
   // (Rust owns the caret's position and phase; the page only ticks it).
+  // The rename's and the pdf fields' inline drafts blink the same way.
   setInterval(() => {
     const state = globalThis[STATE_KEY];
     if (
       state &&
       (state.focus === "composer" ||
         state.focus === "row-rename" ||
+        state.focus === "pdf-edit" ||
         state.searchPage?.barOpen ||
-        state.searchPage?.rename)
+        )
     ) {
       interactions.toggle_caret();
       publish();

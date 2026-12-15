@@ -12808,3 +12808,1907 @@ fn the_tab_scoped_submit_contract_holds_end_to_end() {
     assert_eq!(s["request"]["offset"], 0);
     assert_eq!(s["request"]["append"], Value::Bool(false));
 }
+
+// ── PDF viewer phase 3 (Lane A): the render-pages data layer ────────────────
+// The drive-next render route (POST /api/files/render-pages) answers
+// {results: [{page, status, url?, desc?}]} — the open document's pages
+// rasterized through the pdf-jobs fleet, cached at deterministic keys. The
+// file-info lane (GET /api/file-info?fileId=…) names the document first: the
+// version id the route keys on, the page count the viewer paginates over,
+// and the permission view the route gates on.
+
+fn file_info_envelope() -> String {
+    r#"{
+        "file": {"name": "Site plan.pdf", "mimeType": "application/pdf"},
+        "fileVersion": {"id": "fv-1", "size": 1024, "pageCount": 12, "shortId": "abc"},
+        "pageImageUrl": null,
+        "view": "full"
+    }"#
+    .to_string()
+}
+
+fn render_pages_envelope() -> String {
+    r#"{
+        "results": [
+            {"page": 1, "status": "rendered", "url": "https://s3.test/render-72-1.jpg"},
+            {"page": 2, "status": "cached", "url": "https://s3.test/render-72-2.jpg"},
+            {"page": 3, "status": "error", "url": null,
+             "desc": "Page 3 out of range (PDF has 2 pages)"}
+        ]
+    }"#
+    .to_string()
+}
+
+#[test]
+fn file_info_opens_the_pdf_document_slot() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the file-info envelope adopts");
+    assert_eq!(adopted, 1, "a first adopt changes the document");
+    let s = state(&mut d);
+    let pdf = s["pdf"]
+        .as_object()
+        .expect("the open pdf document publishes");
+    assert_eq!(pdf["fileId"], "f-1");
+    assert_eq!(pdf["fileName"], "Site plan.pdf");
+    assert_eq!(pdf["fileVersionId"], "fv-1");
+    assert_eq!(pdf["pageCount"], 12);
+    assert_eq!(pdf["view"], "full");
+    assert_eq!(
+        pdf["pages"].as_array().unwrap().len(),
+        0,
+        "no render results yet"
+    );
+}
+
+#[test]
+fn file_info_readopting_the_same_document_is_a_no_op() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the first adopt");
+    let adopted = d
+        .apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the re-adopt parses");
+    assert_eq!(adopted, 0, "an identical document re-adopt changes nothing");
+}
+
+#[test]
+fn file_info_without_a_version_id_rejects() {
+    let mut d = desktop();
+    assert!(d.apply_file_info_native("f-1", "{ not json").is_err());
+    // The version id is the route's key: an envelope without one is not a
+    // document the render lane can serve.
+    assert!(d
+        .apply_file_info_native("f-1", r#"{"file": {"name": "x.pdf"}}"#)
+        .is_err());
+    let s = state(&mut d);
+    assert!(s["pdf"].is_null(), "a rejected envelope opens no document");
+}
+
+#[test]
+fn file_info_without_a_file_id_rejects() {
+    let mut d = desktop();
+    assert!(d.apply_file_info_native("", &file_info_envelope()).is_err());
+}
+
+#[test]
+fn file_info_adopting_a_new_version_clears_stale_pages() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the first adopt");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    // A re-upload makes a NEW version: its rasters live at different keys,
+    // so the old pages are stale the moment the version changes.
+    let reuploaded = file_info_envelope().replace("fv-1", "fv-2");
+    d.apply_file_info_native("f-1", &reuploaded)
+        .expect("the new version adopts");
+    let s = state(&mut d);
+    let pdf = s["pdf"].as_object().unwrap();
+    assert_eq!(pdf["fileVersionId"], "fv-2");
+    assert_eq!(
+        pdf["pages"].as_array().unwrap().len(),
+        0,
+        "a new version's pages are unknown until the route renders them"
+    );
+}
+
+#[test]
+fn file_info_reopening_the_same_version_keeps_adopted_pages() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the first adopt");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the re-open adopts");
+    let s = state(&mut d);
+    assert_eq!(
+        s["pdf"]["pages"].as_array().unwrap().len(),
+        3,
+        "the cache is the point: a re-open of the same version keeps its pages"
+    );
+}
+
+#[test]
+fn render_pages_adopt_the_route_results() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let adopted = d
+        .apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the render results adopt");
+    assert_eq!(adopted, 3, "every well-formed result row adopts");
+    let pages = state(&mut d)["pdf"]["pages"].as_array().unwrap().clone();
+    assert_eq!(pages[0]["page"], 1);
+    assert_eq!(pages[0]["status"], "rendered");
+    assert_eq!(pages[0]["url"], "https://s3.test/render-72-1.jpg");
+    assert_eq!(
+        pages[1]["status"], "cached",
+        "a cache hit is its own status"
+    );
+    assert_eq!(pages[2]["status"], "error");
+    assert_eq!(
+        pages[2]["desc"], "Page 3 out of range (PDF has 2 pages)",
+        "an error page carries the route's description"
+    );
+    assert!(
+        pages[2]["url"].is_null(),
+        "an error page carries no raster url"
+    );
+}
+
+#[test]
+fn render_pages_skip_rows_without_page_or_status() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let json = r#"{
+        "results": [
+            {"status": "rendered", "url": "https://s3.test/no-page.jpg"},
+            {"page": 2},
+            {"page": 3, "status": "rendered", "url": "https://s3.test/render-72-3.jpg"}
+        ]
+    }"#
+    .to_string();
+    let adopted = d
+        .apply_render_pages_native("fv-1", &json)
+        .expect("the envelope itself parses");
+    assert_eq!(
+        adopted, 1,
+        "a row without a page, and a row without a status, never render"
+    );
+    let pages = state(&mut d)["pdf"]["pages"].as_array().unwrap().clone();
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0]["page"], 3);
+}
+
+#[test]
+fn render_pages_without_an_open_document_reject() {
+    let mut d = desktop();
+    let error = d
+        .apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect_err("no document is open");
+    assert!(
+        error.contains("no open pdf document"),
+        "the error names the missing document: {error}"
+    );
+}
+
+#[test]
+fn render_pages_for_a_stale_version_reject() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let error = d
+        .apply_render_pages_native("fv-OTHER", &render_pages_envelope())
+        .expect_err("the render raced a version switch");
+    assert!(
+        error.contains("different file version"),
+        "the error names the stale race: {error}"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["pdf"]["pages"].as_array().unwrap().len(),
+        0,
+        "a rejected stale response adopts nothing"
+    );
+}
+
+#[test]
+fn render_pages_malformed_envelope_rejects() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    assert!(d.apply_render_pages_native("fv-1", "{ not json").is_err());
+    assert!(d
+        .apply_render_pages_native("fv-1", r#"{"results": "no array"}"#)
+        .is_err());
+    let s = state(&mut d);
+    assert_eq!(
+        s["pdf"]["pages"].as_array().unwrap().len(),
+        0,
+        "a rejected envelope adopts nothing"
+    );
+}
+
+#[test]
+fn render_pages_upsert_by_page_last_wins() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the first batch adopts");
+    // A second call renders page 1 again at a higher dpi (a zoom re-render
+    // must not collide) and adds page 4; untouched pages stay.
+    let second = r#"{
+        "results": [
+            {"page": 1, "status": "rendered", "url": "https://s3.test/render-144-1.jpg"},
+            {"page": 4, "status": "rendered", "url": "https://s3.test/render-72-4.jpg"}
+        ]
+    }"#
+    .to_string();
+    let adopted = d
+        .apply_render_pages_native("fv-1", &second)
+        .expect("the second batch adopts");
+    assert_eq!(adopted, 2);
+    let pages = state(&mut d)["pdf"]["pages"].as_array().unwrap().clone();
+    assert_eq!(pages.len(), 4, "untouched pages stay adopted");
+    let page1 = pages
+        .iter()
+        .find(|p| p["page"] == 1)
+        .expect("page 1 is present");
+    assert_eq!(
+        page1["url"], "https://s3.test/render-144-1.jpg",
+        "the freshest render of a page wins (the zoom lane)"
+    );
+}
+
+#[test]
+fn pdf_data_leaves_the_at_rest_frame_untouched_when_closed() {
+    // The data layer is DATA until a surface paints: with document and
+    // render data present but the pages screen CLOSED, the at-rest frame
+    // stays byte-identical on both frames (the same invariant the
+    // sessions data layer pins).
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+            .as_array()
+            .unwrap()
+            .clone();
+        ix.apply_file_info_native("f-1", &file_info_envelope())
+            .expect("the document opens");
+        ix.apply_render_pages_native("fv-1", &render_pages_envelope())
+            .expect("the pages adopt");
+        ix.close_pdf_native();
+        let composed_frame = ix.compose(base.clone()).expect("compose at rest");
+        let after = composed_nodes(&composed_frame);
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "{frame}: no overlays and no surgery at rest with closed pdf data"
+        );
+        for (composed, base) in after.iter().zip(before.iter()) {
+            assert_eq!(
+                &canonical_node(composed),
+                &canonical_node(base),
+                "{frame}: every at-rest node is the base node unchanged"
+            );
+        }
+        // The DATA survives the close: a producer re-open shows the
+        // already-adopted pages (the render cache), never a blank slate.
+        let s = state(&mut ix);
+        assert_eq!(s["pdf"]["open"], false);
+        assert_eq!(s["pdf"]["fileId"], "f-1");
+        assert_eq!(
+            s["pdf"]["pages"].as_array().unwrap().len(),
+            3,
+            "the adopted pages survive the close"
+        );
+    }
+}
+
+// ── PDF viewer phase 3 (Lane A): the pages panel ────────────────────────────
+// No compiled frame defines a PDF surface: the React app's viewer is the
+// Apryse WebViewer modal — out of Lane A's scope by design (the shell
+// links out to it). The panel is the shell's own chrome language (card,
+// border, shadow, header row) with sensible geometry labeled as such —
+// never claims of design fidelity.
+
+#[test]
+fn the_open_pdf_screen_paints_its_panel() {
+    // Visual spec (Alec's standing rule: the default is whatever the
+    // React app does): the React file viewer is a DOCKED SPLIT PANE
+    // (ResizablePanelGroup, bg-background, the tab strip closes it) —
+    // not a floating modal. The pane is full-bleed with a 36px header
+    // band (h-9): the document's name as a 12px label at the left, the
+    // page indicator at the center (the React header's auto-width center
+    // column), and the actions at the right; a border under the band;
+    // the page viewport starts pt-12 (48px) below the pane top.
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        ix.apply_file_info_native("f-1", &file_info_envelope())
+            .expect("the document opens");
+        ix.apply_render_pages_native("fv-1", &render_pages_envelope())
+            .expect("the pages adopt");
+        let nodes = composed_nodes(&ix.compose(base).expect("compose"));
+        // The pane surface: full-bleed over the covered area, square
+        // corners (the split pane's own boundary), z 9000.
+        let pane = nodes
+            .iter()
+            .find(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9000))
+            .expect("{frame}: the pane surface paints");
+        let (pane_x, pane_w, pane_h) = if frame == "mobile" {
+            (0.0, 390.0, 844.0)
+        } else {
+            (256.0, 1664.0, 1080.0)
+        };
+        assert_eq!(
+            pane["x"].as_f64().unwrap(),
+            pane_x,
+            "{frame}: full-bleed left edge"
+        );
+        assert_eq!(
+            pane["width"].as_f64().unwrap(),
+            pane_w,
+            "{frame}: full-bleed width"
+        );
+        assert_eq!(
+            pane["height"].as_f64().unwrap(),
+            pane_h,
+            "{frame}: full-height pane"
+        );
+        // The document's name paints in the header at 12px (text-xs).
+        let name = nodes
+            .iter()
+            .find(|n| n["type"] == "text" && n["text"] == "Site plan.pdf")
+            .expect("{frame}: the header names the open document");
+        assert_eq!(
+            name["font_size_px"].as_f64().unwrap(),
+            12.0,
+            "{frame}: the header name is the React text-xs size"
+        );
+        // Lane A's deliverable: the link out to the full React viewer.
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == "Open full viewer"),
+            "{frame}: the full-viewer link paints"
+        );
+        // The pane closes (the React tab strip's X, as the header's
+        // labeled affordance).
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == "Close"),
+            "{frame}: the close affordance paints"
+        );
+        // The first rendered page paints its card.
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == "Page 1"),
+            "{frame}: the first rendered page paints"
+        );
+        // The page navigation rides the header's center column on BOTH
+        // frames (the React header grid's auto-width center column):
+        // the caret step controls (React's CaretLeft/CaretRight — the
+        // capture lacks those glyphs, so the interim paints text
+        // stand-ins with the exact step behavior) around the "X / Y"
+        // page readout (React's number input + muted "/ N" span; the
+        // input's editability rides the pending input-machinery
+        // decision).
+        let glyph = |text: &str| {
+            nodes
+                .iter()
+                .find(|n| n["type"] == "text" && n["text"] == text)
+        };
+        assert!(
+            glyph("<").is_some() && glyph(">").is_some(),
+            "{frame}: the caret step controls paint"
+        );
+        let page_num = glyph("1").expect("{frame}: the current page number paints");
+        let page_total = glyph("/ 12").expect("{frame}: the muted page total paints");
+        // The nav centers in the pane: the caret flanks' outer edges sit
+        // equidistant from the pane's center (the composite's true
+        // symmetry statement).
+        let back = glyph("<").unwrap();
+        let forward = glyph(">").unwrap();
+        let back_left = back["x"].as_f64().unwrap();
+        let forward_right =
+            forward["x"].as_f64().unwrap() + forward["box_width_px"].as_f64().unwrap();
+        let pane_center = pane_x + pane_w / 2.0;
+        let left_gap = pane_center - back_left;
+        let right_gap = forward_right - pane_center;
+        assert!(
+            (left_gap - right_gap).abs() < 1.0,
+            "{frame}: the nav composite centers in the pane ({left_gap} vs {right_gap})"
+        );
+        let _ = (&page_num, &page_total);
+    }
+}
+
+#[test]
+fn the_pdf_screen_paints_an_erroring_first_page_description() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let errored = r#"{
+        "results": [
+            {"page": 1, "status": "error", "url": null, "desc": "Page 1 out of range (PDF has 0 pages)"}
+        ]
+    }"#
+    .to_string();
+    d.apply_render_pages_native("fv-1", &errored)
+        .expect("the error adopts");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Page 1 out of range (PDF has 0 pages)"),
+        "the first page's error description paints on its card"
+    );
+}
+
+#[test]
+fn the_pdf_link_affordance_publishes_its_intent() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let link = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Open full viewer")
+        .expect("the link paints");
+    let cx = link["x"].as_f64().unwrap() + link["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = link["y"].as_f64().unwrap() + link["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the link tap executes");
+    assert_eq!(outcome.last_action(), "pdf-open-full");
+    let s = state(&mut d);
+    assert_eq!(
+        s["selection"]["pdf-open-full"], "f-1",
+        "the glue's open intent carries the document's file id"
+    );
+}
+
+#[test]
+fn the_pdf_close_affordance_closes_the_screen() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let close = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Close")
+        .expect("the close affordance paints");
+    let cx = close["x"].as_f64().unwrap() + close["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = close["y"].as_f64().unwrap() + close["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the close tap executes");
+    assert_eq!(state(&mut d)["pdf"]["open"], false, "the screen closes");
+}
+
+#[test]
+fn the_open_pdf_screen_absorbs_main_column_taps() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let (x, y) = center(&d, "composer-input");
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.executed(),
+        0,
+        "the panel swallows the covered composer tap"
+    );
+    assert!(
+        state(&mut d)["focus"].is_null(),
+        "the covered composer never focuses through the panel"
+    );
+    // The sidebar stays interactive beside the panel (the React app's
+    // split view: the viewer lives over the main area).
+    let (x, y) = center(&d, "new-session");
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.executed(),
+        1,
+        "the sidebar keeps working beside the panel"
+    );
+}
+
+#[test]
+fn the_open_pdf_screen_covers_the_phone_frame() {
+    let mut d = mobile();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let (x, y) = center(&d, "composer-input");
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.executed(),
+        0,
+        "the phone's panel covers the composer: the tap is swallowed"
+    );
+}
+
+// ── PDF viewer phase 3 (Lane A): the data-driven open ───────────────────────
+// The pages screen opens when its data lands: the file-info adopt IS the
+// open intent (the producer — the future Drive row tap — fetches, and the
+// landing document opens the surface). The open flag rides the pdf object,
+// not a shared screen vocabulary.
+
+#[test]
+fn file_info_opens_the_pdf_screen() {
+    let mut d = desktop();
+    assert!(!state(&mut d)["pdf"]["open"].as_bool().unwrap_or(false));
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    assert_eq!(
+        state(&mut d)["pdf"]["open"],
+        true,
+        "the landing document opens the pages screen"
+    );
+}
+
+#[test]
+fn file_info_for_another_document_switches_the_open_screen() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the first document opens");
+    d.apply_file_info_native("f-2", &file_info_envelope().replace("fv-1", "fv-9"))
+        .expect("the second document opens");
+    let s = state(&mut d);
+    let pdf = s["pdf"].as_object().unwrap();
+    assert_eq!(
+        pdf["fileId"], "f-2",
+        "the newest fetch is the open document"
+    );
+    assert_eq!(pdf["fileVersionId"], "fv-9");
+    assert_eq!(pdf["open"], true);
+}
+
+// ── PDF viewer phase 3 (Lane A): the bound page rasters ─────────────────────
+// The decoded raster rides the runtime's asset table: the bridge fetches
+// the route's presigned url, decodes it, inserts the asset under a
+// deterministic synthetic id, and binds it to its page (asset id + pixel
+// dims). A bound page paints its raster aspect-fit into the card; the
+// placeholder yields.
+
+#[test]
+fn a_bound_raster_paints_its_page_image() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let bound = d
+        .bind_page_raster_native("fv-1", 1, "pdf-fv-1-1-72", 612.0, 792.0, 72.0)
+        .expect("the raster binds");
+    assert_eq!(bound, 1);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let image = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "pdf-fv-1-1-72")
+        .expect("the bound raster paints as an image node");
+    // Aspect-fit into the card: the raster's own aspect (612:792) matches
+    // the letter card's, so it fills the card exactly.
+    let card = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9002))
+        .expect("the page card paints");
+    let (cx, cy, cw, ch) = (
+        card["x"].as_f64().unwrap(),
+        card["y"].as_f64().unwrap(),
+        card["width"].as_f64().unwrap(),
+        card["height"].as_f64().unwrap(),
+    );
+    let (ix, iy, iw, ih) = (
+        image["x"].as_f64().unwrap(),
+        image["y"].as_f64().unwrap(),
+        image["width"].as_f64().unwrap(),
+        image["height"].as_f64().unwrap(),
+    );
+    assert!(
+        (iw - cw).abs() < 0.5 && (ih - ch).abs() < 0.5,
+        "a same-aspect raster fills its card: {iw}x{ih} in {cw}x{ch}"
+    );
+    assert!((ix - cx).abs() < 0.5 && (iy - cy).abs() < 0.5);
+    // The placeholder yields to the raster.
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Page 1"),
+        "a bound page never paints its placeholder"
+    );
+}
+
+#[test]
+fn a_wider_raster_sizes_its_card_by_the_page_s_own_aspect() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    // A landscape page raster (wider than the letter card): the
+    // continuous stack sizes the card by the PAGE'S OWN aspect — the
+    // WebViewer layout, where a landscape page is a shorter slot — and
+    // the raster fills it.
+    d.bind_page_raster_native("fv-1", 1, "pdf-fv-1-1-wide", 1200.0, 600.0, 72.0)
+        .expect("the raster binds");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let image = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "pdf-fv-1-1-wide")
+        .expect("the bound raster paints");
+    let card = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9002))
+        .expect("the page card paints");
+    let cw = card["width"].as_f64().unwrap();
+    let ch = card["height"].as_f64().unwrap();
+    let iw = image["width"].as_f64().unwrap();
+    let ih = image["height"].as_f64().unwrap();
+    assert!(
+        (ch - cw / (1200.0 / 600.0)).abs() < 0.5,
+        "the landscape page's card follows the page's own aspect: {ch} vs {}/2",
+        cw
+    );
+    assert!(
+        (iw - cw).abs() < 0.5 && (ih - ch).abs() < 0.5,
+        "the raster fills its own-aspect card exactly: {iw}x{ih} in {cw}x{ch}"
+    );
+}
+
+#[test]
+fn a_raster_bind_for_a_stale_version_rejects() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let error = d
+        .bind_page_raster_native("fv-OTHER", 1, "pdf-x", 612.0, 792.0, 72.0)
+        .expect_err("the bind raced a version switch");
+    assert!(
+        error.contains("different file version"),
+        "the error names the stale race: {error}"
+    );
+}
+
+#[test]
+fn a_raster_bind_for_an_unadopted_page_binds_nothing() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let bound = d
+        .bind_page_raster_native("fv-1", 9, "pdf-fv-1-9-72", 612.0, 792.0, 72.0)
+        .expect("the bind itself is well-formed");
+    assert_eq!(
+        bound, 0,
+        "a page the route never answered has no slot to bind into"
+    );
+    let s = state(&mut d);
+    assert!(
+        s["pdf"]["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["page"] != 9),
+        "no phantom page appears"
+    );
+}
+
+#[test]
+fn a_raster_bind_without_dimensions_or_asset_rejects() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    assert!(
+        d.bind_page_raster_native("fv-1", 1, "", 612.0, 792.0, 72.0)
+            .is_err(),
+        "an empty asset id never binds"
+    );
+    assert!(
+        d.bind_page_raster_native("fv-1", 1, "pdf-fv-1-1-72", 0.0, 792.0, 72.0)
+            .is_err(),
+        "a zero-width raster never binds"
+    );
+    assert!(
+        d.bind_page_raster_native("fv-1", 1, "pdf-fv-1-1-72", 612.0, -1.0, 72.0)
+            .is_err(),
+        "a negative-height raster never binds"
+    );
+}
+
+#[test]
+fn a_page_rerender_preserves_its_bound_raster_until_rebound() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    d.bind_page_raster_native("fv-1", 1, "pdf-fv-1-1-72", 612.0, 792.0, 72.0)
+        .expect("the raster binds");
+    // The same page rides a fresh envelope (a re-open's refetch): its
+    // bound raster survives — the raster belongs to the page until a new
+    // bind replaces it.
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the refetch adopts");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "image" && n["image_id"] == "pdf-fv-1-1-72"),
+        "the bound raster survives a page's data refetch"
+    );
+}
+
+#[test]
+fn a_raster_bind_rejects_fractional_or_pageless_numbers() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let error = d
+        .bind_page_raster_f64_native("fv-1", 1.5, "pdf-x", 612.0, 792.0, 72.0)
+        .expect_err("a fractional page number is not a page");
+    assert!(
+        error.contains("whole 1-based page number"),
+        "the error names the malformed page: {error}"
+    );
+    assert!(
+        d.bind_page_raster_f64_native("fv-1", 0.0, "pdf-x", 612.0, 792.0, 72.0)
+            .is_err(),
+        "page 0 is never a page"
+    );
+    let bound = d
+        .bind_page_raster_f64_native("fv-1", 2.0, "pdf-fv-1-2-72", 612.0, 792.0, 72.0)
+        .expect("a whole f64 page binds like the u64 path");
+    assert_eq!(bound, 1, "the wasm surface's own path binds a real page");
+}
+
+// ── PDF viewer phase 3 (Lane A): the producer contract ──────────────────────
+// The Drive file row (the Drive slice's surface) is the pages panel's
+// producer: its OPEN action dispatches request_pdf(fileId) — under the
+// strict React parity that is a DOUBLE TAP or the row menu's Open item
+// (a single tap selects; nothing in this lane fires) — a DEDICATED
+// observable, not a selection key, because a re-tap of the SAME file must
+// retrigger the fetch after a Close (a bare selection value cannot
+// distinguish a repeat; the monotonic seq can).
+
+#[test]
+fn request_pdf_publishes_the_producer_intent() {
+    let mut d = desktop();
+    let seq = d.request_pdf_native("f-1").expect("the request records");
+    assert_eq!(seq, 1);
+    let s = state(&mut d);
+    assert_eq!(s["pdfRequest"]["fileId"], "f-1");
+    assert_eq!(s["pdfRequest"]["seq"], 1);
+    // A re-tap of the SAME file (the Close-then-reopen path) must
+    // retrigger: the seq makes a repeat distinguishable.
+    let seq2 = d.request_pdf_native("f-1").expect("the re-request records");
+    assert_eq!(seq2, 2, "a repeated request bumps the seq");
+    assert_eq!(state(&mut d)["pdfRequest"]["seq"], 2);
+    // A different file's request also bumps the seq.
+    let seq3 = d.request_pdf_native("f-2").expect("the switch records");
+    assert_eq!(seq3, 3);
+    assert_eq!(state(&mut d)["pdfRequest"]["fileId"], "f-2");
+}
+
+#[test]
+fn request_pdf_rejects_a_blank_file_id() {
+    let mut d = desktop();
+    assert!(d.request_pdf_native("").is_err());
+    assert!(d.request_pdf_native("   ").is_err());
+    let s = state(&mut d);
+    assert!(
+        s["pdfRequest"].is_null(),
+        "a rejected request records nothing"
+    );
+}
+
+#[test]
+fn a_landing_document_fulfills_the_pending_request() {
+    let mut d = desktop();
+    d.request_pdf_native("f-1").expect("the request records");
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let s = state(&mut d);
+    assert!(
+        s["pdfRequest"].is_null(),
+        "the landing document is the request's fulfillment"
+    );
+    assert_eq!(s["pdf"]["open"], true, "the data-driven open still rides");
+}
+
+#[test]
+fn a_pending_request_leaves_the_at_rest_frame_untouched() {
+    // The request is an INTENT, not a surface: until the document's data
+    // lands, the frame stays byte-identical (both frames).
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+            .as_array()
+            .unwrap()
+            .clone();
+        ix.request_pdf_native("f-1").expect("the request records");
+        let composed_frame = ix.compose(base.clone()).expect("compose at rest");
+        let after = composed_nodes(&composed_frame);
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "{frame}: a pending request paints nothing"
+        );
+        for (composed, base) in after.iter().zip(before.iter()) {
+            assert_eq!(
+                &canonical_node(composed),
+                &canonical_node(base),
+                "{frame}: every at-rest node is the base node unchanged"
+            );
+        }
+    }
+}
+
+// ── PDF viewer phase 3 (Lane A): the continuous page stack ──────────────────
+// React's viewer scrolls the document's pages continuously (WebViewer's
+// continuous mode: pages stacked vertically, centered, the header fixed).
+// The pane paints EVERY answered page at its stack position under a scroll
+// offset; the canvas clips what falls outside the frame.
+
+fn four_page_envelope() -> String {
+    r#"{
+        "results": [
+            {"page": 1, "status": "rendered", "url": "https://s3.test/render-72-1.jpg"},
+            {"page": 2, "status": "rendered", "url": "https://s3.test/render-72-2.jpg"},
+            {"page": 3, "status": "rendered", "url": "https://s3.test/render-72-3.jpg"},
+            {"page": 4, "status": "cached", "url": "https://s3.test/render-72-4.jpg"}
+        ]
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_pane_paints_every_answered_page_stacked() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let cards: Vec<(f64, f64, f64)> = nodes
+        .iter()
+        .filter(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9002))
+        .map(|n| {
+            (
+                n["y"].as_f64().unwrap(),
+                n["height"].as_f64().unwrap(),
+                n["width"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(cards.len(), 4, "every answered page paints its card");
+    // Stacked top to bottom in page order, 24px apart (the stack's own
+    // gap), each the letter-shaped card width.
+    let mut previous_bottom = cards[0].0;
+    for (y, _h, w) in cards.iter().skip(1) {
+        assert!(*y > previous_bottom, "pages stack in order with a gap");
+        assert_eq!(*w, 560.0, "every card is the viewport's page width");
+        previous_bottom = y + cards[0].1;
+    }
+    // The first card sits at the viewport's top inset (pt-12) at scroll 0.
+    assert_eq!(cards[0].0, 48.0);
+}
+
+#[test]
+fn the_pane_scrolls_the_stack_under_a_fixed_header() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    d.scroll_pdf_native(200.0);
+    let scrolled = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let name_y = scrolled
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Site plan.pdf")
+        .unwrap()["y"]
+        .as_f64()
+        .unwrap();
+    // The header stays fixed while the stack translates.
+    let _ = d.scroll_pdf_native(0.0);
+    // Scrolling back to the very top clamps at 0.
+    let _ = d.scroll_pdf_native(-5000.0);
+    let top = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let first_y = top
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9002))
+        .unwrap()["y"]
+        .as_f64()
+        .unwrap();
+    assert_eq!(
+        first_y, 48.0,
+        "the clamp lands the stack's top at the viewport top"
+    );
+    assert!(name_y > 0.0);
+    // A scroll past the stack's end clamps at the stack's bottom.
+    let over = d.scroll_pdf_native(100000.0);
+    assert!(over, "the over-scroll clamps (a change lands)");
+    let bottom = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let last = bottom
+        .iter()
+        .filter(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9002))
+        .map(|n| n["y"].as_f64().unwrap() + n["height"].as_f64().unwrap())
+        .fold(f64::MIN, f64::max);
+    assert!(
+        last <= 1080.0,
+        "the clamped stack's last card bottom never paints below the frame: {last}"
+    );
+}
+
+#[test]
+fn the_current_page_tracks_the_topmost_visible_page() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    assert_eq!(
+        state(&mut d)["pdf"]["currentPage"],
+        1,
+        "at the top, page 1 is in view"
+    );
+    // Scroll past page 1's card: page 2 becomes the topmost visible page.
+    d.scroll_pdf_native(800.0);
+    assert_eq!(
+        state(&mut d)["pdf"]["currentPage"],
+        2,
+        "the current page follows the viewport's top edge"
+    );
+    // Back to the top: page 1 again.
+    d.scroll_pdf_native(-800.0);
+    assert_eq!(state(&mut d)["pdf"]["currentPage"], 1);
+}
+
+// ── PDF viewer phase 3 (Lane A): the page navigation ────────────────────────
+// React's PageNavigationControls: caret-step buttons around an editable
+// "page / count" input, steps clamped to 1..pageCount, the step buttons
+// disabled at the document's ends. The capture lacks the caret glyphs
+// (the reported icon gap), so the interim paints text stand-ins with the
+// exact step behavior; the input's editability rides the pending
+// input-machinery decision (the same one the tags lane flagged), so the
+// readout paints as the React composite's read shape ("X" foreground +
+// "/ Y" muted).
+
+#[test]
+fn the_nav_step_gates_follow_the_current_page() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    let glyphs = |d: &mut AppInteractions| {
+        let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+        (
+            nodes
+                .iter()
+                .find(|n| n["type"] == "text" && n["text"] == "<")
+                .expect("the back caret paints")["color_rgba"]
+                .clone(),
+            nodes
+                .iter()
+                .find(|n| n["type"] == "text" && n["text"] == ">")
+                .expect("the forward caret paints")["color_rgba"]
+                .clone(),
+        )
+    };
+    // At page 1: the back caret is disabled (muted, the React ghost's
+    // disabled read), the forward caret enabled (foreground).
+    let (back, forward) = glyphs(&mut d);
+    assert_eq!(
+        back,
+        serde_json::json!([163, 163, 154, 255]),
+        "page 1: the back caret is muted"
+    );
+    assert_eq!(
+        forward,
+        serde_json::json!([38, 43, 39, 255]),
+        "page 1: the forward caret is foreground"
+    );
+    // At the LAST page of the DOCUMENT (pageCount 12, 4 answered): the
+    // forward caret stays enabled — the document continues past the
+    // answered stack (the fetch-more lane fills it).
+    d.scroll_pdf_native(100000.0);
+    let (_, forward) = glyphs(&mut d);
+    assert_eq!(
+        forward,
+        serde_json::json!([38, 43, 39, 255]),
+        "current 4 of 12: the forward caret stays enabled"
+    );
+}
+
+#[test]
+fn the_step_controls_page_through_the_document() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    let caret_center = |d: &mut AppInteractions, text: &str| {
+        let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+        let glyph = nodes
+            .iter()
+            .find(|n| n["type"] == "text" && n["text"] == text)
+            .unwrap_or_else(|| panic!("the {text} caret paints"))
+            .clone();
+        (
+            glyph["x"].as_f64().unwrap() + glyph["box_width_px"].as_f64().unwrap() / 2.0,
+            glyph["y"].as_f64().unwrap() + glyph["box_height_px"].as_f64().unwrap() / 2.0,
+        )
+    };
+    // At page 1 the back caret is disabled: the tap is a no-op.
+    let (x, y) = caret_center(&mut d, "<");
+    assert_eq!(
+        d.tap(x, y).executed(),
+        0,
+        "page 1: the back step is disabled"
+    );
+    // The forward step pages to 2: the stack scrolls so page 2 tops the
+    // viewport, and the current page follows.
+    let (x, y) = caret_center(&mut d, ">");
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.executed(), 1, "the forward step executes");
+    assert_eq!(outcome.last_action(), "pdf-page:2");
+    assert_eq!(state(&mut d)["pdf"]["currentPage"], 2);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let page2_label = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Page 2")
+        .expect("page 2's card paints");
+    assert_eq!(
+        page2_label["y"].as_f64().unwrap(),
+        48.0,
+        "page 2's card tops the viewport after the step (its centered label's box top rides the card)"
+    );
+    // The back step returns to page 1 (the stack's top).
+    let (x, y) = caret_center(&mut d, "<");
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["pdf"]["currentPage"], 1);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let page1_label = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Page 1")
+        .expect("page 1's card paints");
+    assert_eq!(page1_label["y"].as_f64().unwrap(), 48.0);
+}
+
+#[test]
+fn stepping_past_the_answered_stack_rides_to_its_end() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // Walk to the answered stack's end (page 4 of 12).
+    for _ in 0..3 {
+        let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+        let glyph = nodes
+            .iter()
+            .find(|n| n["type"] == "text" && n["text"] == ">")
+            .expect("the forward caret paints")
+            .clone();
+        let x = glyph["x"].as_f64().unwrap() + glyph["box_width_px"].as_f64().unwrap() / 2.0;
+        let y = glyph["y"].as_f64().unwrap() + glyph["box_height_px"].as_f64().unwrap() / 2.0;
+        d.tap(x, y);
+    }
+    assert_eq!(state(&mut d)["pdf"]["currentPage"], 4);
+    // One more step: page 5 is beyond the answered stack — the tap still
+    // executes (the document continues), the viewport rides to the
+    // stack's end, and the current page stays on the last ANSWERED page
+    // until the fetch-more lane fills the gap.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let glyph = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == ">")
+        .expect("the forward caret paints")
+        .clone();
+    let x = glyph["x"].as_f64().unwrap() + glyph["box_width_px"].as_f64().unwrap() / 2.0;
+    let y = glyph["y"].as_f64().unwrap() + glyph["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.executed(),
+        1,
+        "the document continues past the answered stack"
+    );
+    assert_eq!(outcome.last_action(), "pdf-page:5");
+    assert_eq!(
+        state(&mut d)["pdf"]["currentPage"],
+        4,
+        "the current page reads the last answered page until page 5 lands"
+    );
+    // The scroll sits at its clamp (the stack's end at the viewport bottom).
+    let scroll = state(&mut d)["pdf"]["scroll"].as_f64().unwrap();
+    assert!(scroll > 0.0, "the viewport rode to the stack's end");
+}
+
+// ── PDF viewer phase 3 (Lane A): the fetch-more windows ─────────────────────
+// React lazy-renders pages as the reader approaches them. The shell's
+// route caps a call at 20 pages, so the glue fetches the NEXT window when
+// the current page nears the answered stack's end. A step's target past
+// the answered stack rides to the stack's end; once the window lands, the
+// glue jumps to the pending target (the goToPage intent completes).
+
+#[test]
+fn the_glue_can_jump_to_a_page_once_its_window_lands() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // A step past the answered stack rode to the stack's end (the
+    // pdf-page:5 intent); jumping to the still-unanswered page 5 moves
+    // nothing — the viewport already rides the end.
+    let _ = d.scroll_pdf_native(100000.0);
+    let outcome = d.pdf_go_to_page(5.0);
+    assert_eq!(
+        outcome.executed(),
+        0,
+        "an unanswered page has no position to jump to (the viewport already rides the end)"
+    );
+    // The next window lands (pages 5-8, the route's own upsert).
+    let window2 = r#"{
+        "results": [
+            {"page": 5, "status": "rendered", "url": "https://s3.test/render-72-5.jpg"},
+            {"page": 6, "status": "rendered", "url": "https://s3.test/render-72-6.jpg"},
+            {"page": 7, "status": "rendered", "url": "https://s3.test/render-72-7.jpg"},
+            {"page": 8, "status": "rendered", "url": "https://s3.test/render-72-8.jpg"}
+        ]
+    }"#
+    .to_string();
+    d.apply_render_pages_native("fv-1", &window2)
+        .expect("the window adopts");
+    // Now the pending intent completes: page 5 tops the viewport.
+    let outcome = d.pdf_go_to_page(5.0);
+    assert_eq!(outcome.executed(), 1, "the landed page has a position");
+    assert_eq!(outcome.last_action(), "pdf-page:5");
+    assert_eq!(state(&mut d)["pdf"]["currentPage"], 5);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let page5_label = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Page 5")
+        .expect("page 5's card paints");
+    assert_eq!(
+        page5_label["y"].as_f64().unwrap(),
+        48.0,
+        "page 5 tops the viewport"
+    );
+    // Already there: the jump is a no-op.
+    let outcome = d.pdf_go_to_page(5.0);
+    assert_eq!(
+        outcome.executed(),
+        0,
+        "the jump is idempotent at its target"
+    );
+}
+
+#[test]
+fn the_glue_jump_rejects_fractional_or_pageless_numbers() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // A fractional page number is not a page: the dispatch is blocked,
+    // observably (the house's blocked-dispatch pattern), and the view
+    // never moves.
+    let outcome = d.pdf_go_to_page(2.5);
+    assert_eq!(outcome.executed(), 0);
+    assert_eq!(outcome.last_action(), "pdf-page-blocked");
+    assert_eq!(
+        state(&mut d)["pdf"]["currentPage"],
+        1,
+        "the view never moved"
+    );
+    assert!(d.pdf_go_to_page(0.0).last_action() == "pdf-page-blocked");
+}
+
+// ── PDF viewer phase 3 (Lane A): the zoom ───────────────────────────────────
+// React's ZoomControls: a floating pill centered at the viewer's bottom —
+// zoom-out and zoom-in ghost icons around a muted percent readout —
+// stepping on WebViewer's own zoom grid, clamped. The raster pipeline
+// re-renders the visible pages at a matching dpi (the route's cache keys
+// are per-dpi), the page cards scale with the zoom, and a zoom past
+// fit-width scrolls horizontally (the WebViewer pan).
+
+#[test]
+fn the_zoom_steps_on_the_webviewer_grid() {
+    // The verbatim grid (the React steppedZoom): the band whose `from`
+    // is the highest not-above the current percentage supplies the step;
+    // zooming out uses the band below (`from < percent`). So 100% steps
+    // by the 80-band's 25 points: in → 125%, out → 75%.
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    assert!(
+        (d.pdf_zoom_native(1) - 1.25).abs() < 1e-9,
+        "100% steps by the 80-band's 25"
+    );
+    assert!(
+        (d.pdf_zoom_native(-1) - 1.0).abs() < 1e-9,
+        "75% steps back by the same band to 100%"
+    );
+    // Below 80% the 0-band's 7.5 points apply: 75% in → 82.5%.
+    d.pdf_zoom_set_native(0.75);
+    assert!(
+        (d.pdf_zoom_native(1) - 0.825).abs() < 1e-9,
+        "75% steps by the 0-band's 7.5"
+    );
+}
+
+#[test]
+fn the_zoom_clamps_to_the_raster_pipeline_s_bounds() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    // Zoom in forever: the clamp is the route's dpi ceiling (300/72).
+    for _ in 0..40 {
+        d.pdf_zoom_native(1);
+    }
+    let zoomed = state(&mut d)["pdf"]["zoom"].as_f64().unwrap();
+    assert!(
+        (zoomed - 300.0 / 72.0).abs() < 1e-6,
+        "the ceiling is the route's max dpi over the 72dpi base: {zoomed}"
+    );
+    assert!(
+        (d.pdf_zoom_native(1) - 300.0 / 72.0).abs() < 1e-6,
+        "zooming past the ceiling returns the clamped zoom (no move)"
+    );
+    // Zoom out forever: the floor is the route's min dpi (36/72).
+    for _ in 0..40 {
+        d.pdf_zoom_native(-1);
+    }
+    let floored = state(&mut d)["pdf"]["zoom"].as_f64().unwrap();
+    assert!(
+        (floored - 36.0 / 72.0).abs() < 1e-6,
+        "the floor is the route's min dpi: {floored}"
+    );
+    assert!((d.pdf_zoom_native(-1) - 36.0 / 72.0).abs() < 1e-6);
+}
+
+#[test]
+fn the_zoom_scales_the_page_cards_and_opens_the_horizontal_axis() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    // The LAYOUT contract drives exact zooms through the native set shim
+    // (the real paths are the stepped in/out pinned above and the
+    // presets menu landing next); the steps' exactness is not re-tested
+    // here.
+    d.pdf_zoom_set_native(2.0);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let card = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9002))
+        .expect("the page card paints");
+    assert_eq!(
+        card["width"].as_f64().unwrap(),
+        1120.0,
+        "200% doubles the card"
+    );
+    // The card centers in the pane at or below fit-width (no x offset yet).
+    let card_x = card["x"].as_f64().unwrap();
+    let pane_center = 256.0 + 1664.0 / 2.0;
+    assert!(
+        ((card_x + 1120.0 / 2.0) - pane_center).abs() < 0.5,
+        "the zoomed card stays centered until it outgrows the pane"
+    );
+    // 400%: the card (2240) outgrows the pane (1632 usable) — the
+    // horizontal axis opens and the card x-shifts with the offset.
+    d.pdf_zoom_set_native(4.0);
+    d.scroll_pdf_x_native(100.0);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let card = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9002))
+        .expect("the page card paints");
+    assert_eq!(
+        card["width"].as_f64().unwrap(),
+        2240.0,
+        "400% quadruples the card"
+    );
+    let card_x = card["x"].as_f64().unwrap();
+    assert!(
+        (card_x - (256.0 + 16.0 - 100.0)).abs() < 0.5,
+        "the pan shifts the docked-left card (inset base 272) by the offset: {card_x}"
+    );
+    // The x offset clamps at the overflow's extent.
+    d.scroll_pdf_x_native(100000.0);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let card = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9002))
+        .expect("the page card paints");
+    let right_edge = card["x"].as_f64().unwrap() + card["width"].as_f64().unwrap();
+    assert!(
+        (right_edge - (1920.0 - 16.0)).abs() < 0.5,
+        "the clamped x offset shows the card's right edge at the frame's inset: {right_edge}"
+    );
+}
+
+#[test]
+fn the_zoom_pill_paints_bottom_center_with_the_readout() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    // The pill: a bordered pill centered at the pane's bottom (React's
+    // bottom-3, left-1/2), 12px above the pane's bottom edge.
+    let pill = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9008))
+        .expect("the zoom pill paints");
+    let (px, py, pw) = (
+        pill["x"].as_f64().unwrap(),
+        pill["y"].as_f64().unwrap(),
+        pill["width"].as_f64().unwrap(),
+    );
+    assert!(
+        ((px + pw / 2.0) - (256.0 + 1664.0 / 2.0)).abs() < 0.5,
+        "the pill centers in the pane"
+    );
+    assert!(
+        ((py + pill["height"].as_f64().unwrap()) - (1080.0 - 12.0)).abs() < 0.5,
+        "the pill floats 12px above the pane's bottom edge"
+    );
+    // The readout: the muted percent, and the caret glyphs interim
+    // (Minus/Plus are Phosphor glyphs the capture lacks — the reported
+    // icon gap; the interim paints text stand-ins with the exact
+    // behavior).
+    let glyph = |text: &str| {
+        nodes
+            .iter()
+            .find(|n| n["type"] == "text" && n["text"] == text)
+    };
+    assert!(
+        glyph("−").is_some() && glyph("+").is_some(),
+        "the zoom glyphs paint"
+    );
+    let readout = glyph("100%").expect("the percent readout paints");
+    assert_eq!(
+        readout["color_rgba"],
+        serde_json::json!([163, 163, 154, 255]),
+        "the readout is muted, the React ZOOM_LEVEL_CLASS read"
+    );
+    // At the floor the minus glyph is disabled (muted); at the ceiling
+    // the plus is.
+    for _ in 0..40 {
+        d.pdf_zoom_native(-1);
+    }
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let glyph = |text: &str| {
+        nodes
+            .iter()
+            .find(|n| n["type"] == "text" && n["text"] == text)
+    };
+    assert_eq!(
+        glyph("−").unwrap()["color_rgba"],
+        serde_json::json!([163, 163, 154, 255]),
+        "at the floor the minus glyph is muted"
+    );
+    assert_eq!(
+        glyph("+").unwrap()["color_rgba"],
+        serde_json::json!([38, 43, 39, 255]),
+        "at the floor the plus glyph stays foreground"
+    );
+}
+
+// ── PDF viewer phase 3 (Lane A): the zoom presets menu ──────────────────────
+// React's zoom level: the % input + a caret-up dropdown above it —
+// "Fit width", "Fit page", then the presets 50–400%. The shell maps the
+// dropdown to its painted-menu idiom (anchored above the pill, the
+// outside-tap dismissal); the % INPUT's editability rides the pending
+// input-machinery decision (the readout stays read-only interim).
+
+#[test]
+fn the_zoom_menu_opens_above_the_pill_and_applies_the_presets() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    // The caret-up trigger paints inside the pill, right of the readout.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let trigger = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "▲")
+        .expect("the zoom presets trigger paints");
+    let (tx, ty, tw, th) = (
+        trigger["x"].as_f64().unwrap(),
+        trigger["y"].as_f64().unwrap(),
+        trigger["box_width_px"].as_f64().unwrap(),
+        trigger["box_height_px"].as_f64().unwrap(),
+    );
+    // Closed by default: no menu rows yet.
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Fit width"),
+        "the menu stays closed until its trigger taps"
+    );
+    // Open it.
+    let outcome = d.tap(tx + tw / 2.0, ty + th / 2.0);
+    assert_eq!(outcome.executed(), 1, "the trigger opens the menu");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    for expected in [
+        "Fit width",
+        "Fit page",
+        "50%",
+        "75%",
+        "100%",
+        "125%",
+        "150%",
+        "200%",
+        "400%",
+    ] {
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == expected),
+            "the menu carries {expected}"
+        );
+    }
+    // The menu sits ABOVE the pill (the React dropdown's side=top).
+    let menu_fit = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Fit width")
+        .unwrap();
+    assert!(
+        menu_fit["y"].as_f64().unwrap() < trigger["y"].as_f64().unwrap(),
+        "the menu opens above the pill"
+    );
+    // "Fit width" applies the fit-width zoom: the card fills the pane's
+    // usable width (1632/560).
+    let (fx, fy, fw, fh) = (
+        menu_fit["x"].as_f64().unwrap(),
+        menu_fit["y"].as_f64().unwrap(),
+        menu_fit["box_width_px"].as_f64().unwrap(),
+        menu_fit["box_height_px"].as_f64().unwrap(),
+    );
+    let outcome = d.tap(fx + fw / 2.0, fy + fh / 2.0);
+    assert_eq!(outcome.executed(), 1, "the fit-width option applies");
+    let zoom = state(&mut d)["pdf"]["zoom"].as_f64().unwrap();
+    assert!(
+        (zoom - 1632.0 / 560.0).abs() < 1e-6,
+        "fit width = the usable width over the base card: {zoom}"
+    );
+    // The menu closed on the apply.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Fit page"),
+        "the apply closes the menu"
+    );
+    assert_eq!(
+        state(&mut d)["pdf"]["zoom"].as_f64().unwrap(),
+        1632.0 / 560.0,
+        "the readout's percent rounds to 291"
+    );
+}
+
+#[test]
+fn the_zoom_menu_applies_fit_page_and_presets() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let open_menu = |d: &mut AppInteractions| {
+        let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+        let trigger = nodes
+            .iter()
+            .find(|n| n["type"] == "text" && n["text"] == "▲")
+            .expect("the trigger paints")
+            .clone();
+        let x = trigger["x"].as_f64().unwrap() + trigger["box_width_px"].as_f64().unwrap() / 2.0;
+        let y = trigger["y"].as_f64().unwrap() + trigger["box_height_px"].as_f64().unwrap() / 2.0;
+        d.tap(x, y);
+        composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"))
+    };
+    // "Fit page": min(fit width, the viewport's height over the base
+    // page's height) — the letter page at the base width is 724.8 tall,
+    // the viewport 1032 → the height binds.
+    let nodes = open_menu(&mut d);
+    let fit_page = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Fit page")
+        .expect("the fit-page option paints")
+        .clone();
+    let x = fit_page["x"].as_f64().unwrap() + fit_page["box_width_px"].as_f64().unwrap() / 2.0;
+    let y = fit_page["y"].as_f64().unwrap() + fit_page["box_height_px"].as_f64().unwrap() / 2.0;
+    d.tap(x, y);
+    let zoom = state(&mut d)["pdf"]["zoom"].as_f64().unwrap();
+    assert!(
+        (zoom - (1032.0 / (560.0 / (612.0 / 792.0)))).abs() < 1e-6,
+        "fit page = the viewport's height over the base page's height: {zoom}"
+    );
+    // A preset applies its own percent.
+    let nodes = open_menu(&mut d);
+    let preset = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "200%")
+        .expect("the 200% preset paints")
+        .clone();
+    let x = preset["x"].as_f64().unwrap() + preset["box_width_px"].as_f64().unwrap() / 2.0;
+    let y = preset["y"].as_f64().unwrap() + preset["box_height_px"].as_f64().unwrap() / 2.0;
+    d.tap(x, y);
+    assert!((state(&mut d)["pdf"]["zoom"].as_f64().unwrap() - 2.0).abs() < 1e-9);
+}
+
+#[test]
+fn the_zoom_menu_dismisses_on_an_outside_tap() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let trigger = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "▲")
+        .expect("the trigger paints")
+        .clone();
+    let x = trigger["x"].as_f64().unwrap() + trigger["box_width_px"].as_f64().unwrap() / 2.0;
+    let y = trigger["y"].as_f64().unwrap() + trigger["box_height_px"].as_f64().unwrap() / 2.0;
+    d.tap(x, y);
+    // An outside tap (the far page-card area) closes the menu and is
+    // absorbed by the pane (the covered composer must not focus).
+    let outcome = d.tap(1000.0, 600.0);
+    assert_eq!(outcome.executed(), 0, "the dismissed tap absorbs");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Fit width"),
+        "the outside tap closed the menu"
+    );
+    assert!(
+        state(&mut d)["focus"].is_null(),
+        "the dismissal never reaches the covered composer"
+    );
+}
+
+// ── PDF viewer phase 3 (Lane A): the inline inputs (the house pattern) ──────
+// Alec's decision: the input machinery is the tags lane's Option A — a new
+// input context mirroring the inline rename (tap the field, type, Enter
+// commits, Escape cancels) — now the house pattern. The pdf fields commit
+// EXACTLY like React's useDraftInput inputs: the draft belongs to the value
+// it was typed against (a value that changes underneath drops the draft
+// instead of committing over it), Enter and blur COMMIT a changed draft
+// through the field's validation, Escape cancels.
+
+#[test]
+fn tapping_the_page_readout_opens_its_edit_seeded() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let readout = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "1" && n["z_index"].as_i64() == Some(9004))
+        .expect("the page readout paints")
+        .clone();
+    let x = readout["x"].as_f64().unwrap() + readout["box_width_px"].as_f64().unwrap() / 2.0;
+    let y = readout["y"].as_f64().unwrap() + readout["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.executed(), 1, "the readout's tap opens the edit");
+    let s = state(&mut d);
+    assert_eq!(s["focus"], "pdf-edit", "the edit takes the input context");
+    assert_eq!(s["pdfEdit"]["field"], "page");
+    assert_eq!(s["pdfEdit"]["draft"], "1", "seeded with the current page");
+    assert_eq!(s["pdfEdit"]["from"], "1");
+    // The caret rides the draft's end (the rename's caret pattern).
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9006)),
+        "the edit's caret paints at the draft's end"
+    );
+}
+
+#[test]
+fn the_page_edit_commits_clamped_like_react() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // A valid page within the document: the commit pages there (the
+    // scroll lands the target's card at the viewport top when answered).
+    d.open_pdf_page_edit();
+    d.set_text("2".to_string());
+    let outcome = d.submit();
+    assert_eq!(outcome.executed(), 1, "the commit terminates the edit");
+    assert_eq!(state(&mut d)["pdfEdit"], Value::Null, "the edit closed");
+    assert_eq!(
+        state(&mut d)["pdf"]["currentPage"],
+        2,
+        "the commit paged to 2"
+    );
+    assert_eq!(state(&mut d)["lastAction"], "pdf-page:2");
+    // A page past the document clamps to the page count (13 of 12 → 12).
+    d.open_pdf_page_edit();
+    d.set_text("13".to_string());
+    d.submit();
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "pdf-page:12",
+        "the commit clamps to the page count"
+    );
+    // parseInt semantics (React's parse): a trailing garbage suffix
+    // parses as its leading integer.
+    d.open_pdf_page_edit();
+    d.set_text("13abc".to_string());
+    d.submit();
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "pdf-page:12",
+        "parseInt reads the leading 13"
+    );
+}
+
+#[test]
+fn the_page_edit_rejects_like_react() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    for bad in ["0", "abc", "", "  "] {
+        d.open_pdf_page_edit();
+        d.set_text(bad.to_string());
+        d.submit();
+        let s = state(&mut d);
+        assert_eq!(s["pdfEdit"], Value::Null, "the edit closed on '{bad}'");
+        assert_eq!(s["pdf"]["currentPage"], 1, "'{bad}' never pages");
+        assert_eq!(
+            s["pdf"]["scroll"].as_f64().unwrap(),
+            0.0,
+            "'{bad}' never scrolls"
+        );
+    }
+}
+
+#[test]
+fn the_draft_drops_when_the_value_changes_underneath() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    d.open_pdf_page_edit();
+    // The value changes underneath (a wheel scroll pages the view).
+    let _ = d.scroll_pdf_native(800.0);
+    assert_eq!(state(&mut d)["pdf"]["currentPage"], 2);
+    // The stale draft (typed against "1") drops instead of committing
+    // over the new value (React's useDraftInput staleness rule).
+    d.set_text("1".to_string());
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(s["pdfEdit"], Value::Null, "the stale draft dropped");
+    assert_eq!(s["pdf"]["currentPage"], 2, "the view never jumped");
+}
+
+#[test]
+fn escape_cancels_the_pdf_edit_and_blur_commits_it() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // Escape: the draft discards, the edit ends, nothing changes.
+    d.open_pdf_page_edit();
+    d.set_text("3".to_string());
+    d.cancel_pdf_edit();
+    let s = state(&mut d);
+    assert_eq!(s["pdfEdit"], Value::Null);
+    assert_eq!(
+        s["pdf"]["currentPage"], 1,
+        "the cancelled draft never paged"
+    );
+    // Blur commits a CHANGED draft (the React useDraftInput contract —
+    // unlike the rename's blur-abandon, these fields commit).
+    d.open_pdf_page_edit();
+    d.set_text("3".to_string());
+    d.commit_pdf_edit();
+    assert_eq!(
+        state(&mut d)["pdf"]["currentPage"],
+        3,
+        "the blur committed the changed draft"
+    );
+    // Blur with an UNCHANGED draft: no commit, no jump (the draft equals
+    // the value — React's onCommit only fires when they differ).
+    d.open_pdf_page_edit();
+    d.commit_pdf_edit();
+    assert_eq!(
+        state(&mut d)["pdf"]["currentPage"],
+        3,
+        "an unchanged draft never re-pages"
+    );
+}
+
+#[test]
+fn the_pdf_edit_never_leaks_into_the_composer_or_search() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    d.open_pdf_page_edit();
+    d.insert_text("5".to_string());
+    let s = state(&mut d);
+    assert_eq!(
+        s["pdfEdit"]["draft"], "15",
+        "the edit's context receives the typing (seeded with the page, appended)"
+    );
+    assert_eq!(s["text"], "", "the composer's text stays untouched");
+    assert_eq!(s["search"], Value::Null, "the search field stays untouched");
+}
+
+// ── the zoom percent field (the same house machinery, React's contract) ─────
+
+#[test]
+fn tapping_the_zoom_readout_opens_its_edit_seeded_without_suffix() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let readout = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "100%")
+        .expect("the zoom readout paints")
+        .clone();
+    let x = readout["x"].as_f64().unwrap() + readout["box_width_px"].as_f64().unwrap() / 2.0;
+    let y = readout["y"].as_f64().unwrap() + readout["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.executed(), 1, "the readout's tap opens the edit");
+    let s = state(&mut d);
+    assert_eq!(s["focus"], "pdf-edit");
+    assert_eq!(s["pdfEdit"]["field"], "zoom");
+    assert_eq!(
+        s["pdfEdit"]["draft"], "100",
+        "seeded with the percent WITHOUT its suffix (the React editing display)"
+    );
+    assert_eq!(s["pdfEdit"]["from"], "100");
+}
+
+#[test]
+fn the_zoom_edit_commits_clamped_like_react() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    // A valid percent: the commit zooms (the display rounds).
+    d.open_pdf_zoom_edit();
+    d.set_text("150".to_string());
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(s["pdfEdit"], Value::Null, "the edit closed");
+    assert!(
+        (s["pdf"]["zoom"].as_f64().unwrap() - 1.5).abs() < 1e-9,
+        "150% committed"
+    );
+    assert_eq!(s["lastAction"], "pdf-zoom:150%");
+    // Past the route's ceiling: clamped (1000% → the 416% ceiling).
+    d.open_pdf_zoom_edit();
+    d.set_text("1000".to_string());
+    d.submit();
+    let zoom = state(&mut d)["pdf"]["zoom"].as_f64().unwrap();
+    assert!(
+        (zoom - 300.0 / 72.0).abs() < 1e-6,
+        "the commit clamps to the route's ceiling"
+    );
+    assert_eq!(state(&mut d)["lastAction"], "pdf-zoom:417%");
+    // parseFloat semantics: a decimal works.
+    d.open_pdf_zoom_edit();
+    d.set_text("87.5".to_string());
+    d.submit();
+    assert!((state(&mut d)["pdf"]["zoom"].as_f64().unwrap() - 0.875).abs() < 1e-9);
+}
+
+#[test]
+fn the_zoom_edit_rejects_like_react() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    for bad in ["0", "-5", "abc", "", "."] {
+        d.open_pdf_zoom_edit();
+        d.set_text(bad.to_string());
+        d.submit();
+        let s = state(&mut d);
+        assert_eq!(s["pdfEdit"], Value::Null, "the edit closed on '{bad}'");
+        assert!(
+            (s["pdf"]["zoom"].as_f64().unwrap() - 1.0).abs() < 1e-9,
+            "'{bad}' never zooms"
+        );
+    }
+}
+
+#[test]
+fn the_zoom_draft_drops_when_the_value_changes_underneath() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    d.open_pdf_zoom_edit();
+    // The value changes underneath (a wheel zoom-out while editing).
+    d.pdf_zoom_set_native(0.75);
+    // The stale draft (typed against "100") drops.
+    d.set_text("150".to_string());
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(s["pdfEdit"], Value::Null, "the stale draft dropped");
+    assert!(
+        (s["pdf"]["zoom"].as_f64().unwrap() - 0.75).abs() < 1e-9,
+        "the view never re-zoomed"
+    );
+}
+
+#[test]
+fn the_zoom_edit_ride_escape_and_blur_like_the_page_field() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    d.open_pdf_zoom_edit();
+    d.set_text("150".to_string());
+    d.cancel_pdf_edit();
+    assert!(
+        (state(&mut d)["pdf"]["zoom"].as_f64().unwrap() - 1.0).abs() < 1e-9,
+        "the cancelled draft never zoomed"
+    );
+    d.open_pdf_zoom_edit();
+    d.set_text("200".to_string());
+    d.commit_pdf_edit();
+    assert!(
+        (state(&mut d)["pdf"]["zoom"].as_f64().unwrap() - 2.0).abs() < 1e-9,
+        "the blur committed the changed draft"
+    );
+}

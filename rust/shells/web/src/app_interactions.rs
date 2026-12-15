@@ -845,6 +845,242 @@ struct ShareChoice {
     description: String,
     disabled: bool,
 }
+/// PDF viewer phase 3 (Lane A): one rendered page of the open document —
+/// the render route's per-page result, passed through verbatim. The
+/// statuses are the route's (`rendered` / `cached` / `error`); `url` rides
+/// the rendered and cached rows, `desc` the errors. `raster` is the
+/// decoded asset bound to the page (the bridge's asset-table entry; the
+/// paint emits its image node and the placeholder yields).
+#[derive(Clone)]
+struct RenderedPage {
+    page: u64,
+    status: String,
+    url: Option<String>,
+    desc: Option<String>,
+    raster: Option<PdfRaster>,
+}
+
+/// The decoded raster bound to a page: the synthetic asset id the
+/// runtime's image nodes reference, the raster's pixel dimensions (the
+/// aspect-fit's inputs), and the dpi it rendered at (the route's per-dpi
+/// cache keys — the glue's lazy-render lane reads it to know which
+/// pages already exist at the current zoom's sharpness).
+#[derive(Clone)]
+struct PdfRaster {
+    asset_id: String,
+    width: f64,
+    height: f64,
+    dpi: f64,
+}
+
+/// The pdf pane's inline edit contexts (the house input pattern — the
+/// tags lane's Option A, mirroring the inline rename): the page-number
+/// field and the zoom percent field. The draft belongs to the value it
+/// was typed against (React's useDraftInput staleness rule: a value
+/// that changes underneath drops the draft instead of committing over
+/// it); Enter and blur COMMIT a changed draft through the field's own
+/// validation, Escape cancels.
+#[derive(Clone, Copy, PartialEq)]
+enum PdfEditField {
+    Page,
+    Zoom,
+}
+
+#[derive(Clone)]
+struct PdfEdit {
+    field: PdfEditField,
+    from: String,
+    draft: String,
+}
+
+/// React's `parseInt(text, 10)`: an optional sign, then leading digits —
+/// the parse stops at the first non-digit; no digits at all is NaN
+/// (None).
+fn parse_int_react(text: &str) -> Option<i64> {
+    let trimmed = text.trim();
+    let (sign, rest) = match trimmed.strip_prefix('-') {
+        Some(rest) => (-1i64, rest),
+        None => (1i64, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse::<i64>().ok().map(|value| sign * value)
+}
+
+/// React's `parseFloat`: an optional sign, leading digits with an
+/// optional fraction, an optional exponent — no leading number is NaN
+/// (None).
+fn parse_float_react(text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    let (sign, rest) = match trimmed.strip_prefix('-') {
+        Some(rest) => (-1.0f64, rest),
+        None => (1.0f64, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    let mut digits = String::new();
+    let mut chars = rest.chars().peekable();
+    while let Some(digit) = chars.peek().filter(|c| c.is_ascii_digit()) {
+        digits.push(*digit);
+        chars.next();
+    }
+    if chars.peek() == Some(&'.') {
+        digits.push('.');
+        chars.next();
+        while let Some(digit) = chars.peek().filter(|c| c.is_ascii_digit()) {
+            digits.push(*digit);
+            chars.next();
+        }
+    }
+    if digits.is_empty() || digits == "." {
+        return None;
+    }
+    // The exponent, when present, must carry digits.
+    if matches!(chars.peek(), Some('e') | Some('E')) {
+        let mut exponent = String::new();
+        exponent.push('e');
+        chars.next();
+        if matches!(chars.peek(), Some('+') | Some('-')) {
+            exponent.push(chars.next().expect("peeked above"));
+        }
+        let mantissa_digits: String = chars.by_ref().take_while(|c| c.is_ascii_digit()).collect();
+        if mantissa_digits.is_empty() {
+            // A dangling exponent ("1e") stops the parse before it —
+            // parseFloat reads the mantissa alone.
+            return digits.parse::<f64>().ok().map(|value| sign * value);
+        }
+        exponent.push_str(&mantissa_digits);
+        digits.push_str(&exponent);
+    }
+    digits.parse::<f64>().ok().map(|value| sign * value)
+}
+
+/// PDF viewer phase 3 (Lane A): the open PDF document — the file the
+/// Drive surface named (fileId), the version the render route keys on
+/// (fileVersionId), the page count the viewer paginates over, and the
+/// permission view (`full` / `blur`) the route gates on. Rendered pages
+/// upsert by page number: a zoom re-render replaces its page, untouched
+/// pages stay. `open` is the data-driven surface state: the file-info
+/// adopt IS the open intent, so the landing document opens the pages
+/// screen (the producer decides what to view; the data decides when the
+/// surface appears — the tag-detail pattern).
+#[derive(Clone)]
+struct PdfDocument {
+    file_id: String,
+    file_name: Option<String>,
+    file_version_id: String,
+    page_count: Option<u64>,
+    view: Option<String>,
+    open: bool,
+    pages: Vec<RenderedPage>,
+}
+
+// ── PDF viewer phase 3 (Lane A): the pages panel ────────────────────────────
+// Visual spec (Alec's standing rule: the default is whatever the React
+// app does — escalate only when React has no answer). The React file
+// viewer is a DOCKED SPLIT PANE (ResizablePanelGroup, bg-background,
+// the tab strip closes it) — not a floating modal — so the pane is
+// full-bleed over the covered area with square corners, and its chrome
+// is FileViewerContainer's: a 36px header band (h-9, px-3) with the
+// document's name as a 12px label at the left, the page indicator at
+// the center, and the actions at the right; a border under the band;
+// the page viewport starts pt-12 (48px) below the pane top. The React
+// modal wrapper's own backdrop never came into play (there is none —
+// the pane docks), so no escalation was needed.
+
+/// The React pane's header band: h-9 (36px) with px-3 (12px) side
+/// insets; its actions are size-sm (32px) controls 8px apart; the page
+/// navigation's step buttons are the React ghost icons' size-7 (28px).
+const PDF_HEADER_H: f64 = 36.0;
+const PDF_HEADER_INSET: f64 = 12.0;
+const PDF_ACTION_GAP: f64 = 8.0;
+const PDF_NAV_BTN: f64 = 28.0;
+const PDF_NAV_GAP: f64 = 4.0;
+/// The viewport's top inset under the header (React's pt-12) and the
+/// 16px side padding (px-4).
+const PDF_VIEWPORT_TOP: f64 = 48.0;
+const PDF_VIEWPORT_INSET: f64 = 16.0;
+/// The continuous stack's gap between page cards (the WebViewer
+/// continuous layout's inter-page margin).
+const PDF_STACK_GAP: f64 = 24.0;
+
+// ── the zoom (the React ZoomControls pill + the WebViewer step grid) ────────
+/// WebViewer's default `zoomStepFactors`, verbatim: percentage points per
+/// step, from each zoom percentage upward; zooming out uses the band
+/// below the current percentage.
+const PDF_ZOOM_STEPS: &[(f64, f64)] = &[
+    (0.0, 7.5),
+    (80.0, 25.0),
+    (150.0, 50.0),
+    (250.0, 100.0),
+    (400.0, 200.0),
+    (800.0, 400.0),
+    (3200.0, 800.0),
+    (6400.0, 1600.0),
+];
+/// The raster pipeline's zoom bounds: the route's dpi range (36–300)
+/// over the 72dpi base — the vector viewer's WebViewer bounds do not
+/// bind here, the RENDER route's do (documented deviation).
+const PDF_ZOOM_MIN: f64 = 36.0 / 72.0;
+const PDF_ZOOM_MAX: f64 = 300.0 / 72.0;
+/// The zoom pill (the React ZoomControls): bottom-3 (12px above the
+/// pane's bottom edge), centered in the pane; px-1 + py-1 with size-7
+/// (28px) controls and the w-10 (40px) readout, gap-0.5 (2px).
+const PDF_PILL_H: f64 = 36.0;
+const PDF_PILL_BOTTOM: f64 = 12.0;
+const PDF_PILL_PAD: f64 = 4.0;
+const PDF_PILL_GAP: f64 = 2.0;
+const PDF_ZOOM_BTN: f64 = 28.0;
+const PDF_ZOOM_READOUT_W: f64 = 40.0;
+/// The presets dropdown's caret-up trigger (the React size-5 ghost,
+/// 20px) inside the pill, right of the readout.
+const PDF_ZOOM_TRIGGER: f64 = 20.0;
+/// The zoom menu's options, in paint order (the React dropdown's:
+/// the fit modes, a separator, then the presets).
+const PDF_ZOOM_MENU_OPTIONS: &[&str] = &[
+    "Fit width",
+    "Fit page",
+    "50%",
+    "75%",
+    "100%",
+    "125%",
+    "150%",
+    "200%",
+    "400%",
+];
+const PDF_MENU_ROW_H: f64 = 29.0;
+const PDF_MENU_W: f64 = 128.0;
+/// Letter page aspect (width / height) until a page's own raster binds —
+/// the placeholder card keeps a page's shape.
+const PDF_PAGE_ASPECT: f64 = 612.0 / 792.0;
+const PDF_PAGE_CARD_MAX_W: f64 = 560.0;
+const PDF_LINK_W: f64 = 170.0;
+const PDF_CLOSE_W: f64 = 88.0;
+const PDF_BUTTON_H: f64 = 32.0;
+const PDF_OPEN_VIEWER_LABEL: &str = "Open full viewer";
+const PDF_CLOSE_LABEL: &str = "Close";
+
+/// The open pages panel's geometry: the panel rect, the header's content
+/// row, the two affordance rects, and the page navigation's step rects.
+/// The paint and the tap hit-testing share this one layout; the page
+/// cards come from the stack helper.
+struct PdfLayout {
+    panel: (f64, f64, f64, f64),
+    link: (f64, f64, f64, f64),
+    close: (f64, f64, f64, f64),
+    prev: (f64, f64, f64, f64),
+    next: (f64, f64, f64, f64),
+    zoom_out: (f64, f64, f64, f64),
+    zoom_trigger: (f64, f64, f64, f64),
+    zoom_in: (f64, f64, f64, f64),
+    page_readout: (f64, f64, f64, f64),
+    zoom_readout: (f64, f64, f64, f64),
+}
+
+/// One stacked page card in frame coordinates: (page, x, y, width,
+/// height), scroll-applied.
+type PdfCards = Vec<(u64, f64, f64, f64, f64)>;
+
 /// One dispatched event's observable outcome.
 #[wasm_bindgen]
 pub struct TapOutcome {
@@ -1098,11 +1334,6 @@ pub struct AppInteractions {
     /// the glue's one-shot observable for actions.renameFile. Consumed by
     /// the next submit; cleared by the next page adopt.
     drive_rename_committed: Option<(String, String)>,
-    /// Drive slice 1: the pending full-viewer request (the PDF lane's
-    /// producer contract) — {fileId, seq} with the state's monotonic
-    /// counter; deliberately NOT a selection key, so a re-tap of the same
-    /// file after a close retriggers the fetch. Consumed by the bridge's
-    /// pdf lane; a failed fetch leaves it published.
     pdf_request: Option<PdfRequest>,
     pdf_seq: u64,
     /// Round 8: the pinned section's rows (listPins — session pins only
@@ -1217,6 +1448,25 @@ pub struct AppInteractions {
     search_integrations: Vec<SearchIntegration>,
     /// The integration Select's open menu (React's SelectContent).
     search_scope_menu_open: bool,
+    /// PDF viewer phase 3 (Lane A): the open document and its rendered
+    /// pages (None until a file-info adopt names one).
+    pdf: Option<PdfDocument>,
+    /// The open pane's scroll offset over the page stack (0 = the
+    /// stack's top at the viewport top). React's viewer scrolls
+    /// continuously; the offset persists across a Close/re-open of the
+    /// same version (the restored view) and resets with the version.
+    pdf_scroll: f64,
+    /// The pane's zoom (1.0 = 100%), stepped on the WebViewer grid and
+    /// clamped to the route's dpi bounds; the cards scale with it.
+    pdf_zoom: f64,
+    /// The horizontal pan offset (a zoom past fit-width opens the axis;
+    /// the WebViewer pan).
+    pdf_scroll_x: f64,
+    /// The zoom presets menu (the React dropdown) open over the pill.
+    pdf_menu_open: bool,
+    /// The pane's inline edit (the page-number or the zoom percent
+    /// field) — the house input context.
+    pdf_edit: Option<PdfEdit>,
 }
 
 /// One /search hit: the /api/files/search row the results table renders
@@ -1788,7 +2038,102 @@ impl AppInteractions {
                     } else {
                         format!("select-workflow-row:{index}")
                     };
-                    return self.outcome(1);
+                }
+            }
+        }
+        // PDF phase 3 (Lane A): the open pages screen owns the area it
+        // covers — its affordances dispatch, other covered taps are
+        // swallowed (the covered composer must not focus through the
+        // panel). Outside the panel (the desktop sidebar) the shell's
+        // own controls keep working, like the React split view.
+        if self.pdf.as_ref().is_some_and(|pdf| pdf.open) {
+            if let Some(layout) = self.pdf_layout() {
+                let (px, py, pw, ph) = layout.panel;
+                if x >= px && x <= px + pw && y >= py && y <= py + ph {
+                    let hits = |rect: (f64, f64, f64, f64)| {
+                        let (rx, ry, rw, rh) = rect;
+                        x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+                    };
+                    // The open zoom menu routes first: an option hit
+                    // applies and closes; an outside tap closes (the
+                    // house menus' dismissal), with a tap on the
+                    // trigger absorbed (the toggle's close, never an
+                    // instant reopen).
+                    if self.pdf_menu_open {
+                        let (mx, my, mw, mh) = self.pdf_menu_box(&layout);
+                        if x >= mx && x <= mx + mw && y >= my && y <= my + mh {
+                            let index = (((y - my) / PDF_MENU_ROW_H).floor() as usize)
+                                .min(PDF_ZOOM_MENU_OPTIONS.len() - 1);
+                            let option = PDF_ZOOM_MENU_OPTIONS[index].to_string();
+                            self.pdf_menu_open = false;
+                            if self.pdf_apply_zoom_option(&option) {
+                                self.last_action = format!("pdf-zoom:{option}");
+                                return self.outcome(1);
+                            }
+                            return self.outcome(0);
+                        }
+                        self.pdf_menu_open = false;
+                        if hits(layout.zoom_trigger) {
+                            return self.outcome(1);
+                        }
+                    } else if hits(layout.zoom_trigger) {
+                        self.pdf_menu_open = true;
+                        self.last_action = "pdf-zoom-menu-open".to_string();
+                        return self.outcome(1);
+                    }
+                    // The readouts open their edit contexts (the house
+                    // input pattern) when not already editing.
+                    if self.pdf_edit.is_none() {
+                        if hits(layout.page_readout) {
+                            if self.open_pdf_edit_core(PdfEditField::Page) {
+                                self.last_action = "pdf-edit-open".to_string();
+                                return self.outcome(1);
+                            }
+                            return self.outcome(0);
+                        }
+                        if hits(layout.zoom_readout) {
+                            if self.open_pdf_edit_core(PdfEditField::Zoom) {
+                                self.last_action = "pdf-edit-open".to_string();
+                                return self.outcome(1);
+                            }
+                            return self.outcome(0);
+                        }
+                    }
+                    if hits(layout.link) {
+                        let file_id = self
+                            .pdf
+                            .as_ref()
+                            .expect("layout implies the document")
+                            .file_id
+                            .clone();
+                        self.set_selection("pdf-open-full".to_string(), Value::from(file_id));
+                        self.last_action = "pdf-open-full".to_string();
+                        return self.outcome(1);
+                    }
+                    if hits(layout.close) {
+                        return self.close_pdf();
+                    }
+                    if hits(layout.prev) {
+                        return self.pdf_step_tap(-1);
+                    }
+                    if hits(layout.next) {
+                        return self.pdf_step_tap(1);
+                    }
+                    if hits(layout.zoom_out) {
+                        if self.pdf_zoom_core(-1) {
+                            self.last_action = "pdf-zoom-out".to_string();
+                            return self.outcome(1);
+                        }
+                        return self.outcome(0);
+                    }
+                    if hits(layout.zoom_in) {
+                        if self.pdf_zoom_core(1) {
+                            self.last_action = "pdf-zoom-in".to_string();
+                            return self.outcome(1);
+                        }
+                        return self.outcome(0);
+                    }
+                    return self.outcome(0);
                 }
             }
         }
@@ -1929,6 +2274,11 @@ impl AppInteractions {
         } else if self.projects_search_focus {
             self.projects_search.push_str(&text);
             self.last_action = "projects-search-type".to_string();
+        } else if let Some(edit) = self.pdf_edit.as_mut() {
+            // The house input pattern: the pdf fields' context receives
+            // the typing while it owns the input.
+            edit.draft.push_str(&text);
+            self.last_action = "pdf-edit-type".to_string();
         } else {
             self.text.push_str(&text);
             self.last_action = "type".to_string();
@@ -2002,6 +2352,9 @@ impl AppInteractions {
         } else if self.projects_search_focus {
             self.projects_search = text;
             self.last_action = "projects-search-type".to_string();
+        } else if let Some(edit) = self.pdf_edit.as_mut() {
+            edit.draft = text;
+            self.last_action = "pdf-edit-type".to_string();
         } else {
             self.text = text;
             self.last_action = "type".to_string();
@@ -2214,6 +2567,13 @@ impl AppInteractions {
             }
             let action = self.submit_search_bar();
             self.last_action = action;
+            return self.outcome(1);
+        }
+        // The house input pattern: an open pdf edit owns Enter — the
+        // commit (validated per the field), never a send. The edit ends
+        // whether the draft applied, dropped, or was rejected.
+        if self.pdf_edit.is_some() {
+            self.commit_pdf_edit_core();
             return self.outcome(1);
         }
         match self.submit_draft() {
@@ -3094,6 +3454,10 @@ impl AppInteractions {
     /// expand affordance, and every control's effective rect).
     pub fn ui_state_json(&mut self) -> String {
         let bubbles = self.thread_bubbles();
+        let pdf_scroll_value = self.pdf_scroll;
+        let pdf_scroll_x_value = self.pdf_scroll_x;
+        let pdf_zoom_value = self.pdf_zoom;
+        let pdf_current_page_value = self.pdf_current_page();
         let mut selection = Map::new();
         for (key, value) in &self.selection {
             selection.insert(key.clone(), value.clone());
@@ -3108,6 +3472,8 @@ impl AppInteractions {
             // Round 17: the dialog's input autofocuses (React's
             // autoFocus).
             Value::from("search-dialog")
+        } else if self.pdf_edit.is_some() {
+            Value::from("pdf-edit")
         } else {
             self.focus.then_some("composer").into()
         };
@@ -3913,6 +4279,42 @@ impl AppInteractions {
             // lane's producer contract: {fileId, seq} | null; the bridge
             // dedups on fileId:seq and a failed fetch leaves it
             // published).
+            // PDF viewer phase 3 (Lane A): the open document and its
+            // rendered pages (None until a file-info adopt names one).
+            "pdf": self.pdf.as_ref().map(|pdf| {
+                json!({
+                    "fileId": pdf.file_id,
+                    "fileName": pdf.file_name,
+                    "fileVersionId": pdf.file_version_id,
+                    "pageCount": pdf.page_count,
+                    "view": pdf.view,
+                    "open": pdf.open,
+                    "scroll": pdf_scroll_value,
+                    "scrollX": pdf_scroll_x_value,
+                    "zoom": pdf_zoom_value,
+                    "currentPage": pdf_current_page_value,
+                    "pages": pdf
+                        .pages
+                        .iter()
+                        .map(|p| {
+                            json!({
+                                "page": p.page,
+                                "status": p.status,
+                                "url": p.url,
+                                "desc": p.desc,
+                                "raster": p.raster.as_ref().map(|raster| {
+                                    json!({
+                                        "assetId": raster.asset_id,
+                                        "width": raster.width,
+                                        "height": raster.height,
+                                        "dpi": raster.dpi,
+                                    })
+                                }),
+                            })
+                        })
+                        .collect::<Vec<_>>(),
+                })
+            }),
             "pdfRequest": match &self.pdf_request {
                 Some(request) => json!({
                     "fileId": request.file_id,
@@ -4112,6 +4514,19 @@ impl AppInteractions {
                 .as_deref()
                 .and_then(|id| self.sessions.iter().find(|row| row.id == id))
                 .map(|row| row.kind.as_str()),
+            // The house input pattern: the open pdf edit's context (the
+            // glue seeds the hidden input from the draft and selects it).
+            "pdfEdit": match &self.pdf_edit {
+                Some(edit) => json!({
+                    "field": match edit.field {
+                        PdfEditField::Page => "page",
+                        PdfEditField::Zoom => "zoom",
+                    },
+                    "draft": edit.draft,
+                    "from": edit.from,
+                }),
+                None => Value::Null,
+            },
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
             "rowMenu": match &self.row_menu {
                 Some(menu) => json!({
@@ -4428,6 +4843,109 @@ impl AppInteractions {
     /// never throws. Returns the request's seq.
     pub fn request_pdf(&mut self, file_id: String) -> Result<u32, JsValue> {
         self.request_pdf_core(&file_id)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Open (or refresh) the PDF document slot from the file-info lane
+    /// (`GET /api/file-info?fileId=…`): the version id the render route
+    /// keys on, the page count the viewer paginates over, and the
+    /// permission view the route gates on. A different version id clears
+    /// the adopted pages (its rasters live at different keys); reopening
+    /// the SAME version keeps them — the cache is the point of a
+    /// re-open. Returns 1 when the document changed, 0 when identical.
+    pub fn apply_file_info(&mut self, file_id: String, info_json: String) -> Result<u32, JsValue> {
+        self.apply_file_info_core(&file_id, &info_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt one render route response (`POST /api/files/render-pages`):
+    /// the open document's rendered pages, upserted by page number. A
+    /// response for a version other than the open document's is a stale
+    /// race and errors. A malformed envelope adopts nothing and errors.
+    pub fn apply_render_pages(
+        &mut self,
+        file_version_id: String,
+        results_json: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_render_pages_core(&file_version_id, &results_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Close the open pages screen (the panel's Close affordance, and the
+    /// shell's navigation paths as they land). The document's DATA stays
+    /// published (open=false) so a producer re-open shows the already
+    /// adopted pages — the render cache — never a blank slate.
+    pub fn close_pdf(&mut self) -> TapOutcome {
+        if self.close_pdf_core() {
+            self.last_action = "pdf-close".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Open the page-number edit (the readout's tap — the house input
+    /// pattern): the edit context takes the hidden input, seeded with
+    /// the page in view.
+    pub fn open_pdf_page_edit(&mut self) -> TapOutcome {
+        if self.open_pdf_edit_core(PdfEditField::Page) {
+            self.last_action = "pdf-edit-open".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Open the zoom percent edit (the readout's tap), seeded with the
+    /// rounded percent without its suffix (the React editing display).
+    pub fn open_pdf_zoom_edit(&mut self) -> TapOutcome {
+        if self.open_pdf_edit_core(PdfEditField::Zoom) {
+            self.last_action = "pdf-edit-open".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Commit the open pdf edit (the blur's path; Enter rides submit's
+    /// routing): the React useDraftInput contract — a stale draft drops,
+    /// an unchanged draft never fires, a changed draft applies through
+    /// the field's validation. The edit ends on every path.
+    pub fn commit_pdf_edit(&mut self) -> TapOutcome {
+        if self.commit_pdf_edit_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Cancel the open pdf edit (Escape): the draft discards, nothing
+    /// applies.
+    pub fn cancel_pdf_edit(&mut self) -> TapOutcome {
+        if self.cancel_pdf_edit_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Bind one decoded page raster (the bridge's asset-table entry) to
+    /// its page: the paint emits the asset's image node, aspect-fit into
+    /// the page card, and the placeholder yields. A bind for another
+    /// version is a stale race and errors; a bind for a page the route
+    /// never answered binds nothing (fail soft). The page number must be
+    /// a whole 1-based page — the wasm surface speaks f64, and a
+    /// fractional or 0 page is not a page.
+    pub fn bind_page_raster(
+        &mut self,
+        file_version_id: String,
+        page: f64,
+        asset_id: String,
+        width: f64,
+        height: f64,
+        dpi: f64,
+    ) -> Result<u32, JsValue> {
+        self.bind_page_raster_f64_core(&file_version_id, page, &asset_id, width, height, dpi)
             .map_err(|err| JsValue::from_str(&err))
     }
 
@@ -4931,7 +5449,27 @@ impl AppInteractions {
         self.profile_donor = profile_donor.clone();
 
         let mut kept: Vec<SceneNode> = Vec::with_capacity(document.frame.nodes.len());
+        // PDF phase 3 (Lane A): the open pages panel replaces the main
+        // column's painted nodes wholesale (desktop: everything right of
+        // the sidebar; mobile: the whole frame except the background
+        // clear) — the clear-before-paint rule (text renders in its own
+        // pass, so no shape can mask covered text). The sidebar keeps its
+        // chrome and rows beside the panel, like the React split view.
+        let pdf_screen_open = self.pdf.as_ref().is_some_and(|pdf| pdf.open);
         for node in document.frame.nodes.iter() {
+            if pdf_screen_open && !matches!(node, SceneNode::Clear { .. }) {
+                if self.spec.sidebar_width == 0.0 {
+                    continue;
+                }
+                match node_bbox(node) {
+                    Some((x, _, _, _)) if x >= self.spec.sidebar_width - 2.0 => continue,
+                    Some(_) => {}
+                    // An unplaceable node in a covered frame cannot be
+                    // classified as beside the panel: drop it while the
+                    // panel owns the frame.
+                    None => continue,
+                }
+            }
             if docked && Self::is_welcome(node) {
                 continue;
             }
@@ -5203,6 +5741,12 @@ impl AppInteractions {
             search_integration_slug: None,
             search_integrations: Vec::new(),
             search_scope_menu_open: false,
+            pdf: None,
+            pdf_scroll: 0.0,
+            pdf_zoom: 1.0,
+            pdf_scroll_x: 0.0,
+            pdf_menu_open: false,
+            pdf_edit: None,
         }
     }
 }
@@ -5305,6 +5849,82 @@ impl AppInteractions {
     /// The conversation envelope parse with plain error text.
     pub fn apply_conversation_native(&mut self, conversation_json: &str) -> Result<u32, String> {
         self.apply_conversation_core(conversation_json)
+    }
+
+    /// The pdf close with a plain boolean, for the native tests.
+    pub fn close_pdf_native(&mut self) -> bool {
+        self.close_pdf_core()
+    }
+
+    /// The raster bind with plain error text, for the native tests.
+    pub fn bind_page_raster_native(
+        &mut self,
+        file_version_id: &str,
+        page: u64,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+        dpi: f64,
+    ) -> Result<u32, String> {
+        self.bind_page_raster_core(file_version_id, page, asset_id, width, height, dpi)
+    }
+
+    /// The f64 raster bind (the wasm surface's own validation path) with
+    /// plain error text, for the native tests.
+    pub fn bind_page_raster_f64_native(
+        &mut self,
+        file_version_id: &str,
+        page: f64,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+        dpi: f64,
+    ) -> Result<u32, String> {
+        self.bind_page_raster_f64_core(file_version_id, page, asset_id, width, height, dpi)
+    }
+
+    /// The scroll with a plain boolean, for the native tests.
+    pub fn scroll_pdf_native(&mut self, dy: f64) -> bool {
+        self.scroll_pdf_core(dy)
+    }
+
+    /// The horizontal pan with a plain boolean, for the native tests.
+    pub fn scroll_pdf_x_native(&mut self, dx: f64) -> bool {
+        self.scroll_pdf_x_core(dx)
+    }
+
+    /// The zoom step with the resulting zoom value, for the native tests.
+    pub fn pdf_zoom_native(&mut self, direction: i64) -> f64 {
+        self.pdf_zoom_core(direction);
+        self.pdf_zoom
+    }
+
+    /// The zoom set with the resulting zoom value — the native layout
+    /// shim driving exact zooms (the real paths are the stepped in/out
+    /// taps and the presets menu); clamped like the steps.
+    pub fn pdf_zoom_set_native(&mut self, zoom: f64) -> f64 {
+        self.pdf_zoom_set_core(zoom);
+        self.pdf_zoom
+    }
+
+    /// The file-info parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_file_info_native(
+        &mut self,
+        file_id: &str,
+        info_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_file_info_core(file_id, info_json)
+    }
+
+    /// The render-pages parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_render_pages_native(
+        &mut self,
+        file_version_id: &str,
+        results_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_render_pages_core(file_version_id, results_json)
     }
 
     /// The project detail parse with plain error text, for the native
@@ -6823,6 +7443,744 @@ impl AppInteractions {
         picker.creating = None;
         self.move_create_committed = None;
         Ok(count)
+    }
+
+    /// The portable core behind `apply_file_info` (String errors).
+    fn apply_file_info_core(&mut self, file_id: &str, info_json: &str) -> Result<u32, String> {
+        let parsed = parse_file_info(file_id, info_json)?;
+        // A re-open of the SAME version keeps its adopted pages (the
+        // render cache is the point) and its scroll offset (the React
+        // viewer's restored view); any other change starts the new
+        // document's page list empty, back at the top.
+        let same_document = matches!(
+            &self.pdf,
+            Some(existing)
+                if existing.file_id == parsed.file_id
+                    && existing.file_version_id == parsed.file_version_id
+        );
+        let pages_kept = if same_document {
+            self.pdf.as_ref().expect("checked above").pages.clone()
+        } else {
+            self.pdf_scroll = 0.0;
+            self.pdf_scroll_x = 0.0;
+            self.pdf_zoom = 1.0;
+            Vec::new()
+        };
+        let next = PdfDocument {
+            file_id: parsed.file_id,
+            file_name: parsed.file_name,
+            file_version_id: parsed.file_version_id,
+            page_count: parsed.page_count,
+            view: parsed.view,
+            // The adopt IS the open intent: the fetch happened because a
+            // producer asked to view this document.
+            open: true,
+            pages: pages_kept,
+        };
+        let changed = match &self.pdf {
+            Some(existing) => {
+                existing.file_id != next.file_id
+                    || existing.file_name != next.file_name
+                    || existing.file_version_id != next.file_version_id
+                    || existing.page_count != next.page_count
+                    || existing.view != next.view
+                    || !existing.open
+            }
+            None => true,
+        };
+        if changed {
+            // The surface switched: open menus and the chat's search
+            // dialog are the previous surface's transient state (the
+            // same rule the fresh-scan adopt applies to stale
+            // selections). A landing document also FULFILLS whatever
+            // producer request was pending (the fetch pipeline it
+            // triggered is done).
+            self.menu = None;
+            self.row_menu = None;
+            self.search_dialog = None;
+            self.pdf_request = None;
+            self.pdf = Some(next);
+        }
+        Ok(if changed { 1 } else { 0 })
+    }
+
+    /// The portable core behind `apply_render_pages` (String errors).
+    fn apply_render_pages_core(
+        &mut self,
+        file_version_id: &str,
+        results_json: &str,
+    ) -> Result<u32, String> {
+        let parsed = parse_render_pages(results_json)?;
+        let document = self
+            .pdf
+            .as_mut()
+            .ok_or_else(|| "render-pages results arrived with no open pdf document".to_string())?;
+        if document.file_version_id != file_version_id {
+            return Err(format!(
+                "render-pages results are for a different file version (open {}, results {file_version_id})",
+                document.file_version_id
+            ));
+        }
+        let mut adopted = 0u32;
+        for mut row in parsed {
+            adopted += 1;
+            match document.pages.iter_mut().find(|page| page.page == row.page) {
+                Some(existing) => {
+                    // A raster belongs to its page until a new bind
+                    // replaces it: a data refetch never blanks a bound
+                    // page (the paint falls back only when the raster
+                    // itself is gone).
+                    row.raster = existing.raster.take();
+                    *existing = row;
+                }
+                None => document.pages.push(row),
+            }
+        }
+        Ok(adopted)
+    }
+
+    /// The portable core behind `bind_page_raster` (String errors): the
+    /// f64 page number the wasm surface carries must be a whole 1-based
+    /// page before the u64 core sees it.
+    fn bind_page_raster_f64_core(
+        &mut self,
+        file_version_id: &str,
+        page: f64,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+        dpi: f64,
+    ) -> Result<u32, String> {
+        if !page.is_finite() || page < 1.0 || page.fract() != 0.0 {
+            return Err(format!(
+                "a raster bind requires a whole 1-based page number, got {page}"
+            ));
+        }
+        self.bind_page_raster_core(file_version_id, page as u64, asset_id, width, height, dpi)
+    }
+
+    /// The portable core behind `bind_page_raster` (String errors).
+    fn bind_page_raster_core(
+        &mut self,
+        file_version_id: &str,
+        page: u64,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+        dpi: f64,
+    ) -> Result<u32, String> {
+        let asset_id = asset_id.trim();
+        if asset_id.is_empty() {
+            return Err("a raster bind requires its asset id".to_string());
+        }
+        if !(width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0) {
+            return Err("a raster bind requires positive finite dimensions".to_string());
+        }
+        // The dpi must sit inside the render route's own bounds — the
+        // raster claims a sharpness the route can actually produce.
+        if !(dpi.is_finite() && (36.0..=300.0).contains(&dpi)) {
+            return Err("a raster bind requires a dpi inside the route's 36–300".to_string());
+        }
+        let document = self
+            .pdf
+            .as_mut()
+            .ok_or_else(|| "a raster bind arrived with no open pdf document".to_string())?;
+        if document.file_version_id != file_version_id {
+            return Err(format!(
+                "a raster bind is for a different file version (open {}, bind {file_version_id})",
+                document.file_version_id
+            ));
+        }
+        match document
+            .pages
+            .iter_mut()
+            .find(|candidate| candidate.page == page)
+        {
+            Some(existing) => {
+                existing.raster = Some(PdfRaster {
+                    asset_id: asset_id.to_string(),
+                    width,
+                    height,
+                    dpi,
+                });
+                Ok(1)
+            }
+            // A page the route never answered has no slot to bind into:
+            // fail soft (the next adopt re-syncs the page list).
+            None => Ok(0),
+        }
+    }
+
+    /// The portable core behind `close_pdf` (a plain boolean).
+    fn close_pdf_core(&mut self) -> bool {
+        match &mut self.pdf {
+            Some(pdf) if pdf.open => {
+                pdf.open = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The open pane's full-bleed panel rect (the geometry that needs no
+    /// measurement): desktop takes the main column beside the sidebar
+    /// (the React split view), mobile the whole frame.
+    fn pdf_panel_rect(&self) -> Option<(f64, f64, f64, f64)> {
+        let pdf = self.pdf.as_ref()?;
+        if !pdf.open {
+            return None;
+        }
+        let (frame_w, frame_h) = (self.spec.width, self.spec.height);
+        Some(if self.spec.sidebar_width > 0.0 {
+            (
+                self.spec.sidebar_width,
+                0.0,
+                frame_w - self.spec.sidebar_width,
+                frame_h,
+            )
+        } else {
+            (0.0, 0.0, frame_w, frame_h)
+        })
+    }
+
+    /// The open pages panel's shared layout (the paint and the tap
+    /// hit-testing's one source): the full-bleed panel rect, the two
+    /// action rects, and the page navigation's step rects (measured —
+    /// the React ghost step buttons around the page readout, the group
+    /// centered in the pane).
+    fn pdf_layout(&mut self) -> Option<PdfLayout> {
+        let (panel_x, panel_y, panel_w, panel_h) = self.pdf_panel_rect()?;
+        let link = (
+            panel_x + panel_w - PDF_LINK_W - PDF_HEADER_INSET,
+            panel_y + (PDF_HEADER_H - PDF_BUTTON_H) / 2.0,
+            PDF_LINK_W,
+            PDF_BUTTON_H,
+        );
+        let close = (
+            link.0 - PDF_ACTION_GAP - PDF_CLOSE_W,
+            link.1,
+            PDF_CLOSE_W,
+            PDF_BUTTON_H,
+        );
+        // The page navigation: the React ghost step buttons (28px
+        // squares) around the page readout, the group centered in the
+        // pane. The readout's width is measured from its own strings;
+        // the document's fields extract before the mutable calls.
+        let page_count = self.pdf.as_ref().and_then(|pdf| pdf.page_count);
+        let current = self.pdf_current_page();
+        let count_text = page_count
+            .map(|count| format!("/ {count}"))
+            .unwrap_or_default();
+        let num_w = current
+            .map(|page| self.measure_width(&page.to_string()))
+            .unwrap_or(0.0);
+        let count_w = if count_text.is_empty() {
+            0.0
+        } else {
+            self.measure_width(&count_text)
+        };
+        let group_w =
+            PDF_NAV_BTN + PDF_NAV_GAP + num_w + PDF_NAV_GAP + count_w + PDF_NAV_GAP + PDF_NAV_BTN;
+        let group_x = panel_x + (panel_w - group_w) / 2.0;
+        let nav_y = panel_y + (PDF_HEADER_H - PDF_NAV_BTN) / 2.0;
+        let prev = (group_x, nav_y, PDF_NAV_BTN, PDF_NAV_BTN);
+        let next = (
+            group_x + group_w - PDF_NAV_BTN,
+            nav_y,
+            PDF_NAV_BTN,
+            PDF_NAV_BTN,
+        );
+        // The zoom pill: bottom-3 above the pane's bottom edge, centered
+        // in the pane — [out][readout][caret-up trigger][in] with the
+        // pill's own padding and gaps. While the zoom field edits, its
+        // readout's box grows with the draft (the paint and the
+        // hit-testing share the same measure).
+        let zoom_draft = self
+            .pdf_edit
+            .as_ref()
+            .filter(|edit| edit.field == PdfEditField::Zoom)
+            .map(|edit| edit.draft.clone());
+        let zoom_readout_w = match zoom_draft.as_deref() {
+            Some(draft) => PDF_ZOOM_READOUT_W.max(self.measure_width(draft) + 8.0),
+            None => PDF_ZOOM_READOUT_W,
+        };
+        let pill_w = PDF_PILL_PAD
+            + PDF_ZOOM_BTN
+            + PDF_PILL_GAP
+            + zoom_readout_w
+            + PDF_PILL_GAP
+            + PDF_ZOOM_TRIGGER
+            + PDF_PILL_GAP
+            + PDF_ZOOM_BTN
+            + PDF_PILL_PAD;
+        let pill_x = panel_x + (panel_w - pill_w) / 2.0;
+        let pill_y = panel_y + panel_h - PDF_PILL_BOTTOM - PDF_PILL_H;
+        let zoom_out = (
+            pill_x + PDF_PILL_PAD,
+            pill_y + PDF_PILL_PAD,
+            PDF_ZOOM_BTN,
+            PDF_ZOOM_BTN,
+        );
+        let zoom_readout = (
+            zoom_out.0 + PDF_ZOOM_BTN + PDF_PILL_GAP,
+            pill_y + PDF_PILL_PAD,
+            zoom_readout_w,
+            PDF_ZOOM_BTN,
+        );
+        let zoom_trigger = (
+            zoom_readout.0 + zoom_readout_w + PDF_PILL_GAP,
+            pill_y + (PDF_PILL_H - PDF_ZOOM_TRIGGER) / 2.0,
+            PDF_ZOOM_TRIGGER,
+            PDF_ZOOM_TRIGGER,
+        );
+        let zoom_in = (
+            pill_x + pill_w - PDF_PILL_PAD - PDF_ZOOM_BTN,
+            pill_y + PDF_PILL_PAD,
+            PDF_ZOOM_BTN,
+            PDF_ZOOM_BTN,
+        );
+        // The page readout's box: the nav's number slot, grown with an
+        // open page-edit draft the same way.
+        let page_draft = self
+            .pdf_edit
+            .as_ref()
+            .filter(|edit| edit.field == PdfEditField::Page)
+            .map(|edit| edit.draft.clone());
+        let page_readout_w = match page_draft.as_deref() {
+            Some(draft) => num_w.max(self.measure_width(draft) + 8.0),
+            None => num_w,
+        };
+        let page_readout = (
+            prev.0 + prev.2 + PDF_NAV_GAP,
+            panel_y,
+            page_readout_w,
+            PDF_HEADER_H,
+        );
+        Some(PdfLayout {
+            panel: (panel_x, panel_y, panel_w, panel_h),
+            link,
+            close,
+            prev,
+            next,
+            zoom_out,
+            zoom_trigger,
+            zoom_in,
+            page_readout,
+            zoom_readout,
+        })
+    }
+
+    /// The open stack's page cards in frame coordinates
+    /// `(page, x, y, w, h)`, scroll-applied and in page order, plus
+    /// `(stack_height, max_scroll)`. The card width is the viewport's
+    /// shared width; each card's height follows its page's own aspect (a
+    /// bound raster's, else the letter default) — the WebViewer
+    /// continuous layout, centered in the pane.
+    fn pdf_stack(&self, panel: (f64, f64, f64, f64)) -> (PdfCards, f64, f64) {
+        let Some(pdf) = self.pdf.as_ref() else {
+            return (Vec::new(), 0.0, 0.0);
+        };
+        let base_w = (panel.2 - 2.0 * PDF_VIEWPORT_INSET).min(PDF_PAGE_CARD_MAX_W);
+        let card_w = base_w * self.pdf_zoom;
+        let usable_w = panel.2 - 2.0 * PDF_VIEWPORT_INSET;
+        let overflow = (card_w - usable_w).max(0.0);
+        // Centered while the card fits; past fit-width the card's left
+        // edge docks at the viewport's inset and the pan offset moves it
+        // (the WebViewer pan).
+        let base_x = if overflow > 0.0 {
+            panel.0 + PDF_VIEWPORT_INSET
+        } else {
+            panel.0 + (panel.2 - card_w) / 2.0
+        };
+        let mut ordered: Vec<&RenderedPage> = pdf.pages.iter().collect();
+        ordered.sort_by_key(|page| page.page);
+        let mut cards = Vec::with_capacity(ordered.len());
+        let mut cursor = panel.1 + PDF_VIEWPORT_TOP;
+        for page in ordered {
+            let aspect = page
+                .raster
+                .as_ref()
+                .map(|raster| raster.width / raster.height)
+                .unwrap_or(PDF_PAGE_ASPECT);
+            let height = card_w / aspect;
+            cards.push((
+                page.page,
+                base_x - self.pdf_scroll_x,
+                cursor,
+                card_w,
+                height,
+            ));
+            cursor += height + PDF_STACK_GAP;
+        }
+        let stack_height = (cursor - PDF_STACK_GAP) - (panel.1 + PDF_VIEWPORT_TOP);
+        let viewport_height = panel.3 - PDF_VIEWPORT_TOP;
+        let max_scroll = (stack_height - viewport_height).max(0.0);
+        let scroll = self.pdf_scroll.clamp(0.0, max_scroll);
+        for card in &mut cards {
+            card.2 -= scroll;
+        }
+        (cards, stack_height, max_scroll)
+    }
+
+    /// The page currently in view (the WebViewer getCurrentPage
+    /// analog): the last card whose top sits at or above the viewport's
+    /// top edge — in the stack's gaps, the page scrolled just past —
+    /// except at the stack's END, where the viewport cannot scroll
+    /// further and the LAST page is the one in view (the same rule
+    /// WebViewer applies at the document's end).
+    fn pdf_current_page(&mut self) -> Option<u64> {
+        let panel = self.pdf_panel_rect()?;
+        let (cards, _, max_scroll) = self.pdf_stack(panel);
+        let at_end = max_scroll > 0.0 && (self.pdf_scroll - max_scroll).abs() <= f64::EPSILON;
+        if at_end {
+            return cards.last().map(|(page, ..)| *page);
+        }
+        let viewport_top = panel.1 + PDF_VIEWPORT_TOP;
+        cards
+            .iter()
+            .rev()
+            .find(|(_, _, y, ..)| *y <= viewport_top)
+            .or_else(|| cards.first())
+            .map(|(page, ..)| *page)
+    }
+
+    /// The portable core behind `scroll_pdf` (a plain boolean): the
+    /// offset clamps to `[0, max_scroll]`; only a real move reports
+    /// changed.
+    fn scroll_pdf_core(&mut self, dy: f64) -> bool {
+        let Some(panel) = self.pdf_panel_rect() else {
+            return false;
+        };
+        let (_, _, max_scroll) = self.pdf_stack(panel);
+        let next = (self.pdf_scroll + dy).clamp(0.0, max_scroll);
+        let changed = (next - self.pdf_scroll).abs() > f64::EPSILON;
+        if changed {
+            self.pdf_scroll = next;
+        }
+        changed
+    }
+
+    /// The WebViewer zoom step grid, verbatim: the next zoom on the
+    /// grid; zooming out uses the band below the current percentage.
+    fn stepped_zoom(zoom: f64, direction: i64) -> f64 {
+        let percent = zoom * 100.0;
+        let step = PDF_ZOOM_STEPS
+            .iter()
+            .rev()
+            .find(|(from, _)| {
+                if direction > 0 {
+                    *from <= percent
+                } else {
+                    *from < percent
+                }
+            })
+            .map(|(_, step)| *step)
+            .unwrap_or(PDF_ZOOM_STEPS[0].1);
+        // The epsilon keeps a zoom already on the grid from rounding back
+        // onto itself (the WebViewer comment's own rule).
+        let next = if direction > 0 {
+            (percent / step + 1e-6).floor() * step + step
+        } else {
+            (percent / step - 1e-6).ceil() * step - step
+        };
+        next / 100.0
+    }
+
+    /// The portable core behind the zoom steps (a plain boolean): the
+    /// stepped zoom clamps to the route's dpi bounds; only a real move
+    /// reports changed. A zoom change re-clamps the vertical scroll (the
+    /// stack's extent changed).
+    fn pdf_zoom_core(&mut self, direction: i64) -> bool {
+        if !self.pdf.as_ref().is_some_and(|pdf| pdf.open) {
+            return false;
+        }
+        let next = Self::stepped_zoom(self.pdf_zoom, direction).clamp(PDF_ZOOM_MIN, PDF_ZOOM_MAX);
+        let changed = (next - self.pdf_zoom).abs() > f64::EPSILON;
+        if changed {
+            self.pdf_zoom = next;
+            let Some(panel) = self.pdf_panel_rect() else {
+                return changed;
+            };
+            let (_, _, max_scroll) = self.pdf_stack(panel);
+            self.pdf_scroll = self.pdf_scroll.clamp(0.0, max_scroll);
+            self.pdf_scroll_x = self.pdf_scroll_x.clamp(0.0, self.pdf_max_scroll_x(panel));
+        }
+        changed
+    }
+
+    /// The portable core behind `scroll_pdf_x` (a plain boolean): the
+    /// horizontal pan clamps to the zoomed card's overflow extent.
+    fn scroll_pdf_x_core(&mut self, dx: f64) -> bool {
+        let Some(panel) = self.pdf_panel_rect() else {
+            return false;
+        };
+        let max = self.pdf_max_scroll_x(panel);
+        if max <= 0.0 {
+            return false;
+        }
+        let next = (self.pdf_scroll_x + dx).clamp(0.0, max);
+        let changed = (next - self.pdf_scroll_x).abs() > f64::EPSILON;
+        if changed {
+            self.pdf_scroll_x = next;
+        }
+        changed
+    }
+
+    /// The horizontal pan's extent: a zoomed card wider than the pane's
+    /// usable width overflows by exactly that much.
+    fn pdf_max_scroll_x(&self, panel: (f64, f64, f64, f64)) -> f64 {
+        if self.pdf.is_none() {
+            return 0.0;
+        }
+        let card_w = (panel.2 - 2.0 * PDF_VIEWPORT_INSET).min(PDF_PAGE_CARD_MAX_W) * self.pdf_zoom;
+        (card_w - (panel.2 - 2.0 * PDF_VIEWPORT_INSET)).max(0.0)
+    }
+
+    /// The zoom menu's box: anchored ABOVE the pill, centered on it (the
+    /// React dropdown's side=top, align=center), one row per option plus
+    /// the fit/preset separator line.
+    fn pdf_menu_box(&self, layout: &PdfLayout) -> (f64, f64, f64, f64) {
+        let rows = PDF_ZOOM_MENU_OPTIONS.len() as f64;
+        let height = rows * PDF_MENU_ROW_H + 1.0;
+        let pill_center = layout.zoom_trigger.0 + layout.zoom_trigger.2 / 2.0;
+        let pill_top = layout.zoom_out.1 - PDF_PILL_PAD;
+        let x = pill_center - PDF_MENU_W / 2.0;
+        (x, pill_top - 8.0 - height, PDF_MENU_W, height)
+    }
+
+    /// The zoom set (the presets/fit paths and the native shim's shared
+    /// core): clamps to the route's bounds and re-clamps both scroll
+    /// axes (the stack's extent changed with the zoom).
+    fn pdf_zoom_set_core(&mut self, zoom: f64) {
+        self.pdf_zoom = zoom.clamp(PDF_ZOOM_MIN, PDF_ZOOM_MAX);
+        let Some(panel) = self.pdf_panel_rect() else {
+            return;
+        };
+        let (_, _, max_scroll) = self.pdf_stack(panel);
+        self.pdf_scroll = self.pdf_scroll.clamp(0.0, max_scroll);
+        self.pdf_scroll_x = self.pdf_scroll_x.clamp(0.0, self.pdf_max_scroll_x(panel));
+    }
+
+    /// Apply one zoom menu option (the React dropdown's onSelect): the
+    /// fit modes compute their zoom from the pane's own geometry; the
+    /// presets are their own percent. Returns whether the zoom moved.
+    fn pdf_apply_zoom_option(&mut self, option: &str) -> bool {
+        let Some(panel) = self.pdf_panel_rect() else {
+            return false;
+        };
+        let usable_w = panel.2 - 2.0 * PDF_VIEWPORT_INSET;
+        let base_w = usable_w.min(PDF_PAGE_CARD_MAX_W);
+        let target = match option {
+            "Fit width" => usable_w / base_w,
+            "Fit page" => {
+                let base_page_h = base_w / PDF_PAGE_ASPECT;
+                let viewport_h = panel.3 - PDF_VIEWPORT_TOP;
+                (usable_w / base_w).min(viewport_h / base_page_h)
+            }
+            text => match text
+                .strip_suffix('%')
+                .and_then(|percent| percent.parse::<f64>().ok())
+            {
+                Some(percent) if percent > 0.0 => percent / 100.0,
+                _ => return false,
+            },
+        };
+        let next = target.clamp(PDF_ZOOM_MIN, PDF_ZOOM_MAX);
+        let changed = (next - self.pdf_zoom).abs() > f64::EPSILON;
+        self.pdf_zoom_set_core(next);
+        changed
+    }
+
+    /// The edit context's current display value (the string the draft
+    /// started from, and the staleness check's comparison value): the
+    /// page field reads the page in view; the zoom field the rounded
+    /// percent, WITHOUT the % suffix (the React editing display).
+    fn pdf_edit_display(&mut self, field: PdfEditField) -> Option<String> {
+        match field {
+            PdfEditField::Page => self.pdf_current_page().map(|page| page.to_string()),
+            PdfEditField::Zoom => Some(format!("{}", (self.pdf_zoom * 100.0).round())),
+        }
+    }
+
+    /// Open an edit context (the readout's tap): seeded with the field's
+    /// current display value; the caret turns on. A field already being
+    /// edited does not re-open.
+    fn open_pdf_edit_core(&mut self, field: PdfEditField) -> bool {
+        if self
+            .pdf_edit
+            .as_ref()
+            .is_some_and(|edit| edit.field == field)
+        {
+            return false;
+        }
+        let Some(from) = self.pdf_edit_display(field) else {
+            return false;
+        };
+        self.pdf_edit = Some(PdfEdit {
+            field,
+            from: from.clone(),
+            draft: from,
+        });
+        self.caret_on = true;
+        true
+    }
+
+    /// Commit the open edit (Enter and the blur's shared path, the React
+    /// useDraftInput contract): the staleness rule drops a draft whose
+    /// value changed underneath; an unchanged draft never fires; a
+    /// changed draft applies through the field's validation — the page
+    /// field parses like parseInt and clamps to 1..pageCount (paging via
+    /// the deferred-step machinery), the zoom field parses like
+    /// parseFloat, requires > 0, and clamps to the route's dpi bounds.
+    /// The edit ends on every path.
+    fn commit_pdf_edit_core(&mut self) -> bool {
+        let Some(edit) = self.pdf_edit.take() else {
+            return false;
+        };
+        let current = self.pdf_edit_display(edit.field);
+        if current.as_deref() != Some(edit.from.as_str()) {
+            // The stale draft drops; the edit still ends.
+            self.last_action = "pdf-edit-drop".to_string();
+            return true;
+        }
+        if edit.draft == edit.from {
+            self.last_action = "pdf-edit-end".to_string();
+            return true; // an unchanged draft never commits
+        }
+        match edit.field {
+            PdfEditField::Page => {
+                let Some(parsed) = parse_int_react(&edit.draft).filter(|value| *value >= 1) else {
+                    self.last_action = "pdf-edit-reject".to_string();
+                    return true; // invalid: the edit ends, nothing pages
+                };
+                let page_count = self
+                    .pdf
+                    .as_ref()
+                    .and_then(|pdf| pdf.page_count)
+                    .map(|count| count as i64);
+                let clamped = match page_count {
+                    Some(count) => parsed.clamp(1, count.max(1)),
+                    None => parsed.max(1),
+                };
+                self.pdf_go_to_page_core(clamped as u64);
+                self.last_action = format!("pdf-page:{clamped}");
+            }
+            PdfEditField::Zoom => {
+                let Some(percent) = parse_float_react(&edit.draft)
+                    .filter(|value| value.is_finite() && *value > 0.0)
+                else {
+                    self.last_action = "pdf-edit-reject".to_string();
+                    return true; // invalid: the edit ends, nothing zooms
+                };
+                self.pdf_zoom_set_core(percent / 100.0);
+                self.last_action = format!("pdf-zoom:{}%", (self.pdf_zoom * 100.0).round());
+            }
+        }
+        true
+    }
+
+    /// Cancel the open edit (Escape): the draft discards, nothing
+    /// applies, the edit ends.
+    fn cancel_pdf_edit_core(&mut self) -> bool {
+        if self.pdf_edit.take().is_some() {
+            self.last_action = "pdf-edit-cancel".to_string();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Scroll the open pane's page stack (the glue's wheel lane). A
+    /// closed or absent pane never scrolls; the offset clamps to the
+    /// stack's extent.
+    pub fn scroll_pdf(&mut self, dy: f64) -> TapOutcome {
+        if self.scroll_pdf_core(dy) {
+            self.last_action = "pdf-scroll".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Pan the open pane horizontally (the glue's wheel deltaX lane —
+    /// the WebViewer pan over a zoomed document). A pane whose cards fit
+    /// (no overflow) never pans.
+    pub fn scroll_pdf_x(&mut self, dx: f64) -> TapOutcome {
+        if self.scroll_pdf_x_core(dx) {
+            self.last_action = "pdf-pan".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Scroll so the page's card tops the viewport (the React goToPage
+    /// semantics), clamped to the stack's extent; an unanswered page
+    /// rides to the stack's end (the fetch-more lane fills it in).
+    fn pdf_go_to_page_core(&mut self, page: u64) {
+        let Some(panel) = self.pdf_panel_rect() else {
+            return;
+        };
+        let (cards, _, max_scroll) = self.pdf_stack(panel);
+        let viewport_top = panel.1 + PDF_VIEWPORT_TOP;
+        let target = match cards.iter().find(|(candidate, ..)| *candidate == page) {
+            Some(&(_, _, y, _, _)) => ((y + self.pdf_scroll) - viewport_top).clamp(0.0, max_scroll),
+            // Beyond the answered stack: the viewport rides to its end.
+            None => max_scroll,
+        };
+        self.pdf_scroll = target;
+    }
+
+    /// The nav's step taps (the React step semantics: ±1 page, clamped
+    /// to 1..pageCount, disabled at the document's ends).
+    fn pdf_step_tap(&mut self, direction: i64) -> TapOutcome {
+        let Some(current) = self.pdf_current_page() else {
+            return self.outcome(0);
+        };
+        let page_count = self.pdf.as_ref().and_then(|pdf| pdf.page_count);
+        let last_answered = self
+            .pdf
+            .as_ref()
+            .and_then(|pdf| pdf.pages.iter().map(|page| page.page).max());
+        let can_step = match direction {
+            -1 => current > 1,
+            _ => match page_count {
+                Some(count) => current < count,
+                None => last_answered.is_some_and(|last| current < last),
+            },
+        };
+        if !can_step {
+            return self.outcome(0);
+        }
+        let target = if direction < 0 {
+            current - 1
+        } else {
+            current + 1
+        };
+        self.pdf_go_to_page_core(target);
+        self.last_action = format!("pdf-page:{target}");
+        self.outcome(1)
+    }
+
+    /// The glue's deferred-jump lane: once a fetch-more window lands, the
+    /// glue completes a step's pending intent by jumping to the now-
+    /// answered page. The page must be a whole 1-based number — anything
+    /// else is a blocked dispatch (observable, the view never moves).
+    pub fn pdf_go_to_page(&mut self, page: f64) -> TapOutcome {
+        if !page.is_finite() || page < 1.0 || page.fract() != 0.0 {
+            self.last_action = "pdf-page-blocked".to_string();
+            return self.outcome(0);
+        }
+        let page = page as u64;
+        let before = self.pdf_scroll;
+        self.pdf_go_to_page_core(page);
+        let moved = (self.pdf_scroll - before).abs() > f64::EPSILON;
+        if moved {
+            self.last_action = format!("pdf-page:{page}");
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
     }
 
     fn outcome(&self, executed: u32) -> TapOutcome {
@@ -9897,6 +11255,409 @@ impl AppInteractions {
     fn overlay_nodes(&mut self) -> Vec<SceneNode> {
         let mut nodes: Vec<SceneNode> = Vec::new();
 
+        // PDF phase 3 (Lane A): the open pages panel replaces the chat
+        // overlays wholesale — the panel is the surface now, and the
+        // chat's transient overlays (bubbles, menus, chip) return when
+        // the panel closes.
+        if let Some(layout) = self.pdf_layout() {
+            let pdf = self
+                .pdf
+                .as_ref()
+                .expect("layout implies the document")
+                .clone();
+            let (px, py, pw, ph) = layout.panel;
+            // The pane surface: the React split pane's own
+            // bg-background — full-bleed, square corners, no floating
+            // shadow (the pane docks; it does not float).
+            nodes.push(SceneNode::Rect {
+                x: px,
+                y: py,
+                width: pw,
+                height: ph,
+                color_rgba: COLOR_WHITE,
+                z_index: Z_OVERLAY,
+            });
+            // The header band's border-b (the React header's own border).
+            nodes.push(SceneNode::Rect {
+                x: px,
+                y: py + PDF_HEADER_H,
+                width: pw,
+                height: 1.0,
+                color_rgba: COLOR_BORDER,
+                z_index: Z_OVERLAY + 1,
+            });
+            // The name: the React header's text-xs label at the left,
+            // truncating before the nearest center/right column (the
+            // nav's step buttons on a narrow pane, else the actions).
+            let name_edge = layout.prev.0.min(layout.close.0);
+            let name_max =
+                (name_edge - PDF_ACTION_GAP) - (px + PDF_HEADER_INSET) - PDF_HEADER_INSET;
+            nodes.push(text_node(
+                pdf.file_name.as_deref().unwrap_or("PDF"),
+                px + PDF_HEADER_INSET,
+                py + (PDF_HEADER_H - 17.0) / 2.0,
+                12.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 4,
+                Some(name_max),
+            ));
+            // The page navigation at the header's center column (the
+            // React header grid's auto-width center): the caret step
+            // buttons around the page readout. DEVIATION (documented):
+            // React paints Phosphor CaretLeft/CaretRight icons — the
+            // compiled capture carries no such glyphs, so the interim
+            // paints text stand-ins ("<"/">") with the exact step
+            // behavior; the icon-asset lane (PR #447) replaces them.
+            // The readout matches React's composite read shape: the
+            // current page in the foreground, "/ N" muted (the input's
+            // editability rides the pending input-machinery decision).
+            let current = self.pdf_current_page();
+            if let Some(current) = current {
+                let page_count = pdf.page_count;
+                let count_text = page_count
+                    .map(|count| format!("/ {count}"))
+                    .unwrap_or_default();
+                let can_step_back = current > 1;
+                let can_step_forward = match page_count {
+                    Some(count) => current < count,
+                    None => pdf
+                        .pages
+                        .iter()
+                        .map(|page| page.page)
+                        .max()
+                        .is_some_and(|last| current < last),
+                };
+                let step_color = |enabled| if enabled { COLOR_TEXT } else { COLOR_MUTED };
+                // The back caret.
+                let (bx, by, bw, bh) = layout.prev;
+                nodes.push(centered_text(
+                    "<",
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    14.0,
+                    step_color(can_step_back),
+                    Z_OVERLAY + 4,
+                ));
+                // The readout: the number, then the muted "/ N" beside
+                // it — each in its measured box so the composite's
+                // geometry (and the hit-testing) read true. While the
+                // page field edits, the draft paints in the readout's
+                // (grown) box with the caret at its end (the rename's
+                // caret pattern); the "/ N" span rides after.
+                let page_editing = self
+                    .pdf_edit
+                    .as_ref()
+                    .is_some_and(|edit| edit.field == PdfEditField::Page);
+                let num_text = if page_editing {
+                    self.pdf_edit.as_ref().expect("checked above").draft.clone()
+                } else {
+                    current.to_string()
+                };
+                let num_x = layout.page_readout.0;
+                let num_w = layout.page_readout.2;
+                nodes.push(centered_text(
+                    &num_text,
+                    num_x,
+                    py,
+                    num_w,
+                    PDF_HEADER_H,
+                    12.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 4,
+                ));
+                if page_editing && self.caret_on {
+                    let draft_w = self.measure_width(&num_text);
+                    nodes.push(SceneNode::Rect {
+                        x: num_x + num_w / 2.0 + draft_w / 2.0 + 1.0,
+                        y: py + (PDF_HEADER_H - 14.0) / 2.0,
+                        width: 2.0,
+                        height: 14.0,
+                        color_rgba: COLOR_TEXT,
+                        z_index: Z_OVERLAY + 6,
+                    });
+                }
+                if !count_text.is_empty() {
+                    let count_w = self.measure_width(&count_text);
+                    nodes.push(centered_text(
+                        &count_text,
+                        num_x + num_w + PDF_NAV_GAP,
+                        py,
+                        count_w,
+                        PDF_HEADER_H,
+                        12.0,
+                        COLOR_MUTED,
+                        Z_OVERLAY + 4,
+                    ));
+                }
+                // The forward caret.
+                let (bx, by, bw, bh) = layout.next;
+                nodes.push(centered_text(
+                    ">",
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    14.0,
+                    step_color(can_step_forward),
+                    Z_OVERLAY + 4,
+                ));
+            }
+            // The actions at the right, in the React header's outline
+            // style (a border + foreground label): the full-viewer link
+            // (Lane A's deliverable) and the close affordance (the
+            // React tab strip's X, mapped to the shell's labeled
+            // control).
+            for (rect, label) in [
+                (layout.link, PDF_OPEN_VIEWER_LABEL),
+                (layout.close, PDF_CLOSE_LABEL),
+            ] {
+                let (bx, by, bw, bh) = rect;
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    8.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 3,
+                ));
+                nodes.push(centered_text(
+                    label,
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 4,
+                ));
+            }
+            // The continuous stack: every answered page paints at its
+            // stack position (the WebViewer continuous layout), the
+            // canvas clipping what falls outside the frame. A
+            // raster-bound page paints its raster aspect-fit into its
+            // card; until then the card carries the page's own status
+            // text.
+            let (cards, _, _) = self.pdf_stack(layout.panel);
+            for (page, cx, cy, cw, ch) in cards {
+                nodes.push(rounded(
+                    cx,
+                    cy,
+                    cw,
+                    ch,
+                    8.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 2,
+                ));
+                let page_data = pdf.pages.iter().find(|candidate| candidate.page == page);
+                match page_data.and_then(|candidate| candidate.raster.as_ref()) {
+                    Some(raster) => {
+                        let scale = (cw / raster.width).min(ch / raster.height);
+                        let (dw, dh) = (raster.width * scale, raster.height * scale);
+                        nodes.push(SceneNode::Image {
+                            image_id: raster.asset_id.clone(),
+                            x: cx + (cw - dw) / 2.0,
+                            y: cy + (ch - dh) / 2.0,
+                            width: dw,
+                            height: dh,
+                            z_index: Z_OVERLAY + 4,
+                        });
+                    }
+                    None => {
+                        let label = match page_data.map(|candidate| candidate.status.as_str()) {
+                            Some("error") => page_data
+                                .and_then(|candidate| candidate.desc.clone())
+                                .unwrap_or_else(|| format!("Page {page} failed to render")),
+                            _ => format!("Page {page}"),
+                        };
+                        nodes.push(centered_text(
+                            &label,
+                            cx,
+                            cy,
+                            cw,
+                            ch,
+                            14.0,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 5,
+                        ));
+                    }
+                }
+            }
+            // The zoom pill (the React ZoomControls): a bordered pill
+            // floating 12px above the pane's bottom edge, centered in
+            // the pane — the zoom-out and zoom-in ghost controls around
+            // the muted percent readout. DEVIATION (the icon gap,
+            // documented + reported): React paints Phosphor
+            // MinusIcon/PlusIcon — the capture lacks those glyphs, so
+            // the interim paints text stand-ins ("−"/"+") with the
+            // exact step behavior; the icon-asset lane (PR #447)
+            // replaces them. React's leading Select/Pan/markup tool
+            // buttons are WebViewer tool-mode affordances with no
+            // raster-pane analog (panning IS the pane's scroll; a
+            // raster cannot take markup selection) and are omitted with
+            // that reason, not deferred.
+            {
+                let pill = (
+                    layout.zoom_out.0 - PDF_PILL_PAD,
+                    layout.zoom_out.1 - PDF_PILL_PAD,
+                    (layout.zoom_in.0 + layout.zoom_in.2 + PDF_PILL_PAD)
+                        - (layout.zoom_out.0 - PDF_PILL_PAD),
+                    PDF_PILL_H,
+                );
+                nodes.push(rounded(
+                    pill.0,
+                    pill.1,
+                    pill.2,
+                    pill.3,
+                    PDF_PILL_H / 2.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 8,
+                ));
+                let zoom = self.pdf_zoom;
+                let can_out = zoom > PDF_ZOOM_MIN;
+                let can_in = zoom < PDF_ZOOM_MAX;
+                let zoom_color = |enabled| if enabled { COLOR_TEXT } else { COLOR_MUTED };
+                let (ox, oy, ow, oh) = layout.zoom_out;
+                nodes.push(centered_text(
+                    "−",
+                    ox,
+                    oy,
+                    ow,
+                    oh,
+                    14.0,
+                    zoom_color(can_out),
+                    Z_OVERLAY + 9,
+                ));
+                let percent = if self
+                    .pdf_edit
+                    .as_ref()
+                    .is_some_and(|edit| edit.field == PdfEditField::Zoom)
+                {
+                    // The editing display: the draft without its suffix
+                    // (the React onFocus swap).
+                    self.pdf_edit.as_ref().expect("checked above").draft.clone()
+                } else {
+                    format!("{}%", (zoom * 100.0).round())
+                };
+                nodes.push(centered_text(
+                    &percent,
+                    layout.zoom_readout.0,
+                    layout.zoom_readout.1,
+                    layout.zoom_readout.2,
+                    layout.zoom_readout.3,
+                    12.0,
+                    if self
+                        .pdf_edit
+                        .as_ref()
+                        .is_some_and(|edit| edit.field == PdfEditField::Zoom)
+                    {
+                        COLOR_TEXT
+                    } else {
+                        COLOR_MUTED
+                    },
+                    Z_OVERLAY + 9,
+                ));
+                if self
+                    .pdf_edit
+                    .as_ref()
+                    .is_some_and(|edit| edit.field == PdfEditField::Zoom)
+                    && self.caret_on
+                {
+                    let draft_w = self.measure_width(&percent);
+                    nodes.push(SceneNode::Rect {
+                        x: layout.zoom_readout.0
+                            + layout.zoom_readout.2 / 2.0
+                            + draft_w / 2.0
+                            + 1.0,
+                        y: layout.zoom_readout.1 + (layout.zoom_readout.3 - 14.0) / 2.0,
+                        width: 2.0,
+                        height: 14.0,
+                        color_rgba: COLOR_TEXT,
+                        z_index: Z_OVERLAY + 9,
+                    });
+                }
+                let (ix_, iy, iw_, ih_) = layout.zoom_in;
+                nodes.push(centered_text(
+                    "+",
+                    ix_,
+                    iy,
+                    iw_,
+                    ih_,
+                    14.0,
+                    zoom_color(can_in),
+                    Z_OVERLAY + 9,
+                ));
+                // The presets trigger (the React dropdown's caret-up, a
+                // size-5 ghost right of the readout). DEVIATION (the
+                // icon gap, documented + reported): CaretUpIcon is a
+                // Phosphor glyph the capture lacks — the interim paints
+                // the text stand-in with the exact open behavior.
+                let (tx, ty, tw, th) = layout.zoom_trigger;
+                nodes.push(centered_text(
+                    "▲",
+                    tx,
+                    ty,
+                    tw,
+                    th,
+                    10.0,
+                    COLOR_MUTED,
+                    Z_OVERLAY + 9,
+                ));
+                // The open menu: the React dropdown's rows (the fit
+                // modes, a separator, the presets) in a card above the
+                // pill.
+                if self.pdf_menu_open {
+                    let (mx, my, mw, mh) = self.pdf_menu_box(&layout);
+                    nodes.push(rounded(
+                        mx,
+                        my,
+                        mw,
+                        mh,
+                        10.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_OVERLAY + 10,
+                    ));
+                    for (index, option) in PDF_ZOOM_MENU_OPTIONS.iter().enumerate() {
+                        let row_y = my + index as f64 * PDF_MENU_ROW_H;
+                        nodes.push(centered_text(
+                            option,
+                            mx,
+                            row_y,
+                            mw,
+                            PDF_MENU_ROW_H,
+                            12.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 11,
+                        ));
+                        if index == 1 {
+                            // The React dropdown's separator between the
+                            // fit modes and the presets.
+                            nodes.push(SceneNode::Rect {
+                                x: mx,
+                                y: my + (index as f64 + 1.0) * PDF_MENU_ROW_H,
+                                width: mw,
+                                height: 1.0,
+                                color_rgba: COLOR_BORDER,
+                                z_index: Z_OVERLAY + 11,
+                            });
+                        }
+                    }
+                }
+            }
+            return nodes;
+        }
+
+        // The composer mask + typed text / placeholder.
         // The composer mask + typed text / placeholder. The results page's
         // main column yields the composer entirely (React's page has
         // neither the welcome nor the composer).
@@ -13563,6 +15324,110 @@ struct ParsedAgent {
     status: String,
     updated_at: Option<String>,
 }
+
+/// PDF viewer phase 3 (Lane A): the file-info envelope's document fields,
+/// pre-slot.
+struct ParsedFileInfo {
+    file_id: String,
+    file_name: Option<String>,
+    file_version_id: String,
+    page_count: Option<u64>,
+    view: Option<String>,
+}
+
+/// Parse the file-info envelope (`GET /api/file-info?fileId=…` →
+/// `{file: {…}, fileVersion: {id, pageCount, …}, pageImageUrl, view}`).
+/// The version id is the render route's key: an envelope without one is
+/// rejected wholesale (adopting nothing). A blank file id never opens.
+fn parse_file_info(file_id: &str, json: &str) -> Result<ParsedFileInfo, String> {
+    let file_id = file_id.trim().to_string();
+    if file_id.is_empty() {
+        return Err("file-info requires the file id it resolved".to_string());
+    }
+    let value: Value =
+        serde_json::from_str(json).map_err(|err| format!("invalid file-info envelope: {err}"))?;
+    let version = value
+        .get("fileVersion")
+        .ok_or_else(|| "file-info envelope has no fileVersion".to_string())?;
+    let file_version_id = version
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| "file-info envelope has no fileVersion id".to_string())?
+        .to_string();
+    let file_name = value
+        .get("file")
+        .and_then(|file| file.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .filter(|name| !name.trim().is_empty());
+    let page_count = version.get("pageCount").and_then(Value::as_u64);
+    let view = value
+        .get("view")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|view| !view.is_empty())
+        .map(str::to_string);
+    Ok(ParsedFileInfo {
+        file_id,
+        file_name,
+        file_version_id,
+        page_count,
+        view,
+    })
+}
+
+/// Parse the render route's envelope (`POST /api/files/render-pages` →
+/// `{results: [{page, status, url?, desc?}]}`). Rows without a whole
+/// 1-based page number or a non-blank status never render; everything
+/// else passes through verbatim (the route owns the statuses).
+fn parse_render_pages(json: &str) -> Result<Vec<RenderedPage>, String> {
+    let value: Value = serde_json::from_str(json)
+        .map_err(|err| format!("invalid render-pages envelope: {err}"))?;
+    let results = value
+        .get("results")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "render-pages envelope has no results array".to_string())?;
+    let mut pages: Vec<RenderedPage> = Vec::with_capacity(results.len());
+    for row in results {
+        let Some(page) = row
+            .get("page")
+            .and_then(Value::as_u64)
+            .filter(|page| *page >= 1)
+        else {
+            continue;
+        };
+        let Some(status) = row
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|status| !status.is_empty())
+        else {
+            continue;
+        };
+        let url = row
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .map(str::to_string);
+        let desc = row
+            .get("desc")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .filter(|desc| !desc.trim().is_empty());
+        pages.push(RenderedPage {
+            page,
+            status: status.to_string(),
+            url,
+            desc,
+            raster: None,
+        });
+    }
+    Ok(pages)
+}
+
 /// Parse the v0 `list_agents` cursor envelope
 /// (`{data: [{id, status, title, updatedAt}], nextCursor}`). Rows without an
 /// id are skipped; `data` must be an array or the envelope is rejected

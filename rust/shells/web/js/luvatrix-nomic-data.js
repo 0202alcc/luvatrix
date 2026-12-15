@@ -476,7 +476,7 @@ function deleteSession(sessionId, interactions, presentComposed) {
   })();
 }
 
-function wireCoreUse(interactions, presentComposed) {
+function wireCoreUse(interactions, presentComposed, insertImageAsset) {
   const seen = {
     submit: null,
     blocked: null,
@@ -538,9 +538,13 @@ function wireCoreUse(interactions, presentComposed) {
     shareFile: null,
     userId: null,
     model: null,
+    pdfOpenFull: null,
+    pdfRequest: null,
+    pdfEnsure: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
+  let pdfPagePending = null;
 
   const openSession = async (sessionId) => {
     try {
@@ -1161,6 +1165,106 @@ function wireCoreUse(interactions, presentComposed) {
     // confirmation; uploads null (or a failed/unserved check — the check
     // is assistant-session-scoped, so v0 rows skip it) deletes
     // immediately, as before.
+    // PDF phase 3 (Lane A): the pages screen's "Open full viewer"
+    // affordance publishes pdf-open-full — the full React viewer is NOT
+    // rebuilt in the shell; the link opens the document's drive-next
+    // viewer page (/drive/<fileId>) in a NEW tab (the React app's own
+    // new-tab rule), so the shell's session keeps running behind it.
+    const pdfOpenFull = state.selection?.["pdf-open-full"];
+    if (pdfOpenFull && pdfOpenFull !== seen.pdfOpenFull) {
+      seen.pdfOpenFull = pdfOpenFull;
+      stats().pdfViewerOpens = (stats().pdfViewerOpens ?? 0) + 1;
+      globalThis.open(
+        `/drive/${encodeURIComponent(pdfOpenFull)}`,
+        "_blank",
+        "noopener",
+      );
+    }
+    // PDF phase 3 (Lane A): the Drive file row's request — the pages
+    // panel's producer contract. The dedup keys on fileId:seq: a re-tap
+    // of the same file bumps the seq (the Rust state's monotonic
+    // counter), so a repeat re-fetches after a Close — a bare selection
+    // value could not distinguish it. The panel opens when the
+    // document's data lands (the data-driven open).
+    const pdfRequest = state.pdfRequest;
+    if (pdfRequest?.fileId) {
+      const requestKey = `${pdfRequest.fileId}:${pdfRequest.seq}`;
+      if (requestKey !== seen.pdfRequest) {
+        seen.pdfRequest = requestKey;
+        void fetchPdfPages(
+          pdfRequest.fileId,
+          interactions,
+          presentComposed,
+          insertImageAsset,
+        );
+      }
+    }
+    // PDF phase 3 (Lane A): React lazy-renders pages as the reader moves
+    // and re-renders at the zoom's sharpness. The ensure lane keeps the
+    // reader's window ([center-2, center+3], capped by the document)
+    // rasterized at the CURRENT zoom's dpi: it triggers when the zoom,
+    // the current page, or a deferred step's target changed, fetching
+    // only the pages whose raster is missing at that dpi (the route's
+    // per-dpi cache keys make re-zooms cheap). Deduped per
+    // (version, dpi, center); a FAILED ensure does not auto-retry (the
+    // pending key stays until its inputs change — the no-retry-storm
+    // rule). A deferred step's intent completes once its pages land.
+    const pdf = state.pdf;
+    if (pdf?.open) {
+      const pageAction = String(state.lastAction ?? "");
+      if (pageAction.startsWith("pdf-page:")) {
+        const target = Number(pageAction.slice("pdf-page:".length));
+        if (Number.isInteger(target) && target >= 1) {
+          pdfPagePending = target;
+        }
+      }
+      const zoom = Number(pdf.zoom);
+      const dpi =
+        Number.isFinite(zoom) && zoom > 0
+          ? Math.min(Math.max(Math.round(72 * zoom), 36), 300)
+          : 72;
+      const center =
+        pdfPagePending &&
+        pageAction === `pdf-page:${pdfPagePending}` &&
+        Number.isInteger(pdfPagePending)
+          ? pdfPagePending
+          : Number.isInteger(pdf.currentPage)
+            ? pdf.currentPage
+            : 1;
+      const ensureKey = `${pdf.fileVersionId}:${dpi}:${center}`;
+      if (ensureKey !== seen.pdfEnsure) {
+        seen.pdfEnsure = ensureKey;
+        void ensurePdfPages(
+          pdf.fileVersionId,
+          dpi,
+          center,
+          pdf.pageCount,
+          pdf.pages,
+          interactions,
+          presentComposed,
+          insertImageAsset,
+        ).then(() => {
+          const after = readState();
+          const pending = pdfPagePending;
+          if (
+            pending &&
+            after?.lastAction === `pdf-page:${pending}` &&
+            after?.pdf?.fileVersionId === pdf.fileVersionId
+          ) {
+            try {
+              const outcome = interactions.pdf_go_to_page(pending);
+              if (outcome.executed() > 0) void presentComposed();
+            } catch {
+              stats().errors += 1;
+            } finally {
+              pdfPagePending = null;
+            }
+          }
+        });
+      }
+    }
+    // Round 7: the row menu's Delete intent — v0 delete_agent, then the
+    // authoritative refetch repaints (a failed delete keeps the row).
     if (
       lastAction.startsWith("row-menu-select:") &&
       lastAction.endsWith(":Delete") &&
@@ -1988,11 +2092,220 @@ async function fetchSearchSuggestions(query, generation, interactions, presentCo
     await presentComposed();
   } catch (error) {
     console.warn(`search suggestions failed: ${error}`);
+// ── PDF viewer phase 3 (Lane A): the render-pages lane ──────────────────────
+// The drive-next render route (POST /api/files/render-pages, #11357) is a
+// PLAIN same-origin API route — no server action, no invoker. The document
+// resolves through the file-info lane first (GET /api/file-info?fileId=…,
+// the same read the invoker's phase-1 getFileVersionId makes): its
+// fileVersion.id keys the render route, pageCount bounds the first page
+// window, and view reports the permission the route gates on. The rasters
+// are presigned S3 urls — cross-origin by design (the React app loads them
+// the same way), never proxied through app state.
+//
+// Soft-degrading like every lane: a failed resolve or render leaves the
+// painted surface alive, and the shared reAuth handles an expired session.
+
+const PDF_PAGE_WINDOW = 20;
+
+// One render window: POST the route for the page list at the dpi, adopt
+// the results, bind the decoded rasters, and present. Shared by the
+// first window (fetchPdfPages, 72dpi) and the lazy-render ensure lane
+// (the reader's window at the current zoom's dpi).
+async function renderPdfWindow(
+  versionId,
+  pages,
+  dpi,
+  interactions,
+  presentComposed,
+  insertImageAsset,
+) {
+  const renderResponse = await fetch("/api/files/render-pages", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ fileVersionId: versionId, pages, dpi, format: "jpg" }),
+  });
+  if (renderResponse.status === 401) {
+    reAuth();
+    return;
+  }
+  if (!renderResponse.ok) {
+    stats().errors += 1;
+    return;
+  }
+  const envelope = await renderResponse.json();
+  stats().pdfFetches = (stats().pdfFetches ?? 0) + 1;
+  const adopted = interactions.apply_render_pages(
+    versionId,
+    JSON.stringify(envelope),
+  );
+  if (adopted > 0) {
+    await presentComposed();
+  } else {
+    publish(interactions);
+  }
+
+  // The rasters: each rendered page's presigned url is fetched here
+  // (credentials omitted — the url's own signature authenticates), the
+  // bytes decode through the boot's asset seam, and the decoded raster
+  // binds to its page so the paint emits the image node. A failed
+  // raster leaves the placeholder card; a boot without the seam
+  // degrades soft (the placeholders stay).
+  if (typeof insertImageAsset !== "function") {
+    return;
+  }
+  let bound = 0;
+  const results = Array.isArray(envelope?.results) ? envelope.results : [];
+  for (const result of results) {
+    const page = Number(result?.page);
+    const url = typeof result?.url === "string" ? result.url : "";
+    const renderable =
+      result?.status === "rendered" || result?.status === "cached";
+    if (!Number.isInteger(page) || page < 1 || !renderable || !url) {
+      continue;
+    }
+    try {
+      const rasterResponse = await fetch(url, { credentials: "omit" });
+      if (!rasterResponse.ok) {
+        stats().pdfRasterFailures = (stats().pdfRasterFailures ?? 0) + 1;
+        continue;
+      }
+      const bytes = await rasterResponse.arrayBuffer();
+      const raster = await insertImageAsset(
+        bytes,
+        `pdf-${versionId}-${page}-r${dpi}`,
+      );
+      if (!raster) {
+        stats().pdfRasterFailures = (stats().pdfRasterFailures ?? 0) + 1;
+        continue;
+      }
+      interactions.bind_page_raster(
+        versionId,
+        page,
+        raster.synthetic,
+        raster.width,
+        raster.height,
+        dpi,
+      );
+      bound += 1;
+    } catch (error) {
+      console.warn(`pdf raster failed: ${error}`);
+      stats().pdfRasterFailures = (stats().pdfRasterFailures ?? 0) + 1;
+    }
+  }
+  stats().pdfRasters = (stats().pdfRasters ?? 0) + bound;
+  if (bound > 0) {
+    await presentComposed();
+  } else {
+    publish(interactions);
+  }
+}
+
+export async function fetchPdfPages(
+  fileId,
+  interactions,
+  presentComposed,
+  insertImageAsset,
+) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const id = String(fileId ?? "").trim();
+    if (!id) {
+      stats().pdfSkipped = (stats().pdfSkipped ?? 0) + 1;
+      return;
+    }
+    // 1. The document: the version id the render route keys on, the page
+    // count the viewer paginates over, the permission view.
+    const infoResponse = await fetch(
+      `/api/file-info?fileId=${encodeURIComponent(id)}`,
+      { credentials: "same-origin" },
+    );
+    if (infoResponse.status === 401) {
+      reAuth();
+      return;
+    }
+    if (!infoResponse.ok) {
+      stats().errors += 1;
+      return;
+    }
+    const info = await infoResponse.json();
+    const versionId = String(info?.fileVersion?.id ?? "").trim();
+    if (!versionId) {
+      stats().errors += 1;
+      return;
+    }
+    const opened = interactions.apply_file_info(id, JSON.stringify(info));
+    if (opened > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+
+    // 2. The first page window (the route caps a call at 20 pages; the
+    // remaining pages ride later windows as the reader approaches).
+    const pageCount = Number(info?.fileVersion?.pageCount);
+    const windowEnd = Number.isFinite(pageCount) && pageCount > 0
+      ? Math.min(Math.trunc(pageCount), PDF_PAGE_WINDOW)
+      : PDF_PAGE_WINDOW;
+    const pages = Array.from({ length: windowEnd }, (_, index) => index + 1);
+    await renderPdfWindow(versionId, pages, 72, interactions, presentComposed, insertImageAsset);
+  } catch (error) {
+    console.warn(`pdf render-pages failed: ${error}`);
     stats().errors += 1;
   }
 }
 
-export async function attachNomicData({ interactions, presentComposed }) {
+// The lazy-render lane: keep the reader's window ([center-2, center+3],
+// capped by the document) rasterized at the given dpi — fetching ONLY
+// the pages whose raster is missing at that sharpness (the route's
+// per-dpi cache keys make re-zooms cheap). A no-op when the window is
+// already sharp; the caller dedups per (version, dpi, center).
+async function ensurePdfPages(
+  versionId,
+  dpi,
+  center,
+  pageCount,
+  knownPages,
+  interactions,
+  presentComposed,
+  insertImageAsset,
+) {
+  try {
+    const from = Math.max(1, center - 2);
+    const to = Math.min(
+      Number.isInteger(pageCount) && pageCount > 0 ? pageCount : center + 3,
+      center + 3,
+    );
+    if (to < from) return;
+    const missing = [];
+    for (let page = from; page <= to; page++) {
+      const row = Array.isArray(knownPages)
+        ? knownPages.find((candidate) => Number(candidate?.page) === page)
+        : null;
+      if (!row?.raster || Number(row.raster.dpi) !== dpi) {
+        missing.push(page);
+      }
+    }
+    if (missing.length === 0) return;
+    await renderPdfWindow(
+      versionId,
+      missing,
+      dpi,
+      interactions,
+      presentComposed,
+      insertImageAsset,
+    );
+  } catch (error) {
+    console.warn(`pdf ensure failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+export async function attachNomicData({
+  interactions,
+  presentComposed,
+  insertImageAsset,
+}) {
   presentComposed = makePresentComposed(interactions, presentComposed);
   publish(interactions);
   // Global-search parity: the viewer's personal uploads folder id (the
@@ -2015,7 +2328,7 @@ export async function attachNomicData({ interactions, presentComposed }) {
   await fetchWritableProjects(interactions);
   await fetchAgentList(interactions, presentComposed);
   openListWatch(interactions, presentComposed);
-  wireCoreUse(interactions, presentComposed);
+  wireCoreUse(interactions, presentComposed, insertImageAsset);
   // Round 8: the five flags' attach-time loads (pins, picker rows,
   // interactive history) — soft-skipped while the invoker is unserved.
   void wireFlags(interactions, presentComposed);
