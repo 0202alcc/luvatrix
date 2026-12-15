@@ -15741,3 +15741,126 @@ fn the_filters_chrome_lives_on_the_projects_list_only() {
         "no drawer chrome over the detail: {texts:?}"
     );
 }
+
+// ── Projects second pass: the project pins and the pinned-first sort ────────
+// React's projects table prioritizes the viewer's pinned projects: the
+// comparator places pinned rows first (newest-updated first within the
+// pinned group) and leaves the unpinned rows in their scanned order
+// (comparePrioritizedFirstByRecency with no unpinned tiebreak). The pins
+// ride the sidebar-pins payload the bridge already fetches at attach
+// (listPins' home scope carries both kinds; PinnedProject = {itemType:
+// 'project', itemId, name, updatedAt}) — the same adopt that feeds the
+// session pins now also feeds the projects sort, and a fresh list adopt
+// re-sorts with the standing pins.
+
+fn pins_payload() -> String {
+    r#"[
+        {"itemType": "session", "itemId": "s-9", "title": "A pinned chat",
+         "sessionStatus": "finished", "updatedAt": "2026-12-14T03:00:00.000Z"},
+        {"itemType": "project", "itemId": "p-2", "name": "Seismic survey 2026",
+         "updatedAt": "2026-12-13T21:00:00.000Z"}
+    ]"#
+    .to_string()
+}
+
+#[test]
+fn project_pins_adopt_and_sort_the_list_pinned_first() {
+    let mut d = desktop();
+    d.apply_pins(pins_payload());
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    let s = state(&mut d);
+    let projects = s["projects"].as_array().unwrap();
+    assert_eq!(projects[0]["id"], "p-2", "the pinned project sorts first");
+    assert_eq!(projects[0]["pinned"], true);
+    assert_eq!(projects[1]["id"], "p-1");
+    assert_eq!(projects[1]["pinned"], false);
+    assert_eq!(
+        s["pinnedProjectIds"].as_array().unwrap().len(),
+        1,
+        "the session pin never joins the projects set"
+    );
+}
+
+#[test]
+fn the_pinned_group_sorts_by_recency_and_the_unpinned_keep_their_order() {
+    // Three projects: the middle one pinned, an older unpinned first, a
+    // newer unpinned last. Pinned first (recency among pinned), then the
+    // unpinned rows STAY in their scanned order (React's comparator has
+    // no unpinned tiebreak).
+    let mut d = desktop();
+    let three = r#"[
+        {"id": "p-a", "name": "Older unpinned", "updatedAt": "2026-12-01T00:00:00.000Z"},
+        {"id": "p-b", "name": "The pinned one", "updatedAt": "2026-12-05T00:00:00.000Z"},
+        {"id": "p-c", "name": "Newer unpinned", "updatedAt": "2026-12-14T00:00:00.000Z"}
+    ]"#
+    .to_string();
+    let pins = r#"[{"itemType": "project", "itemId": "p-b",
+        "name": "The pinned one", "updatedAt": "2026-12-05T00:00:00.000Z"}]"#
+        .to_string();
+    d.apply_pins(pins);
+    d.apply_projects_page_data_native(&three, NOW_MS)
+        .expect("adopt");
+    let s = state(&mut d);
+    let ids: Vec<&str> = s["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["p-b", "p-a", "p-c"]);
+}
+
+#[test]
+fn a_fresh_list_adopt_keeps_the_pinned_first_order() {
+    // Pins may land before OR after the list: whichever lands last sorts.
+    let mut d = desktop();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list first");
+    d.apply_pins(pins_payload());
+    let s = state(&mut d);
+    let projects = s["projects"].as_array().unwrap();
+    assert_eq!(projects[0]["id"], "p-2", "the pins adopt re-sorted");
+    assert_eq!(projects[0]["pinned"], true);
+}
+
+#[test]
+fn a_dropped_pin_unpins_the_row_on_the_next_adopt() {
+    let mut d = desktop();
+    d.apply_pins(pins_payload());
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    // The fresh pins payload carries no project pins: the row unpins and
+    // falls back to its scanned position.
+    d.apply_pins("[]".to_string());
+    let s = state(&mut d);
+    let projects = s["projects"].as_array().unwrap();
+    assert_eq!(projects[0]["id"], "p-1", "the scanned order returns");
+    assert_eq!(projects[0]["pinned"], false);
+    assert!(s["pinnedProjectIds"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn project_pins_leave_the_at_rest_frame_untouched() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let base = mapped_desktop_base();
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    d.apply_pins(pins_payload());
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    let composed_frame = d.compose(base.clone()).expect("compose at rest");
+    let after = composed_nodes(&composed_frame);
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "no overlays and no surgery at rest"
+    );
+    assert_eq!(d.overlay_nodes_json(), "[]");
+    for (composed, base) in after.iter().zip(before.iter()) {
+        assert_eq!(&canonical_node(composed), &canonical_node(base));
+    }
+}

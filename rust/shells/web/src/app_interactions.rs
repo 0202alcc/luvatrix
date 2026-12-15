@@ -1323,6 +1323,11 @@ pub struct AppInteractions {
     projects_filter_menu: Option<(f64, f64)>,
     projects_type_menu_open: bool,
     projects_date_capture: Option<String>,
+    /// Projects second pass: the viewer's pinned project ids (the home
+    /// pins payload's project entries — listPins' home scope carries both
+    /// kinds). Drives the list's pinned-first sort and the published
+    /// flag; a dropped pin unpins on the next adopt.
+    pinned_project_ids: Vec<String>,
     /// Compose-transient: the compiled region-label donor (desktop only —
     /// the "Past sessions" label node the projects list re-weaves while
     /// its screen owns the region).
@@ -3071,6 +3076,21 @@ impl AppInteractions {
         let Some(array) = items.as_array() else {
             return 0;
         };
+        // Projects second pass: the same payload's project entries feed the
+        // projects list's pinned-first sort (PinnedProject = {itemType:
+        // 'project', itemId, name, updatedAt}); a dropped pin unpins on
+        // the next adopt.
+        self.pinned_project_ids = array
+            .iter()
+            .filter(|item| item.get("itemType").and_then(Value::as_str) == Some("project"))
+            .filter_map(|item| {
+                let id = item.get("itemId")?.as_str()?.trim().to_string();
+                if id.is_empty() {
+                    return None;
+                }
+                Some(id)
+            })
+            .collect();
         let mut parsed: Vec<PinRow> = array
             .iter()
             .filter(|item| item.get("itemType").and_then(Value::as_str) == Some("session"))
@@ -4560,8 +4580,8 @@ impl AppInteractions {
             // row's name + relative stamp render; the rest publishes for
             // the detail surface).
             "projects": self
-                .projects
-                .iter()
+                .ordered_projects()
+                .into_iter()
                 .map(|p| {
                     let visible = self.project_is_visible(p);
                     let mut row = json!({
@@ -4570,6 +4590,7 @@ impl AppInteractions {
                         "updatedStamp": p.updated_stamp,
                         "memberCount": p.member_count,
                         "visible": visible,
+                        "pinned": self.pinned_project_ids.contains(&p.id),
                     });
                     if let Some(description) = &p.description {
                         row["description"] = Value::from(description.clone());
@@ -4658,6 +4679,13 @@ impl AppInteractions {
                 Some(draft) => json!({ "draft": draft }),
                 None => Value::Null,
             },
+            // Projects second pass: the pinned project ids (the sort's
+            // source, published for the harnesses).
+            "pinnedProjectIds": self
+                .pinned_project_ids
+                .iter()
+                .map(|id| Value::from(id.clone()))
+                .collect::<Vec<_>>(),
             // Projects slice 1: the tapped project row's id (the detail
             // surface's affordance).
             "selectedProjectId": self.selected_project,
@@ -5691,7 +5719,11 @@ impl AppInteractions {
             || tags_area_owns_rows;
         // Round 8: a pinned section re-stacks the sidebar — the compiled
         // "Past sessions" label is masked and repainted below the pins.
-        let mask_past_label = !self.pins.is_empty() && self.spec.name == "desktop";
+        // The mask pairs with the pinned section's repaint, which rides
+        // the sessions overlay — with no sessions adopted the compiled
+        // label must stay exactly as painted (the at-rest invariant).
+        let mask_past_label =
+            !self.pins.is_empty() && !self.sessions.is_empty() && self.spec.name == "desktop";
         let input_rect = self
             .spec
             .controls
@@ -5971,6 +6003,7 @@ impl AppInteractions {
             projects_filter_menu: None,
             projects_type_menu_open: false,
             projects_date_capture: None,
+            pinned_project_ids: Vec::new(),
             region_label_donor: None,
             drive_target: None,
             drive_rows: Vec::new(),
@@ -21214,10 +21247,45 @@ impl AppInteractions {
     /// The projects rows the search leaves visible, in scanned order (an
     /// empty query is every row).
     fn visible_projects(&self) -> Vec<&ProjectRow> {
-        self.projects
-            .iter()
+        self.ordered_projects()
+            .into_iter()
             .filter(|p| self.projects_row_matches(p))
             .collect()
+    }
+
+    /// Projects second pass: sort the scanned rows pinned-first — React's
+    /// comparator (pinned first, newest-updated first WITHIN the pinned
+    /// group, the unpinned rows keeping their scanned order). Stable sort,
+    /// so the unpinned group never reorders.
+    fn ordered_projects(&self) -> Vec<&ProjectRow> {
+        let pinned = &self.pinned_project_ids;
+        let mut ordered: Vec<&ProjectRow> = self.projects.iter().collect();
+        ordered.sort_by(|a, b| {
+            let a_pinned = pinned.contains(&a.id);
+            let b_pinned = pinned.contains(&b.id);
+            if a_pinned != b_pinned {
+                return if a_pinned {
+                    std::cmp::Ordering::Less
+                } else {
+                    std::cmp::Ordering::Greater
+                };
+            }
+            if !a_pinned {
+                return std::cmp::Ordering::Equal;
+            }
+            let a_ms = a
+                .updated_at
+                .as_deref()
+                .and_then(iso8601_to_epoch_ms)
+                .unwrap_or(0.0);
+            let b_ms = b
+                .updated_at
+                .as_deref()
+                .and_then(iso8601_to_epoch_ms)
+                .unwrap_or(0.0);
+            b_ms.partial_cmp(&a_ms).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        ordered
     }
 
     /// One row's visibility (the published flag's source): the search
