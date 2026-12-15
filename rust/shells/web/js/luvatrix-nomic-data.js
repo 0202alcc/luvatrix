@@ -334,6 +334,7 @@ function wireCoreUse(interactions, presentComposed) {
     driveBarSession: null,
     driveCreate: null,
     driveHeaderSession: null,
+    inviteDraft: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -849,6 +850,20 @@ function wireCoreUse(interactions, presentComposed) {
         presentComposed,
       );
     }
+    // Drive slice 8: the invite typeahead — the published invite draft
+    // (≥ the search floor) debounces into the organization people search,
+    // the matches landing in the panel's suggestions.
+    const inviteDraft = share ? String(share.invite ?? "") : null;
+    if (inviteDraft !== seen.inviteDraft) {
+        seen.inviteDraft = inviteDraft;
+        if (inviteTimer) clearTimeout(inviteTimer);
+        if (inviteDraft && inviteDraft.trim().length >= 3 && inviteDraft.includes("@")) {
+            const generation = ++inviteGeneration;
+            inviteTimer = setTimeout(() => {
+                void fetchInviteSuggestions(inviteDraft.trim(), generation, interactions, presentComposed);
+            }, 300);
+        }
+    }
     // A pending followup flushes the moment the turn ends.
     const live =
       state.sessionStatus === "waiting" ||
@@ -939,6 +954,10 @@ let lastMoveFetch = null;
  * generation guard. */
 let driveSearchTimer = null;
 let driveSearchGeneration = 0;
+
+/** The invite typeahead's debounce timer and generation guard. */
+let inviteTimer = null;
+let inviteGeneration = 0;
 
 function refetchDriveDirectory(interactions, presentComposed) {
   if (!lastDriveFetch) return;
@@ -1585,6 +1604,38 @@ async function driveHeaderSession(folderId, interactions, presentComposed) {
     await fetchAgentList(interactions, presentComposed);
   } catch (error) {
     console.warn(`header session start failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Drive slice 8: the invite typeahead's lane ──────────────────────────────
+// The combobox's typeahead: searchOrganizationPeople scoped to the
+// caller's tenant organization, the matches landing in the panel.
+
+/** The invite typeahead: the debounced query's matches land in the
+ * panel's suggestions; a stale generation's response is dropped. */
+async function fetchInviteSuggestions(query, generation, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.searchOrganizationPeople) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const envelope = await actions.searchOrganizationPeople(query, 5);
+    if (generation !== inviteGeneration) return;
+    if (envelope?.status !== "success") return;
+    stats().inviteSearches = (stats().inviteSearches ?? 0) + 1;
+    const adopted = interactions.apply_invite_suggestions(
+      JSON.stringify(envelope.value),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`invite search failed: ${error}`);
     stats().errors += 1;
   }
 }

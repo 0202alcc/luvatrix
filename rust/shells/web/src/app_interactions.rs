@@ -498,6 +498,15 @@ struct ShareInfo {
     nomic_support: Option<(String, Option<&'static str>)>,
 }
 
+/// Drive slice 8: one typeahead match (the organization person the
+/// combobox lists).
+#[derive(Clone)]
+struct SharePerson {
+    id: String,
+    name: Option<String>,
+    email: String,
+}
+
 /// Drive slice 3: the open share panel — React's FolderShareDialog as a
 /// sub-screen: the file it shares, its own read (the bridge's
 /// getFileSharingInfo landing), the invite capture, the access level the
@@ -509,6 +518,9 @@ struct SharePanel {
     copy_link: String,
     info: Option<ShareInfo>,
     invite: Option<String>,
+    /// The typeahead's matches (the bridge's searchOrganizationPeople
+    /// output) — cleared once the draft carries the chosen email.
+    suggestions: Vec<SharePerson>,
     invite_access: &'static str,
     pending_org: Option<&'static str>,
     read_seq: u64,
@@ -2520,6 +2532,14 @@ impl AppInteractions {
         self.request_pdf_core(file_id)
     }
 
+    /// Adopt the invite typeahead's matches (the bridge's
+    /// `searchOrganizationPeople()` output). Returns the number of
+    /// matches adopted; a malformed envelope adopts nothing and errors.
+    pub fn apply_invite_suggestions(&mut self, people_json: String) -> Result<u32, JsValue> {
+        self.apply_invite_suggestions_core(&people_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
     /// The modifier-aware tap, for the native test surface.
     pub fn tap_with_modifiers_native(
         &mut self,
@@ -2544,6 +2564,12 @@ impl AppInteractions {
     /// Cancel the drive search capture, for the native test surface.
     pub fn cancel_drive_search_native(&mut self) -> TapOutcome {
         self.cancel_drive_search()
+    }
+
+    /// The typeahead parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_invite_suggestions_native(&mut self, people_json: &str) -> Result<u32, String> {
+        self.apply_invite_suggestions_core(people_json)
     }
 
     /// The sharing-info parse with plain error text, for the native
@@ -3083,6 +3109,43 @@ impl AppInteractions {
         Ok(count)
     }
 
+    /// The portable core behind `apply_invite_suggestions` (String
+    /// errors).
+    fn apply_invite_suggestions_core(&mut self, people_json: &str) -> Result<u32, String> {
+        let value: Value = serde_json::from_str(people_json)
+            .map_err(|err| format!("invalid people envelope: {err}"))?;
+        let rows = value
+            .as_array()
+            .ok_or_else(|| "people data is not an array".to_string())?;
+        let people: Vec<SharePerson> = rows
+            .iter()
+            .filter_map(|row| {
+                let id = row.get("id").and_then(Value::as_str).map(str::trim)?;
+                if id.is_empty() {
+                    return None;
+                }
+                let email = row.get("email").and_then(Value::as_str).map(str::trim)?;
+                if email.is_empty() {
+                    return None;
+                }
+                Some(SharePerson {
+                    id: id.to_string(),
+                    name: row
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|name| !name.trim().is_empty())
+                        .map(str::to_string),
+                    email: email.to_string(),
+                })
+            })
+            .collect();
+        let count = people.len() as u32;
+        if let Some(panel) = self.share_panel.as_mut() {
+            panel.suggestions = people;
+        }
+        Ok(count)
+    }
+
     /// The portable core behind `apply_sharing_info` (String errors).
     fn apply_sharing_info_core(&mut self, info_json: &str) -> Result<u32, String> {
         let value: Value = serde_json::from_str(info_json)
@@ -3442,6 +3505,7 @@ impl AppInteractions {
             is_folder,
             info: None,
             invite: None,
+            suggestions: Vec::new(),
             invite_access: "view",
             pending_org: None,
             read_seq: self.share_seq,
@@ -3466,6 +3530,9 @@ impl AppInteractions {
         // project groups, Nomic Support, and the general access scope;
         // the Copy link is the dialog footer's affordance and trails.
         let mut rows = vec!["Add people".to_string()];
+        for person in &panel.suggestions {
+            rows.push(person.email.clone());
+        }
         if let Some(info) = &panel.info {
             for person in &info.collaborators {
                 rows.push(person.name.clone().unwrap_or_else(|| person.email.clone()));
@@ -4127,6 +4194,24 @@ impl AppInteractions {
                         }
                         let file_row = row as usize - trail_len;
                         if file_row < self.drive_rows.len() {
+                            // Drive slice 8: the checkbox column's pure
+                            // toggle (React's stopPropagation'd checkbox —
+                            // the row's select/open never fires from it).
+                            if x <= 40.0 {
+                                let id = self.drive_rows[file_row].id.clone();
+                                if let Some(position) = self
+                                    .drive_selected
+                                    .iter()
+                                    .position(|selected| selected == &id)
+                                {
+                                    self.drive_selected.remove(position);
+                                } else {
+                                    self.drive_selected.push(id.clone());
+                                }
+                                self.drive_last_selected_index = Some(file_row);
+                                self.last_action = format!("drive-checkbox-toggle:{id}");
+                                return;
+                            }
                             // Drive slice 6: React's selection semantics —
                             // the plain tap selects ONE (replacing), the
                             // ctrl/meta tap toggles, the shift tap selects
@@ -4612,6 +4697,21 @@ impl AppInteractions {
                 }
                 self.last_action = "drive-share-org-open".to_string();
             }
+            other if other.contains('@') => {
+                // Drive slice 8: the typeahead row's tap fills the draft
+                // with the email (React's combobox selection) and clears
+                // the matches.
+                let Some(panel) = self.share_panel.as_mut() else {
+                    return;
+                };
+                if panel.invite.is_some() {
+                    panel.invite = Some(other.to_string());
+                    panel.suggestions.clear();
+                    self.last_action = "drive-share-invite-pick".to_string();
+                } else {
+                    self.last_action = "drive-share-blocked".to_string();
+                }
+            }
             other => {
                 // The collaborator rows (after the chrome) open their
                 // access menus; the group rows record their tap (their
@@ -5073,6 +5173,22 @@ impl AppInteractions {
         if let Some(draft) = &panel.invite {
             json["invite"] = Value::from(draft.clone());
         }
+        json["suggestions"] = Value::from(
+            panel
+                .suggestions
+                .iter()
+                .map(|person| {
+                    let mut json = json!({
+                        "id": person.id,
+                        "email": person.email,
+                    });
+                    if let Some(name) = &person.name {
+                        json["name"] = Value::from(name.clone());
+                    }
+                    json
+                })
+                .collect::<Vec<_>>(),
+        );
         match &panel.info {
             Some(info) => {
                 let mut info_json = json!({

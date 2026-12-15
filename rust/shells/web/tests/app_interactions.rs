@@ -5619,3 +5619,124 @@ fn the_header_menu_start_session_publishes_the_target() {
         "the navigation lands in the chat"
     );
 }
+
+// ── Drive slice 8: the checkbox column's pure-toggle target ─────────────────
+// React's checkbox click is a pure toggle stopPropagation'd — the row's own
+// select/open never fires. The probe: the shell's rows control resolves the
+// ROW only (the tap's x rides along unused), so the sub-target distinction
+// is the dispatch's own job — the checkbox column's x-range inside the Rows
+// arm toggles purely, no new tap capability and no glue change.
+
+#[test]
+fn the_checkbox_column_toggles_purely_without_the_row_open() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    // The checkbox column sits at the row's leading edge (React's checkbox
+    // cell, pl-3 before the name cell — x 12..40 in the compiled frame).
+    let (cx, cy) = row_point(&d, 1);
+    let checkbox_x = 24.0; // inside the checkbox cell's x-range
+                           // A checkbox tap toggles purely: the selection grows, the row's
+                           // select/open never fires (no navigation, no lastAction select).
+    let outcome = d.tap(checkbox_x, cy);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-checkbox-toggle:f-2",
+        "the checkbox tap toggles (its own observable, React's stopPropagation)"
+    );
+    let s = state(&mut d);
+    let selected = s["driveSelectedIds"].as_array().unwrap();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0], "f-2");
+    assert_eq!(s["screen"], "drive", "no navigation from a checkbox tap");
+    // Toggling again removes.
+    let _ = d.tap(checkbox_x, cy);
+    assert!(state(&mut d)["driveSelectedIds"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    // And the row's own taps keep their model (select/open) — the
+    // checkbox x-range is the only pure-toggle zone.
+    let _ = d.tap(cx, cy);
+    assert_eq!(state(&mut d)["selection"]["drive-row"], 1);
+}
+
+// ── Drive slice 8: the invite typeahead (React's PersonSearchCombobox) ──────
+// The share panel's invite: as the typed email grows past the search
+// floor, the bridge's debounced searchOrganizationPeople lands the
+// matches as the typeahead rows under the capture card; a row tap fills
+// the draft with that person's email (React's combobox selection); a
+// typed email that matches nobody stays a valid free-email invite.
+
+#[test]
+fn the_invite_typeahead_lists_matches_and_a_row_tap_fills_the_draft() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let permissions = options
+        .iter()
+        .find(|o| o["label"] == "Permissions")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        permissions["x"].as_f64().unwrap() + permissions["width"].as_f64().unwrap() / 2.0,
+        permissions["y"].as_f64().unwrap() + permissions["height"].as_f64().unwrap() / 2.0,
+    );
+    d.apply_sharing_info_native(&sharing_info())
+        .expect("the info adopts");
+    // The invite capture opens (the Add people affordance).
+    let slots = state(&mut d)["driveSharePage"].as_array().unwrap().clone();
+    let add_slot = slots
+        .iter()
+        .position(|row| row == "Add people")
+        .expect("the invite affordance paints");
+    let (ax, ay) = row_point(&d, add_slot);
+    d.tap(ax, ay);
+    // Typing lands in the draft (the observable the bridge debounces on).
+    d.insert_text("and".to_string());
+    assert_eq!(state(&mut d)["driveShare"]["invite"], "and");
+    // The matches land (the bridge's search) — the typeahead rows publish.
+    let adopted = d
+        .apply_invite_suggestions_native(
+            r#"[{"id": "u-2", "name": "Andriy", "email": "andriy@nomic.ai", "image": null}]"#,
+        )
+        .expect("the matches adopt");
+    assert_eq!(adopted, 1);
+    let s = state(&mut d);
+    let rows = s["driveShare"]["suggestions"]
+        .as_array()
+        .expect("the typeahead rows publish");
+    assert_eq!(rows[0]["name"], "Andriy");
+    assert_eq!(rows[0]["email"], "andriy@nomic.ai");
+    // The typeahead rows paint (under the capture card).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "andriy@nomic.ai"),
+        "the match paints in the typeahead: {texts:?}"
+    );
+    // The row's tap fills the draft with the email (React's selection).
+    let invite_slot = slots.iter().position(|row| row == "Add people").unwrap();
+    let (ix, iy) = row_point(&d, invite_slot);
+    let _ = d.tap(ix, iy + 29.0); // the first typeahead row below the card
+    assert_eq!(
+        state(&mut d)["driveShare"]["invite"],
+        "andriy@nomic.ai",
+        "the row's tap fills the draft (React's combobox selection)"
+    );
+    // And the suggestions clear once the draft carries the email.
+    assert!(state(&mut d)["driveShare"]["suggestions"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}

@@ -1564,3 +1564,23 @@ def test_data_bridge_carries_the_header_lanes():
         r"async function driveHeaderSession[\s\S]{0,400}?createAssistantSession\(",
         bridge,
     ), "the session lane creates with the folder attached"
+
+
+def test_data_bridge_carries_the_invite_typeahead_lane():
+    """Drive slice 8: the invite typeahead rides the bridged
+    searchOrganizationPeople — the published invite draft debounces into
+    the search (React's combobox typeahead) and the matches land in the
+    panel's suggestions (grep gate over the shipped source)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"inviteDraft[\s\S]{0,300}?fetchInviteSuggestions\(", bridge
+    ), "the published draft drives the people-search lane"
+    assert re.search(
+        r"async function fetchInviteSuggestions[\s\S]{0,500}?searchOrganizationPeople\(",
+        bridge,
+    ), "the lane dials the people search"
+    assert re.search(
+        r"apply_invite_suggestions\(", bridge
+    ), "the matches feed the wasm state"
