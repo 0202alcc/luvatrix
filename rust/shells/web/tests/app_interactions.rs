@@ -15470,12 +15470,19 @@ fn the_queue_snapshot_adopts_pending_rows_in_position_order() {
         .expect("v0 envelope parses");
     d.bind_session("agent-1".to_string());
 
-    assert_eq!(d.apply_queue_snapshot(queue_items_json()), 2, "only pending rows adopt");
+    assert_eq!(
+        d.apply_queue_snapshot(queue_items_json()),
+        2,
+        "only pending rows adopt"
+    );
     let s = state(&mut d);
     let queue = &s["queue"];
     assert_eq!(queue["ready"], true);
     assert_eq!(queue["items"].as_array().unwrap().len(), 2);
-    assert_eq!(queue["items"][0]["id"], "q-1", "position order wins over served order");
+    assert_eq!(
+        queue["items"][0]["id"], "q-1",
+        "position order wins over served order"
+    );
     assert_eq!(queue["items"][1]["id"], "q-2");
     assert_eq!(queue["items"][0]["text"], "First queued question");
     assert_eq!(queue["items"][0]["rowVersion"], 1);
@@ -15490,7 +15497,7 @@ fn the_queue_panel_paints_above_the_composer_with_react_s_copy() {
         .expect("v0 envelope parses");
     d.bind_session("agent-1".to_string());
     d.apply_conversation(
-        r#"{"data": {"id": "agent-1", "title": "T", "messages": [{"role": "user", "content": "hi"}]}}"#
+        r#"{"data": {"id": "agent-1", "title": "T", "messages": [{"id": "m1", "createdAt": "2026-12-14T01:58:00.000Z", "type": "user", "text": "hi"}, {"id": "m2", "createdAt": "2026-12-14T01:59:00.000Z", "type": "assistant", "text": "On it."}]}}"#
             .to_string(),
     )
     .expect("conversation parses");
@@ -15506,20 +15513,26 @@ fn the_queue_panel_paints_above_the_composer_with_react_s_copy() {
         "Remove",
         "Send now",
     ] {
-        assert!(texts.iter().any(|t| t == copy), "`{copy}` paints: {texts:?}");
+        assert!(
+            texts.iter().any(|t| t == copy),
+            "`{copy}` paints: {texts:?}"
+        );
     }
 
     // The panel sits ABOVE the docked composer, centered in the main
     // column at React's max-w-3xl.
     let s = state(&mut d);
     let panel = &s["queue"]["panel"];
-    let composer_top = s["geometry"]["composer"]["y"].as_f64().unwrap_or(0.0);
+    let composer_top = s["geometry"]["dockTop"].as_f64().unwrap_or(0.0);
     let panel_bottom = panel["y"].as_f64().unwrap() + panel["height"].as_f64().unwrap();
     assert!(
         panel_bottom <= composer_top,
         "the panel floats above the composer: {panel:?} vs composer top {composer_top}"
     );
-    assert!(panel["x"].as_f64().unwrap() >= 256.0, "the panel centers in the main column");
+    assert!(
+        panel["x"].as_f64().unwrap() >= 256.0,
+        "the panel centers in the main column"
+    );
 }
 
 #[test]
@@ -15539,10 +15552,16 @@ fn the_queue_panel_collapse_and_paused_notice_follow_react() {
         header["y"].as_f64().unwrap() + 8.0,
     );
     assert_eq!(outcome.executed(), 1);
-    assert_eq!(state(&mut d)["queue"]["collapsed"], true, "the header collapses the rows");
+    assert_eq!(
+        state(&mut d)["queue"]["collapsed"],
+        true,
+        "the header collapses the rows"
+    );
     let nodes = composed(&mut d, &mapped_desktop_base());
     assert!(
-        !node_texts(&nodes).iter().any(|t| t == "First queued question"),
+        !node_texts(&nodes)
+            .iter()
+            .any(|t| t == "First queued question"),
         "the collapsed panel hides its rows"
     );
 
@@ -15581,10 +15600,7 @@ fn the_queue_rows_route_their_actions() {
 
     // The reserved event removes the row (the server's own publish).
     assert_eq!(
-        d.apply_queue_frame(
-            "queue.reserved".to_string(),
-            r#"{"id": "q-1"}"#.to_string()
-        ),
+        d.apply_queue_frame("queue.reserved".to_string(), r#"{"id": "q-1"}"#.to_string()),
         1
     );
     let s = state(&mut d);
@@ -15608,12 +15624,11 @@ fn the_queue_rows_route_their_actions() {
         ),
         1
     );
-    assert_eq!(
-        state(&mut d)["queue"]["items"].as_array().unwrap().len(),
-        0,
-        "the cancelled row leaves the panel"
+    // An empty queue hides the panel entirely (React renders nothing).
+    assert!(
+        state(&mut d)["queue"].is_null(),
+        "the cancelled row leaves the panel, which then hides"
     );
-    assert_eq!(state(&mut d)["queue"]["paused"], false, "no pending rows: not paused");
 }
 
 #[test]
@@ -15648,7 +15663,10 @@ fn the_queue_edit_is_an_inline_commit_with_row_version() {
     let commit = &s["queueEditCommitted"];
     assert_eq!(commit["id"], "q-1");
     assert_eq!(commit["draft"], "First queued question, clarified");
-    assert_eq!(commit["rowVersion"], 1, "the version-at-edit-start, not the live one");
+    assert_eq!(
+        commit["rowVersion"], 1,
+        "the version-at-edit-start, not the live one"
+    );
 
     // The queue.updated event adopts the new text + version.
     assert_eq!(
@@ -15659,6 +15677,60 @@ fn the_queue_edit_is_an_inline_commit_with_row_version() {
         1
     );
     let s = state(&mut d);
-    assert_eq!(s["queue"]["items"][0]["text"], "First queued question, clarified");
+    assert_eq!(
+        s["queue"]["items"][0]["text"],
+        "First queued question, clarified"
+    );
     assert_eq!(s["queue"]["items"][0]["rowVersion"], 4);
+}
+
+// ── Round 21 (LPM-11): the streaming reveal's primitive ─────────────────────
+// React's useStreamingText reveals the assistant's stream smoothly
+// (rAF pacing, word-boundary snapping) instead of per-batch. The shell's
+// primitive is set_streaming_text: the glue's reveal controller holds the
+// session.live deltas and feeds the in-flight bubble's PARTIAL text; a
+// following live delta appends to the replaced text, and the stream's
+// end reveals everything. (The glue's reduced-rate present cadence is
+// the documented wasm-lane deviation: a full-canvas re-present per rAF
+// frame is not affordable, so the reveal paces React's rate and
+// re-presents on a throttle.)
+
+#[test]
+fn the_streaming_reveal_sets_the_in_flight_bubbles_text() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.bind_session("agent-1".to_string());
+
+    // The stream opens with its first delta: the in-flight assistant row.
+    let frame = r#"{"msg": {"type": "agent.response.delta", "delta": "Hel"}, "id": "m-live-1"}"#;
+    assert_eq!(
+        d.apply_watch_frame("session.live".to_string(), frame.to_string()),
+        1
+    );
+    assert_eq!(state(&mut d)["thread"][0]["text"], "Hel");
+
+    // The reveal replaces the in-flight bubble's text with the smoothed
+    // prefix.
+    assert_eq!(d.set_streaming_text("Hello wor".to_string()), 1);
+    assert_eq!(state(&mut d)["thread"][0]["text"], "Hello wor");
+
+    // A following live delta appends to the REPLACED text (the reveal
+    // controller resumes feeding deltas).
+    let frame = r#"{"msg": {"type": "agent.response.delta", "delta": "ld!"}, "id": "m-live-1"}"#;
+    assert_eq!(
+        d.apply_watch_frame("session.live".to_string(), frame.to_string()),
+        1
+    );
+    assert_eq!(state(&mut d)["thread"][0]["text"], "Hello world!");
+
+    // The reveal's final call: the full text, idempotent.
+    assert_eq!(d.set_streaming_text("Hello world!".to_string()), 1);
+    assert_eq!(state(&mut d)["thread"][0]["text"], "Hello world!");
+
+    // No assistant row to reveal into: fail soft.
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    assert_eq!(d2.set_streaming_text("nothing".to_string()), 0);
 }
