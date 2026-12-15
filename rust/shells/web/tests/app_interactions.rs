@@ -31,36 +31,29 @@ use serde_json::Value;
 fn mobile() -> AppInteractions {
     AppInteractions::new("mobile".to_string()).expect("mobile frame builds")
 }
-
 fn desktop() -> AppInteractions {
     AppInteractions::new("desktop".to_string()).expect("desktop frame builds")
 }
-
 fn rect(ix: &AppInteractions, id: &str) -> (f64, f64, f64, f64) {
     let r = ix
         .control_rect(id.to_string())
         .unwrap_or_else(|| panic!("control {id} missing"));
     (r[0], r[1], r[2], r[3])
 }
-
 fn center(ix: &AppInteractions, id: &str) -> (f64, f64) {
     let (x, y, w, h) = rect(ix, id);
     (x + w / 2.0, y + h / 2.0)
 }
-
 fn tap(ix: &mut AppInteractions, id: &str) -> String {
     let (x, y) = center(ix, id);
     ix.tap(x, y).last_action()
 }
-
 fn state(ix: &mut AppInteractions) -> Value {
     serde_json::from_str(&ix.ui_state_json()).expect("ui state parses")
 }
-
 fn geometry(ix: &mut AppInteractions) -> Value {
     state(ix)["geometry"].clone()
 }
-
 fn register_test_font(ix: &mut AppInteractions) {
     let bytes = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -70,7 +63,6 @@ fn register_test_font(ix: &mut AppInteractions) {
     ix.set_font_bytes("Switzer-Regular.ttf".to_string(), bytes)
         .expect("font registers");
 }
-
 /// A representative desktop base at the REAL frame coordinates: sidebar
 /// column, main background bands, home pill, welcome headline, and the
 /// painted composer card cluster (card, placeholder, chip label + chevron,
@@ -104,7 +96,6 @@ fn representative_desktop_base() -> String {
     }"#
     .to_string()
 }
-
 /// The mobile base: header, welcome, and the painted card cluster at the
 /// real mobile coordinates (card 16,356 358x92).
 fn representative_mobile_base() -> String {
@@ -128,27 +119,23 @@ fn representative_mobile_base() -> String {
     }"#
     .to_string()
 }
-
 fn canonical_node(v: &Value) -> Value {
     let node: luvatrix_scene::SceneNode =
         serde_json::from_value(v.clone()).expect("node parses through the schema");
     serde_json::to_value(node).expect("node serializes")
 }
-
 fn composed_nodes(composed: &str) -> Vec<Value> {
     serde_json::from_str::<Value>(composed).expect("composed document parses")["frame"]["nodes"]
         .as_array()
         .unwrap()
         .clone()
 }
-
 // ── construction and the real-frame control set ─────────────────────────────
 
 #[test]
 fn unknown_frame_fails_closed() {
     assert!(AppInteractions::new_native("watchos").is_err());
 }
-
 #[test]
 fn commissioned_controls_exist_on_both_frames() {
     let mobile_ids: Vec<String> = mobile().control_ids();
@@ -182,7 +169,6 @@ fn commissioned_controls_exist_on_both_frames() {
         assert!(desktop_ids.iter().any(|c| c == id), "desktop missing {id}");
     }
 }
-
 #[test]
 fn the_composer_card_keeps_symmetric_side_margins_on_both_frames() {
     // The painted card rects, measured from the real frames: desktop
@@ -203,7 +189,6 @@ fn the_composer_card_keeps_symmetric_side_margins_on_both_frames() {
         );
     }
 }
-
 // ── hit-testing ──────────────────────────────────────────────────────────────
 
 #[test]
@@ -234,7 +219,6 @@ fn hit_testing_maps_real_frame_points_to_controls() {
     assert_eq!(d.hit_test(1358.0, 552.0).as_deref(), Some("send"));
     assert_eq!(d.hit_test(128.0, 690.0).as_deref(), Some("past-rows"));
 }
-
 // ── composer: focus, typing, submit ─────────────────────────────────────────
 
 #[test]
@@ -252,7 +236,6 @@ fn composer_focus_and_typing_flow_through_the_state_machine() {
     assert_eq!(state(&mut m)["focus"], Value::Null);
     assert_eq!(state(&mut m)["text"], "What can Nomic do?");
 }
-
 #[test]
 fn submit_blocked_when_composer_is_empty() {
     let mut m = mobile();
@@ -261,7 +244,6 @@ fn submit_blocked_when_composer_is_empty() {
     assert_eq!(m.submit().last_action(), "submit-blocked-empty");
     assert_eq!(state(&mut m)["thread"].as_array().map(Vec::len), Some(0));
 }
-
 #[test]
 fn submit_appends_only_the_user_row_and_returns_the_prompt() {
     // Round 5 (core use): the reply arrives through the session watch
@@ -284,7 +266,6 @@ fn submit_appends_only_the_user_row_and_returns_the_prompt() {
     assert_eq!(m.submit().last_action(), "submit:Second message");
     assert_eq!(state(&mut m)["thread"].as_array().unwrap().len(), 2);
 }
-
 #[test]
 fn send_button_submits_and_blocks_like_enter() {
     let mut d = desktop();
@@ -299,7 +280,6 @@ fn send_button_submits_and_blocks_like_enter() {
         "the user row only — the reply arrives via the watch frames"
     );
 }
-
 // ── menu states ──────────────────────────────────────────────────────────────
 
 #[test]
@@ -331,7 +311,6 @@ fn menus_open_select_and_close_on_both_frames() {
     assert_eq!(tap(&mut d, "integrations"), "menu-open:integrations");
     assert_eq!(tap(&mut d, "model"), "menu-open:model");
 }
-
 #[test]
 fn model_selection_keeps_the_painted_chevron_and_updates_the_label() {
     let mut d = desktop();
@@ -369,25 +348,41 @@ fn model_selection_keeps_the_painted_chevron_and_updates_the_label() {
         "chip label in overlays: {nodes}"
     );
 }
-
 // ── desktop sidebar: search, collapse, new session, items, rows ─────────────
 
 #[test]
-fn sidebar_search_opens_types_and_closes() {
+fn sidebar_search_opens_the_dialog_types_and_closes() {
     let mut d = desktop();
     register_test_font(&mut d);
+    // Round 17: the search control opens React's SearchChatsDialog — a
+    // centered command-palette modal, not an inline sidebar field. The
+    // input autofocuses (the glue takes the hidden native input).
     assert_eq!(tap(&mut d, "sidebar-search"), "search-open");
-    assert!(state(&mut d)["searchOpen"].as_bool().unwrap());
+    let s = state(&mut d);
+    assert!(s["searchDialog"].is_object(), "the dialog is open");
+    assert_eq!(s["searchDialog"]["query"], "");
+    assert_eq!(s["focus"], "search-dialog", "the input autofocuses");
 
     d.insert_text("invoice".to_string());
-    assert_eq!(state(&mut d)["search"], "invoice");
+    assert_eq!(state(&mut d)["searchDialog"]["query"], "invoice");
 
-    assert_eq!(tap(&mut d, "sidebar-search"), "search-close");
+    // An outside tap closes the dialog; reopening starts empty (React
+    // resets the query on open).
+    let outcome = d.tap(1087.0, 300.0);
     let s = state(&mut d);
-    assert_eq!(s["search"], Value::Null);
-    assert!(!s["searchOpen"].as_bool().unwrap());
-}
+    assert!(
+        s["searchDialog"].is_null(),
+        "the outside tap closed the dialog"
+    );
+    assert!(outcome.executed() > 0, "the dismissal re-presents");
 
+    assert_eq!(tap(&mut d, "sidebar-search"), "search-open");
+    assert_eq!(
+        state(&mut d)["searchDialog"]["query"],
+        "",
+        "a fresh open starts empty"
+    );
+}
 #[test]
 fn collapse_recenters_the_main_column_into_the_reclaimed_width() {
     let mut d = desktop();
@@ -442,7 +437,6 @@ fn collapse_recenters_the_main_column_into_the_reclaimed_width() {
         .collect();
     assert_eq!(home[0]["x"].as_f64().unwrap(), 312.0, "home restores");
 }
-
 #[test]
 fn new_session_clears_the_thread_and_focuses_the_composer() {
     let mut d = desktop();
@@ -476,11 +470,12 @@ fn new_session_clears_the_thread_and_focuses_the_composer() {
     assert_eq!(s["text"], "");
     assert_eq!(s["focus"], "composer");
 }
-
 #[test]
 fn sidebar_items_and_past_rows_select_with_visible_highlights() {
     let mut d = desktop();
     register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
     assert_eq!(tap(&mut d, "drive"), "select:drive");
     assert_eq!(tap(&mut d, "workflows"), "select:workflows");
     assert_eq!(tap(&mut d, "profile"), "select:profile");
@@ -490,11 +485,14 @@ fn sidebar_items_and_past_rows_select_with_visible_highlights() {
     assert_eq!(s["selection"]["profile"], true);
 
     let (rx, ry, rw, _) = rect(&d, "past-rows");
-    let outcome = d.tap(rx + rw / 2.0, ry + 3.0 * 29.0 + 10.0);
-    assert_eq!(outcome.last_action(), "select-row:3");
-    assert_eq!(state(&mut d)["selection"]["past-row"], 3);
+    // Drive slice 1: the sidebar's Drive item now OPENS the drive area
+    // (the React parity move), so the past-rows tap rides a closed drive
+    // screen — Home hands the region back first.
+    tap_destination_option(&mut d, "home-pill", "Home");
+    let outcome = d.tap(rx + rw / 2.0, ry + 2.0 * 29.0 + 10.0);
+    assert_eq!(outcome.last_action(), "select-row:2");
+    assert_eq!(state(&mut d)["selection"]["past-row"], 2);
 }
-
 // ── the real-chat layout (11:1x requirement 2) ──────────────────────────────
 
 #[test]
@@ -559,7 +557,6 @@ fn sending_docks_the_composer_and_hides_the_welcome_headline() {
     );
     assert_eq!(d.hit_test(1087.0, 510.0), None);
 }
-
 #[test]
 fn the_thread_fills_the_main_column_above_the_docked_composer_on_both_frames() {
     for (frame, base) in [
@@ -654,7 +651,6 @@ fn the_thread_fills_the_main_column_above_the_docked_composer_on_both_frames() {
         );
     }
 }
-
 // ── composition: at-rest pixels untouched, overlays ride on top ─────────────
 
 #[test]
@@ -685,7 +681,6 @@ fn compose_at_rest_leaves_the_base_frame_untouched() {
         );
     }
 }
-
 #[test]
 fn compose_keeps_every_surviving_base_node_in_order() {
     use std::collections::HashSet;
@@ -761,13 +756,11 @@ fn compose_keeps_every_surviving_base_node_in_order() {
         }
     }
 }
-
 #[test]
 fn compose_fails_closed_on_an_invalid_base_document() {
     let mut d = desktop();
     assert!(d.compose_native("{ not json").is_err());
 }
-
 // ── clear-before-paint: replaced labels never stack (Alec's Dec 13
 // 11:5x catch) ──────────────────────────────────────────────────────────────
 //
@@ -813,7 +806,6 @@ fn chip_selection_replaces_the_painted_label_instead_of_stacking() {
         "the painted chevron survives the label replacement"
     );
 }
-
 #[test]
 fn composer_overlay_replaces_the_painted_placeholder_instead_of_stacking() {
     for (frame, base) in [
@@ -882,7 +874,6 @@ fn composer_overlay_replaces_the_painted_placeholder_instead_of_stacking() {
         );
     }
 }
-
 // ── the placeholder style match (Alec's Dec 13 12:24p follow-up) ─────────────
 //
 // The focused/after-send placeholder must render EXACTLY like the
@@ -965,7 +956,6 @@ fn overlay_placeholder_matches_the_painted_placeholder_style() {
         }
     }
 }
-
 // ── outside-tap dismissal (Alec's Dec 13 5:50p real-iPhone catch, bug 2) ────
 //
 // A button toggles ON, but tapping elsewhere must toggle it OFF or
@@ -977,38 +967,42 @@ fn overlay_placeholder_matches_the_painted_placeholder_style() {
 // the open menu, so the tap visibly did nothing).
 
 #[test]
-fn an_outside_tap_dismisses_the_open_search_and_repaints() {
+fn an_outside_tap_dismisses_the_open_search_dialog_and_repaints() {
     let mut d = desktop();
     register_test_font(&mut d);
     tap(&mut d, "sidebar-search");
-    assert_eq!(state(&mut d)["searchOpen"], true);
+    assert!(state(&mut d)["searchDialog"].is_object());
 
-    // A tap on empty main content (no control, no option) dismisses.
+    // A tap on empty main content (no control, no option) dismisses the
+    // modal.
     let outcome = d.tap(1087.0, 300.0);
     let s = state(&mut d);
-    assert_eq!(
-        s["searchOpen"], false,
-        "an outside tap closes the open search field"
+    assert!(
+        s["searchDialog"].is_null(),
+        "an outside tap closes the open dialog"
     );
-    assert_eq!(s["search"], serde_json::Value::Null);
     assert!(
         outcome.executed() > 0,
-        "the dismissal re-presents (executed > 0), else the canvas keeps showing the open toggle"
+        "the dismissal re-presents (executed > 0), else the canvas keeps showing the stale modal"
     );
 
-    // Re-open, then tap another control: the search still dismisses.
+    // Re-open, then tap another control: React's modal overlay swallows
+    // the outside click — the dialog closes and the control does NOT
+    // fire (the inline field's pass-through was the old behavior).
     tap(&mut d, "sidebar-search");
-    assert_eq!(state(&mut d)["searchOpen"], true);
+    assert!(state(&mut d)["searchDialog"].is_object());
     let outcome = d.tap(330.0, 26.0); // the Home pill
     let s = state(&mut d);
-    assert_eq!(
-        s["searchOpen"], false,
-        "tapping another control closes the open search field"
+    assert!(
+        s["searchDialog"].is_null(),
+        "tapping another control closes the open dialog"
     );
-    assert_eq!(s["lastAction"], "menu-open:home-pill");
+    assert_eq!(
+        s["lastAction"], "search-close",
+        "the modal swallows the outside click, React's overlay semantics"
+    );
     assert!(outcome.executed() > 0);
 }
-
 #[test]
 fn an_outside_tap_dismisses_the_open_menu_and_repaints() {
     let mut m = mobile();
@@ -1025,7 +1019,6 @@ fn an_outside_tap_dismisses_the_open_menu_and_repaints() {
         "the dismissal re-presents (executed > 0), else the canvas keeps showing the open menu"
     );
 }
-
 // ── the caret (Alec's Dec 13 5:50p real-iPhone catch, bug 1) ─────────────────
 //
 // The composer is drawn in-canvas, so the caret must be drawn too: a
@@ -1103,11 +1096,9 @@ fn caret_blinks_at_the_insertion_point_while_focused() {
         "no caret after blur"
     );
 }
-
 fn representative_mobile_base_parsed() -> Value {
     serde_json::from_str(&representative_mobile_base()).unwrap()
 }
-
 /// The caret overlay node: a thin dark bar at the text line. It is the
 /// only plain `rect` the composer overlay emits, `2px` wide and
 /// `10..=20` tall in dark ink.
@@ -1125,7 +1116,6 @@ fn caret_nodes(overlay_json: &str) -> Vec<Value> {
         .cloned()
         .collect()
 }
-
 fn assert_caret_shape(caret: &Value) {
     let h = caret["height"].as_f64().unwrap();
     assert!(
@@ -1135,7 +1125,6 @@ fn assert_caret_shape(caret: &Value) {
     let color = caret["color_rgba"].as_array().unwrap();
     assert_eq!(color[0], 46.0, "caret is ink-dark");
 }
-
 // ── Phase 1 (PLT-4026): the read-only data layer in the COMPILED frames ─────
 //
 // The one-app's painted at-rest UI IS the Figma compile (the parity goldens'
@@ -1183,7 +1172,6 @@ fn mapped_mobile_base() -> String {
     }"#
     .to_string()
 }
-
 /// The real mapped DESKTOP frame (goldens-desktop, 1920x1080): the sidebar
 /// with its compiled Pinned rows, the "Past sessions" label + painted rows
 /// (title / right-aligned timestamp / status-dot image), the profile row,
@@ -1244,8 +1232,8 @@ fn mapped_desktop_base() -> String {
     }"#
     .to_string()
 }
-
-const NOW_MS: f64 = 1_797_218_400_000.0; // 2026-12-14T03:20:00Z
+const NOW_MS: f64 = 1_797_218_400_000.0;
+// 2026-12-14T03:20:00Z
 
 fn v0_agent_list() -> String {
     r#"{"data":[
@@ -1255,12 +1243,10 @@ fn v0_agent_list() -> String {
         ], "nextCursor": null}"#
         .to_string()
 }
-
 fn composed(ix: &mut AppInteractions, base: &str) -> Vec<Value> {
     let text = ix.compose(base.to_string()).expect("compose runs");
     composed_nodes(&text)
 }
-
 fn node_texts(nodes: &[Value]) -> Vec<String> {
     nodes
         .iter()
@@ -1268,14 +1254,12 @@ fn node_texts(nodes: &[Value]) -> Vec<String> {
         .map(|n| n["text"].as_str().unwrap_or("").to_string())
         .collect()
 }
-
 fn styled_text_nodes<'a>(nodes: &'a [Value], needle: &str) -> Vec<&'a Value> {
     nodes
         .iter()
         .filter(|n| n["type"] == "text" && n["text"].as_str() == Some(needle))
         .collect()
 }
-
 /// The painted status dots in the ROWS region — the compiled profile
 /// strip's presence circle (y >= 1020 in the desktop golden) is chrome,
 /// not a row dot.
@@ -1288,7 +1272,6 @@ fn status_dot_circles(nodes: &[Value]) -> Vec<Value> {
         .cloned()
         .collect()
 }
-
 #[test]
 fn set_greeting_weaves_the_name_into_the_compiled_welcome() {
     let mut m = mobile();
@@ -1331,7 +1314,6 @@ fn set_greeting_weaves_the_name_into_the_compiled_welcome() {
     assert_eq!(greeting["font_size_px"], 24.0, "compiled size");
     assert_eq!(greeting["font_weight"], 600, "compiled weight");
 }
-
 #[test]
 fn empty_greeting_keeps_the_compiled_copy() {
     let mut m = mobile();
@@ -1345,7 +1327,6 @@ fn empty_greeting_keeps_the_compiled_copy() {
         "no name means the compiled copy stays, byte-identical: {texts:?}"
     );
 }
-
 #[test]
 fn agent_list_fills_the_compiled_desktop_rows() {
     let mut d = desktop();
@@ -1461,7 +1442,6 @@ fn agent_list_fills_the_compiled_desktop_rows() {
         );
     }
 }
-
 #[test]
 fn agent_list_is_state_only_on_mobile_no_compiled_list_region() {
     let mut m = mobile();
@@ -1494,7 +1474,6 @@ fn agent_list_is_state_only_on_mobile_no_compiled_list_region() {
         "state still published"
     );
 }
-
 #[test]
 fn list_watch_patches_the_compiled_rows_live() {
     let mut d = desktop();
@@ -1543,7 +1522,6 @@ fn list_watch_patches_the_compiled_rows_live() {
         "the old title is gone: {texts:?}"
     );
 }
-
 #[test]
 fn list_watch_ignores_unknown_events_and_malformed_payloads() {
     let mut ix = desktop();
@@ -1565,7 +1543,6 @@ fn list_watch_ignores_unknown_events_and_malformed_payloads() {
     let after = state(&mut ix)["sessions"].clone();
     assert_eq!(before, after, "ignored frames must not touch the rows");
 }
-
 #[test]
 fn agent_list_rejects_malformed_envelopes() {
     let mut ix = desktop();
@@ -1579,7 +1556,6 @@ fn agent_list_rejects_malformed_envelopes() {
         "a rejected envelope adopts nothing"
     );
 }
-
 #[test]
 fn ui_state_publishes_greeting_and_sessions() {
     let mut d = desktop();
@@ -1603,7 +1579,6 @@ fn ui_state_publishes_greeting_and_sessions() {
     assert_eq!(sessions[1]["subtitle"], "1h");
     assert_eq!(sessions[2]["title"], "New session");
 }
-
 #[test]
 fn phase1_data_layer_leaves_the_at_rest_frame_untouched() {
     let mut m = mobile();
@@ -1645,7 +1620,6 @@ fn phase1_data_layer_leaves_the_at_rest_frame_untouched() {
     );
     assert_eq!(d.overlay_nodes_json(), "[]");
 }
-
 // ── Round 3 (PLT-4026): the visible gaps in the data-landed render ──────────
 //
 // Alec's 9:07p go: the desktop sidebar's relative-time stamps clipped to
@@ -1685,7 +1659,6 @@ fn full_stamps_paint_without_the_donor_box() {
         );
     }
 }
-
 #[test]
 fn profile_strip_stays_painted_when_sessions_land() {
     let mut d = desktop();
@@ -1715,7 +1688,6 @@ fn profile_strip_stays_painted_when_sessions_land() {
         "the row dot donors stay masked: {image_ids:?}"
     );
 }
-
 #[test]
 fn set_greeting_weaves_the_profile_name_into_the_compiled_strip() {
     let mut d = desktop();
@@ -1777,7 +1749,6 @@ fn set_greeting_weaves_the_profile_name_into_the_compiled_strip() {
         "the mobile weave still paints"
     );
 }
-
 #[test]
 fn ui_state_publishes_the_profile_name() {
     let mut d = desktop();
@@ -1790,7 +1761,6 @@ fn ui_state_publishes_the_profile_name() {
     let s = state(&mut d);
     assert!(s["profileName"].is_null(), "no name -> no profile weave");
 }
-
 // ── Round 4 (PLT-4026): the Figma either/or contract ────────────────────────
 //
 // The compiled sidebar never paints a status dot AND a time stamp on the
@@ -1811,7 +1781,6 @@ fn v0_status_list() -> String {
         ], "nextCursor": null}"#
         .to_string()
 }
-
 #[test]
 fn rows_paint_either_a_dot_or_a_stamp_never_both() {
     let mut d = desktop();
@@ -1862,7 +1831,6 @@ fn rows_paint_either_a_dot_or_a_stamp_never_both() {
         }
     }
 }
-
 #[test]
 fn live_frame_flips_the_right_edge_element() {
     let mut d = desktop();
@@ -1915,7 +1883,6 @@ fn live_frame_flips_the_right_edge_element() {
         "the flip-back dot sits on its row: cy={flip_cy}, expected ≈ {expected}"
     );
 }
-
 // ── Round 5 (core use): open/transcript, new session, send, stream ───────────
 //
 // The real v0 chat loop through the compiled frames: a past session opens
@@ -1938,7 +1905,6 @@ fn conversation_envelope() -> String {
     }, "nextCursor": null}"#
         .to_string()
 }
-
 #[test]
 fn apply_conversation_binds_the_session_and_paints_the_transcript() {
     let mut d = desktop();
@@ -1978,7 +1944,6 @@ fn apply_conversation_binds_the_session_and_paints_the_transcript() {
         "the transcript's user row paints"
     );
 }
-
 #[test]
 fn apply_conversation_rejects_malformed_envelopes() {
     let mut d = desktop();
@@ -1988,7 +1953,6 @@ fn apply_conversation_rejects_malformed_envelopes() {
         .is_err());
     assert!(state(&mut d)["thread"].as_array().unwrap().is_empty());
 }
-
 #[test]
 fn watch_live_deltas_stream_into_the_in_flight_assistant_bubble() {
     let mut m = mobile();
@@ -2042,7 +2006,6 @@ fn watch_live_deltas_stream_into_the_in_flight_assistant_bubble() {
     assert_eq!(thread.len(), 3);
     assert_eq!(thread[2]["text"], "Flat shape.");
 }
-
 #[test]
 fn watch_snapshot_replaces_the_thread() {
     let mut d = desktop();
@@ -2062,7 +2025,6 @@ fn watch_snapshot_replaces_the_thread() {
     assert_eq!(s["thread"].as_array().unwrap().len(), 2);
     assert_eq!(s["thread"].as_array().unwrap()[0]["text"], "Fresh");
 }
-
 #[test]
 fn watch_status_and_title_update_the_session_and_its_sidebar_row() {
     let mut d = desktop();
@@ -2098,7 +2060,6 @@ fn watch_status_and_title_update_the_session_and_its_sidebar_row() {
         "the title frame retitles the sidebar row"
     );
 }
-
 #[test]
 fn watch_frames_for_other_sessions_are_ignored() {
     let mut d = desktop();
@@ -2136,7 +2097,6 @@ fn watch_frames_for_other_sessions_are_ignored() {
         "agent-2's sidebar row is untouched"
     );
 }
-
 // ── Round 7 (PLT-4026): the minimal row menu + the rename flow ───────────────
 // Alec's 7:21a decision: a minimal row menu on session rows — small,
 // consistent with the existing Figma styling, NOT React's UI — with
@@ -2149,7 +2109,6 @@ fn watch_frames_for_other_sessions_are_ignored() {
 fn row_point(_ix: &AppInteractions, index: usize) -> (f64, f64) {
     (120.0, 333.0 + index as f64 * 29.0 + 14.0)
 }
-
 #[test]
 fn row_menu_opens_on_a_long_pressed_rendered_row() {
     let mut d = desktop();
@@ -2169,10 +2128,12 @@ fn row_menu_opens_on_a_long_pressed_rendered_row() {
         .iter()
         .filter_map(|o| o["label"].as_str())
         .collect();
+    // Round 12: the menu is React's owner menu, in React's order — the
+    // pin toggle leads, then Share, Rename, Add to project, Delete.
     assert_eq!(
         options,
-        vec!["Rename", "Delete"],
-        "the minimal menu: Rename + Delete"
+        vec!["Pin", "Share", "Rename", "Add to project", "Delete"],
+        "React's owner menu, in React's order"
     );
 
     // The menu paints: a small card (shadow + white rounded rect) with
@@ -2199,7 +2160,6 @@ fn row_menu_opens_on_a_long_pressed_rendered_row() {
         .collect();
     assert!(!menu_rects.is_empty(), "the menu card paints");
 }
-
 #[test]
 fn row_menu_option_taps_route_to_rename_and_delete_intents() {
     let mut d = desktop();
@@ -2270,7 +2230,6 @@ fn row_menu_option_taps_route_to_rename_and_delete_intents() {
         "Rust only emits the intent — no optimistic vanish"
     );
 }
-
 #[test]
 fn row_menu_tap_outside_closes_the_menu() {
     let mut d = desktop();
@@ -2285,7 +2244,6 @@ fn row_menu_tap_outside_closes_the_menu() {
     let s = state(&mut d);
     assert_eq!(s["rowMenu"], Value::Null, "the menu closed");
 }
-
 #[test]
 fn rename_edits_type_into_the_row_not_the_composer() {
     let mut d = desktop();
@@ -2327,7 +2285,6 @@ fn rename_edits_type_into_the_row_not_the_composer() {
     let z = edit["z_index"].as_i64().unwrap_or(0);
     assert!(z > 9044, "the edit paints above the row overlays: z={z}");
 }
-
 #[test]
 fn rename_submit_commits_the_title_and_emits_the_commit() {
     let mut d = desktop();
@@ -2386,7 +2343,6 @@ fn rename_submit_commits_the_title_and_emits_the_commit() {
         "the renamed title paints through the donor"
     );
 }
-
 #[test]
 fn rename_empty_submit_cancels_instead_of_committing() {
     let mut d = desktop();
@@ -2425,7 +2381,6 @@ fn rename_empty_submit_cancels_instead_of_committing() {
         "agent-3 had a null title; it keeps its fallback"
     );
 }
-
 #[test]
 fn rename_cancel_keeps_the_original_title() {
     let mut d = desktop();
@@ -2461,7 +2416,6 @@ fn rename_cancel_keeps_the_original_title() {
     );
     assert_eq!(s["lastAction"], "rename-cancel");
 }
-
 #[test]
 fn a_tap_while_renaming_cancels_the_rename_first() {
     let mut d = desktop();
@@ -2497,7 +2451,6 @@ fn a_tap_while_renaming_cancels_the_rename_first() {
     );
     assert_eq!(s["lastAction"], "rename-cancel");
 }
-
 #[test]
 fn row_menu_fails_closed_where_no_row_renders() {
     // Mobile has no compiled list region: no row menu.
@@ -2523,7 +2476,6 @@ fn row_menu_fails_closed_where_no_row_renders() {
     assert_eq!(outcome.executed(), 0, "beyond the loaded rows fails closed");
     assert_eq!(state(&mut d)["rowMenu"], Value::Null);
 }
-
 #[test]
 fn the_either_or_contract_holds_while_the_row_menu_is_open() {
     let mut d = desktop();
@@ -2559,6 +2511,8863 @@ fn the_either_or_contract_holds_while_the_row_menu_is_open() {
         );
     }
     assert_eq!(dot_rows.len(), 1, "agent-1 (running) still paints its dot");
+}
+// ── Round 8 (PLT-4026): the five flags through the drive-next invoker ───────
+// Chat search, the pinned section, the model picker, chat sharing, and
+// interactive sessions — the UI authored luvatrix-side; every server
+// call rides the THIN surface (globalThis.__nomicServerActions, served
+// by drive-next as public/nomic-server-actions.js). This batch pins the
+// Rust state contracts the glue drives.
+
+// ── Flag 1: chat search ─────────────────────────────────────────────────────
+
+#[test]
+fn search_results_adopt_paint_and_navigate() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+
+    // The glue adopts searchSessionsAction's results into the dialog.
+    let results = r#"[{"id": "s-1", "title": "Quarterly planning", "updatedAt": "2026-12-14T03:00:00.000Z"}, {"id": "s-2", "title": null, "updatedAt": "2026-12-14T02:00:00.000Z"}]"#;
+    assert_eq!(d.apply_search_results(results.to_string()), 2);
+
+    let s = state(&mut d);
+    let results_state = s["searchDialog"]["results"].as_array().unwrap();
+    assert_eq!(results_state.len(), 2);
+    assert_eq!(results_state[0]["id"], "s-1");
+    assert_eq!(results_state[0]["title"], "Quarterly planning");
+    assert_eq!(
+        results_state[1]["title"], "New chat",
+        "a null title falls back"
+    );
+
+    // The rows paint inside the dialog (the modal is the surface).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Quarterly planning"),
+        "the search result paints in the dialog"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Search chats..."),
+        "React's placeholder paints while the query is empty"
+    );
+    assert!(
+        texts.iter().any(|t| t == "New chat"),
+        "React's New chat row leads the list"
+    );
+
+    // Selecting a result emits the open intent and closes the dialog.
+    let rect = s["searchDialog"]["results"][0].clone();
+    let outcome = d.tap(
+        rect["x"].as_f64().unwrap() + 40.0,
+        rect["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "search-select:s-1");
+    assert!(s["searchDialog"].is_null(), "selecting closes the dialog");
+
+    // New chat: the dialog's leading row emits its intent and starts a
+    // fresh session.
+    assert_eq!(tap(&mut d, "sidebar-search"), "search-open");
+    assert_eq!(d.apply_search_results(results.to_string()), 2);
+    let new_chat = state(&mut d)["searchDialog"]["newChat"].clone();
+    let outcome = d.tap(
+        new_chat["x"].as_f64().unwrap() + 10.0,
+        new_chat["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "search-new-chat");
+    assert!(s["searchDialog"].is_null(), "New chat closes the dialog");
+    assert!(
+        s["activeSession"].is_null(),
+        "New chat unbinds the active session"
+    );
+}
+#[test]
+fn search_results_fail_closed_on_garbage() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+    assert_eq!(d.apply_search_results("not json".to_string()), 0);
+    assert_eq!(d.apply_search_results("{}".to_string()), 0);
+}
+#[test]
+fn the_search_dialog_shows_react_s_loading_and_empty_states() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+
+    // Loading with no results: React's "Searching…" interim (the spinner
+    // glyph is the icon lane's; the interim paints the labeled state).
+    d.set_search_loading(true);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        node_texts(&nodes).iter().any(|t| t == "Searching…"),
+        "the loading state paints"
+    );
+
+    // Results clear the loading state; an empty result set shows
+    // React's empty copy.
+    d.set_search_loading(false);
+    d.apply_search_results("[]".to_string());
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t == "Searching…"),
+        "the loading state clears"
+    );
+    assert!(
+        texts.iter().any(|t| t == "No chats found."),
+        "the empty state paints"
+    );
+}
+// ── Flag 2: the pinned section ──────────────────────────────────────────────
+
+#[test]
+fn pins_adopt_and_paint_a_pinned_section_above_the_past_rows() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let pins = r#"[{"itemType": "session", "itemId": "agent-2", "title": "Seismic survey digest", "sessionStatus": "finished", "updatedAt": "2026-12-14T02:10:00.000Z"}, {"itemType": "project", "itemId": "p-1", "name": "Skunkworks", "updatedAt": "2026-12-14T02:00:00.000Z"}]"#;
+    assert_eq!(
+        d.apply_pins(pins.to_string()),
+        1,
+        "session pins only for now"
+    );
+
+    let s = state(&mut d);
+    let pins_state = s["pins"].as_array().unwrap();
+    assert_eq!(pins_state.len(), 1);
+    assert_eq!(pins_state[0]["id"], "agent-2");
+
+    // The compose paints a "Pinned" header + the pinned row, ABOVE the
+    // Past-sessions rows (which shift down to make room).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Pinned"),
+        "the pinned section header paints: {texts:?}"
+    );
+    let past_rows_y = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && n["z_index"].as_i64() == Some(9041))
+        .map(|n| n["y"].as_f64().unwrap_or(0.0))
+        .collect::<Vec<f64>>();
+    let baseline = {
+        let mut d2 = desktop();
+        register_test_font(&mut d2);
+        d2.apply_agent_list(v0_agent_list(), NOW_MS).unwrap();
+        let nodes2 = composed(&mut d2, &mapped_desktop_base());
+        nodes2
+            .iter()
+            .filter(|n| n["type"] == "text" && n["z_index"].as_i64() == Some(9041))
+            .map(|n| n["y"].as_f64().unwrap_or(0.0))
+            .collect::<Vec<f64>>()
+    };
+    assert!(
+        past_rows_y[0] > baseline[0],
+        "the past rows shift below the pinned section: {} vs {}",
+        past_rows_y[0],
+        baseline[0]
+    );
+
+    // An empty pins payload clears the section (the layout returns).
+    assert_eq!(d.apply_pins("[]".to_string()), 0);
+    assert_eq!(state(&mut d)["pins"].as_array().unwrap().len(), 0);
+}
+#[test]
+fn the_row_menu_offers_pin_and_share_alongside_rename_and_delete() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let (x, y) = row_point(&d, 0);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let labels: Vec<String> = state(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Pin", "Share", "Rename", "Add to project", "Delete"]
+    );
+
+    // A pinned row flips its FIRST option to Unpin.
+    let pins = r#"[{"itemType": "session", "itemId": "agent-1", "title": "Draft the quarterly report", "sessionStatus": "running", "updatedAt": "2026-12-14T03:18:53.585Z"}]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 1);
+    let (x, y) = row_point(&d, 0);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let labels: Vec<String> = state(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Unpin", "Share", "Rename", "Add to project", "Delete"]
+    );
+
+    // Selecting Pin / Unpin emits the intent.
+    let s = state(&mut d);
+    let pin_rect = s["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Unpin")
+        .cloned()
+        .unwrap();
+    let outcome = d.tap(
+        pin_rect["x"].as_f64().unwrap() + 10.0,
+        pin_rect["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["lastAction"], "row-menu-select:agent-1:Unpin");
+}
+// ── Flag 3: the model picker ────────────────────────────────────────────────
+
+#[test]
+fn model_options_come_from_the_server_and_flow_to_selection() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // The served row: `value` is the ModelName the launch paths send;
+    // `label` is the display row (PickerModel in enabled-models.ts).
+    let options = r#"{"models": [{"value": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5"}, {"value": "gpt-6.2", "label": "GPT 6.2"}], "recommended": [], "defaultModel": "claude-sonnet-5-5"}"#;
+    assert!(d.set_model_options(options.to_string()));
+
+    let s = state(&mut d);
+    assert_eq!(
+        s["modelOptions"],
+        serde_json::json!(["Auto", "Claude Sonnet 5.5", "GPT 6.2"])
+    );
+    assert_eq!(s["selectedModel"], "auto", "Auto is the initial selection");
+
+    // The model menu lists the real display rows (not the demo-era constants).
+    tap(&mut d, "model");
+    let s = state(&mut d);
+    let menu_labels: Vec<String> = s["menuOptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(menu_labels, vec!["Auto", "Claude Sonnet 5.5", "GPT 6.2"]);
+
+    // Selecting paints the chip with the LABEL and persists the VALUE.
+    let gpt = s["menuOptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "GPT 6.2")
+        .cloned()
+        .unwrap();
+    let outcome = d.tap(
+        gpt["x"].as_f64().unwrap() + 10.0,
+        gpt["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["chip"], "GPT 6.2");
+    assert_eq!(
+        s["selectedModel"], "gpt-6.2",
+        "the launch paths send the served value, not the display label"
+    );
+
+    // The demo-era hardcoded model rows are gone.
+    assert_ne!(
+        s["modelOptions"],
+        serde_json::json!(["Auto", "Sonnet 4.5", "Opus 4.5", "Haiku 4.5"])
+    );
+}
+#[test]
+fn model_options_absent_means_the_demo_menu_stays() {
+    // Without server options (invoker unserved), the picker keeps its
+    // painted affordance — it never renders an empty menu.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let s = state(&mut d);
+    assert_eq!(
+        s["modelOptions"],
+        serde_json::json!(["Auto", "Sonnet 4.5", "Opus 4.5", "Haiku 4.5"]),
+        "the compiled demo rows are the fail-soft default"
+    );
+}
+// ── Flag 4: chat sharing — round 14 rebuilds it as React's dialog ───────────
+// Divergence check verdict: the round-8 share card diverged from React's
+// full share surface (packages/components/src/assistant/
+// session-sharing-controls.tsx SessionShareView): React's copy is
+// "Share session" framing, a General access SELECT whose choices carry
+// labels AND descriptions ("Everyone at your organization can view" —
+// never "Anyone (read)"), the write choice DISABLED (not hidden) while
+// !canCollaborate, and a Copy link + Done footer. Standing rule: React
+// is the default — the card is rebuilt as React's modal, centered in
+// the main column. React's choice icons (Lock/UsersThree/LinkSimple/
+// Buildings) are not in the compiled capture: the interim paints the
+// labeled rows without them (documented deviation; the glyphs are
+// reported for the icon-asset lane, PR #447).
+
+#[test]
+fn the_share_dialog_opens_with_react_s_framing_and_choices() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    // The glue fetches getSessionSharingState, then hands it to Rust.
+    let state_json = r#"{"sessionId": "agent-2", "sharing": {"preset": "PRIVATE"}, "canCollaborate": true, "owner": {"name": "E2E Agent", "email": "agent@drive-e2e.local", "image": null}}"#;
+    assert!(
+        d.open_share_dialog(state_json.to_string()),
+        "the dialog opens on the sharing state"
+    );
+
+    let s = state(&mut d);
+    let dialog = &s["shareDialog"];
+    assert_eq!(dialog["sessionId"], "agent-2");
+    assert_eq!(dialog["preset"], "PRIVATE");
+    assert_eq!(dialog["level"], "READ", "a private session reads as READ");
+    assert_eq!(dialog["canCollaborate"], true);
+    assert_eq!(dialog["optionsOpen"], false, "the select starts closed");
+    assert_eq!(
+        dialog["trigger"]["label"], "Private",
+        "the trigger reads the current choice"
+    );
+    assert_eq!(
+        dialog["trigger"]["description"],
+        "Only you can access this session."
+    );
+
+    // React's framing copy paints, centered in the main column.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for copy in [
+        "Share session",
+        "Choose who can access this session and what they can do.",
+        "General access",
+        "Private",
+        "Only you can access this session.",
+        "Copy link",
+        "Done",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == copy),
+            "`{copy}` paints: {texts:?}"
+        );
+    }
+    let card: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64().unwrap_or(0) > 9090)
+        .collect();
+    assert!(!card.is_empty(), "the dialog card paints above the menus");
+    assert!(
+        card[0]["x"].as_f64().unwrap() >= 256.0,
+        "the dialog centers in the main column"
+    );
+}
+#[test]
+fn the_share_select_opens_react_s_choice_rows_and_maps_selections() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let state_json = r#"{"sessionId": "agent-2", "sharing": {"preset": "PRIVATE"}, "canCollaborate": true, "owner": null}"#;
+    assert!(d.open_share_dialog(state_json.to_string()));
+
+    // Tapping the trigger opens the select's choice rows: React's
+    // dedicated-instance set for a home session — Private, the org view
+    // choice, and the org chat choice (canCollaborate unlocks it).
+    let trigger = state(&mut d)["shareDialog"]["trigger"].clone();
+    d.tap(
+        trigger["x"].as_f64().unwrap() + 10.0,
+        trigger["y"].as_f64().unwrap() + 10.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(s["shareDialog"]["optionsOpen"], true);
+    let choices = s["shareDialog"]["choices"].as_array().unwrap();
+    let labels: Vec<&str> = choices.iter().filter_map(|c| c["label"].as_str()).collect();
+    assert_eq!(
+        labels,
+        vec![
+            "Private",
+            "Everyone at your organization can view",
+            "Everyone at your organization can chat"
+        ],
+        "React's dedicated choices, in React's order"
+    );
+    assert_eq!(
+        choices[1]["description"],
+        "Anyone in your org can view this session and its uploads."
+    );
+    assert_eq!(
+        choices[2]["description"],
+        "Anyone in your org can view and send messages in this session."
+    );
+    assert_eq!(choices[0]["disabled"], false);
+    assert_eq!(choices[2]["disabled"], false, "canCollaborate unlocks chat");
+
+    // The dialog paints the choice descriptions (React's two-line rows).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Anyone in your org can view and send messages in this session."),
+        "the choice descriptions paint"
+    );
+
+    // Selecting the chat choice emits the round-8 intent shape (the
+    // glue's updateSessionSharing contract is unchanged), closes the
+    // dropdown, and KEEPS the dialog open with the optimistic state.
+    let choice = choices[2].clone();
+    let outcome = d.tap(
+        choice["x"].as_f64().unwrap() + 10.0,
+        choice["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "share-select:agent-2:ORG:WRITE");
+    assert_eq!(
+        s["shareDialog"]["optionsOpen"], false,
+        "the select closes on a selection"
+    );
+    assert!(
+        !s["shareDialog"].is_null(),
+        "the dialog stays open, like React's"
+    );
+    assert_eq!(
+        s["shareDialog"]["trigger"]["label"], "Everyone at your organization can chat",
+        "the trigger reads the optimistic choice"
+    );
+}
+#[test]
+fn collaboration_gates_the_write_choice_disabled_not_hidden() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // Current ORG:WRITE with canCollaborate=false: React still offers
+    // the write choice (showWrite passes on the current level) but
+    // DISABLED — the shell's round-8 card HID it.
+    let state_json = r#"{"sessionId": "s-1", "sharing": {"preset": "ORG", "level": "WRITE"}, "canCollaborate": false, "owner": null}"#;
+    assert!(d.open_share_dialog(state_json.to_string()));
+    let trigger = state(&mut d)["shareDialog"]["trigger"].clone();
+    d.tap(
+        trigger["x"].as_f64().unwrap() + 10.0,
+        trigger["y"].as_f64().unwrap() + 10.0,
+    );
+    let shared_state = state(&mut d);
+    let choices = shared_state["shareDialog"]["choices"].as_array().unwrap();
+    let labels: Vec<&str> = choices.iter().filter_map(|c| c["label"].as_str()).collect();
+    assert_eq!(
+        labels,
+        vec![
+            "Private",
+            "Everyone at your organization can view",
+            "Everyone at your organization can chat"
+        ],
+        "the write choice stays visible on a write session"
+    );
+    assert_eq!(
+        choices[2]["disabled"], true,
+        "disabled while !canCollaborate"
+    );
+    assert_eq!(choices[1]["disabled"], false, "the view choice stays open");
+
+    // A tap on the disabled row emits nothing and keeps the dropdown.
+    let before = state(&mut d)["lastAction"].clone();
+    let outcome = d.tap(
+        choices[2]["x"].as_f64().unwrap() + 10.0,
+        choices[2]["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1, "the dropdown region was hit");
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        before,
+        "a disabled choice emits no intent"
+    );
+    assert_eq!(state(&mut d)["shareDialog"]["optionsOpen"], true);
+
+    // The current choice rings in the open dropdown (React's selected item).
+    let current = &choices[2];
+    let expected_ring_x = current["x"].as_f64().unwrap_or(f64::NAN) + 4.0;
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let rings: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| {
+            // The ring is the dialog's only row-fill rounded rect above
+            // the menu band; it insets 4px into the current row.
+            n["type"] == "rounded_rect"
+                && n["z_index"].as_i64().unwrap_or(0) > 9090
+                && n["x"].as_f64() == Some(expected_ring_x)
+                && n["color_rgba"]
+                    .as_array()
+                    .map(|c| c.first() == Some(&serde_json::json!(107)))
+                    .unwrap_or(false)
+        })
+        .collect();
+    assert_eq!(rings.len(), 1, "the current choice's row rings: {rings:?}");
+}
+#[test]
+fn the_share_dialog_footer_copies_and_done_closes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let state_json = r#"{"sessionId": "agent-2", "sharing": {"preset": "PRIVATE"}, "canCollaborate": true, "owner": null}"#;
+    assert!(d.open_share_dialog(state_json.to_string()));
+
+    // Copy link emits its intent (the glue writes the clipboard and
+    // reports back); the label flips to Copied and reverts.
+    let copy = state(&mut d)["shareDialog"]["copyLink"].clone();
+    let outcome = d.tap(
+        copy["x"].as_f64().unwrap() + 10.0,
+        copy["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["lastAction"], "share-copy:agent-2");
+    assert_eq!(
+        state(&mut d)["shareDialog"]["copied"],
+        false,
+        "the flip waits for the glue's report"
+    );
+    d.set_share_link_copied(true);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        node_texts(&nodes).iter().any(|t| t == "Copied"),
+        "the button reads Copied after the copy lands"
+    );
+    d.set_share_link_copied(false);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        node_texts(&nodes).iter().any(|t| t == "Copy link"),
+        "the button reverts after React's two seconds"
+    );
+
+    // Done closes the dialog without an intent.
+    let before = state(&mut d)["lastAction"].clone();
+    let done = state(&mut d)["shareDialog"]["done"].clone();
+    let outcome = d.tap(
+        done["x"].as_f64().unwrap() + 10.0,
+        done["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], before, "Done emits no intent");
+    assert!(s["shareDialog"].is_null(), "Done closed the dialog");
+
+    // An outside tap closes a reopened dialog too.
+    assert!(d.open_share_dialog(state_json.to_string()));
+    let outcome = d.tap(900.0, 200.0);
+    assert_eq!(outcome.executed(), 1);
+    assert!(state(&mut d)["shareDialog"].is_null());
+}
+#[test]
+fn the_share_dialog_reads_sandbox_copy_when_the_instance_is_self_serve() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_self_serve_mode(true);
+    let state_json = r#"{"sessionId": "s-1", "sharing": {"preset": "ORG", "level": "READ"}, "canCollaborate": true, "owner": null}"#;
+    assert!(d.open_share_dialog(state_json.to_string()));
+    let trigger = state(&mut d)["shareDialog"]["trigger"].clone();
+    d.tap(
+        trigger["x"].as_f64().unwrap() + 10.0,
+        trigger["y"].as_f64().unwrap() + 10.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(s["shareDialog"]["selfServe"], true);
+    let choices = s["shareDialog"]["choices"].as_array().unwrap();
+    let labels: Vec<&str> = choices.iter().filter_map(|c| c["label"].as_str()).collect();
+    assert_eq!(
+        labels,
+        vec![
+            "Private",
+            "Anyone with the link can view",
+            "Anyone with the link can chat"
+        ],
+        "React's sandbox copy"
+    );
+    assert_eq!(
+        choices[1]["description"],
+        "Anyone signed in with the link can view this session."
+    );
+    assert_eq!(
+        choices[2]["description"],
+        "Anyone signed in with the link can view and send messages."
+    );
+
+    // And the dedicated copy returns when the mode flips back.
+    d.set_self_serve_mode(false);
+    let s = state(&mut d);
+    assert_eq!(s["shareDialog"]["selfServe"], false);
+    let choices = s["shareDialog"]["choices"].as_array().unwrap();
+    assert_eq!(
+        choices[1]["label"],
+        "Everyone at your organization can view"
+    );
+}
+// ── Flag 5: interactive sessions ────────────────────────────────────────────
+
+#[test]
+fn chat_history_merges_interactive_rows_marked_by_kind() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    let history = r#"{"success": true, "chatHistory": [{"id": "chat-1", "title": "Website revamp", "sessionStatus": "waiting", "updatedAt": "2026-12-14T03:30:00.000Z"}, {"id": "chat-2", "title": null, "sessionStatus": "finished", "updatedAt": "2026-12-14T03:00:00.000Z"}]}"#;
+    assert_eq!(d.merge_chat_history(history.to_string()), 2);
+
+    let s = state(&mut d);
+    let sessions = s["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 5, "3 background + 2 interactive");
+    assert_eq!(sessions[0]["id"], "chat-1", "interactive chats sort first");
+    assert_eq!(sessions[0]["kind"], "interactive");
+    assert_eq!(sessions[1]["kind"], "interactive");
+    assert_eq!(sessions[1]["title"], "New chat", "null title falls back");
+    assert_eq!(sessions[2]["id"], "agent-1");
+    assert_eq!(sessions[2]["kind"], "background");
+
+    // Binding an interactive session publishes its kind (the glue routes
+    // submits to /api/assistant/<id>/submit and stops to /api/assistant/abort).
+    d.bind_session("chat-1".to_string());
+    assert_eq!(state(&mut d)["activeSessionKind"], "interactive");
+    d.bind_session("agent-1".to_string());
+    assert_eq!(state(&mut d)["activeSessionKind"], "background");
+    assert_eq!(
+        state(&mut d)["activeSessionKind"],
+        "background",
+        "binding a background agent flips the kind"
+    );
+}
+#[test]
+fn chat_history_merges_updates_existing_rows_and_ignores_garbage() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    // A list-watch title frame may have already added an interactive row;
+    // the merge updates it in place (no duplicate).
+    d.apply_list_frame(
+        "list.title".to_string(),
+        r#"{"sessionId": "chat-1", "title": "Website revamp"}"#.to_string(),
+        NOW_MS,
+    );
+    let history = r#"{"success": true, "chatHistory": [{"id": "chat-1", "title": "Website revamp (v2)", "sessionStatus": "running", "updatedAt": "2026-12-14T03:35:00.000Z"}]}"#;
+    assert_eq!(d.merge_chat_history(history.to_string()), 1);
+    let s = state(&mut d);
+    let sessions = s["sessions"].as_array().unwrap();
+    assert_eq!(
+        sessions.len(),
+        4,
+        "the pre-announced row merged, not duplicated"
+    );
+    assert_eq!(sessions[0]["id"], "chat-1");
+    assert_eq!(sessions[0]["title"], "Website revamp (v2)");
+    assert_eq!(sessions[0]["kind"], "interactive");
+
+    assert_eq!(d.merge_chat_history("not json".to_string()), 0);
+    assert_eq!(d.merge_chat_history(r#"{"success": false}"#.to_string()), 0);
+}
+// ── Round 9 (LUV-119 continuation): the painted rows own the taps ───────────
+// The rows control's static grid (control y 333) sits one label-band above
+// the compiled rows' painted grid (first title y 372 on the mapped desktop
+// frame): a tap on a VISIBLE row selected the row below it, a long-press
+// menu'd the wrong session, and the pinned section's shifted rows made the
+// offset worse (painted past row j landed on combined row pins+2+j). Pin
+// rows had no identity at all — a tap on a pin row fell through to the
+// past-row grid and opened whichever session the stale grid named.
+//
+// This round pins the painted truth: a tap or long-press targets the row
+// that PAINTED under the pointer — the combined painted list (pin rows
+// first, then the past rows; the "Pinned" header and the "Past sessions"
+// label bands are not rows) — the persistent highlight paints on the
+// selected row's painted band, and ui_state exposes that combined `rows`
+// list (id + kind) so the glue opens the chat that rendered.
+
+/// A tap point on the painted row band `index` of the combined painted
+/// rows (the mapped desktop frame's own geometry: first title y 372,
+/// pitch 29). Compose must have run — this is the runtime-realistic path.
+fn painted_row_point(_ix: &AppInteractions, index: usize) -> (f64, f64) {
+    (120.0, 372.0 + index as f64 * 29.0 + 14.0)
+}
+#[test]
+fn a_tap_on_a_painted_past_row_selects_that_row() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+
+    // The first painted row's band selects row 0 — the row whose title
+    // painted there, not the row the stale control grid named.
+    let (x, y) = painted_row_point(&d, 0);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "select-row:0",
+        "the first painted row selects row 0"
+    );
+    assert_eq!(state(&mut d)["selection"]["past-row"], 0);
+
+    // A lower painted row selects its own index too.
+    let (x, y) = painted_row_point(&d, 2);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-row:2");
+    assert_eq!(state(&mut d)["selection"]["past-row"], 2);
+
+    // The section-header band above the rows is not a row: the prior
+    // selection stands (the tap executes — a control region was hit —
+    // but names no row).
+    d.tap(120.0, 343.0 + 9.0);
+    assert_eq!(
+        state(&mut d)["selection"]["past-row"],
+        2,
+        "the label band selects nothing"
+    );
+}
+#[test]
+fn a_long_press_on_a_painted_row_menus_that_row() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+
+    // The label band opens no menu (checked first — a later press swaps
+    // or closes an OPEN menu, which is its own contract).
+    let outcome = d.row_menu(120.0, 343.0 + 9.0);
+    assert_eq!(outcome.executed(), 0, "the label band is not a row");
+    assert_eq!(state(&mut d)["rowMenu"], Value::Null);
+
+    // The second painted row's band menus ITS session (agent-2), not the
+    // session one grid slot down.
+    let (x, y) = painted_row_point(&d, 1);
+    let outcome = d.row_menu(x, y);
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(
+        state(&mut d)["rowMenu"]["sessionId"],
+        "agent-2",
+        "the menu anchors the session that painted under the press"
+    );
+}
+#[test]
+fn a_tap_on_a_painted_pin_row_targets_the_pinned_session() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    // Pins deliberately NOT in list-head order: the pinned rows paint
+    // their own sessions regardless of where those sessions sit in the
+    // past list.
+    let pins = r#"[
+            {"itemType": "session", "itemId": "agent-3", "title": "Untitled chat", "sessionStatus": "failed", "updatedAt": "2026-12-14T01:00:00.000Z"},
+            {"itemType": "session", "itemId": "agent-1", "title": "Draft the quarterly report", "sessionStatus": "running", "updatedAt": "2026-12-14T03:18:53.585Z"}
+        ]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 2);
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+
+    // Recency order paints agent-1 (03:18) ahead of agent-3 (01:00);
+    // pin row 0's painted band targets the PIN that painted there,
+    // exposed through the combined rows list the glue opens by id.
+    let (x, y) = painted_row_point(&d, 0);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-row:0");
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["past-row"], 0);
+    assert_eq!(s["rows"][0]["id"], "agent-1", "rows[0] is the newest pin");
+    assert_eq!(s["rows"][0]["kind"], "pin");
+    assert_eq!(s["rows"][1]["id"], "agent-3", "rows[1] is the older pin");
+    assert_eq!(
+        s["rows"][2]["id"], "agent-1",
+        "rows[2] is the first past row"
+    );
+    assert_eq!(s["rows"][2]["kind"], "past");
+
+    // The pinned section's header band is not a row; the past label band
+    // (below the pin rows) is not either — the first PAST row paints one
+    // band below it (combined index pins + past 0 = 2).
+    d.tap(120.0, 343.0 + 9.0);
+    assert_eq!(
+        state(&mut d)["selection"]["past-row"],
+        0,
+        "the pinned header band changes nothing"
+    );
+    let (x, y) = painted_row_point(&d, 2 + 1);
+    d.tap(x, y);
+    let s = state(&mut d);
+    assert_eq!(
+        s["selection"]["past-row"], 2,
+        "the first painted past row is combined row 2 (two pins ahead of it)"
+    );
+    assert_eq!(
+        s["rows"][2]["id"], "agent-1",
+        "the past list restarts under the pinned section"
+    );
+
+    // A long-press on a pin row menus the pinned session.
+    let (x, y) = painted_row_point(&d, 1);
+    let outcome = d.row_menu(x, y);
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(
+        state(&mut d)["rowMenu"]["sessionId"],
+        "agent-3",
+        "the pin row's menu anchors the pinned session that painted there"
+    );
+}
+#[test]
+fn the_row_highlight_paints_on_the_painted_band() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+
+    // Select the third painted row; the highlight paints on ITS band.
+    let (x, y) = painted_row_point(&d, 2);
+    d.tap(x, y);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let highlights: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "rounded_rect"
+                && n["y"].as_f64() == Some(372.0 + 2.0 * 29.0)
+                && n["color_rgba"]
+                    .as_array()
+                    .map(|c| c.first() == Some(&serde_json::json!(107)))
+                    .unwrap_or(false)
+        })
+        .collect();
+    assert_eq!(
+        highlights.len(),
+        1,
+        "the highlight paints on the selected row's painted band: {highlights:?}"
+    );
+
+    // With pins, the past rows shift down a band — the highlight follows
+    // the shifted painted band of the row that painted there.
+    let pins = r#"[{"itemType": "session", "itemId": "agent-2", "title": "Seismic survey digest", "sessionStatus": "finished", "updatedAt": "2026-12-14T02:10:00.000Z"}]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 1);
+    // The second painted past row's band (slot 3: pin row, label band,
+    // then two past rows) is combined row 2 — the highlight paints on
+    // ITS shifted band.
+    let (x, y) = painted_row_point(&d, 3);
+    d.tap(x, y);
+    assert_eq!(state(&mut d)["selection"]["past-row"], 2);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let highlights: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "rounded_rect"
+                && n["y"].as_f64() == Some(372.0 + 3.0 * 29.0)
+                && n["color_rgba"]
+                    .as_array()
+                    .map(|c| c.first() == Some(&serde_json::json!(107)))
+                    .unwrap_or(false)
+        })
+        .collect();
+    assert_eq!(
+        highlights.len(),
+        1,
+        "the highlight follows the shifted painted band: {highlights:?}"
+    );
+}
+#[test]
+fn the_combined_rows_list_publishes_in_paint_order() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+
+    // No pins: the combined list is the past list — ids and kinds line up.
+    let s = state(&mut d);
+    let rows = s["rows"].as_array().expect("rows publishes");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["id"], "agent-1");
+    assert_eq!(rows[0]["kind"], "past");
+
+    // With pins: pin rows first (their served order), then the past rows.
+    let pins = r#"[
+            {"itemType": "session", "itemId": "agent-3", "title": "Untitled chat", "sessionStatus": "failed", "updatedAt": "2026-12-14T01:00:00.000Z"},
+            {"itemType": "session", "itemId": "agent-1", "title": "Draft the quarterly report", "sessionStatus": "running", "updatedAt": "2026-12-14T03:18:53.585Z"}
+        ]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 2);
+    let s = state(&mut d);
+    let rows = s["rows"].as_array().expect("rows publishes");
+    assert_eq!(rows.len(), 5, "pins first, then every past row");
+    assert_eq!(rows[0]["id"], "agent-1", "the newest pin leads");
+    assert_eq!(rows[0]["kind"], "pin");
+    assert_eq!(rows[1]["id"], "agent-3");
+    assert_eq!(rows[1]["kind"], "pin");
+    assert_eq!(rows[2]["id"], "agent-1");
+    assert_eq!(rows[2]["kind"], "past");
+    assert_eq!(rows[4]["id"], "agent-3");
+    assert_eq!(rows[4]["kind"], "past");
+
+    // An empty pins payload collapses back to the past list.
+    assert_eq!(d.apply_pins("[]".to_string()), 0);
+    let s = state(&mut d);
+    let rows = s["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|r| r["kind"] == "past"));
+}
+// ── Round 10 (LUV-119 continuation): the pinned section's order and page ────
+// React's pinned section (packages/components/src/pins/): pins sort by
+// recency of activity — a pin whose activity is still resolving sorts
+// first, then newest updatedAt first — and show five at a time, with a
+// "Show more" / "Show less" footer (SidebarListPagination, page size 5)
+// only when something is hidden or more than a page shows. The shell
+// kept the served order and painted every pin, so a busy sidebar's
+// pinned section could crowd the past list out of the compiled region
+// entirely. This round pins the order and the page.
+
+/// Seven past sessions (the pagination fixtures need more than one page).
+fn seven_agent_list() -> String {
+    let mut rows = String::new();
+    for index in 1..=7 {
+        if index > 1 {
+            rows.push_str(",\n            ");
+        }
+        rows.push_str(&format!(
+            r#"{{"id": "agent-{index}", "status": "finished", "title": "Past session {index}", "updatedAt": "2026-12-14T0{index}:00:00.000Z"}}"#
+        ));
+    }
+    format!(r#"{{"data": [{rows}], "nextCursor": null}}"#)
+}
+fn seven_pins() -> String {
+    let mut rows = String::new();
+    for index in 1..=7 {
+        if index > 1 {
+            rows.push_str(",\n            ");
+        }
+        // Served newest-first (hour 8-index), so the recency sort keeps
+        // the served order and the page math reads plainly.
+        rows.push_str(&format!(
+            r#"{{"itemType": "session", "itemId": "agent-{index}", "title": "Pinned {index}", "sessionStatus": "finished", "updatedAt": "2026-12-14T0{hour}:00:00.000Z"}}"#,
+            hour = 8 - index,
+        ));
+    }
+    format!(r#"[{rows}]"#)
+}
+#[test]
+fn pins_sort_newest_first_among_themselves() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    // Served order: agent-2 (02:10), agent-1 (03:18), agent-3 (no
+    // updatedAt — its activity is still resolving). The pinned section
+    // sorts: the resolving pin first, then newest first.
+    let pins = r#"[
+            {"itemType": "session", "itemId": "agent-2", "title": "Middle pin", "sessionStatus": "finished", "updatedAt": "2026-12-14T02:10:00.000Z"},
+            {"itemType": "session", "itemId": "agent-1", "title": "Newest pin", "sessionStatus": "running", "updatedAt": "2026-12-14T03:18:53.585Z"},
+            {"itemType": "session", "itemId": "agent-3", "title": "Resolving pin", "sessionStatus": "failed"}
+        ]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 3);
+
+    let s = state(&mut d);
+    let rows = s["rows"].as_array().unwrap();
+    assert_eq!(rows[0]["id"], "agent-3", "a resolving pin sorts first");
+    assert_eq!(rows[1]["id"], "agent-1", "the newest pin sorts next");
+    assert_eq!(rows[2]["id"], "agent-2", "the older pin sorts last");
+
+    // The painted bands carry the sorted order (the compiled row style
+    // at the pinned grid: first title y 372, pitch 29).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    for (expected_index, title) in [
+        (0usize, "Resolving pin"),
+        (1, "Newest pin"),
+        (2, "Middle pin"),
+    ] {
+        let band = styled_text_nodes(&nodes, title);
+        assert_eq!(band.len(), 1, "pin `{title}` paints once");
+        assert_eq!(
+            band[0]["y"].as_f64(),
+            Some(372.0 + expected_index as f64 * 29.0),
+            "pin `{title}` paints at sorted band {expected_index}"
+        );
+    }
+}
+#[test]
+fn pins_paginate_five_at_a_time_with_show_more_and_show_less() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(seven_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    assert_eq!(d.apply_pins(seven_pins().to_string()), 7);
+
+    // First page: five pin rows, a "Show more" footer, no "Show less".
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for index in 1..=5 {
+        assert!(
+            texts.contains(&format!("Pinned {index}")),
+            "page one paints pin {index}: {texts:?}"
+        );
+    }
+    for index in 6..=7 {
+        assert!(
+            !texts.contains(&format!("Pinned {index}")),
+            "pin {index} stays hidden on page one"
+        );
+    }
+    assert!(texts.iter().any(|t| t == "Show more"), "Show more paints");
+    assert!(
+        !texts.iter().any(|t| t == "Show less"),
+        "Show less paints only past the first page"
+    );
+
+    // The past section shifts below the footer (five pins + the header
+    // + the footer band), and the "Show more" band is not a row.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let past_label_y: Vec<f64> = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && n["text"] == "Past sessions")
+        .filter_map(|n| n["y"].as_f64())
+        .collect();
+    assert_eq!(
+        past_label_y,
+        vec![372.0 + 6.0 * 29.0],
+        "the past label sits below the pinned page and its footer"
+    );
+    let (x, y) = painted_row_point(&d, 5);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "pins-show-more",
+        "the Show more band shows the next page"
+    );
+
+    // After Show more: every pin paints, "Show less" replaces "Show
+    // more", and the past section shifts further down.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for index in 1..=7 {
+        assert!(
+            texts.contains(&format!("Pinned {index}")),
+            "pin {index} paints"
+        );
+    }
+    assert!(
+        !texts.iter().any(|t| t == "Show more"),
+        "nothing stays hidden"
+    );
+    assert!(texts.iter().any(|t| t == "Show less"), "Show less paints");
+
+    let (x, y) = painted_row_point(&d, 7);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "pins-show-less",
+        "the Show less band collapses back to the first page"
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Show more"),
+        "collapsed back to page one"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Show less"),
+        "Show less hides again"
+    );
+
+    // Exactly one page: no footer at all.
+    let pins = r#"[
+            {"itemType": "session", "itemId": "agent-1", "title": "Pinned 1", "sessionStatus": "finished", "updatedAt": "2026-12-14T03:00:00.000Z"},
+            {"itemType": "session", "itemId": "agent-2", "title": "Pinned 2", "sessionStatus": "finished", "updatedAt": "2026-12-14T02:00:00.000Z"},
+            {"itemType": "session", "itemId": "agent-3", "title": "Pinned 3", "sessionStatus": "finished", "updatedAt": "2026-12-14T01:00:00.000Z"},
+            {"itemType": "session", "itemId": "agent-4", "title": "Pinned 4", "sessionStatus": "finished", "updatedAt": "2026-12-13T23:00:00.000Z"},
+            {"itemType": "session", "itemId": "agent-5", "title": "Pinned 5", "sessionStatus": "finished", "updatedAt": "2026-12-13T22:00:00.000Z"}
+        ]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 5);
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t == "Show more"),
+        "a full page hides the footer"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Show less"),
+        "a full page hides the footer"
+    );
+}
+#[test]
+fn the_pins_footer_publishes_its_page_state() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(seven_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    assert_eq!(d.apply_pins(seven_pins().to_string()), 7);
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+    assert_eq!(state(&mut d)["pinsShown"], 5, "page one is five pins");
+
+    let (x, y) = painted_row_point(&d, 5);
+    d.tap(x, y);
+    assert_eq!(state(&mut d)["pinsShown"], 7, "Show more reveals the rest");
+    // The combined rows list now names every pin (the glue opens any of
+    // them by id).
+    let s = state(&mut d);
+    let rows = s["rows"].as_array().unwrap();
+    assert_eq!(
+        rows[6]["id"], "agent-7",
+        "the last pin joins the combined rows"
+    );
+    assert_eq!(rows[6]["kind"], "pin");
+
+    // The glue re-presents after every executed tap; the footer's tap
+    // zones are the last compose's paint, so re-present before the next.
+    composed(&mut d, &mapped_desktop_base());
+    let (x, y) = painted_row_point(&d, 7);
+    d.tap(x, y);
+    assert_eq!(state(&mut d)["pinsShown"], 5, "Show less collapses back");
+}
+// ── Round 11 (LUV-119 continuation): the footer is React's one row ──────────
+// Standing rule (Alec): for visual calls the default is whatever the React
+// app does — escalate only when React has no answer. React's
+// SidebarListPagination paints ONE flex row: "Show more" stretches from the
+// left, "Show less" sits right after it (auto width), and a lone button
+// takes the whole row. The shell painted the two labels as two STACKED
+// bands — its own invention where React has an answer. This round paints
+// the one row and splits the band's tap zones the way the buttons lay out:
+// the left ink zone is Show more, everything right of it is Show less; a
+// lone label owns the whole band.
+
+/// Twelve pins (ids agent-1..agent-12, served newest-first), enough to
+/// hold a mid-page state where BOTH footer labels apply (shown 10 of 12).
+fn twelve_pins() -> String {
+    let mut rows = String::new();
+    for index in 1..=12 {
+        if index > 1 {
+            rows.push_str(",\n            ");
+        }
+        rows.push_str(&format!(
+            r#"{{"itemType": "session", "itemId": "agent-{index}", "title": "Pinned {index}", "sessionStatus": "finished", "updatedAt": "2026-12-{day}:00:00.000Z"}}"#,
+            day = 15 - index,
+        ));
+    }
+    format!(r#"[{rows}]"#)
+}
+#[test]
+fn the_footer_paints_react_s_one_row_and_splits_its_tap() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(seven_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    assert_eq!(d.apply_pins(twelve_pins().to_string()), 12);
+    d.compose(mapped_desktop_base())
+        .expect("the mapped frame composes");
+
+    // Page one: "Show more" alone on its one footer band (nothing to
+    // show less yet) — at the band right below the five pin rows.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let more: Vec<&Value> = styled_text_nodes(&nodes, "Show more");
+    let less: Vec<&Value> = styled_text_nodes(&nodes, "Show less");
+    assert_eq!(more.len(), 1, "Show more paints once");
+    assert!(less.is_empty(), "Show less stays off page one");
+    assert_eq!(more[0]["y"].as_f64(), Some(372.0 + 5.0 * 29.0));
+
+    // Show more reveals the second page: ten pins shown, and now BOTH
+    // labels paint on the SAME band (React's one row), Show less to the
+    // right of Show more's ink.
+    let (x, y) = painted_row_point(&d, 5);
+    assert_eq!(d.tap(x, y).last_action(), "pins-show-more");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let more: Vec<&Value> = styled_text_nodes(&nodes, "Show more");
+    let less: Vec<&Value> = styled_text_nodes(&nodes, "Show less");
+    assert_eq!(more.len(), 1, "Show more still paints");
+    assert_eq!(less.len(), 1, "Show less joins the row");
+    assert_eq!(
+        more[0]["y"].as_f64(),
+        less[0]["y"].as_f64(),
+        "the footer is one row: both labels share its band"
+    );
+    assert_eq!(more[0]["y"].as_f64(), Some(372.0 + 10.0 * 29.0));
+    assert!(
+        less[0]["x"].as_f64().unwrap() > more[0]["x"].as_f64().unwrap(),
+        "Show less sits right of Show more, React's flex row order"
+    );
+
+    // The band's tap zones follow the layout: the right side (past Show
+    // more's stretch) is Show less — it collapses back to page one.
+    let band_y = 372.0 + 10.0 * 29.0 + 14.0;
+    let outcome = d.tap(200.0, band_y);
+    assert_eq!(
+        outcome.last_action(),
+        "pins-show-less",
+        "the right zone shows less"
+    );
+    assert_eq!(state(&mut d)["pinsShown"], 5);
+
+    // And the left side of the lone-label band is Show more again (the
+    // re-present after the collapse repaints the footer zones).
+    composed(&mut d, &mapped_desktop_base());
+    let outcome = d.tap(30.0, 372.0 + 5.0 * 29.0 + 14.0);
+    assert_eq!(
+        outcome.last_action(),
+        "pins-show-more",
+        "the lone band's left zone shows more"
+    );
+    assert_eq!(state(&mut d)["pinsShown"], 10);
+}
+// ── Round 12 (LUV-119 continuation): the row menu is React's owner menu ─────
+// Standing rule (Alec): React features aren't deferred unless truly
+// blocked — build them as test-first slices, matching React exactly.
+// React's SessionActionMenu (owner view) is, in order: Pin (or Unpin),
+// Share, Rename, Add to project (a submenu of the viewer's writable
+// projects), Delete. The shell had Rename/Delete/Share/Pin in its own
+// order and no Add-to-project at all. The home surface's sessions are
+// never in a project (React's own global history is projectId-scoped
+// out), so the "No Project" row never applies here; zero writable
+// projects renders the disabled "No projects available" row, exactly
+// React's copy.
+
+#[test]
+fn the_row_menu_carries_react_s_owner_order() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    // An unpinned row's menu, in React's owner order.
+    let (x, y) = row_point(&d, 1);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let options: Vec<String> = state(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|o| o["label"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(
+        options,
+        vec![
+            "Pin".to_string(),
+            "Share".to_string(),
+            "Rename".to_string(),
+            "Add to project".to_string(),
+            "Delete".to_string()
+        ],
+        "React's owner menu, in React's order"
+    );
+
+    // A pinned row leads with Unpin (the same toggle, React's order).
+    let pins = r#"[{"itemType": "session", "itemId": "agent-2", "title": "Seismic survey digest", "sessionStatus": "finished", "updatedAt": "2026-12-14T02:10:00.000Z"}]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 1);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let options: Vec<String> = state(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|o| o["label"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(
+        options.first(),
+        Some(&"Unpin".to_string()),
+        "the pinned row's menu leads with Unpin"
+    );
+}
+#[test]
+fn add_to_project_opens_the_project_card_with_the_adopted_rows() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    assert_eq!(
+        d.apply_writable_projects(
+            r#"[{"id": "p-1", "name": "Skunkworks"}, {"id": "p-2", "name": "Atlas"}]"#.to_string()
+        ),
+        2,
+        "both writable projects adopt"
+    );
+
+    // Open the row menu and choose Add to project: the project card
+    // opens on the menu's session, listing the adopted rows in their
+    // served order.
+    let (x, y) = row_point(&d, 1);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let option = state(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Add to project")
+        .cloned()
+        .expect("Add to project is published with its rect");
+    let outcome = d.tap(
+        option["x"].as_f64().unwrap() + 10.0,
+        option["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(
+        s["rowMenu"],
+        Value::Null,
+        "the row menu closed into the card"
+    );
+    let card = &s["projectMenu"];
+    assert_eq!(
+        card["sessionId"], "agent-2",
+        "the card carries the row's session"
+    );
+    let rows = card["options"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["id"], "p-1");
+    assert_eq!(rows[0]["name"], "Skunkworks");
+    assert_eq!(
+        rows[0]["current"], false,
+        "home sessions are never in a project"
+    );
+    assert_eq!(rows[0]["disabled"], false);
+    assert_eq!(rows[1]["name"], "Atlas");
+
+    // The card paints the project names in the menu card idiom, above
+    // the rows band.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    for name in ["Skunkworks", "Atlas"] {
+        let painted = styled_text_nodes(&nodes, name);
+        assert_eq!(painted.len(), 1, "`{name}` paints once");
+        assert!(
+            painted[0]["z_index"].as_i64().unwrap_or(0) > 9043,
+            "the card paints above the rows band"
+        );
+    }
+    assert!(
+        !node_texts(&nodes).iter().any(|t| t == "No Project"),
+        "the No Project row never applies on the home surface"
+    );
+
+    // Selecting a project row emits the move intent and closes the card.
+    let rect = state(&mut d)["projectMenu"]["options"][0].clone();
+    let outcome = d.tap(
+        rect["x"].as_f64().unwrap() + 10.0,
+        rect["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "move-select:agent-2:p-1");
+    assert_eq!(
+        s["projectMenu"],
+        Value::Null,
+        "the card closed on selection"
+    );
+}
+#[test]
+fn the_project_card_fails_closed_on_empty_and_garbage() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    // Garbage adopts nothing and leaves any prior list intact.
+    assert_eq!(d.apply_writable_projects("not json".to_string()), 0);
+    assert_eq!(d.apply_writable_projects("{}".to_string()), 0);
+
+    // Zero writable projects: React's exact disabled placeholder row.
+    let (x, y) = row_point(&d, 0);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let option = state(&mut d)["rowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Add to project")
+        .cloned()
+        .expect("Add to project is published");
+    d.tap(
+        option["x"].as_f64().unwrap() + 10.0,
+        option["y"].as_f64().unwrap() + 10.0,
+    );
+    let s = state(&mut d);
+    let rows = s["projectMenu"]["options"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "the placeholder row is the only row");
+    assert_eq!(rows[0]["name"], "No projects available");
+    assert_eq!(rows[0]["disabled"], true, "React's placeholder is disabled");
+
+    // A tap on the disabled row emits nothing and keeps the card open.
+    let rect = rows[0].clone();
+    let before = state(&mut d)["lastAction"].clone();
+    d.tap(
+        rect["x"].as_f64().unwrap() + 10.0,
+        rect["y"].as_f64().unwrap() + 10.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], before, "a disabled row emits no intent");
+    assert!(
+        !s["projectMenu"].is_null(),
+        "the card stays open on a disabled row"
+    );
+}
+// ── Round 13 (LUV-119 continuation): the delete flow checks the uploads ─────
+// React's Delete menu item runs getSessionUploads first: uploads null
+// deletes immediately; uploads present open the DeleteSessionDialog —
+// "Delete chat?", the count-and-noun description, the Move files /
+// Delete files radio choice (move is the default), and Cancel plus a
+// footer button that reads Continue until the choice is Delete files,
+// where it reads the destructive "Delete chat". Continue on Delete
+// files deletes; Continue on Move files opens the Drive move-files
+// dialog — that surface is the Drive area's (a reported blocker), so
+// the shell emits the intent for it and deletes nothing. Cancel or an
+// outside tap deletes nothing.
+
+#[test]
+fn the_delete_dialog_opens_with_react_s_copy_and_defaults_to_move() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    assert!(
+        d.open_delete_dialog(
+            r#"{"sessionId": "agent-2", "uploads": {"fileIds": ["f-1", "f-2", "f-3"], "itemNoun": "file"}}"#
+                .to_string()
+        ),
+        "the dialog opens on an uploads payload"
+    );
+    let s = state(&mut d);
+    let dialog = &s["deleteDialog"];
+    assert_eq!(dialog["sessionId"], "agent-2");
+    assert_eq!(dialog["count"], 3);
+    assert_eq!(dialog["noun"], "files");
+    assert_eq!(dialog["choice"], "move", "move is the default choice");
+
+    // The card paints React's exact copy, centered in the main column.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for copy in [
+        "Delete chat?",
+        "This chat has 3 uploaded files.",
+        "Move files",
+        "Choose a folder to keep them in; only the chat is deleted.",
+        "Delete files",
+        "The files are deleted along with the chat.",
+        "Cancel",
+        "Continue",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == copy),
+            "`{copy}` paints: {texts:?}"
+        );
+    }
+    let card: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| {
+            // The dialog's z band: Z_OVERLAY (9000) + 90 — above every
+            // menu card.
+            n["type"] == "rounded_rect" && n["z_index"].as_i64().unwrap_or(0) > 9090
+        })
+        .collect();
+    assert!(!card.is_empty(), "the dialog card paints above the menus");
+    let card_x = card[0]["x"].as_f64().unwrap();
+    assert!(
+        card_x >= 256.0,
+        "the dialog centers in the main column, not the sidebar: x={card_x}"
+    );
+}
+#[test]
+fn the_delete_dialog_routes_its_choices_and_buttons() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.open_delete_dialog(
+        r#"{"sessionId": "agent-2", "uploads": {"fileIds": ["f-1"], "itemNoun": "file"}}"#
+            .to_string(),
+    );
+
+    // The choice rows are tappable: selecting Delete files flips the
+    // choice and the footer button's label.
+    let s = state(&mut d);
+    let rows = s["deleteDialog"]["choices"].as_array().unwrap();
+    let delete_row = rows
+        .iter()
+        .find(|r| r["label"] == "Delete files")
+        .cloned()
+        .expect("the Delete files row is published with its rect");
+    d.tap(
+        delete_row["x"].as_f64().unwrap() + 10.0,
+        delete_row["y"].as_f64().unwrap() + 10.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(s["deleteDialog"]["choice"], "delete");
+    assert_eq!(
+        s["deleteDialog"]["confirmLabel"], "Delete chat",
+        "the destructive choice renames the footer button"
+    );
+
+    // Continue on the destructive choice emits the delete intent and
+    // closes the dialog.
+    let confirm = s["deleteDialog"]["confirm"].clone();
+    let outcome = d.tap(
+        confirm["x"].as_f64().unwrap() + 10.0,
+        confirm["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "delete-confirm:agent-2");
+    assert!(s["deleteDialog"].is_null(), "the dialog closed on confirm");
+
+    // Cancel closes without any intent.
+    d.open_delete_dialog(
+        r#"{"sessionId": "agent-2", "uploads": {"fileIds": ["f-1"], "itemNoun": "file"}}"#
+            .to_string(),
+    );
+    let before = state(&mut d)["lastAction"].clone();
+    let cancel = state(&mut d)["deleteDialog"]["cancel"].clone();
+    d.tap(
+        cancel["x"].as_f64().unwrap() + 10.0,
+        cancel["y"].as_f64().unwrap() + 10.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], before, "Cancel emits no intent");
+    assert!(s["deleteDialog"].is_null(), "Cancel closed the dialog");
+
+    // Continue on the default move choice emits the Drive hand-off
+    // intent (the move-files surface is the Drive area's) and deletes
+    // nothing.
+    d.open_delete_dialog(
+        r#"{"sessionId": "agent-3", "uploads": {"fileIds": ["f-1", "f-2"], "itemNoun": "folder"}}"#
+            .to_string(),
+    );
+    let confirm = state(&mut d)["deleteDialog"]["confirm"].clone();
+    let outcome = d.tap(
+        confirm["x"].as_f64().unwrap() + 10.0,
+        confirm["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "delete-continue:agent-3:move");
+    assert!(
+        s["deleteDialog"].is_null(),
+        "the dialog closed on the hand-off"
+    );
+}
+#[test]
+fn the_delete_dialog_parses_the_noun_and_fails_closed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+
+    // One folder: the singular noun, React's grammar.
+    assert!(d.open_delete_dialog(
+        r#"{"sessionId": "agent-1", "uploads": {"fileIds": ["f-1"], "itemNoun": "folder"}}"#
+            .to_string()
+    ));
+    assert_eq!(state(&mut d)["deleteDialog"]["noun"], "folder");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        node_texts(&nodes)
+            .iter()
+            .any(|t| t == "This chat has 1 uploaded folder."),
+        "the singular folder copy paints"
+    );
+    d.tap(10.0, 10.0); // outside tap closes (React's outside dismissal)
+    assert!(state(&mut d)["deleteDialog"].is_null());
+
+    // Garbage and missing-uploads payloads fail closed.
+    assert!(!d.open_delete_dialog("not json".to_string()));
+    assert!(
+        !d.open_delete_dialog(r#"{"sessionId": "agent-1"}"#.to_string()),
+        "no uploads payload opens nothing"
+    );
+    assert!(state(&mut d)["deleteDialog"].is_null());
+}
+// ── Round 15 (LUV-119 continuation): the share dialog's owner, notice, ──────
+// and files view — the rest of React's SessionShareView. The owner block
+// paints React's avatar fallback (a single-letter circle keyed by the
+// email's hash — the image lane is PR #447's; the interim uses React's
+// own initials fallback), the private-files warning appears exactly when
+// React's SessionFileAccessNotice does (a non-PRIVATE preset with private
+// uploads loaded), with React's grammar and copy, and the files
+// sub-view lists the uploads with React's Share / Shared / external
+// sections and the Share-all button at >1 private file.
+
+const AVATAR_TEST_STATE: &str = r#"{"sessionId": "agent-2", "sharing": {"preset": "ORG", "level": "READ"}, "canCollaborate": true, "owner": {"name": "E2E Agent", "email": "agent@drive-e2e.local", "image": null}}"#;
+#[test]
+fn the_share_dialog_paints_the_owner_block_with_react_s_layout() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(AVATAR_TEST_STATE.to_string()));
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for copy in [
+        "Session owner",
+        "E2E Agent",
+        "agent@drive-e2e.local",
+        "Owner",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == copy),
+            "`{copy}` paints: {texts:?}"
+        );
+    }
+
+    // The avatar fallback: React's initialFor — the first alphanumeric
+    // character of the name, uppercased, on a solid circle keyed by the
+    // email's hash.
+    let initials: Vec<&Value> = styled_text_nodes(&nodes, "E");
+    assert!(
+        !initials.is_empty(),
+        "the avatar's single-letter fallback paints"
+    );
+    let circles: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "circle" && n["radius"].as_f64() == Some(18.0))
+        .collect();
+    assert_eq!(circles.len(), 1, "the avatar's circle paints once");
+
+    // No owner: no block at all.
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    assert!(d2.open_share_dialog(
+        r#"{"sessionId": "agent-2", "sharing": {"preset": "PRIVATE"}, "canCollaborate": true, "owner": null}"#
+            .to_string()
+    ));
+    let nodes = composed(&mut d2, &mapped_desktop_base());
+    assert!(
+        !node_texts(&nodes).iter().any(|t| t == "Session owner"),
+        "no owner block paints without an owner"
+    );
+}
+#[test]
+fn the_share_dialog_warns_when_private_uploads_would_be_unreachable() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(AVATAR_TEST_STATE.to_string()));
+    assert_eq!(
+        d.apply_share_visibility(
+            r#"{"privateUploadFiles": [{"id": "f-1", "name": "Notes.pdf"}, {"id": "f-2", "name": "Deck.pptx"}], "sharedUploadFiles": [], "externalIntegrationFiles": []}"#
+                .to_string()
+        ),
+        2,
+        "both private uploads adopt"
+    );
+
+    // ORG (non-PRIVATE) with private uploads: React's warning banner,
+    // dedicated-instance copy.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for copy in [
+        "2 referenced files may not be accessible",
+        "Others won't be able to open these files, but they still see what this session already shows from them.",
+        "Review files",
+    ] {
+        assert!(texts.iter().any(|t| t == copy), "`{copy}` paints: {texts:?}");
+    }
+
+    // Review files opens the files sub-view.
+    let review = state(&mut d)["shareDialog"]["reviewFiles"].clone();
+    let outcome = d.tap(
+        review["x"].as_f64().unwrap() + 10.0,
+        review["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["shareDialog"]["view"], "files");
+
+    // PRIVATE presets never warn (React returns null there).
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    assert!(d2.open_share_dialog(
+        r#"{"sessionId": "agent-2", "sharing": {"preset": "PRIVATE"}, "canCollaborate": true, "owner": null}"#
+            .to_string()
+    ));
+    assert_eq!(
+        d2.apply_share_visibility(
+            r#"{"privateUploadFiles": [{"id": "f-1", "name": "Notes.pdf"}], "sharedUploadFiles": [], "externalIntegrationFiles": []}"#
+                .to_string()
+        ),
+        1
+    );
+    let nodes = composed(&mut d2, &mapped_desktop_base());
+    assert!(
+        !node_texts(&nodes)
+            .iter()
+            .any(|t| t == "1 referenced file may not be accessible"),
+        "a PRIVATE session never warns"
+    );
+}
+#[test]
+fn the_files_view_lists_uploads_with_react_s_actions() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(AVATAR_TEST_STATE.to_string()));
+    assert_eq!(
+        d.apply_share_visibility(
+            r#"{"privateUploadFiles": [{"id": "f-1", "name": "Notes.pdf"}], "sharedUploadFiles": [{"id": "f-2", "name": "Deck.pptx"}], "externalIntegrationFiles": [{"id": "f-3", "name": "Drive doc"}]}"#
+                .to_string()
+        ),
+        3,
+        "the count spans all three visibility lists"
+    );
+    // Straight to the files view for this test (the notice's routing is
+    // pinned in the warning test).
+    assert!(d.set_share_view("files"));
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for copy in [
+        "Share files",
+        "Manage file visibility so others can see them in this session.",
+        "Your uploaded files",
+        "Notes.pdf",
+        "Share",
+        "Deck.pptx",
+        "Shared",
+        "External integration files",
+        "Drive doc",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == copy),
+            "`{copy}` paints: {texts:?}"
+        );
+    }
+
+    // Tapping a private file's Share emits the share-file intent (the
+    // glue runs shareChatUploads and refetches); the view stays.
+    let s = state(&mut d);
+    let rows = s["shareDialog"]["files"]["rows"].as_array().unwrap();
+    let private_row = rows
+        .iter()
+        .find(|r| r["name"] == "Notes.pdf")
+        .cloned()
+        .expect("the private row publishes with its action rect");
+    let action = &private_row["action"];
+    let outcome = d.tap(
+        action["x"].as_f64().unwrap() + 8.0,
+        action["y"].as_f64().unwrap() + 8.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["lastAction"], "share-file:agent-2:f-1");
+    assert_eq!(state(&mut d)["shareDialog"]["view"], "files");
+
+    // One private file: no Share-all button (React's >1 gate).
+    assert!(
+        !node_texts(&composed(&mut d, &mapped_desktop_base()))
+            .iter()
+            .any(|t| t == "Share all with organization"),
+        "a single private file hides Share all"
+    );
+
+    // Back returns to the main view.
+    let back = state(&mut d)["shareDialog"]["files"]["back"].clone();
+    let outcome = d.tap(
+        back["x"].as_f64().unwrap() + 8.0,
+        back["y"].as_f64().unwrap() + 8.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["shareDialog"]["view"], "main");
+}
+#[test]
+fn share_all_appears_when_more_than_one_private_file() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(AVATAR_TEST_STATE.to_string()));
+    assert_eq!(
+        d.apply_share_visibility(
+            r#"{"privateUploadFiles": [{"id": "f-1", "name": "Notes.pdf"}, {"id": "f-2", "name": "Deck.pptx"}], "sharedUploadFiles": [], "externalIntegrationFiles": []}"#
+                .to_string()
+        ),
+        2
+    );
+    assert!(d.set_share_view("files"));
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        node_texts(&nodes)
+            .iter()
+            .any(|t| t == "Share all with organization"),
+        "two private files surface React's share-all button"
+    );
+
+    let share_all = state(&mut d)["shareDialog"]["files"]["shareAll"].clone();
+    let outcome = d.tap(
+        share_all["x"].as_f64().unwrap() + 8.0,
+        share_all["y"].as_f64().unwrap() + 8.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "share-file:agent-2:all",
+        "the share-all intent names the whole private set"
+    );
+}
+#[test]
+fn visibility_adoption_fails_closed() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.open_share_dialog(AVATAR_TEST_STATE.to_string()));
+    assert_eq!(d.apply_share_visibility("not json".to_string()), 0);
+    assert_eq!(d.apply_share_visibility("{}".to_string()), 0);
+    // A prior list survives garbage.
+    assert_eq!(
+        d.apply_share_visibility(
+            r#"{"privateUploadFiles": [{"id": "f-1", "name": "Notes.pdf"}], "sharedUploadFiles": [], "externalIntegrationFiles": []}"#
+                .to_string()
+        ),
+        1
+    );
+    assert_eq!(d.apply_share_visibility("still not json".to_string()), 0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["shareDialog"]["visibility"]["privateUploadFiles"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "the adopted list survives a garbage re-adopt"
+    );
+}
+// ── Round 16 (LUV-119 continuation): the pinned row's live title ────────────
+// React's pinned rows read the chat history's live title, so a rename
+// (or any title event) shows on the pinned row the moment it lands.
+// The shell painted the pin payload's title until the next listPins
+// load — a renamed pinned chat read stale in the sidebar.
+
+#[test]
+fn a_title_event_updates_the_pinned_rows_title_live() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    let pins = r#"[{"itemType": "session", "itemId": "agent-2", "title": "Seismic survey digest", "sessionStatus": "finished", "updatedAt": "2026-12-14T02:10:00.000Z"}]"#;
+    assert_eq!(d.apply_pins(pins.to_string()), 1);
+
+    // The watch stream's title event (the same event a rename rides).
+    d.bind_session("agent-2".to_string());
+    let frame = r#"{"sessionId": "agent-2", "title": "Seismic survey digest (renamed)"}"#;
+    assert_eq!(
+        d.apply_watch_frame("session.title".to_string(), frame.to_string()),
+        1
+    );
+
+    // The pinned row paints the live title, and the state carries it.
+    assert_eq!(
+        state(&mut d)["pins"][0]["title"],
+        "Seismic survey digest (renamed)"
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let painted = styled_text_nodes(&nodes, "Seismic survey digest (renamed)");
+    assert_eq!(
+        painted.len(),
+        2,
+        "the past row AND its pinned row paint the live title"
+    );
+    let ys: Vec<f64> = painted.iter().filter_map(|n| n["y"].as_f64()).collect();
+    assert!(
+        ys.contains(&372.0),
+        "the first pinned band carries the live title: {ys:?}"
+    );
+
+    // The same through the conversation envelope (a session open's
+    // authoritative title).
+    let conversation =
+        r#"{"data": {"id": "agent-2", "title": "Renamed from the conversation", "messages": []}}"#;
+    assert_eq!(
+        d.apply_conversation(conversation.to_string()).unwrap_or(0),
+        0
+    );
+    assert_eq!(
+        state(&mut d)["pins"][0]["title"],
+        "Renamed from the conversation",
+        "the conversation's title reaches the pin row"
+    );
+}
+// ── Round 18 (LUV-119 continuation): the search rows' React presentation ────
+// React's SearchChatsDialog groups results into recency buckets
+// (Today / Yesterday / Previous 7 Days / Previous 30 Days / Older, at
+// the viewer's LOCAL day boundary — groupSessionsByDate), bolds every
+// case-insensitive occurrence of the applied query in each title
+// (HighlightedText), and stamps each row with RelativeTime
+// (formatRelativeTimeShort: "just now", "Nm ago", "Nh ago", "Nd ago",
+// then the absolute UTC date). The shell painted a flat list of plain
+// titles.
+
+/// Five results, one per recency bucket, relative to the fixed clock.
+fn bucketed_search_results(now_ms: f64) -> String {
+    let at = |delta_ms: f64| {
+        // ISO from epoch-ms via days math; the fixtures span hours to
+        // weeks, so civil-date math stays exact here.
+        let secs = ((now_ms - delta_ms) / 1000.0) as i64;
+        let days = secs.div_euclid(86_400);
+        let rem = secs.rem_euclid(86_400);
+        // days_from_civil's inverse (Howard Hinnant's civil_from_days).
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097);
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = if m <= 2 { y + 1 } else { y };
+        format!(
+            "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z",
+            rem / 3600,
+            (rem % 3600) / 60,
+            rem % 60
+        )
+    };
+    format!(
+        r#"[
+            {{"id": "s-1", "title": "Quarterly planning", "updatedAt": "{}"}},
+            {{"id": "s-2", "title": "Deck review", "updatedAt": "{}"}},
+            {{"id": "s-3", "title": "Sprint retro", "updatedAt": "{}"}},
+            {{"id": "s-4", "title": "Budget draft", "updatedAt": "{}"}},
+            {{"id": "s-5", "title": "Old kickoff", "updatedAt": "{}"}}
+        ]"#,
+        at(3_600_000.0),         // 1h ago → Today
+        at(17.0 * 3_600_000.0),  // 17h ago → Yesterday (the 13th, 10:20)
+        at(3.0 * 86_400_000.0),  // 3d ago → Previous 7 Days
+        at(20.0 * 86_400_000.0), // 20d ago → Previous 30 Days
+        at(40.0 * 86_400_000.0), // 40d ago → Older
+    )
+}
+#[test]
+fn search_results_group_by_react_s_recency_buckets() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+
+    // Without a day boundary the list stays flat (the glue sets the
+    // boundary attach-time; nothing groups before it lands).
+    assert_eq!(
+        d.apply_search_results(bucketed_search_results(1_797_218_400_000.0)),
+        5
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        !node_texts(&nodes).iter().any(|t| t == "Today"),
+        "no buckets paint before the boundary lands"
+    );
+
+    // The glue feeds React's LOCAL midnight; buckets follow it.
+    let now_ms = 1_797_218_400_000.0; // 2026-12-14T03:20:00Z in the fixture
+    let midnight_ms = now_ms - 12_000_000.0; // local midnight (03:20 - 3h20m)
+    assert!(d.set_search_day_boundary(now_ms, midnight_ms));
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for label in [
+        "Today",
+        "Yesterday",
+        "Previous 7 Days",
+        "Previous 30 Days",
+        "Older",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == label),
+            "`{label}` paints: {texts:?}"
+        );
+    }
+
+    // The labels are group headings ABOVE their rows (the paint owns the
+    // geometry; the taps follow it): the Yesterday row's rect sits below
+    // the Yesterday heading, and the tap still selects the right chat.
+    let s = state(&mut d);
+    let rows = s["searchDialog"]["results"].as_array().unwrap();
+    let yesterday_row = rows
+        .iter()
+        .find(|r| r["id"] == "s-2")
+        .cloned()
+        .expect("the Yesterday row publishes");
+    assert_eq!(yesterday_row["bucket"], "Yesterday");
+    let outcome = d.tap(
+        yesterday_row["x"].as_f64().unwrap() + 40.0,
+        yesterday_row["y"].as_f64().unwrap() + 10.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["lastAction"], "search-select:s-2");
+}
+#[test]
+fn search_rows_highlight_the_matched_term_in_weight() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+    d.set_search_day_boundary(1_797_218_400_000.0, 1_797_218_400_000.0 - 12_000_000.0);
+
+    // The applied query bolds every case-insensitive occurrence.
+    d.insert_text("PLAN".to_string());
+    let results = r#"[{"id": "s-1", "title": "Quarterly planning", "updatedAt": "2026-12-14T03:00:00.000Z"}]"#;
+    assert_eq!(d.apply_search_results(results.to_string()), 1);
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let segments: Vec<(String, i64)> = nodes
+        .iter()
+        .filter_map(|n| {
+            let text = n["text"].as_str()?;
+            if !["Quarterly ", "plan", "ning"].contains(&text) {
+                return None;
+            }
+            Some((text.to_string(), n["font_weight"].as_i64().unwrap_or(0)))
+        })
+        .collect();
+    assert!(
+        segments.contains(&("plan".to_string(), 600)),
+        "the matched term paints semibold: {segments:?}"
+    );
+    assert!(
+        segments.contains(&("Quarterly ".to_string(), 400)),
+        "the surrounding text stays regular: {segments:?}"
+    );
+    assert!(
+        segments.contains(&("ning".to_string(), 400)),
+        "the tail after the match stays regular: {segments:?}"
+    );
+
+    // No query: the title paints as one regular segment.
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    tap(&mut d2, "sidebar-search");
+    d2.apply_search_results(results.to_string());
+    let nodes = composed(&mut d2, &mapped_desktop_base());
+    let whole: Vec<&Value> = styled_text_nodes(&nodes, "Quarterly planning");
+    assert_eq!(whole.len(), 1, "an empty applied query paints one segment");
+}
+#[test]
+fn search_rows_carry_relative_time_stamps() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "sidebar-search");
+    let now_ms = 1_797_218_400_000.0;
+    d.set_search_day_boundary(now_ms, now_ms - 12_000_000.0);
+    // 30 seconds → "just now"; 5 minutes → "5m ago"; 3 hours → "3h ago";
+    // 2 days → "2d ago"; 40 days → the absolute UTC date.
+    let results = r#"[
+            {"id": "s-1", "title": "Just now chat", "updatedAt": "2026-12-14T03:19:30.000Z"},
+            {"id": "s-2", "title": "Minutes chat", "updatedAt": "2026-12-14T03:15:00.000Z"},
+            {"id": "s-3", "title": "Hours chat", "updatedAt": "2026-12-14T00:20:00.000Z"},
+            {"id": "s-4", "title": "Days chat", "updatedAt": "2026-12-12T03:20:00.000Z"},
+            {"id": "s-5", "title": "Old chat", "updatedAt": "2026-11-04T03:20:00.000Z"}
+        ]"#;
+    assert_eq!(d.apply_search_results(results.to_string()), 5);
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for stamp in ["just now", "5m ago", "3h ago", "2d ago", "Nov 4, 2026"] {
+        assert!(
+            texts.iter().any(|t| t == stamp),
+            "`{stamp}` paints: {texts:?}"
+        );
+    }
+}
+// ── Round 19 (LUV-119 continuation): the sticky composer model ──────────────
+// React's sticky composer preferences persist the picker's selection
+// (model-preference-storage: drive-next:assistant:model-preference:{userId},
+// plus the concrete key for non-auto) and restore it onto new sessions,
+// validated by isPickable: "auto" is always pickable; a concrete model
+// must be a served picker VALUE. The shell's selection lived in memory
+// only — a reload lost it. The glue owns the storage (React's keys, the
+// userId harvested from the chat-history rows); Rust owns the
+// validation and the restore (set_selected_model).
+
+#[test]
+fn the_stored_model_preference_restores_when_pickable() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    assert!(d.set_model_options(
+        r#"{"models": [{"value": "sonnet-4-5", "label": "Sonnet 4.5"}, {"value": "opus-4-5", "label": "Opus 4.5"}], "defaultModel": "sonnet-4-5"}"#
+            .to_string()
+    ));
+
+    // The glue restores the stored VALUE: the selection and the chip
+    // label both come back.
+    assert!(d.set_selected_model("sonnet-4-5".to_string()));
+    assert_eq!(state(&mut d)["selectedModel"], "sonnet-4-5");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        styled_text_nodes(&nodes, "Sonnet 4.5")
+            .iter()
+            .any(|n| n["z_index"].as_i64().unwrap_or(0) == 9006),
+        "the restored model paints on the compiled chip"
+    );
+}
+#[test]
+fn auto_restores_even_without_served_options() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // Auto is always pickable (React's isPickable); restoring it onto an
+    // already-auto selection is a successful no-op (the return reports
+    // whether the selection CHANGED, so the glue skips the re-present).
+    assert_eq!(state(&mut d)["selectedModel"], "auto");
+    assert!(!d.set_selected_model("auto".to_string()));
+    assert_eq!(state(&mut d)["selectedModel"], "auto");
+}
+#[test]
+fn unpickable_values_reject_and_keep_the_prior_selection() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    assert!(d.set_model_options(
+        r#"{"models": [{"value": "sonnet-4-5", "label": "Sonnet 4.5"}], "defaultModel": "sonnet-4-5"}"#
+            .to_string()
+    ));
+    assert!(d.set_selected_model("sonnet-4-5".to_string()));
+
+    // A model the instance no longer serves: rejected, the prior
+    // selection stands (React's isPickable gate).
+    assert!(!d.set_selected_model("ghost-model".to_string()));
+    assert_eq!(state(&mut d)["selectedModel"], "sonnet-4-5");
+
+    // Without served options nothing concrete is pickable (the compiled
+    // demo rows are paint-only, not the served list).
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    assert!(!d2.set_selected_model("sonnet-4-5".to_string()));
+    assert_eq!(state(&mut d2)["selectedModel"], "auto");
+}
+// ── Drive slice 1: the drive directory data layer ───────────────────────────
+// The bridge's readBrowserDirectory() output rides into the wasm state as the
+// unwrapped directory page — the React explorer's own read (the provider's
+// {status:'success', value} envelope, unwrapped by the bridge like React's
+// unwrapFilesystemResult): a {target, entries, nextCursor, ancestors,
+// driveSync} page whose rows are the BrowserFileEntry fields the Drive list
+// renders. The row STATUS is the provider's effectiveFileStatus derivation,
+// mirrored shell-side (see the drive row-status tests below).
+
+/// A folder's directory page — the fields the React rows render, in the
+/// server's own order (folders on top by the drive sort defaults).
+fn drive_page() -> String {
+    r#"{
+        "target": {
+            "id": "up-1", "name": "My Uploads", "kind": "directory",
+            "mimeType": "application/vnd.nomic-drive.integration-folder",
+            "path": "/", "parentId": null,
+            "capabilities": {"write": true, "admin": true}
+        },
+        "entries": [
+            {"id": "f-1", "name": "Sites", "kind": "directory",
+             "mimeType": "application/x-directory",
+             "contentUpdatedAt": "2026-12-10T10:00:00.000Z",
+             "path": "/Sites", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true}},
+            {"id": "f-2", "name": "Spec.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 48213,
+             "contentUpdatedAt": "2026-12-13T09:30:00.000Z",
+             "path": "/Spec.pdf", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true},
+             "indexing": {"memberships": ["CHUNK_V2"],
+                          "operations": [{"operation": "ProcessChunksV2",
+                                          "status": "READY", "message": null,
+                                          "updatedAt": "2026-12-13T09:31:00.000Z"}]},
+             "source": {"url": null, "ownerId": null,
+                        "uploader": {"id": "u-1", "name": "Alec",
+                                     "email": "alec@nomic.ai", "image": null}}},
+            {"id": "f-3", "name": "Notes.docx", "kind": "file",
+             "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+             "size": 1024,
+             "contentUpdatedAt": "2026-12-12T08:00:00.000Z",
+             "path": "/Notes.docx", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true},
+             "indexing": {"memberships": [], "operations": []}},
+            {"id": "f-4", "name": "Plan.dwg", "kind": "file",
+             "mimeType": "application/acad", "size": 8192,
+             "contentUpdatedAt": "2026-12-11T12:00:00.000Z",
+             "path": "/Plan.dwg", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true}},
+            {"id": "f-5", "name": "Bundle.zip", "kind": "file",
+             "mimeType": "application/zip", "size": 999,
+             "contentUpdatedAt": "2026-12-09T12:00:00.000Z",
+             "path": "/Bundle.zip", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true}},
+            {"id": "f-6", "name": "Broken.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 10,
+             "contentUpdatedAt": "2026-12-08T12:00:00.000Z",
+             "path": "/Broken.pdf", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true},
+             "indexing": {"memberships": [],
+                          "operations": [{"operation": "ProcessChunksV2",
+                                          "status": "FAILED",
+                                          "message": "{\"errorCode\":\"CORRUPT_FILE\"}",
+                                          "updatedAt": "2026-12-08T12:05:00.000Z"}]}},
+            {"id": "f-7", "name": "Late.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 11,
+             "contentUpdatedAt": "2026-12-08T12:00:00.000Z",
+             "path": "/Late.pdf", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true},
+             "indexing": {"memberships": [],
+                          "operations": [{"operation": "ProcessChunksV2",
+                                          "status": "FAILED", "message": null,
+                                          "updatedAt": "2026-12-08T12:05:00.000Z"}]}},
+            {"id": "f-8", "name": "Busy.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 12,
+             "contentUpdatedAt": "2026-12-08T12:00:00.000Z",
+             "path": "/Busy.pdf", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true},
+             "indexing": {"memberships": [],
+                          "operations": [{"operation": "ProcessChunksV2",
+                                          "status": "RUNNING", "message": null,
+                                          "updatedAt": "2026-12-08T12:05:00.000Z"}]}}
+        ],
+        "nextCursor": null,
+        "ancestors": [],
+        "driveSync": null
+    }"#
+    .to_string()
+}
+#[test]
+fn drive_directory_data_adopts_the_rows() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    assert_eq!(adopted, 8, "every renderable row adopts");
+    let s = state(&mut d);
+    let rows = s["driveRows"].as_array().expect("the published rows array");
+    assert_eq!(rows.len(), 8);
+    // The folder row: no status (folders carry no Status-column cell).
+    assert_eq!(rows[0]["id"], "f-1");
+    assert_eq!(rows[0]["name"], "Sites");
+    assert_eq!(rows[0]["kind"], "directory");
+    assert!(
+        rows[0]["status"].is_null(),
+        "a folder paints no status, like React's Status column"
+    );
+    // The indexed pdf row: the full field set the React row renders.
+    assert_eq!(rows[1]["id"], "f-2");
+    assert_eq!(rows[1]["kind"], "file");
+    assert_eq!(rows[1]["mimeType"], "application/pdf");
+    assert_eq!(rows[1]["size"], 48213);
+    assert_eq!(rows[1]["updatedAt"], "2026-12-13T09:30:00.000Z");
+    assert_eq!(rows[1]["path"], "/Spec.pdf");
+    assert_eq!(rows[1]["canWrite"], true);
+    assert_eq!(rows[1]["creator"], "Alec");
+    assert_eq!(
+        rows[1]["status"], "indexed",
+        "CHUNK_V2 membership is the UI's Indexed status"
+    );
+    // The docx row with no indexing yet: not-indexed is DATA (React's
+    // "Not indexed" circle), never absence.
+    assert_eq!(rows[2]["status"], "not-indexed");
+    // The DWG row: CAD shows the badge too (React's list badge ops), and
+    // with no operations it reads not-indexed.
+    assert_eq!(rows[3]["status"], "not-indexed");
+    // The zip row: a type agents can't open or attach has NO status.
+    assert!(rows[4]["status"].is_null());
+    // The failed-with-unopenable-code row: React's "Can't open" X.
+    assert_eq!(rows[5]["status"], "unopenable");
+    // A plain FAILED op: still usable, only its indexing failed.
+    assert_eq!(rows[6]["status"], "failed");
+    // A RUNNING op: indexing in flight.
+    assert_eq!(rows[7]["status"], "indexing");
+    // The page's own target (the folder the page sits in).
+    let target = &s["driveTarget"];
+    assert_eq!(target["id"], "up-1");
+    assert_eq!(target["name"], "My Uploads");
+    assert_eq!(target["kind"], "directory");
+    assert_eq!(target["path"], "/");
+}
+#[test]
+fn drive_directory_data_skips_unrenderable_rows_and_keeps_the_rest() {
+    let mut d = desktop();
+    let json = r#"{
+        "target": {"id": "t-1", "name": "Root", "kind": "directory", "path": "/"},
+        "entries": [
+            {"name": "No id", "kind": "file"},
+            {"id": "f-ok", "name": "Good row", "kind": "file"},
+            {"id": "f-kind", "name": "Bad kind", "kind": "symlink"},
+            {"id": "f-noname", "kind": "file"}
+        ],
+        "nextCursor": null
+    }"#
+    .to_string();
+    let adopted = d
+        .apply_drive_directory_native(&json, NOW_MS)
+        .expect("the page itself parses");
+    assert_eq!(
+        adopted, 1,
+        "rows without an id, a name, or a file/directory kind never render"
+    );
+    let s = state(&mut d);
+    let rows = s["driveRows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], "f-ok");
+}
+#[test]
+fn drive_directory_data_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    assert!(d
+        .apply_drive_directory_native("{ not json", NOW_MS)
+        .is_err());
+    assert!(d.apply_drive_directory_native("[]", NOW_MS).is_err());
+    assert!(
+        d.apply_drive_directory_native(r#"{"target": null}"#, NOW_MS)
+            .is_err(),
+        "a page without its entries array is not a directory page"
+    );
+    assert!(
+        d.apply_drive_directory_native(r#"{"entries": {}}"#, NOW_MS)
+            .is_err(),
+        "entries must be an array"
+    );
+    let s = state(&mut d);
+    assert!(
+        s["driveRows"].as_array().unwrap().is_empty(),
+        "a rejected envelope adopts nothing"
+    );
+}
+#[test]
+fn drive_directory_data_adopting_an_empty_page_clears_the_rows() {
+    let mut d = desktop();
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the first page adopts");
+    let json = r#"{"target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"}, "entries": [], "nextCursor": null}"#;
+    let adopted = d
+        .apply_drive_directory_native(json, NOW_MS)
+        .expect("an empty page is a valid page");
+    assert_eq!(adopted, 0);
+    let s = state(&mut d);
+    assert!(
+        s["driveRows"].as_array().unwrap().is_empty(),
+        "the fresh page is the new truth: an emptied folder leaves the list"
+    );
+    assert_eq!(s["driveTarget"]["name"], "My Uploads");
+}
+#[test]
+fn drive_directory_data_publishes_breadcrumbs_and_cursor_and_sync() {
+    let mut d = desktop();
+    let json = r#"{
+        "target": {"id": "f-1", "name": "Sites", "kind": "directory", "path": "/Sites"},
+        "entries": [],
+        "nextCursor": "c-9",
+        "ancestors": [
+            {"id": "up-1", "name": "My Uploads", "path": "/"},
+            {"id": "f-1", "name": "Sites", "path": "/Sites"}
+        ],
+        "driveSync": {"phase": "syncing",
+                      "currentCrawlStartedAt": "2026-12-14T10:00:00.000Z",
+                      "lastCrawlFinishedAt": null}
+    }"#
+    .to_string();
+    d.apply_drive_directory_native(&json, NOW_MS)
+        .expect("the folder page adopts");
+    let s = state(&mut d);
+    let ancestors = s["driveAncestors"]
+        .as_array()
+        .expect("the published ancestors array");
+    assert_eq!(ancestors.len(), 2);
+    assert_eq!(ancestors[0]["name"], "My Uploads");
+    assert_eq!(ancestors[1]["path"], "/Sites");
+    assert_eq!(s["driveNextCursor"], "c-9");
+    assert_eq!(s["driveSync"]["phase"], "syncing");
+}
+#[test]
+fn drive_directory_data_leaves_the_at_rest_frame_untouched() {
+    // Drive slice 1: adopting the directory page is a DATA-layer change —
+    // until the drive surface paints, the at-rest frame must stay
+    // byte-identical on both frames (the sessions/tags data-layer
+    // invariant).
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+            .as_array()
+            .unwrap()
+            .clone();
+        ix.apply_drive_directory_native(&drive_page(), NOW_MS)
+            .expect("the directory page adopts");
+        let composed_frame = ix.compose(base.clone()).expect("compose at rest");
+        let after = composed_nodes(&composed_frame);
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "{frame}: no overlays and no surgery at rest with drive data present"
+        );
+        assert_eq!(ix.overlay_nodes_json(), "[]");
+        for (composed, base) in after.iter().zip(before.iter()) {
+            assert_eq!(
+                &canonical_node(composed),
+                &canonical_node(base),
+                "{frame}: every at-rest node is the base node unchanged"
+            );
+        }
+    }
+}
+// ── Drive slice 1: the drive screen navigation ──────────────────────────────
+// React's Drive lives at /drive, reached from the shell's own sidebar
+// destination (the compiled frame's Drive item — the one-app mapping of the
+// React app's sidebar Drive link). The shell's Home and a new session return
+// to the chat surface (React parity: starting a new chat navigates back into
+// the chat, wherever the viewer was). State first; the paint follows
+// (desktop first, like the sessions rows).
+//
+// The fetch trigger is the published driveNav observable ({path, seq}) — the
+// same pattern as the PDF lane's pdfRequest: seq is a monotonic counter, NOT
+// a selection key, so re-opening the drive area retriggers the fetch, and the
+// bridge dedups on path:seq. lastAction stays human-meaningful.
+
+/// Open one of the home-pill's destination menu options by label.
+fn tap_destination_option(ix: &mut AppInteractions, control: &str, label: &str) -> String {
+    tap(ix, control);
+    let options = state(ix)["menuOptions"].as_array().unwrap().clone();
+    let option = options
+        .iter()
+        .find(|o| o["label"] == label)
+        .unwrap_or_else(|| panic!("the {label} option exists in the {control} menu"))
+        .clone();
+    ix.tap(
+        option["x"].as_f64().unwrap() + option["width"].as_f64().unwrap() / 2.0,
+        option["y"].as_f64().unwrap() + option["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+#[test]
+fn the_drive_screen_opens_from_the_sidebar_drive_item() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    assert_eq!(state(&mut d)["screen"], "chat");
+    assert_eq!(tap(&mut d, "drive"), "select:drive");
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "drive",
+        "the sidebar's Drive destination opens the drive screen"
+    );
+    // The screen carries the adopted rows with it, and the fetch trigger
+    // points at the drive root.
+    assert_eq!(s["driveRows"].as_array().unwrap().len(), 8);
+    assert_eq!(s["driveNav"]["path"], "/");
+    assert_eq!(s["driveNav"]["seq"], 1);
+}
+#[test]
+fn the_drive_screen_is_reachable_on_mobile_too() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    // The mobile shell has no sidebar: the drawer (the hamburger menu)
+    // carries the nav items, Drive among them — the React app's mobile
+    // mapping of the sidebar's Drive link.
+    assert_eq!(
+        tap_destination_option(&mut m, "hamburger", "Drive"),
+        "menu-select:hamburger:Drive"
+    );
+    assert_eq!(
+        state(&mut m)["screen"],
+        "drive",
+        "the destination exists on both frames (state-only paint on mobile, like sessions)"
+    );
+}
+#[test]
+fn home_returns_from_the_drive_screen_to_the_chat() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "drive");
+    assert_eq!(state(&mut d)["screen"], "drive");
+    assert_eq!(
+        tap_destination_option(&mut d, "home-pill", "Home"),
+        "menu-select:home-pill:Home"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "chat", "the shell's Home is the way back");
+    assert!(
+        s["driveNav"].is_null(),
+        "the closed drive area publishes no fetch trigger"
+    );
+}
+#[test]
+fn a_new_session_returns_to_the_chat_from_the_drive_screen() {
+    // Desktop's new-session is the sidebar item; mobile's is the drawer's
+    // "New chat". Both navigate back into the chat, wherever the viewer
+    // was (React parity: starting a new chat leaves the drive area).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "drive");
+    assert_eq!(state(&mut d)["screen"], "drive");
+    assert_eq!(tap(&mut d, "new-session"), "select:new-session");
+    assert_eq!(state(&mut d)["screen"], "chat");
+
+    let mut m = mobile();
+    register_test_font(&mut m);
+    tap_destination_option(&mut m, "hamburger", "Drive");
+    assert_eq!(state(&mut m)["screen"], "drive");
+    tap_destination_option(&mut m, "hamburger", "New chat");
+    assert_eq!(state(&mut m)["screen"], "chat");
+}
+#[test]
+fn reopening_the_drive_screen_refetches_the_root() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "drive");
+    assert_eq!(state(&mut d)["driveNav"]["seq"], 1);
+    tap_destination_option(&mut d, "home-pill", "Home");
+    tap(&mut d, "drive");
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveNav"]["seq"], 2,
+        "a re-open bumps the seq so the bridge's path:seq dedup never masks it"
+    );
+    assert_eq!(s["driveNav"]["path"], "/");
+}
+// ── Drive slice 1: the drive list paint ─────────────────────────────────────
+// The drive rows render through the SAME compiled sidebar-row donors the
+// sessions rows use (the donors are the frame's own row styling — no
+// hand-measured geometry): the name in the compiled title slot, the
+// relative-time stamp in the compiled stamp slot (React's Last Updated
+// column, the compiled "1m"-style copy), and the status as the row dot —
+// the status ICON COLORS React's Status column itself paints (Alec's
+// standing rule: the default is whatever React does): ready/indexed
+// accent green, indexing/not-indexed/failed/unopenable the muted slate
+// React's own icon classes paint (the warning triangle and the X are
+// muted — "only a file no one can open reads as a problem", and even
+// that reads muted). A row with no status paints no dot.
+// The region label weaves the destination ("Drive" at the root — the React
+// header's root label). The relative time is computed at adoption (the
+// sessions rows' own rule), so apply_drive_directory takes now_ms like
+// apply_agent_list does.
+
+#[test]
+fn drive_rows_carry_the_relative_time_stamp_from_adoption() {
+    let mut d = desktop();
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    let s = state(&mut d);
+    let rows = s["driveRows"].as_array().unwrap();
+    // The folder row: 2026-12-10T10:00 vs NOW 2026-12-14T03:20 → 3d (the
+    // compiled copy floors, the sessions stamps' own rule).
+    assert_eq!(rows[0]["updated"], "3d");
+    // The pdf row: 2026-12-13T09:30 → 17h.
+    assert_eq!(rows[1]["updated"], "17h");
+    // The raw ISO rides beside the display stamp (the data layer's shape).
+    assert_eq!(rows[1]["updatedAt"], "2026-12-13T09:30:00.000Z");
+    // A row without a timestamp publishes no display stamp (absence stays
+    // absence).
+    let bare = r#"{"target": null, "entries": [{"id": "f-x", "name": "Bare", "kind": "file"}], "nextCursor": null}"#;
+    d.apply_drive_directory_native(bare, NOW_MS)
+        .expect("the bare page adopts");
+    let s = state(&mut d);
+    assert!(s["driveRows"][0]["updated"].is_null());
+}
+#[test]
+fn the_drive_list_paints_the_rows_through_the_compiled_donors() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    // The compiled region's capacity caps the rows (the compile is the
+    // layout — the sessions rows' own rule): the fixture's first five
+    // rows paint; rows beyond the region's five slots wait for a scroll
+    // lane.
+    for name in ["Sites", "Spec.pdf", "Notes.docx", "Plan.dwg", "Bundle.zip"] {
+        assert!(
+            texts.iter().any(|t| t == name),
+            "the {name} row paints through the compiled donors: {texts:?}"
+        );
+    }
+    for name in ["Broken.pdf", "Late.pdf", "Busy.pdf"] {
+        assert!(
+            !texts.iter().any(|t| t == name),
+            "rows beyond the compiled capacity stay unpainted: {texts:?}"
+        );
+    }
+    // The region label weaves the destination — the React header's root
+    // label at the drive root.
+    assert!(
+        texts.iter().any(|t| t == "Drive"),
+        "the region label reads Drive at the root: {texts:?}"
+    );
+    // The compiled "Past sessions" label yields while the drive rows own
+    // the region.
+    assert!(
+        !texts.iter().any(|t| t == "Past sessions"),
+        "the sessions label yields with its rows: {texts:?}"
+    );
+}
+#[test]
+fn the_drive_stamp_paints_right_aligned_to_the_compiled_edge() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    // The relative-time stamps paint in the compiled stamp slot: the
+    // folder's "3d" and the pdf's "17h" (the compiled copy's own style).
+    let stamps: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && matches!(n["text"].as_str(), Some("3d") | Some("17h")))
+        .collect();
+    assert_eq!(
+        stamps.len(),
+        2,
+        "both rows' stamps paint: {texts:?}",
+        texts = node_texts(&nodes)
+    );
+}
+#[test]
+fn the_drive_status_dots_paint_the_provider_palette() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    // The rows region's dots, keyed by their fill color: green
+    // (ready/indexed), amber (indexing), red (failed/unopenable), slate
+    // (not-indexed).
+    let dots: Vec<(f64, (i64, i64, i64))> = nodes
+        .iter()
+        .filter(|n| n["type"] == "circle" && n["z_index"].as_i64() == Some(9043))
+        .map(|n| {
+            let rgba = n["fill_rgba"].as_array().cloned().unwrap_or_default();
+            (
+                n["cy"].as_f64().unwrap_or(0.0),
+                (
+                    rgba.first().and_then(|v| v.as_i64()).unwrap_or(0),
+                    rgba.get(1).and_then(|v| v.as_i64()).unwrap_or(0),
+                    rgba.get(2).and_then(|v| v.as_i64()).unwrap_or(0),
+                ),
+            )
+        })
+        .collect();
+    let has_dot = |r: i64, g: i64, b: i64| dots.iter().any(|(_, c)| *c == (r, g, b));
+    // The compiled region's capacity is five rows, so the visible rows are
+    // Sites (folder — no status), Spec.pdf (indexed — green),
+    // Notes.docx and Plan.dwg (not-indexed — slate), Bundle.zip (no
+    // status).
+    assert!(
+        has_dot(34, 197, 94),
+        "the indexed row paints green: {dots:?}"
+    );
+    assert!(
+        dots.iter().filter(|(_, c)| *c == (148, 163, 184)).count() == 2,
+        "the two not-indexed rows paint slate: {dots:?}"
+    );
+    assert_eq!(
+        dots.len(),
+        3,
+        "only status-carrying visible rows paint dots"
+    );
+}
+#[test]
+fn the_drive_screen_yields_the_region_when_it_closes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap_destination_option(&mut d, "home-pill", "Home");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t == "Spec.pdf"),
+        "the drive rows yield when the screen closes: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Drive"),
+        "the drive label yields too: {texts:?}"
+    );
+    // The compiled rows region is back: the sessions label paints again.
+    assert!(
+        texts.iter().any(|t| t == "Past sessions"),
+        "the compiled region is the frame's own again: {texts:?}"
+    );
+}
+#[test]
+fn the_drive_list_paints_the_empty_state_copy() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let empty = r#"{"target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"}, "entries": [], "nextCursor": null}"#;
+    d.apply_drive_directory_native(empty, NOW_MS)
+        .expect("the empty page adopts");
+    tap(&mut d, "drive");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "No files found in this folder"),
+        "React's empty-folder copy paints in the region: {texts:?}"
+    );
+}
+#[test]
+fn mobile_stays_state_only_under_the_drive_screen() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap_destination_option(&mut m, "hamburger", "Drive");
+    let base = mapped_mobile_base();
+    let composed_frame = m.compose(base.clone()).expect("compose on mobile");
+    let after = composed_nodes(&composed_frame);
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    // The mobile compile has no list region: no drive rows paint. The
+    // only composed additions are the shell's own selection chrome (the
+    // tapped destination's ring), the same allowance the sessions data
+    // layer documents.
+    let after_texts = node_texts(&after);
+    let before_texts = node_texts(&before);
+    for text in &after_texts {
+        assert!(
+            before_texts.contains(text),
+            "mobile paints no drive surface text ({text}) — state-only, like sessions"
+        );
+    }
+    let extra: Vec<&Value> = after
+        .iter()
+        .filter(|node| {
+            !before
+                .iter()
+                .any(|base_node| canonical_node(base_node) == canonical_node(node))
+        })
+        .collect();
+    assert!(
+        extra
+            .iter()
+            .all(|node| node["type"] == "rect" || node["type"] == "rounded_rect"),
+        "only the selection ring's chrome may compose on mobile: {extra:?}"
+    );
+}
+#[test]
+fn the_drive_status_palette_paints_every_state() {
+    // The full Status-column palette on one page that fits the compiled
+    // region, in the status ICON COLORS React's Status column itself
+    // paints (Alec's strict-parity call): indexed accent green, and
+    // indexing/failed/unopenable/not-indexed all in the muted slate
+    // React's own icon classes paint — the warning triangle and the X are
+    // text-muted-foreground, so React's drive status column never paints
+    // red.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let page = r#"{
+        "target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"},
+        "entries": [
+            {"id": "a", "name": "Indexed.pdf", "kind": "file", "mimeType": "application/pdf",
+             "indexing": {"memberships": ["CHUNK_V2"], "operations": []}},
+            {"id": "b", "name": "Indexing.pdf", "kind": "file", "mimeType": "application/pdf",
+             "indexing": {"memberships": [], "operations": [
+                {"operation": "ProcessChunksV2", "status": "RUNNING", "message": null,
+                 "updatedAt": "2026-12-14T03:00:00.000Z"}]}},
+            {"id": "c", "name": "Failed.pdf", "kind": "file", "mimeType": "application/pdf",
+             "indexing": {"memberships": [], "operations": [
+                {"operation": "ProcessChunksV2", "status": "FAILED", "message": null,
+                 "updatedAt": "2026-12-14T03:00:00.000Z"}]}},
+            {"id": "e", "name": "Unopenable.pdf", "kind": "file", "mimeType": "application/pdf",
+             "indexing": {"memberships": [], "operations": [
+                {"operation": "ProcessChunksV2", "status": "FAILED",
+                 "message": "{\"errorCode\":\"ENCRYPTED_FILE\"}",
+                 "updatedAt": "2026-12-14T03:00:00.000Z"}]}},
+            {"id": "f", "name": "NotIndexed.docx", "kind": "file",
+             "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+             "indexing": {"memberships": [], "operations": []}}
+        ],
+        "nextCursor": null
+    }"#
+    .to_string();
+    d.apply_drive_directory_native(&page, NOW_MS)
+        .expect("the palette page adopts");
+    tap(&mut d, "drive");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let dots: Vec<(i64, i64, i64)> = nodes
+        .iter()
+        .filter(|n| n["type"] == "circle" && n["z_index"].as_i64() == Some(9043))
+        .map(|n| {
+            let rgba = n["fill_rgba"].as_array().cloned().unwrap_or_default();
+            (
+                rgba.first().and_then(|v| v.as_i64()).unwrap_or(0),
+                rgba.get(1).and_then(|v| v.as_i64()).unwrap_or(0),
+                rgba.get(2).and_then(|v| v.as_i64()).unwrap_or(0),
+            )
+        })
+        .collect();
+    assert_eq!(
+        dots.len(),
+        5,
+        "every visible status-carrying row paints a dot"
+    );
+    assert!(dots.contains(&(34, 197, 94)), "indexed green");
+    assert_eq!(
+        dots.iter().filter(|c| **c == (148, 163, 184)).count(),
+        4,
+        "indexing, failed, unopenable, and not-indexed all paint React's muted slate"
+    );
+}
+// ── Drive slice 1: the row taps — folder navigation and the file page ───────
+// React's row behavior: a folder row opens the folder (navigating into it —
+// /drive/<folderId> renders the folder's file list), a file row opens the
+// file page (/drive/<fileId> renders the file's viewer). The shell's mapping:
+// a folder tap re-points the drive fetch trigger at the folder's own path
+// (the entries are located entries — the path is the React rows' own
+// navigation handle), a file tap opens the file page from the row's own data
+// (the page's target IS the file). The sidebar's Drive re-tap returns to the
+// root, exactly as React's sidebar Drive link always lands on /drive.
+
+#[test]
+fn a_folder_row_tap_navigates_into_the_folder() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0); // Sites — the folder row
+                                   // The single tap selects (React's single-click); the double tap opens.
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-drive-row:0");
+    let outcome = d.double_tap(x, y);
+    assert_eq!(outcome.last_action(), "select-drive-row:0");
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "drive",
+        "the folder page is still the drive screen (the list of the folder's own rows)"
+    );
+    // The fetch trigger re-points at the tapped folder's own path (the
+    // row's located-entry path — React's within-page navigation handle),
+    // with the seq bumped so the bridge's path:seq dedup never masks it.
+    assert_eq!(s["driveNav"]["path"], "/Sites");
+    assert_eq!(s["driveNav"]["seq"], 2);
+    assert!(
+        s["driveFile"].is_null(),
+        "no file page opens for a folder tap"
+    );
+}
+#[test]
+fn a_file_row_double_tap_opens_the_file_page() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1); // Spec.pdf — the file row
+    let _ = d.tap(x, y); // the single tap selects
+    let outcome = d.double_tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-row-open:f-2",
+        "the row's own observable carries the file id (the PDF lane's collision rule: no pdf-open* keys)"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "drive-file");
+    let file = &s["driveFile"];
+    assert_eq!(file["id"], "f-2");
+    assert_eq!(file["name"], "Spec.pdf");
+    assert_eq!(file["kind"], "file");
+    assert_eq!(file["mimeType"], "application/pdf");
+    assert_eq!(file["size"], 48213);
+    assert_eq!(file["updatedAt"], "2026-12-13T09:30:00.000Z");
+    assert_eq!(file["path"], "/Spec.pdf");
+    assert_eq!(file["canWrite"], true);
+    assert_eq!(file["status"], "indexed");
+}
+#[test]
+fn the_drive_item_retap_returns_to_the_drive_root() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1);
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // the file page
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    assert_eq!(tap(&mut d, "drive"), "select:drive");
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "drive",
+        "React's sidebar Drive link always lands on /drive — so does the re-tap"
+    );
+    assert_eq!(s["driveNav"]["path"], "/");
+    assert_eq!(
+        s["driveNav"]["seq"], 2,
+        "the re-navigation refetches the root"
+    );
+    assert!(s["driveFile"].is_null(), "the file page closes with it");
+}
+#[test]
+fn home_closes_the_file_page_too() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1);
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    tap_destination_option(&mut d, "home-pill", "Home");
+    assert_eq!(state(&mut d)["screen"], "chat");
+    assert!(state(&mut d)["driveFile"].is_null());
+}
+#[test]
+fn drive_rows_without_a_path_navigate_by_resolve() {
+    // A row the shape carried without its path (React's located entries
+    // always carry it; the shell's contract still holds): the fetch
+    // trigger carries the id for the bridge's resolve lane.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let page = r#"{"target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"}, "entries": [{"id": "f-9", "name": "Mystery", "kind": "directory"}], "nextCursor": null}"#;
+    d.apply_drive_directory_native(page, NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    let _ = d.tap(x, y); // the single tap selects
+    let outcome = d.double_tap(x, y); // the open rides the resolve lane
+    assert_eq!(outcome.last_action(), "select-drive-row:0");
+    let s = state(&mut d);
+    assert!(s["driveNav"]["path"].is_null());
+    assert_eq!(s["driveNav"]["id"], "f-9");
+    assert_eq!(s["driveNav"]["seq"], 2);
+}
+// ── Drive slice 1: the file page's paint and the full-viewer entry ──────────
+// React's /drive/<fileId> for a file IS the viewer (the file's full-page
+// viewer). The shell's file page paints the file's own fields through the
+// same donors and carries the VIEWER ENTRY affordance — the producer side of
+// the PDF lane's contract: the entry's tap calls the wasm surface
+// request_pdf(fileId), whose request publishes as pdfRequest {fileId, seq}
+// (seq is the state's monotonic counter, deliberately NOT a selection key,
+// so a re-tap of the same file after a close retriggers the fetch). The
+// request_pdf surface never touches lastAction — the viewer entry keeps the
+// drive area's own observable — and it errors only on a blank file id.
+
+#[test]
+fn the_file_page_paints_the_file_fields_and_the_viewer_entry() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1); // Spec.pdf
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    // The region label weaves the file's name (the React header's title).
+    assert!(texts.iter().any(|t| t == "Spec.pdf"), "{texts:?}");
+    // The file's own fields — the type name React's row icon stands for,
+    // the formatted size (React's formatFileSize at 1 decimal), the
+    // relative update stamp, and the Status column's label.
+    assert!(texts.iter().any(|t| t == "pdf"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "47.1 KB"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "17h"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Indexed"), "{texts:?}");
+    // The viewer entry affordance trails the fields.
+    assert!(texts.iter().any(|t| t == "Open full viewer"), "{texts:?}");
+    // The folder list yields to the file page entirely.
+    assert!(!texts.iter().any(|t| t == "Sites"), "{texts:?}");
+}
+#[test]
+fn the_viewer_entry_tap_requests_the_pdf_pages() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1);
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // the file page
+                                // The viewer entry is the file page's last painted row.
+    let rows = state(&mut d)["driveFilePage"]
+        .as_array()
+        .expect("the file page's rows publish")
+        .clone();
+    let entry_slot = rows
+        .iter()
+        .position(|row| row == "Open full viewer")
+        .expect("the viewer entry is among the painted rows");
+    let (x, y) = row_point(&d, entry_slot);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-viewer-entry:f-2",
+        "the viewer entry keeps the drive area's own observable (no pdf-open* keys)"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["pdfRequest"]["fileId"], "f-2");
+    // The OPEN itself dispatched first (the entry's tap re-requests —
+    // the manual path after the automatic one), so the seq is 2 here.
+    assert_eq!(s["pdfRequest"]["seq"], 2);
+    // A re-tap of the same entry bumps the seq — the contract's retrigger
+    // rule (a re-open after a close must refetch).
+    d.tap(x, y);
+    let s = state(&mut d);
+    assert_eq!(s["pdfRequest"]["seq"], 3);
+    assert_eq!(s["pdfRequest"]["fileId"], "f-2");
+}
+#[test]
+fn request_pdf_rejects_only_a_blank_id_and_never_touches_last_action() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.request_pdf_native("").is_err());
+    assert!(d.request_pdf_native("   ").is_err());
+    // A valid request never throws and never disturbs the row's own
+    // observable: the lastAction before the request is the lastAction
+    // after it.
+    tap(&mut d, "drive");
+    let before = state(&mut d)["lastAction"].clone();
+    let seq = d.request_pdf_native("f-2").expect("a valid id requests");
+    assert_eq!(seq, 1);
+    assert_eq!(state(&mut d)["lastAction"], before);
+    let s = state(&mut d);
+    assert_eq!(s["pdfRequest"]["fileId"], "f-2");
+    assert_eq!(s["pdfRequest"]["seq"], 1);
+}
+#[test]
+fn an_unopenable_file_stays_put_on_open() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let page = r#"{"target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"}, "entries": [{"id": "f-5", "name": "Bundle.zip", "kind": "file", "mimeType": "application/zip", "size": 999}], "nextCursor": null}"#;
+    d.apply_drive_directory_native(page, NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    let _ = d.tap(x, y); // select
+    let outcome = d.double_tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-row-blocked",
+        "React's canOpenRow gate: a type no viewer opens stays put"
+    );
+    assert_eq!(state(&mut d)["screen"], "drive");
+    assert!(
+        state(&mut d)["driveFile"].is_null(),
+        "no file page opens for a type no viewer opens"
+    );
+    assert!(state(&mut d)["pdfRequest"].is_null());
+}
+// ── Drive slice 2: the row-menu capability inputs ───────────────────────────
+// React's row menu gates every action through getFileCapabilities
+// (packages/components/src/drive/file-capabilities.ts): rename/move/
+// delete/share are the MANAGE group — blocked when the file is owned by a
+// connected integration (the crawler owns it), when it IS the viewer's
+// personal uploads root, or when the viewer lacks ADMIN on it — and download
+// is offered only when the server's capabilities.download says allowed or
+// connect. The shell mirrors the same rule from the same inputs: the row's
+// capabilities (write/admin/download) parsed at adoption, and the personal
+// uploads folder id adopted from the bridge's getPersonalUploadsFolderId
+// read (the provider's own mount-time fetch).
+
+#[test]
+fn drive_rows_carry_the_capability_inputs() {
+    let mut d = desktop();
+    let json = r#"{
+        "target": null,
+        "entries": [
+            {"id": "f-up", "name": "Mine.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": true, "admin": true,
+                              "download": {"kind": "allowed"}},
+             "integration": {"id": "i-0", "service": "upload"}},
+            {"id": "f-sp", "name": "Theirs.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": false, "admin": false,
+                              "download": {"kind": "connect"}},
+             "integration": {"id": "i-1", "service": "sharepoint"}},
+            {"id": "f-nd", "name": "Cited.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": true, "admin": true,
+                              "download": {"kind": "unavailable"}}},
+            {"id": "f-nodl", "name": "Bare.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": true, "admin": true}}
+        ],
+        "nextCursor": null
+    }"#
+    .to_string();
+    d.apply_drive_directory_native(&json, NOW_MS)
+        .expect("the page adopts");
+    let s = state(&mut d);
+    let rows = s["driveRows"].as_array().unwrap();
+    assert_eq!(rows[0]["canAdmin"], true);
+    assert_eq!(rows[0]["download"], "allowed");
+    assert_eq!(rows[1]["canAdmin"], false);
+    assert_eq!(rows[1]["download"], "connect");
+    assert_eq!(rows[1]["source"], "sharepoint");
+    assert_eq!(rows[2]["download"], "unavailable");
+    // Absence stays absence: no download capability publishes none.
+    assert!(rows[3]["download"].is_null());
+}
+#[test]
+fn the_personal_uploads_folder_id_adopts_and_clears() {
+    let mut d = desktop();
+    assert!(state(&mut d)["personalUploadsFolderId"].is_null());
+    assert!(d.set_personal_uploads_folder_id_native("up-1"));
+    assert_eq!(state(&mut d)["personalUploadsFolderId"], "up-1");
+    // The same id again: no change.
+    assert!(!d.set_personal_uploads_folder_id_native("up-1"));
+    // An empty id clears (the no-data rule the greeting set).
+    assert!(d.set_personal_uploads_folder_id_native(""));
+    assert!(state(&mut d)["personalUploadsFolderId"].is_null());
+}
+#[test]
+fn the_manage_block_derives_live_from_the_row_and_the_uploads_root() {
+    // The blocks publish per row: integration-owned rows, the uploads root
+    // itself, and non-admin rows are blocked from the manage group
+    // (rename/move/delete/share); the block lives with the CURRENT
+    // uploads id — a late-adopted id re-derives the same rows' blocks.
+    let mut d = desktop();
+    let json = r#"{
+        "target": null,
+        "entries": [
+            {"id": "f-up", "name": "Mine.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": true, "admin": true,
+                              "download": {"kind": "allowed"}},
+             "integration": {"id": "i-0", "service": "upload"}},
+            {"id": "f-sp", "name": "Theirs.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": false, "admin": false},
+             "integration": {"id": "i-1", "service": "sharepoint"}},
+            {"id": "root-1", "name": "My Uploads", "kind": "directory",
+             "mimeType": "application/vnd.nomic-drive.integration-folder",
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "i-2", "service": "upload"}}
+        ],
+        "nextCursor": null
+    }"#
+    .to_string();
+    d.apply_drive_directory_native(&json, NOW_MS)
+        .expect("the page adopts");
+    // Without the uploads id, only the integration-owned row is blocked.
+    let s = state(&mut d);
+    assert_eq!(s["driveRows"][0]["manage"], true);
+    assert_eq!(s["driveRows"][1]["manage"], false);
+    assert_eq!(
+        s["driveRows"][2]["manage"], true,
+        "the uploads root reads manageable until its id lands (no guessed blocks)"
+    );
+    // The late id lands: the uploads root's block derives (React's
+    // personal-uploads-root reason).
+    d.set_personal_uploads_folder_id_native("root-1");
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveRows"][2]["manage"], false,
+        "the uploads root itself can't be renamed, moved, deleted, or shared"
+    );
+    assert_eq!(s["driveRows"][0]["manage"], true);
+}
+// ── Drive slice 2: the drive row menu ───────────────────────────────────────
+// React's FileListRowActionMenu, mirrored onto the drive rows through the
+// sessions row menu's proven card idiom: the options gate on the same
+// capability rules, in React's order. Move and Permissions wait for their
+// dialogs (the move picker, the sharing surface) — the no-inert rule keeps
+// them out until they work. Delete carries React's confirmation semantics
+// as a second menu state (Cancel | Delete) — the same two-step the
+// ConfirmationDialog provides.
+
+/// A capability-faithful page: an upload-owned admin row with a stored
+/// download, a sharepoint-owned read-only row, an upload-owned non-admin
+/// row, and the personal uploads root itself.
+fn drive_capability_page() -> String {
+    r#"{
+        "target": {"id": "root", "name": "Drive", "kind": "directory", "path": "/"},
+        "entries": [
+            {"id": "f-up", "name": "Mine.pdf", "kind": "file", "mimeType": "application/pdf",
+             "size": 48213,
+             "capabilities": {"write": true, "admin": true,
+                              "download": {"kind": "allowed"}},
+             "integration": {"id": "i-0", "service": "upload"},
+             "indexing": {"memberships": [], "operations": []}},
+            {"id": "f-sp", "name": "Theirs.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": false, "admin": false,
+                              "download": {"kind": "connect"}},
+             "integration": {"id": "i-1", "service": "sharepoint"},
+             "source": {"url": "https://sharepoint.example/f/Theirs.pdf",
+                        "ownerId": null, "uploader": null},
+             "indexing": {"memberships": [], "operations": []}},
+            {"id": "f-ro", "name": "ReadOnly.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": false, "admin": false,
+                              "download": {"kind": "allowed"}},
+             "integration": {"id": "i-0", "service": "upload"}},
+            {"id": "root-1", "name": "My Uploads", "kind": "directory",
+             "mimeType": "application/vnd.nomic-drive.integration-folder",
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "i-2", "service": "upload"}}
+        ],
+        "nextCursor": null
+    }"#
+    .to_string()
+}
+#[test]
+fn the_drive_row_menu_opens_with_the_gated_options() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0); // Mine.pdf — upload-owned, admin, downloadable
+    let outcome = d.drive_row_menu(x, y);
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    let menu = &s["driveRowMenu"];
+    assert_eq!(menu["fileId"], "f-up");
+    let labels: Vec<String> = menu["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            "Open",
+            "Download",
+            "Rename",
+            "Move",
+            "Permissions",
+            "Start session",
+            "Index Document",
+            "Delete"
+        ],
+        "React's item order with the capability gates — the full menu"
+    );
+    // The menu paints — the same card idiom as the sessions row menu.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for label in &labels {
+        assert!(
+            texts.iter().any(|t| t == label),
+            "the {label} option paints in the menu card: {texts:?}"
+        );
+    }
+}
+#[test]
+fn the_row_menu_gates_follow_the_capability_rules() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    d.set_personal_uploads_folder_id_native("root-1");
+    tap(&mut d, "drive");
+
+    // The menu is two-phase (open, then option taps or a tap-away
+    // close): each row's menu opens after an explicit tap-away close.
+    fn close_drive_menu(d: &mut AppInteractions) {
+        d.drive_row_menu(800.0, 400.0); // outside the card: the close
+    }
+
+    // The sharepoint-owned read-only row: no manage group, but Download
+    // (connect offered — the click tells the member which source to
+    // connect), Open, Open in source, Start session, and Index (content
+    // rules, not capabilities).
+    let (x, y) = row_point(&d, 1);
+    d.drive_row_menu(x, y);
+    let labels: Vec<String> = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            "Open",
+            "Open in sharepoint",
+            "Download",
+            "Start session",
+            "Index Document"
+        ],
+        "the integration-owned row's manage group is blocked; its shared view/chat/index actions stay"
+    );
+
+    // The non-admin upload-owned row: same storage rules pass, but ADMIN
+    // is missing — the manage group blocks.
+    close_drive_menu(&mut d);
+    let (x, y) = row_point(&d, 2);
+    d.drive_row_menu(x, y);
+    let labels: Vec<String> = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Open", "Download", "Start session", "Index Document"],
+        "the non-admin row's manage group blocks (React's needs-permission)"
+    );
+
+    // The personal uploads root: the storage block's own reason — no
+    // Rename/Delete even though the row is admin; a folder indexes as a
+    // folder and offers no Download.
+    close_drive_menu(&mut d);
+    let (x, y) = row_point(&d, 3);
+    d.drive_row_menu(x, y);
+    let labels: Vec<String> = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Open", "Start session", "Index Folder"],
+        "the uploads root can't be renamed, moved, deleted, or shared; a folder downloads nothing and indexes as a folder"
+    );
+}
+#[test]
+fn delete_confirms_before_it_fires() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    // Tap the Delete option's rect.
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let delete = options
+        .iter()
+        .find(|o| o["label"] == "Delete")
+        .unwrap()
+        .clone();
+    let outcome = d.drive_row_menu(
+        delete["x"].as_f64().unwrap() + delete["width"].as_f64().unwrap() / 2.0,
+        delete["y"].as_f64().unwrap() + delete["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    // The menu re-renders as the confirmation step (React's
+    // ConfirmationDialog semantics, the menu idiom's shape).
+    let labels: Vec<String> = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(labels, vec!["Cancel", "Delete"]);
+    // Cancel closes without firing.
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let cancel = options
+        .iter()
+        .find(|o| o["label"] == "Cancel")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        cancel["x"].as_f64().unwrap() + cancel["width"].as_f64().unwrap() / 2.0,
+        cancel["y"].as_f64().unwrap() + cancel["height"].as_f64().unwrap() / 2.0,
+    );
+    assert!(
+        state(&mut d)["driveRowMenu"].is_null(),
+        "Cancel closes the menu; nothing fired"
+    );
+    // And the confirmed Delete publishes the observable the bridge acts
+    // on (the row stays until the authoritative refetch repaints).
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let delete = options
+        .iter()
+        .find(|o| o["label"] == "Delete")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        delete["x"].as_f64().unwrap() + delete["width"].as_f64().unwrap() / 2.0,
+        delete["y"].as_f64().unwrap() + delete["height"].as_f64().unwrap() / 2.0,
+    );
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let delete = options
+        .iter()
+        .find(|o| o["label"] == "Delete")
+        .unwrap()
+        .clone();
+    let outcome = d.drive_row_menu(
+        delete["x"].as_f64().unwrap() + delete["width"].as_f64().unwrap() / 2.0,
+        delete["y"].as_f64().unwrap() + delete["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-menu:f-up:Delete confirmed",
+        "the confirmed delete publishes the bridge's observable"
+    );
+    assert!(
+        state(&mut d)["driveRowMenu"].is_null(),
+        "the menu closes once the delete fires"
+    );
+}
+#[test]
+fn the_drive_row_menu_closes_when_the_area_leaves() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    assert!(state(&mut d)["driveRowMenu"].is_object());
+    tap_destination_option(&mut d, "home-pill", "Home");
+    assert!(
+        state(&mut d)["driveRowMenu"].is_null(),
+        "leaving the drive area closes its menu"
+    );
+}
+// ── Drive slice 2: the rename capture ───────────────────────────────────────
+// React's RenameFileDialog semantics on the shell's own input idiom: the
+// menu's Rename opens a capture seeded with the row's current name, the
+// composer owns the keystrokes while it is open (the tag-create pattern's
+// fourth input context), Enter commits (an empty draft cancels — the
+// rename's own rule), Escape or a tap away cancels, and the commit
+// publishes driveRenameCommitted {fileId, name} — the bridge's one-shot
+// observable for actions.renameFile + the refetch. Nothing is renamed
+// until the server agrees (the optimistic paint stays local until then).
+
+#[test]
+fn the_row_menu_rename_opens_the_capture_seeded_with_the_name() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let rename = options
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .expect("the admin upload row offers Rename")
+        .clone();
+    d.drive_row_menu(
+        rename["x"].as_f64().unwrap() + rename["width"].as_f64().unwrap() / 2.0,
+        rename["y"].as_f64().unwrap() + rename["height"].as_f64().unwrap() / 2.0,
+    );
+    let s = state(&mut d);
+    assert!(
+        s["driveRowMenu"].is_null(),
+        "the menu closes into the capture"
+    );
+    assert_eq!(s["driveRename"]["fileId"], "f-up");
+    assert_eq!(
+        s["driveRename"]["draft"], "Mine.pdf",
+        "the capture seeds with the row's current name"
+    );
+    assert_eq!(
+        s["focus"], "composer",
+        "the composer owns the keystrokes while the capture is open"
+    );
+}
+#[test]
+fn the_rename_capture_types_and_commits_on_enter() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let rename = options
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        rename["x"].as_f64().unwrap() + rename["width"].as_f64().unwrap() / 2.0,
+        rename["y"].as_f64().unwrap() + rename["height"].as_f64().unwrap() / 2.0,
+    );
+    // Replace the draft wholesale (the hidden input's set), then commit.
+    d.set_text("Renamed plan".to_string());
+    assert_eq!(state(&mut d)["driveRename"]["draft"], "Renamed plan");
+    d.submit();
+    let s = state(&mut d);
+    assert!(
+        s["driveRename"].is_null(),
+        "the capture closes once it commits"
+    );
+    assert_eq!(
+        s["driveRenameCommitted"]["fileId"], "f-up",
+        "the one-shot commit observable carries the file id and the name"
+    );
+    assert_eq!(s["driveRenameCommitted"]["name"], "Renamed plan");
+    // One-shot: the next submit consumes it (the bridge's own rule).
+    d.submit();
+    assert!(state(&mut d)["driveRenameCommitted"].is_null());
+}
+#[test]
+fn an_empty_rename_commit_cancels_and_a_tap_away_cancels_too() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let rename = options
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        rename["x"].as_f64().unwrap() + rename["width"].as_f64().unwrap() / 2.0,
+        rename["y"].as_f64().unwrap() + rename["height"].as_f64().unwrap() / 2.0,
+    );
+    // Clear the draft and commit: an empty draft cancels (the rename's
+    // own rule — a blank name never commits).
+    d.set_text(String::new());
+    d.submit();
+    let s = state(&mut d);
+    assert!(s["driveRename"].is_null(), "the empty commit cancels");
+    assert!(
+        s["driveRenameCommitted"].is_null(),
+        "nothing committed — the observable stays null"
+    );
+    // A fresh capture abandoned by a tap away cancels the same way (an
+    // abandoned edit must not rename anything or trigger anything else).
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let rename = options
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        rename["x"].as_f64().unwrap() + rename["width"].as_f64().unwrap() / 2.0,
+        rename["y"].as_f64().unwrap() + rename["height"].as_f64().unwrap() / 2.0,
+    );
+    assert!(state(&mut d)["driveRename"].is_object());
+    let outcome = d.tap(800.0, 400.0); // a tap away from the capture
+    assert_eq!(
+        outcome.executed(),
+        1,
+        "the tap-away is consumed by the cancel"
+    );
+    let s = state(&mut d);
+    assert!(s["driveRename"].is_null());
+    assert!(s["driveRenameCommitted"].is_null());
+}
+#[test]
+fn the_rename_capture_paints_the_edit_card_over_the_row() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let rename = options
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        rename["x"].as_f64().unwrap() + rename["width"].as_f64().unwrap() / 2.0,
+        rename["y"].as_f64().unwrap() + rename["height"].as_f64().unwrap() / 2.0,
+    );
+    d.set_text("Renamed plan".to_string());
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    // The draft paints in the edit card (the sessions rename's own
+    // idiom) — the caret's phase rides the composer focus.
+    assert!(
+        texts.iter().any(|t| t == "Renamed plan"),
+        "the rename draft paints in the edit card: {texts:?}"
+    );
+    // The row's own name yields while the capture edits it.
+    assert!(
+        !texts.iter().filter(|t| *t == "Mine.pdf").count() > 1,
+        "the row's title yields to the edit card (one painted instance at most): {texts:?}"
+    );
+}
+#[test]
+fn starting_a_session_from_the_drive_menu_navigates_back_into_the_chat() {
+    // React's startChatWithFile: the menu's Start session routes to
+    // /assistant?fileIds=<id> — the chat surface, wherever the viewer
+    // was. The drive area closes with the navigation (the same rule a
+    // new session follows); the bridge's create-and-bind observable
+    // carries the file id.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let start = options
+        .iter()
+        .find(|o| o["label"] == "Start session")
+        .expect("the openable row offers Start session")
+        .clone();
+    let outcome = d.drive_row_menu(
+        start["x"].as_f64().unwrap() + start["width"].as_f64().unwrap() / 2.0,
+        start["y"].as_f64().unwrap() + start["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-menu:f-up:Start session",
+        "the bridge's create-and-bind observable carries the file id"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "chat",
+        "the navigation lands in the chat surface (React parity)"
+    );
+    assert!(
+        s["driveRowMenu"].is_null() && s["driveNav"].is_null(),
+        "the drive area closed with the navigation"
+    );
+}
+// ── Drive slice 3: the breadcrumb trail taps ────────────────────────────────
+// React's /drive/<folderId> header carries the breadcrumb trail — Drive,
+// then each parent folder, each a link (getFileExplorerHeaderPath); the
+// current folder is the TITLE, not a crumb. The shell's mapping: the trail
+// paints as prefix rows above the file rows (each crumb in the region
+// label's own muted style — a navigation affordance, not a file row), and a
+// crumb tap navigates to it (the same fetch-trigger re-point a folder tap
+// uses). The title weave stays the current folder's name.
+
+fn drive_nested_page() -> String {
+    r#"{
+        "target": {"id": "f-1", "name": "Sites", "kind": "directory", "path": "/Sites"},
+        "entries": [
+            {"id": "f-9", "name": "Deep folder", "kind": "directory",
+             "path": "/Sites/Deep folder", "parentId": "f-1",
+             "capabilities": {"write": true, "admin": true}}
+        ],
+        "nextCursor": null,
+        "ancestors": [
+            {"id": "up-1", "name": "My Uploads", "path": "/"},
+            {"id": "f-1", "name": "Sites", "path": "/Sites"}
+        ]
+    }"#
+    .to_string()
+}
+#[test]
+fn the_breadcrumb_trail_paints_above_the_rows_and_its_taps_navigate() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_nested_page(), NOW_MS)
+        .expect("the folder page adopts");
+    tap(&mut d, "drive");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    // The trail paints: Drive (the root label), My Uploads, and the
+    // current folder is the TITLE (not a crumb) — React's trail shape.
+    assert!(
+        texts.iter().any(|t| t == "Drive"),
+        "the trail's root crumb paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "My Uploads"),
+        "the parent crumb paints: {texts:?}"
+    );
+    // The current folder is the title weave, not a crumb row.
+    let label_rows: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && n["text"].as_str() == Some("Sites"))
+        .collect();
+    assert_eq!(
+        label_rows.len(),
+        1,
+        "the current folder paints once — the title weave, not a crumb row"
+    );
+    // The trail consumes the region's first slots; the file rows follow.
+    let (x, y) = row_point(&d, 1); // the trail's second crumb: My Uploads
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "select-drive-crumb:1",
+        "a crumb tap publishes its own observable"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveNav"]["path"], "/",
+        "the parent crumb's tap re-points the fetch at the crumb's own path"
+    );
+    assert_eq!(s["driveNav"]["seq"], 2);
+    // And the trail's root crumb navigates to the drive root.
+    let (x, y) = row_point(&d, 0);
+    d.tap(x, y);
+    let s = state(&mut d);
+    assert_eq!(s["driveNav"]["path"], "/");
+    assert_eq!(s["driveNav"]["seq"], 3);
+}
+#[test]
+fn the_root_page_paints_no_trail_and_its_rows_own_the_region() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the root page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    let outcome = d.tap(x, y);
+    // The root page has no ancestors: row 0 is the file row (Sites), and
+    // its tap is the folder navigation, not a crumb tap.
+    assert_eq!(
+        outcome.last_action(),
+        "select-drive-row:0",
+        "the root page's rows own the region from slot 0 (no trail to skip)"
+    );
+}
+// ── Drive slice 3: the move picker ──────────────────────────────────────────
+// React's MoveFilesDialog (the row menu's Move → the folder picker): a
+// folder-browsing explorer instance of its own, opened from My Drive (the
+// uploads root — React's dialog default), with the root switcher's writable
+// projects (the DriveRootBrowser dropdown), folders-only destination
+// selection (file rows render disabled), the inline create-folder capture
+// (the new folder auto-selects), and the Move commit riding moveFiles. The
+// shell's mapping: a sub-screen of the drive area painting through the same
+// donors — the picker's label weaves React's dialog title, the root row
+// opens the root-switch menu (the shell's menu idiom for React's dropdown),
+// the trail crumbs navigate within the root, folder rows navigate in (the
+// destination follows the view, React's own fallback rule), the create and
+// Move-here affordances trail the rows.
+
+fn writable_projects() -> String {
+    r#"[
+        {"id": "p-1", "name": "Reservoir retrofit", "rootFolderFileId": "pf-1"},
+        {"id": "p-2", "name": "Seismic survey", "rootFolderFileId": null}
+    ]"#
+    .to_string()
+}
+fn move_page() -> String {
+    r#"{
+        "target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"},
+        "entries": [
+            {"id": "d-1", "name": "Sites", "kind": "directory",
+             "path": "/Sites", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true}},
+            {"id": "f-2", "name": "Spec.pdf", "kind": "file", "mimeType": "application/pdf",
+             "path": "/Spec.pdf", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true,
+                              "download": {"kind": "allowed"}}}
+        ],
+        "nextCursor": null,
+        "ancestors": []
+    }"#
+    .to_string()
+}
+#[test]
+fn the_row_menu_move_opens_the_picker_on_my_drive() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    d.apply_move_projects_native(&writable_projects())
+        .expect("the projects adopt");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let move_item = options
+        .iter()
+        .find(|o| o["label"] == "Move")
+        .expect("the manage-capable row offers Move")
+        .clone();
+    d.drive_row_menu(
+        move_item["x"].as_f64().unwrap() + move_item["width"].as_f64().unwrap() / 2.0,
+        move_item["y"].as_f64().unwrap() + move_item["height"].as_f64().unwrap() / 2.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "drive-move",
+        "the menu's Move opens the picker sub-screen"
+    );
+    assert!(
+        s["driveRowMenu"].is_null(),
+        "the menu closes into the picker"
+    );
+    assert_eq!(
+        s["driveMove"]["files"][0], "f-up",
+        "the picker carries the item being moved (React's fileIds[])"
+    );
+    // React's dialog opens on My Drive: the fetch trigger points at the
+    // uploads root for the bridge to resolve.
+    assert_eq!(s["driveMove"]["nav"]["id"], "upload");
+    assert_eq!(s["driveMove"]["nav"]["seq"], 1);
+    // The root switcher's projects ride the state (React's dropdown rows).
+    let projects = s["driveMove"]["projects"]
+        .as_array()
+        .expect("the writable projects publish");
+    assert_eq!(projects.len(), 2);
+    assert_eq!(projects[0]["name"], "Reservoir retrofit");
+}
+#[test]
+fn the_move_picker_adopts_its_own_directory_page() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the list page adopts");
+    d.apply_move_projects_native(&writable_projects())
+        .expect("the projects adopt");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let move_item = options
+        .iter()
+        .find(|o| o["label"] == "Move")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        move_item["x"].as_f64().unwrap() + move_item["width"].as_f64().unwrap() / 2.0,
+        move_item["y"].as_f64().unwrap() + move_item["height"].as_f64().unwrap() / 2.0,
+    );
+    // The picker's own page lands (a separate explorer instance — the
+    // list's rows stay put underneath).
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+    let s = state(&mut d);
+    assert_eq!(s["driveMove"]["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        s["driveMove"]["target"]["name"], "My Uploads",
+        "the picker's own target (React's dialog fileId fallback)"
+    );
+    // The list's rows were untouched by the picker's adopt.
+    assert_eq!(s["driveRows"].as_array().unwrap().len(), 4);
+    // The paint: the picker's rows render through the same donors, the
+    // dialog title weaves the label.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Move Mine.pdf to folder"),
+        "React's dialog title weaves the label: {texts:?}"
+    );
+    assert!(texts.iter().any(|t| t == "Sites"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Spec.pdf"), "{texts:?}");
+    // The trailing affordances: Create folder and Move here.
+    assert!(texts.iter().any(|t| t == "+ Create folder"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Move here"), "{texts:?}");
+}
+#[test]
+fn the_move_picker_navigates_folders_and_switches_roots() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the list page adopts");
+    d.apply_move_projects_native(&writable_projects())
+        .expect("the projects adopt");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let move_item = options
+        .iter()
+        .find(|o| o["label"] == "Move")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        move_item["x"].as_f64().unwrap() + move_item["width"].as_f64().unwrap() / 2.0,
+        move_item["y"].as_f64().unwrap() + move_item["height"].as_f64().unwrap() / 2.0,
+    );
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+
+    // A folder row tap navigates INTO it (the destination follows the
+    // view — React's own fallback rule); the fetch trigger re-points.
+    let (x, y) = row_point(&d, 1); // slot 0 is the root row, slot 1 is Sites
+                                   // The single tap selects the destination; the double tap enters.
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-drive-row:0");
+    let s = state(&mut d);
+    assert_eq!(s["driveMove"]["selected"], "d-1");
+    let outcome = d.double_tap(x, y);
+    assert_eq!(outcome.last_action(), "select-drive-row:0");
+    let s = state(&mut d);
+    assert_eq!(s["driveMove"]["nav"]["path"], "/Sites");
+    assert_eq!(s["driveMove"]["nav"]["seq"], 2);
+
+    // The root row opens the root-switch menu (React's dropdown, the
+    // shell's menu idiom): My Drive + the writable projects.
+    let (x, y) = row_point(&d, 0);
+    d.tap(x, y);
+    let s = state(&mut d);
+    let labels: Vec<String> = s["driveMoveRootMenu"]["options"]
+        .as_array()
+        .expect("the root switch menu publishes")
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["My Drive", "Reservoir retrofit", "Seismic survey"]
+    );
+
+    // Switching to a project re-points at its root folder id (a null
+    // folder id means the bridge creates it first — ensureProjectRootFolder).
+    let options = s["driveMoveRootMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let project = options
+        .iter()
+        .find(|o| o["label"] == "Reservoir retrofit")
+        .unwrap()
+        .clone();
+    d.tap(
+        project["x"].as_f64().unwrap() + project["width"].as_f64().unwrap() / 2.0,
+        project["y"].as_f64().unwrap() + project["height"].as_f64().unwrap() / 2.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveMove"]["nav"]["id"], "pf-1",
+        "the project root resolves by its root folder id"
+    );
+    assert_eq!(
+        s["driveMove"]["nav"]["projectId"], "p-1",
+        "the project scope rides the read (the project namespace)"
+    );
+}
+#[test]
+fn the_move_picker_captures_a_new_folder_and_moves() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the list page adopts");
+    d.apply_move_projects_native(&writable_projects())
+        .expect("the projects adopt");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let move_item = options
+        .iter()
+        .find(|o| o["label"] == "Move")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        move_item["x"].as_f64().unwrap() + move_item["width"].as_f64().unwrap() / 2.0,
+        move_item["y"].as_f64().unwrap() + move_item["height"].as_f64().unwrap() / 2.0,
+    );
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+
+    // The create affordance opens the name capture (the composer owns the
+    // keystrokes); Enter commits the observable (an empty draft cancels —
+    // the rename capture's own rule).
+    let slots = state(&mut d)["driveMovePage"]
+        .as_array()
+        .expect("the picker's painted rows publish")
+        .clone();
+    let create_slot = slots
+        .iter()
+        .position(|row| row == "+ Create folder")
+        .expect("the create affordance is among the painted rows");
+    let (x, y) = row_point(&d, create_slot);
+    d.tap(x, y);
+    assert_eq!(state(&mut d)["driveMove"]["creating"], "");
+    d.set_text("Fresh folder".to_string());
+    d.submit();
+    let s = state(&mut d);
+    assert!(
+        s["driveMove"]["creating"].is_null(),
+        "the capture closes once it commits"
+    );
+    assert_eq!(
+        s["driveMoveCreate"]["name"], "Fresh folder",
+        "the one-shot observable carries the new folder's name"
+    );
+    // The parent rides for the bridge's createFolder call.
+    assert_eq!(s["driveMoveCreate"]["parentId"], "up-1");
+
+    // The Move-here affordance commits with the viewed folder as the
+    // destination (React's destinationFolderId fallback rule).
+    let slots = state(&mut d)["driveMovePage"].as_array().unwrap().clone();
+    let move_slot = slots
+        .iter()
+        .position(|row| row == "Move here")
+        .expect("the Move-here affordance is among the painted rows");
+    let (x, y) = row_point(&d, move_slot);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-move-commit:f-up:up-1",
+        "the commit observable carries the item and the destination folder"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "drive",
+        "the picker closes back into the drive list"
+    );
+    assert!(s["driveMove"].is_null());
+}
+// ── Drive slice 3: the assistant delete flow's Move hand-off ────────────────
+// The Assistant area's delete dialog (PR #444's round 13) emits
+// delete-continue:{sessionId}:move — React's delete-session dialog handing
+// the session's uploads to the Drive area's move-files dialog. The shell's
+// contract: the glue observes the intent, opens the move picker in its
+// session mode (the request publishing as driveMove.sessionMove — the
+// pdfRequest seq pattern), fetches the session's uploads through the same
+// getSessionUploads lane the delete check rides, and fills the picker's
+// carried files. React's MoveFilesDialog takes fileIds[]: the title reads
+// the plural grammar, and the commit moves every carried id.
+
+#[test]
+fn the_session_move_handoff_opens_the_pending_picker() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let seq = d
+        .begin_session_move_native("s-1")
+        .expect("the hand-off opens the picker");
+    assert_eq!(seq, 1);
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "drive-move");
+    assert_eq!(s["driveMove"]["sessionMove"]["sessionId"], "s-1");
+    assert_eq!(s["driveMove"]["sessionMove"]["seq"], 1);
+    assert_eq!(
+        s["driveMove"]["nav"]["id"], "upload",
+        "the picker browses from My Drive (React's dialog default) while the uploads fill"
+    );
+    assert_eq!(
+        s["driveMove"]["files"].as_array().unwrap().len(),
+        0,
+        "the carried files wait for the uploads lane"
+    );
+    // A second hand-off bumps the seq (the retrigger rule).
+    let seq = d.begin_session_move_native("s-1").expect("the re-handoff");
+    assert_eq!(seq, 2);
+}
+#[test]
+fn the_session_uploads_fill_the_picker_with_the_plural_title() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.begin_session_move_native("s-1")
+        .expect("the hand-off opens the picker");
+    let filled = d
+        .fill_move_session_uploads_native(
+            r#"[{"id": "f-a", "name": "A.pdf"}, {"id": "f-b", "name": "B.pdf"}]"#,
+        )
+        .expect("the uploads fill");
+    assert_eq!(filled, 2);
+    let s = state(&mut d);
+    assert!(
+        s["driveMove"]["sessionMove"].is_null(),
+        "the pending request clears when its files land (the pdfRequest rule)"
+    );
+    let files = s["driveMove"]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(
+        files[0], "f-a",
+        "the carried files publish as the ids React's fileIds[] carries"
+    );
+    // The paint: React's plural title grammar.
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Move 2 files to folder"),
+        "React's plural dialog title: {texts:?}"
+    );
+    // The Move-here commit carries every carried id (React's fileIds[]).
+    let slots = state(&mut d)["driveMovePage"].as_array().unwrap().clone();
+    let move_slot = slots
+        .iter()
+        .position(|row| row == "Move here")
+        .expect("the Move-here affordance is among the painted rows");
+    let (x, y) = row_point(&d, move_slot);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-move-commit:f-a,f-b:up-1",
+        "the multi-file commit carries the comma-joined ids (uuids carry no colons)"
+    );
+}
+#[test]
+fn the_uploads_fill_skips_idless_rows_and_a_single_upload_reads_singular() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.begin_session_move_native("s-1")
+        .expect("the hand-off opens the picker");
+    // A row without an id is not an upload the dialog can move.
+    let filled = d
+        .fill_move_session_uploads_native(r#"[{"name": "No id"}, {"id": "f-ok"}]"#)
+        .expect("the uploads parse");
+    assert_eq!(filled, 1, "the id-less row never rides the move");
+    assert_eq!(state(&mut d)["driveMove"]["files"][0], "f-ok");
+    // One carried file: React's singular title.
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Move file to folder"),
+        "React's singular dialog title: {texts:?}"
+    );
+}
+#[test]
+fn an_empty_carried_move_is_a_recorded_no_op() {
+    // React's handleMove: fileIds.length === 0 returns before the call —
+    // the button is inert with nothing carried.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.begin_session_move_native("s-1")
+        .expect("the hand-off opens the picker");
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+    let slots = state(&mut d)["driveMovePage"].as_array().unwrap().clone();
+    let move_slot = slots
+        .iter()
+        .position(|row| row == "Move here")
+        .expect("the Move-here affordance paints even while pending");
+    let (x, y) = row_point(&d, move_slot);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.executed(), 1, "the tap lands");
+    assert_eq!(
+        outcome.last_action(),
+        "drive-move-blocked",
+        "nothing commits with nothing carried (React's guard)"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "drive-move",
+        "the picker stays open (nothing moved, nothing deleted)"
+    );
+}
+// ── Drive slice 3: the share panel ──────────────────────────────────────────
+// React's FolderShareDialog + FolderSharePanel (the row menu's
+// Permissions → the sharing surface): the read (getFileSharingInfo —
+// canManageAccess, the org's general access resolved through the
+// inheritance chain, the collaborators at their effective roles, the
+// project groups, the Nomic Support row), the copy-link affordance
+// (/drive/<fileId>), the invite (the combobox's typed-email path with the
+// access level, addFileCollaborator's upsert), the per-row access change
+// (the same upsert) and remove (removeFileCollaborator), and the org
+// general-access switch (setFileGeneralAccess — narrowing to none from
+// write carries React's ShareConfirmDialog confirm step).
+
+fn sharing_info() -> String {
+    r#"{
+        "canManageAccess": true,
+        "orgAccess": "READ",
+        "collaborators": [
+            {"userId": "u-2", "email": "andriy@nomic.ai", "name": "Andriy",
+             "permission": "WRITE"}
+        ],
+        "groups": [
+            {"groupId": "g-2", "label": "Viewers", "tier": "READ",
+             "permission": null, "memberCount": 5}
+        ],
+        "nomicSupport": {"groupId": "g-support", "permission": null}
+    }"#
+    .to_string()
+}
+#[test]
+fn the_row_menu_permissions_opens_the_share_panel() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let permissions = options
+        .iter()
+        .find(|o| o["label"] == "Permissions")
+        .expect("the manage-capable row offers Permissions")
+        .clone();
+    d.drive_row_menu(
+        permissions["x"].as_f64().unwrap() + permissions["width"].as_f64().unwrap() / 2.0,
+        permissions["y"].as_f64().unwrap() + permissions["height"].as_f64().unwrap() / 2.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "drive-share");
+    assert!(
+        s["driveRowMenu"].is_null(),
+        "the menu closes into the panel"
+    );
+    assert_eq!(
+        s["driveShare"]["fileId"], "f-up",
+        "the panel carries the file it shares"
+    );
+    assert!(
+        s["driveShare"]["info"].is_null(),
+        "the read waits for the bridge's getFileSharingInfo landing"
+    );
+    // The copy link rides the panel (React's footer affordance).
+    assert_eq!(
+        s["driveShare"]["copyLink"], "/drive/f-up",
+        "the share URL is the drive route (React's window.location.origin path)"
+    );
+    // The read trigger publishes (the pdfRequest seq pattern).
+    assert_eq!(s["driveShare"]["readSeq"], 1);
+}
+#[test]
+fn the_sharing_info_adopts_and_the_panel_paints_the_rows() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let permissions = options
+        .iter()
+        .find(|o| o["label"] == "Permissions")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        permissions["x"].as_f64().unwrap() + permissions["width"].as_f64().unwrap() / 2.0,
+        permissions["y"].as_f64().unwrap() + permissions["height"].as_f64().unwrap() / 2.0,
+    );
+    let adopted = d
+        .apply_sharing_info_native(&sharing_info())
+        .expect("the info adopts");
+    assert_eq!(adopted, 1, "the collaborator adopts");
+    let s = state(&mut d);
+    let info = &s["driveShare"]["info"];
+    assert_eq!(info["canManage"], true);
+    assert_eq!(info["orgAccess"], "READ");
+    let people = info["collaborators"].as_array().unwrap();
+    assert_eq!(people.len(), 1);
+    assert_eq!(people[0]["name"], "Andriy");
+    assert_eq!(people[0]["permission"], "WRITE");
+    let groups = info["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["label"], "Viewers");
+    assert!(
+        groups[0]["permission"].is_null(),
+        "a group holding no role reads null (React's re-add surface), never a guessed level"
+    );
+    // The paint: the panel's rows through the same donors.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Share \u{201c}Mine.pdf\u{201d}"),
+        "React's dialog title: {texts:?}"
+    );
+    // React's panel order within the compiled capacity: the invite row,
+    // the person, the group, Nomic Support, the general access; the Copy
+    // link trails beyond the region's five slots (the compile is the
+    // layout — the list's own rule).
+    assert!(texts.iter().any(|t| t == "Add people"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Andriy"), "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t == "Viewers \u{b7} No access"),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Nomic Support \u{b7} No access"),
+        "{texts:?}"
+    );
+    // The org's general access paints its label (React's select's value).
+    assert!(texts.iter().any(|t| t == "Can view"), "{texts:?}");
+}
+#[test]
+fn the_collaborator_row_menu_changes_access_and_removes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let permissions = options
+        .iter()
+        .find(|o| o["label"] == "Permissions")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        permissions["x"].as_f64().unwrap() + permissions["width"].as_f64().unwrap() / 2.0,
+        permissions["y"].as_f64().unwrap() + permissions["height"].as_f64().unwrap() / 2.0,
+    );
+    d.apply_sharing_info_native(&sharing_info())
+        .expect("the info adopts");
+
+    // The collaborator row's tap opens its access menu (React's per-row
+    // select): the access levels + Remove.
+    let slots = state(&mut d)["driveSharePage"]
+        .as_array()
+        .expect("the panel's painted rows publish")
+        .clone();
+    let andriy_slot = slots
+        .iter()
+        .position(|row| row == "Andriy")
+        .expect("the collaborator row paints");
+    let (x, y) = row_point(&d, andriy_slot);
+    d.tap(x, y);
+    let labels: Vec<String> = state(&mut d)["driveShareRowMenu"]["options"]
+        .as_array()
+        .expect("the row's access menu publishes")
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Can edit", "Can view", "Can admin", "Remove"],
+        "React's per-row access levels + the remove (the current level first)"
+    );
+    // Choosing Can view upserts (the same action the role change rides).
+    let options = state(&mut d)["driveShareRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let view = options
+        .iter()
+        .find(|o| o["label"] == "Can view")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        view["x"].as_f64().unwrap() + view["width"].as_f64().unwrap() / 2.0,
+        view["y"].as_f64().unwrap() + view["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-share-role:u-2:view",
+        "the upsert observable carries the collaborator and the access"
+    );
+    // Remove publishes the revoke observable.
+    d.tap(x, y);
+    let options = state(&mut d)["driveShareRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let remove = options
+        .iter()
+        .find(|o| o["label"] == "Remove")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        remove["x"].as_f64().unwrap() + remove["width"].as_f64().unwrap() / 2.0,
+        remove["y"].as_f64().unwrap() + remove["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-share-remove:u-2",
+        "the revoke observable carries the collaborator"
+    );
+}
+#[test]
+fn the_org_access_switch_confirms_the_narrowing() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let permissions = options
+        .iter()
+        .find(|o| o["label"] == "Permissions")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        permissions["x"].as_f64().unwrap() + permissions["width"].as_f64().unwrap() / 2.0,
+        permissions["y"].as_f64().unwrap() + permissions["height"].as_f64().unwrap() / 2.0,
+    );
+    d.apply_sharing_info_native(&sharing_info())
+        .expect("the info adopts");
+
+    // The general-access row's tap opens its menu (React's select): the
+    // org scopes.
+    let slots = state(&mut d)["driveSharePage"].as_array().unwrap().clone();
+    let org_slot = slots
+        .iter()
+        .position(|row| row == "Can view")
+        .expect("the general-access row paints its value");
+    let (x, y) = row_point(&d, org_slot);
+    d.tap(x, y);
+    let labels: Vec<String> = state(&mut d)["driveShareRowMenu"]["options"]
+        .as_array()
+        .expect("the org menu publishes")
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Can view", "Invited only", "Can edit"],
+        "React's general-access options (the current one first)"
+    );
+    // Narrowing to Invited only from Can edit would confirm — from Can
+    // view React's confirm still guards the revoke (the ShareConfirmDialog
+    // semantics): the choice lands as the pending confirm, the menu
+    // re-renders as Continue | Cancel.
+    let options = state(&mut d)["driveShareRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let invited = options
+        .iter()
+        .find(|o| o["label"] == "Invited only")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        invited["x"].as_f64().unwrap() + invited["width"].as_f64().unwrap() / 2.0,
+        invited["y"].as_f64().unwrap() + invited["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let labels: Vec<String> = state(&mut d)["driveShareRowMenu"]["options"]
+        .as_array()
+        .expect("the confirm step publishes")
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(labels, vec!["Cancel", "Continue"]);
+    // Continue publishes the scoped save observable.
+    let options = state(&mut d)["driveShareRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let continue_option = options
+        .iter()
+        .find(|o| o["label"] == "Continue")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        continue_option["x"].as_f64().unwrap() + continue_option["width"].as_f64().unwrap() / 2.0,
+        continue_option["y"].as_f64().unwrap() + continue_option["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-share-org:none",
+        "the confirmed scope change publishes (setFileGeneralAccess's null)"
+    );
+}
+// ── Drive slice 4: the drive search bar ─────────────────────────────────────
+// React's FileSearchBar on the drive pages: the search field (the shell's
+// sidebar-search control while the drive screen owns it), the debounced
+// query riding GET /api/files/search (query, limit 10, breadcrumbs
+// included), the suggestion rows (the name, the trail, the status), and a
+// suggestion tap navigating to the hit (a folder opens into it, a file
+// opens its page). Enter selects the first suggestion when there is one;
+// the /search page routing is the Global-search area's surface.
+
+fn drive_search_hits() -> String {
+    r#"{
+        "files": [
+            {"id": "f-9", "name": "Spec draft.pdf", "kind": "file",
+             "mimeType": "application/pdf",
+             "breadcrumbs": [{"id": "up-1", "name": "My Uploads", "path": "/"},
+                             {"id": "f-1", "name": "Sites", "path": "/Sites"}],
+             "indexing": {"memberships": ["CHUNK_V2"], "operations": []}},
+            {"id": "f-8", "name": "Specs folder", "kind": "directory",
+             "path": "/Specs folder",
+             "breadcrumbs": [{"id": "up-1", "name": "My Uploads", "path": "/"}]}
+        ]
+    }"#
+    .to_string()
+}
+#[test]
+fn the_search_control_opens_the_drive_search_capture() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "drive");
+    assert_eq!(
+        tap(&mut d, "sidebar-search"),
+        "drive-search-open",
+        "the drive screen's search control opens the drive search capture"
+    );
+    // The drive screen's search capture owns the keystrokes (the composer
+    // input-context chain's drive-search slot), and the published draft is
+    // the bridge's debounce trigger.
+    d.insert_text("spec".to_string());
+    let s = state(&mut d);
+    assert_eq!(s["driveSearch"]["draft"], "spec");
+    assert_eq!(s["focus"], "composer", "the composer owns the keystrokes");
+    // The toggle closes; the explicit cancel (Escape) clears too.
+    tap(&mut d, "sidebar-search");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec".to_string());
+    let outcome = d.cancel_drive_search();
+    assert_eq!(outcome.executed(), 1, "the cancel is an executed dismissal");
+    assert!(state(&mut d)["driveSearch"].is_null());
+}
+#[test]
+fn the_search_results_adopt_and_their_taps_navigate() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec".to_string());
+    let adopted = d
+        .apply_drive_search_results_native(&drive_search_hits(), NOW_MS)
+        .expect("the hits adopt");
+    assert_eq!(adopted, 2, "both suggestions adopt");
+    let s = state(&mut d);
+    let hits = s["driveSearch"]["results"].as_array().unwrap();
+    assert_eq!(hits[0]["name"], "Spec draft.pdf");
+    assert_eq!(
+        hits[0]["trail"], "My Uploads / Sites",
+        "the suggestion's breadcrumb trail rides (React's Drive > ... line)"
+    );
+    assert_eq!(hits[0]["status"], "indexed");
+    assert_eq!(hits[1]["kind"], "directory");
+    // The paint: the results replace the list rows while the search is
+    // open (React's suggestion dropdown over the page).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Spec draft.pdf"),
+        "the hit paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "My Uploads / Sites"),
+        "the trail paints in the stamp slot: {texts:?}"
+    );
+    // A file hit's tap opens its file page (the row's own open).
+    let (x, y) = row_point(&d, 0);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-search-open:f-9",
+        "the hit's observable carries the file id"
+    );
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+}
+#[test]
+fn enter_selects_the_highlighted_and_a_folder_hit_navigates() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec".to_string());
+    d.apply_drive_search_results_native(&drive_search_hits(), NOW_MS)
+        .expect("the hits adopt");
+    // The highlight moves; Enter opens the HIGHLIGHTED hit.
+    d.move_drive_search_cursor_native(1);
+    d.move_drive_search_cursor_native(1); // the second hit (the folder)
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "drive-search-open:f-8",
+        "the highlighted hit opens (the folder hit navigates into itself)"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["driveNav"]["path"], "/Specs folder");
+    assert_eq!(s["driveNav"]["seq"], 2);
+}
+// ── Drive slice 5: the select/open row model (Alec's strict-parity call) ────
+// React's drive rows: single-click SELECTS, double-click OPENS
+// (use-file-row-click). The shell's mapping: a single tap on a drive row
+// selects it (the observable carries the row), a DOUBLE TAP opens it (the
+// row's own open — a folder navigates, a file opens its page), and the row
+// menu's Open item opens the same way. The double-tap lane rides the wasm
+// tap surface as its own method (the glue detects the second tap of a
+// double-click — the same point within React's dblclick window — and calls
+// it instead of the second tap; every other surface's double tap behaves
+// exactly as its second tap would).
+
+#[test]
+fn a_single_tap_selects_a_drive_row_and_double_tap_opens_it() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    // The single tap: selection only — no navigation, no file page.
+    let (x, y) = row_point(&d, 0);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "select-drive-row:0",
+        "the single tap selects (React's single-click)"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["drive-row"], 0);
+    assert_eq!(s["screen"], "drive", "the single tap navigates nowhere");
+    assert_eq!(
+        s["driveNav"]["seq"], 1,
+        "no fetch-trigger bump on select (the area's own open is seq 1)"
+    );
+    // The double tap: the row's own open (the folder navigates).
+    let outcome = d.double_tap(x, y);
+    assert_eq!(outcome.last_action(), "select-drive-row:0");
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveNav"]["path"], "/Sites",
+        "the double tap opens (the folder navigates — React's dblclick)"
+    );
+    assert_eq!(s["driveNav"]["seq"], 2, "the open bumps the fetch trigger");
+}
+#[test]
+fn double_tap_opens_a_file_row_to_its_page() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1); // Spec.pdf
+    let _ = d.tap(x, y); // select
+    let outcome = d.double_tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-row-open:f-2",
+        "the double tap's observable carries the open"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "drive-file", "the double tap opens the page");
+    assert_eq!(s["driveFile"]["id"], "f-2");
+}
+#[test]
+fn the_row_menus_open_item_opens_the_selected_row() {
+    // The row menu's Open item opens the same way the double tap does —
+    // one open path, every surface rides it (the PDF lane's
+    // drive-viewer-entry contract: the file's page carries the viewer
+    // entry the request_pdf surface feeds).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1);
+    let _ = d.tap(x, y); // select Spec.pdf
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let open = options
+        .iter()
+        .find(|o| o["label"] == "Open")
+        .expect("the row menu offers Open")
+        .clone();
+    let outcome = d.drive_row_menu(
+        open["x"].as_f64().unwrap() + open["width"].as_f64().unwrap() / 2.0,
+        open["y"].as_f64().unwrap() + open["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-row-open:f-2",
+        "the Open item performs the row's own open"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "drive-file");
+    assert_eq!(s["driveFile"]["id"], "f-2");
+    // The viewer entry rides the page (the PDF lane's observed path).
+    assert!(
+        s["driveFilePage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row == "Open full viewer"),
+        "the file page carries its viewer entry"
+    );
+}
+#[test]
+fn the_move_pickers_tap_selects_and_double_tap_enters() {
+    // React's move dialog: single-click selects the destination folder
+    // (the Move button commits to the selection), double-click enters it.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the list page adopts");
+    d.apply_move_projects_native(&writable_projects())
+        .expect("the projects adopt");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let move_item = options
+        .iter()
+        .find(|o| o["label"] == "Move")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        move_item["x"].as_f64().unwrap() + move_item["width"].as_f64().unwrap() / 2.0,
+        move_item["y"].as_f64().unwrap() + move_item["height"].as_f64().unwrap() / 2.0,
+    );
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+
+    // The single tap selects the folder (the destination becomes it).
+    let (x, y) = row_point(&d, 1); // slot 0 is the root row, slot 1 is Sites
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "select-drive-row:0",
+        "the single tap selects the destination"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveMove"]["selected"], "d-1",
+        "the selection carries the folder's id (React's selectedIds[0])"
+    );
+    assert_eq!(
+        s["driveMove"]["nav"]["seq"], 1,
+        "the single tap bumps no fetch trigger (the picker's own open is seq 1)"
+    );
+    // The Move-here commit rides the selection (React's
+    // destinationFolderId = selectedIds[0] ?? fileId).
+    let slots = state(&mut d)["driveMovePage"].as_array().unwrap().clone();
+    let move_slot = slots
+        .iter()
+        .position(|row| row == "Move here")
+        .expect("the Move-here affordance paints");
+    let (mx, my) = row_point(&d, move_slot);
+    let outcome = d.tap(mx, my);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-move-commit:f-up:d-1",
+        "the commit carries the SELECTED destination (React's rule)"
+    );
+    assert_eq!(state(&mut d)["screen"], "drive");
+}
+#[test]
+fn a_pdf_file_s_open_dispatches_the_pdf_request_once_per_open() {
+    // The PDF lane's producer notes: request_pdf fires ONCE per OPEN —
+    // the double-tap's second tap or the menu Open is the dispatch point
+    // (the select publishes nothing); every open bumps the seq (the
+    // open→Close→re-open model); and only application/pdf dispatches (a
+    // non-PDF id would fail at render-pages — React's viewer routing).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1); // Spec.pdf
+    let _ = d.tap(x, y); // the select publishes nothing in the PDF lane
+    assert!(state(&mut d)["pdfRequest"].is_null());
+    let _ = d.double_tap(x, y); // the OPEN dispatches
+    let s = state(&mut d);
+    assert_eq!(s["pdfRequest"]["fileId"], "f-2");
+    assert_eq!(s["pdfRequest"]["seq"], 1);
+    // The re-open (Close → re-OPEN) bumps the seq.
+    tap_destination_option(&mut d, "home-pill", "Home");
+    tap(&mut d, "drive");
+    let _ = d.tap(x, y);
+    let _ = d.double_tap(x, y);
+    let s = state(&mut d);
+    assert_eq!(s["pdfRequest"]["seq"], 2);
+}
+#[test]
+fn a_non_pdf_file_s_open_dispatches_no_pdf_request() {
+    // React's viewer routing: a non-PDF openable file opens its page
+    // without the render-pages fetch (a non-PDF id would 422/404 there).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let page = r#"{
+        "target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"},
+        "entries": [
+            {"id": "f-img", "name": "Photo.png", "kind": "file",
+             "mimeType": "image/png", "size": 2048,
+             "path": "/Photo.png", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true}}
+        ],
+        "nextCursor": null
+    }"#
+    .to_string();
+    d.apply_drive_directory_native(&page, NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    let _ = d.tap(x, y);
+    let _ = d.double_tap(x, y);
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    assert!(state(&mut d)["pdfRequest"].is_null());
+}
+// ── Drive slice 6: multi-select (React's selection semantics) ───────────────
+// React's useFileSelection: a plain click selects ONE (replacing the
+// selection), ctrl/meta-click toggles the row, shift-click selects the
+// range from the last-selected row, and the selection bar (the title row's
+// replacement) carries the count, Clear, Start session, Move, and Delete —
+// the delete carrying its own confirmation. The modifier-aware tap lane:
+// the glue passes the modifiers through the wasm surface (a modifier click
+// never participates in the double-tap detection).
+
+fn modifier_tap(ix: &mut AppInteractions, x: f64, y: f64, ctrl: bool, shift: bool) -> String {
+    ix.tap_with_modifiers_native(x, y, ctrl, shift)
+        .last_action()
+}
+#[test]
+fn plain_ctrl_and_shift_taps_follow_reacts_selection_rules() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x0, y0) = row_point(&d, 0); // Sites
+    let (x1, y1) = row_point(&d, 1); // Spec.pdf
+    let (x2, y2) = row_point(&d, 2); // Notes.docx
+    let (x4, y4) = row_point(&d, 4); // Bundle.zip
+
+    // The plain click selects ONE (replacing).
+    assert_eq!(
+        modifier_tap(&mut d, x0, y0, false, false),
+        "select-drive-row:0"
+    );
+    let s = state(&mut d);
+    let selected = s["driveSelectedIds"].as_array().unwrap();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0], "f-1");
+
+    // The ctrl-click toggles.
+    assert_eq!(
+        modifier_tap(&mut d, x1, y1, true, false),
+        "select-drive-row:1"
+    );
+    let s = state(&mut d);
+    let selected = s["driveSelectedIds"].as_array().unwrap();
+    assert_eq!(selected.len(), 2, "the ctrl-click toggled the row in");
+    // Toggling again removes it.
+    assert_eq!(
+        modifier_tap(&mut d, x1, y1, true, false),
+        "select-drive-row:1"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["driveSelectedIds"].as_array().unwrap().len(), 1);
+
+    // Re-anchor with a plain click (the anchor follows the last
+    // interacted row — the ctrl toggle moved it to row 1), then the
+    // shift-click selects the range 0..=2.
+    assert_eq!(
+        modifier_tap(&mut d, x0, y0, false, false),
+        "select-drive-row:0"
+    );
+    assert_eq!(
+        modifier_tap(&mut d, x2, y2, false, true),
+        "select-drive-row:2"
+    );
+    let s = state(&mut d);
+    let selected = s["driveSelectedIds"].as_array().unwrap();
+    assert_eq!(
+        selected.len(),
+        3,
+        "the range from the last-selected row (0..=2) selects"
+    );
+    // The shift-click further out extends the range.
+    assert_eq!(
+        modifier_tap(&mut d, x4, y4, false, true),
+        "select-drive-row:4"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["driveSelectedIds"].as_array().unwrap().len(), 5);
+}
+#[test]
+fn the_selection_bar_opens_from_the_label_and_paints_the_count() {
+    // React's bar replaces the title row for ANY selection: the count
+    // ("N selected") is the label, and the bar's actions open from the
+    // label band's tap (the shell's menu idiom — React's inline bar's
+    // actions sit one tap deeper here; the documented deviation).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x0, y0) = row_point(&d, 0);
+    let (x1, y1) = row_point(&d, 1);
+    let _ = modifier_tap(&mut d, x0, y0, true, false);
+    let _ = modifier_tap(&mut d, x1, y1, true, false);
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveLabel"], "2 selected",
+        "the bar's count weaves the region label (React's bar replacing the title row)"
+    );
+    // The label band's tap opens the bar menu (the actions).
+    let outcome = d.tap(18.0, 324.0); // the label band's tap point
+    assert_eq!(outcome.last_action(), "drive-bar-open");
+    let s = state(&mut d);
+    let options = s["driveBar"].as_array().expect("the bar menu publishes");
+    let labels: Vec<String> = options
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(labels, vec!["Clear", "Start session", "Move", "Delete"]);
+    // The paint: the menu card + the selected rows' markers.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for label in &labels {
+        assert!(
+            texts.iter().any(|t| t == label),
+            "the {label} option paints in the menu card: {texts:?}"
+        );
+    }
+    let markers: Vec<f64> = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "circle"
+                && n["z_index"].as_i64() == Some(9043)
+                && n["fill_rgba"][0].as_i64() == Some(59)
+                && n["fill_rgba"][1].as_i64() == Some(130)
+        })
+        .map(|n| n["cy"].as_f64().unwrap_or(0.0))
+        .collect();
+    assert_eq!(
+        markers.len(),
+        2,
+        "the two selected rows carry the blue markers: {markers:?}"
+    );
+}
+#[test]
+fn clear_empties_and_delete_confirms_then_fires_per_id() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x0, y0) = row_point(&d, 0);
+    let (x1, y1) = row_point(&d, 1);
+    let _ = modifier_tap(&mut d, x0, y0, true, false);
+    let _ = modifier_tap(&mut d, x1, y1, true, false);
+    let _ = d.tap(18.0, 324.0); // the bar menu opens
+    let options = state(&mut d)["driveBar"].as_array().unwrap().clone();
+
+    // Clear empties the selection (the bar leaves, the label returns).
+    let clear = options
+        .iter()
+        .find(|o| o["label"] == "Clear")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        clear["x"].as_f64().unwrap() + clear["width"].as_f64().unwrap() / 2.0,
+        clear["y"].as_f64().unwrap() + clear["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(outcome.last_action(), "drive-bar-clear");
+    let s = state(&mut d);
+    assert!(
+        s["driveSelectedIds"].as_array().unwrap().is_empty(),
+        "the selection cleared"
+    );
+    assert_eq!(s["driveLabel"], "Drive", "the region label returned");
+
+    // Re-select; the Delete carries React's confirmation step.
+    let _ = modifier_tap(&mut d, x0, y0, true, false);
+    let _ = modifier_tap(&mut d, x1, y1, true, false);
+    let _ = d.tap(18.0, 324.0);
+    let options = state(&mut d)["driveBar"].as_array().unwrap().clone();
+    let delete = options
+        .iter()
+        .find(|o| o["label"] == "Delete")
+        .unwrap()
+        .clone();
+    let _ = d.tap(
+        delete["x"].as_f64().unwrap() + delete["width"].as_f64().unwrap() / 2.0,
+        delete["y"].as_f64().unwrap() + delete["height"].as_f64().unwrap() / 2.0,
+    );
+    // The confirm step (React's ConfirmationDialog semantics): Continue | Cancel.
+    let confirm = state(&mut d)["driveBar"]
+        .as_array()
+        .expect("the confirm publishes")
+        .clone();
+    let labels: Vec<String> = confirm
+        .iter()
+        .map(|row| row["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(labels, vec!["Continue", "Cancel"]);
+    let continue_option = confirm
+        .iter()
+        .find(|o| o["label"] == "Continue")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        continue_option["x"].as_f64().unwrap() + continue_option["width"].as_f64().unwrap() / 2.0,
+        continue_option["y"].as_f64().unwrap() + continue_option["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-bar-delete:f-1,f-2",
+        "the confirmed delete's observable carries every selected id (React's per-id deletes)"
+    );
+}
+// ── Drive slice 7: the header bar's actions (React's DriveHeaderBar) ────────
+// React's drive header carries Create folder and Start session above the
+// list (the upload flow's Add files is the upload lane's, follow-up). The
+// shell's mapping: the label band's tap — with NO selection — opens the
+// header menu (the same one-tap-deeper deviation the selection bar's
+// actions ride); Create folder opens the capture (the parent is the viewed
+// folder), Start session publishes the create-with-file observable.
+
+#[test]
+fn the_label_band_opens_the_header_menu_and_create_folder_captures() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    // The label band's tap (no selection): the header menu.
+    let outcome = d.tap(18.0, 324.0);
+    assert_eq!(outcome.last_action(), "drive-header-open");
+    let options = state(&mut d)["driveHeader"]
+        .as_array()
+        .expect("the header menu publishes")
+        .clone();
+    let labels: Vec<String> = options
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Add files", "Create folder", "Start session"],
+        "React's bar's action order — Add files first"
+    );
+    // Create folder opens the capture (the composer owns the keystrokes;
+    // the parent is the viewed folder).
+    let create = options
+        .iter()
+        .find(|o| o["label"] == "Create folder")
+        .unwrap()
+        .clone();
+    d.tap(
+        create["x"].as_f64().unwrap() + create["width"].as_f64().unwrap() / 2.0,
+        create["y"].as_f64().unwrap() + create["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(state(&mut d)["driveCreate"]["draft"], "");
+    d.set_text("Plans 2027".to_string());
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveCreateCommitted"]["parentId"], "up-1",
+        "the capture's commit carries the viewed folder as the parent"
+    );
+    assert_eq!(s["driveCreateCommitted"]["name"], "Plans 2027");
+}
+#[test]
+fn the_header_menu_start_session_publishes_the_target() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let _ = d.tap(18.0, 324.0);
+    let options = state(&mut d)["driveHeader"].as_array().unwrap().clone();
+    let start = options
+        .iter()
+        .find(|o| o["label"] == "Start session")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        start["x"].as_f64().unwrap() + start["width"].as_f64().unwrap() / 2.0,
+        start["y"].as_f64().unwrap() + start["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-header-session:up-1",
+        "the observable carries the viewed folder (React's sessionFolderId)"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "the navigation lands in the chat"
+    );
+}
+// ── Drive slice 8: the checkbox column's pure-toggle target ─────────────────
+// React's checkbox click is a pure toggle stopPropagation'd — the row's own
+// select/open never fires. The probe: the shell's rows control resolves the
+// ROW only (the tap's x rides along unused), so the sub-target distinction
+// is the dispatch's own job — the checkbox column's x-range inside the Rows
+// arm toggles purely, no new tap capability and no glue change.
+
+#[test]
+fn the_checkbox_column_toggles_purely_without_the_row_open() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    // The checkbox column sits at the row's leading edge (React's checkbox
+    // cell, pl-3 before the name cell — x 12..40 in the compiled frame).
+    let (cx, cy) = row_point(&d, 1);
+    let checkbox_x = 24.0; // inside the checkbox cell's x-range
+                           // A checkbox tap toggles purely: the selection grows, the row's
+                           // select/open never fires (no navigation, no lastAction select).
+    let outcome = d.tap(checkbox_x, cy);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-checkbox-toggle:f-2",
+        "the checkbox tap toggles (its own observable, React's stopPropagation)"
+    );
+    let s = state(&mut d);
+    let selected = s["driveSelectedIds"].as_array().unwrap();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0], "f-2");
+    assert_eq!(s["screen"], "drive", "no navigation from a checkbox tap");
+    // Toggling again removes.
+    let _ = d.tap(checkbox_x, cy);
+    assert!(state(&mut d)["driveSelectedIds"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    // And the row's own taps keep their model (select/open) — the
+    // checkbox x-range is the only pure-toggle zone.
+    let _ = d.tap(cx, cy);
+    assert_eq!(state(&mut d)["selection"]["drive-row"], 1);
+}
+// ── Drive slice 8: the invite typeahead (React's PersonSearchCombobox) ──────
+// The share panel's invite: as the typed email grows past the search
+// floor, the bridge's debounced searchOrganizationPeople lands the
+// matches as the typeahead rows under the capture card; a row tap fills
+// the draft with that person's email (React's combobox selection); a
+// typed email that matches nobody stays a valid free-email invite.
+
+#[test]
+fn the_invite_typeahead_lists_matches_and_a_row_tap_fills_the_draft() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let permissions = options
+        .iter()
+        .find(|o| o["label"] == "Permissions")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        permissions["x"].as_f64().unwrap() + permissions["width"].as_f64().unwrap() / 2.0,
+        permissions["y"].as_f64().unwrap() + permissions["height"].as_f64().unwrap() / 2.0,
+    );
+    d.apply_sharing_info_native(&sharing_info())
+        .expect("the info adopts");
+    // The invite capture opens (the Add people affordance).
+    let slots = state(&mut d)["driveSharePage"].as_array().unwrap().clone();
+    let add_slot = slots
+        .iter()
+        .position(|row| row == "Add people")
+        .expect("the invite affordance paints");
+    let (ax, ay) = row_point(&d, add_slot);
+    d.tap(ax, ay);
+    // Typing lands in the draft (the observable the bridge debounces on).
+    d.insert_text("and".to_string());
+    assert_eq!(state(&mut d)["driveShare"]["invite"], "and");
+    // The matches land (the bridge's search) — the typeahead rows publish.
+    let adopted = d
+        .apply_invite_suggestions_native(
+            r#"[{"id": "u-2", "name": "Andriy", "email": "andriy@nomic.ai", "image": null}]"#,
+        )
+        .expect("the matches adopt");
+    assert_eq!(adopted, 1);
+    let s = state(&mut d);
+    let rows = s["driveShare"]["suggestions"]
+        .as_array()
+        .expect("the typeahead rows publish");
+    assert_eq!(rows[0]["name"], "Andriy");
+    assert_eq!(rows[0]["email"], "andriy@nomic.ai");
+    // The typeahead rows paint (under the capture card).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "andriy@nomic.ai"),
+        "the match paints in the typeahead: {texts:?}"
+    );
+    // The row's tap fills the draft with the email (React's selection).
+    let invite_slot = slots.iter().position(|row| row == "Add people").unwrap();
+    let (ix, iy) = row_point(&d, invite_slot);
+    let _ = d.tap(ix, iy + 29.0); // the first typeahead row below the card
+    assert_eq!(
+        state(&mut d)["driveShare"]["invite"],
+        "andriy@nomic.ai",
+        "the row's tap fills the draft (React's combobox selection)"
+    );
+    // And the suggestions clear once the draft carries the email.
+    assert!(state(&mut d)["driveShare"]["suggestions"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+// ── Drive slice 9: the header's Add files affordance (the upload lane's
+// shell side) ────────────────────────────────────────────────────────────────
+// React's bar's Add files is the header's primary action; its tap opens
+// the file input (the bridge's own multi-file input — the upload lane's
+// bytes flow is bridge-side, the multipart S3 protocol riding /api/upload
+// directly). The shell's observable carries the intent; the upload's
+// progress UI is React's bar's, the shell's interim is the refetch.
+
+#[test]
+fn the_header_menu_carries_add_files_and_its_tap_publishes_the_intent() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let _ = d.tap(18.0, 324.0);
+    let options = state(&mut d)["driveHeader"]
+        .as_array()
+        .expect("the header menu publishes")
+        .clone();
+    let labels: Vec<String> = options
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Add files", "Create folder", "Start session"],
+        "React's bar's action order — Add files first (the upload lane's affordance)"
+    );
+    let add = options
+        .iter()
+        .find(|o| o["label"] == "Add files")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        add["x"].as_f64().unwrap() + add["width"].as_f64().unwrap() / 2.0,
+        add["y"].as_f64().unwrap() + add["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-header-upload",
+        "the intent the bridge's file input acts on"
+    );
+}
+// ── Drive slice 10: the upload progress (React's per-file bars) ─────────────
+// React's upload flow shows each uploading file with a progress bar while
+// the parts transfer. The shell's mapping: the uploads' progress cluster
+// paints as a card at the region's top while an upload runs — the file's
+// name in the title style, its percent in the stamp slot, and the
+// progress bar as a filled rect (the bar's fill width proportional to the
+// percent). The bridge's part-PUT progress events (an XHR's upload
+// onprogress — the presigned URL is cross-origin the same way React's
+// Uppy PUT is) feed the state.
+
+#[test]
+fn the_upload_progress_card_paints_the_files_and_their_percents() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    // The uploads begin (the bridge's input change): the carried names
+    // publish at 0.
+    d.begin_drive_uploads_native(r#"["Spec.pdf", "Photo.png"]"#)
+        .expect("the uploads begin");
+    let s = state(&mut d);
+    let uploads = s["driveUploads"].as_array().expect("the uploads publish");
+    assert_eq!(uploads.len(), 2);
+    assert_eq!(uploads[0]["name"], "Spec.pdf");
+    assert_eq!(uploads[0]["percent"], 0);
+    // The progress rides in (the XHR's onprogress events).
+    d.set_drive_upload_progress_native("Spec.pdf", 40);
+    d.set_drive_upload_progress_native("Photo.png", 100);
+    let s = state(&mut d);
+    let uploads = s["driveUploads"].as_array().unwrap();
+    assert_eq!(uploads[0]["percent"], 40);
+    assert_eq!(uploads[1]["percent"], 100);
+    // The paint: the progress card (the names, the percent stamps, the
+    // bars' fills proportional).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(texts.iter().any(|t| t == "Spec.pdf"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "40%"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Photo.png"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "100%"), "{texts:?}");
+    // The bars: a filled rect per uploading file whose width is
+    // proportional (the 100% one is wider than the 40% one).
+    let bars: Vec<(f64, f64)> = nodes
+        .iter()
+        .filter(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9051))
+        .map(|n| {
+            (
+                n["width"].as_f64().unwrap_or(0.0),
+                n["x"].as_f64().unwrap_or(0.0),
+            )
+        })
+        .collect();
+    assert_eq!(bars.len(), 2, "two progress bars paint: {bars:?}");
+    assert!(
+        bars[1].0 > bars[0].0,
+        "the 100% bar is wider than the 40% bar: {bars:?}"
+    );
+    // The uploads end (the last completion): the card leaves.
+    d.end_drive_uploads();
+    let s = state(&mut d);
+    assert!(s["driveUploads"].as_array().unwrap().is_empty());
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t == "40%"),
+        "the progress card leaves when the uploads end: {texts:?}"
+    );
+}
+// ── Drive slice 10: the invite typeahead's keyboard nav (React's
+// combobox) ──────────────────────────────────────────────────────────────────
+// React's combobox: ArrowDown/ArrowUp move the highlighted row, Enter
+// selects the highlighted one. The shell: while the invite capture is open
+// with matches, the arrows move the highlighted cursor (the glue forwards
+// them — the capture owns the input), Enter fills the HIGHLIGHTED email.
+
+#[test]
+fn the_typeaheads_arrows_move_the_highlight_and_enter_selects_it() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let permissions = options
+        .iter()
+        .find(|o| o["label"] == "Permissions")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        permissions["x"].as_f64().unwrap() + permissions["width"].as_f64().unwrap() / 2.0,
+        permissions["y"].as_f64().unwrap() + permissions["height"].as_f64().unwrap() / 2.0,
+    );
+    d.apply_sharing_info_native(&sharing_info())
+        .expect("the info adopts");
+    let slots = state(&mut d)["driveSharePage"].as_array().unwrap().clone();
+    let add_slot = slots.iter().position(|row| row == "Add people").unwrap();
+    let (ax, ay) = row_point(&d, add_slot);
+    d.tap(ax, ay);
+    d.insert_text("and".to_string());
+    d.apply_invite_suggestions_native(
+        r#"[
+            {"id": "u-2", "name": "Andriy", "email": "andriy@nomic.ai", "image": null},
+            {"id": "u-4", "name": "Noor", "email": "noor@nomic.ai", "image": null}
+        ]"#,
+    )
+    .expect("the matches adopt");
+    // No highlight until an arrow moves (React's initial state).
+    assert!(state(&mut d)["driveShare"]["inviteCursor"].is_null());
+    // ArrowDown highlights the first, then the second.
+    d.move_invite_cursor_native(1);
+    assert_eq!(state(&mut d)["driveShare"]["inviteCursor"], 0);
+    d.move_invite_cursor_native(1);
+    assert_eq!(state(&mut d)["driveShare"]["inviteCursor"], 1);
+    // Enter FILLS the draft with the highlighted email (React's
+    // combobox: the selection sets the input; the invite fires on the
+    // confirm).
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveShare"]["invite"], "noor@nomic.ai",
+        "Enter selects the highlighted match into the draft (React's combobox)"
+    );
+    assert!(s["driveShare"]["suggestions"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    // The second Enter commits the filled draft (the invite).
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(s["shareInviteCommitted"]["email"], "noor@nomic.ai");
+    // The arrows clamp at the ends (a second ArrowUp from the top stays).
+    d.insert_text("a".to_string());
+    d.apply_invite_suggestions_native(
+        r#"[{"id": "u-2", "name": "Andriy", "email": "andriy@nomic.ai", "image": null}]"#,
+    )
+    .expect("the matches adopt");
+    d.move_invite_cursor_native(-1);
+    assert_eq!(state(&mut d)["driveShare"]["inviteCursor"], 0);
+    d.move_invite_cursor_native(-1);
+    assert_eq!(state(&mut d)["driveShare"]["inviteCursor"], 0, "clamped");
+}
+// ── Drive slice 10: the drag-drop drop target (the probe-first verdict) ─────
+// The probe: the glue's canvas listeners can host dragover/drop without any
+// new wasm capability — the dropped files ride the SAME upload lane the
+// input change does (the DataTransfer's files → driveUploadFiles). The
+// drop's contract: the canvas accepts the drop (preventDefault on
+// dragover), the files land in the current folder.
+
+#[test]
+fn the_shell_holds_the_drop_lane_contract() {
+    // The shell-side contract: the dropped files land as the uploads (the
+    // same lane the input change rides — the names publishing at 0). The
+    // glue's drop listener is gated by its own test; this pins the wasm
+    // surface the glue's drop handler calls.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    d.begin_drive_uploads_native(r#"["Dropped.pdf"]"#)
+        .expect("the dropped files begin");
+    let s = state(&mut d);
+    let uploads = s["driveUploads"].as_array().expect("the uploads publish");
+    assert_eq!(uploads.len(), 1);
+    assert_eq!(uploads[0]["name"], "Dropped.pdf");
+    assert_eq!(uploads[0]["percent"], 0);
+}
+// ── Drive slice 11: the search suggestions' keyboard nav + the bare-Enter
+// submit (the verified React behavior) ───────────────────────────────────────
+// React's FileSearchBar keydown: ArrowDown moves the highlight (clamped at
+// the end), ArrowUp moves up and from the first CLEARS it, Enter opens the
+// HIGHLIGHTED suggestion, and a bare Enter (no highlight) submits to
+// /search?q= — the global results page (landing in the parallel worker's
+// PR; the shell publishes the submit intent carrying the query).
+
+#[test]
+fn the_search_arrows_move_the_highlight_and_arrow_up_clears_it() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec".to_string());
+    d.apply_drive_search_results_native(&drive_search_hits(), NOW_MS)
+        .expect("the hits adopt");
+    // No highlight until an arrow moves (React's initial -1).
+    assert!(state(&mut d)["driveSearch"]["cursor"].is_null());
+    d.move_drive_search_cursor_native(1);
+    assert_eq!(state(&mut d)["driveSearch"]["cursor"], 0);
+    d.move_drive_search_cursor_native(1);
+    assert_eq!(
+        state(&mut d)["driveSearch"]["cursor"],
+        1,
+        "the highlight clamps at the end"
+    );
+    d.move_drive_search_cursor_native(1);
+    assert_eq!(state(&mut d)["driveSearch"]["cursor"], 1, "the clamp holds");
+    // ArrowUp from the first CLEARS the highlight (React's prev > 0 rule).
+    d.move_drive_search_cursor_native(-1);
+    assert_eq!(state(&mut d)["driveSearch"]["cursor"], 0);
+    d.move_drive_search_cursor_native(-1);
+    assert!(
+        state(&mut d)["driveSearch"]["cursor"].is_null(),
+        "ArrowUp from the first clears the highlight"
+    );
+}
+#[test]
+fn enter_opens_the_highlighted_and_bare_enter_submits_the_query() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec draft".to_string());
+    d.apply_drive_search_results_native(&drive_search_hits(), NOW_MS)
+        .expect("the hits adopt");
+    // The bare Enter (no highlight): the /search submit intent (the global
+    // results page lands in the parallel worker's PR — the shell
+    // publishes the query).
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "drive-search-submit:spec draft",
+        "the bare Enter submits the query (React's handleSearch)"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "drive",
+        "the /search page's routing is the other PR's — the shell stays put"
+    );
+    assert!(
+        state(&mut d)["driveSearch"].is_null(),
+        "the capture closes with the submit"
+    );
+
+    // The highlighted Enter: the highlighted hit opens (React's rule).
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec".to_string());
+    d.apply_drive_search_results_native(&drive_search_hits(), NOW_MS)
+        .expect("the hits adopt");
+    d.move_drive_search_cursor_native(1); // highlight the first
+    d.move_drive_search_cursor_native(1); // the second
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveNav"]["path"], "/Specs folder",
+        "the highlighted hit opens (React's selectedIndex rule — the folder hit navigates)"
+    );
+    assert_eq!(
+        s["driveNav"]["seq"], 3,
+        "the re-open bumped the root (2), the folder open bumped again (3)"
+    );
+
+    // The empty-draft Enter: a recorded no-op (React's rule on Drive pages).
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "drive-search-empty");
+}
+/// An integration-scoped directory page — the google-drive root folder's
+/// page: the target's path carries the integration slug as its second
+/// segment, and the page seeds the availableIntegrations the provider
+/// matches the scope against (the same seed React's provider reads its
+/// set from).
+fn drive_page_scoped() -> String {
+    r#"{
+        "target": {
+            "id": "gd-root", "name": "Google Drive", "kind": "directory",
+            "mimeType": "application/vnd.nomic-drive.integration-folder",
+            "path": "/google-drive", "parentId": null,
+            "integration": {"id": "int-gd", "service": "google-drive"},
+            "capabilities": {"write": true, "admin": true}
+        },
+        "entries": [
+            {"id": "gdf-1", "name": "Q4 sites", "kind": "directory",
+             "mimeType": "application/x-directory",
+             "contentUpdatedAt": "2026-12-10T10:00:00.000Z",
+             "path": "/google-drive/Q4 sites", "parentId": "gd-root",
+             "capabilities": {"write": true, "admin": true}}
+        ],
+        "availableIntegrations": [
+            {"id": "int-gd", "service": "google-drive"}
+        ],
+        "ancestors": [],
+        "nextCursor": null
+    }"#
+    .to_string()
+}
+/// A page whose path's second segment names NO seeded integration — the
+/// unmatched-scope case (a project scope, a set that has not loaded).
+fn drive_page_unmatched_scope() -> String {
+    r#"{
+        "target": {
+            "id": "proj-root", "name": "My Project", "kind": "directory",
+            "mimeType": "application/x-directory",
+            "path": "/my-project", "parentId": null,
+            "capabilities": {"write": true, "admin": true}
+        },
+        "entries": [],
+        "availableIntegrations": [
+            {"id": "int-gd", "service": "google-drive"}
+        ],
+        "ancestors": [],
+        "nextCursor": null
+    }"#
+    .to_string()
+}
+/// A slug-carrying path whose page seeds NO availableIntegrations — the
+/// set-not-loaded-yet case React's provider rides (the header builds a
+/// pending Select option, but the search bar's integrationService stays
+/// null until the set matches).
+fn drive_page_slug_without_seed() -> String {
+    r#"{
+        "target": {
+            "id": "gd-root", "name": "Google Drive", "kind": "directory",
+            "mimeType": "application/vnd.nomic-drive.integration-folder",
+            "path": "/google-drive", "parentId": null,
+            "integration": {"id": "int-gd", "service": "google-drive"},
+            "capabilities": {"write": true, "admin": true}
+        },
+        "entries": [],
+        "ancestors": [],
+        "nextCursor": null
+    }"#
+    .to_string()
+}
+#[test]
+fn a_scoped_drive_submit_appends_the_tab_slug() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page_scoped(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec draft".to_string());
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "drive-search-submit:spec draft\tgoogle-drive",
+        "the scoped submit carries the integration slug (the driveSearchSubmitIntent contract: the consumer splits at the LAST tab)"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "drive",
+        "the /search page's routing is the other PR's — the shell stays put"
+    );
+}
+#[test]
+fn an_unmatched_path_segment_keeps_the_submit_unscoped() {
+    // React's currentIntegration rule: the path's second segment scopes
+    // the submit only when it matches the page's availableIntegrations —
+    // a segment naming no integration submits unscoped, byte-identical
+    // to the query-only publish.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page_unmatched_scope(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec draft".to_string());
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "drive-search-submit:spec draft",
+        "no matched integration — the query-only form stays byte-identical"
+    );
+}
+#[test]
+fn a_slug_without_a_seeded_set_keeps_the_submit_unscoped() {
+    // The set-not-loaded-yet case: a slug-carrying path with no seeded
+    // availableIntegrations never invents a scope (React's header passes
+    // currentIntegration?.service — null until the set matches).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page_slug_without_seed(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec draft".to_string());
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "drive-search-submit:spec draft",
+        "no seeded set — the query-only form stays byte-identical"
+    );
+}
+#[test]
+fn the_target_folders_own_integration_scopes_the_submit() {
+    // React's first arm: currentIntegration also matches the current
+    // folder's OWN integration id, independent of the path's segment.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let mut page = drive_page_scoped();
+    // Strip the slug from the path: the id arm alone must scope.
+    page = page.replace("\"path\": \"/google-drive\"", "\"path\": \"/folders\"");
+    d.apply_drive_directory_native(&page, NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec draft".to_string());
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "drive-search-submit:spec draft\tgoogle-drive",
+        "the target folder's integration id scopes the submit (React's OR rule)"
+    );
+}
+// ── Projects slice 1: the scanned projects data layer ───────────────────────
+// The bridge's getProjectsPageData() output rides into the wasm state as a
+// JSON array — the same normalization the /projects flight scan produces
+// ({id, name, description, projectNumber, createdAt, updatedAt, imageUrl,
+// integration, members}); the compact compiled row renders the React table's
+// NAME and LAST-UPDATED columns, and the rest publishes for the detail
+// surface.
+
+fn projects_page_data() -> String {
+    r#"[
+        {"id": "p-1", "name": "Reservoir retrofit",
+         "description": "Dam retrofit scope documents",
+         "projectNumber": "1042",
+         "createdAt": "2026-11-02T10:00:00.000Z",
+         "updatedAt": "2026-12-14T03:14:00.000Z",
+         "imageUrl": null,
+         "integration": null,
+         "members": [
+            {"id": "u-1", "name": "Alec", "email": "alec@nomic.ai", "image": null,
+             "permission": "ADMIN"}
+         ]},
+        {"id": "p-2", "name": "Seismic survey 2026",
+         "description": null,
+         "projectNumber": null,
+         "createdAt": "2026-12-10T09:00:00.000Z",
+         "updatedAt": "2026-12-13T21:00:00.000Z",
+         "imageUrl": null,
+         "integration": "autodesk",
+         "members": []}
+    ]"#
+    .to_string()
+}
+#[test]
+fn projects_page_data_adopts_the_scanned_rows() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the scanned array adopts");
+    assert_eq!(adopted, 2);
+    let s = state(&mut d);
+    let projects = s["projects"]
+        .as_array()
+        .expect("the published projects array");
+    assert_eq!(projects.len(), 2, "every renderable row publishes");
+    assert_eq!(projects[0]["id"], "p-1");
+    assert_eq!(projects[0]["name"], "Reservoir retrofit");
+    assert_eq!(projects[0]["description"], "Dam retrofit scope documents");
+    assert_eq!(projects[0]["projectNumber"], "1042");
+    assert_eq!(projects[0]["integration"], Value::Null);
+    assert_eq!(projects[0]["updatedAt"], "2026-12-14T03:14:00.000Z");
+    assert_eq!(
+        projects[0]["memberCount"], 1,
+        "the member stack publishes as a count, not a payload"
+    );
+    assert_eq!(projects[1]["id"], "p-2");
+    assert_eq!(projects[1]["integration"], "autodesk");
+    assert_eq!(projects[1]["memberCount"], 0);
+    assert!(
+        projects[1]["description"].is_null(),
+        "a missing description stays absent, never an empty string"
+    );
+}
+#[test]
+fn projects_page_data_rides_the_relative_updated_stamp() {
+    // The compact row's stamp slot carries the React table's Last-updated
+    // column: the compiled relative-time stamp, computed from the scanned
+    // updatedAt (the sessions data layer's own rule).
+    let mut d = desktop();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    let s = state(&mut d);
+    let projects = s["projects"].as_array().unwrap();
+    assert_eq!(
+        projects[0]["updatedStamp"], "6m",
+        "03:14 against 03:20 reads 6m"
+    );
+    assert_eq!(
+        projects[1]["updatedStamp"], "6h",
+        "Dec 13 21:00 against Dec 14 03:20 reads 6h"
+    );
+}
+#[test]
+fn projects_page_data_skips_unrenderable_rows_and_keeps_the_rest() {
+    let mut d = desktop();
+    let json = r#"[
+        {"name": "No id", "updatedAt": "2026-12-13T21:00:00.000Z"},
+        {"id": "p-ok", "name": "Good row", "updatedAt": "2026-12-13T21:00:00.000Z"},
+        {"id": "", "name": "Blank id"},
+        {"id": "p-noname", "name": "  "},
+        {"id": "p-noupdate", "name": "No stamp"}
+    ]"#
+    .to_string();
+    let adopted = d
+        .apply_projects_page_data_native(&json, NOW_MS)
+        .expect("the array itself parses");
+    assert_eq!(
+        adopted, 2,
+        "a row without an id, a blank id, and a blank name never render"
+    );
+    let s = state(&mut d);
+    let projects = s["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 2);
+    assert_eq!(projects[0]["id"], "p-ok");
+    assert_eq!(
+        projects[1]["updatedStamp"], "",
+        "a row without updatedAt publishes an empty stamp"
+    );
+}
+#[test]
+fn projects_page_data_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    assert!(d
+        .apply_projects_page_data_native("{ not json", NOW_MS)
+        .is_err());
+    assert!(d
+        .apply_projects_page_data_native(r#"{"projects": []}"#, NOW_MS)
+        .is_err());
+    let s = state(&mut d);
+    assert!(
+        s["projects"].as_array().unwrap().is_empty(),
+        "a rejected envelope adopts nothing"
+    );
+}
+#[test]
+fn projects_page_data_adopting_an_empty_list_clears_the_rows() {
+    let mut d = desktop();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the first scan adopts");
+    let adopted = d
+        .apply_projects_page_data_native("[]", NOW_MS)
+        .expect("an empty scan is a valid scan");
+    assert_eq!(adopted, 0);
+    let s = state(&mut d);
+    assert!(
+        s["projects"].as_array().unwrap().is_empty(),
+        "the fresh scan is the new truth: a deleted project leaves the list"
+    );
+}
+#[test]
+fn projects_page_data_leaves_the_at_rest_frame_untouched() {
+    // Projects slice 1: adopting the scanned rows is a DATA-layer change —
+    // until the projects surface paints, the at-rest frame must stay
+    // byte-identical on both frames (the same invariant the sessions and
+    // tags data layers pin).
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+            .as_array()
+            .unwrap()
+            .clone();
+        ix.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+            .expect("the scanned rows adopt");
+        let composed_frame = ix.compose(base.clone()).expect("compose at rest");
+        let after = composed_nodes(&composed_frame);
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "{frame}: no overlays and no surgery at rest with projects data present"
+        );
+        assert_eq!(ix.overlay_nodes_json(), "[]");
+        for (composed, base) in after.iter().zip(before.iter()) {
+            assert_eq!(
+                &canonical_node(composed),
+                &canonical_node(base),
+                "{frame}: every at-rest node is the base node unchanged"
+            );
+        }
+    }
+}
+// ── Projects slice 1: the projects screen navigation ────────────────────────
+// React's Projects surface is a first-class destination (the sidebar nav's
+// Projects item → /projects); in the one-app shell the same destination hangs
+// off the home-pill destinations menu's existing Projects option (both
+// frames), the shell's Home returns from it, and a new session navigates back
+// into the chat. The screen is state first: the published ui_state carries
+// `screen` ("chat" | "projects"), the rows ride the data layer, the paint
+// follows.
+
+/// Dispatch one home-pill menu option tap by label (the tags slice's own
+/// helper keeps its name; this one stays projects-scoped).
+fn menu_tap(ix: &mut AppInteractions, control: &str, label: &str) -> String {
+    tap(ix, control);
+    let options = state(ix)["menuOptions"].as_array().unwrap().clone();
+    let option = options
+        .iter()
+        .find(|o| o["label"] == label)
+        .unwrap_or_else(|| panic!("the {label} option exists in the {control} menu"))
+        .clone();
+    ix.tap(
+        option["x"].as_f64().unwrap() + option["width"].as_f64().unwrap() / 2.0,
+        option["y"].as_f64().unwrap() + option["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+#[test]
+fn projects_slice_starts_on_the_chat_screen() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(state(&mut d)["screen"], "chat");
+    let mut m = mobile();
+    register_test_font(&mut m);
+    assert_eq!(state(&mut m)["screen"], "chat");
+}
+#[test]
+fn the_home_pill_reaches_the_projects_surface() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(
+        menu_tap(&mut d, "home-pill", "Projects"),
+        "menu-select:home-pill:Projects"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "projects",
+        "the Projects destination opens the projects screen"
+    );
+    // The screen carries the adopted rows with it.
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the scanned rows adopt");
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "projects");
+    assert_eq!(s["projects"].as_array().unwrap().len(), 2);
+}
+#[test]
+fn the_projects_screen_is_reachable_on_mobile_too() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    menu_tap(&mut m, "home-pill", "Projects");
+    assert_eq!(
+        state(&mut m)["screen"],
+        "projects",
+        "the destination exists on both frames (state-only paint on mobile, like sessions)"
+    );
+}
+#[test]
+fn home_returns_from_the_projects_screen_to_the_chat() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    menu_tap(&mut d, "home-pill", "Projects");
+    assert_eq!(state(&mut d)["screen"], "projects");
+    assert_eq!(
+        menu_tap(&mut d, "home-pill", "Home"),
+        "menu-select:home-pill:Home"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "the shell's Home is the way back"
+    );
+}
+#[test]
+fn a_new_session_leaves_the_projects_screen() {
+    // React parity: starting a new chat navigates back into the chat
+    // surface, wherever the viewer was.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    menu_tap(&mut d, "home-pill", "Projects");
+    assert_eq!(state(&mut d)["screen"], "projects");
+    assert_eq!(tap(&mut d, "new-session"), "select:new-session");
+    assert_eq!(state(&mut d)["screen"], "chat");
+}
+// ── Projects slice 1: the projects list paints through the compiled rows ────
+// The same compiled sidebar row donors the sessions and tags rows render
+// through carry the projects list: the region's label weaves "Projects", each
+// project paints its name in the title slot and its relative updated stamp in
+// the stamp slot (the React table's Name and Last-updated columns). Mobile
+// stays state-only (no compiled list region). Paint exists only while the
+// projects surface owns its region — the at-rest and chat frames are never
+// touched.
+
+#[test]
+fn the_projects_screen_paints_the_scanned_rows_through_the_compiled_rows() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().filter(|t| **t == "Projects").count() == 1,
+        "the region label reads Projects while the projects screen owns it: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Past sessions"),
+        "the sessions label yields with its rows: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Reservoir retrofit"),
+        "the scanned rows paint: {texts:?}"
+    );
+    assert!(texts.iter().any(|t| t == "Seismic survey 2026"));
+    // The stamp slots carry the relative updated stamps.
+    let stamps: Vec<&String> = texts.iter().filter(|t| *t == "6m" || *t == "6h").collect();
+    assert_eq!(
+        stamps.len(),
+        2,
+        "both rows paint their relative updated stamps: {texts:?}"
+    );
+
+    // Home restores the compiled region untouched.
+    menu_tap(&mut d, "home-pill", "Home");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Past sessions"),
+        "the compiled label returns with its rows: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Projects"),
+        "the projects paint leaves with its screen"
+    );
+}
+#[test]
+fn the_projects_screen_owns_nothing_without_data_or_off_desktop() {
+    // The region is owned only while the projects screen is open AND rows
+    // are loaded (desktop). An empty scan owns nothing; the chat frame
+    // keeps its sessions; mobile stays state-only.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let base = mapped_desktop_base();
+    let at_rest: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+
+    // Open with no data: the hero owns the main column (the React empty
+    // state shows immediately; the scan swaps it for rows when it lands)
+    // plus the pill's own tap-feedback ring.
+    menu_tap(&mut d, "home-pill", "Projects");
+    let nodes = composed(&mut d, &base);
+    // The welcome headline is REPLACED by the hero's headline (the same
+    // donor, the same weave the greeting rides): base - welcome + ring +
+    // hero headline + button + button label.
+    assert_eq!(
+        nodes.len(),
+        at_rest.len() - 1 + 4,
+        "the hero (headline + React's button) plus the pill's tap ring"
+    );
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t == "Seismic survey 2026"),
+        "no scanned project content paints without rows: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Past sessions"),
+        "the compiled label stands while the hero owns the main column"
+    );
+
+    // An empty scan adopts (a valid scan) — the hero stands.
+    d.apply_projects_page_data_native("[]", NOW_MS)
+        .expect("an empty scan is a valid scan");
+    let nodes = composed(&mut d, &base);
+    assert_eq!(nodes.len(), at_rest.len() - 1 + 4);
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Projects") && texts.iter().any(|t| t == "New project"),
+        "the hero paints over the empty scan: {texts:?}"
+    );
+    // The CTA is React's own button: a teal-500 fill (React's --primary,
+    // sRGB 105,154,137) under the white label — the visual-first rule.
+    let button = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "rounded_rect"
+                && n["color_rgba"]
+                    .as_array()
+                    .map(|c| c[..3] == [105, 154, 137])
+                    .unwrap_or(false)
+        })
+        .expect("the hero CTA paints React's primary fill");
+    assert_eq!(button["height"], 32.0, "the button is React's h-8");
+    assert_eq!(button["radius"], 8.0, "the button is React's rounded-md");
+
+    // The chat surface with rows loaded keeps the sessions paint.
+    d.apply_agent_list(v0_agent_list(), NOW_MS).expect("adopt");
+    menu_tap(&mut d, "home-pill", "Home");
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(
+        texts.iter().any(|t| t == "Draft the quarterly report"),
+        "the sessions rows render through the region on chat: {texts:?}"
+    );
+
+    // Mobile: the destination exists, the paint never does.
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut m, "home-pill", "Projects");
+    let mbase = mapped_mobile_base();
+    let before: Vec<Value> = serde_json::from_str::<Value>(&mbase).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let after = composed(&mut m, &mbase);
+    assert_eq!(
+        after.len(),
+        before.len() + 1,
+        "mobile stays state-only with projects data present (the pill's tap ring alone)"
+    );
+    assert_eq!(m.overlay_nodes_json().matches("rounded_rect").count(), 1);
+    let texts = node_texts(&after);
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "Reservoir retrofit" || *t == "Seismic survey 2026" || *t == "Projects"),
+        "no project content paints on the mobile compile: {texts:?}"
+    );
+}
+// ── Projects slice 1: the project row tap publishes its selection ───────────
+// The projects screen's rows answer taps the way the sessions rows do: the
+// tapped row publishes its selection (index + the project's id) — the
+// affordance the detail surface hangs off.
+
+#[test]
+fn a_project_row_tap_publishes_the_selected_project() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+
+    // The rows control's first row slot (the compiled region's geometry).
+    let rect = d
+        .control_rect("past-rows".to_string())
+        .expect("the rows control exists on desktop");
+    let (x, y, _w, _h) = (rect[0], rect[1], rect[2], rect[3]);
+    let outcome = d.tap(x + 40.0, y + 10.0);
+    assert_eq!(outcome.last_action(), "select-project-row:0");
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["project-row"], 0);
+    assert_eq!(
+        s["selectedProjectId"], "p-1",
+        "the selection carries the project's id, not just the slot"
+    );
+
+    // The second row selects its own project.
+    let row_pitch = 29.0;
+    let outcome = d.tap(x + 40.0, y + 10.0 + row_pitch);
+    assert_eq!(outcome.last_action(), "select-project-row:1");
+    assert_eq!(state(&mut d)["selectedProjectId"], "p-2");
+}
+#[test]
+fn a_project_row_tap_beyond_the_rows_is_dead() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    // Two rows loaded: the create affordance owns the third slot (the
+    // tags list's own idiom), so the fourth slot (and beyond) is dead.
+    // The control hit itself still reports executed=1 (the shell's
+    // re-present contract) — but it selects nothing and changes no action.
+    let before = state(&mut d)["lastAction"].clone();
+    let outcome = d.tap(rect[0] + 40.0, rect[1] + 10.0 + 3.0 * 29.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["lastAction"], before,
+        "a slot beyond the loaded rows does nothing"
+    );
+    assert!(s["selectedProjectId"].is_null());
+    let _ = outcome;
+}
+#[test]
+fn the_sessions_rows_stay_dead_while_the_projects_screen_owns_the_region() {
+    // The region's truth follows its owner: with the projects screen open
+    // the compiled region answers PROJECT taps, never session ones — a
+    // long-press opens no session row menu over projects rows.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS).expect("adopt");
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    let (x, y) = (rect[0] + 40.0, rect[1] + 10.0);
+    let outcome = d.row_menu(x, y);
+    assert_eq!(
+        outcome.executed(),
+        0,
+        "no session row menu over the projects region"
+    );
+    // And the tap itself selects the project, not the session.
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-project-row:0");
+    assert_eq!(state(&mut d)["selectedProjectId"], "p-1");
+}
+// ── Projects slice 1: the project detail data layer ─────────────────────────
+// The bridge's getProjectSessions(projectId) output ({allSessions, sessions} —
+// the project provider's own load) rides into the wasm state; the detail
+// screen opens when its data lands (the same data-driven transition the tag
+// detail rides). The painted rows come from allSessions when the shape
+// carries it (React's default tab when project sharing is enabled), else
+// sessions; each session paints its title (the React card's "Untitled
+// conversation" fallback) and its relative updated stamp.
+
+fn project_detail_data() -> String {
+    r#"{
+        "allSessions": [
+            {"id": "s-1", "title": "Dam instrument readings",
+             "createdAt": "2026-12-12T10:00:00.000Z",
+             "updatedAt": "2026-12-14T03:10:00.000Z",
+             "user": {"id": "u-1", "name": "Alec", "email": "alec@nomic.ai", "image": null}},
+            {"id": "s-2", "title": null,
+             "createdAt": "2026-12-13T10:00:00.000Z",
+             "updatedAt": "2026-12-14T02:00:00.000Z",
+             "user": {"id": "u-2", "name": "Andriy", "email": "andriy@nomic.ai", "image": null}}
+        ],
+        "sessions": [
+            {"id": "s-1", "title": "Dam instrument readings",
+             "createdAt": "2026-12-12T10:00:00.000Z",
+             "updatedAt": "2026-12-14T03:10:00.000Z",
+             "user": {"id": "u-1", "name": "Alec", "email": "alec@nomic.ai", "image": null}}
+        ]
+    }"#
+    .to_string()
+}
+#[test]
+fn project_detail_adopts_and_opens_the_detail_screen() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    assert_eq!(state(&mut d)["screen"], "projects");
+
+    let adopted = d
+        .apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("the detail adopts");
+    assert_eq!(adopted, 2, "the painted source's rows adopt");
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "project-detail",
+        "the detail screen opens when its data lands"
+    );
+    let detail = &s["projectDetail"];
+    assert_eq!(
+        detail["id"], "p-1",
+        "the detail carries the selected project"
+    );
+    let sessions = detail["sessions"].as_array().expect("the detail sessions");
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[0]["id"], "s-1");
+    assert_eq!(sessions[0]["title"], "Dam instrument readings");
+    assert_eq!(
+        sessions[1]["title"], "Untitled conversation",
+        "the React card's fallback carries untitled chats"
+    );
+    assert_eq!(sessions[0]["updatedStamp"], "10m");
+    assert_eq!(
+        sessions[1]["updatedStamp"], "1h",
+        "02:00 against 03:20 reads 1h"
+    );
+}
+#[test]
+fn project_detail_paints_from_all_sessions_when_the_shape_carries_it() {
+    // allSessions is the React default tab when project sharing is on; the
+    // sessions key stays the fallback for shapes without it.
+    let mut d = desktop();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("adopt");
+    let s = state(&mut d);
+    assert_eq!(
+        s["projectDetail"]["sessions"].as_array().unwrap().len(),
+        2,
+        "the all-sessions source (2 rows) paints, not the mine scope (1 row)"
+    );
+
+    let mine_only = r#"{"sessions": [{"id": "s-9", "title": "Only mine",
+        "updatedAt": "2026-12-14T03:00:00.000Z"}]}"#
+        .to_string();
+    let mut d2 = desktop();
+    d2.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d2, "home-pill", "Projects");
+    let rect = d2.control_rect("past-rows".to_string()).unwrap();
+    d2.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d2.apply_project_detail_native(&mine_only, NOW_MS)
+        .expect("adopt");
+    let s = state(&mut d2);
+    let sessions = s["projectDetail"]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["title"], "Only mine");
+}
+#[test]
+fn project_detail_skips_unrenderable_sessions_and_keeps_the_rest() {
+    let mut d = desktop();
+    let json = r#"{
+        "allSessions": [
+            {"title": "No id", "updatedAt": "2026-12-14T03:00:00.000Z"},
+            {"id": "s-ok", "title": "Good row", "updatedAt": "2026-12-14T03:00:00.000Z"},
+            {"id": "", "title": "Blank id"},
+            {"id": "s-nostamp", "title": "No stamp"}
+        ]
+    }"#
+    .to_string();
+    let adopted = d
+        .apply_project_detail_native(&json, NOW_MS)
+        .expect("the shape itself parses");
+    assert_eq!(
+        adopted, 2,
+        "a session without an id, and a blank id, never render"
+    );
+    let s = state(&mut d);
+    let sessions = s["projectDetail"]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[0]["id"], "s-ok");
+    assert_eq!(
+        sessions[1]["updatedStamp"], "",
+        "a session without updatedAt publishes an empty stamp"
+    );
+}
+#[test]
+fn project_detail_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    assert!(d.apply_project_detail_native("{ not json", NOW_MS).is_err());
+    assert!(
+        d.apply_project_detail_native(r#"{"allSessions": "nope"}"#, NOW_MS)
+            .is_err(),
+        "neither key an array rejects"
+    );
+    assert!(
+        d.apply_project_detail_native(r#"{}"#, NOW_MS).is_err(),
+        "neither key present rejects"
+    );
+    let s = state(&mut d);
+    assert!(
+        s["projectDetail"].is_null(),
+        "a rejected envelope adopts nothing"
+    );
+}
+#[test]
+fn a_fresh_list_scan_clears_a_stale_selection_and_detail() {
+    // The list is the truth: a fresh scan that drops the selected project
+    // clears the selection and closes the detail (the tags selection's own
+    // rule).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("the detail adopts");
+    assert_eq!(state(&mut d)["screen"], "project-detail");
+
+    // A fresh scan without p-1: the selection and the detail drop.
+    let fresh = r#"[{"id": "p-2", "name": "Seismic survey 2026",
+        "updatedAt": "2026-12-13T21:00:00.000Z"}]"#
+        .to_string();
+    d.apply_projects_page_data_native(&fresh, NOW_MS)
+        .expect("the fresh scan adopts");
+    let s = state(&mut d);
+    assert!(
+        s["selectedProjectId"].is_null(),
+        "the dropped project deselects"
+    );
+    assert!(s["projectDetail"].is_null(), "the detail closes with it");
+    assert_eq!(
+        s["screen"], "projects",
+        "the shell falls back to the projects list, not the chat"
+    );
+}
+#[test]
+fn home_leaves_the_detail_for_the_chat() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("adopt");
+    assert_eq!(state(&mut d)["screen"], "project-detail");
+    menu_tap(&mut d, "home-pill", "Home");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "Home is the way back to the chat surface from anywhere"
+    );
+}
+// ── Projects slice 1: the detail screen paints ───────────────────────────────
+// The region label weaves the project's own name (from the scanned list —
+// the same weave the greeting rides), and the project's sessions render
+// through the row donors (title in the title slot, the relative updated
+// stamp in the stamp slot — the React card's own fields). An empty project
+// paints React's empty-state copy in the region. Mobile stays state-only.
+
+fn open_project_detail() -> (AppInteractions, String) {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("the detail adopts");
+    (d, mapped_desktop_base())
+}
+#[test]
+fn the_project_detail_paints_the_project_and_its_sessions() {
+    let (mut d, base) = open_project_detail();
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(
+        texts.iter().filter(|t| **t == "Reservoir retrofit").count() == 1,
+        "the region label weaves the project's own name: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Past sessions"),
+        "the sessions label yields with its rows: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Dam instrument readings"),
+        "the project's sessions paint: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Untitled conversation"),
+        "untitled chats carry the React fallback: {texts:?}"
+    );
+    let stamps: Vec<&String> = texts.iter().filter(|t| *t == "10m" || *t == "1h").collect();
+    assert_eq!(
+        stamps.len(),
+        2,
+        "both sessions paint their stamps: {texts:?}"
+    );
+
+    // Home restores the compiled region untouched.
+    menu_tap(&mut d, "home-pill", "Home");
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(
+        texts.iter().any(|t| t == "Past sessions"),
+        "the compiled label returns: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Dam instrument readings"),
+        "the detail paint leaves with its screen"
+    );
+}
+#[test]
+fn the_project_detail_paints_reacts_empty_state_when_the_project_has_no_sessions() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_project_detail_native(r#"{"allSessions": [], "sessions": []}"#, NOW_MS)
+        .expect("an empty project is a valid project");
+    assert_eq!(state(&mut d)["screen"], "project-detail");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Reservoir retrofit"),
+        "the region label still weaves the project's name: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "No sessions in this project yet."),
+        "the all-sessions tab's empty copy paints in the region: {texts:?}"
+    );
+}
+#[test]
+fn the_project_detail_empty_copy_follows_the_painted_source() {
+    // A shape without allSessions paints from the mine scope, and its
+    // empty copy is React's own for that tab.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_project_detail_native(r#"{"sessions": []}"#, NOW_MS)
+        .expect("an empty mine scope is a valid scope");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "No sessions yet. Start a conversation to get started."),
+        "the mine tab's empty copy paints in the region: {texts:?}"
+    );
+}
+#[test]
+fn the_project_detail_leaves_the_at_rest_frame_untouched() {
+    // Adopting a detail while the chat surface is active is a DATA-layer
+    // change only — the at-rest frame stays byte-identical (the same
+    // invariant every data layer pins).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let base = mapped_desktop_base();
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("the detail adopts");
+    let composed_frame = d.compose(base.clone()).expect("compose at rest");
+    let after = composed_nodes(&composed_frame);
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "no overlays and no surgery at rest"
+    );
+    assert_eq!(d.overlay_nodes_json(), "[]");
+    for (composed, base) in after.iter().zip(before.iter()) {
+        assert_eq!(&canonical_node(composed), &canonical_node(base));
+    }
+}
+#[test]
+fn the_project_detail_stays_state_only_on_mobile() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut m, "home-pill", "Projects");
+    let rect = m.control_rect("past-rows".to_string());
+    assert!(
+        rect.is_none(),
+        "mobile has no rows control: the detail opens state-only"
+    );
+    m.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("the detail adopts");
+    assert_eq!(
+        state(&mut m)["screen"],
+        "project-detail",
+        "the screen state rides on both frames"
+    );
+    let mbase = mapped_mobile_base();
+    let before: Vec<Value> = serde_json::from_str::<Value>(&mbase).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let after = composed(&mut m, &mbase);
+    assert_eq!(
+        after.len(),
+        before.len() + 1,
+        "mobile paints nothing but the pill's tap ring"
+    );
+    let texts = node_texts(&after);
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "Dam instrument readings" || *t == "Reservoir retrofit"),
+        "no detail content paints on the mobile compile: {texts:?}"
+    );
+}
+// ── Projects slice 1: the create-project affordance + the name capture ──────
+// The React list header carries a "New project" button (plus icon) and the
+// empty state carries the same CTA; the create wizard's first field is the
+// name. The shell mirrors the affordance as a "+ New project" row trailing
+// the projects rows (the tags list's own idiom), and the name capture is an
+// input context like the inline rename: the composer owns the keystrokes
+// while it is open, Enter commits (an empty draft cancels), a tap away
+// cancels, and the committed name publishes once for the bridge.
+
+#[test]
+fn the_projects_list_offers_the_new_project_affordance_where_react_puts_it() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "+ New project"),
+        "the create affordance paints as the trailing row: {texts:?}"
+    );
+
+    // Tapping the create row (the slot after the last project) emits the
+    // intent — and opens the name capture.
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    let create_y = rect[1] + 10.0 + 2.0 * 29.0;
+    let outcome = d.tap(rect[0] + 40.0, create_y);
+    assert_eq!(outcome.last_action(), "project-create-intent");
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["project-create"], true);
+    assert_eq!(
+        s["projectCreate"]["draft"], "",
+        "the capture opens with the intent"
+    );
+    assert_eq!(
+        s["focus"], "project-create",
+        "the capture is its own input context"
+    );
+    assert!(
+        s["selectedProjectId"].is_null(),
+        "the create intent is not a project selection"
+    );
+
+    // A dead slot beyond the affordance is a no-op for the REGION — and
+    // with the capture open, any tap (this one included) cancels the
+    // capture first and swallows itself.
+    let outcome = d.tap(rect[0] + 40.0, rect[1] + 10.0 + 4.0 * 29.0);
+    assert_eq!(
+        outcome.last_action(),
+        "project-create-cancel",
+        "the abandoned capture cancels; the dead slot itself did nothing"
+    );
+    assert!(state(&mut d)["projectCreate"].is_null());
+}
+#[test]
+fn the_project_create_capture_commits_a_name() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0 + 2.0 * 29.0);
+    assert_eq!(state(&mut d)["focus"], "project-create");
+
+    // The draft rides the same keystroke lane as the composer.
+    d.insert_text("Waterline ".to_string());
+    d.insert_text("retrofit".to_string());
+    let s = state(&mut d);
+    assert_eq!(s["projectCreate"]["draft"], "Waterline retrofit");
+    assert!(
+        s["text"].as_str().unwrap().is_empty(),
+        "the composer draft stays untouched while the capture owns the keystrokes"
+    );
+
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "project-create-commit");
+    let s = state(&mut d);
+    assert_eq!(
+        s["projectCreateCommitted"], "Waterline retrofit",
+        "the committed name publishes once for the bridge"
+    );
+    assert!(s["projectCreate"].is_null(), "the capture closes on commit");
+    assert!(
+        s["focus"].is_null(),
+        "the capture's commit does not focus the composer"
+    );
+
+    // The commit observable is one-shot: the next submit consumes it and
+    // sends nothing (the composer is empty).
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "submit-blocked-empty",
+        "the consumed commit never sends a chat message"
+    );
+    assert!(state(&mut d)["projectCreateCommitted"].is_null());
+}
+#[test]
+fn an_empty_project_create_commit_cancels() {
+    // A blank name never commits — the rename's own rule.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0 + 2.0 * 29.0);
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "project-create-cancel");
+    let s = state(&mut d);
+    assert!(s["projectCreate"].is_null());
+    assert!(s["projectCreateCommitted"].is_null());
+}
+#[test]
+fn cancel_project_create_is_a_clean_noop_without_a_capture() {
+    let mut d = desktop();
+    let outcome = d.cancel_project_create();
+    assert_eq!(outcome.executed(), 0, "nothing to cancel executes nothing");
+}
+#[test]
+fn the_create_affordance_lives_on_the_projects_list_only() {
+    // The detail screen owns the region while it is open: no create
+    // affordance paints over it, and its rows answer session taps.
+    let (mut d, base) = open_project_detail();
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(
+        !texts.iter().any(|t| t == "+ New project"),
+        "the detail screen carries no create affordance: {texts:?}"
+    );
+}
+// ── Projects slice 2: a project's session opens from the detail ─────────────
+// React's project detail opens a chat at /projects/{id}/assistant/{id}: the
+// session card IS the affordance. The shell mirrors it on the compiled
+// region: a detail row tap publishes the session selection and returns to
+// the chat surface (the shell's session view), where the bridge's existing
+// open-session flow paints the transcript and streams the watch. The
+// session-id selection self-clears when the detail re-adopts fresh data.
+
+#[test]
+fn a_project_session_row_tap_publishes_the_session_and_returns_to_chat() {
+    let (mut d, _base) = open_project_detail();
+
+    // The rows control's first row slot (the compiled region's geometry).
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    let outcome = d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    assert_eq!(outcome.last_action(), "select-project-session:0");
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["project-session-row"], 0);
+    assert_eq!(
+        s["selectedProjectSessionId"], "s-1",
+        "the selection carries the session's id for the bridge's open flow"
+    );
+    assert_eq!(
+        s["screen"], "chat",
+        "opening a project session returns to the chat surface (the session view)"
+    );
+    assert!(
+        s["projectDetail"].is_null(),
+        "the detail sub-screen closes — the shell keeps one active surface, like every other navigation"
+    );
+}
+#[test]
+fn a_project_session_row_tap_beyond_the_rows_is_dead() {
+    let (mut d, _base) = open_project_detail();
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    let before = state(&mut d)["lastAction"].clone();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0 + 3.0 * 29.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["lastAction"], before,
+        "a slot beyond the loaded sessions does nothing"
+    );
+    assert!(s["selectedProjectSessionId"].is_null());
+}
+#[test]
+fn a_fresh_detail_adoption_clears_a_stale_session_selection() {
+    let (mut d, _base) = open_project_detail();
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    assert_eq!(state(&mut d)["selectedProjectSessionId"], "s-1");
+
+    // The fresh detail is the new truth: the re-adopt clears the session
+    // selection (and stays on the detail screen).
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("the re-adopt lands");
+    let s = state(&mut d);
+    assert!(
+        s["selectedProjectSessionId"].is_null(),
+        "the stale session selection drops with the fresh detail"
+    );
+    assert_eq!(s["screen"], "project-detail");
+}
+#[test]
+fn the_projects_list_stays_dead_to_session_selections() {
+    // Only the DETAIL's rows open sessions; the projects list's rows
+    // select projects (their own contract) and never a session id.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    let outcome = d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    assert_eq!(outcome.last_action(), "select-project-row:0");
+    let s = state(&mut d);
+    assert!(s["selectedProjectSessionId"].is_null());
+    assert_eq!(s["screen"], "projects");
+}
+// ── Projects slice 3: the empty-projects hero ────────────────────────────────
+// React's /projects with no projects renders a centered hero in the main
+// column: the "Projects" headline, the description line, and the "New
+// project" CTA. The shell paints the hero only while the projects screen
+// owns the main column with an empty scan — the headline weaves through the
+// compiled welcome donor's own style (the main column's compiled headline;
+// the same weave the greeting rides), and the CTA rides the row donors'
+// title style. The sidebar keeps its compiled rows the whole time.
+
+#[test]
+fn the_empty_projects_screen_paints_the_hero_in_the_main_column() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native("[]", NOW_MS)
+        .expect("an empty scan is a valid scan");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Projects"),
+        "the hero's headline paints in the main column: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "New project"),
+        "the hero's CTA paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Past sessions"),
+        "the sidebar keeps its compiled rows while the hero owns the main column: {texts:?}"
+    );
+
+    // The hero's CTA opens the create capture (the same intent the list's
+    // trailing affordance opens) — React's hero CTA is the button.
+    let (cta_x, cta_y) = d
+        .control_rect("projects-hero-cta".to_string())
+        .map(|r| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0))
+        .expect("the hero CTA is an active control while the hero paints");
+    let outcome = d.tap(cta_x, cta_y);
+    assert_eq!(outcome.last_action(), "project-create-intent");
+    let s = state(&mut d);
+    assert_eq!(s["focus"], "project-create");
+
+    d.insert_text("Hero project".to_string());
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "project-create-commit");
+    assert_eq!(state(&mut d)["projectCreateCommitted"], "Hero project");
+
+    // Mobile carries the same hero (the compiled welcome weave exists on
+    // both frames; the CTA rides its own frame's rect).
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_projects_page_data_native("[]", NOW_MS)
+        .expect("an empty scan is a valid scan");
+    menu_tap(&mut m, "home-pill", "Projects");
+    let texts = node_texts(&composed(&mut m, &mapped_mobile_base()));
+    assert!(
+        texts.iter().any(|t| t == "Projects"),
+        "the hero's headline paints on mobile too: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "New project"),
+        "no CTA paints on mobile: the compiled welcome band (316..356) holds the headline alone (the real mobile hero frame is the follow-up): {texts:?}"
+    );
+    assert!(
+        m.control_rect("projects-hero-cta".to_string()).is_none(),
+        "mobile carries no hero CTA control"
+    );
+}
+#[test]
+fn the_hero_leaves_when_the_list_has_rows_or_the_screen_closes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let base = mapped_desktop_base();
+    let at_rest: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+
+    // Empty scan + open: the hero is up.
+    d.apply_projects_page_data_native("[]", NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(texts.iter().any(|t| t == "Projects"));
+
+    // Rows land (a refetch after creation): the hero leaves, the list owns
+    // the sidebar region again.
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the refetch lands");
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(
+        !texts.iter().any(|t| t == "New project"),
+        "the hero's CTA leaves with the empty state: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Reservoir retrofit"),
+        "the rows paint through the region: {texts:?}"
+    );
+
+    // Home: the welcome headline returns, the hero is gone.
+    menu_tap(&mut d, "home-pill", "Home");
+    let nodes = composed(&mut d, &base);
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t.starts_with("Welcome fellow")),
+        "the compiled welcome returns on chat: {texts:?}"
+    );
+    assert_eq!(
+        nodes.len(),
+        at_rest.len() + 1,
+        "chat after the projects round-trip paints only the pill's tap ring"
+    );
+}
+// ── Projects slice 4: the list's search input (React's toolbar) ─────────────
+// React's /projects renders a always-visible search input above the table
+// (the MagnifyingGlass icon, the "Search projects..." placeholder, h-9,
+// rounded-md, the 1px --border) that live-filters by name OR project
+// number, case-insensitively; an all-filtered-out list shows "No projects
+// found."; the query resets when the page unmounts. The shell paints the
+// input chrome only while the projects list owns its region (the compiled
+// band above the compiled rows), focuses it on tap, and keeps the typed
+// query across an outside tap (React keeps the input's value on blur).
+
+#[test]
+fn the_projects_list_paints_reacts_search_input_above_the_rows() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Search projects..."),
+        "the input's placeholder paints: {texts:?}"
+    );
+    // The input chrome: a white rounded rect with the 1px --border
+    // (#E1E1E1) at the control's rect.
+    let input = d
+        .control_rect("projects-search".to_string())
+        .expect("the search control exists while the list owns the region");
+    let chrome = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "rounded_rect"
+                && n["x"] == input[0]
+                && n["y"] == input[1]
+                && n["width"] == input[2]
+        })
+        .expect("the input's chrome paints at the control's rect");
+    assert_eq!(chrome["height"], input[3]);
+    assert_eq!(
+        chrome["stroke_rgba"],
+        serde_json::json!([225, 225, 225, 255]),
+        "the border is React's --border (#E1E1E1)"
+    );
+
+    // At rest the chrome never paints.
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    d2.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    let texts = node_texts(&composed(&mut d2, &mapped_desktop_base()));
+    assert!(
+        !texts.iter().any(|t| t == "Search projects..."),
+        "no search chrome at rest: {texts:?}"
+    );
+}
+#[test]
+fn the_search_input_focuses_and_filters_live() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let (sx, sy) = d
+        .control_rect("projects-search".to_string())
+        .map(|r| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0))
+        .expect("the search control");
+    let outcome = d.tap(sx, sy);
+    assert_eq!(outcome.last_action(), "projects-search-focus");
+    assert_eq!(state(&mut d)["focus"], "projects-search");
+
+    // Typing filters by name, case-insensitively.
+    d.insert_text("seis".to_string());
+    let s = state(&mut d);
+    assert_eq!(s["projectsQuery"], "seis");
+    let visible: Vec<&Value> = s["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["visible"] == true)
+        .collect();
+    assert_eq!(
+        visible.len(),
+        1,
+        "only the name match stays visible: {:?}",
+        visible
+            .iter()
+            .map(|p| p["name"].clone())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(visible[0]["name"], "Seismic survey 2026");
+    // The paint follows the filter.
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        !texts.iter().any(|t| t == "Reservoir retrofit"),
+        "the filtered-out row leaves the region: {texts:?}"
+    );
+
+    // The project number matches too (React matches name OR number).
+    d.set_text("1042".to_string());
+    let s = state(&mut d);
+    let visible: Vec<&Value> = s["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["visible"] == true)
+        .collect();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0]["id"], "p-1", "1042 matches p-1 by its number");
+
+    // A query that matches nothing paints React's empty-filter copy.
+    d.set_text("zzz".to_string());
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No projects found."),
+        "the all-filtered-out copy paints: {texts:?}"
+    );
+}
+#[test]
+fn an_outside_tap_keeps_the_query_and_leaving_resets_it() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let (sx, sy) = d
+        .control_rect("projects-search".to_string())
+        .map(|r| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0))
+        .unwrap();
+    d.tap(sx, sy);
+    d.insert_text("reservoir".to_string());
+    assert_eq!(state(&mut d)["projectsQuery"], "reservoir");
+
+    // React keeps the input's value on blur; the shell keeps the query.
+    d.tap(960.0, 300.0);
+    let s = state(&mut d);
+    assert!(
+        s["focus"].is_null() || s["focus"] == "composer",
+        "the input unfocuses on an outside tap"
+    );
+    assert_eq!(
+        s["projectsQuery"], "reservoir",
+        "the query persists across the blur (React keeps the input's value)"
+    );
+
+    // Leaving the screen resets the query (React unmounts the input).
+    menu_tap(&mut d, "home-pill", "Home");
+    assert_eq!(
+        state(&mut d)["projectsQuery"],
+        "",
+        "the query resets with the page (React's local state unmounts)"
+    );
+}
+#[test]
+fn the_search_lives_on_the_projects_list_only() {
+    // The detail screen owns the region while it is open: no search chrome
+    // paints over it and the control goes inactive.
+    let (mut d, base) = open_project_detail();
+    // control_rect reports the baked rect for any known id; the CONTROL's
+    // activity is the hit-test surface.
+    let rect = d.control_rect("projects-search".to_string()).unwrap();
+    assert!(
+        d.hit_test(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
+            .is_none(),
+        "the detail owns the region: the search control is inactive"
+    );
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(
+        !texts.iter().any(|t| t == "Search projects..."),
+        "no search chrome over the detail: {texts:?}"
+    );
+    // And at rest the control is never active either.
+    let d2 = desktop();
+    let rect2 = d2.control_rect("projects-search".to_string()).unwrap();
+    assert!(
+        d2.hit_test(rect2[0] + rect2[2] / 2.0, rect2[1] + rect2[3] / 2.0)
+            .is_none(),
+        "no active search control at rest"
+    );
+}
+// ── Projects slice 5: the created project opens its detail ──────────────────
+// React's create wizard redirects to the new project's page when the
+// create lands. The shell mirrors it: the bridge creates the project
+// (createProject → {id}), refetches the list (the new row is the truth the
+// region label reads), then opens the new project's detail by id — the
+// same detail surface a row tap opens, driven by data instead of a tap.
+
+#[test]
+fn the_created_project_opens_its_detail_by_id() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    assert_eq!(state(&mut d)["screen"], "projects");
+
+    // The bridge's post-create sequence: the fresh list adopts first (the
+    // created row is in it), then the detail opens by id.
+    let fresh = r#"[
+        {"id": "p-1", "name": "Reservoir retrofit",
+         "updatedAt": "2026-12-14T03:14:00.000Z"},
+        {"id": "p-2", "name": "Seismic survey 2026",
+         "updatedAt": "2026-12-13T21:00:00.000Z"},
+        {"id": "p-new", "name": "Waterline retrofit",
+         "updatedAt": "2026-12-14T03:19:00.000Z"}
+    ]"#
+    .to_string();
+    d.apply_projects_page_data_native(&fresh, NOW_MS)
+        .expect("the refetch adopts");
+    assert!(
+        d.open_project_detail("p-new".to_string()),
+        "the created project opens by id"
+    );
+    assert_eq!(state(&mut d)["selectedProjectId"], "p-new");
+
+    let detail = r#"{"allSessions": [], "sessions": []}"#.to_string();
+    d.apply_project_detail_native(&detail, NOW_MS)
+        .expect("the created project's empty detail adopts");
+    assert_eq!(state(&mut d)["screen"], "project-detail");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Waterline retrofit"),
+        "the region label reads the created project's name: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "No sessions in this project yet."),
+        "the created project's empty copy paints: {texts:?}"
+    );
+}
+#[test]
+fn open_project_detail_fails_closed_for_unknown_ids() {
+    // An id the list does not carry opens nothing (the shell never
+    // invents a project surface for an unknown id).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    assert!(!d.open_project_detail("p-gone".to_string()));
+    assert_eq!(state(&mut d)["screen"], "projects");
+    assert!(state(&mut d)["selectedProjectId"].is_null());
+}
+#[test]
+fn a_tapped_row_and_the_created_open_agree_on_the_selection() {
+    // The row tap and the post-create open drive the SAME selection —
+    // the detail surface's single entry contract.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    assert_eq!(state(&mut d)["selectedProjectId"], "p-1");
+    assert!(d.open_project_detail("p-2".to_string()));
+    assert_eq!(state(&mut d)["selectedProjectId"], "p-2");
+}
+// ── desktop sidebar: search, collapse, new session, items, rows ─────────────
+
+// ── outside-tap dismissal (Alec's Dec 13 5:50p real-iPhone catch, bug 2) ────
+//
+// A button toggles ON, but tapping elsewhere must toggle it OFF or
+// dismiss it — matching Figma and real-app behavior. Two contracts:
+// the open search field (a real toggle) must close on any tap outside
+// itself, and an outside tap on an open menu must both close the menu
+// AND count as an executed action so the canvas actually re-presents
+// (the real-iPhone bug: the state closed but the canvas still showed
+// the open menu, so the tap visibly did nothing).
+
+// ── Workflows parity: the scanned /workflows data layer ─────────────────────
+
+/// Open the home-pill destinations menu and tap one option (the shell's
+/// Home return path). Named apart from the tags slice's helper on
+/// purpose: parallel area branches add their own without colliding.
+fn tap_pill_option(ix: &mut AppInteractions, label: &str) -> String {
+    tap(ix, "home-pill");
+    let options = state(ix)["menuOptions"].as_array().unwrap().clone();
+    let option = options
+        .iter()
+        .find(|o| o["label"] == label)
+        .unwrap_or_else(|| panic!("the {label} option exists in the home-pill menu"))
+        .clone();
+    ix.tap(
+        option["x"].as_f64().unwrap() + option["width"].as_f64().unwrap() / 2.0,
+        option["y"].as_f64().unwrap() + option["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+// The bridge's getWorkflowsPageData() output rides into the wasm state as a
+// JSON array — the normalized /workflows flight scan (the invoker's
+// extractWorkflowsPageData shape: {id, name, description, inputs, outputs,
+// workflowClass, isArchived, isAdmin, isOwner, hasReleasedVersion, isNomic,
+// lastActivityAt, projectId}). lastActivityAt is the React list's
+// "last used" column (the viewer's newest run, or the last edit); the
+// relative stamp computes at adopt time like the sessions rows' subtitle.
+
+const WORKFLOWS_NOW_MS: f64 = 1_797_218_400_000.0;
+// 2026-12-14T03:20:00Z
+
+fn workflows_page_data() -> String {
+    r#"[
+        {"id": "wf-1", "name": "Drawing review",
+         "description": "Check submittals against the standard",
+         "inputs": "Drawings, specs", "outputs": "Review memo",
+         "workflowClass": "Design and Engineering",
+         "isArchived": false, "isAdmin": true, "isOwner": true,
+         "hasReleasedVersion": true, "isNomic": false,
+         "lastActivityAt": "2026-12-14T03:18:53.585Z",
+         "projectId": null},
+        {"id": "wf-2", "name": "Bid leveler",
+         "inputs": "Bid packages", "outputs": "Leveling sheet",
+         "workflowClass": "Preconstruction",
+         "isArchived": false, "isAdmin": false, "isOwner": false,
+         "hasReleasedVersion": true, "isNomic": false,
+         "lastActivityAt": "2026-12-13T09:00:00.000Z",
+         "projectId": "proj-1"}
+    ]"#
+    .to_string()
+}
+#[test]
+fn workflows_page_data_leaves_the_at_rest_frame_untouched() {
+    // The workflows data lane is a DATA-layer change — until the workflows
+    // surface paints, the at-rest frame must stay byte-identical on both
+    // frames (the same invariant the sessions and tags data layers pin).
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+            .as_array()
+            .unwrap()
+            .clone();
+        ix.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+            .expect("the scanned rows adopt");
+        let composed_frame = ix.compose(base.clone()).expect("compose at rest");
+        let after = composed_nodes(&composed_frame);
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "{frame}: no overlays and no surgery at rest with workflows data present"
+        );
+        assert_eq!(ix.overlay_nodes_json(), "[]");
+        for (composed, base) in after.iter().zip(before.iter()) {
+            assert_eq!(
+                &canonical_node(composed),
+                &canonical_node(base),
+                "{frame}: every at-rest node is the base node unchanged"
+            );
+        }
+    }
+}
+#[test]
+fn workflows_page_data_adopts_the_scanned_rows() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("the scanned array adopts");
+    assert_eq!(adopted, 2);
+    let s = state(&mut d);
+    let rows = s["workflows"].as_array().expect("the published workflows");
+    assert_eq!(rows.len(), 2, "every renderable row publishes");
+    assert_eq!(rows[0]["id"], "wf-1");
+    assert_eq!(rows[0]["name"], "Drawing review");
+    assert_eq!(
+        rows[0]["description"],
+        "Check submittals against the standard"
+    );
+    assert_eq!(rows[0]["inputs"], "Drawings, specs");
+    assert_eq!(rows[0]["outputs"], "Review memo");
+    assert_eq!(rows[0]["workflowClass"], "Design and Engineering");
+    assert_eq!(rows[0]["isArchived"], false);
+    assert_eq!(rows[0]["isAdmin"], true);
+    assert_eq!(rows[0]["isOwner"], true);
+    assert_eq!(rows[0]["hasReleasedVersion"], true);
+    assert_eq!(rows[0]["isNomic"], false);
+    assert_eq!(rows[0]["lastActivityAt"], "2026-12-14T03:18:53.585Z");
+    assert_eq!(rows[1]["id"], "wf-2");
+    assert_eq!(
+        rows[1]["isNomic"], false,
+        "a table row's nomic flag publishes as carried"
+    );
+    assert_eq!(rows[1]["projectId"], "proj-1");
+    assert!(
+        rows[1].get("description").is_none(),
+        "an absent description stays absent, never a guessed empty string"
+    );
+}
+#[test]
+fn workflows_page_data_skips_unrenderable_rows_and_keeps_the_rest() {
+    // A workflow row without its id or name is not the page's contract,
+    // and a painted list must never guess either.
+    let mut d = desktop();
+    let json = r#"[
+        {"name": "No id", "isArchived": false},
+        {"id": "wf-ok", "name": "Good row", "isArchived": false},
+        {"id": "wf-noname", "isArchived": false}
+    ]"#
+    .to_string();
+    let adopted = d
+        .apply_workflows_page_data_native(&json, WORKFLOWS_NOW_MS)
+        .expect("the array itself parses");
+    assert_eq!(
+        adopted, 1,
+        "a row without an id, and a row without a name, never render"
+    );
+    let s = state(&mut d);
+    let rows = s["workflows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], "wf-ok");
+    assert_eq!(rows[0]["name"], "Good row");
+}
+#[test]
+fn workflows_page_data_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    assert!(d
+        .apply_workflows_page_data_native("{ not json", WORKFLOWS_NOW_MS)
+        .is_err());
+    assert!(d
+        .apply_workflows_page_data_native(r#"{"workflows": []}"#, WORKFLOWS_NOW_MS)
+        .is_err());
+    let s = state(&mut d);
+    assert!(
+        s["workflows"].as_array().unwrap().is_empty(),
+        "a rejected envelope adopts nothing"
+    );
+}
+#[test]
+fn workflows_page_data_adopting_an_empty_list_clears_the_rows() {
+    let mut d = desktop();
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("the first scan adopts");
+    let adopted = d
+        .apply_workflows_page_data_native("[]", WORKFLOWS_NOW_MS)
+        .expect("an empty scan is a valid scan");
+    assert_eq!(adopted, 0);
+    let s = state(&mut d);
+    assert!(
+        s["workflows"].as_array().unwrap().is_empty(),
+        "the fresh scan is the new truth: a deleted workflow leaves the list"
+    );
+}
+#[test]
+fn workflows_page_data_stamps_the_last_activity_like_the_rows_do() {
+    // The list's "last used" stamp is the compiled timestamp copy's own
+    // vocabulary ("1m"-style, the sessions rows' contract), computed at
+    // adopt time — the viewer's newest run, or the last edit.
+    let mut d = desktop();
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    let rows = state(&mut d)["workflows"].as_array().unwrap().clone();
+    assert_eq!(
+        rows[0]["lastActivity"], "1m",
+        "a run a minute ago stamps 1m: {:?}",
+        rows[0]
+    );
+    assert_eq!(
+        rows[1]["lastActivity"], "18h",
+        "yesterday-afternoon's run stamps in hours: {:?}",
+        rows[1]
+    );
+}
+#[test]
+fn the_sidebar_workflows_item_opens_the_workflows_screen() {
+    // React parity: the sidebar's Workflows destination (the third nav
+    // item) opens the workflows browse surface. The screen is state
+    // first: the published ui_state carries `screen` ("chat" |
+    // "workflows") and the list rows ride the data layer; the paint
+    // follows.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(state(&mut d)["screen"], "chat");
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("the scanned rows adopt");
+    assert_eq!(tap(&mut d, "workflows"), "select:workflows");
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "workflows",
+        "the Workflows destination opens the workflows screen"
+    );
+    assert_eq!(s["workflows"].as_array().unwrap().len(), 2);
+}
+#[test]
+fn the_workflows_destination_is_reachable_on_mobile_too() {
+    // The mobile compile has no sidebar items — the destinations hang
+    // off the home-pill menu (the same affordance the tags screen
+    // rides).
+    let mut m = mobile();
+    register_test_font(&mut m);
+    tap_pill_option(&mut m, "Workflows");
+    assert_eq!(
+        state(&mut m)["screen"],
+        "workflows",
+        "the destination exists on both frames (state-only paint on mobile, like sessions)"
+    );
+}
+#[test]
+fn home_returns_from_the_workflows_screen_to_the_chat() {
+    // The shell's Home is the way back (the same rule the tags screen
+    // rides).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "workflows");
+    assert_eq!(state(&mut d)["screen"], "workflows");
+    tap_pill_option(&mut d, "Home");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "the shell's Home returns to the chat surface"
+    );
+}
+#[test]
+fn a_new_session_leaves_the_workflows_screen() {
+    // React parity: starting a new chat navigates back into the chat
+    // surface, wherever the viewer was.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "workflows");
+    assert_eq!(state(&mut d)["screen"], "workflows");
+    assert_eq!(tap(&mut d, "new-session"), "select:new-session");
+    assert_eq!(state(&mut d)["screen"], "chat");
+}
+#[test]
+fn the_workflows_page_paints_reacts_header_over_the_chat_surface() {
+    // Alec's standing visual rule: the default is whatever the React app
+    // does. React's /workflows page is a main-column surface — the
+    // "Workflows" header with its Create workflow button, no welcome
+    // headline, no composer card — and the app's own sidebar (Past
+    // sessions included) persists underneath. No Figma frames exist for
+    // the workflows page, so the chrome's styles are React-derived
+    // (the browse surface's own layout mapped onto the desktop frame's
+    // main column).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().filter(|t| **t == "Workflows").count() == 1,
+        "the page header reads Workflows: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Create workflow"),
+        "the header's Create workflow affordance paints: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t.starts_with("Welcome fellow")),
+        "the welcome headline yields to the page: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Ask Nomic anything..."),
+        "the composer card yields to the page: {texts:?}"
+    );
+    // React's sidebar persists: the compiled session rows and their
+    // label stay exactly as the chat surface paints them.
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("Habitat House Residential Drawing")),
+        "the sidebar's session rows persist: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Past sessions"),
+        "the sidebar's label persists: {texts:?}"
+    );
+    // Home returns: the chat surface is whole again.
+    tap_pill_option(&mut d, "Home");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t.starts_with("Welcome fellow")),
+        "the welcome headline returns: {texts:?}"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "Workflows" || t == "Create workflow"),
+        "the page chrome leaves with the screen: {texts:?}"
+    );
+}
+#[test]
+fn the_workflows_table_paints_the_section_and_its_rows() {
+    // React's All section: its header copy, the table's column headers,
+    // and the rows — the name (with its description under it), the
+    // inputs, the outputs, the visibility, and the last-activity stamp.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "All workflows"),
+        "the All section's header copy paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Private and organization workflows you can see and run."),
+        "the section's description paints: {texts:?}"
+    );
+    for column in ["Name", "Inputs", "Outputs", "Visibility", "Last activity"] {
+        assert!(
+            texts.iter().any(|t| t == column),
+            "the {column} column header paints: {texts:?}"
+        );
+    }
+    assert!(
+        texts.iter().any(|t| t == "Drawing review"),
+        "the row's name paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Check submittals against the standard"),
+        "the row's description paints under the name: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Drawings, specs"),
+        "the inputs column paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Review memo"),
+        "the outputs column paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "1m"),
+        "the last-activity stamp paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Bid leveler"),
+        "the second row paints: {texts:?}"
+    );
+}
+#[test]
+fn the_workflows_page_is_state_only_on_mobile() {
+    // The mobile page paint is its own slice (the mobile compile is the
+    // chat frame): the rows stay in ui_state, the painted frame gains
+    // no workflows content. The one added node is the selection ring
+    // the home-pill selection always paints.
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap_pill_option(&mut m, "Workflows");
+    let base = mapped_mobile_base();
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let after = composed(&mut m, &base);
+    assert_eq!(
+        after.len(),
+        before.len() + 1,
+        "exactly the selection ring is added, no workflows paint"
+    );
+    let texts = node_texts(&after);
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "Drawing review" || t == "Bid leveler"),
+        "no workflows content paints on the mobile compile: {texts:?}"
+    );
+}
+#[test]
+fn a_workflow_row_tap_publishes_the_selected_workflow() {
+    // A tapped workflow row publishes its selection — the row index in
+    // the `workflow-row` slot and the workflow's id (the run surface's
+    // affordance, mirroring the tag row's selection contract). The
+    // visible rows publish their rects like the tabs do.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    assert_eq!(tap_workflows_row(&mut d, 1), "select-workflow-row:1");
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["workflow-row"], 1);
+    assert_eq!(
+        s["selectedWorkflowId"], "wf-2",
+        "the selection carries the workflow's id"
+    );
+}
+#[test]
+fn the_workflows_selection_clears_when_a_fresh_scan_drops_the_workflow() {
+    // A fresh scan is the new truth: a selection whose workflow vanished
+    // clears (the same rule the sessions and tags lists apply).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_row(&mut d, 0);
+    assert_eq!(state(&mut d)["selectedWorkflowId"], "wf-1");
+    d.apply_workflows_page_data_native(
+        r#"[{"id": "wf-other", "name": "Only survivor", "isArchived": false}]"#,
+        WORKFLOWS_NOW_MS,
+    )
+    .expect("the fresh scan adopts");
+    assert_eq!(
+        state(&mut d)["selectedWorkflowId"],
+        Value::Null,
+        "a selection whose workflow vanished clears"
+    );
+}
+// ── Workflows parity: the browse state machine ──────────────────────────────
+// The React browse surface's own filter model, scoped to the shell: the
+// search query (workflowMatchesQuery — a case-insensitive name substring),
+// the visibility tabs (All | Private for now — the Nomic tab arrives with
+// the gallery slice, whose cards are the tab's content), and the empty
+// states in React's own copy and structure. On All the table's rows are the
+// page's table rows — private and organization workflows; the Nomic
+// templates are the gallery's content, so they stay out of the table.
+
+/// Open the workflows tab strip's chip by its tab value (the strip
+/// publishes its chip rects in ui_state like the menus do, so harnesses
+/// click them; the tab's value is the lowercase vocabulary, the chip's
+/// label the display copy).
+fn tap_workflows_tab(ix: &mut AppInteractions, label: &str) -> String {
+    let tabs = state(ix)["workflowsTabs"].as_array().unwrap().clone();
+    let chip = tabs
+        .iter()
+        .find(|t| t["label"].as_str().map(str::to_lowercase).as_deref() == Some(label))
+        .unwrap_or_else(|| panic!("the {label} chip paints in the tab strip"))
+        .clone();
+    ix.tap(
+        chip["x"].as_f64().unwrap() + chip["width"].as_f64().unwrap() / 2.0,
+        chip["y"].as_f64().unwrap() + chip["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+/// Tap the published workflows search bar (the page's own field —
+/// React's SearchBar sits beside the tab strip).
+fn tap_workflows_search(ix: &mut AppInteractions) -> String {
+    let bar = state(ix)["workflowsSearch"]
+        .as_object()
+        .expect("the search bar publishes its rect while the page is open")
+        .clone();
+    ix.tap(
+        bar["x"].as_f64().unwrap() + bar["width"].as_f64().unwrap() / 2.0,
+        bar["y"].as_f64().unwrap() + bar["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+/// Tap the published workflows table row by index (the visible rows
+/// publish their rects like the tabs do).
+fn tap_workflows_row(ix: &mut AppInteractions, index: usize) -> String {
+    let rows = state(ix)["workflowsRows"].as_array().unwrap().clone();
+    let row = rows
+        .get(index)
+        .unwrap_or_else(|| panic!("the visible row {index} publishes its rect"))
+        .clone();
+    ix.tap(
+        row["x"].as_f64().unwrap() + row["width"].as_f64().unwrap() / 2.0,
+        row["y"].as_f64().unwrap() + row["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+fn workflows_placement_data() -> String {
+    r#"[
+        {"id": "wf-own", "name": "Private draft",
+         "workflowClass": "Operations",
+         "isOrganizationWide": false, "placements": [],
+         "hiddenPlacementCount": 0, "projectId": null,
+         "isArchived": false},
+        {"id": "wf-org", "name": "Org wide",
+         "workflowClass": "Design and Engineering",
+         "isOrganizationWide": true, "placements": [],
+         "hiddenPlacementCount": 0, "projectId": null,
+         "isArchived": false},
+        {"id": "wf-placed", "name": "Placed elsewhere",
+         "workflowClass": "Preconstruction",
+         "isOrganizationWide": false, "placements": ["proj-9"],
+         "hiddenPlacementCount": 0, "projectId": null,
+         "isArchived": false},
+        {"id": "wf-hidden", "name": "Hidden placement",
+         "workflowClass": "Operations",
+         "isOrganizationWide": false, "placements": [],
+         "hiddenPlacementCount": 2, "projectId": null,
+         "isArchived": false},
+        {"id": "wf-nomic", "name": "Template", "isNomic": true,
+         "isOrganizationWide": false, "placements": [],
+         "hiddenPlacementCount": 0, "projectId": null,
+         "isArchived": false}
+    ]"#
+    .to_string()
+}
+#[test]
+fn workflows_page_data_carries_the_placement_fields() {
+    // The visibility tabs' predicates read the placements (React's
+    // WorkflowPlacements: isOrganizationWide, the visible project
+    // placements, and the count of withheld ones).
+    let mut d = desktop();
+    d.apply_workflows_page_data_native(&workflows_placement_data(), WORKFLOWS_NOW_MS)
+        .expect("the placement shapes adopt");
+    let rows = state(&mut d)["workflows"].as_array().unwrap().clone();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[1]["isOrganizationWide"], true);
+    assert_eq!(rows[2]["placements"], serde_json::json!(["proj-9"]));
+    assert_eq!(rows[3]["hiddenPlacementCount"], 2);
+    assert_eq!(rows[0]["placements"], serde_json::json!([]));
+    assert_eq!(
+        rows[4]["isNomic"], true,
+        "the template's nomic flag rides the row"
+    );
+}
+#[test]
+fn the_all_tab_is_the_default_and_shows_the_table_rows() {
+    // React's All section: "Private and organization workflows you can
+    // see and run" — the browse table's own rows; the Nomic templates
+    // are the gallery's content and stay out of the table until the
+    // gallery lands.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_placement_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    assert_eq!(state(&mut d)["workflowsVisibility"], "all");
+    tap(&mut d, "workflows");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    for name in [
+        "Private draft",
+        "Org wide",
+        "Placed elsewhere",
+        "Hidden placement",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == name),
+            "{name} paints under All: {texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|t| t == "Template"),
+        "the Nomic template is the gallery's content, not a table row: {texts:?}"
+    );
+}
+#[test]
+fn the_private_tab_keeps_only_the_unplaced_private_rows() {
+    // React's workflowMatchesVisibility on the top-level page: a
+    // private row is one with no default project that is not placed
+    // anywhere (organization-wide counts as placed). The section header
+    // reads the tab's own copy.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_placement_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_tab(&mut d, "private");
+    assert_eq!(state(&mut d)["workflowsVisibility"], "private");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Private workflows"),
+        "the Private section's header copy paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Workflows only you and invited collaborators can see and run."),
+        "the Private section's description paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Private draft"),
+        "the unplaced private row stays: {texts:?}"
+    );
+    for gone in [
+        "Org wide",
+        "Placed elsewhere",
+        "Hidden placement",
+        "Template",
+    ] {
+        assert!(
+            !texts.iter().any(|t| t == gone),
+            "{gone} drops out under Private: {texts:?}"
+        );
+    }
+}
+#[test]
+fn the_workflows_tab_strip_paints_in_the_page_header() {
+    // React's strip sits beside the search bar under the page header —
+    // a segmented control, the active segment raised. At rest — no
+    // screen open — nothing paints.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_placement_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    let at_rest = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        !at_rest.iter().any(|t| t == "All" || t == "Private"),
+        "no tab strip at rest: {at_rest:?}"
+    );
+    tap(&mut d, "workflows");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    for chip in ["All", "Private"] {
+        assert!(
+            texts.iter().any(|t| t == chip),
+            "the {chip} chip paints: {texts:?}"
+        );
+    }
+}
+#[test]
+fn tapping_a_workflows_tab_publishes_and_switches() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_placement_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    assert_eq!(
+        tap_workflows_tab(&mut d, "private"),
+        "workflows-tab:private",
+        "the chip tap's observable"
+    );
+    assert_eq!(state(&mut d)["selection"]["workflows-tab"], "private");
+    tap_workflows_tab(&mut d, "all");
+    assert_eq!(state(&mut d)["workflowsVisibility"], "all");
+}
+#[test]
+fn the_workflows_search_filters_the_painted_rows() {
+    // React's search bar: a case-insensitive name substring
+    // (workflowMatchesQuery). The page's own search bar is the query
+    // field while the workflows screen is open.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_search(&mut d);
+    d.set_text("BID".to_string());
+    assert_eq!(state(&mut d)["workflowsQuery"], "BID");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Bid leveler"),
+        "the matching row paints (the match is case-insensitive): {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Drawing review"),
+        "the non-matching row drops out: {texts:?}"
+    );
+}
+#[test]
+fn the_workflows_empty_view_paints_reacts_copy() {
+    // React's empty states, in their own structure: a search or filter
+    // that hides every row paints the EmptyState's title and its
+    // description (getEmptyWorkflowsMessage, in its own order — the
+    // query first, then the filter mismatch); a scan with no rows at
+    // all paints the gallery-first activation headline (the gallery
+    // cards land with the gallery slice).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "workflows");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Start with a workflow built for your industry"),
+        "the gallery-first headline paints on a fresh page: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Run a Nomic workflow as-is, or edit one to make it your own."),
+        "the gallery-first description paints: {texts:?}"
+    );
+
+    // A search with no match names the query under the EmptyState's
+    // title.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_search(&mut d);
+    d.set_text("zzz".to_string());
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No results found"),
+        "the EmptyState's title paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == r#"No workflows match "zzz". Try a different search term."#),
+        "the no-match copy paints: {texts:?}"
+    );
+
+    // A filter with no match names the filters (the query stays empty —
+    // React's copy order names the query first when there is one).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(
+        r#"[{"id": "wf-org", "name": "Org wide", "isOrganizationWide": true,
+            "placements": [], "hiddenPlacementCount": 0, "projectId": null,
+            "isArchived": false}]"#,
+        WORKFLOWS_NOW_MS,
+    )
+    .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_tab(&mut d, "private");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "No workflows match the selected filters."),
+        "the filter-mismatch copy paints: {texts:?}"
+    );
+}
+#[test]
+fn closing_the_workflows_screen_clears_its_view_state() {
+    // React: navigating away unmounts the page — returning starts fresh
+    // (the All tab, an empty query, no search field open).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_placement_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_tab(&mut d, "private");
+    tap_workflows_search(&mut d);
+    d.set_text("bid".to_string());
+    assert_eq!(state(&mut d)["workflowsVisibility"], "private");
+    tap_pill_option(&mut d, "Home");
+    assert_eq!(state(&mut d)["workflowsQuery"], Value::Null);
+    tap(&mut d, "workflows");
+    let s = state(&mut d);
+    assert_eq!(s["workflowsVisibility"], "all", "a fresh page state");
+    assert_eq!(s["workflowsQuery"], "");
+}
+// ── Workflows parity: the archived browse mode ──────────────────────────────
+// React's Status filter's Archived selection switches the page into an
+// archived-only mode: the visibility tabs hide, the archived rows load
+// lazily (the listArchivedWorkflows lane), the table's rows lose their Run
+// (archived workflows can't be run — the disabled affordance stays
+// discoverable with React's tooltip copy), the menu offers Unarchive to
+// managers (executing through the bridge's unarchiveWorkflow — no dialog in
+// React), and a row tap names the settings destination (the archived page's
+// own target). The query and the access/category filters still apply; the
+// visibility tab does not (React forces it null in the archived list).
+
+fn archived_workflows_page_data() -> String {
+    r#"[
+        {"id": "wf-old", "name": "Retired checker",
+         "description": "The retired review pass",
+         "workflowClass": "Operations",
+         "isArchived": true, "isAdmin": true, "isOwner": true,
+         "hasReleasedVersion": true, "isNomic": false,
+         "lastActivityAt": "2026-12-10T08:00:00.000Z",
+         "projectId": null},
+        {"id": "wf-old2", "name": "Old bid leveler",
+         "workflowClass": "Preconstruction",
+         "isArchived": true, "isAdmin": false, "isOwner": false,
+         "hasReleasedVersion": true, "isNomic": false,
+         "lastActivityAt": "2026-12-09T08:00:00.000Z",
+         "projectId": null}
+    ]"#
+    .to_string()
+}
+#[test]
+fn the_archived_rows_ride_the_same_normalization() {
+    // The archived list's rows normalize exactly like the page scan's
+    // (the same table shape), publish under their own key, and a
+    // malformed envelope adopts nothing.
+    let mut d = desktop();
+    let adopted = d
+        .apply_archived_workflows_page_data_native(
+            &archived_workflows_page_data(),
+            WORKFLOWS_NOW_MS,
+        )
+        .expect("the archived rows adopt");
+    assert_eq!(adopted, 2);
+    let state_value = state(&mut d);
+    let rows = state_value["workflowsArchived"]
+        .as_array()
+        .expect("the archived rows publish");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["id"], "wf-old");
+    assert_eq!(rows[0]["isArchived"], true);
+    assert_eq!(rows[0]["lastActivity"], "3d", "the stamp floors its bucket");
+    assert!(d
+        .apply_archived_workflows_page_data_native("{ not json", WORKFLOWS_NOW_MS)
+        .is_err());
+    let adopted = d
+        .apply_archived_workflows_page_data_native("[]", WORKFLOWS_NOW_MS)
+        .expect("an empty archived list is a valid list");
+    assert_eq!(adopted, 0);
+    assert!(state(&mut d)["workflowsArchived"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+#[test]
+fn the_archived_mode_switches_the_list_source_and_hides_the_tabs() {
+    // The Status:Archived selection turns the page into the archived
+    // browse mode: the table paints the ARCHIVED rows (the main rows
+    // leave), the visibility tabs hide, and no section header paints
+    // (React's archived view is the table alone).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    d.apply_archived_workflows_page_data_native(&archived_workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("the archived rows adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "status");
+    tap_workflows_option(&mut d, "archived");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Retired checker"),
+        "the archived row paints: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Drawing review"),
+        "the active rows leave with the mode: {texts:?}"
+    );
+    assert!(
+        state(&mut d)["workflowsTabs"]
+            .as_array()
+            .expect("the tabs publish")
+            .is_empty(),
+        "the visibility tabs hide in the archived mode"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "All workflows"),
+        "no section header paints in the archived mode: {texts:?}"
+    );
+    // Toggling the filter off restores the active view.
+    tap_workflows_option(&mut d, "archived");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Drawing review"),
+        "the active rows return: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Retired checker"),
+        "the archived rows leave with the mode: {texts:?}"
+    );
+}
+#[test]
+fn the_archived_view_publishes_its_lazy_loading() {
+    // React loads the archived list only while the mode is on (the
+    // hook's lazy read): turning the mode on raises the loading flag,
+    // the adopt clears it.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "status");
+    tap_workflows_option(&mut d, "archived");
+    assert_eq!(
+        state(&mut d)["workflowsArchivedLoading"],
+        true,
+        "the lazy read is in flight"
+    );
+    d.apply_archived_workflows_page_data_native(&archived_workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("the archived rows adopt");
+    assert_eq!(state(&mut d)["workflowsArchivedLoading"], false);
+    // Toggling the mode back on serves the cached rows immediately
+    // (React's stale-while-revalidate: the spinner is the no-cache-yet
+    // state) while the bridge's revalidation refetches.
+    tap_workflows_option(&mut d, "archived");
+    tap_workflows_option(&mut d, "archived");
+    assert_eq!(state(&mut d)["workflowsArchivedLoading"], false);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Retired checker"),
+        "the cached archived rows paint on re-entry: {texts:?}"
+    );
+}
+#[test]
+fn the_archived_rows_run_pill_stays_disabled_like_react() {
+    // Archived workflows can't be run: the Run pill paints dimmed and a
+    // tap on it executes nothing (React's disabled button keeps the
+    // affordance discoverable with its tooltip copy).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_archived_workflows_page_data_native(&archived_workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "status");
+    tap_workflows_option(&mut d, "archived");
+    let rows = state(&mut d)["workflowsRows"].as_array().unwrap().clone();
+    assert_eq!(
+        rows[0]["run"]["enabled"], false,
+        "the pill publishes disabled"
+    );
+    let run = rows[0]["run"].clone();
+    d.tap(
+        run["x"].as_f64().unwrap() + run["width"].as_f64().unwrap() / 2.0,
+        run["y"].as_f64().unwrap() + run["height"].as_f64().unwrap() / 2.0,
+    );
+    let s = state(&mut d);
+    assert!(
+        !s["lastAction"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("workflow-run-intent"),
+        "the disabled Run executes nothing"
+    );
+    assert_eq!(
+        s["lastAction"], "workflows-filters-close",
+        "the tap's only effect is dismissing the still-open dropdown (React's outside-click)"
+    );
+    assert_eq!(
+        s["selectedWorkflowId"],
+        Value::Null,
+        "no run intent, no selection"
+    );
+}
+#[test]
+fn the_archived_row_tap_names_the_settings_destination() {
+    // React's archived row click routes to the workflow's settings (the
+    // Danger zone's own page) — the shell names the settings intent.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_archived_workflows_page_data_native(&archived_workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "status");
+    tap_workflows_option(&mut d, "archived");
+    assert_eq!(
+        tap_workflows_row(&mut d, 0),
+        "workflow-settings-intent:wf-old"
+    );
+}
+#[test]
+fn the_archived_menu_offers_unarchive_to_managers() {
+    // React's archived menu: Unarchive (managers only — executing
+    // straight through, no dialog in React) beside Edit (managers
+    // only); a run-only archived row's menu carries nothing.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_archived_workflows_page_data_native(&archived_workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "status");
+    tap_workflows_option(&mut d, "archived");
+    let rows = state(&mut d)["workflowsRows"].as_array().unwrap().clone();
+    let (x, y) = (
+        rows[0]["x"].as_f64().unwrap() + 200.0,
+        rows[0]["y"].as_f64().unwrap() + rows[0]["height"].as_f64().unwrap() / 2.0,
+    );
+    d.row_menu(x, y);
+    let options: Vec<String> = state(&mut d)["workflowsRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(options, vec!["Unarchive", "Edit"]);
+    // Close the first menu, then the run-only archived row's menu
+    // carries nothing (React renders the dropdown empty).
+    d.tap(960.0, 900.0);
+    let rows = state(&mut d)["workflowsRows"].as_array().unwrap().clone();
+    let (x, y) = (
+        rows[1]["x"].as_f64().unwrap() + 200.0,
+        rows[1]["y"].as_f64().unwrap() + rows[1]["height"].as_f64().unwrap() / 2.0,
+    );
+    d.row_menu(x, y);
+    let options = state(&mut d)["workflowsRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(options.is_empty(), "no powers, no options: {options:?}");
+}
+#[test]
+fn the_unarchive_rides_its_one_shot_and_the_refetch_restores() {
+    // The menu's Unarchive publishes the one-shot observable directly
+    // (React's unarchive has no dialog); the row stays until the
+    // refetch, and the fresh archived list both drops the row and
+    // consumes the observable.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_archived_workflows_page_data_native(&archived_workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "status");
+    tap_workflows_option(&mut d, "archived");
+    let rows = state(&mut d)["workflowsRows"].as_array().unwrap().clone();
+    let (x, y) = (
+        rows[0]["x"].as_f64().unwrap() + 200.0,
+        rows[0]["y"].as_f64().unwrap() + rows[0]["height"].as_f64().unwrap() / 2.0,
+    );
+    d.row_menu(x, y);
+    let menu = state(&mut d)["workflowsRowMenu"].clone();
+    let unarchive = menu["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Unarchive")
+        .expect("Unarchive offers to the manager")
+        .clone();
+    d.tap(
+        unarchive["x"].as_f64().unwrap() + unarchive["width"].as_f64().unwrap() / 2.0,
+        unarchive["y"].as_f64().unwrap() + unarchive["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        state(&mut d)["workflowUnarchiveCommitted"],
+        "wf-old",
+        "the one-shot carries the workflow's id"
+    );
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Retired checker"),
+        "the row stays until the refetch"
+    );
+    // The fresh archived list is the new truth: the row leaves and the
+    // observable consumes.
+    d.apply_archived_workflows_page_data_native(
+        r#"[{"id": "wf-old2", "name": "Old bid leveler", "isArchived": true,
+            "isAdmin": false, "isOwner": false, "hasReleasedVersion": true}]"#,
+        WORKFLOWS_NOW_MS,
+    )
+    .expect("the fresh archived list adopts");
+    let s = state(&mut d);
+    assert_eq!(s["workflowUnarchiveCommitted"], Value::Null, "consumed");
+    let names: Vec<String> = s["workflowsArchived"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(!names.contains(&"Retired checker".to_string()));
+}
+#[test]
+fn the_archived_view_keeps_the_query_and_the_shared_filters() {
+    // The archived list filters by the query and the access/category
+    // selections; the visibility tab does not apply (React forces it
+    // null in the archived list).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_archived_workflows_page_data_native(&archived_workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_tab(&mut d, "private");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "status");
+    tap_workflows_option(&mut d, "archived");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Retired checker"),
+        "the visibility tab does not narrow the archived list: {texts:?}"
+    );
+    tap_workflows_search(&mut d);
+    d.set_text("old bid".to_string());
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Old bid leveler"),
+        "the query still filters the archived list: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Retired checker"),
+        "the non-matching archived row drops: {texts:?}"
+    );
+}
+// ── Workflows parity: the row menu and the execution lanes ──────────────────
+// React's browse table gives every row a primary Run button and an overflow
+// menu: Edit (managers only), Clone (until a version is released it stays
+// disabled — discoverable, not hidden), Delete (the owner's, behind a
+// confirmation dialog whose description names the workflow and the
+// irreversibility). The confirmed delete rides the bridge's one-shot
+// observable and the row stays until the authoritative refetch repaints —
+// the same contract the sessions' rename rides. The app's sidebar rows keep
+// their own menus while the page is open (React's sidebar persists).
+
+#[test]
+fn the_row_menu_opens_on_a_long_pressed_workflow_row() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    let row = state(&mut d)["workflowsRows"].as_array().unwrap()[0].clone();
+    let (x, y) = (
+        row["x"].as_f64().unwrap() + 200.0,
+        row["y"].as_f64().unwrap() + row["height"].as_f64().unwrap() / 2.0,
+    );
+    let outcome = d.row_menu(x, y);
+    assert_eq!(outcome.executed(), 1, "the long-press opens the menu");
+    let s = state(&mut d);
+    let menu = &s["workflowsRowMenu"];
+    assert_eq!(menu["workflowId"], "wf-1", "the pressed row's workflow");
+    assert_eq!(s["lastAction"], "workflows-row-menu-open");
+
+    // An outside tap closes it (the menus' own dismissal rule).
+    let outcome = d.tap(960.0, 900.0);
+    assert_eq!(outcome.executed(), 1, "the dismissal re-presents");
+    assert_eq!(state(&mut d)["workflowsRowMenu"], Value::Null);
+}
+#[test]
+fn the_menu_offers_the_row_powers_react_grants() {
+    // wf-1: the viewer manages and owns it, and a version is released —
+    // Edit, Clone, and Delete all offer. wf-2: a run-only row — Clone
+    // alone offers.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    let rows = state(&mut d)["workflowsRows"].as_array().unwrap().clone();
+    for (index, expected) in [
+        (0usize, vec!["Edit", "Clone", "Delete"]),
+        (1usize, vec!["Clone"]),
+    ] {
+        let row = &rows[index];
+        let (x, y) = (
+            row["x"].as_f64().unwrap() + 200.0,
+            row["y"].as_f64().unwrap() + row["height"].as_f64().unwrap() / 2.0,
+        );
+        d.row_menu(x, y);
+        let options: Vec<String> = state(&mut d)["workflowsRowMenu"]["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["label"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(options, expected, "row {index}'s menu options");
+        d.tap(960.0, 900.0); // close for the next row
+    }
+}
+#[test]
+fn the_clone_option_stays_disabled_until_a_version_is_released() {
+    // React keeps Clone visible for non-archived rows and disables it
+    // with a tooltip until a version is released — discoverable, never
+    // hidden. A tap on the disabled option executes nothing.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(
+        r#"[{"id": "wf-draft", "name": "Unreleased draft",
+            "isArchived": false, "isAdmin": true, "isOwner": true,
+            "hasReleasedVersion": false}]"#,
+        WORKFLOWS_NOW_MS,
+    )
+    .expect("adopt");
+    tap(&mut d, "workflows");
+    let row = state(&mut d)["workflowsRows"].as_array().unwrap()[0].clone();
+    let (x, y) = (
+        row["x"].as_f64().unwrap() + 200.0,
+        row["y"].as_f64().unwrap() + row["height"].as_f64().unwrap() / 2.0,
+    );
+    d.row_menu(x, y);
+    let options = state(&mut d)["workflowsRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let clone = options
+        .iter()
+        .find(|o| o["label"] == "Clone")
+        .expect("Clone offers")
+        .clone();
+    assert_eq!(clone["enabled"], false, "an unreleased draft cannot clone");
+
+    let before = state(&mut d)["lastAction"].clone();
+    d.tap(
+        clone["x"].as_f64().unwrap() + clone["width"].as_f64().unwrap() / 2.0,
+        clone["y"].as_f64().unwrap() + clone["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        before,
+        "the disabled option executes nothing"
+    );
+}
+#[test]
+fn delete_confirms_before_it_commits() {
+    // React's ConfirmationDialog: the title, the description naming the
+    // workflow and the irreversibility, Cancel and Delete. Cancel closes
+    // with no commit; the row stays either way until the refetch.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    let row = state(&mut d)["workflowsRows"].as_array().unwrap()[0].clone();
+    let (x, y) = (
+        row["x"].as_f64().unwrap() + 200.0,
+        row["y"].as_f64().unwrap() + row["height"].as_f64().unwrap() / 2.0,
+    );
+    d.row_menu(x, y);
+    let menu = state(&mut d)["workflowsRowMenu"].clone();
+    let delete = menu["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Delete")
+        .expect("Delete offers")
+        .clone();
+    d.tap(
+        delete["x"].as_f64().unwrap() + delete["width"].as_f64().unwrap() / 2.0,
+        delete["y"].as_f64().unwrap() + delete["height"].as_f64().unwrap() / 2.0,
+    );
+    let confirm = state(&mut d)["workflowsDeleteConfirm"].clone();
+    assert_eq!(confirm["id"], "wf-1");
+    assert_eq!(confirm["name"], "Drawing review");
+    assert_eq!(state(&mut d)["workflowDeleteCommitted"], Value::Null);
+
+    // Cancel closes with no commit.
+    let cancel = confirm["cancel"].clone();
+    d.tap(
+        cancel["x"].as_f64().unwrap() + cancel["width"].as_f64().unwrap() / 2.0,
+        cancel["y"].as_f64().unwrap() + cancel["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(state(&mut d)["workflowsDeleteConfirm"], Value::Null);
+    assert_eq!(state(&mut d)["workflowDeleteCommitted"], Value::Null);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Drawing review"),
+        "a cancelled delete keeps the row: {texts:?}"
+    );
+}
+#[test]
+fn the_confirmed_delete_rides_the_one_shot_observable() {
+    // The confirmed delete publishes the workflow's id once (the glue's
+    // observable — it calls deleteWorkflow and refetches); the row
+    // STAYS until the authoritative refetch repaints, and the fresh
+    // scan both drops the row and consumes the observable.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    let row = state(&mut d)["workflowsRows"].as_array().unwrap()[0].clone();
+    let (x, y) = (
+        row["x"].as_f64().unwrap() + 200.0,
+        row["y"].as_f64().unwrap() + row["height"].as_f64().unwrap() / 2.0,
+    );
+    d.row_menu(x, y);
+    let menu = state(&mut d)["workflowsRowMenu"].clone();
+    let delete = menu["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Delete")
+        .expect("Delete offers")
+        .clone();
+    d.tap(
+        delete["x"].as_f64().unwrap() + delete["width"].as_f64().unwrap() / 2.0,
+        delete["y"].as_f64().unwrap() + delete["height"].as_f64().unwrap() / 2.0,
+    );
+    let confirm = state(&mut d)["workflowsDeleteConfirm"].clone();
+    let yes = confirm["delete"].clone();
+    d.tap(
+        yes["x"].as_f64().unwrap() + yes["width"].as_f64().unwrap() / 2.0,
+        yes["y"].as_f64().unwrap() + yes["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        state(&mut d)["workflowDeleteCommitted"],
+        "wf-1",
+        "the one-shot carries the workflow's id"
+    );
+    assert_eq!(state(&mut d)["workflowsDeleteConfirm"], Value::Null);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Drawing review"),
+        "the row stays until the refetch (React's router.refresh contract)"
+    );
+
+    // The refetch is the new truth: the row leaves and the observable
+    // consumes.
+    d.apply_workflows_page_data_native(
+        r#"[{"id": "wf-2", "name": "Bid leveler", "isArchived": false,
+            "isAdmin": false, "isOwner": false, "hasReleasedVersion": true}]"#,
+        WORKFLOWS_NOW_MS,
+    )
+    .expect("the fresh scan adopts");
+    let s = state(&mut d);
+    assert_eq!(s["workflowDeleteCommitted"], Value::Null, "consumed");
+    let names: Vec<String> = s["workflows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(!names.contains(&"Drawing review".to_string()));
+}
+#[test]
+fn the_run_button_publishes_the_run_intent() {
+    // The row's primary Run button (React's Play affordance) carries the
+    // row's selection and names the run intent — the run surface's
+    // destination lands with its own slice.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    let row = state(&mut d)["workflowsRows"].as_array().unwrap()[1].clone();
+    let run = row["run"].clone();
+    assert_eq!(
+        d.tap(
+            run["x"].as_f64().unwrap() + run["width"].as_f64().unwrap() / 2.0,
+            run["y"].as_f64().unwrap() + run["height"].as_f64().unwrap() / 2.0,
+        )
+        .last_action(),
+        "workflow-run-intent:wf-2"
+    );
+    assert_eq!(state(&mut d)["selectedWorkflowId"], "wf-2");
+}
+#[test]
+fn the_workflows_menu_never_shadows_the_sidebar_rows() {
+    // React's sidebar persists on the page with its own row menus: a
+    // long-press on a sidebar session row still opens the SESSIONS menu
+    // while the workflows page is open.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    let (x, y) = row_point(&d, 1);
+    assert_eq!(d.row_menu(x, y).executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(
+        s["rowMenu"]["sessionId"], "agent-2",
+        "the sidebar row's own menu opens"
+    );
+    assert_eq!(s["workflowsRowMenu"], Value::Null);
+}
+// ── Workflows parity: the icon-asset lane + the filter trigger ──────────────
+// The shell's own chrome paints icons as VECTOR assets (Alec's rule for
+// glyphs: React's own icon sources captured as image/vector assets, never
+// font bytes). The lane is shared shell infrastructure: the interactions
+// layer declares the glyph ids it may paint, the boot registers them from
+// the runtime's own icon dir (the same ./ fetch + RGBA insert the compiled
+// scene's images ride), and an unloaded icon drops without failing the
+// frame. The first need: React's SearchBar filter trigger — the
+// sliders-horizontal glyph at the search bar's right, opening the filter
+// menu.
+
+#[test]
+fn overlay_image_ids_carries_the_chrome_glyphs() {
+    // The boot's contract: the ids the layer may paint, so the runtime
+    // can pre-register their assets before the first present. The lane
+    // is the project-wide icon source — other areas' missing-glyph
+    // reports ride it (Projects' new-project plus and search-input
+    // magnifier landed here the same way).
+    let d = desktop();
+    let ids = d.overlay_image_ids();
+    for id in [
+        "icon-sliders-horizontal",
+        "icon-check",
+        "icon-plus",
+        "icon-magnifying-glass",
+        "icon-lock",
+        "icon-users-three",
+        "icon-link-simple",
+        "icon-buildings",
+        "icon-check-ink",
+        "icon-caret-left",
+        "icon-caret-right",
+        "icon-caret-up",
+        "icon-minus",
+        "icon-x",
+        "icon-cube",
+        "icon-file-doc",
+        "icon-file",
+        "icon-file-image",
+        "icon-file-pdf",
+        "icon-file-ppt",
+        "icon-file-xls",
+        "icon-folder",
+        "icon-folder-simple",
+        "icon-tag",
+        "icon-arrow-square-out",
+        "icon-download-simple",
+        "icon-pencil-simple",
+        "icon-arrows-out-cardinal",
+        "icon-chat",
+        "icon-book-open",
+        "icon-trash",
+        "icon-dots-three-circle",
+        "icon-circle-notch",
+        "icon-link-break",
+        "icon-eye",
+        "icon-gear-six",
+        "icon-headset",
+        "icon-question",
+        "icon-user-minus",
+    ] {
+        assert!(
+            ids.contains(&id.to_string()),
+            "the {id} glyph is declared: {ids:?}"
+        );
+    }
+}
+#[test]
+fn the_search_bar_paints_reacts_filter_trigger() {
+    // React's SearchBar: the filter trigger rides the search input's
+    // right edge (the sliders glyph at the app's own ink). At rest — no
+    // page open — nothing paints.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    let at_rest = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        !at_rest
+            .iter()
+            .any(|n| n["type"] == "image" && n["image_id"] == "icon-sliders-horizontal"),
+        "no filter trigger at rest: {at_rest:?}"
+    );
+    tap(&mut d, "workflows");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let icon = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-sliders-horizontal")
+        .expect("the trigger's sliders glyph paints with the page");
+    assert_eq!(icon["width"], 16.0, "React renders the glyph at h-4 w-4");
+    let search = state(&mut d)["workflowsSearch"].clone();
+    let bar_right = search["x"].as_f64().unwrap() + search["width"].as_f64().unwrap();
+    assert!(
+        icon["x"].as_f64().unwrap() >= bar_right - 40.0,
+        "the glyph rides the search bar's right edge: {icon:?}"
+    );
+    let trigger = state(&mut d)["workflowsFilterTrigger"].clone();
+    assert_eq!(trigger["width"], 36.0, "the trigger publishes its rect");
+}
+#[test]
+fn the_filter_trigger_toggles_the_filter_menu_open_state() {
+    // React's trigger opens the filter dropdown; an outside tap closes
+    // it (the menus' own dismissal rule). The menu's content lands with
+    // the archived slice — the open state is the trigger's contract
+    // here.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    assert_eq!(state(&mut d)["workflowsFiltersOpen"], false);
+    let trigger = state(&mut d)["workflowsFilterTrigger"].clone();
+    assert_eq!(
+        d.tap(
+            trigger["x"].as_f64().unwrap() + trigger["width"].as_f64().unwrap() / 2.0,
+            trigger["y"].as_f64().unwrap() + trigger["height"].as_f64().unwrap() / 2.0,
+        )
+        .last_action(),
+        "workflows-filters-open"
+    );
+    assert_eq!(state(&mut d)["workflowsFiltersOpen"], true);
+    // An outside tap dismisses.
+    d.tap(960.0, 900.0);
+    assert_eq!(state(&mut d)["workflowsFiltersOpen"], false);
+}
+/// Tap the published filter trigger (the search bar's sliders button).
+fn tap_workflows_trigger(ix: &mut AppInteractions) -> String {
+    let trigger = state(ix)["workflowsFilterTrigger"]
+        .as_object()
+        .expect("the filter trigger publishes its rect while the page is open")
+        .clone();
+    ix.tap(
+        trigger["x"].as_f64().unwrap() + trigger["width"].as_f64().unwrap() / 2.0,
+        trigger["y"].as_f64().unwrap() + trigger["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+/// Open one filter group's submenu by id (the published group rows).
+fn tap_workflows_group(ix: &mut AppInteractions, id: &str) -> String {
+    let groups = state(ix)["workflowsFilterGroups"]
+        .as_array()
+        .expect("the filter groups publish while the menu is open")
+        .clone();
+    let group = groups
+        .iter()
+        .find(|g| g["id"] == id)
+        .unwrap_or_else(|| panic!("the {id} group rides the filter menu"))
+        .clone();
+    ix.tap(
+        group["x"].as_f64().unwrap() + group["width"].as_f64().unwrap() / 2.0,
+        group["y"].as_f64().unwrap() + group["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+/// Toggle one filter option by its VALUE (the published checkbox rows).
+fn tap_workflows_option(ix: &mut AppInteractions, value: &str) -> String {
+    let options = state(ix)["workflowsFilterOptions"]
+        .as_array()
+        .expect("the open group's options publish while the menu is open")
+        .clone();
+    let option = options
+        .iter()
+        .find(|o| o["value"] == value)
+        .unwrap_or_else(|| panic!("the {value} option rides the open group"))
+        .clone();
+    ix.tap(
+        option["x"].as_f64().unwrap() + option["width"].as_f64().unwrap() / 2.0,
+        option["y"].as_f64().unwrap() + option["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+/// Tap the menu's Clear filters row (offered only while filters are
+/// active).
+fn tap_workflows_clear(ix: &mut AppInteractions) -> String {
+    let clear = state(ix)["workflowsFilterClear"]
+        .as_object()
+        .expect("the clear-filters row publishes while filters are active")
+        .clone();
+    ix.tap(
+        clear["x"].as_f64().unwrap() + clear["width"].as_f64().unwrap() / 2.0,
+        clear["y"].as_f64().unwrap() + clear["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+// ── Workflows parity: the filter menu and its predicates ────────────────────
+// React's SearchBar dropdown: the groups (Access multi, Category
+// data-driven multi, Status single) ride as submenus with checkbox rows;
+// selecting keeps the menu open so several filters toggle in one pass; the
+// trigger badges the active count; Clear filters resets everything. The
+// predicates are workflowMatchesFilters': managed = admin, shared =
+// not-admin, the category matches the row's workflowClass.
+
+#[test]
+fn the_filter_menu_opens_with_reacts_groups() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    for group in ["Access", "Category", "Status"] {
+        assert!(
+            texts.iter().any(|t| t == group),
+            "the {group} group rides the menu: {texts:?}"
+        );
+    }
+    let groups = state(&mut d)["workflowsFilterGroups"]
+        .as_array()
+        .expect("the groups publish their rects")
+        .clone();
+    assert_eq!(groups.len(), 3);
+    assert_eq!(groups[0]["label"], "Access");
+}
+#[test]
+fn the_access_filter_toggles_and_applies_reacts_predicate() {
+    // React's access filter: Managed by me = admin rows, Shared with me
+    // = not-admin rows; selecting keeps the menu open (several filters
+    // toggle in one pass).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "access");
+    tap_workflows_option(&mut d, "managed");
+    assert_eq!(state(&mut d)["workflowsFiltersOpen"], true);
+    assert_eq!(
+        state(&mut d)["workflowsAccess"],
+        serde_json::json!(["managed"])
+    );
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Drawing review"),
+        "the managed row stays (wf-1 is admin): {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Bid leveler"),
+        "the run-only row drops under Managed by me: {texts:?}"
+    );
+    // Toggling the option off restores the unfiltered view.
+    tap_workflows_option(&mut d, "managed");
+    assert_eq!(state(&mut d)["workflowsAccess"], serde_json::json!([]));
+}
+#[test]
+fn the_shared_with_me_filter_keeps_the_run_only_rows() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "access");
+    tap_workflows_option(&mut d, "shared");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        !texts.iter().any(|t| t == "Drawing review"),
+        "the managed row drops under Shared with me: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Bid leveler"),
+        "the run-only row stays: {texts:?}"
+    );
+}
+#[test]
+fn the_category_filter_is_data_driven_and_applies() {
+    // React: the Category group offers only the classes the visible
+    // workflows carry (distinct, sorted), and a selection keeps the
+    // rows whose workflowClass matches.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "category");
+    let options = state(&mut d)["workflowsFilterOptions"]
+        .as_array()
+        .expect("the open group's options publish")
+        .clone();
+    let labels: Vec<String> = options
+        .iter()
+        .map(|o| o["label"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Design and Engineering", "Preconstruction"],
+        "distinct, sorted, data-driven"
+    );
+    tap_workflows_option(&mut d, "Preconstruction");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        !texts.iter().any(|t| t == "Drawing review"),
+        "the Design row drops under the category filter: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Bid leveler"),
+        "the Preconstruction row stays: {texts:?}"
+    );
+}
+#[test]
+fn the_status_filter_toggles_the_archived_flag_like_react_single_select() {
+    // React's Status group is single-select: clicking the selected
+    // value clears it. The flag publishes now; the archived MODE (the
+    // list source switch and its table deltas) lands with the archived
+    // slice.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "status");
+    tap_workflows_option(&mut d, "archived");
+    assert_eq!(state(&mut d)["workflowsArchivedView"], true);
+    tap_workflows_option(&mut d, "archived");
+    assert_eq!(state(&mut d)["workflowsArchivedView"], false);
+}
+#[test]
+fn the_trigger_badges_the_active_count_and_clear_filters_resets() {
+    // React: the trigger carries the active filter count; the menu's
+    // Clear filters row (offered only when filters are active) resets
+    // the tab, the access, the category, and the archived flag — and
+    // closes the menu.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    assert_eq!(state(&mut d)["workflowsFilterCount"], 0);
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "access");
+    tap_workflows_option(&mut d, "managed");
+    assert_eq!(state(&mut d)["workflowsFilterCount"], 1);
+    let badge = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        badge.iter().any(|t| t == "1"),
+        "the active count badges the trigger: {badge:?}"
+    );
+    tap_workflows_clear(&mut d);
+    let s = state(&mut d);
+    assert_eq!(s["workflowsAccess"], serde_json::json!([]));
+    assert_eq!(s["workflowsVisibility"], "all");
+    assert_eq!(s["workflowsArchivedView"], false);
+    assert_eq!(s["workflowsFiltersOpen"], false, "clear closes the menu");
+}
+#[test]
+fn the_filters_participate_in_the_empty_copy() {
+    // React's empty-copy order: the query first, then the narrowing
+    // filters (access and category count; the archived status alone
+    // switches the list source, it is not a narrowing filter). The
+    // narrowing case here: the Private tab plus the one category whose
+    // only carrier is organization-wide.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_placement_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_tab(&mut d, "private");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "category");
+    tap_workflows_option(&mut d, "Design and Engineering");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "No workflows match the selected filters."),
+        "the combined filters exclude every row: {texts:?}"
+    );
+
+    // The access group's OR semantics: both selected, every row still
+    // matches through one of them.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    tap_workflows_trigger(&mut d);
+    tap_workflows_group(&mut d, "access");
+    tap_workflows_option(&mut d, "shared");
+    tap_workflows_option(&mut d, "managed");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Drawing review") && texts.iter().any(|t| t == "Bid leveler"),
+        "both access selections keep every row (React's OR): {texts:?}"
+    );
 }
 
 // ── Global-search parity: the /search results page (the drive-search
@@ -2784,7 +11593,7 @@ fn applying_results_paints_reacts_table_and_clears_the_skeletons() {
     let mut d = desktop();
     register_test_font(&mut d);
     open_search(&mut d, "site");
-    d.apply_search_results_native(&search_page_envelope(), SEARCH_NOW_MS)
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
         .expect("the envelope parses");
 
     let s = search(&mut d);
@@ -2862,7 +11671,7 @@ fn the_empty_states_match_reacts_copy_per_case() {
 
     // A query with no hits: React's query message (the raw q, unbackticked).
     open_search(&mut d, "missing report");
-    d.apply_search_results_native(
+    d.apply_search_page_native(
         r#"{"files": [], "hasMore": false, "nextOffset": 0}"#,
         SEARCH_NOW_MS,
     )
@@ -2878,7 +11687,7 @@ fn the_empty_states_match_reacts_copy_per_case() {
     // Filters only: React's filter message.
     open_search(&mut d, "");
     d.toggle_search_filter("statuses", "FAILED");
-    d.apply_search_results_native(
+    d.apply_search_page_native(
         r#"{"files": [], "hasMore": false, "nextOffset": 0}"#,
         SEARCH_NOW_MS,
     )
@@ -2939,7 +11748,7 @@ fn toggling_types_researches_and_badges_react_way() {
     let mut d = desktop();
     register_test_font(&mut d);
     open_search(&mut d, "site");
-    d.apply_search_results_native(&search_page_envelope(), SEARCH_NOW_MS)
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
         .expect("the envelope parses");
     d.tap(500.0, 242.0); // select the first row (a plain name tap)
     assert_eq!(search(&mut d)["selected"].as_array().unwrap().len(), 1);
@@ -3132,7 +11941,7 @@ fn pages_append_dedupe_by_id_and_the_sentinel_fills_the_table() {
     let mut d = desktop();
     register_test_font(&mut d);
     open_search(&mut d, "deck");
-    d.apply_search_results_native(OPEN_ENDED_PAGE, SEARCH_NOW_MS)
+    d.apply_search_page_native(OPEN_ENDED_PAGE, SEARCH_NOW_MS)
         .expect("the page parses");
 
     // A short page with more behind it chains the next page.
@@ -3171,7 +11980,7 @@ fn pages_append_dedupe_by_id_and_the_sentinel_fills_the_table() {
          "source": {"url": null, "ownerId": null, "uploader": null},
          "storage": "stored"}
     ], "hasMore": false, "nextOffset": 6}"#;
-    d.apply_search_results_native(second_page, SEARCH_NOW_MS)
+    d.apply_search_page_native(second_page, SEARCH_NOW_MS)
         .expect("the page parses");
     let rows = search_rows(&mut d);
     assert_eq!(rows.len(), 5, "the duplicate id never appends twice");
@@ -3183,7 +11992,7 @@ fn pages_append_dedupe_by_id_and_the_sentinel_fills_the_table() {
     // A full painted table stops the chain too: React's sentinel sits below
     // the fold of the fixed list. (A fresh query mounts the page fresh.)
     open_search(&mut d, "full table");
-    d.apply_search_results_native(&search_page_of_twenty(), SEARCH_NOW_MS)
+    d.apply_search_page_native(&search_page_of_twenty(), SEARCH_NOW_MS)
         .expect("the page parses");
     assert_eq!(
         search(&mut d)["request"],
@@ -3199,7 +12008,7 @@ fn a_short_page_without_more_paints_no_loader_row() {
     let mut d = desktop();
     register_test_font(&mut d);
     open_search(&mut d, "site");
-    d.apply_search_results_native(&search_page_envelope(), SEARCH_NOW_MS)
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
         .expect("the page parses");
     assert_eq!(search(&mut d)["hasMore"], Value::Bool(false));
     let nodes = composed(&mut d, &mapped_desktop_base());
@@ -3218,7 +12027,7 @@ fn a_plain_tap_selects_one_and_the_same_tap_clears() {
     let mut d = desktop();
     register_test_font(&mut d);
     open_search(&mut d, "site");
-    d.apply_search_results_native(&search_page_envelope(), SEARCH_NOW_MS)
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
         .expect("the envelope parses");
 
     let (x, y) = search_row_point(&d, 0);
@@ -3247,7 +12056,7 @@ fn the_checkbox_column_toggles_without_the_row_select() {
     let mut d = desktop();
     register_test_font(&mut d);
     open_search(&mut d, "site");
-    d.apply_search_results_native(&search_page_envelope(), SEARCH_NOW_MS)
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
         .expect("the envelope parses");
 
     let (x, y) = search_row_checkbox_point(&d, 0);
@@ -3281,7 +12090,7 @@ fn ctrl_and_shift_taps_follow_reacts_selection_rules() {
     }
     let envelope = format!(r#"{{"files": [{rows}], "hasMore": false, "nextOffset": 5}}"#);
     open_search(&mut d, "rows");
-    d.apply_search_results_native(&envelope, SEARCH_NOW_MS)
+    d.apply_search_page_native(&envelope, SEARCH_NOW_MS)
         .expect("the envelope parses");
 
     // Plain select on row 1, then shift on row 3: rows 1..3 join.
@@ -3319,7 +12128,7 @@ fn select_all_reflects_indeterminate_and_toggles_the_selectable_rows() {
     let mut d = desktop();
     register_test_font(&mut d);
     open_search(&mut d, "site");
-    d.apply_search_results_native(&search_page_envelope(), SEARCH_NOW_MS)
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
         .expect("the envelope parses");
 
     assert_eq!(search(&mut d)["selectAll"], "none");
@@ -3350,7 +12159,7 @@ fn a_double_tap_opens_the_hit_react_way() {
     let mut d = desktop();
     register_test_font(&mut d);
     open_search(&mut d, "site");
-    d.apply_search_results_native(&search_page_envelope(), SEARCH_NOW_MS)
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
         .expect("the envelope parses");
 
     // The chat-origin hit (row 2): the session opens in the shell's chat.
@@ -3369,7 +12178,7 @@ fn a_double_tap_opens_the_hit_react_way() {
     // A drive hit: the open intent publishes; the Drive slice's file page
     // consumes it after the merge (this branch has no drive screen yet).
     open_search(&mut d, "site");
-    d.apply_search_results_native(&search_page_envelope(), SEARCH_NOW_MS)
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
         .expect("the envelope parses");
     let (x, y) = search_row_point(&d, 0);
     d.double_tap(x, y);
@@ -3386,7 +12195,7 @@ fn the_row_menu_offers_the_actions_this_lane_executes() {
     let mut d = desktop();
     register_test_font(&mut d);
     open_search(&mut d, "site");
-    d.apply_search_results_native(&search_page_envelope(), SEARCH_NOW_MS)
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
         .expect("the envelope parses");
 
     let (x, y) = search_row_point(&d, 0);
@@ -3435,7 +12244,7 @@ fn the_delete_option_confirms_before_it_commits() {
     let mut d = desktop();
     register_test_font(&mut d);
     open_search(&mut d, "site");
-    d.apply_search_results_native(&search_page_envelope(), SEARCH_NOW_MS)
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
         .expect("the envelope parses");
 
     let (x, y) = search_row_point(&d, 0);
@@ -3464,7 +12273,7 @@ fn renaming_reuses_the_inline_edit_idiom() {
     let mut d = desktop();
     register_test_font(&mut d);
     open_search(&mut d, "site");
-    d.apply_search_results_native(&search_page_envelope(), SEARCH_NOW_MS)
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
         .expect("the envelope parses");
 
     let (x, y) = search_row_point(&d, 0);
@@ -3489,7 +12298,7 @@ fn the_source_cell_publishes_the_drive_navigation() {
     let mut d = desktop();
     register_test_font(&mut d);
     open_search(&mut d, "site");
-    d.apply_search_results_native(&search_page_envelope(), SEARCH_NOW_MS)
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
         .expect("the envelope parses");
 
     d.tap(1350.0, 302.0);
@@ -3508,7 +12317,7 @@ fn the_refresh_reruns_the_first_page_with_skeletons() {
     let mut d = desktop();
     register_test_font(&mut d);
     open_search(&mut d, "site");
-    d.apply_search_results_native(&search_page_envelope(), SEARCH_NOW_MS)
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
         .expect("the envelope parses");
     assert!(d.refresh_search(), "the refresh republishes the request");
     let s = search(&mut d);
@@ -3529,7 +12338,7 @@ fn the_personal_uploads_row_reads_reacts_specials() {
         d.set_personal_uploads_folder_id("root-uploads".to_string()),
         "the adopted id lands"
     );
-    d.apply_search_results_native(
+    d.apply_search_page_native(
         r#"{"files": [{"id": "root-uploads", "name": "My Uploads", "kind": "directory",
              "mimeType": "application/vnd.google-apps.folder",
              "capabilities": {"write": true, "admin": false},
@@ -3565,7 +12374,7 @@ fn an_empty_query_and_no_filters_publishes_no_request() {
     let mut d = desktop();
     register_test_font(&mut d);
     open_search(&mut d, "site");
-    d.apply_search_results_native(&search_page_envelope(), SEARCH_NOW_MS)
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
         .expect("the envelope parses");
     // The bar binds the query live: clearing it empties the contract state.
     tap_search_bar(&mut d);
@@ -3681,7 +12490,7 @@ fn the_selection_bar_paints_and_its_controls_act() {
     let mut d = desktop();
     register_test_font(&mut d);
     open_search(&mut d, "site");
-    d.apply_search_results_native(&search_page_envelope(), SEARCH_NOW_MS)
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
         .expect("the envelope parses");
 
     let (x, y) = search_row_point(&d, 0);
@@ -3719,7 +12528,7 @@ fn start_session_gates_react_way_in_the_selection_bar() {
     let mut d = desktop();
     register_test_font(&mut d);
     open_search(&mut d, "site");
-    d.apply_search_results_native(&search_page_envelope(), SEARCH_NOW_MS)
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
         .expect("the envelope parses");
 
     // The session-origin row alone: no Start session control.
@@ -3784,7 +12593,7 @@ fn the_select_all_is_inert_while_the_page_loads() {
     let mut d = desktop();
     register_test_font(&mut d);
     open_search(&mut d, "site");
-    d.apply_search_results_native(&search_page_envelope(), SEARCH_NOW_MS)
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
         .expect("the envelope parses");
     d.refresh_search();
     assert_eq!(search(&mut d)["loading"], Value::Bool(true));

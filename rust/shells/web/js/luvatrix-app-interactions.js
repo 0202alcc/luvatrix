@@ -99,6 +99,13 @@ export function attachAppInteractions(env) {
     return { x: (clientX - rect.left) / scale, y: (clientY - rect.top) / scale };
   }
 
+  // The double-tap lane (the select/open model): the second tap of a
+  // double-click — the same point within React's dblclick window — dials
+  // the wasm surface's double_tap instead of a second tap.
+  const DOUBLE_TAP_WINDOW_MS = 500;
+  const DOUBLE_TAP_SLOP_PX = 8;
+  let lastTap = null;
+
   async function dispatchTap(event) {
     const rect = canvas.getBoundingClientRect();
     const { x, y } = framePointWith(rect, event.clientX, event.clientY);
@@ -138,10 +145,11 @@ export function attachAppInteractions(env) {
         // row's current title as the draft.
         input.focus({ preventScroll: true });
         input.value = state.rename?.draft || "";
-      } else if (state.searchOpen) {
-        // The open search field takes the keyboard too.
+      } else if (state.focus === "search-dialog") {
+        // Round 17: the search dialog's input takes the keyboard
+        // (React's autoFocus).
         input.focus({ preventScroll: true });
-        input.value = state.search || "";
+        input.value = state.searchDialog?.query || "";
       } else if (state.searchPage?.barOpen) {
         // Global-search parity: the results page's header bar binds the
         // live query (React's controlled input).
@@ -223,6 +231,20 @@ export function attachAppInteractions(env) {
   // the user-gesture handler; this makes touch behavior uniform. The
   // glue reads pointerup, so suppressing the touchend default (synthetic
   // clicks/focus) has no other effect.
+  // Drive slice 10: the drop target (the probe's verdict — the canvas
+  // hosts it without any new wasm capability): the dropped files ride the
+  // SAME upload lane the input change does.
+  canvas.addEventListener("dragover", (event) => {
+    // preventDefault: the browser's file-open guard.
+    event.preventDefault();
+  });
+  canvas.addEventListener("drop", (event) => {
+    event.preventDefault();
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    if (files.length > 0 && env.onDriveDrop) {
+      env.onDriveDrop(files);
+    }
+  });
   canvas.addEventListener("touchend", (event) => event.preventDefault(), {
     passive: false,
   });
@@ -233,6 +255,35 @@ export function attachAppInteractions(env) {
     presentComposed();
   });
   input.addEventListener("keydown", (event) => {
+    // Drive slice 10: while a drive capture owns the input (the invite
+    // combobox's keyboard nav), the arrows dial the wasm state's cursor
+    // mover and never reach the text.
+    const driveState = globalThis[STATE_KEY];
+    if (
+      driveState?.driveShare?.invite != null &&
+      (event.key === "ArrowDown" || event.key === "ArrowUp")
+    ) {
+      event.preventDefault();
+      interactions.move_invite_cursor(event.key === "ArrowDown" ? 1 : -1);
+      const state = JSON.parse(interactions.ui_state_json());
+      globalThis[STATE_KEY] = state;
+      input.value = state.driveShare.invite || "";
+      presentComposed();
+      return;
+    }
+    if (
+      driveState?.driveSearch?.draft != null &&
+      (event.key === "ArrowDown" || event.key === "ArrowUp")
+    ) {
+      // The search suggestions' keyboard nav (React's combobox rules —
+      // the mover clamps and clears on ArrowUp from the first).
+      event.preventDefault();
+      interactions.move_drive_search_cursor(event.key === "ArrowDown" ? 1 : -1);
+      const state = JSON.parse(interactions.ui_state_json());
+      globalThis[STATE_KEY] = state;
+      presentComposed();
+      return;
+    }
     // Global-search parity: while the results page's typeahead owns the
     // input (the bar focused with suggestions open), the arrows dial the
     // wasm state's cursor mover and never reach the text — React's

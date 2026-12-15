@@ -209,6 +209,15 @@ async function main() {
         frame: frameName,
         canvas,
         getBaseJson: () => baseSceneJson,
+        onDriveDrop: (files) => {
+          // The dropped files ride the SAME upload lane the input change
+          // does (the drive area's drop target — React's DragDropWrapper's
+          // drop).
+          const dataBridge = globalThis.__luvatrixNomicDataBridge;
+          if (dataBridge?.driveUploadFiles) {
+            void dataBridge.driveUploadFiles(files);
+          }
+        },
         repaint: async (base, interactions) => {
           if (!runtime || !base) return;
           await present(interactions.compose(base));
@@ -219,6 +228,22 @@ async function main() {
       globalThis[STATE_KEY] = JSON.parse(
         app.interactions.ui_state_json(),
       );
+      // The icon-asset lane: the interactions layer's own chrome paints
+      // image nodes whose vector assets ride the runtime's icon dir —
+      // registered under their own ids so the wire prep maps them like
+      // every base asset (an unloaded icon drops, never fatal).
+      for (const id of app.interactions.overlay_image_ids()) {
+        if (loadedAssets.has(id)) continue;
+        try {
+          const rgba = await glue.fetchImageAssetRgba(
+            `./runtime/icons/${id}.svg`,
+          );
+          await runtime.insert_asset(id, rgba.width, rgba.height, rgba.bytes);
+          loadedAssets.set(id, { synthetic: id });
+        } catch (error) {
+          console.warn(`skipping unloaded overlay asset ${id} (${error})`);
+        }
+      }
       const { attachNomicData } = await import(
         new URL("runtime/luvatrix-nomic-data.js", document.baseURI).href
       );
