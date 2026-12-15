@@ -244,6 +244,112 @@ async function resyncConversation(sessionId, interactions, presentComposed) {
   }
 }
 
+// Round 21: the streaming reveal — React's useStreamingText algorithm
+// (EMA-paced rAF reveal with the brake zone, the reveal-rate floor, and
+// word-boundary snapping), with THE REDUCED-RATE DEVIATION: React
+// re-renders per rAF frame; the shell's present rasterizes the whole
+// scene, so the reveal keeps React's pacing but re-presents at most
+// every REVEAL_PRESENT_MS.
+const REVEAL_EMA_ALPHA = 0.3;
+const REVEAL_DEFAULT_INTERVAL_MS = 150;
+const REVEAL_DEFAULT_BATCH_SIZE = 30;
+const REVEAL_MAX_INTERVAL_MS = 1000;
+const REVEAL_MIN_CHARS_PER_MS = 0.03;
+const REVEAL_PRESENT_MS = 100;
+
+function snapToWordBoundary(text, pos) {
+  if (pos >= text.length) return text.length;
+  if (pos <= 0) return 0;
+  if (text[pos] === " " || text[pos] === "\n" || text[pos] === "\t") return pos;
+  for (let i = pos - 1; i >= 0; i--) {
+    const c = text[i];
+    if (c === " " || c === "\n" || c === "\t") return i + 1;
+  }
+  return pos;
+}
+
+class StreamingReveal {
+  constructor(interactions, presentComposed) {
+    this.interactions = interactions;
+    this.presentComposed = presentComposed;
+    this.target = "";
+    this.cursor = 0;
+    this.streaming = false;
+    this.raf = 0;
+    this.lastTime = 0;
+    this.lastPresent = 0;
+    this.avgInterval = REVEAL_DEFAULT_INTERVAL_MS;
+    this.avgBatch = REVEAL_DEFAULT_BATCH_SIZE;
+    this.lastBatchTime = 0;
+    this.revealRate = REVEAL_DEFAULT_BATCH_SIZE / REVEAL_DEFAULT_INTERVAL_MS;
+  }
+
+  start() {
+    this.target = "";
+    this.cursor = 0;
+    this.streaming = true;
+    this.raf = 0;
+    this.lastTime = 0;
+    this.avgInterval = REVEAL_DEFAULT_INTERVAL_MS;
+    this.avgBatch = REVEAL_DEFAULT_BATCH_SIZE;
+    this.lastBatchTime = 0;
+    this.revealRate = REVEAL_DEFAULT_BATCH_SIZE / REVEAL_DEFAULT_INTERVAL_MS;
+  }
+
+  push(delta) {
+    if (!this.streaming) this.start();
+    this.target += delta;
+    if (this.raf === 0) {
+      this.lastTime = 0;
+      this.raf = requestAnimationFrame((t) => this.tick(t));
+    }
+  }
+
+  finish() {
+    if (!this.streaming) return;
+    this.streaming = false;
+    if (this.raf) {
+      cancelAnimationFrame(this.raf);
+      this.raf = 0;
+    }
+    this.interactions.set_streaming_text(this.target);
+    void this.presentComposed();
+  }
+
+  tick(timestamp) {
+    if (!this.streaming) {
+      this.raf = 0;
+      return;
+    }
+    if (this.lastTime === 0) {
+      this.lastTime = timestamp;
+      this.raf = requestAnimationFrame((t) => this.tick(t));
+      return;
+    }
+    const deltaMs = timestamp - this.lastTime;
+    this.lastTime = timestamp;
+    const target = this.target.length;
+    if (this.cursor < target) {
+      const gap = target - this.cursor;
+      const rate = Math.max(this.revealRate, REVEAL_MIN_CHARS_PER_MS);
+      const brakeZone = this.avgBatch * 0.5;
+      const dampen = brakeZone > 0 ? Math.min(gap / brakeZone, 1.0) : 1.0;
+      this.cursor = Math.min(this.cursor + rate * deltaMs * dampen, target);
+      const snapped = snapToWordBoundary(this.target, Math.floor(this.cursor));
+      this.interactions.set_streaming_text(this.target.slice(0, snapped));
+      const now = performance.now();
+      if (now - this.lastPresent >= REVEAL_PRESENT_MS) {
+        this.lastPresent = now;
+        void this.presentComposed();
+      }
+      this.raf = requestAnimationFrame((t) => this.tick(t));
+    } else {
+      this.raf = 0;
+      this.lastTime = 0;
+    }
+  }
+}
+
 class SessionWatch {
   constructor(sessionId, interactions, presentComposed, onFallback) {
     this.sessionId = sessionId;
@@ -252,6 +358,7 @@ class SessionWatch {
     this.onFallback = onFallback;
     this.closed = false;
     this.usingSse = false;
+    this.reveal = new StreamingReveal(interactions, presentComposed);
     this.openWebSocket();
   }
 
@@ -289,6 +396,13 @@ class SessionWatch {
       "session.live",
       "session.status",
       "session.title",
+      // Round 20: the queued-list panel mirrors the server's queue —
+      // the canonical state rides the session stream's queue events.
+      "queue.added",
+      "queue.updated",
+      "queue.cancelled",
+      "queue.reordered",
+      "queue.reserved",
     ]) {
       source.addEventListener(name, (event) => this.ingest(event.data, name));
     }
@@ -309,6 +423,22 @@ class SessionWatch {
     }
     const event = parsed.event || fallbackName;
     if (parsed.event === "heartbeat" || parsed.event === undefined) return;
+    // Round 21: the streaming reveal holds session.live deltas while the
+    // stream runs; any other event ends the reveal (everything shows)
+    // and then applies as before.
+    if (event === "session.live") {
+      const delta = parsed.data?.msg;
+      if (
+        delta?.type === "agent.response.delta" &&
+        typeof delta.delta === "string"
+      ) {
+        this.reveal.push(delta.delta);
+        publish(this.interactions);
+        return;
+      }
+    } else {
+      this.reveal.finish();
+    }
     try {
       const changed = this.interactions.apply_watch_frame(
         event,
@@ -496,6 +626,12 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     tagCreateCommit: null,
     searchSubmit: null,
     searchRequest: null,
+    paletteRequest: null,
+    paletteTimer: null,
+    paletteGeneration: 0,
+    statusWatch: null,
+    searchCreate: null,
+    searchHeaderSession: null,
     driveIntegrations: null,
     searchSuggestions: null,
     searchOpenSession: null,
@@ -548,6 +684,9 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     shareFile: null,
     userId: null,
     model: null,
+    queueSteer: null,
+    queueCancel: null,
+    queueCommit: null,
     pdfOpenFull: null,
     pdfRequest: null,
     pdfEnsure: null,
@@ -577,6 +716,24 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
         interactions,
         presentComposed,
       );
+      // Round 20: the session's pending queue — the queued-list panel's
+      // data, read once on open; the stream's queue events keep it live.
+      try {
+        const queueResponse = await fetch(
+          `/api/assistant/${encodeURIComponent(sessionId)}/queue`,
+          { credentials: "same-origin" },
+        );
+        if (queueResponse.ok) {
+          const queue = await queueResponse.json().catch(() => null);
+          if (interactions.apply_queue_snapshot(JSON.stringify(queue ?? {})) > 0) {
+            await presentComposed();
+          } else {
+            publish(interactions);
+          }
+        }
+      } catch {
+        stats().errors += 1;
+      }
     } catch (error) {
       console.warn(`open session failed: ${error}`);
       stats().errors += 1;
@@ -1412,6 +1569,100 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
       stats().moveHandoffs = (stats().moveHandoffs ?? 0) + 1;
       return;
     }
+    // Round 20: the queued panel's actions ride the session's private
+    // queue endpoints (the server owns the state; each action's
+    // authoritative state returns through the same call).
+    if (lastAction.startsWith("queue-steer:") && lastAction !== seen.queueSteer) {
+      seen.queueSteer = lastAction;
+      const sessionId = state.activeSession;
+      const itemId = lastAction.slice("queue-steer:".length);
+      if (sessionId) {
+        (async () => {
+          try {
+            const response = await fetch(
+              `/api/assistant/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}/steer`,
+              { method: "POST", credentials: "same-origin" },
+            );
+            if (response.status === 401) {
+              reAuth();
+              return;
+            }
+            if (!response.ok) {
+              stats().errors += 1;
+            }
+          } catch {
+            stats().errors += 1;
+          }
+        })();
+      }
+      return;
+    }
+    if (lastAction.startsWith("queue-cancel:") && lastAction !== seen.queueCancel) {
+      seen.queueCancel = lastAction;
+      const sessionId = state.activeSession;
+      const itemId = lastAction.slice("queue-cancel:".length);
+      if (sessionId) {
+        (async () => {
+          try {
+            const response = await fetch(
+              `/api/assistant/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
+              { method: "DELETE", credentials: "same-origin" },
+            );
+            if (response.status === 401) {
+              reAuth();
+              return;
+            }
+            if (!response.ok) {
+              stats().errors += 1;
+            }
+          } catch {
+            stats().errors += 1;
+          }
+        })();
+      }
+      return;
+    }
+    if (lastAction.startsWith("queue-commit:") && lastAction !== seen.queueCommit) {
+      seen.queueCommit = lastAction;
+      const sessionId = state.activeSession;
+      const itemId = lastAction.slice("queue-commit:".length);
+      const commit = state.queueEditCommitted;
+      if (sessionId && commit && commit.id === itemId) {
+        (async () => {
+          try {
+            const response = await fetch(
+              `/api/assistant/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
+              {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({ text: commit.draft, rowVersion: commit.rowVersion }),
+              },
+            );
+            if (response.status === 401) {
+              reAuth();
+              return;
+            }
+            if (response.ok) {
+              const data = await response.json().catch(() => null);
+              const item = data?.item ?? data;
+              if (item) {
+                interactions.apply_queue_frame(
+                  "queue.updated",
+                  JSON.stringify({ item }),
+                );
+                presentComposed();
+              }
+            } else {
+              stats().errors += 1;
+            }
+          } catch {
+            stats().errors += 1;
+          }
+        })();
+      }
+      return;
+    }
     // Round 12: the Add-to-project card's selection — moveAssistantSession,
     // then the authoritative refreshes (the moved chat leaves the home
     // list; React drives the same sidebar refresh).
@@ -1508,6 +1759,60 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
         interactions.apply_search_integrations(integrationsKey);
         presentComposed();
       }
+    }
+    // Global-search second pass: the ⌘K palette's typeahead (React's
+    // GlobalFileSearchDialog): the 250ms debounce with the generation
+    // discard, the limit-10 query-only read, the hits landing in the
+    // palette's list.
+    const paletteState = state.filePalette;
+    if (paletteState?.open && paletteState.request && paletteState.request.seq != null) {
+      const paletteKey = `${paletteState.request.query}:${paletteState.request.seq}`;
+      if (paletteKey !== seen.paletteRequest) {
+        seen.paletteRequest = paletteKey;
+        if (paletteTimer) clearTimeout(paletteTimer);
+        const generation = ++paletteGeneration;
+        paletteTimer = setTimeout(() => {
+          void fetchPaletteResults(
+            paletteState.request.query,
+            generation,
+            interactions,
+            presentComposed,
+          );
+        }, 250);
+      }
+    }
+    // The live indexing watch (React's useFileIndexingWatch on the search
+    // page): the SSE over the visible ids' scope; the file.status events
+    // merge last-writer-wins and the rows repaint live.
+    const statusWatch = state.searchPage?.statusWatch;
+    if (statusWatch !== seen.statusWatch) {
+      seen.statusWatch = statusWatch;
+      reopenFileStatusWatch(statusWatch, interactions, presentComposed);
+    }
+    // The band's create-folder commit: createFolder under the drive root,
+    // then the page refetches (React's dialog's refresh).
+    const searchCreate = state.searchPage?.createCommitted;
+    if (
+      searchCreate?.name &&
+      `${searchCreate.parentFileId}:${searchCreate.name}` !== seen.searchCreate
+    ) {
+      seen.searchCreate = `${searchCreate.parentFileId}:${searchCreate.name}`;
+      void searchCreateFolder(searchCreate.parentFileId, searchCreate.name, interactions, presentComposed);
+      return;
+    }
+    // The header's Start session: createAssistantSession with the uploads
+    // root attached (the Drive slice's Start-session mapping).
+    if (
+      lastAction.startsWith("search-header-start-session:") &&
+      lastAction !== seen.searchHeaderSession
+    ) {
+      seen.searchHeaderSession = lastAction;
+      void searchStartSession(
+        lastAction.slice("search-header-start-session:".length),
+        interactions,
+        presentComposed,
+      );
+      return;
     }
     // The results fetch trigger (React's performSearch parameters); the
     // dedup keys on the whole contract plus the seq, so a re-toggle or a
@@ -2215,6 +2520,103 @@ const SEARCH_PAGE_SIZE = 20;
 const SEARCH_SUGGESTIONS_LIMIT = 10;
 let searchSuggestionsTimer = null;
 let searchSuggestionsGeneration = 0;
+
+const PALETTE_DEBOUNCE_MS = 250;
+const PALETTE_RESULT_LIMIT = 10;
+let paletteTimer = null;
+let paletteGeneration = 0;
+let fileStatusWatch = null;
+
+/** The ⌘K palette's read: React's GlobalFileSearchDialog — the debounced
+ * limit-10, query-only read; a stale generation's response is discarded. */
+async function fetchPaletteResults(query, generation, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const params = new URLSearchParams({
+      query,
+      limit: String(PALETTE_RESULT_LIMIT),
+    });
+    const response = await fetch(`/api/files/search?${params.toString()}`, {
+      credentials: "same-origin",
+    });
+    if (generation !== paletteGeneration) return;
+    if (response.status === 401) {
+      reAuth();
+      return;
+    }
+    if (!response.ok) {
+      stats().errors += 1;
+      interactions.palette_fetch_failed();
+      publish(interactions);
+      return;
+    }
+    const data = await response.json();
+    stats().paletteSearches = (stats().paletteSearches ?? 0) + 1;
+    interactions.apply_palette_results(JSON.stringify(data), Date.now());
+    await presentComposed();
+  } catch (error) {
+    console.warn(`file palette failed: ${error}`);
+    stats().errors += 1;
+    interactions.palette_fetch_failed();
+    publish(interactions);
+  }
+}
+
+/** The live indexing watch (React's useFileIndexingWatch): the SSE over
+ * the visible ids' scope; each file.status envelope merges
+ * last-writer-wins and the rows repaint. A null scope closes the stream. */
+function reopenFileStatusWatch(scope, interactions, presentComposed) {
+  if (fileStatusWatch) {
+    fileStatusWatch.close();
+    fileStatusWatch = null;
+  }
+  if (!scope) return;
+  try {
+    const source = new EventSource(
+      `/api/files/watch?ids=${encodeURIComponent(scope)}`,
+    );
+    source.addEventListener("file.status", (event) => {
+      try {
+        const envelope = JSON.parse(event.data);
+        interactions.apply_search_status_envelope(JSON.stringify(envelope));
+        presentComposed();
+      } catch {
+        // Ignore malformed payloads (React's safeParse rule).
+      }
+    });
+    source.onerror = () => {
+      stats().errors += 1; // EventSource reconnects on its own.
+    };
+    fileStatusWatch = source;
+    stats().statusWatches = (stats().statusWatches ?? 0) + 1;
+  } catch (error) {
+    console.warn(`file status watch failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** The band's create-folder commit: createFolder under the drive root, then
+ * the page refetches so the paint returns to the truth. */
+async function searchCreateFolder(parentFileId, name, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.createFolder) {
+      stats().searchSkipped = (stats().searchSkipped ?? 0) + 1;
+      interactions.refresh_search();
+      publish(interactions);
+      return;
+    }
+    await actions.createFolder(parentFileId || null, name);
+    stats().searchCreates = (stats().searchCreates ?? 0) + 1;
+    interactions.refresh_search();
+    publish(interactions);
+  } catch (error) {
+    console.warn(`search create folder failed: ${error}`);
+    stats().errors += 1;
+    interactions.refresh_search();
+    publish(interactions);
+  }
+}
 
 /** The results page's fetch: React's performSearch parameters — the empty
  * `query` is omitted (the API schema is min(1).optional(); `query=` 422s). */

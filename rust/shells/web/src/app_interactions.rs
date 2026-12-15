@@ -791,6 +791,49 @@ enum SearchLayoutItem {
     Label(&'static str),
     Row(usize),
 }
+/// Round 20: one pending row of the session's server-side message queue
+/// (React's QueuedAssistantMessage over the AssistantMessageQueue row;
+/// the preview text is the wire content's user.query payload).
+#[derive(Clone)]
+struct QueuedItem {
+    id: String,
+    text: String,
+    row_version: i64,
+    position: i64,
+}
+
+/// Round 20: a tap's routed queue-row action.
+enum QueueHit {
+    Edit(usize),
+    Remove(usize),
+    Send(usize),
+}
+
+/// Round 20: the queue row's inline edit (the rename idiom): the draft,
+/// and the rowVersion captured at edit start — React's
+/// optimistic-concurrency contract (the live version must not ride the
+/// save).
+#[derive(Clone)]
+struct QueueEdit {
+    item_id: String,
+    draft: String,
+    row_version: i64,
+}
+
+/// Round 22: one served model-picker row (React's PickerModel, the
+/// fields the shell consumes).
+#[derive(Clone, PartialEq)]
+struct ModelRow {
+    label: String,
+    value: String,
+    supports_effort: bool,
+}
+
+/// Round 22: the thinking-effort vocabulary (React's
+/// THINKING_EFFORT_VALUES); the default rides DEFAULT_ASSISTANT_MODE.
+const THINKING_EFFORT_VALUES: [&str; 4] = ["low", "medium", "high", "xhigh"];
+const DEFAULT_THINKING_EFFORT: &str = "medium";
+
 /// One adopted search result, with the updatedAt instant the buckets,
 /// stamps, and React's NaN-falls-to-Older rule read (an unparseable
 /// timestamp reads as NaN, exactly `new Date(bad).getTime()`'s NaN).
@@ -1780,6 +1823,18 @@ pub struct AppInteractions {
     /// Round 17: the chat search surface — React's SearchChatsDialog (a
     /// centered command palette; the sidebar's search button opens it).
     search_dialog: Option<SearchDialog>,
+    /// Round 20: the active session's pending-message queue (React's
+    /// QueuedListPanel data, server-owned state).
+    queue: Vec<QueuedItem>,
+    queue_ready: bool,
+    /// React's isQueuePaused — true only while pending rows exist.
+    queue_paused: bool,
+    /// The multi-row panel's collapsed state (React's collapsible).
+    queue_collapsed: bool,
+    /// The open inline edit on a queue row.
+    queue_edit: Option<QueueEdit>,
+    /// The last committed queue edit (id, draft, rowVersion-at-start).
+    queue_edit_committed: Option<(String, String, i64)>,
     /// Round 18: the search clock — now and the viewer's LOCAL midnight
     /// (the glue feeds both; React groups days in the viewer's zone).
     search_now_ms: f64,
@@ -2048,15 +2103,22 @@ pub struct AppInteractions {
     /// coordinates, when that label painted.
     footer_more_rect: Option<(f64, f64, f64, f64)>,
     footer_less_rect: Option<(f64, f64, f64, f64)>,
-    /// Round 8: the server-provided model picker rows — (label, value)
-    /// pairs; the label paints, the value rides the launch paths. None
-    /// keeps the compiled demo rows (the fail-soft default while the
-    /// invoker is unserved).
-    model_options: Option<Vec<(String, String)>>,
+    /// Round 8: the server-provided model picker rows; the label paints,
+    /// the value rides the launch paths, and (round 22) the row carries
+    /// React's supportsThinkingEffort gate. None keeps the compiled demo
+    /// rows (the fail-soft default while the invoker is unserved).
+    model_options: Option<Vec<ModelRow>>,
+    /// Round 22: the recommended list — the picker's first screen, each
+    /// row the effort clicking it applies (React's recommended).
+    model_recommended: Vec<(String, String)>,
     /// Round 8: the picker's selection — "auto" or a served model name.
     /// The launch paths carry it (interactive settingsMessages.model /
     /// v0 launch body.model).
     selected_model: String,
+    /// Round 22: the thinking effort — low/medium/high/xhigh, default
+    /// medium; the picker pick and the sticky restore resolve it through
+    /// React's supportsThinkingEffort gate.
+    selected_effort: String,
     /// Round 14: the open share dialog (React's SessionShareView).
     share_dialog: Option<ShareDialog>,
     /// Round 14: the instance's self-serve mode — the ORG copy's source,
@@ -2140,6 +2202,25 @@ pub struct AppInteractions {
     search_integrations: Vec<SearchIntegration>,
     /// The integration Select's open menu (React's SelectContent).
     search_scope_menu_open: bool,
+    /// The header action bar's create-folder capture (React's
+    /// NewFolderDialog through the shell's edit-card idiom over the band).
+    search_create_draft: Option<String>,
+    /// The create commit's one-shot observable (the drive root as the
+    /// parent, the name) — the bridge's createFolder + the page refetch.
+    search_create_committed: Option<(String, String)>,
+    /// The ⌘K global file palette (React's GlobalFileSearchDialog hosted by
+    /// GlobalSearchShortcut): the open flag, the live query, the results,
+    /// and the keyboard highlight. Open resets both (React's rule).
+    file_palette: Option<FilePalette>,
+    /// The rows' live status overlay (the /api/files/watch envelopes):
+    /// per-file per-operation (fileId, operation, status, updatedAt)
+    /// entries the last-writer-wins merge keeps, re-derived into the row's
+    /// status at publish time.
+    search_status_overlay: Vec<(String, String, String, Option<String>, String)>,
+    /// The watch's published subscription key (the visible ids,
+    /// deduped-sorted-joined — React's key rule); the bridge opens the SSE
+    /// on it and clears when it publishes null.
+    search_status_watch: Option<String>,
     // ── Parse parity: the /developer/parse playground (React is the spec;
     // no Figma frame carries the surface — the frozen v3 snapshot's frames
     // are the Assistant chat pages only) ────────────────────────────────────
@@ -2316,6 +2397,14 @@ struct SearchHit {
     status_label: &'static str,
     crumbs: Vec<(String, String)>,
     session_id: Option<String>,
+    /// The snapshot's own CHUNK_V2 membership (the live overlay's indexed
+    /// input — React's isFileIndexed reads the server snapshot, the
+    /// overlay only drives the aggregate status).
+    indexed_snapshot: bool,
+    /// The snapshot's own ProcessChunksV2 operation (status, updatedAt) —
+    /// the overlay's comparison point (React's effectiveDocumentOperations
+    /// overlays over the server snapshot).
+    snapshot_op: Option<(String, String)>,
 }
 
 /// The bridge's fetch trigger (React's performSearch parameters).
@@ -2325,6 +2414,7 @@ struct SearchRequest {
     file_types: String,
     statuses: String,
     integration_id: Option<String>,
+    limit: u32,
     offset: u32,
     append: bool,
     seq: u64,
@@ -2351,6 +2441,21 @@ struct SearchRenameEdit {
 struct SearchIntegration {
     id: String,
     service: String,
+}
+
+/// The ⌘K global file palette's state (React's GlobalFileSearchDialog):
+/// open resets the query and the results; the pick closes and navigates.
+#[derive(Clone)]
+struct FilePalette {
+    query: String,
+    rows: Vec<SearchHit>,
+    cursor: Option<usize>,
+    request: Option<SearchRequest>,
+    seq: u64,
+    /// The latest ADOPTED results' query — a newer typed query that has no
+    /// response yet reads as Searching… (React's isSearching rule).
+    applied_query: String,
+    open_session: Option<(String, u64)>,
 }
 
 /// The parse playground's right-panel tab (React's 'settings' | 'result').
@@ -2738,6 +2843,52 @@ impl AppInteractions {
             self.last_action = "search-close".to_string();
             dismissed = true;
             return self.outcome(if dismissed { 1 } else { 0 });
+        }
+        // Round 20: the queued panel's rows route before the controls —
+        // the header toggles the collapse, a row's rail action emits its
+        // intent, and an inside tap is swallowed.
+        if self.queue_panel_visible() {
+            let (hx, hy, hw, hh) = self.queue_header_rect();
+            if x >= hx && x <= hx + hw && y >= hy && y <= hy + hh {
+                if self.queue.len() > 1 {
+                    self.queue_collapsed = !self.queue_collapsed;
+                    self.last_action = if self.queue_collapsed {
+                        "queue-collapse".to_string()
+                    } else {
+                        "queue-expand".to_string()
+                    };
+                    return self.outcome(1);
+                }
+                return self.outcome(1);
+            }
+            if let Some(hit) = self.queue_hit(x, y) {
+                match hit {
+                    QueueHit::Send(index) => {
+                        let id = self.queue[index].id.clone();
+                        self.last_action = format!("queue-steer:{id}");
+                    }
+                    QueueHit::Remove(index) => {
+                        let id = self.queue[index].id.clone();
+                        self.last_action = format!("queue-cancel:{id}");
+                    }
+                    QueueHit::Edit(index) => {
+                        let item = self.queue[index].clone();
+                        self.queue_edit = Some(QueueEdit {
+                            item_id: item.id.clone(),
+                            draft: item.text.clone(),
+                            row_version: item.row_version,
+                        });
+                        self.focus = true;
+                        self.caret_on = true;
+                        self.last_action = format!("queue-edit:{}", item.id);
+                    }
+                }
+                return self.outcome(1);
+            }
+            let (px, py, pw, ph) = self.queue_panel_rect();
+            if x >= px && x <= px + pw && y >= py && y <= py + ph {
+                return self.outcome(1);
+            }
         }
         // Round 13: the open delete dialog is the topmost surface — a
         // choice row selects, the footer buttons confirm or cancel, an
@@ -3380,6 +3531,13 @@ impl AppInteractions {
             self.dispatch(index, x, y, is_double, modifiers);
             return self.outcome(1);
         }
+        // Global-search parity: the ⌘K palette is app-wide — its card takes
+        // the taps while it is open (the modal, React's DialogContent).
+        if self.file_palette.is_some() {
+            if let Some(outcome) = self.dispatch_palette_tap(x, y) {
+                return outcome;
+            }
+        }
         // Global-search parity: the results page's own regions answer taps
         // while the screen owns the main column.
         if let Some(outcome) = self.dispatch_search_tap(x, y, is_double, modifiers) {
@@ -3459,6 +3617,10 @@ impl AppInteractions {
         if let Some(rename) = self.rename.as_mut() {
             rename.draft.push_str(&text);
             self.last_action = "rename-type".to_string();
+        } else if let Some(edit) = self.queue_edit.as_mut() {
+            // Round 20: the queue row's inline editor takes the typing.
+            edit.draft.push_str(&text);
+            self.last_action = "queue-type".to_string();
         } else if self.tag_create.is_some() {
             let draft = self.tag_create.get_or_insert_with(String::new);
             draft.push_str(&text);
@@ -3543,6 +3705,9 @@ impl AppInteractions {
         if let Some(rename) = self.rename.as_mut() {
             rename.draft = text;
             self.last_action = "rename-type".to_string();
+        } else if let Some(edit) = self.queue_edit.as_mut() {
+            edit.draft = text;
+            self.last_action = "queue-type".to_string();
         } else if self.tag_create.is_some() {
             self.tag_create = Some(text);
             self.last_action = "tag-create-type".to_string();
@@ -3551,6 +3716,35 @@ impl AppInteractions {
             // input while it is open.
             rename.draft = text;
             self.last_action = "search-rename-type".to_string();
+        } else if let Some(draft) = self.search_create_draft.as_mut() {
+            // The band's create-folder capture takes the text (the rename's
+            // idiom).
+            *draft = text;
+            self.last_action = "search-create-type".to_string();
+        } else if let Some(palette) = self.file_palette.as_mut() {
+            // The ⌘K palette's field is the active one (React's autoFocus
+            // CommandInput): the query edits live and the typeahead
+            // triggers.
+            palette.query = text;
+            let trimmed = palette.query.trim().to_string();
+            if trimmed.is_empty() {
+                palette.rows.clear();
+                palette.cursor = None;
+                palette.request = None;
+            } else {
+                palette.seq += 1;
+                palette.request = Some(SearchRequest {
+                    query: trimmed,
+                    file_types: String::new(),
+                    statuses: String::new(),
+                    integration_id: None,
+                    limit: SEARCH_PAGE_SIZE_TYPEAHEAD,
+                    offset: 0,
+                    append: false,
+                    seq: palette.seq,
+                });
+            }
+            self.last_action = format!("palette-type:{}", palette.query);
         } else if self.search_bar_open {
             // React's FileSearchBar binds the input to the live query state;
             // the typeahead trigger rides every change.
@@ -3644,6 +3838,32 @@ impl AppInteractions {
         if let Some((_, _)) = self.rename_committed.take() {
             // The previous commit is consumed by the next submit (one-shot
             // semantics for the glue's observer).
+        }
+        // Round 20: an open queue edit owns Enter — React's save path.
+        // An empty draft stays editing (React toasts and keeps the
+        // editor); an unchanged draft just exits; otherwise the commit
+        // carries the rowVersion captured at edit start.
+        if let Some(edit) = self.queue_edit.clone() {
+            let next = edit.draft.trim().to_string();
+            if next.is_empty() {
+                self.last_action = "queue-commit-blocked-empty".to_string();
+                return self.outcome(1);
+            }
+            let preview = self
+                .queue
+                .iter()
+                .find(|row| row.id == edit.item_id)
+                .map(|row| row.text.clone())
+                .unwrap_or_default();
+            self.queue_edit = None;
+            self.focus = false;
+            if next == preview {
+                self.last_action = format!("queue-edit-exit:{}", edit.item_id);
+                return self.outcome(1);
+            }
+            self.queue_edit_committed = Some((edit.item_id.clone(), next, edit.row_version));
+            self.last_action = format!("queue-commit:{}", edit.item_id);
+            return self.outcome(1);
         }
         // Tags slice 3: the previous tag-create commit is consumed by the
         // next submit (one-shot semantics for the glue's observer).
@@ -3845,6 +4065,34 @@ impl AppInteractions {
                 return self.outcome(1);
             }
             return self.outcome(1);
+        }
+        // Global-search parity: the band's create-folder capture owns Enter
+        // the same way — the commit (an empty draft cancels), the one-shot
+        // observable carrying the drive root as the parent.
+        if let Some(draft) = self.search_create_draft.take() {
+            let name = draft.trim().to_string();
+            self.search_bar_open = false;
+            if name.is_empty() {
+                self.last_action = "search-create-cancel".to_string();
+                return self.outcome(1);
+            }
+            self.search_create_committed = Some((String::new(), name.clone()));
+            self.last_action = "search-create-commit".to_string();
+            return self.outcome(1);
+        }
+        // Global-search parity: the ⌘K palette owns Enter when open — the
+        // highlighted hit opens (React's cmdk selection); no highlight and
+        // Enter executes nothing.
+        if self.file_palette.is_some() {
+            if let Some(palette) = self.file_palette.as_ref() {
+                if let Some(cursor) = palette.cursor {
+                    if let Some(action) = self.open_palette_hit(cursor) {
+                        self.last_action = action;
+                        return self.outcome(1);
+                    }
+                }
+            }
+            return self.outcome(0);
         }
         // Global-search parity: the header bar's capture owns Enter — a
         // highlighted suggestion opens (React's combobox rule), otherwise
@@ -4205,6 +4453,19 @@ impl AppInteractions {
         utc_absolute_date(updated_ms)
     }
 
+    /// Round 21: the streaming reveal's primitive — replace the
+    /// in-flight assistant bubble's text with the smoothed prefix (the
+    /// glue's reveal controller drives it; React's useStreamingText is
+    /// the behavior being matched). Returns 1 when an in-flight
+    /// assistant row took the text, 0 when none exists (fail soft).
+    pub fn set_streaming_text(&mut self, text: String) -> u32 {
+        let Some(index) = self.thread.iter().rposition(|m| m.role == "assistant") else {
+            return 0;
+        };
+        self.thread[index].text = text;
+        1
+    }
+
     /// Round 17: the glue's search-in-flight flag — React shows
     /// "Searching…" while a request runs with no results yet.
     pub fn set_search_loading(&mut self, loading: bool) -> bool {
@@ -4214,6 +4475,178 @@ impl AppInteractions {
         let changed = dialog.loading != loading;
         dialog.loading = loading;
         changed
+    }
+
+    // ── Round 20 (LPM-11): the queued-list panel — React's
+    // QueuedListPanel over the server's AssistantMessageQueue. ──────────
+
+    /// Adopt `GET /api/assistant/{sessionId}/queue`'s result: pending
+    /// rows only, in `position` order. Sets the queue ready. Returns the
+    /// pending count; fail-closed: garbage adopts nothing.
+    pub fn apply_queue_snapshot(&mut self, items_json: String) -> u32 {
+        let Ok(value) = serde_json::from_str::<Value>(&items_json) else {
+            return 0;
+        };
+        let Some(items) = value.get("items").and_then(Value::as_array) else {
+            return 0;
+        };
+        let parsed: Vec<QueuedItem> = items
+            .iter()
+            .filter_map(|item| {
+                if item.get("status").and_then(Value::as_str) != Some("pending") {
+                    return None;
+                }
+                let id = item.get("id")?.as_str()?.trim().to_string();
+                if id.is_empty() {
+                    return None;
+                }
+                let text = Self::queued_preview_text(item.get("content"));
+                let row_version = item.get("rowVersion").and_then(Value::as_i64).unwrap_or(0);
+                let position = item.get("position").and_then(Value::as_i64).unwrap_or(0);
+                Some(QueuedItem {
+                    id,
+                    text,
+                    row_version,
+                    position,
+                })
+            })
+            .collect();
+        let count = parsed.len() as u32;
+        let mut ordered = parsed;
+        ordered.sort_by_key(|row| row.position);
+        self.queue = ordered;
+        self.queue_ready = true;
+        self.queue_paused = !self.queue.is_empty() && self.queue_paused_or_default();
+        count
+    }
+
+    /// React's extractPreviewText: the wire content's `user.query`
+    /// payload's `query` string, with the defensive fallback.
+    fn queued_preview_text(content: Option<&Value>) -> String {
+        let Some(content) = content else {
+            return "Queued message".to_string();
+        };
+        if content.get("type").and_then(Value::as_str) == Some("user.query") {
+            if let Some(query) = content.get("query").and_then(Value::as_str) {
+                let trimmed = query.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
+        }
+        "Queued message".to_string()
+    }
+
+    fn queue_paused_or_default(&self) -> bool {
+        self.queue_paused
+    }
+
+    /// Round 20: the queue's paused flag (React's isQueuePaused — the
+    /// paused notice shows only while pending rows exist). Returns
+    /// whether it changed.
+    pub fn set_queue_paused(&mut self, paused: bool) -> bool {
+        let changed = self.queue_paused != paused;
+        self.queue_paused = paused;
+        changed
+    }
+
+    /// Adopt the session SSE stream's queue events (the server owns the
+    /// canonical state; the panel mirrors it):
+    /// - `queue.added` `{item}` — a new pending row, inserted in
+    ///   position order;
+    /// - `queue.updated` `{item}` — the row's text/version replace;
+    /// - `queue.cancelled` `{id}` — the row leaves the panel;
+    /// - `queue.reserved` `{id}` — the steered row leaves the visible
+    ///   pending list (React's handler does the same);
+    /// - `queue.reordered` `{items: [ids]}` — the panel reorders.
+    /// Returns how many rows the panel changed; unknown events adopt
+    /// nothing.
+    pub fn apply_queue_frame(&mut self, event: String, data_json: String) -> u32 {
+        let Ok(data) = serde_json::from_str::<Value>(&data_json) else {
+            return 0;
+        };
+        match event.as_str() {
+            "queue.added" | "queue.updated" => {
+                let Some(item) = data
+                    .get("item")
+                    .or_else(|| data.get("queuedMessage"))
+                    .or_else(|| data.get("message"))
+                else {
+                    return 0;
+                };
+                if item.get("status").and_then(Value::as_str) != Some("pending") {
+                    return 0;
+                }
+                let Some(id) = item.get("id").and_then(Value::as_str) else {
+                    return 0;
+                };
+                let parsed = QueuedItem {
+                    id: id.trim().to_string(),
+                    text: Self::queued_preview_text(item.get("content")),
+                    row_version: item.get("rowVersion").and_then(Value::as_i64).unwrap_or(0),
+                    position: item.get("position").and_then(Value::as_i64).unwrap_or(0),
+                };
+                if parsed.id.is_empty() {
+                    return 0;
+                }
+                let replaced = self
+                    .queue
+                    .iter()
+                    .position(|row| row.id == parsed.id)
+                    .map(|at| {
+                        self.queue[at] = parsed.clone();
+                    })
+                    .is_some();
+                if !replaced {
+                    self.queue.push(parsed);
+                    self.queue.sort_by_key(|row| row.position);
+                }
+                self.queue_paused = !self.queue.is_empty();
+                1
+            }
+            "queue.cancelled" | "queue.reserved" => {
+                let Some(id) = data
+                    .get("id")
+                    .or_else(|| data.get("itemId"))
+                    .and_then(Value::as_str)
+                else {
+                    return 0;
+                };
+                let before = self.queue.len();
+                self.queue.retain(|row| row.id != id.trim());
+                if self.queue.len() != before {
+                    self.queue_paused = !self.queue.is_empty();
+                    1
+                } else {
+                    0
+                }
+            }
+            "queue.reordered" => {
+                let Some(ids) = data.get("items").and_then(Value::as_array) else {
+                    return 0;
+                };
+                let id_order: Vec<&str> = ids
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .collect();
+                if id_order.is_empty() {
+                    return 0;
+                }
+                let mut changed = 0;
+                for (position, id) in id_order.iter().enumerate() {
+                    if let Some(row) = self.queue.iter_mut().find(|row| row.id == *id) {
+                        if row.position != position as i64 {
+                            row.position = position as i64;
+                            changed += 1;
+                        }
+                    }
+                }
+                self.queue.sort_by_key(|row| row.position);
+                changed
+            }
+            _ => 0,
+        }
     }
 
     /// Flag 2 — adopt `listPins` results (session pins only; the compile
@@ -4386,10 +4819,15 @@ impl AppInteractions {
         let Some(models) = value.get("models").and_then(Value::as_array) else {
             return false;
         };
-        let mut rows: Vec<(String, String)> = vec![("Auto".to_string(), "auto".to_string())];
+        let mut rows: Vec<ModelRow> = vec![ModelRow {
+            label: "Auto".to_string(),
+            value: "auto".to_string(),
+            supports_effort: false,
+        }];
         for model in models {
             // The served row: `value` is the ModelName the launch paths
-            // send back; `label` is the display row (fallback to value).
+            // send back; `label` is the display row (fallback to value);
+            // round 22 carries React's supportsThinkingEffort gate.
             let Some(row_value) = model
                 .get("value")
                 .or_else(|| model.get("name"))
@@ -4407,15 +4845,37 @@ impl AppInteractions {
                 .filter(|l| !l.is_empty())
                 .unwrap_or(row_value.as_str())
                 .to_string();
-            if !rows.iter().any(|(_, v)| *v == row_value) {
-                rows.push((label, row_value));
+            let supports_effort = model
+                .get("supportsThinkingEffort")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !rows.iter().any(|row| row.value == row_value) {
+                rows.push(ModelRow {
+                    label,
+                    value: row_value,
+                    supports_effort,
+                });
             }
         }
         if rows.len() < 2 {
             return false;
         }
+        let recommended: Vec<(String, String)> = value
+            .get("recommended")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| {
+                        let model = row.get("model").and_then(Value::as_str)?.to_string();
+                        let effort = row.get("effort").and_then(Value::as_str)?.to_string();
+                        Some((model, effort))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let changed = self.model_options.as_ref() != Some(&rows);
         self.model_options = Some(rows);
+        self.model_recommended = recommended;
         changed
     }
 
@@ -4564,6 +5024,36 @@ impl AppInteractions {
         changed
     }
 
+    /// Round 22: restore the sticky thinking effort — React's
+    /// pickerThinkingEffort gate: the vocabulary validates
+    /// (low/medium/high/xhigh), and the effort only sticks on the
+    /// CURRENT model when it supports the knob (a non-supporting model
+    /// or Auto resolves to the default). Returns whether the effort
+    /// changed.
+    pub fn set_selected_effort(&mut self, effort: String) -> bool {
+        let effort = effort.trim().to_string();
+        if !THINKING_EFFORT_VALUES.contains(&effort.as_str()) {
+            return false;
+        }
+        let supports = self
+            .model_options
+            .as_ref()
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|row| row.value == self.selected_model)
+                    .map(|row| row.supports_effort)
+            })
+            .unwrap_or(false);
+        let resolved = if self.selected_model == "auto" || !supports {
+            DEFAULT_THINKING_EFFORT.to_string()
+        } else {
+            effort
+        };
+        let changed = self.selected_effort != resolved;
+        self.selected_effort = resolved;
+        changed
+    }
+
     /// Round 19: restore the sticky composer model — the glue reads the
     /// persisted preference (React's model-preference-storage keys) and
     /// hands the VALUE here; React's isPickable gate decides: "auto" is
@@ -4581,16 +5071,31 @@ impl AppInteractions {
         } else {
             self.model_options.as_ref().and_then(|rows| {
                 rows.iter()
-                    .find(|(_, value)| *value == model)
-                    .map(|(label, _)| label.clone())
+                    .find(|row| row.value == model)
+                    .map(|row| row.label.clone())
             })
         };
         let Some(label) = label else {
             return false;
         };
         let changed = self.selected_model != model;
-        self.selected_model = model;
+        self.selected_model = model.clone();
         self.chip_label = Some(label);
+        // Round 22: the restore runs the same gate the pick path runs —
+        // the effort only sticks on a model that supports the knob; a
+        // non-supporting model (or Auto) resolves to the default.
+        let supports = self
+            .model_options
+            .as_ref()
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|row| row.value == model)
+                    .map(|row| row.supports_effort)
+            })
+            .unwrap_or(false);
+        if model == "auto" || !supports {
+            self.selected_effort = DEFAULT_THINKING_EFFORT.to_string();
+        }
         changed
     }
 
@@ -4795,6 +5300,9 @@ impl AppInteractions {
             Value::from("project-create")
         } else if self.projects_search_focus {
             Value::from("projects-search")
+        } else if self.queue_edit.is_some() {
+            // Round 20: the queue row's inline editor takes the keyboard.
+            Value::from("queue-edit")
         } else if self.search_dialog.is_some() {
             // Round 17: the dialog's input autofocuses (React's
             // autoFocus).
@@ -5077,6 +5585,54 @@ impl AppInteractions {
             }
             None => Value::Null,
         };
+        // The queued panel's value, built outside the big state macro
+        // (the recursion limit again).
+        let queue_json = if self.queue_panel_visible() {
+            let (px, py, pw, ph) = self.queue_panel_rect();
+            let (hx, hy, hw, hh) = self.queue_header_rect();
+            let items = self
+                .queue_row_rects()
+                .into_iter()
+                .zip(self.queue.iter())
+                .map(|((_, (x, y, w, h)), row)| {
+                    let (edit, remove, send) = self.queue_action_rects((x, y, w, h));
+                    let (ex, ey, ew, eh) = edit;
+                    let (mx, my, mw, mh) = remove;
+                    let (sx, sy, sw, sh) = send;
+                    json!({
+                        "id": row.id,
+                        "text": row.text,
+                        "rowVersion": row.row_version,
+                        "position": row.position,
+                        "x": x,
+                        "y": y,
+                        "width": w,
+                        "height": h,
+                        "actions": {
+                            "edit": {"x": ex, "y": ey, "width": ew, "height": eh},
+                            "remove": {"x": mx, "y": my, "width": mw, "height": mh},
+                            "send": {"x": sx, "y": sy, "width": sw, "height": sh},
+                        },
+                    })
+                })
+                .collect::<Vec<_>>();
+            json!({
+                "ready": self.queue_ready,
+                "paused": self.queue_paused,
+                "collapsed": self.queue_collapsed,
+                "panel": {"x": px, "y": py, "width": pw, "height": ph},
+                "header": {
+                    "x": hx,
+                    "y": hy,
+                    "width": hw,
+                    "height": hh,
+                    "collapsible": self.queue.len() > 1,
+                },
+                "items": items,
+            })
+        } else {
+            Value::Null
+        };
         // The search dialog's value, built outside the big state macro
         // (the recursion limit again).
         let search_dialog_json = match &self.search_dialog {
@@ -5128,6 +5684,17 @@ impl AppInteractions {
             "menuOptions": self.menu_options_json(),
             "selection": selection,
             "searchDialog": search_dialog_json,
+            "queue": queue_json,
+            "queueEdit": match &self.queue_edit {
+                Some(edit) => json!({"id": edit.item_id, "draft": edit.draft}),
+                None => Value::Null,
+            },
+            "queueEditCommitted": match &self.queue_edit_committed {
+                Some((id, draft, row_version)) => {
+                    json!({"id": id, "draft": draft, "rowVersion": row_version})
+                }
+                None => Value::Null,
+            },
             "collapsed": self.collapsed,
             "chip": self.chip_label,
             "thread": self
@@ -6074,7 +6641,11 @@ impl AppInteractions {
             "modelOptions": self
                 .model_options
                 .as_ref()
-                .map(|rows| rows.iter().map(|(label, _)| label.clone()).collect::<Vec<_>>())
+                .map(|rows| {
+                    rows.iter()
+                        .map(|row| row.label.clone())
+                        .collect::<Vec<_>>()
+                })
                 .unwrap_or_else(|| {
                     ["Auto"]
                         .iter()
@@ -6083,6 +6654,7 @@ impl AppInteractions {
                         .collect()
                 }),
             "selectedModel": self.selected_model,
+            "selectedEffort": self.selected_effort,
             "shareDialog": share_dialog_json,
             // Round 8: the active session's kind — the glue routes
             // submits and stops by it (interactive vs v0 background).
@@ -6145,6 +6717,32 @@ impl AppInteractions {
             // readable for the bridge. Keyed `searchPage` — the chat
             // search's own `searchDialog` state keeps its keys.
             "searchPage": self.search_state_json(),
+            "filePalette": match &self.file_palette {
+                Some(palette) => json!({
+                    "open": true,
+                    "query": palette.query,
+                    "rows": palette.rows.iter().map(|hit| json!({
+                        "id": hit.id,
+                        "name": hit.name,
+                        "kind": hit.kind,
+                        "mimeType": hit.mime_type,
+                        "sessionId": hit.session_id,
+                        "crumbs": hit.crumbs.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(),
+                    })).collect::<Vec<_>>(),
+                    "cursor": palette.cursor,
+                    "request": palette.request.as_ref().map(|request| json!({
+                        "query": request.query,
+                        "limit": request.limit,
+                        "seq": request.seq,
+                    })),
+                    "appliedQuery": palette.applied_query,
+                    "openSession": match &palette.open_session {
+                        Some((session_id, seq)) => json!({"sessionId": session_id, "seq": seq}),
+                        None => Value::Null,
+                    },
+                }),
+                None => Value::Null,
+            },
             // Parse parity: the /developer/parse playground's state (the
             // home-pill Parse destination's surface; React is the spec).
             // The block publishes even while the screen is closed so the
@@ -7849,6 +8447,12 @@ impl AppInteractions {
             menu: None,
             selection: Vec::new(),
             search_dialog: None,
+            queue: Vec::new(),
+            queue_ready: false,
+            queue_paused: false,
+            queue_collapsed: false,
+            queue_edit: None,
+            queue_edit_committed: None,
             search_now_ms: f64::NAN,
             search_midnight_ms: 0.0,
             collapsed: false,
@@ -7984,6 +8588,8 @@ impl AppInteractions {
             delete_dialog: None,
             model_options: None,
             selected_model: "auto".to_string(),
+            selected_effort: DEFAULT_THINKING_EFFORT.to_string(),
+            model_recommended: Vec::new(),
             share_dialog: None,
             self_serve: false,
             search_screen: false,
@@ -8020,6 +8626,11 @@ impl AppInteractions {
             search_integration_slug: None,
             search_integrations: Vec::new(),
             search_scope_menu_open: false,
+            search_create_draft: None,
+            search_create_committed: None,
+            file_palette: None,
+            search_status_overlay: Vec::new(),
+            search_status_watch: None,
             pdf: None,
             pdf_scroll: 0.0,
             pdf_zoom: 1.0,
@@ -8957,6 +9568,90 @@ impl AppInteractions {
             (dx + 24.0, footer_y, 110.0, 36.0),
             (dx + dw - 24.0 - 80.0, footer_y, 80.0, 36.0),
         )
+    }
+
+    // ── Round 20 (LPM-11): the queued-list panel's geometry ─────────────
+
+    /// Whether the queued panel paints: an active session, the queue
+    /// loaded, and pending rows exist (React renders nothing otherwise).
+    fn queue_panel_visible(&self) -> bool {
+        self.active_session.is_some() && self.queue_ready && !self.queue.is_empty()
+    }
+
+    /// The panel's rect: React's max-w-3xl card centered in the main
+    /// column, floating above the composer (8px above its top; the card
+    /// top when the composer is not docked).
+    fn queue_panel_rect(&self) -> Rect {
+        let width = 768.0_f64.min((self.spec.width - self.spec.sidebar_width - 16.0).max(240.0));
+        let composer_top = if self.docked() {
+            self.dock_top()
+        } else {
+            self.spec.card.1
+        };
+        let rows = self.queue.len() as f64;
+        let height = 26.0 + rows * 32.0;
+        let x =
+            self.spec.sidebar_width + ((self.spec.width - self.spec.sidebar_width) - width) / 2.0;
+        let y = composer_top - 8.0 - height;
+        (x.max(8.0), y, width, height)
+    }
+
+    /// The header band ("{count} Queued" + the paused notice).
+    fn queue_header_rect(&self) -> Rect {
+        let (px, py, pw, _) = self.queue_panel_rect();
+        (px, py, pw, 26.0)
+    }
+
+    /// The rows' rects, in the panel's paint order (each 32px under the
+    /// header).
+    fn queue_row_rects(&self) -> Vec<(usize, Rect)> {
+        let (px, _, pw, _) = self.queue_panel_rect();
+        let (_, hy, _, hh) = self.queue_header_rect();
+        self.queue
+            .iter()
+            .enumerate()
+            .map(|(i, _)| (i, (px, hy + hh + i as f64 * 32.0, pw, 32.0)))
+            .collect()
+    }
+
+    /// A row's action rail: Edit / Remove / Send now, right-aligned
+    /// inside the row (React's icon rail; the interim paints labeled
+    /// controls).
+    fn queue_action_rects(&self, row: Rect) -> (Rect, Rect, Rect) {
+        let (rx, ry, rw, rh) = row;
+        let button_w = 56.0;
+        let button_h = 20.0;
+        let cy = ry + (rh - button_h) / 2.0;
+        let send = (rx + rw - 12.0 - button_w, cy, button_w, button_h);
+        let remove = (send.0 - 4.0 - button_w, cy, button_w, button_h);
+        let edit = (remove.0 - 4.0 - button_w, cy, button_w, button_h);
+        (edit, remove, send)
+    }
+
+    /// The queue row (and action) under a point, when the panel paints
+    /// and the row is visible (the collapsed panel shows the header
+    /// only).
+    fn queue_hit(&self, x: f64, y: f64) -> Option<QueueHit> {
+        if !self.queue_panel_visible() || self.queue_collapsed {
+            return None;
+        }
+        for (index, row) in self.queue_row_rects() {
+            let (rx, ry, rw, rh) = row;
+            if x < rx || x > rx + rw || y < ry || y > ry + rh {
+                continue;
+            }
+            let (edit, remove, send) = self.queue_action_rects(row);
+            if Self::rect_contains(send, x, y) {
+                return Some(QueueHit::Send(index));
+            }
+            if Self::rect_contains(remove, x, y) {
+                return Some(QueueHit::Remove(index));
+            }
+            if Self::rect_contains(edit, x, y) {
+                return Some(QueueHit::Edit(index));
+            }
+        }
+        None
     }
 
     /// The search dialog's rect — React's max-w-xl (576px) command
@@ -12162,7 +12857,7 @@ impl AppInteractions {
         let control = &self.spec.controls[menu_index];
         match control.kind {
             Kind::Menu(options) if control.id == "model" => match self.model_options.as_ref() {
-                Some(rows) => rows.iter().map(|(label, _)| label.clone()).collect(),
+                Some(rows) => rows.iter().map(|row| row.label.clone()).collect(),
                 None => ["Auto"]
                     .iter()
                     .chain(options.iter())
@@ -12206,18 +12901,44 @@ impl AppInteractions {
             self.chip_label = Some(option.to_string());
             // Round 8: the picker's selection persists as the served
             // VALUE (what the launch paths send); the label paints.
-            self.selected_model = if option == "Auto" {
-                "auto".to_string()
+            let picked = if option == "Auto" {
+                Some("auto".to_string())
             } else {
-                self.model_options
+                self.model_options.as_ref().and_then(|rows| {
+                    rows.iter()
+                        .find(|row| row.label == option)
+                        .map(|row| row.value.clone())
+                })
+            };
+            if let Some(value) = picked {
+                self.selected_model = value.clone();
+                // Round 22: the pick resolves the effort through React's
+                // pickerThinkingEffort gate — the recommended row's own
+                // effort wins; a supporting model keeps the current
+                // effort; a non-supporting model (or Auto) resets to the
+                // default.
+                let supports = self
+                    .model_options
                     .as_ref()
                     .and_then(|rows| {
                         rows.iter()
-                            .find(|(label, _)| label == option)
-                            .map(|(_, value)| value.clone())
+                            .find(|row| row.value == value)
+                            .map(|row| row.supports_effort)
                     })
-                    .unwrap_or_else(|| option.to_string())
-            };
+                    .unwrap_or(false);
+                let recommended = self
+                    .model_recommended
+                    .iter()
+                    .find(|(model, _)| *model == value)
+                    .map(|(_, effort)| effort.clone());
+                self.selected_effort = if value == "auto" || !supports {
+                    DEFAULT_THINKING_EFFORT.to_string()
+                } else if let Some(effort) = recommended {
+                    effort
+                } else {
+                    self.selected_effort.clone()
+                };
+            }
         }
         // Projects slice 1: the shell's screen navigation — the home-pill's
         // Projects destination opens the projects area, the same menu's
@@ -19985,6 +20706,199 @@ impl AppInteractions {
         if self.search_screen && self.spec.name == "desktop" {
             nodes.extend(self.search_overlay_nodes());
         }
+
+        // Global-search second pass: the ⌘K palette paints over ANY surface
+        // (React's dialog hosts app-wide; the shortcut works on every
+        // route).
+        if self.file_palette.is_some() {
+            nodes.extend(self.palette_overlay_nodes());
+        }
+        // Round 20 (LPM-11): the queued-list panel — REACT-DERIVED (the
+        // Figma-first call is documented in the tests and the PR body:
+        // no compiled frame region exists for it): a card floating above
+        // the composer with the "{count} Queued" header, the paused
+        // notice, and the rows with their action rail (React's icon
+        // rail is the icon lane's — the interim paints labeled
+        // controls).
+        if self.queue_panel_visible() {
+            let (px, py, pw, ph) = self.queue_panel_rect();
+            nodes.push(rounded(
+                px,
+                py,
+                pw,
+                ph,
+                12.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                Z_OVERLAY + 30,
+            ));
+            let (hx, hy, hw, hh) = self.queue_header_rect();
+            nodes.push(text_node(
+                &format!("{} Queued", self.queue.len()),
+                hx + 10.0,
+                hy + 6.0,
+                11.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 31,
+                Some(120.0),
+            ));
+            if self.queue_paused {
+                nodes.push(text_node(
+                    "Paused. Send a message to continue.",
+                    hx + hw - 12.0 - 220.0,
+                    hy + 6.0,
+                    11.0,
+                    COLOR_MUTED,
+                    Z_OVERLAY + 31,
+                    Some(220.0),
+                ));
+            }
+            if !self.queue_collapsed {
+                for (index, (rx, ry, rw, rh)) in self.queue_row_rects() {
+                    let Some(item) = self.queue.get(index) else {
+                        continue;
+                    };
+                    let editing = self
+                        .queue_edit
+                        .as_ref()
+                        .map(|edit| edit.item_id == item.id)
+                        .unwrap_or(false);
+                    if editing {
+                        let draft = self
+                            .queue_edit
+                            .as_ref()
+                            .map(|edit| edit.draft.clone())
+                            .unwrap_or_default();
+                        nodes.push(rounded(
+                            rx + 8.0,
+                            ry + 4.0,
+                            rw - 260.0,
+                            24.0,
+                            4.0,
+                            COLOR_WHITE,
+                            COLOR_BORDER,
+                            1.0,
+                            Z_OVERLAY + 32,
+                        ));
+                        nodes.push(text_node(
+                            &draft,
+                            rx + 14.0,
+                            ry + 8.0,
+                            13.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 33,
+                            Some(rw - 276.0),
+                        ));
+                    } else {
+                        nodes.push(text_node(
+                            &item.text,
+                            rx + 12.0,
+                            ry + 8.0,
+                            13.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 32,
+                            Some(rw - 220.0),
+                        ));
+                    }
+                    let (edit_rect, remove_rect, send_rect) =
+                        self.queue_action_rects((rx, ry, rw, rh));
+                    let (ex, ey, ew, eh) = edit_rect;
+                    nodes.push(rounded(
+                        ex,
+                        ey,
+                        ew,
+                        eh,
+                        4.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_OVERLAY + 32,
+                    ));
+                    nodes.push(text_node(
+                        if editing { "Save" } else { "Edit" },
+                        ex + 8.0,
+                        ey + 3.0,
+                        11.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 33,
+                        Some(ew - 16.0),
+                    ));
+                    if editing {
+                        let (cx2, cy2, cw2, ch2) = (
+                            remove_rect.0 - 4.0 - 56.0,
+                            remove_rect.1,
+                            56.0,
+                            remove_rect.3,
+                        );
+                        nodes.push(rounded(
+                            cx2,
+                            cy2,
+                            cw2,
+                            ch2,
+                            4.0,
+                            COLOR_WHITE,
+                            COLOR_BORDER,
+                            1.0,
+                            Z_OVERLAY + 32,
+                        ));
+                        nodes.push(text_node(
+                            "Cancel",
+                            cx2 + 8.0,
+                            cy2 + 3.0,
+                            11.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 33,
+                            Some(cw2 - 16.0),
+                        ));
+                    }
+                    let (mx, my, mw, mh) = remove_rect;
+                    nodes.push(rounded(
+                        mx,
+                        my,
+                        mw,
+                        mh,
+                        4.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_OVERLAY + 32,
+                    ));
+                    nodes.push(text_node(
+                        "Remove",
+                        mx + 8.0,
+                        my + 3.0,
+                        11.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 33,
+                        Some(mw - 16.0),
+                    ));
+                    let (sx, sy, sw, sh) = send_rect;
+                    nodes.push(rounded(
+                        sx,
+                        sy,
+                        sw,
+                        sh,
+                        4.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_OVERLAY + 32,
+                    ));
+                    nodes.push(text_node(
+                        "Send now",
+                        sx + 8.0,
+                        sy + 3.0,
+                        11.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 33,
+                        Some(sw - 16.0),
+                    ));
+                    let _ = (rh, ph, hh);
+                }
+            }
+        }
+
         // Parse parity: the /developer/parse playground's main-column
         // chrome, its own z-band above the overlays.
         if self.parse_screen && self.spec.name == "desktop" {
@@ -22179,9 +23093,26 @@ const SEARCH_COL_ACTIONS_ZONE: (f64, f64) = (1840.0, 1896.0);
 /// The selection bar (React's FileSelectionBar) replaces the header's
 /// action-bar band while rows are selected.
 const SEARCH_SELECTION_BAR: (f64, f64, f64, f64) = (296.0, 96.0, 1580.0, 48.0);
+/// The persistent action-bar band's controls (React's actionBar on the
+/// unscoped page: the Add files button, Create folder, Start session).
+const SEARCH_BAND_ADD_FILES: (f64, f64, f64, f64) = (296.0, 96.0, 104.0, 40.0);
+const SEARCH_BAND_CREATE: (f64, f64, f64, f64) = (408.0, 96.0, 124.0, 40.0);
+const SEARCH_BAND_START: (f64, f64, f64, f64) = (540.0, 96.0, 116.0, 40.0);
+/// The ⌘K palette's card (React's DialogContent sm:max-w-xl, centered).
+const PALETTE_CARD: (f64, f64, f64) = (672.0, 244.0, 576.0);
+const PALETTE_INPUT_H: f64 = 48.0;
+const PALETTE_ROW_H: f64 = 44.0;
+/// React's CommandList max-h-[60vh] at the 1080 frame: the painted list's
+/// row capacity.
+const PALETTE_ROW_CAPACITY: usize = 8;
 
 /// The overlay z-band the page paints in (Z_OVERLAY + 300..).
 const SEARCH_Z_BASE: i64 = 300;
+
+/// React's performSearch page size (`limit: '20'`).
+const SEARCH_PAGE_SIZE_RESULTS: u32 = 20;
+/// React's FileSearchBar suggestions limit (`limit: '10'`).
+const SEARCH_PAGE_SIZE_TYPEAHEAD: u32 = 10;
 
 /// mimeTypeToFileType (packages/integrations/src/client/client-utils.ts):
 /// the display name a MIME renders as. Unknown MIMEs render as themselves.
@@ -22509,6 +23440,7 @@ fn search_absolute_stamp(iso: &str) -> String {
 }
 
 // ── Global-search parity: the /search page's state machine ──────────────────
+#[wasm_bindgen]
 impl AppInteractions {
     /// Open the /search results page with a seeded query (React's
     /// `/search?q=…` contract; the bridge consumes the Drive slice's
@@ -22567,6 +23499,7 @@ impl AppInteractions {
         self.search_bar_filters_open = false;
         self.search_row_menu = None;
         self.search_bar_confirm = false;
+        self.search_status_watch = None;
         if self.search_rename.is_some() {
             self.search_rename = None;
         }
@@ -22601,6 +23534,10 @@ impl AppInteractions {
         self.search_bar_open = false;
         self.search_integration_slug = None;
         self.search_scope_menu_open = false;
+        self.search_create_draft = None;
+        self.search_create_committed = None;
+        self.search_status_overlay.clear();
+        self.search_status_watch = None;
     }
 
     /// Whether React's performSearch would call the API at all: a trimmed
@@ -22636,6 +23573,7 @@ impl AppInteractions {
             file_types: self.search_file_type_mimes().join(","),
             statuses: self.search_statuses.join(","),
             integration_id: self.search_resolved_integration_id(),
+            limit: SEARCH_PAGE_SIZE_RESULTS,
             offset,
             append,
             seq: self.search_seq,
@@ -22645,6 +23583,9 @@ impl AppInteractions {
         } else {
             self.search_loading = true;
             self.search_loading_more = false;
+            // The replace path re-runs the page: the watch's scope follows
+            // once the rows land (the apply publishes it).
+            self.publish_search_status_watch();
         }
     }
 
@@ -22665,6 +23606,7 @@ impl AppInteractions {
             file_types: String::new(),
             statuses: String::new(),
             integration_id: None,
+            limit: SEARCH_PAGE_SIZE_TYPEAHEAD,
             offset: 0,
             append: false,
             seq: self.search_suggestions_seq,
@@ -23027,7 +23969,7 @@ impl AppInteractions {
     /// The select-all checkbox's state over the selectable rows in view:
     /// React's `boolean | 'indeterminate'` as "all" / "indeterminate" /
     /// "none".
-    pub fn search_select_all_state(&self) -> &'static str {
+    fn search_select_all_state(&self) -> &'static str {
         let selectable: Vec<&SearchHit> = self
             .search_rows
             .iter()
@@ -23084,6 +24026,356 @@ impl AppInteractions {
     }
 }
 
+#[wasm_bindgen]
+impl AppInteractions {
+    /// The ⌘K chord's toggle (React's GlobalSearchShortcut): the palette
+    /// opens over any surface with a fresh query and results (React's
+    /// reopen-reset rule); the chord again closes it.
+    pub fn toggle_file_palette(&mut self) -> bool {
+        if let Some(palette) = self.file_palette.as_mut() {
+            if palette.query.trim().is_empty() && palette.rows.is_empty() {
+                // An untouched palette's close is the toggle's only effect.
+            }
+            self.file_palette = None;
+            self.last_action = "file-palette-close".to_string();
+            return true;
+        }
+        self.file_palette = Some(FilePalette {
+            query: String::new(),
+            rows: Vec::new(),
+            cursor: None,
+            request: None,
+            seq: 0,
+            applied_query: String::new(),
+            open_session: None,
+        });
+        self.last_action = "file-palette-open".to_string();
+        true
+    }
+
+    /// Whether the palette's field owns the hidden input (the glue's focus
+    /// routing).
+    pub fn file_palette_open(&self) -> bool {
+        self.file_palette.is_some()
+    }
+
+    /// A failed or non-ok palette fetch: React's catch clears the results
+    /// for the query, ending the Searching… state ("No files found.").
+    pub fn palette_fetch_failed(&mut self) -> bool {
+        let Some(palette) = self.file_palette.as_mut() else {
+            return false;
+        };
+        if palette.request.is_none() {
+            return false;
+        }
+        palette.rows.clear();
+        palette.cursor = None;
+        palette.applied_query = palette.query.trim().to_string();
+        palette.request = None;
+        true
+    }
+
+    /// Move the palette's keyboard highlight (React's cmdk rules: down
+    /// clamps at the last row, up from the first clears).
+    pub fn move_palette_cursor(&mut self, delta: i64) -> bool {
+        let Some(palette) = self.file_palette.as_mut() else {
+            return false;
+        };
+        if palette.rows.is_empty() {
+            return false;
+        }
+        let count = palette.rows.len() as i64;
+        let next = match palette.cursor {
+            Some(current) if delta > 0 => (current as i64 + delta).min(count - 1) as usize,
+            Some(current) if delta < 0 => {
+                if current as i64 + delta < 0 {
+                    return palette.cursor.take().is_some();
+                }
+                (current as i64 + delta) as usize
+            }
+            Some(current) => current,
+            None if delta > 0 => 0,
+            None => return false,
+        };
+        let changed = palette.cursor != Some(next);
+        palette.cursor = Some(next);
+        changed
+    }
+
+    /// Adopt the palette's results (React's CommandList): the rows land
+    /// with their producing query (React's isSearching guard), the cursor
+    /// resets, the pending request clears. Returns the adopted count.
+    pub fn apply_palette_results(
+        &mut self,
+        results_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_palette_results_core(&results_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// The parse with plain error text, for the native error-path tests.
+    pub fn apply_palette_results_native(
+        &mut self,
+        results_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_palette_results_core(results_json, now_ms)
+    }
+
+    fn apply_palette_results_core(
+        &mut self,
+        results_json: &str,
+        _now_ms: f64,
+    ) -> Result<u32, String> {
+        let value: Value =
+            serde_json::from_str(results_json).map_err(|err| format!("palette envelope: {err}"))?;
+        let files = value
+            .get("files")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "palette envelope carries no files array".to_string())?;
+        let mut rows = Vec::with_capacity(files.len());
+        for file in files {
+            if let Some(hit) = parse_search_row(file) {
+                rows.push(hit);
+            }
+        }
+        let adopted = rows.len() as u32;
+        let Some(palette) = self.file_palette.as_mut() else {
+            return Ok(0);
+        };
+        palette.rows = rows;
+        palette.cursor = None;
+        palette.applied_query = palette.query.trim().to_string();
+        palette.request = None;
+        Ok(adopted)
+    }
+
+    /// Open one palette hit (React's openFile): the dialog closes, then a
+    /// chat upload opens the originating session and a Drive hit opens the
+    /// drive file page — the merged tree's own open path.
+    fn open_palette_hit(&mut self, index: usize) -> Option<String> {
+        let hit = self.file_palette.as_ref()?.rows.get(index)?.clone();
+        self.file_palette = None;
+        if let Some(session_id) = &hit.session_id {
+            self.search_open_session = Some((session_id.clone(), self.search_seq + 1));
+            self.search_screen = false;
+            self.search_bar_open = false;
+            self.file_palette = None;
+            return Some(format!("palette-open:{}", hit.id));
+        }
+        self.file_palette = None;
+        let row = drive_row_from_search_hit(&hit);
+        self.open_drive_hit(row);
+        Some(format!("palette-open:{}", hit.id))
+    }
+
+    /// The selection bar's Move (React's moveSelection): the allowed-items
+    /// policy — the picker carries whichever selected rows allow the move;
+    /// the rest are skipped.
+    pub fn move_search_selection(&mut self) -> bool {
+        if !self.search_screen || self.search_selected.is_empty() {
+            return false;
+        }
+        let movable: Vec<String> = self
+            .search_selected
+            .iter()
+            .filter(|id| {
+                self.search_rows
+                    .iter()
+                    .find(|row| &row.id == *id)
+                    .map(|row| row.manageable(&self.personal_uploads_folder_id))
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
+        if movable.is_empty() {
+            return false;
+        }
+        self.open_move_picker_ids(movable);
+        true
+    }
+
+    /// Adopt one file.status envelope (the /api/files/watch SSE): the
+    /// last-writer-wins merge keeps the lexicographically newer updatedAt
+    /// per operation, and the owning row's status re-derives live.
+    /// Returns whether any row's status changed.
+    pub fn apply_search_status_envelope(&mut self, envelope_json: String) -> Result<u32, JsValue> {
+        self.apply_search_status_envelope_core(&envelope_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// The parse with plain error text, for the native error-path tests.
+    pub fn apply_search_status_envelope_native(
+        &mut self,
+        envelope_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_search_status_envelope_core(envelope_json)
+    }
+
+    fn apply_search_status_envelope_core(&mut self, envelope_json: &str) -> Result<u32, String> {
+        let value: Value =
+            serde_json::from_str(envelope_json).map_err(|err| format!("status envelope: {err}"))?;
+        let file_id = value
+            .get("fileId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "the envelope carries no fileId".to_string())?
+            .to_string();
+        let operations = value
+            .get("operations")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "the envelope carries no operations".to_string())?;
+        let mut changed = 0u32;
+        for operation in operations {
+            let name = operation
+                .get("operation")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let status = operation
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let updated_at = operation
+                .get("updatedAt")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if name.is_empty() || status.is_empty() || updated_at.is_empty() {
+                continue;
+            }
+            let message = operation
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let existing = self
+                .search_status_overlay
+                .iter()
+                .find(|(id, op, _, _, _)| id == &file_id && op == name);
+            match existing {
+                Some((_, _, _, _, current)) if current.as_str() >= updated_at => {
+                    // The stored state is the later writer (React's
+                    // last-writer-wins token).
+                }
+                Some(_) => {
+                    if let Some(position) = self
+                        .search_status_overlay
+                        .iter()
+                        .position(|(id, op, _, _, _)| id == &file_id && op == name)
+                    {
+                        self.search_status_overlay[position].2 = status.to_string();
+                        self.search_status_overlay[position].3 = message.clone();
+                        self.search_status_overlay[position].4 = updated_at.to_string();
+                        changed += 1;
+                    }
+                }
+                None => {
+                    self.search_status_overlay.push((
+                        file_id.clone(),
+                        name.to_string(),
+                        status.to_string(),
+                        message,
+                        updated_at.to_string(),
+                    ));
+                    changed += 1;
+                }
+            }
+        }
+        if changed > 0 {
+            self.rederive_search_row_statuses();
+        }
+        Ok(changed)
+    }
+
+    /// Re-derive every overlaid row's status (the provider's render-time
+    /// derivation: the effective operations are the snapshot's own, with
+    /// the live overlay's newer entries replacing them per operation).
+    fn rederive_search_row_statuses(&mut self) {
+        let overlay = self.search_status_overlay.clone();
+        for row in &mut self.search_rows {
+            let Some((_, _, overlay_status, overlay_message, overlay_at)) = overlay
+                .iter()
+                .find(|(id, op, _, _, _)| id == &row.id && op == "ProcessChunksV2")
+            else {
+                continue;
+            };
+            let snapshot_newer = row
+                .snapshot_op
+                .as_ref()
+                .map(|(_, at)| at.as_str() >= overlay_at.as_str())
+                .unwrap_or(false);
+            let effective_status = if snapshot_newer {
+                row.snapshot_op.as_ref().map(|(status, _)| status.clone())
+            } else {
+                Some(overlay_status.clone())
+            };
+            let operations: Vec<(String, Option<String>)> = effective_status
+                .map(|status| vec![(status, overlay_message.clone())])
+                .unwrap_or_default();
+            let (status, label) =
+                search_row_status(&row.kind, &row.mime_type, &operations, row.indexed_snapshot);
+            row.status = status;
+            row.status_label = label;
+        }
+    }
+
+    /// React's reconcileOverrides over the fresh snapshot: a real
+    /// (server-derived) overlay drops when the snapshot's own state has
+    /// caught up — the snapshot's status rank at or above the overlay's,
+    /// and a FAILED overlay falls to a non-terminal snapshot only when the
+    /// snapshot's timestamp is newer (the pipeline-restart rule).
+    fn reconcile_search_status_overlay(&mut self) {
+        if self.search_status_overlay.is_empty() {
+            return;
+        }
+        let rank = |status: &str| match status {
+            "REQUESTED" => 0,
+            "RUNNING" => 1,
+            "READY" | "FAILED" => 2,
+            _ => -1,
+        };
+        let snapshots: Vec<(String, Option<(String, String)>)> = self
+            .search_rows
+            .iter()
+            .map(|row| (row.id.clone(), row.snapshot_op.clone()))
+            .collect();
+        self.search_status_overlay
+            .retain(|(id, op, status, _, updated_at)| {
+                let Some((_, snapshot_op)) = snapshots.iter().find(|(sid, _)| sid == id) else {
+                    // The row left the page: its overlay has nothing to serve.
+                    return false;
+                };
+                if op != "ProcessChunksV2" {
+                    return true;
+                }
+                let Some((snapshot_status, snapshot_at)) = snapshot_op else {
+                    return true;
+                };
+                // The snapshot wins at or above the overlay's rank; a FAILED
+                // overlay falls to a non-terminal snapshot only when the
+                // snapshot's timestamp is newer (the restart rule).
+                !(rank(snapshot_status) >= rank(status)
+                    && !(rank(status) == 2
+                        && rank(snapshot_status) < 2
+                        && snapshot_at.as_str() <= updated_at.as_str()))
+            });
+    }
+
+    /// The watch's subscription key over the visible rows (React's
+    /// getFileStatusSubscriptionIds with the search page's null folder):
+    /// the visible ids, deduped, sorted, comma-joined. Published so the
+    /// bridge opens the SSE on it; a contract change republishes.
+    fn publish_search_status_watch(&mut self) {
+        if !self.search_screen || self.search_rows.is_empty() {
+            self.search_status_watch = None;
+            return;
+        }
+        let mut ids: Vec<String> = self.search_rows.iter().map(|row| row.id.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        let key = ids.join(",");
+        self.search_status_watch = Some(key);
+    }
+}
+
 impl SearchHit {
     /// React's isDriveFileSelectable with the provider's own
     /// selectableFileTypes (['DOCUMENT', 'FOLDER']): every stored row
@@ -23093,6 +24385,7 @@ impl SearchHit {
     }
 }
 
+#[wasm_bindgen]
 impl AppInteractions {
     /// Adopt one /api/files/search response (React's performSearch
     /// continuation). The pending request decides replace-vs-append
@@ -23157,6 +24450,8 @@ impl AppInteractions {
         self.search_loading = false;
         self.search_loading_more = false;
         self.search_request = None;
+        self.reconcile_search_status_overlay();
+        self.publish_search_status_watch();
 
         // The sentinel: React's IntersectionObserver fires whenever the
         // loader row is in view and no load is running. The shell's fixed
@@ -23237,7 +24532,12 @@ impl AppInteractions {
             self.search_bar_open = false;
             return format!("search-suggestion-open:{}", hit.id);
         }
-        self.search_open_hit = Some((hit.id.clone(), hit.kind.clone(), self.search_seq + 1));
+        self.search_open_hit = None;
+        let row = drive_row_from_search_hit(hit);
+        self.open_drive_hit(row);
+        self.search_screen = false;
+        self.search_bar_open = false;
+        self.search_row_menu = None;
         format!("search-hit-open:{}", hit.id)
     }
 
@@ -23344,11 +24644,17 @@ impl AppInteractions {
         if can_manage {
             options.push(("Rename".to_string(), true));
         }
+        if can_manage {
+            options.push(("Move".to_string(), true));
+        }
         if can_open && row.session_id.is_none() {
             options.push(("Start session".to_string(), true));
         }
         if let Some(action) = search_index_action(row) {
             options.push((action.to_string(), true));
+        }
+        if can_manage {
+            options.push(("Permissions".to_string(), true));
         }
         if can_manage {
             options.push(("Delete".to_string(), true));
@@ -23381,6 +24687,22 @@ impl AppInteractions {
                 }
                 self.search_row_menu = None;
                 self.last_action = "search-rename-open".to_string();
+            }
+            "Move" => {
+                self.search_row_menu = None;
+                self.open_move_picker(file_id);
+                self.last_action = "search-move-open".to_string();
+            }
+            "Permissions" => {
+                let is_folder = self
+                    .search_rows
+                    .iter()
+                    .find(|row| row.id == file_id)
+                    .map(|row| row.kind == "directory")
+                    .unwrap_or(false);
+                self.search_row_menu = None;
+                self.open_share_panel(file_id.clone(), is_folder);
+                self.last_action = "search-share-open".to_string();
             }
             "Delete" => {
                 if let Some(menu) = self.search_row_menu.as_mut() {
@@ -23505,7 +24827,7 @@ fn parse_search_row(file: &Value) -> Option<SearchHit> {
     // code says the file itself is unreadable shows the unopenable X;
     // everything else openable is ready, with the indexing sub-state when
     // the badge applies.
-    let operations: Vec<(String, Option<String>)> = file
+    let operations: Vec<(String, Option<String>, String)> = file
         .get("indexing")
         .and_then(|indexing| indexing.get("operations"))
         .and_then(Value::as_array)
@@ -23521,7 +24843,12 @@ fn parse_search_row(file: &Value) -> Option<SearchHit> {
                         .get("message")
                         .and_then(Value::as_str)
                         .map(str::to_string);
-                    Some((status, message))
+                    let updated_at = operation
+                        .get("updatedAt")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    Some((status, message, updated_at))
                 })
                 .collect()
         })
@@ -23532,7 +24859,11 @@ fn parse_search_row(file: &Value) -> Option<SearchHit> {
         .and_then(Value::as_array)
         .map(|members| members.iter().any(|m| m.as_str() == Some("CHUNK_V2")))
         .unwrap_or(false);
-    let (status, status_label) = search_row_status(&kind, &mime_type, &operations, indexed);
+    let status_ops: Vec<(String, Option<String>)> = operations
+        .iter()
+        .map(|(status, message, _)| (status.clone(), message.clone()))
+        .collect();
+    let (status, status_label) = search_row_status(&kind, &mime_type, &status_ops, indexed);
 
     Some(SearchHit {
         id,
@@ -23550,6 +24881,10 @@ fn parse_search_row(file: &Value) -> Option<SearchHit> {
         status_label,
         crumbs,
         session_id,
+        indexed_snapshot: indexed,
+        snapshot_op: operations
+            .first()
+            .map(|(status, _, updated_at)| (status.clone(), updated_at.clone())),
     })
 }
 
@@ -23583,14 +24918,59 @@ fn search_row_status(
         .any(|(status, _)| status == "RUNNING" || status == "REQUESTED");
     let all_ready =
         !operations.is_empty() && operations.iter().all(|(status, _)| status == "READY");
-    if all_ready || indexed {
+    // React's selectAggregateStatus precedence: all-ready wins, then any
+    // failure, then any running, then the snapshot's indexed membership.
+    if all_ready {
         (Some("indexed"), "Indexed")
     } else if any_failed {
         (Some("failed"), "Couldn't index")
     } else if any_running {
         (Some("indexing"), "Indexing…")
+    } else if indexed {
+        (Some("indexed"), "Indexed")
     } else {
         (Some("not-indexed"), "Not indexed")
+    }
+}
+
+/// The merged tree's open path: a /search hit drives the Drive slice's own
+/// open (the file page or the folder navigation) — React's
+/// hrefForFileSearchHit / navigateTo contract over the real screen.
+fn drive_row_from_search_hit(hit: &SearchHit) -> DriveRow {
+    DriveRow {
+        id: hit.id.clone(),
+        name: hit.name.clone(),
+        kind: if hit.kind == "directory" {
+            DriveKind::Directory
+        } else {
+            DriveKind::File
+        },
+        mime_type: Some(hit.mime_type.clone()),
+        size: hit.size,
+        updated_at: None,
+        stamp: hit.stamp.clone(),
+        path: None,
+        parent_id: None,
+        can_write: hit.admin,
+        can_admin: hit.admin,
+        download: hit.download_kind.as_deref().map(|kind| match kind {
+            "allowed" => DownloadKind::Allowed,
+            "connect" => DownloadKind::Connect,
+            _ => DownloadKind::Unavailable,
+        }),
+        creator: None,
+        source_service: hit.source_service.clone(),
+        source_url: hit.source_url.clone(),
+        status: hit.status.and_then(|status| match status {
+            "indexed" => Some(DriveStatus::Indexed),
+            "ready" => Some(DriveStatus::Ready),
+            "indexing" => Some(DriveStatus::Indexing),
+            "failed" => Some(DriveStatus::Failed),
+            "not-indexed" => Some(DriveStatus::NotIndexed),
+            "unopenable" => Some(DriveStatus::Unopenable),
+            _ => None,
+        }),
+        indexing_failed: hit.status == Some("failed"),
     }
 }
 
@@ -23666,6 +25046,13 @@ impl AppInteractions {
                     return Some(self.outcome(1));
                 }
                 return Some(self.outcome(0));
+            }
+        }
+        // The header's persistent action-bar band (React's actionBar): the
+        // upload/create/start controls when no selection overlays it.
+        if !self.search_selected_nonempty_or_confirming() {
+            if let Some(outcome) = self.dispatch_search_band_tap(x, y) {
+                return Some(outcome);
             }
         }
         // The selection bar (React's FileSelectionBar) routes before the
@@ -23986,6 +25373,7 @@ fn y_at_row(row: usize) -> f64 {
 }
 
 // ── Global-search parity: the ui_state projection + the native shims ────────
+#[wasm_bindgen]
 impl AppInteractions {
     /// The /search page's published state (the bridge's lanes and the
     /// harnesses read it; the paint reads the same fields).
@@ -24089,11 +25477,18 @@ impl AppInteractions {
             "selectAll": self.search_select_all_state(),
             "rowMenu": row_menu,
             "barConfirm": self.search_bar_confirm,
+            "createDraft": self.search_create_draft,
+            "createCommitted": match &self.search_create_committed {
+                Some((parent, name)) => json!({"parentFileId": parent, "name": name}),
+                None => Value::Null,
+            },
+            "statusWatch": self.search_status_watch,
             "request": self.search_request.as_ref().map(|request| json!({
                 "query": request.query,
                 "fileTypes": request.file_types,
                 "statuses": request.statuses,
                 "integrationId": request.integration_id,
+                "limit": request.limit,
                 "offset": request.offset,
                 "append": request.append,
                 "seq": request.seq,
@@ -24346,6 +25741,117 @@ impl AppInteractions {
         // ── the selection bar (React's FileSelectionBar overlay) ──
         if !self.search_selected.is_empty() {
             self.paint_search_selection_bar(&mut nodes, z(60));
+        }
+
+        // ── the persistent action-bar band (React's actionBar) ──
+        if !self.search_selected_nonempty_or_confirming() {
+            let (ax, ay, aw, ah) = SEARCH_BAND_ADD_FILES;
+            nodes.push(rounded(
+                ax,
+                ay,
+                aw,
+                ah,
+                8.0,
+                COLOR_PRIMARY,
+                Rgba::TRANSPARENT,
+                0.0,
+                z(15),
+            ));
+            nodes.push(text_node(
+                "Add files",
+                ax + 20.0,
+                ay + 12.0,
+                13.0,
+                COLOR_WHITE,
+                z(16),
+                None,
+            ));
+            nodes.push(text_node(
+                "▾",
+                ax + aw - 18.0,
+                ay + 12.0,
+                12.0,
+                COLOR_WHITE,
+                z(16),
+                None,
+            ));
+            let (cx, cy, cw, ch) = SEARCH_BAND_CREATE;
+            nodes.push(rounded(
+                cx,
+                cy,
+                cw,
+                ch,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z(15),
+            ));
+            nodes.push(text_node(
+                "Create folder",
+                cx + 16.0,
+                cy + 12.0,
+                13.0,
+                COLOR_TEXT,
+                z(16),
+                None,
+            ));
+            if self.personal_uploads_folder_id.is_some() {
+                let (sx, sy, sw, sh) = SEARCH_BAND_START;
+                nodes.push(rounded(
+                    sx,
+                    sy,
+                    sw,
+                    sh,
+                    8.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    z(15),
+                ));
+                nodes.push(text_node(
+                    "Start session",
+                    sx + 14.0,
+                    sy + 12.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z(16),
+                    None,
+                ));
+            }
+            if let Some(draft) = self.search_create_draft.clone() {
+                nodes.push(rounded(
+                    cx - 4.0,
+                    cy + 44.0,
+                    (cw + 80.0).max(200.0),
+                    32.0,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    z(17),
+                ));
+                nodes.push(text_node(
+                    &draft,
+                    cx + 4.0,
+                    cy + 52.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z(18),
+                    Some(cw + 68.0),
+                ));
+                if self.search_bar_open || !draft.is_empty() {
+                    let advance = self.measure_width(&draft);
+                    nodes.push(SceneNode::Rect {
+                        x: cx + 4.0 + advance,
+                        y: cy + 52.0,
+                        width: 2.0,
+                        height: 16.0,
+                        color_rgba: COLOR_TEXT,
+                        z_index: z(18),
+                    });
+                }
+            }
         }
 
         // ── the open row menu ──
@@ -25022,6 +26528,82 @@ impl AppInteractions {
                 None,
             ));
         }
+    }
+
+    /// The ⌘K palette's taps (React's DialogContent): the input row takes
+    /// the keyboard, a result row opens, an outside tap closes.
+    fn dispatch_palette_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        let (card_x, card_y, card_w) = PALETTE_CARD;
+        let rows = self
+            .file_palette
+            .as_ref()
+            .map(|palette| palette.rows.len().min(PALETTE_ROW_CAPACITY))
+            .unwrap_or(0);
+        let card_h = PALETTE_INPUT_H + 12.0 + rows as f64 * PALETTE_ROW_H;
+        let inside_card =
+            x >= card_x && x <= card_x + card_w && y >= card_y && y <= card_y + card_h;
+        if inside_card {
+            if y >= card_y && y <= card_y + PALETTE_INPUT_H {
+                self.search_bar_open = false;
+                self.last_action = "file-palette-focus".to_string();
+                return Some(self.outcome(1));
+            }
+            let list_top = card_y + PALETTE_INPUT_H + 12.0;
+            if y >= list_top && rows > 0 {
+                let index = ((y - list_top) / PALETTE_ROW_H).floor() as usize;
+                if let Some(action) = self.open_palette_hit(index) {
+                    self.last_action = action;
+                    return Some(self.outcome(1));
+                }
+                return Some(self.outcome(0));
+            }
+            return Some(self.outcome(1));
+        }
+        // Outside the card: the dialog closes (React's outside dismissal).
+        self.file_palette = None;
+        self.last_action = "file-palette-close".to_string();
+        Some(self.outcome(1))
+    }
+
+    /// The persistent action-bar band's taps (React's showUploadControls
+    /// actionBar): Add files (the shared upload trigger), Create folder
+    /// (the edit-card capture), Start session (the uploads root's create
+    /// intent; hidden until the id is adopted).
+    fn dispatch_search_band_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        if !self.search_screen || self.spec.name != "desktop" {
+            return None;
+        }
+        if self.search_create_draft.is_some() {
+            // The capture swallows band taps while it is open (its commit
+            // runs on Enter; an outside tap cancels).
+            self.search_create_draft = None;
+            self.search_bar_open = false;
+            self.last_action = "search-create-cancel".to_string();
+            return Some(self.outcome(1));
+        }
+        if y >= SEARCH_BAND_ADD_FILES.1 && y <= SEARCH_BAND_ADD_FILES.1 + SEARCH_BAND_ADD_FILES.3 {
+            if x >= SEARCH_BAND_ADD_FILES.0
+                && x <= SEARCH_BAND_ADD_FILES.0 + SEARCH_BAND_ADD_FILES.2
+            {
+                self.last_action = "drive-header-upload".to_string();
+                return Some(self.outcome(1));
+            }
+            if x >= SEARCH_BAND_CREATE.0 && x <= SEARCH_BAND_CREATE.0 + SEARCH_BAND_CREATE.2 {
+                self.search_create_draft = Some(String::new());
+                self.search_bar_open = false;
+                self.last_action = "search-create-open".to_string();
+                return Some(self.outcome(1));
+            }
+            if x >= SEARCH_BAND_START.0
+                && x <= SEARCH_BAND_START.0 + SEARCH_BAND_START.2
+                && self.personal_uploads_folder_id.is_some()
+            {
+                let root = self.personal_uploads_folder_id.clone().unwrap_or_default();
+                self.last_action = format!("search-header-start-session:{root}");
+                return Some(self.outcome(1));
+            }
+        }
+        None
     }
 
     /// The selection bar's own taps (React's bar's controls): the clear X,
@@ -27272,6 +28854,153 @@ fn parse_workflows_page_data(json: &str) -> Result<Vec<ParsedWorkflow>, String> 
     Ok(workflows)
 }
 
+/// The ⌘K palette's overlay paint (React's GlobalFileSearchDialog) — app
+/// wide: the dialog hosts over every surface the shortcut works on.
+impl AppInteractions {
+    fn palette_overlay_nodes(&mut self) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let Some(palette) = self.file_palette.clone() else {
+            return nodes;
+        };
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + 600 + offset;
+        let (card_x, card_y, card_w) = PALETTE_CARD;
+        let rows = palette.rows.len().min(PALETTE_ROW_CAPACITY);
+        let searching =
+            !palette.query.trim().is_empty() && palette.applied_query != palette.query.trim();
+        let card_h = PALETTE_INPUT_H + 12.0 + rows as f64 * PALETTE_ROW_H;
+        nodes.push(SceneNode::Shadow {
+            x: card_x,
+            y: card_y,
+            width: card_w,
+            height: card_h,
+            radius: 16.0,
+            color_rgba: COLOR_SHADOW,
+            offset_x: 0.0,
+            offset_y: 8.0,
+            blur_radius: 32.0,
+            spread: 0.0,
+            z_index: z(96),
+        });
+        nodes.push(rounded(
+            card_x,
+            card_y,
+            card_w,
+            card_h,
+            16.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(97),
+        ));
+        // The input row (React's CommandInput, h-12, "Search files...").
+        let (content, color) = if palette.query.is_empty() {
+            ("Search files...".to_string(), PLACEHOLDER_COLOR)
+        } else {
+            (palette.query.clone(), COLOR_TEXT)
+        };
+        nodes.push(text_node(
+            &content,
+            card_x + 16.0,
+            card_y + 16.0,
+            14.0,
+            color,
+            z(98),
+            Some(card_w - 48.0),
+        ));
+        if palette.query.is_empty() {
+            // React's empty palette: the affordance copy.
+            nodes.push(text_node(
+                "Start typing to search your files.",
+                card_x,
+                card_y + PALETTE_INPUT_H + 24.0,
+                13.0,
+                COLOR_MUTED,
+                z(99),
+                Some(card_w),
+            ));
+        } else if searching {
+            nodes.push(text_node(
+                "Searching…",
+                card_x,
+                card_y + PALETTE_INPUT_H + 24.0,
+                13.0,
+                COLOR_MUTED,
+                z(99),
+                Some(card_w),
+            ));
+        } else if rows == 0 {
+            nodes.push(text_node(
+                "No files found.",
+                card_x,
+                card_y + PALETTE_INPUT_H + 24.0,
+                13.0,
+                COLOR_MUTED,
+                z(99),
+                Some(card_w),
+            ));
+        } else {
+            nodes.push(text_node(
+                "Files",
+                card_x + 16.0,
+                card_y + PALETTE_INPUT_H + 8.0,
+                11.0,
+                COLOR_MUTED,
+                z(99),
+                None,
+            ));
+            for (index, hit) in palette.rows.iter().enumerate().take(rows) {
+                let row_y = card_y + PALETTE_INPUT_H + 12.0 + index as f64 * PALETTE_ROW_H;
+                if palette.cursor == Some(index) {
+                    nodes.push(rounded(
+                        card_x + 4.0,
+                        row_y,
+                        card_w - 8.0,
+                        PALETTE_ROW_H,
+                        6.0,
+                        Rgba(240, 240, 235, 255),
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        z(99),
+                    ));
+                }
+                nodes.push(rounded(
+                    card_x + 16.0,
+                    row_y + 8.0,
+                    20.0,
+                    20.0,
+                    4.0,
+                    Rgba::TRANSPARENT,
+                    COLOR_BORDER,
+                    1.0,
+                    z(100),
+                ));
+                nodes.push(text_node(
+                    &hit.name,
+                    card_x + 46.0,
+                    row_y + 8.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z(100),
+                    Some(card_w - 64.0),
+                ));
+                if !hit.crumbs.is_empty() {
+                    nodes.push(text_node(
+                        &search_crumbs_text(&hit.crumbs),
+                        card_x + 46.0,
+                        row_y + 26.0,
+                        11.0,
+                        COLOR_MUTED,
+                        z(100),
+                        Some(card_w - 64.0),
+                    ));
+                }
+            }
+        }
+
+        nodes
+    }
+}
+
 // ── Parse parity: the playground's hit targets, paint, and taps ─────────────
 // The paint and the hit tests share one layout pass (the pdf pane's
 // pattern): the layout builder computes every rect the React-derived
@@ -28928,9 +30657,6 @@ impl AppInteractions {
         self.paint_parse_result_blocks(nodes, layout, z);
     }
 }
-
-/// The Docs button's width (px-3 + the 16px glyph + gap-2 + "Docs" +
-/// gap-2 + the 12px arrow glyph; the measured label rides in).
 const PARSE_DOCS_W: f64 = 104.0;
 /// The API Access button's width (px-2.5 + the 14px glyph + gap-1.5 +
 /// the 12px label).
