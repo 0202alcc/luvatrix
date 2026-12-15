@@ -7952,6 +7952,24 @@ impl AppInteractions {
         self.outcome(0)
     }
 
+    /// The dev page's wheel scroll (React's document scroll): clamped
+    /// at the content's bottom and at the top; true when the offset
+    /// changed (the glue re-presents only then).
+    pub fn scroll_dev(&mut self, dy: f64) -> bool {
+        if !self.dev_screen {
+            return false;
+        }
+        let page_sandbox = self.dev_page.as_ref().is_some_and(|page| page.sandbox);
+        let content_bottom = self.dev_layout(page_sandbox).content_bottom;
+        let max = (content_bottom - self.spec.height).max(0.0);
+        let next = (self.dev_scroll + dy).clamp(0.0, max);
+        let changed = (next - self.dev_scroll).abs() > f64::EPSILON;
+        if changed {
+            self.dev_scroll = next;
+        }
+        changed
+    }
+
     /// Pan the open pane horizontally (the glue's wheel deltaX lane —
     /// the WebViewer pan over a zoomed document). A pane whose cards fit
     /// (no overflow) never pans.
@@ -26862,24 +26880,6 @@ impl AppInteractions {
             "poolCount" => counts.pool_count,
             _ => None,
         }
-    }
-
-    /// The dev page's wheel scroll (React's document scroll): clamped
-    /// at the content's bottom and at the top; true when the offset
-    /// changed (the glue re-presents only then).
-    pub fn scroll_dev(&mut self, dy: f64) -> bool {
-        if !self.dev_screen {
-            return false;
-        }
-        let page_sandbox = self.dev_page.as_ref().is_some_and(|page| page.sandbox);
-        let content_bottom = self.dev_layout(page_sandbox).content_bottom;
-        let max = (content_bottom - self.spec.height).max(0.0);
-        let next = (self.dev_scroll + dy).clamp(0.0, max);
-        let changed = (next - self.dev_scroll).abs() > f64::EPSILON;
-        if changed {
-            self.dev_scroll = next;
-        }
-        changed
     }
 
     /// The dev surface owns every tap while the page is open: the
