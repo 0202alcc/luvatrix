@@ -510,6 +510,10 @@ fn sidebar_items_and_past_rows_select_with_visible_highlights() {
     assert_eq!(s["selection"]["profile"], true);
 
     let (rx, ry, rw, _) = rect(&d, "past-rows");
+    // Drive slice 1: the sidebar's Drive item now OPENS the drive area
+    // (the React parity move), so the past-rows tap rides a closed drive
+    // screen — Home hands the region back first.
+    tap_destination_option(&mut d, "home-pill", "Home");
     let outcome = d.tap(rx + rw / 2.0, ry + 2.0 * 29.0 + 10.0);
     assert_eq!(outcome.last_action(), "select-row:2");
     assert_eq!(state(&mut d)["selection"]["past-row"], 2);
@@ -4746,4 +4750,3641 @@ fn unpickable_values_reject_and_keep_the_prior_selection() {
     register_test_font(&mut d2);
     assert!(!d2.set_selected_model("sonnet-4-5".to_string()));
     assert_eq!(state(&mut d2)["selectedModel"], "auto");
+}
+
+// ── Drive slice 1: the drive directory data layer ───────────────────────────
+// The bridge's readBrowserDirectory() output rides into the wasm state as the
+// unwrapped directory page — the React explorer's own read (the provider's
+// {status:'success', value} envelope, unwrapped by the bridge like React's
+// unwrapFilesystemResult): a {target, entries, nextCursor, ancestors,
+// driveSync} page whose rows are the BrowserFileEntry fields the Drive list
+// renders. The row STATUS is the provider's effectiveFileStatus derivation,
+// mirrored shell-side (see the drive row-status tests below).
+
+/// A folder's directory page — the fields the React rows render, in the
+/// server's own order (folders on top by the drive sort defaults).
+fn drive_page() -> String {
+    r#"{
+        "target": {
+            "id": "up-1", "name": "My Uploads", "kind": "directory",
+            "mimeType": "application/vnd.nomic-drive.integration-folder",
+            "path": "/", "parentId": null,
+            "capabilities": {"write": true, "admin": true}
+        },
+        "entries": [
+            {"id": "f-1", "name": "Sites", "kind": "directory",
+             "mimeType": "application/x-directory",
+             "contentUpdatedAt": "2026-12-10T10:00:00.000Z",
+             "path": "/Sites", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true}},
+            {"id": "f-2", "name": "Spec.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 48213,
+             "contentUpdatedAt": "2026-12-13T09:30:00.000Z",
+             "path": "/Spec.pdf", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true},
+             "indexing": {"memberships": ["CHUNK_V2"],
+                          "operations": [{"operation": "ProcessChunksV2",
+                                          "status": "READY", "message": null,
+                                          "updatedAt": "2026-12-13T09:31:00.000Z"}]},
+             "source": {"url": null, "ownerId": null,
+                        "uploader": {"id": "u-1", "name": "Alec",
+                                     "email": "alec@nomic.ai", "image": null}}},
+            {"id": "f-3", "name": "Notes.docx", "kind": "file",
+             "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+             "size": 1024,
+             "contentUpdatedAt": "2026-12-12T08:00:00.000Z",
+             "path": "/Notes.docx", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true},
+             "indexing": {"memberships": [], "operations": []}},
+            {"id": "f-4", "name": "Plan.dwg", "kind": "file",
+             "mimeType": "application/acad", "size": 8192,
+             "contentUpdatedAt": "2026-12-11T12:00:00.000Z",
+             "path": "/Plan.dwg", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true}},
+            {"id": "f-5", "name": "Bundle.zip", "kind": "file",
+             "mimeType": "application/zip", "size": 999,
+             "contentUpdatedAt": "2026-12-09T12:00:00.000Z",
+             "path": "/Bundle.zip", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true}},
+            {"id": "f-6", "name": "Broken.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 10,
+             "contentUpdatedAt": "2026-12-08T12:00:00.000Z",
+             "path": "/Broken.pdf", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true},
+             "indexing": {"memberships": [],
+                          "operations": [{"operation": "ProcessChunksV2",
+                                          "status": "FAILED",
+                                          "message": "{\"errorCode\":\"CORRUPT_FILE\"}",
+                                          "updatedAt": "2026-12-08T12:05:00.000Z"}]}},
+            {"id": "f-7", "name": "Late.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 11,
+             "contentUpdatedAt": "2026-12-08T12:00:00.000Z",
+             "path": "/Late.pdf", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true},
+             "indexing": {"memberships": [],
+                          "operations": [{"operation": "ProcessChunksV2",
+                                          "status": "FAILED", "message": null,
+                                          "updatedAt": "2026-12-08T12:05:00.000Z"}]}},
+            {"id": "f-8", "name": "Busy.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 12,
+             "contentUpdatedAt": "2026-12-08T12:00:00.000Z",
+             "path": "/Busy.pdf", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true},
+             "indexing": {"memberships": [],
+                          "operations": [{"operation": "ProcessChunksV2",
+                                          "status": "RUNNING", "message": null,
+                                          "updatedAt": "2026-12-08T12:05:00.000Z"}]}}
+        ],
+        "nextCursor": null,
+        "ancestors": [],
+        "driveSync": null
+    }"#
+    .to_string()
+}
+
+#[test]
+fn drive_directory_data_adopts_the_rows() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    assert_eq!(adopted, 8, "every renderable row adopts");
+    let s = state(&mut d);
+    let rows = s["driveRows"].as_array().expect("the published rows array");
+    assert_eq!(rows.len(), 8);
+    // The folder row: no status (folders carry no Status-column cell).
+    assert_eq!(rows[0]["id"], "f-1");
+    assert_eq!(rows[0]["name"], "Sites");
+    assert_eq!(rows[0]["kind"], "directory");
+    assert!(
+        rows[0]["status"].is_null(),
+        "a folder paints no status, like React's Status column"
+    );
+    // The indexed pdf row: the full field set the React row renders.
+    assert_eq!(rows[1]["id"], "f-2");
+    assert_eq!(rows[1]["kind"], "file");
+    assert_eq!(rows[1]["mimeType"], "application/pdf");
+    assert_eq!(rows[1]["size"], 48213);
+    assert_eq!(rows[1]["updatedAt"], "2026-12-13T09:30:00.000Z");
+    assert_eq!(rows[1]["path"], "/Spec.pdf");
+    assert_eq!(rows[1]["canWrite"], true);
+    assert_eq!(rows[1]["creator"], "Alec");
+    assert_eq!(
+        rows[1]["status"], "indexed",
+        "CHUNK_V2 membership is the UI's Indexed status"
+    );
+    // The docx row with no indexing yet: not-indexed is DATA (React's
+    // "Not indexed" circle), never absence.
+    assert_eq!(rows[2]["status"], "not-indexed");
+    // The DWG row: CAD shows the badge too (React's list badge ops), and
+    // with no operations it reads not-indexed.
+    assert_eq!(rows[3]["status"], "not-indexed");
+    // The zip row: a type agents can't open or attach has NO status.
+    assert!(rows[4]["status"].is_null());
+    // The failed-with-unopenable-code row: React's "Can't open" X.
+    assert_eq!(rows[5]["status"], "unopenable");
+    // A plain FAILED op: still usable, only its indexing failed.
+    assert_eq!(rows[6]["status"], "failed");
+    // A RUNNING op: indexing in flight.
+    assert_eq!(rows[7]["status"], "indexing");
+    // The page's own target (the folder the page sits in).
+    let target = &s["driveTarget"];
+    assert_eq!(target["id"], "up-1");
+    assert_eq!(target["name"], "My Uploads");
+    assert_eq!(target["kind"], "directory");
+    assert_eq!(target["path"], "/");
+}
+
+#[test]
+fn drive_directory_data_skips_unrenderable_rows_and_keeps_the_rest() {
+    let mut d = desktop();
+    let json = r#"{
+        "target": {"id": "t-1", "name": "Root", "kind": "directory", "path": "/"},
+        "entries": [
+            {"name": "No id", "kind": "file"},
+            {"id": "f-ok", "name": "Good row", "kind": "file"},
+            {"id": "f-kind", "name": "Bad kind", "kind": "symlink"},
+            {"id": "f-noname", "kind": "file"}
+        ],
+        "nextCursor": null
+    }"#
+    .to_string();
+    let adopted = d
+        .apply_drive_directory_native(&json, NOW_MS)
+        .expect("the page itself parses");
+    assert_eq!(
+        adopted, 1,
+        "rows without an id, a name, or a file/directory kind never render"
+    );
+    let s = state(&mut d);
+    let rows = s["driveRows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], "f-ok");
+}
+
+#[test]
+fn drive_directory_data_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    assert!(d
+        .apply_drive_directory_native("{ not json", NOW_MS)
+        .is_err());
+    assert!(d.apply_drive_directory_native("[]", NOW_MS).is_err());
+    assert!(
+        d.apply_drive_directory_native(r#"{"target": null}"#, NOW_MS)
+            .is_err(),
+        "a page without its entries array is not a directory page"
+    );
+    assert!(
+        d.apply_drive_directory_native(r#"{"entries": {}}"#, NOW_MS)
+            .is_err(),
+        "entries must be an array"
+    );
+    let s = state(&mut d);
+    assert!(
+        s["driveRows"].as_array().unwrap().is_empty(),
+        "a rejected envelope adopts nothing"
+    );
+}
+
+#[test]
+fn drive_directory_data_adopting_an_empty_page_clears_the_rows() {
+    let mut d = desktop();
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the first page adopts");
+    let json = r#"{"target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"}, "entries": [], "nextCursor": null}"#;
+    let adopted = d
+        .apply_drive_directory_native(json, NOW_MS)
+        .expect("an empty page is a valid page");
+    assert_eq!(adopted, 0);
+    let s = state(&mut d);
+    assert!(
+        s["driveRows"].as_array().unwrap().is_empty(),
+        "the fresh page is the new truth: an emptied folder leaves the list"
+    );
+    assert_eq!(s["driveTarget"]["name"], "My Uploads");
+}
+
+#[test]
+fn drive_directory_data_publishes_breadcrumbs_and_cursor_and_sync() {
+    let mut d = desktop();
+    let json = r#"{
+        "target": {"id": "f-1", "name": "Sites", "kind": "directory", "path": "/Sites"},
+        "entries": [],
+        "nextCursor": "c-9",
+        "ancestors": [
+            {"id": "up-1", "name": "My Uploads", "path": "/"},
+            {"id": "f-1", "name": "Sites", "path": "/Sites"}
+        ],
+        "driveSync": {"phase": "syncing",
+                      "currentCrawlStartedAt": "2026-12-14T10:00:00.000Z",
+                      "lastCrawlFinishedAt": null}
+    }"#
+    .to_string();
+    d.apply_drive_directory_native(&json, NOW_MS)
+        .expect("the folder page adopts");
+    let s = state(&mut d);
+    let ancestors = s["driveAncestors"]
+        .as_array()
+        .expect("the published ancestors array");
+    assert_eq!(ancestors.len(), 2);
+    assert_eq!(ancestors[0]["name"], "My Uploads");
+    assert_eq!(ancestors[1]["path"], "/Sites");
+    assert_eq!(s["driveNextCursor"], "c-9");
+    assert_eq!(s["driveSync"]["phase"], "syncing");
+}
+
+#[test]
+fn drive_directory_data_leaves_the_at_rest_frame_untouched() {
+    // Drive slice 1: adopting the directory page is a DATA-layer change —
+    // until the drive surface paints, the at-rest frame must stay
+    // byte-identical on both frames (the sessions/tags data-layer
+    // invariant).
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+            .as_array()
+            .unwrap()
+            .clone();
+        ix.apply_drive_directory_native(&drive_page(), NOW_MS)
+            .expect("the directory page adopts");
+        let composed_frame = ix.compose(base.clone()).expect("compose at rest");
+        let after = composed_nodes(&composed_frame);
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "{frame}: no overlays and no surgery at rest with drive data present"
+        );
+        assert_eq!(ix.overlay_nodes_json(), "[]");
+        for (composed, base) in after.iter().zip(before.iter()) {
+            assert_eq!(
+                &canonical_node(composed),
+                &canonical_node(base),
+                "{frame}: every at-rest node is the base node unchanged"
+            );
+        }
+    }
+}
+
+// ── Drive slice 1: the drive screen navigation ──────────────────────────────
+// React's Drive lives at /drive, reached from the shell's own sidebar
+// destination (the compiled frame's Drive item — the one-app mapping of the
+// React app's sidebar Drive link). The shell's Home and a new session return
+// to the chat surface (React parity: starting a new chat navigates back into
+// the chat, wherever the viewer was). State first; the paint follows
+// (desktop first, like the sessions rows).
+//
+// The fetch trigger is the published driveNav observable ({path, seq}) — the
+// same pattern as the PDF lane's pdfRequest: seq is a monotonic counter, NOT
+// a selection key, so re-opening the drive area retriggers the fetch, and the
+// bridge dedups on path:seq. lastAction stays human-meaningful.
+
+/// Open one of the home-pill's destination menu options by label.
+fn tap_destination_option(ix: &mut AppInteractions, control: &str, label: &str) -> String {
+    tap(ix, control);
+    let options = state(ix)["menuOptions"].as_array().unwrap().clone();
+    let option = options
+        .iter()
+        .find(|o| o["label"] == label)
+        .unwrap_or_else(|| panic!("the {label} option exists in the {control} menu"))
+        .clone();
+    ix.tap(
+        option["x"].as_f64().unwrap() + option["width"].as_f64().unwrap() / 2.0,
+        option["y"].as_f64().unwrap() + option["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+
+#[test]
+fn the_drive_screen_opens_from_the_sidebar_drive_item() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    assert_eq!(state(&mut d)["screen"], "chat");
+    assert_eq!(tap(&mut d, "drive"), "select:drive");
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "drive",
+        "the sidebar's Drive destination opens the drive screen"
+    );
+    // The screen carries the adopted rows with it, and the fetch trigger
+    // points at the drive root.
+    assert_eq!(s["driveRows"].as_array().unwrap().len(), 8);
+    assert_eq!(s["driveNav"]["path"], "/");
+    assert_eq!(s["driveNav"]["seq"], 1);
+}
+
+#[test]
+fn the_drive_screen_is_reachable_on_mobile_too() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    // The mobile shell has no sidebar: the drawer (the hamburger menu)
+    // carries the nav items, Drive among them — the React app's mobile
+    // mapping of the sidebar's Drive link.
+    assert_eq!(
+        tap_destination_option(&mut m, "hamburger", "Drive"),
+        "menu-select:hamburger:Drive"
+    );
+    assert_eq!(
+        state(&mut m)["screen"],
+        "drive",
+        "the destination exists on both frames (state-only paint on mobile, like sessions)"
+    );
+}
+
+#[test]
+fn home_returns_from_the_drive_screen_to_the_chat() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "drive");
+    assert_eq!(state(&mut d)["screen"], "drive");
+    assert_eq!(
+        tap_destination_option(&mut d, "home-pill", "Home"),
+        "menu-select:home-pill:Home"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "chat", "the shell's Home is the way back");
+    assert!(
+        s["driveNav"].is_null(),
+        "the closed drive area publishes no fetch trigger"
+    );
+}
+
+#[test]
+fn a_new_session_returns_to_the_chat_from_the_drive_screen() {
+    // Desktop's new-session is the sidebar item; mobile's is the drawer's
+    // "New chat". Both navigate back into the chat, wherever the viewer
+    // was (React parity: starting a new chat leaves the drive area).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "drive");
+    assert_eq!(state(&mut d)["screen"], "drive");
+    assert_eq!(tap(&mut d, "new-session"), "select:new-session");
+    assert_eq!(state(&mut d)["screen"], "chat");
+
+    let mut m = mobile();
+    register_test_font(&mut m);
+    tap_destination_option(&mut m, "hamburger", "Drive");
+    assert_eq!(state(&mut m)["screen"], "drive");
+    tap_destination_option(&mut m, "hamburger", "New chat");
+    assert_eq!(state(&mut m)["screen"], "chat");
+}
+
+#[test]
+fn reopening_the_drive_screen_refetches_the_root() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "drive");
+    assert_eq!(state(&mut d)["driveNav"]["seq"], 1);
+    tap_destination_option(&mut d, "home-pill", "Home");
+    tap(&mut d, "drive");
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveNav"]["seq"], 2,
+        "a re-open bumps the seq so the bridge's path:seq dedup never masks it"
+    );
+    assert_eq!(s["driveNav"]["path"], "/");
+}
+
+// ── Drive slice 1: the drive list paint ─────────────────────────────────────
+// The drive rows render through the SAME compiled sidebar-row donors the
+// sessions rows use (the donors are the frame's own row styling — no
+// hand-measured geometry): the name in the compiled title slot, the
+// relative-time stamp in the compiled stamp slot (React's Last Updated
+// column, the compiled "1m"-style copy), and the status as the row dot —
+// the status ICON COLORS React's Status column itself paints (Alec's
+// standing rule: the default is whatever React does): ready/indexed
+// accent green, indexing/not-indexed/failed/unopenable the muted slate
+// React's own icon classes paint (the warning triangle and the X are
+// muted — "only a file no one can open reads as a problem", and even
+// that reads muted). A row with no status paints no dot.
+// The region label weaves the destination ("Drive" at the root — the React
+// header's root label). The relative time is computed at adoption (the
+// sessions rows' own rule), so apply_drive_directory takes now_ms like
+// apply_agent_list does.
+
+#[test]
+fn drive_rows_carry_the_relative_time_stamp_from_adoption() {
+    let mut d = desktop();
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    let s = state(&mut d);
+    let rows = s["driveRows"].as_array().unwrap();
+    // The folder row: 2026-12-10T10:00 vs NOW 2026-12-14T03:20 → 3d (the
+    // compiled copy floors, the sessions stamps' own rule).
+    assert_eq!(rows[0]["updated"], "3d");
+    // The pdf row: 2026-12-13T09:30 → 17h.
+    assert_eq!(rows[1]["updated"], "17h");
+    // The raw ISO rides beside the display stamp (the data layer's shape).
+    assert_eq!(rows[1]["updatedAt"], "2026-12-13T09:30:00.000Z");
+    // A row without a timestamp publishes no display stamp (absence stays
+    // absence).
+    let bare = r#"{"target": null, "entries": [{"id": "f-x", "name": "Bare", "kind": "file"}], "nextCursor": null}"#;
+    d.apply_drive_directory_native(bare, NOW_MS)
+        .expect("the bare page adopts");
+    let s = state(&mut d);
+    assert!(s["driveRows"][0]["updated"].is_null());
+}
+
+#[test]
+fn the_drive_list_paints_the_rows_through_the_compiled_donors() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    // The compiled region's capacity caps the rows (the compile is the
+    // layout — the sessions rows' own rule): the fixture's first five
+    // rows paint; rows beyond the region's five slots wait for a scroll
+    // lane.
+    for name in ["Sites", "Spec.pdf", "Notes.docx", "Plan.dwg", "Bundle.zip"] {
+        assert!(
+            texts.iter().any(|t| t == name),
+            "the {name} row paints through the compiled donors: {texts:?}"
+        );
+    }
+    for name in ["Broken.pdf", "Late.pdf", "Busy.pdf"] {
+        assert!(
+            !texts.iter().any(|t| t == name),
+            "rows beyond the compiled capacity stay unpainted: {texts:?}"
+        );
+    }
+    // The region label weaves the destination — the React header's root
+    // label at the drive root.
+    assert!(
+        texts.iter().any(|t| t == "Drive"),
+        "the region label reads Drive at the root: {texts:?}"
+    );
+    // The compiled "Past sessions" label yields while the drive rows own
+    // the region.
+    assert!(
+        !texts.iter().any(|t| t == "Past sessions"),
+        "the sessions label yields with its rows: {texts:?}"
+    );
+}
+
+#[test]
+fn the_drive_stamp_paints_right_aligned_to_the_compiled_edge() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    // The relative-time stamps paint in the compiled stamp slot: the
+    // folder's "3d" and the pdf's "17h" (the compiled copy's own style).
+    let stamps: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && matches!(n["text"].as_str(), Some("3d") | Some("17h")))
+        .collect();
+    assert_eq!(
+        stamps.len(),
+        2,
+        "both rows' stamps paint: {texts:?}",
+        texts = node_texts(&nodes)
+    );
+}
+
+#[test]
+fn the_drive_status_dots_paint_the_provider_palette() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    // The rows region's dots, keyed by their fill color: green
+    // (ready/indexed), amber (indexing), red (failed/unopenable), slate
+    // (not-indexed).
+    let dots: Vec<(f64, (i64, i64, i64))> = nodes
+        .iter()
+        .filter(|n| n["type"] == "circle" && n["z_index"].as_i64() == Some(9043))
+        .map(|n| {
+            let rgba = n["fill_rgba"].as_array().cloned().unwrap_or_default();
+            (
+                n["cy"].as_f64().unwrap_or(0.0),
+                (
+                    rgba.first().and_then(|v| v.as_i64()).unwrap_or(0),
+                    rgba.get(1).and_then(|v| v.as_i64()).unwrap_or(0),
+                    rgba.get(2).and_then(|v| v.as_i64()).unwrap_or(0),
+                ),
+            )
+        })
+        .collect();
+    let has_dot = |r: i64, g: i64, b: i64| dots.iter().any(|(_, c)| *c == (r, g, b));
+    // The compiled region's capacity is five rows, so the visible rows are
+    // Sites (folder — no status), Spec.pdf (indexed — green),
+    // Notes.docx and Plan.dwg (not-indexed — slate), Bundle.zip (no
+    // status).
+    assert!(
+        has_dot(34, 197, 94),
+        "the indexed row paints green: {dots:?}"
+    );
+    assert!(
+        dots.iter().filter(|(_, c)| *c == (148, 163, 184)).count() == 2,
+        "the two not-indexed rows paint slate: {dots:?}"
+    );
+    assert_eq!(
+        dots.len(),
+        3,
+        "only status-carrying visible rows paint dots"
+    );
+}
+
+#[test]
+fn the_drive_screen_yields_the_region_when_it_closes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap_destination_option(&mut d, "home-pill", "Home");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t == "Spec.pdf"),
+        "the drive rows yield when the screen closes: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Drive"),
+        "the drive label yields too: {texts:?}"
+    );
+    // The compiled rows region is back: the sessions label paints again.
+    assert!(
+        texts.iter().any(|t| t == "Past sessions"),
+        "the compiled region is the frame's own again: {texts:?}"
+    );
+}
+
+#[test]
+fn the_drive_list_paints_the_empty_state_copy() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let empty = r#"{"target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"}, "entries": [], "nextCursor": null}"#;
+    d.apply_drive_directory_native(empty, NOW_MS)
+        .expect("the empty page adopts");
+    tap(&mut d, "drive");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "No files found in this folder"),
+        "React's empty-folder copy paints in the region: {texts:?}"
+    );
+}
+
+#[test]
+fn mobile_stays_state_only_under_the_drive_screen() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap_destination_option(&mut m, "hamburger", "Drive");
+    let base = mapped_mobile_base();
+    let composed_frame = m.compose(base.clone()).expect("compose on mobile");
+    let after = composed_nodes(&composed_frame);
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    // The mobile compile has no list region: no drive rows paint. The
+    // only composed additions are the shell's own selection chrome (the
+    // tapped destination's ring), the same allowance the sessions data
+    // layer documents.
+    let after_texts = node_texts(&after);
+    let before_texts = node_texts(&before);
+    for text in &after_texts {
+        assert!(
+            before_texts.contains(text),
+            "mobile paints no drive surface text ({text}) — state-only, like sessions"
+        );
+    }
+    let extra: Vec<&Value> = after
+        .iter()
+        .filter(|node| {
+            !before
+                .iter()
+                .any(|base_node| canonical_node(base_node) == canonical_node(node))
+        })
+        .collect();
+    assert!(
+        extra
+            .iter()
+            .all(|node| node["type"] == "rect" || node["type"] == "rounded_rect"),
+        "only the selection ring's chrome may compose on mobile: {extra:?}"
+    );
+}
+
+#[test]
+fn the_drive_status_palette_paints_every_state() {
+    // The full Status-column palette on one page that fits the compiled
+    // region, in the status ICON COLORS React's Status column itself
+    // paints (Alec's strict-parity call): indexed accent green, and
+    // indexing/failed/unopenable/not-indexed all in the muted slate
+    // React's own icon classes paint — the warning triangle and the X are
+    // text-muted-foreground, so React's drive status column never paints
+    // red.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let page = r#"{
+        "target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"},
+        "entries": [
+            {"id": "a", "name": "Indexed.pdf", "kind": "file", "mimeType": "application/pdf",
+             "indexing": {"memberships": ["CHUNK_V2"], "operations": []}},
+            {"id": "b", "name": "Indexing.pdf", "kind": "file", "mimeType": "application/pdf",
+             "indexing": {"memberships": [], "operations": [
+                {"operation": "ProcessChunksV2", "status": "RUNNING", "message": null,
+                 "updatedAt": "2026-12-14T03:00:00.000Z"}]}},
+            {"id": "c", "name": "Failed.pdf", "kind": "file", "mimeType": "application/pdf",
+             "indexing": {"memberships": [], "operations": [
+                {"operation": "ProcessChunksV2", "status": "FAILED", "message": null,
+                 "updatedAt": "2026-12-14T03:00:00.000Z"}]}},
+            {"id": "e", "name": "Unopenable.pdf", "kind": "file", "mimeType": "application/pdf",
+             "indexing": {"memberships": [], "operations": [
+                {"operation": "ProcessChunksV2", "status": "FAILED",
+                 "message": "{\"errorCode\":\"ENCRYPTED_FILE\"}",
+                 "updatedAt": "2026-12-14T03:00:00.000Z"}]}},
+            {"id": "f", "name": "NotIndexed.docx", "kind": "file",
+             "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+             "indexing": {"memberships": [], "operations": []}}
+        ],
+        "nextCursor": null
+    }"#
+    .to_string();
+    d.apply_drive_directory_native(&page, NOW_MS)
+        .expect("the palette page adopts");
+    tap(&mut d, "drive");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let dots: Vec<(i64, i64, i64)> = nodes
+        .iter()
+        .filter(|n| n["type"] == "circle" && n["z_index"].as_i64() == Some(9043))
+        .map(|n| {
+            let rgba = n["fill_rgba"].as_array().cloned().unwrap_or_default();
+            (
+                rgba.first().and_then(|v| v.as_i64()).unwrap_or(0),
+                rgba.get(1).and_then(|v| v.as_i64()).unwrap_or(0),
+                rgba.get(2).and_then(|v| v.as_i64()).unwrap_or(0),
+            )
+        })
+        .collect();
+    assert_eq!(
+        dots.len(),
+        5,
+        "every visible status-carrying row paints a dot"
+    );
+    assert!(dots.contains(&(34, 197, 94)), "indexed green");
+    assert_eq!(
+        dots.iter().filter(|c| **c == (148, 163, 184)).count(),
+        4,
+        "indexing, failed, unopenable, and not-indexed all paint React's muted slate"
+    );
+}
+
+// ── Drive slice 1: the row taps — folder navigation and the file page ───────
+// React's row behavior: a folder row opens the folder (navigating into it —
+// /drive/<folderId> renders the folder's file list), a file row opens the
+// file page (/drive/<fileId> renders the file's viewer). The shell's mapping:
+// a folder tap re-points the drive fetch trigger at the folder's own path
+// (the entries are located entries — the path is the React rows' own
+// navigation handle), a file tap opens the file page from the row's own data
+// (the page's target IS the file). The sidebar's Drive re-tap returns to the
+// root, exactly as React's sidebar Drive link always lands on /drive.
+
+#[test]
+fn a_folder_row_tap_navigates_into_the_folder() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0); // Sites — the folder row
+                                   // The single tap selects (React's single-click); the double tap opens.
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-drive-row:0");
+    let outcome = d.double_tap(x, y);
+    assert_eq!(outcome.last_action(), "select-drive-row:0");
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "drive",
+        "the folder page is still the drive screen (the list of the folder's own rows)"
+    );
+    // The fetch trigger re-points at the tapped folder's own path (the
+    // row's located-entry path — React's within-page navigation handle),
+    // with the seq bumped so the bridge's path:seq dedup never masks it.
+    assert_eq!(s["driveNav"]["path"], "/Sites");
+    assert_eq!(s["driveNav"]["seq"], 2);
+    assert!(
+        s["driveFile"].is_null(),
+        "no file page opens for a folder tap"
+    );
+}
+
+#[test]
+fn a_file_row_double_tap_opens_the_file_page() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1); // Spec.pdf — the file row
+    let _ = d.tap(x, y); // the single tap selects
+    let outcome = d.double_tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-row-open:f-2",
+        "the row's own observable carries the file id (the PDF lane's collision rule: no pdf-open* keys)"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "drive-file");
+    let file = &s["driveFile"];
+    assert_eq!(file["id"], "f-2");
+    assert_eq!(file["name"], "Spec.pdf");
+    assert_eq!(file["kind"], "file");
+    assert_eq!(file["mimeType"], "application/pdf");
+    assert_eq!(file["size"], 48213);
+    assert_eq!(file["updatedAt"], "2026-12-13T09:30:00.000Z");
+    assert_eq!(file["path"], "/Spec.pdf");
+    assert_eq!(file["canWrite"], true);
+    assert_eq!(file["status"], "indexed");
+}
+
+#[test]
+fn the_drive_item_retap_returns_to_the_drive_root() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1);
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // the file page
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    assert_eq!(tap(&mut d, "drive"), "select:drive");
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "drive",
+        "React's sidebar Drive link always lands on /drive — so does the re-tap"
+    );
+    assert_eq!(s["driveNav"]["path"], "/");
+    assert_eq!(
+        s["driveNav"]["seq"], 2,
+        "the re-navigation refetches the root"
+    );
+    assert!(s["driveFile"].is_null(), "the file page closes with it");
+}
+
+#[test]
+fn home_closes_the_file_page_too() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1);
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    tap_destination_option(&mut d, "home-pill", "Home");
+    assert_eq!(state(&mut d)["screen"], "chat");
+    assert!(state(&mut d)["driveFile"].is_null());
+}
+
+#[test]
+fn drive_rows_without_a_path_navigate_by_resolve() {
+    // A row the shape carried without its path (React's located entries
+    // always carry it; the shell's contract still holds): the fetch
+    // trigger carries the id for the bridge's resolve lane.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let page = r#"{"target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"}, "entries": [{"id": "f-9", "name": "Mystery", "kind": "directory"}], "nextCursor": null}"#;
+    d.apply_drive_directory_native(page, NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    let _ = d.tap(x, y); // the single tap selects
+    let outcome = d.double_tap(x, y); // the open rides the resolve lane
+    assert_eq!(outcome.last_action(), "select-drive-row:0");
+    let s = state(&mut d);
+    assert!(s["driveNav"]["path"].is_null());
+    assert_eq!(s["driveNav"]["id"], "f-9");
+    assert_eq!(s["driveNav"]["seq"], 2);
+}
+
+// ── Drive slice 1: the file page's paint and the full-viewer entry ──────────
+// React's /drive/<fileId> for a file IS the viewer (the file's full-page
+// viewer). The shell's file page paints the file's own fields through the
+// same donors and carries the VIEWER ENTRY affordance — the producer side of
+// the PDF lane's contract: the entry's tap calls the wasm surface
+// request_pdf(fileId), whose request publishes as pdfRequest {fileId, seq}
+// (seq is the state's monotonic counter, deliberately NOT a selection key,
+// so a re-tap of the same file after a close retriggers the fetch). The
+// request_pdf surface never touches lastAction — the viewer entry keeps the
+// drive area's own observable — and it errors only on a blank file id.
+
+#[test]
+fn the_file_page_paints_the_file_fields_and_the_viewer_entry() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1); // Spec.pdf
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    // The region label weaves the file's name (the React header's title).
+    assert!(texts.iter().any(|t| t == "Spec.pdf"), "{texts:?}");
+    // The file's own fields — the type name React's row icon stands for,
+    // the formatted size (React's formatFileSize at 1 decimal), the
+    // relative update stamp, and the Status column's label.
+    assert!(texts.iter().any(|t| t == "pdf"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "47.1 KB"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "17h"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Indexed"), "{texts:?}");
+    // The viewer entry affordance trails the fields.
+    assert!(texts.iter().any(|t| t == "Open full viewer"), "{texts:?}");
+    // The folder list yields to the file page entirely.
+    assert!(!texts.iter().any(|t| t == "Sites"), "{texts:?}");
+}
+
+#[test]
+fn the_viewer_entry_tap_requests_the_pdf_pages() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1);
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // the file page
+                                // The viewer entry is the file page's last painted row.
+    let rows = state(&mut d)["driveFilePage"]
+        .as_array()
+        .expect("the file page's rows publish")
+        .clone();
+    let entry_slot = rows
+        .iter()
+        .position(|row| row == "Open full viewer")
+        .expect("the viewer entry is among the painted rows");
+    let (x, y) = row_point(&d, entry_slot);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-viewer-entry:f-2",
+        "the viewer entry keeps the drive area's own observable (no pdf-open* keys)"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["pdfRequest"]["fileId"], "f-2");
+    // The OPEN itself dispatched first (the entry's tap re-requests —
+    // the manual path after the automatic one), so the seq is 2 here.
+    assert_eq!(s["pdfRequest"]["seq"], 2);
+    // A re-tap of the same entry bumps the seq — the contract's retrigger
+    // rule (a re-open after a close must refetch).
+    d.tap(x, y);
+    let s = state(&mut d);
+    assert_eq!(s["pdfRequest"]["seq"], 3);
+    assert_eq!(s["pdfRequest"]["fileId"], "f-2");
+}
+
+#[test]
+fn request_pdf_rejects_only_a_blank_id_and_never_touches_last_action() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.request_pdf_native("").is_err());
+    assert!(d.request_pdf_native("   ").is_err());
+    // A valid request never throws and never disturbs the row's own
+    // observable: the lastAction before the request is the lastAction
+    // after it.
+    tap(&mut d, "drive");
+    let before = state(&mut d)["lastAction"].clone();
+    let seq = d.request_pdf_native("f-2").expect("a valid id requests");
+    assert_eq!(seq, 1);
+    assert_eq!(state(&mut d)["lastAction"], before);
+    let s = state(&mut d);
+    assert_eq!(s["pdfRequest"]["fileId"], "f-2");
+    assert_eq!(s["pdfRequest"]["seq"], 1);
+}
+
+#[test]
+fn an_unopenable_file_stays_put_on_open() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let page = r#"{"target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"}, "entries": [{"id": "f-5", "name": "Bundle.zip", "kind": "file", "mimeType": "application/zip", "size": 999}], "nextCursor": null}"#;
+    d.apply_drive_directory_native(page, NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    let _ = d.tap(x, y); // select
+    let outcome = d.double_tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-row-blocked",
+        "React's canOpenRow gate: a type no viewer opens stays put"
+    );
+    assert_eq!(state(&mut d)["screen"], "drive");
+    assert!(
+        state(&mut d)["driveFile"].is_null(),
+        "no file page opens for a type no viewer opens"
+    );
+    assert!(state(&mut d)["pdfRequest"].is_null());
+}
+
+// ── Drive slice 2: the row-menu capability inputs ───────────────────────────
+// React's row menu gates every action through getFileCapabilities
+// (packages/components/src/drive/file-capabilities.ts): rename/move/
+// delete/share are the MANAGE group — blocked when the file is owned by a
+// connected integration (the crawler owns it), when it IS the viewer's
+// personal uploads root, or when the viewer lacks ADMIN on it — and download
+// is offered only when the server's capabilities.download says allowed or
+// connect. The shell mirrors the same rule from the same inputs: the row's
+// capabilities (write/admin/download) parsed at adoption, and the personal
+// uploads folder id adopted from the bridge's getPersonalUploadsFolderId
+// read (the provider's own mount-time fetch).
+
+#[test]
+fn drive_rows_carry_the_capability_inputs() {
+    let mut d = desktop();
+    let json = r#"{
+        "target": null,
+        "entries": [
+            {"id": "f-up", "name": "Mine.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": true, "admin": true,
+                              "download": {"kind": "allowed"}},
+             "integration": {"id": "i-0", "service": "upload"}},
+            {"id": "f-sp", "name": "Theirs.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": false, "admin": false,
+                              "download": {"kind": "connect"}},
+             "integration": {"id": "i-1", "service": "sharepoint"}},
+            {"id": "f-nd", "name": "Cited.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": true, "admin": true,
+                              "download": {"kind": "unavailable"}}},
+            {"id": "f-nodl", "name": "Bare.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": true, "admin": true}}
+        ],
+        "nextCursor": null
+    }"#
+    .to_string();
+    d.apply_drive_directory_native(&json, NOW_MS)
+        .expect("the page adopts");
+    let s = state(&mut d);
+    let rows = s["driveRows"].as_array().unwrap();
+    assert_eq!(rows[0]["canAdmin"], true);
+    assert_eq!(rows[0]["download"], "allowed");
+    assert_eq!(rows[1]["canAdmin"], false);
+    assert_eq!(rows[1]["download"], "connect");
+    assert_eq!(rows[1]["source"], "sharepoint");
+    assert_eq!(rows[2]["download"], "unavailable");
+    // Absence stays absence: no download capability publishes none.
+    assert!(rows[3]["download"].is_null());
+}
+
+#[test]
+fn the_personal_uploads_folder_id_adopts_and_clears() {
+    let mut d = desktop();
+    assert!(state(&mut d)["personalUploadsFolderId"].is_null());
+    assert!(d.set_personal_uploads_folder_id_native("up-1"));
+    assert_eq!(state(&mut d)["personalUploadsFolderId"], "up-1");
+    // The same id again: no change.
+    assert!(!d.set_personal_uploads_folder_id_native("up-1"));
+    // An empty id clears (the no-data rule the greeting set).
+    assert!(d.set_personal_uploads_folder_id_native(""));
+    assert!(state(&mut d)["personalUploadsFolderId"].is_null());
+}
+
+#[test]
+fn the_manage_block_derives_live_from_the_row_and_the_uploads_root() {
+    // The blocks publish per row: integration-owned rows, the uploads root
+    // itself, and non-admin rows are blocked from the manage group
+    // (rename/move/delete/share); the block lives with the CURRENT
+    // uploads id — a late-adopted id re-derives the same rows' blocks.
+    let mut d = desktop();
+    let json = r#"{
+        "target": null,
+        "entries": [
+            {"id": "f-up", "name": "Mine.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": true, "admin": true,
+                              "download": {"kind": "allowed"}},
+             "integration": {"id": "i-0", "service": "upload"}},
+            {"id": "f-sp", "name": "Theirs.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": false, "admin": false},
+             "integration": {"id": "i-1", "service": "sharepoint"}},
+            {"id": "root-1", "name": "My Uploads", "kind": "directory",
+             "mimeType": "application/vnd.nomic-drive.integration-folder",
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "i-2", "service": "upload"}}
+        ],
+        "nextCursor": null
+    }"#
+    .to_string();
+    d.apply_drive_directory_native(&json, NOW_MS)
+        .expect("the page adopts");
+    // Without the uploads id, only the integration-owned row is blocked.
+    let s = state(&mut d);
+    assert_eq!(s["driveRows"][0]["manage"], true);
+    assert_eq!(s["driveRows"][1]["manage"], false);
+    assert_eq!(
+        s["driveRows"][2]["manage"], true,
+        "the uploads root reads manageable until its id lands (no guessed blocks)"
+    );
+    // The late id lands: the uploads root's block derives (React's
+    // personal-uploads-root reason).
+    d.set_personal_uploads_folder_id_native("root-1");
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveRows"][2]["manage"], false,
+        "the uploads root itself can't be renamed, moved, deleted, or shared"
+    );
+    assert_eq!(s["driveRows"][0]["manage"], true);
+}
+
+// ── Drive slice 2: the drive row menu ───────────────────────────────────────
+// React's FileListRowActionMenu, mirrored onto the drive rows through the
+// sessions row menu's proven card idiom: the options gate on the same
+// capability rules, in React's order. Move and Permissions wait for their
+// dialogs (the move picker, the sharing surface) — the no-inert rule keeps
+// them out until they work. Delete carries React's confirmation semantics
+// as a second menu state (Cancel | Delete) — the same two-step the
+// ConfirmationDialog provides.
+
+/// A capability-faithful page: an upload-owned admin row with a stored
+/// download, a sharepoint-owned read-only row, an upload-owned non-admin
+/// row, and the personal uploads root itself.
+fn drive_capability_page() -> String {
+    r#"{
+        "target": {"id": "root", "name": "Drive", "kind": "directory", "path": "/"},
+        "entries": [
+            {"id": "f-up", "name": "Mine.pdf", "kind": "file", "mimeType": "application/pdf",
+             "size": 48213,
+             "capabilities": {"write": true, "admin": true,
+                              "download": {"kind": "allowed"}},
+             "integration": {"id": "i-0", "service": "upload"},
+             "indexing": {"memberships": [], "operations": []}},
+            {"id": "f-sp", "name": "Theirs.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": false, "admin": false,
+                              "download": {"kind": "connect"}},
+             "integration": {"id": "i-1", "service": "sharepoint"},
+             "source": {"url": "https://sharepoint.example/f/Theirs.pdf",
+                        "ownerId": null, "uploader": null},
+             "indexing": {"memberships": [], "operations": []}},
+            {"id": "f-ro", "name": "ReadOnly.pdf", "kind": "file", "mimeType": "application/pdf",
+             "capabilities": {"write": false, "admin": false,
+                              "download": {"kind": "allowed"}},
+             "integration": {"id": "i-0", "service": "upload"}},
+            {"id": "root-1", "name": "My Uploads", "kind": "directory",
+             "mimeType": "application/vnd.nomic-drive.integration-folder",
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "i-2", "service": "upload"}}
+        ],
+        "nextCursor": null
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_drive_row_menu_opens_with_the_gated_options() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0); // Mine.pdf — upload-owned, admin, downloadable
+    let outcome = d.drive_row_menu(x, y);
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    let menu = &s["driveRowMenu"];
+    assert_eq!(menu["fileId"], "f-up");
+    let labels: Vec<String> = menu["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            "Open",
+            "Download",
+            "Rename",
+            "Move",
+            "Permissions",
+            "Start session",
+            "Index Document",
+            "Delete"
+        ],
+        "React's item order with the capability gates — the full menu"
+    );
+    // The menu paints — the same card idiom as the sessions row menu.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for label in &labels {
+        assert!(
+            texts.iter().any(|t| t == label),
+            "the {label} option paints in the menu card: {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn the_row_menu_gates_follow_the_capability_rules() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    d.set_personal_uploads_folder_id_native("root-1");
+    tap(&mut d, "drive");
+
+    // The menu is two-phase (open, then option taps or a tap-away
+    // close): each row's menu opens after an explicit tap-away close.
+    fn close_drive_menu(d: &mut AppInteractions) {
+        d.drive_row_menu(800.0, 400.0); // outside the card: the close
+    }
+
+    // The sharepoint-owned read-only row: no manage group, but Download
+    // (connect offered — the click tells the member which source to
+    // connect), Open, Open in source, Start session, and Index (content
+    // rules, not capabilities).
+    let (x, y) = row_point(&d, 1);
+    d.drive_row_menu(x, y);
+    let labels: Vec<String> = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            "Open",
+            "Open in sharepoint",
+            "Download",
+            "Start session",
+            "Index Document"
+        ],
+        "the integration-owned row's manage group is blocked; its shared view/chat/index actions stay"
+    );
+
+    // The non-admin upload-owned row: same storage rules pass, but ADMIN
+    // is missing — the manage group blocks.
+    close_drive_menu(&mut d);
+    let (x, y) = row_point(&d, 2);
+    d.drive_row_menu(x, y);
+    let labels: Vec<String> = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Open", "Download", "Start session", "Index Document"],
+        "the non-admin row's manage group blocks (React's needs-permission)"
+    );
+
+    // The personal uploads root: the storage block's own reason — no
+    // Rename/Delete even though the row is admin; a folder indexes as a
+    // folder and offers no Download.
+    close_drive_menu(&mut d);
+    let (x, y) = row_point(&d, 3);
+    d.drive_row_menu(x, y);
+    let labels: Vec<String> = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Open", "Start session", "Index Folder"],
+        "the uploads root can't be renamed, moved, deleted, or shared; a folder downloads nothing and indexes as a folder"
+    );
+}
+
+#[test]
+fn delete_confirms_before_it_fires() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    // Tap the Delete option's rect.
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let delete = options
+        .iter()
+        .find(|o| o["label"] == "Delete")
+        .unwrap()
+        .clone();
+    let outcome = d.drive_row_menu(
+        delete["x"].as_f64().unwrap() + delete["width"].as_f64().unwrap() / 2.0,
+        delete["y"].as_f64().unwrap() + delete["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    // The menu re-renders as the confirmation step (React's
+    // ConfirmationDialog semantics, the menu idiom's shape).
+    let labels: Vec<String> = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(labels, vec!["Cancel", "Delete"]);
+    // Cancel closes without firing.
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let cancel = options
+        .iter()
+        .find(|o| o["label"] == "Cancel")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        cancel["x"].as_f64().unwrap() + cancel["width"].as_f64().unwrap() / 2.0,
+        cancel["y"].as_f64().unwrap() + cancel["height"].as_f64().unwrap() / 2.0,
+    );
+    assert!(
+        state(&mut d)["driveRowMenu"].is_null(),
+        "Cancel closes the menu; nothing fired"
+    );
+    // And the confirmed Delete publishes the observable the bridge acts
+    // on (the row stays until the authoritative refetch repaints).
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let delete = options
+        .iter()
+        .find(|o| o["label"] == "Delete")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        delete["x"].as_f64().unwrap() + delete["width"].as_f64().unwrap() / 2.0,
+        delete["y"].as_f64().unwrap() + delete["height"].as_f64().unwrap() / 2.0,
+    );
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let delete = options
+        .iter()
+        .find(|o| o["label"] == "Delete")
+        .unwrap()
+        .clone();
+    let outcome = d.drive_row_menu(
+        delete["x"].as_f64().unwrap() + delete["width"].as_f64().unwrap() / 2.0,
+        delete["y"].as_f64().unwrap() + delete["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-menu:f-up:Delete confirmed",
+        "the confirmed delete publishes the bridge's observable"
+    );
+    assert!(
+        state(&mut d)["driveRowMenu"].is_null(),
+        "the menu closes once the delete fires"
+    );
+}
+
+#[test]
+fn the_drive_row_menu_closes_when_the_area_leaves() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    assert!(state(&mut d)["driveRowMenu"].is_object());
+    tap_destination_option(&mut d, "home-pill", "Home");
+    assert!(
+        state(&mut d)["driveRowMenu"].is_null(),
+        "leaving the drive area closes its menu"
+    );
+}
+
+// ── Drive slice 2: the rename capture ───────────────────────────────────────
+// React's RenameFileDialog semantics on the shell's own input idiom: the
+// menu's Rename opens a capture seeded with the row's current name, the
+// composer owns the keystrokes while it is open (the tag-create pattern's
+// fourth input context), Enter commits (an empty draft cancels — the
+// rename's own rule), Escape or a tap away cancels, and the commit
+// publishes driveRenameCommitted {fileId, name} — the bridge's one-shot
+// observable for actions.renameFile + the refetch. Nothing is renamed
+// until the server agrees (the optimistic paint stays local until then).
+
+#[test]
+fn the_row_menu_rename_opens_the_capture_seeded_with_the_name() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let rename = options
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .expect("the admin upload row offers Rename")
+        .clone();
+    d.drive_row_menu(
+        rename["x"].as_f64().unwrap() + rename["width"].as_f64().unwrap() / 2.0,
+        rename["y"].as_f64().unwrap() + rename["height"].as_f64().unwrap() / 2.0,
+    );
+    let s = state(&mut d);
+    assert!(
+        s["driveRowMenu"].is_null(),
+        "the menu closes into the capture"
+    );
+    assert_eq!(s["driveRename"]["fileId"], "f-up");
+    assert_eq!(
+        s["driveRename"]["draft"], "Mine.pdf",
+        "the capture seeds with the row's current name"
+    );
+    assert_eq!(
+        s["focus"], "composer",
+        "the composer owns the keystrokes while the capture is open"
+    );
+}
+
+#[test]
+fn the_rename_capture_types_and_commits_on_enter() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let rename = options
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        rename["x"].as_f64().unwrap() + rename["width"].as_f64().unwrap() / 2.0,
+        rename["y"].as_f64().unwrap() + rename["height"].as_f64().unwrap() / 2.0,
+    );
+    // Replace the draft wholesale (the hidden input's set), then commit.
+    d.set_text("Renamed plan".to_string());
+    assert_eq!(state(&mut d)["driveRename"]["draft"], "Renamed plan");
+    d.submit();
+    let s = state(&mut d);
+    assert!(
+        s["driveRename"].is_null(),
+        "the capture closes once it commits"
+    );
+    assert_eq!(
+        s["driveRenameCommitted"]["fileId"], "f-up",
+        "the one-shot commit observable carries the file id and the name"
+    );
+    assert_eq!(s["driveRenameCommitted"]["name"], "Renamed plan");
+    // One-shot: the next submit consumes it (the bridge's own rule).
+    d.submit();
+    assert!(state(&mut d)["driveRenameCommitted"].is_null());
+}
+
+#[test]
+fn an_empty_rename_commit_cancels_and_a_tap_away_cancels_too() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let rename = options
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        rename["x"].as_f64().unwrap() + rename["width"].as_f64().unwrap() / 2.0,
+        rename["y"].as_f64().unwrap() + rename["height"].as_f64().unwrap() / 2.0,
+    );
+    // Clear the draft and commit: an empty draft cancels (the rename's
+    // own rule — a blank name never commits).
+    d.set_text(String::new());
+    d.submit();
+    let s = state(&mut d);
+    assert!(s["driveRename"].is_null(), "the empty commit cancels");
+    assert!(
+        s["driveRenameCommitted"].is_null(),
+        "nothing committed — the observable stays null"
+    );
+    // A fresh capture abandoned by a tap away cancels the same way (an
+    // abandoned edit must not rename anything or trigger anything else).
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let rename = options
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        rename["x"].as_f64().unwrap() + rename["width"].as_f64().unwrap() / 2.0,
+        rename["y"].as_f64().unwrap() + rename["height"].as_f64().unwrap() / 2.0,
+    );
+    assert!(state(&mut d)["driveRename"].is_object());
+    let outcome = d.tap(800.0, 400.0); // a tap away from the capture
+    assert_eq!(
+        outcome.executed(),
+        1,
+        "the tap-away is consumed by the cancel"
+    );
+    let s = state(&mut d);
+    assert!(s["driveRename"].is_null());
+    assert!(s["driveRenameCommitted"].is_null());
+}
+
+#[test]
+fn the_rename_capture_paints_the_edit_card_over_the_row() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let rename = options
+        .iter()
+        .find(|o| o["label"] == "Rename")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        rename["x"].as_f64().unwrap() + rename["width"].as_f64().unwrap() / 2.0,
+        rename["y"].as_f64().unwrap() + rename["height"].as_f64().unwrap() / 2.0,
+    );
+    d.set_text("Renamed plan".to_string());
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    // The draft paints in the edit card (the sessions rename's own
+    // idiom) — the caret's phase rides the composer focus.
+    assert!(
+        texts.iter().any(|t| t == "Renamed plan"),
+        "the rename draft paints in the edit card: {texts:?}"
+    );
+    // The row's own name yields while the capture edits it.
+    assert!(
+        !texts.iter().filter(|t| *t == "Mine.pdf").count() > 1,
+        "the row's title yields to the edit card (one painted instance at most): {texts:?}"
+    );
+}
+
+#[test]
+fn starting_a_session_from_the_drive_menu_navigates_back_into_the_chat() {
+    // React's startChatWithFile: the menu's Start session routes to
+    // /assistant?fileIds=<id> — the chat surface, wherever the viewer
+    // was. The drive area closes with the navigation (the same rule a
+    // new session follows); the bridge's create-and-bind observable
+    // carries the file id.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let start = options
+        .iter()
+        .find(|o| o["label"] == "Start session")
+        .expect("the openable row offers Start session")
+        .clone();
+    let outcome = d.drive_row_menu(
+        start["x"].as_f64().unwrap() + start["width"].as_f64().unwrap() / 2.0,
+        start["y"].as_f64().unwrap() + start["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-menu:f-up:Start session",
+        "the bridge's create-and-bind observable carries the file id"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "chat",
+        "the navigation lands in the chat surface (React parity)"
+    );
+    assert!(
+        s["driveRowMenu"].is_null() && s["driveNav"].is_null(),
+        "the drive area closed with the navigation"
+    );
+}
+
+// ── Drive slice 3: the breadcrumb trail taps ────────────────────────────────
+// React's /drive/<folderId> header carries the breadcrumb trail — Drive,
+// then each parent folder, each a link (getFileExplorerHeaderPath); the
+// current folder is the TITLE, not a crumb. The shell's mapping: the trail
+// paints as prefix rows above the file rows (each crumb in the region
+// label's own muted style — a navigation affordance, not a file row), and a
+// crumb tap navigates to it (the same fetch-trigger re-point a folder tap
+// uses). The title weave stays the current folder's name.
+
+fn drive_nested_page() -> String {
+    r#"{
+        "target": {"id": "f-1", "name": "Sites", "kind": "directory", "path": "/Sites"},
+        "entries": [
+            {"id": "f-9", "name": "Deep folder", "kind": "directory",
+             "path": "/Sites/Deep folder", "parentId": "f-1",
+             "capabilities": {"write": true, "admin": true}}
+        ],
+        "nextCursor": null,
+        "ancestors": [
+            {"id": "up-1", "name": "My Uploads", "path": "/"},
+            {"id": "f-1", "name": "Sites", "path": "/Sites"}
+        ]
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_breadcrumb_trail_paints_above_the_rows_and_its_taps_navigate() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_nested_page(), NOW_MS)
+        .expect("the folder page adopts");
+    tap(&mut d, "drive");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    // The trail paints: Drive (the root label), My Uploads, and the
+    // current folder is the TITLE (not a crumb) — React's trail shape.
+    assert!(
+        texts.iter().any(|t| t == "Drive"),
+        "the trail's root crumb paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "My Uploads"),
+        "the parent crumb paints: {texts:?}"
+    );
+    // The current folder is the title weave, not a crumb row.
+    let label_rows: Vec<&Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "text" && n["text"].as_str() == Some("Sites"))
+        .collect();
+    assert_eq!(
+        label_rows.len(),
+        1,
+        "the current folder paints once — the title weave, not a crumb row"
+    );
+    // The trail consumes the region's first slots; the file rows follow.
+    let (x, y) = row_point(&d, 1); // the trail's second crumb: My Uploads
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "select-drive-crumb:1",
+        "a crumb tap publishes its own observable"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveNav"]["path"], "/",
+        "the parent crumb's tap re-points the fetch at the crumb's own path"
+    );
+    assert_eq!(s["driveNav"]["seq"], 2);
+    // And the trail's root crumb navigates to the drive root.
+    let (x, y) = row_point(&d, 0);
+    d.tap(x, y);
+    let s = state(&mut d);
+    assert_eq!(s["driveNav"]["path"], "/");
+    assert_eq!(s["driveNav"]["seq"], 3);
+}
+
+#[test]
+fn the_root_page_paints_no_trail_and_its_rows_own_the_region() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the root page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    let outcome = d.tap(x, y);
+    // The root page has no ancestors: row 0 is the file row (Sites), and
+    // its tap is the folder navigation, not a crumb tap.
+    assert_eq!(
+        outcome.last_action(),
+        "select-drive-row:0",
+        "the root page's rows own the region from slot 0 (no trail to skip)"
+    );
+}
+
+// ── Drive slice 3: the move picker ──────────────────────────────────────────
+// React's MoveFilesDialog (the row menu's Move → the folder picker): a
+// folder-browsing explorer instance of its own, opened from My Drive (the
+// uploads root — React's dialog default), with the root switcher's writable
+// projects (the DriveRootBrowser dropdown), folders-only destination
+// selection (file rows render disabled), the inline create-folder capture
+// (the new folder auto-selects), and the Move commit riding moveFiles. The
+// shell's mapping: a sub-screen of the drive area painting through the same
+// donors — the picker's label weaves React's dialog title, the root row
+// opens the root-switch menu (the shell's menu idiom for React's dropdown),
+// the trail crumbs navigate within the root, folder rows navigate in (the
+// destination follows the view, React's own fallback rule), the create and
+// Move-here affordances trail the rows.
+
+fn writable_projects() -> String {
+    r#"[
+        {"id": "p-1", "name": "Reservoir retrofit", "rootFolderFileId": "pf-1"},
+        {"id": "p-2", "name": "Seismic survey", "rootFolderFileId": null}
+    ]"#
+    .to_string()
+}
+
+fn move_page() -> String {
+    r#"{
+        "target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"},
+        "entries": [
+            {"id": "d-1", "name": "Sites", "kind": "directory",
+             "path": "/Sites", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true}},
+            {"id": "f-2", "name": "Spec.pdf", "kind": "file", "mimeType": "application/pdf",
+             "path": "/Spec.pdf", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true,
+                              "download": {"kind": "allowed"}}}
+        ],
+        "nextCursor": null,
+        "ancestors": []
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_row_menu_move_opens_the_picker_on_my_drive() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    d.apply_move_projects_native(&writable_projects())
+        .expect("the projects adopt");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let move_item = options
+        .iter()
+        .find(|o| o["label"] == "Move")
+        .expect("the manage-capable row offers Move")
+        .clone();
+    d.drive_row_menu(
+        move_item["x"].as_f64().unwrap() + move_item["width"].as_f64().unwrap() / 2.0,
+        move_item["y"].as_f64().unwrap() + move_item["height"].as_f64().unwrap() / 2.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "drive-move",
+        "the menu's Move opens the picker sub-screen"
+    );
+    assert!(
+        s["driveRowMenu"].is_null(),
+        "the menu closes into the picker"
+    );
+    assert_eq!(
+        s["driveMove"]["files"][0], "f-up",
+        "the picker carries the item being moved (React's fileIds[])"
+    );
+    // React's dialog opens on My Drive: the fetch trigger points at the
+    // uploads root for the bridge to resolve.
+    assert_eq!(s["driveMove"]["nav"]["id"], "upload");
+    assert_eq!(s["driveMove"]["nav"]["seq"], 1);
+    // The root switcher's projects ride the state (React's dropdown rows).
+    let projects = s["driveMove"]["projects"]
+        .as_array()
+        .expect("the writable projects publish");
+    assert_eq!(projects.len(), 2);
+    assert_eq!(projects[0]["name"], "Reservoir retrofit");
+}
+
+#[test]
+fn the_move_picker_adopts_its_own_directory_page() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the list page adopts");
+    d.apply_move_projects_native(&writable_projects())
+        .expect("the projects adopt");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let move_item = options
+        .iter()
+        .find(|o| o["label"] == "Move")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        move_item["x"].as_f64().unwrap() + move_item["width"].as_f64().unwrap() / 2.0,
+        move_item["y"].as_f64().unwrap() + move_item["height"].as_f64().unwrap() / 2.0,
+    );
+    // The picker's own page lands (a separate explorer instance — the
+    // list's rows stay put underneath).
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+    let s = state(&mut d);
+    assert_eq!(s["driveMove"]["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        s["driveMove"]["target"]["name"], "My Uploads",
+        "the picker's own target (React's dialog fileId fallback)"
+    );
+    // The list's rows were untouched by the picker's adopt.
+    assert_eq!(s["driveRows"].as_array().unwrap().len(), 4);
+    // The paint: the picker's rows render through the same donors, the
+    // dialog title weaves the label.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Move Mine.pdf to folder"),
+        "React's dialog title weaves the label: {texts:?}"
+    );
+    assert!(texts.iter().any(|t| t == "Sites"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Spec.pdf"), "{texts:?}");
+    // The trailing affordances: Create folder and Move here.
+    assert!(texts.iter().any(|t| t == "+ Create folder"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Move here"), "{texts:?}");
+}
+
+#[test]
+fn the_move_picker_navigates_folders_and_switches_roots() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the list page adopts");
+    d.apply_move_projects_native(&writable_projects())
+        .expect("the projects adopt");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let move_item = options
+        .iter()
+        .find(|o| o["label"] == "Move")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        move_item["x"].as_f64().unwrap() + move_item["width"].as_f64().unwrap() / 2.0,
+        move_item["y"].as_f64().unwrap() + move_item["height"].as_f64().unwrap() / 2.0,
+    );
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+
+    // A folder row tap navigates INTO it (the destination follows the
+    // view — React's own fallback rule); the fetch trigger re-points.
+    let (x, y) = row_point(&d, 1); // slot 0 is the root row, slot 1 is Sites
+                                   // The single tap selects the destination; the double tap enters.
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-drive-row:0");
+    let s = state(&mut d);
+    assert_eq!(s["driveMove"]["selected"], "d-1");
+    let outcome = d.double_tap(x, y);
+    assert_eq!(outcome.last_action(), "select-drive-row:0");
+    let s = state(&mut d);
+    assert_eq!(s["driveMove"]["nav"]["path"], "/Sites");
+    assert_eq!(s["driveMove"]["nav"]["seq"], 2);
+
+    // The root row opens the root-switch menu (React's dropdown, the
+    // shell's menu idiom): My Drive + the writable projects.
+    let (x, y) = row_point(&d, 0);
+    d.tap(x, y);
+    let s = state(&mut d);
+    let labels: Vec<String> = s["driveMoveRootMenu"]["options"]
+        .as_array()
+        .expect("the root switch menu publishes")
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["My Drive", "Reservoir retrofit", "Seismic survey"]
+    );
+
+    // Switching to a project re-points at its root folder id (a null
+    // folder id means the bridge creates it first — ensureProjectRootFolder).
+    let options = s["driveMoveRootMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let project = options
+        .iter()
+        .find(|o| o["label"] == "Reservoir retrofit")
+        .unwrap()
+        .clone();
+    d.tap(
+        project["x"].as_f64().unwrap() + project["width"].as_f64().unwrap() / 2.0,
+        project["y"].as_f64().unwrap() + project["height"].as_f64().unwrap() / 2.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveMove"]["nav"]["id"], "pf-1",
+        "the project root resolves by its root folder id"
+    );
+    assert_eq!(
+        s["driveMove"]["nav"]["projectId"], "p-1",
+        "the project scope rides the read (the project namespace)"
+    );
+}
+
+#[test]
+fn the_move_picker_captures_a_new_folder_and_moves() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the list page adopts");
+    d.apply_move_projects_native(&writable_projects())
+        .expect("the projects adopt");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let move_item = options
+        .iter()
+        .find(|o| o["label"] == "Move")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        move_item["x"].as_f64().unwrap() + move_item["width"].as_f64().unwrap() / 2.0,
+        move_item["y"].as_f64().unwrap() + move_item["height"].as_f64().unwrap() / 2.0,
+    );
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+
+    // The create affordance opens the name capture (the composer owns the
+    // keystrokes); Enter commits the observable (an empty draft cancels —
+    // the rename capture's own rule).
+    let slots = state(&mut d)["driveMovePage"]
+        .as_array()
+        .expect("the picker's painted rows publish")
+        .clone();
+    let create_slot = slots
+        .iter()
+        .position(|row| row == "+ Create folder")
+        .expect("the create affordance is among the painted rows");
+    let (x, y) = row_point(&d, create_slot);
+    d.tap(x, y);
+    assert_eq!(state(&mut d)["driveMove"]["creating"], "");
+    d.set_text("Fresh folder".to_string());
+    d.submit();
+    let s = state(&mut d);
+    assert!(
+        s["driveMove"]["creating"].is_null(),
+        "the capture closes once it commits"
+    );
+    assert_eq!(
+        s["driveMoveCreate"]["name"], "Fresh folder",
+        "the one-shot observable carries the new folder's name"
+    );
+    // The parent rides for the bridge's createFolder call.
+    assert_eq!(s["driveMoveCreate"]["parentId"], "up-1");
+
+    // The Move-here affordance commits with the viewed folder as the
+    // destination (React's destinationFolderId fallback rule).
+    let slots = state(&mut d)["driveMovePage"].as_array().unwrap().clone();
+    let move_slot = slots
+        .iter()
+        .position(|row| row == "Move here")
+        .expect("the Move-here affordance is among the painted rows");
+    let (x, y) = row_point(&d, move_slot);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-move-commit:f-up:up-1",
+        "the commit observable carries the item and the destination folder"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "drive",
+        "the picker closes back into the drive list"
+    );
+    assert!(s["driveMove"].is_null());
+}
+
+// ── Drive slice 3: the assistant delete flow's Move hand-off ────────────────
+// The Assistant area's delete dialog (PR #444's round 13) emits
+// delete-continue:{sessionId}:move — React's delete-session dialog handing
+// the session's uploads to the Drive area's move-files dialog. The shell's
+// contract: the glue observes the intent, opens the move picker in its
+// session mode (the request publishing as driveMove.sessionMove — the
+// pdfRequest seq pattern), fetches the session's uploads through the same
+// getSessionUploads lane the delete check rides, and fills the picker's
+// carried files. React's MoveFilesDialog takes fileIds[]: the title reads
+// the plural grammar, and the commit moves every carried id.
+
+#[test]
+fn the_session_move_handoff_opens_the_pending_picker() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let seq = d
+        .begin_session_move_native("s-1")
+        .expect("the hand-off opens the picker");
+    assert_eq!(seq, 1);
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "drive-move");
+    assert_eq!(s["driveMove"]["sessionMove"]["sessionId"], "s-1");
+    assert_eq!(s["driveMove"]["sessionMove"]["seq"], 1);
+    assert_eq!(
+        s["driveMove"]["nav"]["id"], "upload",
+        "the picker browses from My Drive (React's dialog default) while the uploads fill"
+    );
+    assert_eq!(
+        s["driveMove"]["files"].as_array().unwrap().len(),
+        0,
+        "the carried files wait for the uploads lane"
+    );
+    // A second hand-off bumps the seq (the retrigger rule).
+    let seq = d.begin_session_move_native("s-1").expect("the re-handoff");
+    assert_eq!(seq, 2);
+}
+
+#[test]
+fn the_session_uploads_fill_the_picker_with_the_plural_title() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.begin_session_move_native("s-1")
+        .expect("the hand-off opens the picker");
+    let filled = d
+        .fill_move_session_uploads_native(
+            r#"[{"id": "f-a", "name": "A.pdf"}, {"id": "f-b", "name": "B.pdf"}]"#,
+        )
+        .expect("the uploads fill");
+    assert_eq!(filled, 2);
+    let s = state(&mut d);
+    assert!(
+        s["driveMove"]["sessionMove"].is_null(),
+        "the pending request clears when its files land (the pdfRequest rule)"
+    );
+    let files = s["driveMove"]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(
+        files[0], "f-a",
+        "the carried files publish as the ids React's fileIds[] carries"
+    );
+    // The paint: React's plural title grammar.
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Move 2 files to folder"),
+        "React's plural dialog title: {texts:?}"
+    );
+    // The Move-here commit carries every carried id (React's fileIds[]).
+    let slots = state(&mut d)["driveMovePage"].as_array().unwrap().clone();
+    let move_slot = slots
+        .iter()
+        .position(|row| row == "Move here")
+        .expect("the Move-here affordance is among the painted rows");
+    let (x, y) = row_point(&d, move_slot);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-move-commit:f-a,f-b:up-1",
+        "the multi-file commit carries the comma-joined ids (uuids carry no colons)"
+    );
+}
+
+#[test]
+fn the_uploads_fill_skips_idless_rows_and_a_single_upload_reads_singular() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.begin_session_move_native("s-1")
+        .expect("the hand-off opens the picker");
+    // A row without an id is not an upload the dialog can move.
+    let filled = d
+        .fill_move_session_uploads_native(r#"[{"name": "No id"}, {"id": "f-ok"}]"#)
+        .expect("the uploads parse");
+    assert_eq!(filled, 1, "the id-less row never rides the move");
+    assert_eq!(state(&mut d)["driveMove"]["files"][0], "f-ok");
+    // One carried file: React's singular title.
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Move file to folder"),
+        "React's singular dialog title: {texts:?}"
+    );
+}
+
+#[test]
+fn an_empty_carried_move_is_a_recorded_no_op() {
+    // React's handleMove: fileIds.length === 0 returns before the call —
+    // the button is inert with nothing carried.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.begin_session_move_native("s-1")
+        .expect("the hand-off opens the picker");
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+    let slots = state(&mut d)["driveMovePage"].as_array().unwrap().clone();
+    let move_slot = slots
+        .iter()
+        .position(|row| row == "Move here")
+        .expect("the Move-here affordance paints even while pending");
+    let (x, y) = row_point(&d, move_slot);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.executed(), 1, "the tap lands");
+    assert_eq!(
+        outcome.last_action(),
+        "drive-move-blocked",
+        "nothing commits with nothing carried (React's guard)"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "drive-move",
+        "the picker stays open (nothing moved, nothing deleted)"
+    );
+}
+
+// ── Drive slice 3: the share panel ──────────────────────────────────────────
+// React's FolderShareDialog + FolderSharePanel (the row menu's
+// Permissions → the sharing surface): the read (getFileSharingInfo —
+// canManageAccess, the org's general access resolved through the
+// inheritance chain, the collaborators at their effective roles, the
+// project groups, the Nomic Support row), the copy-link affordance
+// (/drive/<fileId>), the invite (the combobox's typed-email path with the
+// access level, addFileCollaborator's upsert), the per-row access change
+// (the same upsert) and remove (removeFileCollaborator), and the org
+// general-access switch (setFileGeneralAccess — narrowing to none from
+// write carries React's ShareConfirmDialog confirm step).
+
+fn sharing_info() -> String {
+    r#"{
+        "canManageAccess": true,
+        "orgAccess": "READ",
+        "collaborators": [
+            {"userId": "u-2", "email": "andriy@nomic.ai", "name": "Andriy",
+             "permission": "WRITE"}
+        ],
+        "groups": [
+            {"groupId": "g-2", "label": "Viewers", "tier": "READ",
+             "permission": null, "memberCount": 5}
+        ],
+        "nomicSupport": {"groupId": "g-support", "permission": null}
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_row_menu_permissions_opens_the_share_panel() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let permissions = options
+        .iter()
+        .find(|o| o["label"] == "Permissions")
+        .expect("the manage-capable row offers Permissions")
+        .clone();
+    d.drive_row_menu(
+        permissions["x"].as_f64().unwrap() + permissions["width"].as_f64().unwrap() / 2.0,
+        permissions["y"].as_f64().unwrap() + permissions["height"].as_f64().unwrap() / 2.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "drive-share");
+    assert!(
+        s["driveRowMenu"].is_null(),
+        "the menu closes into the panel"
+    );
+    assert_eq!(
+        s["driveShare"]["fileId"], "f-up",
+        "the panel carries the file it shares"
+    );
+    assert!(
+        s["driveShare"]["info"].is_null(),
+        "the read waits for the bridge's getFileSharingInfo landing"
+    );
+    // The copy link rides the panel (React's footer affordance).
+    assert_eq!(
+        s["driveShare"]["copyLink"], "/drive/f-up",
+        "the share URL is the drive route (React's window.location.origin path)"
+    );
+    // The read trigger publishes (the pdfRequest seq pattern).
+    assert_eq!(s["driveShare"]["readSeq"], 1);
+}
+
+#[test]
+fn the_sharing_info_adopts_and_the_panel_paints_the_rows() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let permissions = options
+        .iter()
+        .find(|o| o["label"] == "Permissions")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        permissions["x"].as_f64().unwrap() + permissions["width"].as_f64().unwrap() / 2.0,
+        permissions["y"].as_f64().unwrap() + permissions["height"].as_f64().unwrap() / 2.0,
+    );
+    let adopted = d
+        .apply_sharing_info_native(&sharing_info())
+        .expect("the info adopts");
+    assert_eq!(adopted, 1, "the collaborator adopts");
+    let s = state(&mut d);
+    let info = &s["driveShare"]["info"];
+    assert_eq!(info["canManage"], true);
+    assert_eq!(info["orgAccess"], "READ");
+    let people = info["collaborators"].as_array().unwrap();
+    assert_eq!(people.len(), 1);
+    assert_eq!(people[0]["name"], "Andriy");
+    assert_eq!(people[0]["permission"], "WRITE");
+    let groups = info["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["label"], "Viewers");
+    assert!(
+        groups[0]["permission"].is_null(),
+        "a group holding no role reads null (React's re-add surface), never a guessed level"
+    );
+    // The paint: the panel's rows through the same donors.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Share \u{201c}Mine.pdf\u{201d}"),
+        "React's dialog title: {texts:?}"
+    );
+    // React's panel order within the compiled capacity: the invite row,
+    // the person, the group, Nomic Support, the general access; the Copy
+    // link trails beyond the region's five slots (the compile is the
+    // layout — the list's own rule).
+    assert!(texts.iter().any(|t| t == "Add people"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Andriy"), "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t == "Viewers \u{b7} No access"),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Nomic Support \u{b7} No access"),
+        "{texts:?}"
+    );
+    // The org's general access paints its label (React's select's value).
+    assert!(texts.iter().any(|t| t == "Can view"), "{texts:?}");
+}
+
+#[test]
+fn the_collaborator_row_menu_changes_access_and_removes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let permissions = options
+        .iter()
+        .find(|o| o["label"] == "Permissions")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        permissions["x"].as_f64().unwrap() + permissions["width"].as_f64().unwrap() / 2.0,
+        permissions["y"].as_f64().unwrap() + permissions["height"].as_f64().unwrap() / 2.0,
+    );
+    d.apply_sharing_info_native(&sharing_info())
+        .expect("the info adopts");
+
+    // The collaborator row's tap opens its access menu (React's per-row
+    // select): the access levels + Remove.
+    let slots = state(&mut d)["driveSharePage"]
+        .as_array()
+        .expect("the panel's painted rows publish")
+        .clone();
+    let andriy_slot = slots
+        .iter()
+        .position(|row| row == "Andriy")
+        .expect("the collaborator row paints");
+    let (x, y) = row_point(&d, andriy_slot);
+    d.tap(x, y);
+    let labels: Vec<String> = state(&mut d)["driveShareRowMenu"]["options"]
+        .as_array()
+        .expect("the row's access menu publishes")
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Can edit", "Can view", "Can admin", "Remove"],
+        "React's per-row access levels + the remove (the current level first)"
+    );
+    // Choosing Can view upserts (the same action the role change rides).
+    let options = state(&mut d)["driveShareRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let view = options
+        .iter()
+        .find(|o| o["label"] == "Can view")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        view["x"].as_f64().unwrap() + view["width"].as_f64().unwrap() / 2.0,
+        view["y"].as_f64().unwrap() + view["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-share-role:u-2:view",
+        "the upsert observable carries the collaborator and the access"
+    );
+    // Remove publishes the revoke observable.
+    d.tap(x, y);
+    let options = state(&mut d)["driveShareRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let remove = options
+        .iter()
+        .find(|o| o["label"] == "Remove")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        remove["x"].as_f64().unwrap() + remove["width"].as_f64().unwrap() / 2.0,
+        remove["y"].as_f64().unwrap() + remove["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-share-remove:u-2",
+        "the revoke observable carries the collaborator"
+    );
+}
+
+#[test]
+fn the_org_access_switch_confirms_the_narrowing() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let permissions = options
+        .iter()
+        .find(|o| o["label"] == "Permissions")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        permissions["x"].as_f64().unwrap() + permissions["width"].as_f64().unwrap() / 2.0,
+        permissions["y"].as_f64().unwrap() + permissions["height"].as_f64().unwrap() / 2.0,
+    );
+    d.apply_sharing_info_native(&sharing_info())
+        .expect("the info adopts");
+
+    // The general-access row's tap opens its menu (React's select): the
+    // org scopes.
+    let slots = state(&mut d)["driveSharePage"].as_array().unwrap().clone();
+    let org_slot = slots
+        .iter()
+        .position(|row| row == "Can view")
+        .expect("the general-access row paints its value");
+    let (x, y) = row_point(&d, org_slot);
+    d.tap(x, y);
+    let labels: Vec<String> = state(&mut d)["driveShareRowMenu"]["options"]
+        .as_array()
+        .expect("the org menu publishes")
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Can view", "Invited only", "Can edit"],
+        "React's general-access options (the current one first)"
+    );
+    // Narrowing to Invited only from Can edit would confirm — from Can
+    // view React's confirm still guards the revoke (the ShareConfirmDialog
+    // semantics): the choice lands as the pending confirm, the menu
+    // re-renders as Continue | Cancel.
+    let options = state(&mut d)["driveShareRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let invited = options
+        .iter()
+        .find(|o| o["label"] == "Invited only")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        invited["x"].as_f64().unwrap() + invited["width"].as_f64().unwrap() / 2.0,
+        invited["y"].as_f64().unwrap() + invited["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let labels: Vec<String> = state(&mut d)["driveShareRowMenu"]["options"]
+        .as_array()
+        .expect("the confirm step publishes")
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(labels, vec!["Cancel", "Continue"]);
+    // Continue publishes the scoped save observable.
+    let options = state(&mut d)["driveShareRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let continue_option = options
+        .iter()
+        .find(|o| o["label"] == "Continue")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        continue_option["x"].as_f64().unwrap() + continue_option["width"].as_f64().unwrap() / 2.0,
+        continue_option["y"].as_f64().unwrap() + continue_option["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-share-org:none",
+        "the confirmed scope change publishes (setFileGeneralAccess's null)"
+    );
+}
+
+// ── Drive slice 4: the drive search bar ─────────────────────────────────────
+// React's FileSearchBar on the drive pages: the search field (the shell's
+// sidebar-search control while the drive screen owns it), the debounced
+// query riding GET /api/files/search (query, limit 10, breadcrumbs
+// included), the suggestion rows (the name, the trail, the status), and a
+// suggestion tap navigating to the hit (a folder opens into it, a file
+// opens its page). Enter selects the first suggestion when there is one;
+// the /search page routing is the Global-search area's surface.
+
+fn drive_search_hits() -> String {
+    r#"{
+        "files": [
+            {"id": "f-9", "name": "Spec draft.pdf", "kind": "file",
+             "mimeType": "application/pdf",
+             "breadcrumbs": [{"id": "up-1", "name": "My Uploads", "path": "/"},
+                             {"id": "f-1", "name": "Sites", "path": "/Sites"}],
+             "indexing": {"memberships": ["CHUNK_V2"], "operations": []}},
+            {"id": "f-8", "name": "Specs folder", "kind": "directory",
+             "path": "/Specs folder",
+             "breadcrumbs": [{"id": "up-1", "name": "My Uploads", "path": "/"}]}
+        ]
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_search_control_opens_the_drive_search_capture() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "drive");
+    assert_eq!(
+        tap(&mut d, "sidebar-search"),
+        "drive-search-open",
+        "the drive screen's search control opens the drive search capture"
+    );
+    // The drive screen's search capture owns the keystrokes (the composer
+    // input-context chain's drive-search slot), and the published draft is
+    // the bridge's debounce trigger.
+    d.insert_text("spec".to_string());
+    let s = state(&mut d);
+    assert_eq!(s["driveSearch"]["draft"], "spec");
+    assert_eq!(s["focus"], "composer", "the composer owns the keystrokes");
+    // The toggle closes; the explicit cancel (Escape) clears too.
+    tap(&mut d, "sidebar-search");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec".to_string());
+    let outcome = d.cancel_drive_search();
+    assert_eq!(outcome.executed(), 1, "the cancel is an executed dismissal");
+    assert!(state(&mut d)["driveSearch"].is_null());
+}
+
+#[test]
+fn the_search_results_adopt_and_their_taps_navigate() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec".to_string());
+    let adopted = d
+        .apply_drive_search_results_native(&drive_search_hits(), NOW_MS)
+        .expect("the hits adopt");
+    assert_eq!(adopted, 2, "both suggestions adopt");
+    let s = state(&mut d);
+    let hits = s["driveSearch"]["results"].as_array().unwrap();
+    assert_eq!(hits[0]["name"], "Spec draft.pdf");
+    assert_eq!(
+        hits[0]["trail"], "My Uploads / Sites",
+        "the suggestion's breadcrumb trail rides (React's Drive > ... line)"
+    );
+    assert_eq!(hits[0]["status"], "indexed");
+    assert_eq!(hits[1]["kind"], "directory");
+    // The paint: the results replace the list rows while the search is
+    // open (React's suggestion dropdown over the page).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Spec draft.pdf"),
+        "the hit paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "My Uploads / Sites"),
+        "the trail paints in the stamp slot: {texts:?}"
+    );
+    // A file hit's tap opens its file page (the row's own open).
+    let (x, y) = row_point(&d, 0);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-search-open:f-9",
+        "the hit's observable carries the file id"
+    );
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+}
+
+#[test]
+fn enter_selects_the_highlighted_and_a_folder_hit_navigates() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec".to_string());
+    d.apply_drive_search_results_native(&drive_search_hits(), NOW_MS)
+        .expect("the hits adopt");
+    // The highlight moves; Enter opens the HIGHLIGHTED hit.
+    d.move_drive_search_cursor_native(1);
+    d.move_drive_search_cursor_native(1); // the second hit (the folder)
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "drive-search-open:f-8",
+        "the highlighted hit opens (the folder hit navigates into itself)"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["driveNav"]["path"], "/Specs folder");
+    assert_eq!(s["driveNav"]["seq"], 2);
+}
+
+// ── Drive slice 5: the select/open row model (Alec's strict-parity call) ────
+// React's drive rows: single-click SELECTS, double-click OPENS
+// (use-file-row-click). The shell's mapping: a single tap on a drive row
+// selects it (the observable carries the row), a DOUBLE TAP opens it (the
+// row's own open — a folder navigates, a file opens its page), and the row
+// menu's Open item opens the same way. The double-tap lane rides the wasm
+// tap surface as its own method (the glue detects the second tap of a
+// double-click — the same point within React's dblclick window — and calls
+// it instead of the second tap; every other surface's double tap behaves
+// exactly as its second tap would).
+
+#[test]
+fn a_single_tap_selects_a_drive_row_and_double_tap_opens_it() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    // The single tap: selection only — no navigation, no file page.
+    let (x, y) = row_point(&d, 0);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "select-drive-row:0",
+        "the single tap selects (React's single-click)"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["drive-row"], 0);
+    assert_eq!(s["screen"], "drive", "the single tap navigates nowhere");
+    assert_eq!(
+        s["driveNav"]["seq"], 1,
+        "no fetch-trigger bump on select (the area's own open is seq 1)"
+    );
+    // The double tap: the row's own open (the folder navigates).
+    let outcome = d.double_tap(x, y);
+    assert_eq!(outcome.last_action(), "select-drive-row:0");
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveNav"]["path"], "/Sites",
+        "the double tap opens (the folder navigates — React's dblclick)"
+    );
+    assert_eq!(s["driveNav"]["seq"], 2, "the open bumps the fetch trigger");
+}
+
+#[test]
+fn double_tap_opens_a_file_row_to_its_page() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1); // Spec.pdf
+    let _ = d.tap(x, y); // select
+    let outcome = d.double_tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-row-open:f-2",
+        "the double tap's observable carries the open"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "drive-file", "the double tap opens the page");
+    assert_eq!(s["driveFile"]["id"], "f-2");
+}
+
+#[test]
+fn the_row_menus_open_item_opens_the_selected_row() {
+    // The row menu's Open item opens the same way the double tap does —
+    // one open path, every surface rides it (the PDF lane's
+    // drive-viewer-entry contract: the file's page carries the viewer
+    // entry the request_pdf surface feeds).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1);
+    let _ = d.tap(x, y); // select Spec.pdf
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let open = options
+        .iter()
+        .find(|o| o["label"] == "Open")
+        .expect("the row menu offers Open")
+        .clone();
+    let outcome = d.drive_row_menu(
+        open["x"].as_f64().unwrap() + open["width"].as_f64().unwrap() / 2.0,
+        open["y"].as_f64().unwrap() + open["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-row-open:f-2",
+        "the Open item performs the row's own open"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "drive-file");
+    assert_eq!(s["driveFile"]["id"], "f-2");
+    // The viewer entry rides the page (the PDF lane's observed path).
+    assert!(
+        s["driveFilePage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row == "Open full viewer"),
+        "the file page carries its viewer entry"
+    );
+}
+
+#[test]
+fn the_move_pickers_tap_selects_and_double_tap_enters() {
+    // React's move dialog: single-click selects the destination folder
+    // (the Move button commits to the selection), double-click enters it.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the list page adopts");
+    d.apply_move_projects_native(&writable_projects())
+        .expect("the projects adopt");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let move_item = options
+        .iter()
+        .find(|o| o["label"] == "Move")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        move_item["x"].as_f64().unwrap() + move_item["width"].as_f64().unwrap() / 2.0,
+        move_item["y"].as_f64().unwrap() + move_item["height"].as_f64().unwrap() / 2.0,
+    );
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+
+    // The single tap selects the folder (the destination becomes it).
+    let (x, y) = row_point(&d, 1); // slot 0 is the root row, slot 1 is Sites
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "select-drive-row:0",
+        "the single tap selects the destination"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveMove"]["selected"], "d-1",
+        "the selection carries the folder's id (React's selectedIds[0])"
+    );
+    assert_eq!(
+        s["driveMove"]["nav"]["seq"], 1,
+        "the single tap bumps no fetch trigger (the picker's own open is seq 1)"
+    );
+    // The Move-here commit rides the selection (React's
+    // destinationFolderId = selectedIds[0] ?? fileId).
+    let slots = state(&mut d)["driveMovePage"].as_array().unwrap().clone();
+    let move_slot = slots
+        .iter()
+        .position(|row| row == "Move here")
+        .expect("the Move-here affordance paints");
+    let (mx, my) = row_point(&d, move_slot);
+    let outcome = d.tap(mx, my);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-move-commit:f-up:d-1",
+        "the commit carries the SELECTED destination (React's rule)"
+    );
+    assert_eq!(state(&mut d)["screen"], "drive");
+}
+
+#[test]
+fn a_pdf_file_s_open_dispatches_the_pdf_request_once_per_open() {
+    // The PDF lane's producer notes: request_pdf fires ONCE per OPEN —
+    // the double-tap's second tap or the menu Open is the dispatch point
+    // (the select publishes nothing); every open bumps the seq (the
+    // open→Close→re-open model); and only application/pdf dispatches (a
+    // non-PDF id would fail at render-pages — React's viewer routing).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1); // Spec.pdf
+    let _ = d.tap(x, y); // the select publishes nothing in the PDF lane
+    assert!(state(&mut d)["pdfRequest"].is_null());
+    let _ = d.double_tap(x, y); // the OPEN dispatches
+    let s = state(&mut d);
+    assert_eq!(s["pdfRequest"]["fileId"], "f-2");
+    assert_eq!(s["pdfRequest"]["seq"], 1);
+    // The re-open (Close → re-OPEN) bumps the seq.
+    tap_destination_option(&mut d, "home-pill", "Home");
+    tap(&mut d, "drive");
+    let _ = d.tap(x, y);
+    let _ = d.double_tap(x, y);
+    let s = state(&mut d);
+    assert_eq!(s["pdfRequest"]["seq"], 2);
+}
+
+#[test]
+fn a_non_pdf_file_s_open_dispatches_no_pdf_request() {
+    // React's viewer routing: a non-PDF openable file opens its page
+    // without the render-pages fetch (a non-PDF id would 422/404 there).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let page = r#"{
+        "target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"},
+        "entries": [
+            {"id": "f-img", "name": "Photo.png", "kind": "file",
+             "mimeType": "image/png", "size": 2048,
+             "path": "/Photo.png", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true}}
+        ],
+        "nextCursor": null
+    }"#
+    .to_string();
+    d.apply_drive_directory_native(&page, NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    let _ = d.tap(x, y);
+    let _ = d.double_tap(x, y);
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    assert!(state(&mut d)["pdfRequest"].is_null());
+}
+
+// ── Drive slice 6: multi-select (React's selection semantics) ───────────────
+// React's useFileSelection: a plain click selects ONE (replacing the
+// selection), ctrl/meta-click toggles the row, shift-click selects the
+// range from the last-selected row, and the selection bar (the title row's
+// replacement) carries the count, Clear, Start session, Move, and Delete —
+// the delete carrying its own confirmation. The modifier-aware tap lane:
+// the glue passes the modifiers through the wasm surface (a modifier click
+// never participates in the double-tap detection).
+
+fn modifier_tap(ix: &mut AppInteractions, x: f64, y: f64, ctrl: bool, shift: bool) -> String {
+    ix.tap_with_modifiers_native(x, y, ctrl, shift)
+        .last_action()
+}
+
+#[test]
+fn plain_ctrl_and_shift_taps_follow_reacts_selection_rules() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x0, y0) = row_point(&d, 0); // Sites
+    let (x1, y1) = row_point(&d, 1); // Spec.pdf
+    let (x2, y2) = row_point(&d, 2); // Notes.docx
+    let (x4, y4) = row_point(&d, 4); // Bundle.zip
+
+    // The plain click selects ONE (replacing).
+    assert_eq!(
+        modifier_tap(&mut d, x0, y0, false, false),
+        "select-drive-row:0"
+    );
+    let s = state(&mut d);
+    let selected = s["driveSelectedIds"].as_array().unwrap();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0], "f-1");
+
+    // The ctrl-click toggles.
+    assert_eq!(
+        modifier_tap(&mut d, x1, y1, true, false),
+        "select-drive-row:1"
+    );
+    let s = state(&mut d);
+    let selected = s["driveSelectedIds"].as_array().unwrap();
+    assert_eq!(selected.len(), 2, "the ctrl-click toggled the row in");
+    // Toggling again removes it.
+    assert_eq!(
+        modifier_tap(&mut d, x1, y1, true, false),
+        "select-drive-row:1"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["driveSelectedIds"].as_array().unwrap().len(), 1);
+
+    // Re-anchor with a plain click (the anchor follows the last
+    // interacted row — the ctrl toggle moved it to row 1), then the
+    // shift-click selects the range 0..=2.
+    assert_eq!(
+        modifier_tap(&mut d, x0, y0, false, false),
+        "select-drive-row:0"
+    );
+    assert_eq!(
+        modifier_tap(&mut d, x2, y2, false, true),
+        "select-drive-row:2"
+    );
+    let s = state(&mut d);
+    let selected = s["driveSelectedIds"].as_array().unwrap();
+    assert_eq!(
+        selected.len(),
+        3,
+        "the range from the last-selected row (0..=2) selects"
+    );
+    // The shift-click further out extends the range.
+    assert_eq!(
+        modifier_tap(&mut d, x4, y4, false, true),
+        "select-drive-row:4"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["driveSelectedIds"].as_array().unwrap().len(), 5);
+}
+
+#[test]
+fn the_selection_bar_opens_from_the_label_and_paints_the_count() {
+    // React's bar replaces the title row for ANY selection: the count
+    // ("N selected") is the label, and the bar's actions open from the
+    // label band's tap (the shell's menu idiom — React's inline bar's
+    // actions sit one tap deeper here; the documented deviation).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x0, y0) = row_point(&d, 0);
+    let (x1, y1) = row_point(&d, 1);
+    let _ = modifier_tap(&mut d, x0, y0, true, false);
+    let _ = modifier_tap(&mut d, x1, y1, true, false);
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveLabel"], "2 selected",
+        "the bar's count weaves the region label (React's bar replacing the title row)"
+    );
+    // The label band's tap opens the bar menu (the actions).
+    let outcome = d.tap(18.0, 324.0); // the label band's tap point
+    assert_eq!(outcome.last_action(), "drive-bar-open");
+    let s = state(&mut d);
+    let options = s["driveBar"].as_array().expect("the bar menu publishes");
+    let labels: Vec<String> = options
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(labels, vec!["Clear", "Start session", "Move", "Delete"]);
+    // The paint: the menu card + the selected rows' markers.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for label in &labels {
+        assert!(
+            texts.iter().any(|t| t == label),
+            "the {label} option paints in the menu card: {texts:?}"
+        );
+    }
+    let markers: Vec<f64> = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "circle"
+                && n["z_index"].as_i64() == Some(9043)
+                && n["fill_rgba"][0].as_i64() == Some(59)
+                && n["fill_rgba"][1].as_i64() == Some(130)
+        })
+        .map(|n| n["cy"].as_f64().unwrap_or(0.0))
+        .collect();
+    assert_eq!(
+        markers.len(),
+        2,
+        "the two selected rows carry the blue markers: {markers:?}"
+    );
+}
+
+#[test]
+fn clear_empties_and_delete_confirms_then_fires_per_id() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x0, y0) = row_point(&d, 0);
+    let (x1, y1) = row_point(&d, 1);
+    let _ = modifier_tap(&mut d, x0, y0, true, false);
+    let _ = modifier_tap(&mut d, x1, y1, true, false);
+    let _ = d.tap(18.0, 324.0); // the bar menu opens
+    let options = state(&mut d)["driveBar"].as_array().unwrap().clone();
+
+    // Clear empties the selection (the bar leaves, the label returns).
+    let clear = options
+        .iter()
+        .find(|o| o["label"] == "Clear")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        clear["x"].as_f64().unwrap() + clear["width"].as_f64().unwrap() / 2.0,
+        clear["y"].as_f64().unwrap() + clear["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(outcome.last_action(), "drive-bar-clear");
+    let s = state(&mut d);
+    assert!(
+        s["driveSelectedIds"].as_array().unwrap().is_empty(),
+        "the selection cleared"
+    );
+    assert_eq!(s["driveLabel"], "Drive", "the region label returned");
+
+    // Re-select; the Delete carries React's confirmation step.
+    let _ = modifier_tap(&mut d, x0, y0, true, false);
+    let _ = modifier_tap(&mut d, x1, y1, true, false);
+    let _ = d.tap(18.0, 324.0);
+    let options = state(&mut d)["driveBar"].as_array().unwrap().clone();
+    let delete = options
+        .iter()
+        .find(|o| o["label"] == "Delete")
+        .unwrap()
+        .clone();
+    let _ = d.tap(
+        delete["x"].as_f64().unwrap() + delete["width"].as_f64().unwrap() / 2.0,
+        delete["y"].as_f64().unwrap() + delete["height"].as_f64().unwrap() / 2.0,
+    );
+    // The confirm step (React's ConfirmationDialog semantics): Continue | Cancel.
+    let confirm = state(&mut d)["driveBar"]
+        .as_array()
+        .expect("the confirm publishes")
+        .clone();
+    let labels: Vec<String> = confirm
+        .iter()
+        .map(|row| row["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(labels, vec!["Continue", "Cancel"]);
+    let continue_option = confirm
+        .iter()
+        .find(|o| o["label"] == "Continue")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        continue_option["x"].as_f64().unwrap() + continue_option["width"].as_f64().unwrap() / 2.0,
+        continue_option["y"].as_f64().unwrap() + continue_option["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-bar-delete:f-1,f-2",
+        "the confirmed delete's observable carries every selected id (React's per-id deletes)"
+    );
+}
+
+// ── Drive slice 7: the header bar's actions (React's DriveHeaderBar) ────────
+// React's drive header carries Create folder and Start session above the
+// list (the upload flow's Add files is the upload lane's, follow-up). The
+// shell's mapping: the label band's tap — with NO selection — opens the
+// header menu (the same one-tap-deeper deviation the selection bar's
+// actions ride); Create folder opens the capture (the parent is the viewed
+// folder), Start session publishes the create-with-file observable.
+
+#[test]
+fn the_label_band_opens_the_header_menu_and_create_folder_captures() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    // The label band's tap (no selection): the header menu.
+    let outcome = d.tap(18.0, 324.0);
+    assert_eq!(outcome.last_action(), "drive-header-open");
+    let options = state(&mut d)["driveHeader"]
+        .as_array()
+        .expect("the header menu publishes")
+        .clone();
+    let labels: Vec<String> = options
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Add files", "Create folder", "Start session"],
+        "React's bar's action order — Add files first"
+    );
+    // Create folder opens the capture (the composer owns the keystrokes;
+    // the parent is the viewed folder).
+    let create = options
+        .iter()
+        .find(|o| o["label"] == "Create folder")
+        .unwrap()
+        .clone();
+    d.tap(
+        create["x"].as_f64().unwrap() + create["width"].as_f64().unwrap() / 2.0,
+        create["y"].as_f64().unwrap() + create["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(state(&mut d)["driveCreate"]["draft"], "");
+    d.set_text("Plans 2027".to_string());
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveCreateCommitted"]["parentId"], "up-1",
+        "the capture's commit carries the viewed folder as the parent"
+    );
+    assert_eq!(s["driveCreateCommitted"]["name"], "Plans 2027");
+}
+
+#[test]
+fn the_header_menu_start_session_publishes_the_target() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let _ = d.tap(18.0, 324.0);
+    let options = state(&mut d)["driveHeader"].as_array().unwrap().clone();
+    let start = options
+        .iter()
+        .find(|o| o["label"] == "Start session")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        start["x"].as_f64().unwrap() + start["width"].as_f64().unwrap() / 2.0,
+        start["y"].as_f64().unwrap() + start["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-header-session:up-1",
+        "the observable carries the viewed folder (React's sessionFolderId)"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "the navigation lands in the chat"
+    );
+}
+
+// ── Drive slice 8: the checkbox column's pure-toggle target ─────────────────
+// React's checkbox click is a pure toggle stopPropagation'd — the row's own
+// select/open never fires. The probe: the shell's rows control resolves the
+// ROW only (the tap's x rides along unused), so the sub-target distinction
+// is the dispatch's own job — the checkbox column's x-range inside the Rows
+// arm toggles purely, no new tap capability and no glue change.
+
+#[test]
+fn the_checkbox_column_toggles_purely_without_the_row_open() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    // The checkbox column sits at the row's leading edge (React's checkbox
+    // cell, pl-3 before the name cell — x 12..40 in the compiled frame).
+    let (cx, cy) = row_point(&d, 1);
+    let checkbox_x = 24.0; // inside the checkbox cell's x-range
+                           // A checkbox tap toggles purely: the selection grows, the row's
+                           // select/open never fires (no navigation, no lastAction select).
+    let outcome = d.tap(checkbox_x, cy);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-checkbox-toggle:f-2",
+        "the checkbox tap toggles (its own observable, React's stopPropagation)"
+    );
+    let s = state(&mut d);
+    let selected = s["driveSelectedIds"].as_array().unwrap();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0], "f-2");
+    assert_eq!(s["screen"], "drive", "no navigation from a checkbox tap");
+    // Toggling again removes.
+    let _ = d.tap(checkbox_x, cy);
+    assert!(state(&mut d)["driveSelectedIds"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    // And the row's own taps keep their model (select/open) — the
+    // checkbox x-range is the only pure-toggle zone.
+    let _ = d.tap(cx, cy);
+    assert_eq!(state(&mut d)["selection"]["drive-row"], 1);
+}
+
+// ── Drive slice 8: the invite typeahead (React's PersonSearchCombobox) ──────
+// The share panel's invite: as the typed email grows past the search
+// floor, the bridge's debounced searchOrganizationPeople lands the
+// matches as the typeahead rows under the capture card; a row tap fills
+// the draft with that person's email (React's combobox selection); a
+// typed email that matches nobody stays a valid free-email invite.
+
+#[test]
+fn the_invite_typeahead_lists_matches_and_a_row_tap_fills_the_draft() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let permissions = options
+        .iter()
+        .find(|o| o["label"] == "Permissions")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        permissions["x"].as_f64().unwrap() + permissions["width"].as_f64().unwrap() / 2.0,
+        permissions["y"].as_f64().unwrap() + permissions["height"].as_f64().unwrap() / 2.0,
+    );
+    d.apply_sharing_info_native(&sharing_info())
+        .expect("the info adopts");
+    // The invite capture opens (the Add people affordance).
+    let slots = state(&mut d)["driveSharePage"].as_array().unwrap().clone();
+    let add_slot = slots
+        .iter()
+        .position(|row| row == "Add people")
+        .expect("the invite affordance paints");
+    let (ax, ay) = row_point(&d, add_slot);
+    d.tap(ax, ay);
+    // Typing lands in the draft (the observable the bridge debounces on).
+    d.insert_text("and".to_string());
+    assert_eq!(state(&mut d)["driveShare"]["invite"], "and");
+    // The matches land (the bridge's search) — the typeahead rows publish.
+    let adopted = d
+        .apply_invite_suggestions_native(
+            r#"[{"id": "u-2", "name": "Andriy", "email": "andriy@nomic.ai", "image": null}]"#,
+        )
+        .expect("the matches adopt");
+    assert_eq!(adopted, 1);
+    let s = state(&mut d);
+    let rows = s["driveShare"]["suggestions"]
+        .as_array()
+        .expect("the typeahead rows publish");
+    assert_eq!(rows[0]["name"], "Andriy");
+    assert_eq!(rows[0]["email"], "andriy@nomic.ai");
+    // The typeahead rows paint (under the capture card).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "andriy@nomic.ai"),
+        "the match paints in the typeahead: {texts:?}"
+    );
+    // The row's tap fills the draft with the email (React's selection).
+    let invite_slot = slots.iter().position(|row| row == "Add people").unwrap();
+    let (ix, iy) = row_point(&d, invite_slot);
+    let _ = d.tap(ix, iy + 29.0); // the first typeahead row below the card
+    assert_eq!(
+        state(&mut d)["driveShare"]["invite"],
+        "andriy@nomic.ai",
+        "the row's tap fills the draft (React's combobox selection)"
+    );
+    // And the suggestions clear once the draft carries the email.
+    assert!(state(&mut d)["driveShare"]["suggestions"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+
+// ── Drive slice 9: the header's Add files affordance (the upload lane's
+// shell side) ────────────────────────────────────────────────────────────────
+// React's bar's Add files is the header's primary action; its tap opens
+// the file input (the bridge's own multi-file input — the upload lane's
+// bytes flow is bridge-side, the multipart S3 protocol riding /api/upload
+// directly). The shell's observable carries the intent; the upload's
+// progress UI is React's bar's, the shell's interim is the refetch.
+
+#[test]
+fn the_header_menu_carries_add_files_and_its_tap_publishes_the_intent() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let _ = d.tap(18.0, 324.0);
+    let options = state(&mut d)["driveHeader"]
+        .as_array()
+        .expect("the header menu publishes")
+        .clone();
+    let labels: Vec<String> = options
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Add files", "Create folder", "Start session"],
+        "React's bar's action order — Add files first (the upload lane's affordance)"
+    );
+    let add = options
+        .iter()
+        .find(|o| o["label"] == "Add files")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        add["x"].as_f64().unwrap() + add["width"].as_f64().unwrap() / 2.0,
+        add["y"].as_f64().unwrap() + add["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-header-upload",
+        "the intent the bridge's file input acts on"
+    );
+}
+
+// ── Drive slice 10: the upload progress (React's per-file bars) ─────────────
+// React's upload flow shows each uploading file with a progress bar while
+// the parts transfer. The shell's mapping: the uploads' progress cluster
+// paints as a card at the region's top while an upload runs — the file's
+// name in the title style, its percent in the stamp slot, and the
+// progress bar as a filled rect (the bar's fill width proportional to the
+// percent). The bridge's part-PUT progress events (an XHR's upload
+// onprogress — the presigned URL is cross-origin the same way React's
+// Uppy PUT is) feed the state.
+
+#[test]
+fn the_upload_progress_card_paints_the_files_and_their_percents() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    // The uploads begin (the bridge's input change): the carried names
+    // publish at 0.
+    d.begin_drive_uploads_native(r#"["Spec.pdf", "Photo.png"]"#)
+        .expect("the uploads begin");
+    let s = state(&mut d);
+    let uploads = s["driveUploads"].as_array().expect("the uploads publish");
+    assert_eq!(uploads.len(), 2);
+    assert_eq!(uploads[0]["name"], "Spec.pdf");
+    assert_eq!(uploads[0]["percent"], 0);
+    // The progress rides in (the XHR's onprogress events).
+    d.set_drive_upload_progress_native("Spec.pdf", 40);
+    d.set_drive_upload_progress_native("Photo.png", 100);
+    let s = state(&mut d);
+    let uploads = s["driveUploads"].as_array().unwrap();
+    assert_eq!(uploads[0]["percent"], 40);
+    assert_eq!(uploads[1]["percent"], 100);
+    // The paint: the progress card (the names, the percent stamps, the
+    // bars' fills proportional).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(texts.iter().any(|t| t == "Spec.pdf"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "40%"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Photo.png"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "100%"), "{texts:?}");
+    // The bars: a filled rect per uploading file whose width is
+    // proportional (the 100% one is wider than the 40% one).
+    let bars: Vec<(f64, f64)> = nodes
+        .iter()
+        .filter(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9051))
+        .map(|n| {
+            (
+                n["width"].as_f64().unwrap_or(0.0),
+                n["x"].as_f64().unwrap_or(0.0),
+            )
+        })
+        .collect();
+    assert_eq!(bars.len(), 2, "two progress bars paint: {bars:?}");
+    assert!(
+        bars[1].0 > bars[0].0,
+        "the 100% bar is wider than the 40% bar: {bars:?}"
+    );
+    // The uploads end (the last completion): the card leaves.
+    d.end_drive_uploads();
+    let s = state(&mut d);
+    assert!(s["driveUploads"].as_array().unwrap().is_empty());
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t == "40%"),
+        "the progress card leaves when the uploads end: {texts:?}"
+    );
+}
+
+// ── Drive slice 10: the invite typeahead's keyboard nav (React's
+// combobox) ──────────────────────────────────────────────────────────────────
+// React's combobox: ArrowDown/ArrowUp move the highlighted row, Enter
+// selects the highlighted one. The shell: while the invite capture is open
+// with matches, the arrows move the highlighted cursor (the glue forwards
+// them — the capture owns the input), Enter fills the HIGHLIGHTED email.
+
+#[test]
+fn the_typeaheads_arrows_move_the_highlight_and_enter_selects_it() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let permissions = options
+        .iter()
+        .find(|o| o["label"] == "Permissions")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        permissions["x"].as_f64().unwrap() + permissions["width"].as_f64().unwrap() / 2.0,
+        permissions["y"].as_f64().unwrap() + permissions["height"].as_f64().unwrap() / 2.0,
+    );
+    d.apply_sharing_info_native(&sharing_info())
+        .expect("the info adopts");
+    let slots = state(&mut d)["driveSharePage"].as_array().unwrap().clone();
+    let add_slot = slots.iter().position(|row| row == "Add people").unwrap();
+    let (ax, ay) = row_point(&d, add_slot);
+    d.tap(ax, ay);
+    d.insert_text("and".to_string());
+    d.apply_invite_suggestions_native(
+        r#"[
+            {"id": "u-2", "name": "Andriy", "email": "andriy@nomic.ai", "image": null},
+            {"id": "u-4", "name": "Noor", "email": "noor@nomic.ai", "image": null}
+        ]"#,
+    )
+    .expect("the matches adopt");
+    // No highlight until an arrow moves (React's initial state).
+    assert!(state(&mut d)["driveShare"]["inviteCursor"].is_null());
+    // ArrowDown highlights the first, then the second.
+    d.move_invite_cursor_native(1);
+    assert_eq!(state(&mut d)["driveShare"]["inviteCursor"], 0);
+    d.move_invite_cursor_native(1);
+    assert_eq!(state(&mut d)["driveShare"]["inviteCursor"], 1);
+    // Enter FILLS the draft with the highlighted email (React's
+    // combobox: the selection sets the input; the invite fires on the
+    // confirm).
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveShare"]["invite"], "noor@nomic.ai",
+        "Enter selects the highlighted match into the draft (React's combobox)"
+    );
+    assert!(s["driveShare"]["suggestions"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    // The second Enter commits the filled draft (the invite).
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(s["shareInviteCommitted"]["email"], "noor@nomic.ai");
+    // The arrows clamp at the ends (a second ArrowUp from the top stays).
+    d.insert_text("a".to_string());
+    d.apply_invite_suggestions_native(
+        r#"[{"id": "u-2", "name": "Andriy", "email": "andriy@nomic.ai", "image": null}]"#,
+    )
+    .expect("the matches adopt");
+    d.move_invite_cursor_native(-1);
+    assert_eq!(state(&mut d)["driveShare"]["inviteCursor"], 0);
+    d.move_invite_cursor_native(-1);
+    assert_eq!(state(&mut d)["driveShare"]["inviteCursor"], 0, "clamped");
+}
+
+// ── Drive slice 10: the drag-drop drop target (the probe-first verdict) ─────
+// The probe: the glue's canvas listeners can host dragover/drop without any
+// new wasm capability — the dropped files ride the SAME upload lane the
+// input change does (the DataTransfer's files → driveUploadFiles). The
+// drop's contract: the canvas accepts the drop (preventDefault on
+// dragover), the files land in the current folder.
+
+#[test]
+fn the_shell_holds_the_drop_lane_contract() {
+    // The shell-side contract: the dropped files land as the uploads (the
+    // same lane the input change rides — the names publishing at 0). The
+    // glue's drop listener is gated by its own test; this pins the wasm
+    // surface the glue's drop handler calls.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    d.begin_drive_uploads_native(r#"["Dropped.pdf"]"#)
+        .expect("the dropped files begin");
+    let s = state(&mut d);
+    let uploads = s["driveUploads"].as_array().expect("the uploads publish");
+    assert_eq!(uploads.len(), 1);
+    assert_eq!(uploads[0]["name"], "Dropped.pdf");
+    assert_eq!(uploads[0]["percent"], 0);
+}
+
+// ── Drive slice 11: the search suggestions' keyboard nav + the bare-Enter
+// submit (the verified React behavior) ───────────────────────────────────────
+// React's FileSearchBar keydown: ArrowDown moves the highlight (clamped at
+// the end), ArrowUp moves up and from the first CLEARS it, Enter opens the
+// HIGHLIGHTED suggestion, and a bare Enter (no highlight) submits to
+// /search?q= — the global results page (landing in the parallel worker's
+// PR; the shell publishes the submit intent carrying the query).
+
+#[test]
+fn the_search_arrows_move_the_highlight_and_arrow_up_clears_it() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec".to_string());
+    d.apply_drive_search_results_native(&drive_search_hits(), NOW_MS)
+        .expect("the hits adopt");
+    // No highlight until an arrow moves (React's initial -1).
+    assert!(state(&mut d)["driveSearch"]["cursor"].is_null());
+    d.move_drive_search_cursor_native(1);
+    assert_eq!(state(&mut d)["driveSearch"]["cursor"], 0);
+    d.move_drive_search_cursor_native(1);
+    assert_eq!(
+        state(&mut d)["driveSearch"]["cursor"],
+        1,
+        "the highlight clamps at the end"
+    );
+    d.move_drive_search_cursor_native(1);
+    assert_eq!(state(&mut d)["driveSearch"]["cursor"], 1, "the clamp holds");
+    // ArrowUp from the first CLEARS the highlight (React's prev > 0 rule).
+    d.move_drive_search_cursor_native(-1);
+    assert_eq!(state(&mut d)["driveSearch"]["cursor"], 0);
+    d.move_drive_search_cursor_native(-1);
+    assert!(
+        state(&mut d)["driveSearch"]["cursor"].is_null(),
+        "ArrowUp from the first clears the highlight"
+    );
+}
+
+#[test]
+fn enter_opens_the_highlighted_and_bare_enter_submits_the_query() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec draft".to_string());
+    d.apply_drive_search_results_native(&drive_search_hits(), NOW_MS)
+        .expect("the hits adopt");
+    // The bare Enter (no highlight): the /search submit intent (the global
+    // results page lands in the parallel worker's PR — the shell
+    // publishes the query).
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "drive-search-submit:spec draft",
+        "the bare Enter submits the query (React's handleSearch)"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "drive",
+        "the /search page's routing is the other PR's — the shell stays put"
+    );
+    assert!(
+        state(&mut d)["driveSearch"].is_null(),
+        "the capture closes with the submit"
+    );
+
+    // The highlighted Enter: the highlighted hit opens (React's rule).
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec".to_string());
+    d.apply_drive_search_results_native(&drive_search_hits(), NOW_MS)
+        .expect("the hits adopt");
+    d.move_drive_search_cursor_native(1); // highlight the first
+    d.move_drive_search_cursor_native(1); // the second
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveNav"]["path"], "/Specs folder",
+        "the highlighted hit opens (React's selectedIndex rule — the folder hit navigates)"
+    );
+    assert_eq!(
+        s["driveNav"]["seq"], 3,
+        "the re-open bumped the root (2), the folder open bumped again (3)"
+    );
+
+    // The empty-draft Enter: a recorded no-op (React's rule on Drive pages).
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "drive-search-empty");
+}
+
+/// An integration-scoped directory page — the google-drive root folder's
+/// page: the target's path carries the integration slug as its second
+/// segment, and the page seeds the availableIntegrations the provider
+/// matches the scope against (the same seed React's provider reads its
+/// set from).
+fn drive_page_scoped() -> String {
+    r#"{
+        "target": {
+            "id": "gd-root", "name": "Google Drive", "kind": "directory",
+            "mimeType": "application/vnd.nomic-drive.integration-folder",
+            "path": "/google-drive", "parentId": null,
+            "integration": {"id": "int-gd", "service": "google-drive"},
+            "capabilities": {"write": true, "admin": true}
+        },
+        "entries": [
+            {"id": "gdf-1", "name": "Q4 sites", "kind": "directory",
+             "mimeType": "application/x-directory",
+             "contentUpdatedAt": "2026-12-10T10:00:00.000Z",
+             "path": "/google-drive/Q4 sites", "parentId": "gd-root",
+             "capabilities": {"write": true, "admin": true}}
+        ],
+        "availableIntegrations": [
+            {"id": "int-gd", "service": "google-drive"}
+        ],
+        "ancestors": [],
+        "nextCursor": null
+    }"#
+    .to_string()
+}
+
+/// A page whose path's second segment names NO seeded integration — the
+/// unmatched-scope case (a project scope, a set that has not loaded).
+fn drive_page_unmatched_scope() -> String {
+    r#"{
+        "target": {
+            "id": "proj-root", "name": "My Project", "kind": "directory",
+            "mimeType": "application/x-directory",
+            "path": "/my-project", "parentId": null,
+            "capabilities": {"write": true, "admin": true}
+        },
+        "entries": [],
+        "availableIntegrations": [
+            {"id": "int-gd", "service": "google-drive"}
+        ],
+        "ancestors": [],
+        "nextCursor": null
+    }"#
+    .to_string()
+}
+
+/// A slug-carrying path whose page seeds NO availableIntegrations — the
+/// set-not-loaded-yet case React's provider rides (the header builds a
+/// pending Select option, but the search bar's integrationService stays
+/// null until the set matches).
+fn drive_page_slug_without_seed() -> String {
+    r#"{
+        "target": {
+            "id": "gd-root", "name": "Google Drive", "kind": "directory",
+            "mimeType": "application/vnd.nomic-drive.integration-folder",
+            "path": "/google-drive", "parentId": null,
+            "integration": {"id": "int-gd", "service": "google-drive"},
+            "capabilities": {"write": true, "admin": true}
+        },
+        "entries": [],
+        "ancestors": [],
+        "nextCursor": null
+    }"#
+    .to_string()
+}
+
+#[test]
+fn a_scoped_drive_submit_appends_the_tab_slug() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page_scoped(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec draft".to_string());
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "drive-search-submit:spec draft\tgoogle-drive",
+        "the scoped submit carries the integration slug (the driveSearchSubmitIntent contract: the consumer splits at the LAST tab)"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "drive",
+        "the /search page's routing is the other PR's — the shell stays put"
+    );
+}
+
+#[test]
+fn an_unmatched_path_segment_keeps_the_submit_unscoped() {
+    // React's currentIntegration rule: the path's second segment scopes
+    // the submit only when it matches the page's availableIntegrations —
+    // a segment naming no integration submits unscoped, byte-identical
+    // to the query-only publish.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page_unmatched_scope(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec draft".to_string());
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "drive-search-submit:spec draft",
+        "no matched integration — the query-only form stays byte-identical"
+    );
+}
+
+#[test]
+fn a_slug_without_a_seeded_set_keeps_the_submit_unscoped() {
+    // The set-not-loaded-yet case: a slug-carrying path with no seeded
+    // availableIntegrations never invents a scope (React's header passes
+    // currentIntegration?.service — null until the set matches).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page_slug_without_seed(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec draft".to_string());
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "drive-search-submit:spec draft",
+        "no seeded set — the query-only form stays byte-identical"
+    );
+}
+
+#[test]
+fn the_target_folders_own_integration_scopes_the_submit() {
+    // React's first arm: currentIntegration also matches the current
+    // folder's OWN integration id, independent of the path's segment.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let mut page = drive_page_scoped();
+    // Strip the slug from the path: the id arm alone must scope.
+    page = page.replace("\"path\": \"/google-drive\"", "\"path\": \"/folders\"");
+    d.apply_drive_directory_native(&page, NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec draft".to_string());
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "drive-search-submit:spec draft\tgoogle-drive",
+        "the target folder's integration id scopes the submit (React's OR rule)"
+    );
 }

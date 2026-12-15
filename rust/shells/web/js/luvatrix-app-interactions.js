@@ -99,10 +99,38 @@ export function attachAppInteractions(env) {
     return { x: (clientX - rect.left) / scale, y: (clientY - rect.top) / scale };
   }
 
+  // The double-tap lane (the select/open model): the second tap of a
+  // double-click — the same point within React's dblclick window — dials
+  // the wasm surface's double_tap instead of a second tap.
+  const DOUBLE_TAP_WINDOW_MS = 500;
+  const DOUBLE_TAP_SLOP_PX = 8;
+  let lastTap = null;
+
   async function dispatchTap(event) {
     const rect = canvas.getBoundingClientRect();
     const { x, y } = framePointWith(rect, event.clientX, event.clientY);
-    const outcome = interactions.tap(x, y);
+    const ctrl = event.ctrlKey || event.metaKey;
+    const shift = event.shiftKey;
+    let outcome;
+    const now = Date.now();
+    if (ctrl || shift) {
+      // A modifier-holding click rides the modifier-aware lane; it never
+      // participates in the double-tap detection (React's modifiers are
+      // their own selection gestures).
+      lastTap = null;
+      outcome = interactions.tap_with_modifiers(x, y, ctrl, shift);
+    } else if (
+      lastTap &&
+      now - lastTap.t <= DOUBLE_TAP_WINDOW_MS &&
+      Math.abs(lastTap.x - x) <= DOUBLE_TAP_SLOP_PX &&
+      Math.abs(lastTap.y - y) <= DOUBLE_TAP_SLOP_PX
+    ) {
+      lastTap = null;
+      outcome = interactions.double_tap(x, y);
+    } else {
+      lastTap = { x, y, t: now };
+      outcome = interactions.tap(x, y);
+    }
     // Publish even on no-ops: the state machine records blocked submits
     // and misses as observable state (harnesses assert on them).
     const state = JSON.parse(interactions.ui_state_json());
@@ -187,6 +215,20 @@ export function attachAppInteractions(env) {
   // the user-gesture handler; this makes touch behavior uniform. The
   // glue reads pointerup, so suppressing the touchend default (synthetic
   // clicks/focus) has no other effect.
+  // Drive slice 10: the drop target (the probe's verdict — the canvas
+  // hosts it without any new wasm capability): the dropped files ride the
+  // SAME upload lane the input change does.
+  canvas.addEventListener("dragover", (event) => {
+    // preventDefault: the browser's file-open guard.
+    event.preventDefault();
+  });
+  canvas.addEventListener("drop", (event) => {
+    event.preventDefault();
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    if (files.length > 0 && env.onDriveDrop) {
+      env.onDriveDrop(files);
+    }
+  });
   canvas.addEventListener("touchend", (event) => event.preventDefault(), {
     passive: false,
   });
@@ -197,6 +239,35 @@ export function attachAppInteractions(env) {
     presentComposed();
   });
   input.addEventListener("keydown", (event) => {
+    // Drive slice 10: while a drive capture owns the input (the invite
+    // combobox's keyboard nav), the arrows dial the wasm state's cursor
+    // mover and never reach the text.
+    const driveState = globalThis[STATE_KEY];
+    if (
+      driveState?.driveShare?.invite != null &&
+      (event.key === "ArrowDown" || event.key === "ArrowUp")
+    ) {
+      event.preventDefault();
+      interactions.move_invite_cursor(event.key === "ArrowDown" ? 1 : -1);
+      const state = JSON.parse(interactions.ui_state_json());
+      globalThis[STATE_KEY] = state;
+      input.value = state.driveShare.invite || "";
+      presentComposed();
+      return;
+    }
+    if (
+      driveState?.driveSearch?.draft != null &&
+      (event.key === "ArrowDown" || event.key === "ArrowUp")
+    ) {
+      // The search suggestions' keyboard nav (React's combobox rules —
+      // the mover clamps and clears on ArrowUp from the first).
+      event.preventDefault();
+      interactions.move_drive_search_cursor(event.key === "ArrowDown" ? 1 : -1);
+      const state = JSON.parse(interactions.ui_state_json());
+      globalThis[STATE_KEY] = state;
+      presentComposed();
+      return;
+    }
     if (event.key === "Enter") {
       event.preventDefault();
       const outcome = interactions.submit();
