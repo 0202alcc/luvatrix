@@ -82,7 +82,14 @@ const PLUS_OPTIONS: &[&str] = &["Upload file", "Take photo", "Add from Drive"];
 const INTEGRATIONS_OPTIONS: &[&str] = &["Integrations/MCPs", "Connect MCP", "Manage tools"];
 const MODEL_OPTIONS: &[&str] = &["Sonnet 4.5", "Opus 4.5", "Haiku 4.5"];
 const HAMBURGER_OPTIONS: &[&str] = &["New chat", "Drive", "Search chats", "Settings", "Log out"];
-const HOME_OPTIONS: &[&str] = &["Home", "Projects", "Notifications", "Workflows", "Tags"];
+const HOME_OPTIONS: &[&str] = &[
+    "Home",
+    "Projects",
+    "Notifications",
+    "Workflows",
+    "Tags",
+    "Admin",
+];
 const MENU_ROW_HEIGHT: f64 = 29.0;
 /// A (x, y, w, h) rect in frame coordinates.
 type Rect = (f64, f64, f64, f64);
@@ -1488,6 +1495,65 @@ pub struct AppInteractions {
     /// The pane's inline edit (the page-number or the zoom percent
     /// field) — the house input context.
     pdf_edit: Option<PdfEdit>,
+    // ── Admin parity (LPM-15): the admin route group's surfaces ─────────────
+    /// The screen flag: the admin route group owns the main column
+    /// topmost of the screen chain (React's (admin) group replaces the
+    /// app chrome; the destinations-exclusive entry).
+    admin_screen: bool,
+    /// The active admin page (React's pathname inside the group). Slice 1
+    /// builds the Overview; the other pages' rows publish their nav
+    /// intents and keep the surface.
+    admin_nav: Option<String>,
+    /// The /admin Overview's server-rendered page data (the invoker's
+    /// extractAdminOverviewPageData shape): the setup steps, the usage
+    /// metrics, the active-users chart block, the banner count, and the
+    /// nav gates. None until the bridge's lane lands the page scan.
+    admin_data: Option<AdminOverviewData>,
+    /// The banner's session dismissal (React's local dismissed state).
+    admin_banner_dismissed: bool,
+    /// The expanded setup step (React's selectedId; defaults to the first
+    /// non-done step when the data lands).
+    admin_selected_step: Option<String>,
+    /// The Analytics group's collapsible state (React's defaultOpen).
+    admin_analytics_open: bool,
+}
+
+/// One setup step (React's SetupStep, normalized by the invoker's
+/// extractor): the title/description, the live-check status, and the
+/// step's action buttons.
+#[derive(Clone, Debug)]
+struct AdminSetupStep {
+    id: String,
+    title: String,
+    description: Option<String>,
+    guide_href: Option<String>,
+    done: Option<bool>,
+    summary: Option<String>,
+    actions: Vec<(String, String)>,
+}
+
+/// One usage-limit metric card (React's UsageLimitMetric).
+#[derive(Clone, Debug)]
+struct AdminUsageMetric {
+    label: String,
+    used: f64,
+    total: Option<f64>,
+    percent: Option<f64>,
+    badge: Option<String>,
+    detail: Option<String>,
+    show_dollar_sign: bool,
+    show_contact_link: bool,
+}
+
+/// The /admin Overview's page data (the invoker's overview shape).
+#[derive(Clone, Debug, Default)]
+struct AdminOverviewData {
+    steps: Vec<AdminSetupStep>,
+    metrics: Vec<AdminUsageMetric>,
+    users_data: Vec<(String, f64)>,
+    users_totals: Option<AdminUsersTotals>,
+    banner_count: Option<u64>,
+    enabled_gates: Vec<String>,
 }
 
 /// One /search hit: the /api/files/search row the results table renders
@@ -2188,6 +2254,11 @@ impl AppInteractions {
         // Global-search parity: the results page's own regions answer taps
         // while the screen owns the main column.
         if let Some(outcome) = self.dispatch_search_tap(x, y, is_double, modifiers) {
+            return outcome;
+        }
+        // Admin parity: the admin surface's own regions answer taps while
+        // it owns the main column (the band, the banner, the cards).
+        if let Some(outcome) = self.dispatch_admin_tap(x, y, is_double, modifiers) {
             return outcome;
         }
         // A complete miss dismisses the open search field too.
@@ -4261,7 +4332,9 @@ impl AppInteractions {
             // destination opens the drive area; Home and a new session
             // return to the chat surface. The drive fetch trigger rides
             // beside it ({path, seq}; null while the area is closed).
-            "screen": if self.workflows_screen {
+            "screen": if self.admin_screen {
+                "admin"
+            } else if self.workflows_screen {
                 "workflows"
             } else if self.share_panel.is_some() {
                 "drive-share"
@@ -4699,6 +4772,24 @@ impl AppInteractions {
             // readable for the bridge. Keyed `searchPage` — the chat
             // search's own `searchDialog` state keeps its keys.
             "searchPage": self.search_state_json(),
+            // Admin parity: the admin surface's state (the nav, the
+            // banner, the expanded step). The block publishes even while
+            // the screen is closed (null nav) so the keys stay stable.
+            "admin": {
+                "nav": match &self.admin_nav {
+                    Some(nav) => Value::from(nav.clone()),
+                    None => Value::Null,
+                },
+                "bannerCount": match self.admin_data.as_ref().and_then(|data| data.banner_count) {
+                    Some(count) => Value::from(count),
+                    None => Value::Null,
+                },
+                "bannerDismissed": Value::Bool(self.admin_banner_dismissed),
+                "selectedStep": match &self.admin_selected_step {
+                    Some(id) => Value::from(id.clone()),
+                    None => Value::Null,
+                },
+            },
             "geometry": self.geometry_json(&bubbles),
         });
         serde_json::to_string(&state).expect("ui state serializes")
@@ -5448,6 +5539,17 @@ impl AppInteractions {
             .map_err(|err| JsValue::from_str(&err))
     }
 
+    /// Admin parity: adopt the /admin Overview's server-rendered page
+    /// data (the bridge's getAdminOverviewPageData() output — the
+    /// invoker's extractAdminOverviewPageData shape). The cards
+    /// re-render from the landed page; the banner's session dismissal
+    /// and the expanded step survive (React's local state contract).
+    /// Returns the renderable card count (the steps + the metrics).
+    pub fn apply_admin_overview_data(&mut self, admin_json: String) -> Result<u32, JsValue> {
+        self.apply_admin_overview_data_core(&admin_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
     /// Replace the archived list from the bridge's
     /// `listArchivedWorkflows()` output (the same bare array the page
     /// scan produces). Returns the number of rows adopted; an empty
@@ -5666,8 +5768,9 @@ impl AppInteractions {
             // Global-search parity: the results page's main column replaces
             // the chat surface's own chrome — the welcome headline and the
             // composer card cluster yield while the page is open (React's
-            // page has neither).
-            if self.search_screen && self.spec.name == "desktop" {
+            // page has neither). The admin route group replaces the same
+            // chrome the same way.
+            if (self.search_screen || self.admin_screen) && self.spec.name == "desktop" {
                 if Self::is_welcome(node) {
                     continue;
                 }
@@ -5927,6 +6030,12 @@ impl AppInteractions {
             pdf_scroll_x: 0.0,
             pdf_menu_open: false,
             pdf_edit: None,
+            admin_screen: false,
+            admin_nav: None,
+            admin_data: None,
+            admin_banner_dismissed: false,
+            admin_selected_step: None,
+            admin_analytics_open: true,
         }
     }
 }
@@ -6157,6 +6266,12 @@ impl AppInteractions {
         now_ms: f64,
     ) -> Result<u32, String> {
         self.apply_workflows_page_data_core(workflows_json, now_ms)
+    }
+
+    /// Admin parity: the native adopt of the /admin Overview's page data
+    /// (the wasm surface's fail-closed twin).
+    pub fn apply_admin_overview_data_native(&mut self, admin_json: &str) -> Result<u32, String> {
+        self.apply_admin_overview_data_core(admin_json)
     }
 }
 // ── internal: state machine ─────────────────────────────────────────────────
@@ -8468,6 +8583,16 @@ impl AppInteractions {
                 return false;
             }
         }
+        if self.admin_screen && self.spec.name == "desktop" {
+            // React's admin route group: the composer card cluster is not
+            // on the admin pages (the welcome and the composer yield);
+            // the card's controls stop answering taps while they are
+            // hidden. The app sidebar's affordances stay live.
+            if control.in_card && matches!(control.kind, Kind::Input | Kind::Submit | Kind::Menu(_))
+            {
+                return false;
+            }
+        }
         if control.id == "projects-search" {
             // Projects slice 4: the search input lives only while the
             // projects LIST owns its region (rows loaded, no detail).
@@ -8583,6 +8708,9 @@ impl AppInteractions {
         if id == "home-pill" && option == "Projects" {
             self.projects_screen = true;
             self.project_detail = None;
+            // The destinations are exclusive (React navigates away from
+            // /admin when it lands on /projects).
+            self.leave_admin_screen();
         }
         if id == "home-pill" && option == "Home" {
             self.projects_screen = false;
@@ -8605,6 +8733,9 @@ impl AppInteractions {
         // state the way React's navigation does.
         if id == "home-pill" && option == "Workflows" {
             self.enter_workflows_screen();
+            // The destinations are exclusive (React navigates away from
+            // /admin when it lands on /workflows).
+            self.leave_admin_screen();
         }
         if id == "home-pill" && option == "Home" {
             self.leave_workflows_screen();
@@ -8630,6 +8761,7 @@ impl AppInteractions {
             self.tag_detail = None;
             // The destinations are exclusive (React navigates away):
             // opening Tags leaves the other screens.
+            self.leave_admin_screen();
             self.leave_workflows_screen();
             self.leave_search_screen();
             self.projects_screen = false;
@@ -8654,9 +8786,20 @@ impl AppInteractions {
             self.drive_last_selected_index = None;
             self.drive_bar_confirm = None;
         }
+        // Admin parity (LPM-15): the shell's Admin destination opens the
+        // admin surface (React's user-menu entry maps onto the
+        // destinations menu — the shell has no user menu; the tags
+        // precedent). The destinations are exclusive (React navigates
+        // away): entering admin leaves every other screen.
+        if id == "home-pill" && option == "Admin" {
+            self.enter_admin_screen();
+        }
         if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
             self.tags_screen = false;
             self.tag_detail = None;
+            // Admin parity: Home and a new session navigate back into
+            // the chat surface, wherever the viewer was.
+            self.leave_admin_screen();
         }
         self.ring = Some(menu_index);
         self.last_action = format!("menu-select:{id}:{option}");
@@ -8701,6 +8844,9 @@ impl AppInteractions {
     /// same seq rationale as the PDF lane's pdfRequest); the adopted rows
     /// stay until the refetch lands, and any open file page closes.
     fn open_drive_root(&mut self) {
+        // The destinations are exclusive (React navigates away from
+        // /admin when it lands on /drive).
+        self.leave_admin_screen();
         self.drive_screen = true;
         self.drive_file = None;
         self.drive_seq += 1;
@@ -9359,6 +9505,10 @@ impl AppInteractions {
                 } else {
                     self.leave_workflows_screen();
                 }
+                // Admin parity: the sidebar's destinations are exclusive —
+                // every app-sidebar item navigates out of /admin (React's
+                // sidebar lives outside the admin group's layout).
+                self.leave_admin_screen();
 
                 if control.id == "projects-hero-cta" {
                     // Projects slice 3: the hero's CTA opens the same
@@ -10328,6 +10478,65 @@ impl AppInteractions {
         self.caret_on = false;
     }
 
+    /// Close the admin surface (the destinations' exclusivity: every
+    /// other destination and Home/New chat navigate out of /admin). A
+    /// no-op when the surface is closed.
+    fn leave_admin_screen(&mut self) {
+        if !self.admin_screen {
+            return;
+        }
+        self.admin_screen = false;
+        self.admin_nav = None;
+        self.admin_banner_dismissed = false;
+        self.admin_selected_step = None;
+        self.focus = false;
+        self.caret_on = false;
+    }
+
+    /// Open the admin surface the way React mounts the route group: the
+    /// Overview landing (the group's own chrome replaces the app
+    /// surface's), fresh view state, and the destinations-exclusive
+    /// leave of every other screen (the tags entry's cross-clear shape).
+    /// A no-op when the surface is already open.
+    fn enter_admin_screen(&mut self) {
+        if self.admin_screen {
+            return;
+        }
+        self.admin_screen = true;
+        self.admin_nav = Some("overview".to_string());
+        self.admin_banner_dismissed = false;
+        self.admin_selected_step = None;
+        // The destinations are exclusive (React navigates away): opening
+        // admin leaves the other screens.
+        self.leave_workflows_screen();
+        self.leave_search_screen();
+        self.projects_screen = false;
+        self.project_detail = None;
+        self.project_create = None;
+        self.projects_search = String::new();
+        self.projects_search_focus = false;
+        self.tags_screen = false;
+        self.tag_detail = None;
+        self.drive_screen = false;
+        self.drive_nav = None;
+        self.drive_file = None;
+        self.drive_row_menu = None;
+        self.drive_rename = None;
+        self.drive_rename_committed = None;
+        self.move_picker = None;
+        self.move_root_menu = None;
+        self.move_create_committed = None;
+        self.share_panel = None;
+        self.drive_header_menu = None;
+        self.drive_create_draft = None;
+        self.drive_create_committed = None;
+        self.drive_selected.clear();
+        self.drive_last_selected_index = None;
+        self.drive_bar_confirm = None;
+        self.focus = false;
+        self.caret_on = false;
+    }
+
     /// The portable core behind `apply_workflows_page_data` (String
     /// errors). A fresh scan is the new truth: a selection whose
     /// workflow vanished clears (the same rule the sessions and tags
@@ -10384,6 +10593,25 @@ impl AppInteractions {
                 self.workflows_delete_confirm = None;
             }
         }
+        Ok(count)
+    }
+
+    /// Admin parity: the portable core behind `apply_admin_overview_data`
+    /// (String errors). A fresh scan is the new truth: the cards
+    /// re-render from the landed page. React's firstOpen default selects
+    /// the first non-done step when nothing is expanded yet; a session
+    /// selection survives the re-adopt (React's local state contract).
+    fn apply_admin_overview_data_core(&mut self, admin_json: &str) -> Result<u32, String> {
+        let parsed = parse_admin_overview_data(admin_json)?;
+        let count = parsed.steps.len() as u32 + parsed.metrics.len() as u32;
+        if self.admin_selected_step.is_none() {
+            self.admin_selected_step = parsed
+                .steps
+                .iter()
+                .find(|step| step.done != Some(true))
+                .map(|step| step.id.clone());
+        }
+        self.admin_data = Some(parsed);
         Ok(count)
     }
 
@@ -14497,6 +14725,11 @@ impl AppInteractions {
         if self.search_screen && self.spec.name == "desktop" {
             nodes.extend(self.search_overlay_nodes());
         }
+        // Admin parity: the admin route group's main-column chrome (its
+        // own z-band above the overlays — the same page-band idiom).
+        if self.admin_screen && self.spec.name == "desktop" {
+            nodes.extend(self.admin_overlay_nodes());
+        }
         // Round 17: the search dialog — React's SearchChatsDialog built
         // from React's UI (no compiled modal donor): the centered card,
         // the command input (placeholder while empty; the caret at the
@@ -16596,6 +16829,55 @@ const SEARCH_SELECTION_BAR: (f64, f64, f64, f64) = (296.0, 96.0, 1580.0, 48.0);
 /// The overlay z-band the page paints in (Z_OVERLAY + 300..).
 const SEARCH_Z_BASE: i64 = 300;
 
+// ── Admin parity (LPM-15): the admin route group's geometry, mapped onto
+// the desktop frame. React-derived (the compiled Figma snapshot carries no
+// admin frame — every admin surface is React-derived, documented in the
+// PR). The compiled app sidebar (x 0..256) is permanent chrome and stays;
+// the admin group's own chrome paints beside it.
+/// React's admin Sidebar (16rem = 256px) band, right of the app sidebar.
+const ADMIN_SIDEBAR_X: f64 = 256.0;
+const ADMIN_SIDEBAR_RIGHT: f64 = 512.0;
+/// The band's row inset (React's sidebar-content-px + group padding).
+const ADMIN_NAV_X: f64 = 268.0;
+const ADMIN_NAV_RIGHT: f64 = 500.0;
+/// The SurfaceSidebarHeader row (py-2): the back caret, the surface title.
+const ADMIN_HEADER_Y: f64 = 24.0;
+/// The nav groups start under the header.
+const ADMIN_GROUPS_TOP: f64 = 64.0;
+/// The nav row pitch (SidebarMenuButton size=sm rows) and the group
+/// label's band + the groups' gap.
+const ADMIN_NAV_ROW_PITCH: f64 = 30.0;
+const ADMIN_GROUP_LABEL_H: f64 = 26.0;
+const ADMIN_GROUP_GAP: f64 = 18.0;
+/// The content column: React's `mx-auto w-full max-w-7xl px-5` inside the
+/// main column's remainder (512..1920): the 1280 box centered, px-5 inset.
+const ADMIN_CONTENT_BOX_X: f64 = 576.0;
+const ADMIN_CONTENT_BOX_RIGHT: f64 = 1856.0;
+const ADMIN_CONTENT_X: f64 = 596.0;
+const ADMIN_CONTENT_RIGHT: f64 = 1836.0;
+/// The banner's py-2 wrapper + the p-4 card.
+const ADMIN_BANNER_Y: f64 = 36.0;
+const ADMIN_BANNER_H: f64 = 76.0;
+/// The banner's Review (sm outline button) and dismiss zones.
+const ADMIN_BANNER_REVIEW: (f64, f64, f64, f64) = (1728.0, 56.0, 64.0, 32.0);
+const ADMIN_BANNER_DISMISS: (f64, f64, f64, f64) = (1812.0, 58.0, 24.0, 28.0);
+/// gap-6 between the page's blocks; the title block; gap-6 to the cards.
+const ADMIN_TITLE_Y: f64 = 136.0;
+const ADMIN_TITLE_DESC_Y: f64 = 172.0;
+const ADMIN_CARDS_TOP: f64 = 224.0;
+/// Card padding (p-5) and the inter-card gap (gap-3).
+const ADMIN_CARD_INSET: f64 = 20.0;
+const ADMIN_CARD_GAP: f64 = 12.0;
+/// The chart plot's geometry (React's 288px plot with its margins).
+const ADMIN_CHART_H: f64 = 288.0;
+const ADMIN_CHART_MARGIN_LEFT: f64 = 32.0;
+const ADMIN_CHART_MARGIN_RIGHT: f64 = 16.0;
+const ADMIN_CHART_MARGIN_TOP: f64 = 24.0;
+const ADMIN_CHART_MARGIN_BOTTOM: f64 = 32.0;
+/// The nav gate the Outcomes sub-item hides behind (React's
+/// NavigationGate list, resolved by the layout into enabledGates).
+const ADMIN_OUTCOMES_GATE: &str = "admin_outcomes_panel";
+
 /// mimeTypeToFileType (packages/integrations/src/client/client-utils.ts):
 /// the display name a MIME renders as. Unknown MIMEs render as themselves.
 fn search_mime_type_name(mime: &str) -> String {
@@ -16951,6 +17233,9 @@ impl AppInteractions {
             return false;
         }
         self.search_screen = true;
+        // The destinations are exclusive (React navigates away from
+        // /admin when it lands on /search).
+        self.leave_admin_screen();
         self.reset_search_page_state();
         self.search_integration_slug = slug;
         self.search_query = trimmed;
@@ -18555,6 +18840,1139 @@ fn single_download_target(selected: &[String], rows: &[SearchHit]) -> Option<Str
         .find(|row| row.id == selected[0] && row.download_allowed())
         .map(|row| row.id.clone())
 }
+
+// ── Admin parity (LPM-15): the admin route group's paint ────────────────────
+// React-derived (the compiled Figma snapshot carries no admin frame — the
+// call is documented per screen in the PR body): the admin Sidebar's band,
+// the Overview page's cards, and the tap geometry they publish. The icons'
+// glyphs ride the #447 icon lane; the icon slots paint as outlined circles
+// (the interim labeled-controls rule). The chart's line/area marks ride the
+// same interim: the scene carries no path nodes, so the series paints as
+// point markers connected by dotted segments.
+
+/// The nav row's spec (label, page slug, sub-item, collapsible caret).
+type AdminNavRowSpec = (&'static str, &'static str, bool, bool);
+/// The nav group's spec (the label, its rows).
+type AdminNavGroupSpec = (&'static str, &'static [AdminNavRowSpec]);
+/// The active-users chart's window totals (period, 24h, 7d, 30d).
+type AdminUsersTotals = (Option<f64>, Option<f64>, Option<f64>, Option<f64>);
+
+/// The computed admin layout — the single geometry source the paint and
+/// the tap dispatch share.
+struct AdminNavRow {
+    label: &'static str,
+    slug: &'static str,
+    sub: bool,
+    caret: bool,
+    rect: (f64, f64, f64, f64),
+}
+
+struct AdminStepRow {
+    id: String,
+    row: (f64, f64, f64, f64),
+    panel: Option<(f64, f64, f64, f64)>,
+}
+
+struct AdminLayout {
+    banner: Option<(f64, f64, f64, f64)>,
+    nav_rows: Vec<AdminNavRow>,
+    steps: Vec<AdminStepRow>,
+    setup_card: (f64, f64, f64, f64),
+    usage_cards: Vec<(f64, f64, f64, f64)>,
+    chart_card: (f64, f64, f64, f64),
+    chart_plot: (f64, f64, f64, f64),
+    chart_points: Vec<(f64, f64)>,
+    chart_x_labels: Vec<(String, f64, f64)>,
+    chart_y_labels: Vec<(String, f64, f64)>,
+}
+
+fn admin_date_label(date: &str) -> String {
+    // React's x ticks render "%b %-d" ("Nov 16"); the ISO date's month
+    // and day map through the same shape.
+    let mut parts = date.split('-');
+    let year: u32 = parts.next().and_then(|y| y.parse().ok()).unwrap_or(0);
+    let month: usize = parts.next().and_then(|m| m.parse().ok()).unwrap_or(1);
+    let day: u32 = parts.next().and_then(|d| d.parse().ok()).unwrap_or(1);
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let _ = year;
+    format!("{} {}", MONTHS[(month.saturating_sub(1)) % 12], day)
+}
+
+fn admin_amount_text(used: f64, total: Option<f64>, currency: bool) -> String {
+    // React's null-total branch renders the bare used count (the
+    // currency formatting rides UsageAmountDisplay, which only the
+    // total-present branch reaches).
+    match total {
+        Some(total) => {
+            let used_text = if currency {
+                format!("${used:.2}")
+            } else {
+                format!("{}", used as u64)
+            };
+            let total_text = if currency {
+                format!("${total:.2}")
+            } else {
+                format!("{}", total as u64)
+            };
+            format!("{used_text} / {total_text}")
+        }
+        None => format!("{} / Unlimited", used as u64),
+    }
+}
+
+impl AppInteractions {
+    /// The admin surface's computed layout: the nav rows, the banner, and
+    /// the Overview cards' rects at the React-derived geometry. The tap
+    /// dispatch and the paint share this — one source of truth.
+    fn admin_layout(&self) -> AdminLayout {
+        // The nav band: the four groups' rows at React's order, the
+        // analytics sub-items riding their gate + the collapsible state.
+        let gates_active = self
+            .admin_data
+            .as_ref()
+            .map(|data| data.enabled_gates.iter().any(|g| g == ADMIN_OUTCOMES_GATE))
+            .unwrap_or(false);
+        let analytics_open = self.admin_analytics_open;
+        let groups: &[AdminNavGroupSpec] = &[
+            (
+                "Overview",
+                &[
+                    ("Overview", "overview", false, false),
+                    ("Settings", "settings", false, false),
+                ],
+            ),
+            (
+                "Manage",
+                &[
+                    ("Members", "members", false, false),
+                    ("Requests", "action-requests", false, false),
+                    ("Integrations", "integrations", false, false),
+                    ("MCPs", "mcp", false, false),
+                    ("Implementation", "implementation", false, false),
+                    ("Developer", "developer", false, false),
+                ],
+            ),
+            (
+                "Insights",
+                &[
+                    ("Usage", "usage", false, false),
+                    ("Forecast", "forecast", false, false),
+                    ("Analytics", "analytics", false, true),
+                    ("Outcomes", "analytics/outcomes", true, false),
+                    ("Projects", "projects", true, false),
+                    ("Workflows", "workflows", true, false),
+                    ("Parsing", "parsing", true, false),
+                    ("Audit Logs", "audit-logs", false, false),
+                ],
+            ),
+            (
+                "Account",
+                &[
+                    ("Billing", "billing", false, false),
+                    ("Budgets", "budgets", false, false),
+                ],
+            ),
+        ];
+        let mut nav_rows: Vec<AdminNavRow> = Vec::new();
+        let mut y = ADMIN_GROUPS_TOP;
+        for (_, rows) in groups {
+            y += ADMIN_GROUP_LABEL_H;
+            for (row_label, slug, sub, caret) in rows.iter().copied() {
+                if sub && slug == "analytics/outcomes" && !gates_active {
+                    continue;
+                }
+                if sub && slug != "analytics/outcomes" && !analytics_open {
+                    continue;
+                }
+                let row_x = if sub { ADMIN_NAV_X + 20.0 } else { ADMIN_NAV_X };
+                let row_w = ADMIN_NAV_RIGHT - row_x;
+                nav_rows.push(AdminNavRow {
+                    label: row_label,
+                    slug,
+                    sub,
+                    caret,
+                    rect: (row_x, y, row_w, ADMIN_NAV_ROW_PITCH - 2.0),
+                });
+                y += ADMIN_NAV_ROW_PITCH;
+            }
+            y += ADMIN_GROUP_GAP;
+        }
+        // The content stack.
+        let banner = self
+            .admin_data
+            .as_ref()
+            .and_then(|data| data.banner_count)
+            .filter(|count| *count > 0 && !self.admin_banner_dismissed)
+            .map(|_| {
+                (
+                    ADMIN_CONTENT_X,
+                    ADMIN_BANNER_Y,
+                    ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X,
+                    ADMIN_BANNER_H,
+                )
+            });
+        let mut cursor = ADMIN_CARDS_TOP;
+        // The setup card (hidden when every step is done or no steps
+        // landed — React's rule).
+        let steps = self
+            .admin_data
+            .as_ref()
+            .map(|data| data.steps.clone())
+            .unwrap_or_default();
+        let all_done = !steps.is_empty() && steps.iter().all(|step| step.done == Some(true));
+        let mut step_rows: Vec<AdminStepRow> = Vec::new();
+        let mut setup_bottom = cursor;
+        if !all_done && !steps.is_empty() {
+            let mut inner = cursor + ADMIN_CARD_INSET;
+            inner += 24.0 + 12.0; // the h2 row + the list's gap
+            for step in &steps {
+                let selected = self.admin_selected_step.as_deref() == Some(step.id.as_str());
+                let row_h = if selected { 52.0 } else { 30.0 };
+                step_rows.push(AdminStepRow {
+                    id: step.id.clone(),
+                    row: (
+                        ADMIN_CONTENT_X,
+                        inner,
+                        ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X,
+                        row_h,
+                    ),
+                    panel: if selected {
+                        Some((
+                            ADMIN_CONTENT_X + 8.0,
+                            inner + row_h + 4.0,
+                            ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X - 8.0,
+                            36.0,
+                        ))
+                    } else {
+                        None
+                    },
+                });
+                inner += row_h + (if selected { 44.0 } else { 0.0 }) + 12.0;
+            }
+            let card_h = (inner + ADMIN_CARD_INSET) - cursor;
+            setup_bottom = cursor + card_h;
+            cursor = setup_bottom + ADMIN_CARD_GAP;
+        }
+        // The usage grid: one or two cards (React's grid).
+        let metrics = self
+            .admin_data
+            .as_ref()
+            .map(|data| data.metrics.clone())
+            .unwrap_or_default();
+        let mut usage_cards: Vec<(f64, f64, f64, f64)> = Vec::new();
+        let mut usage_bottom = cursor;
+        if !metrics.is_empty() {
+            let card_w = if metrics.len() == 1 {
+                ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X
+            } else {
+                ((ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X) - ADMIN_CARD_GAP) / 2.0
+            };
+            let card_h = 188.0;
+            for (index, _) in metrics.iter().enumerate() {
+                let x = if metrics.len() == 1 {
+                    ADMIN_CONTENT_X
+                } else {
+                    ADMIN_CONTENT_X + (card_w + ADMIN_CARD_GAP) * index as f64
+                };
+                usage_cards.push((x, cursor, card_w, card_h));
+            }
+            usage_bottom = cursor + card_h;
+            cursor = usage_bottom + ADMIN_CARD_GAP;
+        }
+        // The active-users card (empty variant when no series landed).
+        let card_x = ADMIN_CONTENT_BOX_X;
+        let card_w = ADMIN_CONTENT_BOX_RIGHT - ADMIN_CONTENT_BOX_X;
+        let has_series = self
+            .admin_data
+            .as_ref()
+            .is_some_and(|data| !data.users_data.is_empty());
+        let plot_x = ADMIN_CONTENT_X;
+        let plot_w = ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X;
+        let plot_y = cursor + ADMIN_CARD_INSET + 24.0 + 8.0 + 32.0 + 16.0;
+        let plot_h = if has_series { ADMIN_CHART_H } else { 96.0 };
+        let footer_h = if has_series { 84.0 } else { 0.0 };
+        let chart_card_h = ADMIN_CARD_INSET
+            + 24.0
+            + 8.0
+            + 32.0
+            + 16.0
+            + plot_h
+            + 20.0
+            + 1.0
+            + footer_h
+            + ADMIN_CARD_INSET;
+        // The series' points (the "all" category, React's single series).
+        let mut series: Vec<(String, f64)> = self
+            .admin_data
+            .as_ref()
+            .map(|data| data.users_data.clone())
+            .unwrap_or_default();
+        series.sort_by(|a, b| a.0.cmp(&b.0));
+        let max_count = series
+            .iter()
+            .map(|(_, count)| *count)
+            .fold(0.0_f64, f64::max);
+        let y_max = (max_count * 1.15).ceil().max(1.0);
+        let points: Vec<(f64, f64)> = if series.len() == 1 {
+            vec![(
+                plot_x + ADMIN_CHART_MARGIN_LEFT,
+                plot_y
+                    + ADMIN_CHART_MARGIN_TOP
+                    + (plot_h - ADMIN_CHART_MARGIN_TOP - ADMIN_CHART_MARGIN_BOTTOM)
+                        * (1.0 - series[0].1 / y_max),
+            )]
+        } else {
+            series
+                .iter()
+                .enumerate()
+                .map(|(index, (_, count))| {
+                    let span = plot_w - ADMIN_CHART_MARGIN_LEFT - ADMIN_CHART_MARGIN_RIGHT;
+                    let t = index as f64 / (series.len() - 1).max(1) as f64;
+                    (
+                        plot_x + ADMIN_CHART_MARGIN_LEFT + t * span,
+                        plot_y
+                            + ADMIN_CHART_MARGIN_TOP
+                            + (plot_h - ADMIN_CHART_MARGIN_TOP - ADMIN_CHART_MARGIN_BOTTOM)
+                                * (1.0 - count / y_max),
+                    )
+                })
+                .collect()
+        };
+        // The x labels: React's time ticks (~10 at this width); the shell
+        // paints the series' first/mid/last dates (the documented interim).
+        let mut x_labels: Vec<(String, f64, f64)> = Vec::new();
+        if has_series && !series.is_empty() {
+            let span = plot_w - ADMIN_CHART_MARGIN_LEFT - ADMIN_CHART_MARGIN_RIGHT;
+            let label_y = plot_y + plot_h - ADMIN_CHART_MARGIN_BOTTOM + 14.0;
+            let picks = [0usize, series.len() / 2, series.len() - 1];
+            for (slot, index) in picks.into_iter().enumerate() {
+                let t = if series.len() == 1 {
+                    0.0
+                } else {
+                    index as f64 / (series.len() - 1) as f64
+                };
+                let label = admin_date_label(&series[index].0);
+                // The mid label shifts up-left of its tick (React's ticks
+                // center under the date); the ends align to the plot.
+                let x = if slot == 0 {
+                    plot_x + ADMIN_CHART_MARGIN_LEFT - 12.0
+                } else if slot == picks.len() - 1 {
+                    plot_x + ADMIN_CHART_MARGIN_LEFT + span - 24.0
+                } else {
+                    plot_x + ADMIN_CHART_MARGIN_LEFT + t * span - 18.0
+                };
+                x_labels.push((label, x, label_y));
+            }
+        }
+        // The y ticks: whole numbers, up to 4 (React's tick rule).
+        let mut y_labels: Vec<(String, f64, f64)> = Vec::new();
+        if has_series {
+            let ticks = y_max.min(4.0) as u32;
+            for tick in 0..=ticks {
+                let value = if ticks == 0 {
+                    0.0
+                } else {
+                    y_max * tick as f64 / ticks as f64
+                };
+                let ty = plot_y
+                    + ADMIN_CHART_MARGIN_TOP
+                    + (plot_h - ADMIN_CHART_MARGIN_TOP - ADMIN_CHART_MARGIN_BOTTOM)
+                        * (1.0 - value / y_max);
+                y_labels.push((format!("{}", value as u64), plot_x + 4.0, ty - 6.0));
+            }
+        }
+        AdminLayout {
+            banner,
+            nav_rows,
+            steps: step_rows,
+            setup_card: (
+                card_x,
+                ADMIN_CARDS_TOP,
+                card_w,
+                if setup_bottom > ADMIN_CARDS_TOP {
+                    setup_bottom - ADMIN_CARDS_TOP
+                } else {
+                    0.0
+                },
+            ),
+            usage_cards,
+            chart_card: (card_x, usage_bottom + ADMIN_CARD_GAP, card_w, chart_card_h),
+            chart_plot: (plot_x, plot_y, plot_w, plot_h),
+            chart_points: points,
+            chart_x_labels: x_labels,
+            chart_y_labels: y_labels,
+        }
+    }
+
+    /// The admin surface's overlay paint (React's admin chrome mapped onto
+    /// the main column; z >= Z_OVERLAY + SEARCH_Z_BASE, the page band).
+    fn admin_overlay_nodes(&mut self) -> Vec<SceneNode> {
+        let mut nodes: Vec<SceneNode> = Vec::new();
+        let z = |offset: i64| Z_OVERLAY + SEARCH_Z_BASE + offset;
+        // The main column's surface: the admin group's own background
+        // replaces the chat surface's (the clear-before-paint rule's
+        // overlay form — the page band covers the column).
+        nodes.push(SceneNode::Rect {
+            x: ADMIN_SIDEBAR_X,
+            y: 0.0,
+            width: 1920.0 - ADMIN_SIDEBAR_X,
+            height: 1080.0,
+            color_rgba: COLOR_WHITE,
+            z_index: z(0),
+        });
+        // The admin band's divider (React's sidebar border-r).
+        nodes.push(SceneNode::Rect {
+            x: ADMIN_SIDEBAR_RIGHT,
+            y: 0.0,
+            width: 1.0,
+            height: 1080.0,
+            color_rgba: COLOR_BORDER,
+            z_index: z(1),
+        });
+        // ── the SurfaceSidebarHeader: the back caret + the surface title ──
+        nodes.push(text_node(
+            "<",
+            ADMIN_NAV_X + 4.0,
+            ADMIN_HEADER_Y,
+            14.0,
+            COLOR_TEXT,
+            z(2),
+            None,
+        ));
+        nodes.push(text_node(
+            "Admin settings",
+            ADMIN_NAV_X + 28.0,
+            ADMIN_HEADER_Y,
+            14.0,
+            COLOR_TEXT,
+            z(2),
+            None,
+        ));
+        // ── the nav groups ──
+        let layout = self.admin_layout();
+        let group_labels = ["Overview", "Manage", "Insights", "Account"];
+        let mut group_index = 0usize;
+        let mut last_row_bottom = ADMIN_GROUPS_TOP;
+        for row in &layout.nav_rows {
+            if row.rect.1 >= last_row_bottom + ADMIN_GROUP_LABEL_H {
+                // A new group's label sits above its first row.
+                if group_index < group_labels.len() {
+                    nodes.push(text_node(
+                        group_labels[group_index],
+                        ADMIN_NAV_X,
+                        row.rect.1 - ADMIN_GROUP_LABEL_H + 4.0,
+                        12.0,
+                        COLOR_MUTED,
+                        z(2),
+                        None,
+                    ));
+                    group_index += 1;
+                }
+            }
+            last_row_bottom = row.rect.1 + row.rect.3;
+            // The row's active highlight (React's data-active).
+            let active = self.admin_nav.as_deref() == Some(row.slug);
+            if active {
+                nodes.push(rounded(
+                    row.rect.0,
+                    row.rect.1,
+                    row.rect.2,
+                    row.rect.3,
+                    6.0,
+                    COLOR_ROW_FILL,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z(2),
+                ));
+            }
+            // The icon slot: the outlined-circle interim (the icon lane's;
+            // the sub-items' icons read smaller, React's h-3.5 vs h-4).
+            nodes.push(SceneNode::Circle {
+                cx: row.rect.0 + 8.0,
+                cy: row.rect.1 + row.rect.3 / 2.0,
+                radius: if row.sub { 5.0 } else { 6.0 },
+                fill_rgba: Rgba::TRANSPARENT,
+                stroke_rgba: if active { COLOR_PRIMARY } else { COLOR_MUTED },
+                stroke_width: 1.5,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z(3),
+            });
+            nodes.push(text_node(
+                row.label,
+                row.rect.0 + 24.0,
+                row.rect.1 + 6.0,
+                13.0,
+                if active { COLOR_TEXT } else { COLOR_MUTED },
+                z(3),
+                None,
+            ));
+            if row.caret {
+                // The collapsible's caret (React's CaretDown/CaretRight).
+                let glyph = if self.admin_analytics_open { "v" } else { ">" };
+                nodes.push(text_node(
+                    glyph,
+                    ADMIN_NAV_RIGHT - 18.0,
+                    row.rect.1 + 7.0,
+                    11.0,
+                    COLOR_MUTED,
+                    z(3),
+                    None,
+                ));
+            }
+        }
+        // ── the Overview page's cards ──
+        let data = self.admin_data.clone().unwrap_or_default();
+        if let Some((bx, by, bw, bh)) = layout.banner {
+            nodes.push(rounded(
+                bx,
+                by,
+                bw,
+                bh,
+                8.0,
+                Rgba(240, 240, 235, 255),
+                COLOR_BORDER,
+                1.0,
+                z(2),
+            ));
+            // The bell's stand-in: the light primary circle + the glyph dot.
+            nodes.push(SceneNode::Circle {
+                cx: bx + 32.0,
+                cy: by + bh / 2.0,
+                radius: 16.0,
+                fill_rgba: COLOR_BUBBLE_USER,
+                stroke_rgba: Rgba::TRANSPARENT,
+                stroke_width: 0.0,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z(3),
+            });
+            nodes.push(SceneNode::Circle {
+                cx: bx + 32.0,
+                cy: by + bh / 2.0,
+                radius: 5.0,
+                fill_rgba: COLOR_PRIMARY,
+                stroke_rgba: Rgba::TRANSPARENT,
+                stroke_width: 0.0,
+                stroke_align: StrokeAlign::Inside,
+                z_index: z(4),
+            });
+            let count = data.banner_count.unwrap_or(0);
+            let label = if count == 1 {
+                "1 pending request awaiting review".to_string()
+            } else {
+                format!("{count} pending requests awaiting review")
+            };
+            nodes.push(text_node(
+                &label,
+                bx + 60.0,
+                by + 16.0,
+                14.0,
+                COLOR_TEXT,
+                z(3),
+                None,
+            ));
+            nodes.push(text_node(
+                "Members have requested access or spend-limit changes.",
+                bx + 60.0,
+                by + 40.0,
+                13.0,
+                COLOR_MUTED,
+                z(3),
+                None,
+            ));
+            // The Review outline button.
+            let (rx, ry, rw, rh) = ADMIN_BANNER_REVIEW;
+            nodes.push(rounded(
+                rx,
+                ry,
+                rw,
+                rh,
+                6.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z(3),
+            ));
+            nodes.push(text_node(
+                "Review",
+                rx + 16.0,
+                ry + 8.0,
+                13.0,
+                COLOR_TEXT,
+                z(4),
+                None,
+            ));
+            // The dismiss X: the two strokes' stand-in.
+            let (dx, dy, dw, dh) = ADMIN_BANNER_DISMISS;
+            let cx = dx + dw / 2.0;
+            let cy = dy + dh / 2.0;
+            nodes.push(SceneNode::Rect {
+                x: cx - 5.0,
+                y: cy - 0.75,
+                width: 10.0,
+                height: 1.5,
+                color_rgba: COLOR_MUTED,
+                z_index: z(4),
+            });
+            let _ = (cx, cy, dx, dy, dw, dh);
+        }
+        // The PageTitle.
+        nodes.push(text_node(
+            "Overview",
+            ADMIN_CONTENT_X,
+            ADMIN_TITLE_Y,
+            24.0,
+            COLOR_TEXT,
+            z(2),
+            None,
+        ));
+        nodes.push(text_node(
+            "Setup progress, seats and AI usage for your organization.",
+            ADMIN_CONTENT_X,
+            ADMIN_TITLE_DESC_Y,
+            13.0,
+            COLOR_MUTED,
+            z(2),
+            None,
+        ));
+        // The setup card (the steps + the counts + the panels).
+        if layout.setup_card.3 > 0.0 {
+            let (sx, sy, sw, sh) = layout.setup_card;
+            nodes.push(rounded(
+                sx,
+                sy,
+                sw,
+                sh,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z(2),
+            ));
+            nodes.push(text_node(
+                "Organization setup",
+                sx + ADMIN_CARD_INSET,
+                sy + ADMIN_CARD_INSET,
+                18.0,
+                COLOR_TEXT,
+                z(3),
+                None,
+            ));
+            let done = data
+                .steps
+                .iter()
+                .filter(|step| step.done == Some(true))
+                .count();
+            let counter = format!("{done} of {}", data.steps.len());
+            let counter_x = sx + sw - ADMIN_CARD_INSET - self.measure_width(&counter);
+            nodes.push(text_node(
+                &counter,
+                counter_x,
+                sy + ADMIN_CARD_INSET + 3.0,
+                13.0,
+                COLOR_MUTED,
+                z(3),
+                None,
+            ));
+            for (step_row, step) in layout.steps.iter().zip(data.steps.iter()) {
+                let (_, ry, _, _rh) = step_row.row;
+                // The state icon's stand-in: filled (done) / outlined
+                // (todo) / warning (unknown) circle.
+                let (fill, stroke) = match step.done {
+                    Some(true) => (COLOR_RING, Rgba::TRANSPARENT),
+                    Some(false) => (Rgba::TRANSPARENT, COLOR_MUTED),
+                    None => (Rgba::TRANSPARENT, ADMIN_COLOR_WARNING),
+                };
+                nodes.push(SceneNode::Circle {
+                    cx: ADMIN_CONTENT_X + 8.0,
+                    cy: ry + 14.0,
+                    radius: 7.0,
+                    fill_rgba: fill,
+                    stroke_rgba: stroke,
+                    stroke_width: 1.5,
+                    stroke_align: StrokeAlign::Inside,
+                    z_index: z(3),
+                });
+                nodes.push(text_node(
+                    &step.title,
+                    ADMIN_CONTENT_X + 28.0,
+                    ry + 6.0,
+                    14.0,
+                    COLOR_TEXT,
+                    z(3),
+                    None,
+                ));
+                if self.admin_selected_step.as_deref() == Some(step.id.as_str()) {
+                    // The selected row's subtitle (the description; a done
+                    // step carries its status summary).
+                    let subtitle = if step.done == Some(true) {
+                        step.summary.clone()
+                    } else {
+                        step.description.clone()
+                    };
+                    if let Some(subtitle) = subtitle {
+                        nodes.push(text_node(
+                            &subtitle,
+                            ADMIN_CONTENT_X + 28.0,
+                            ry + 28.0,
+                            13.0,
+                            COLOR_MUTED,
+                            z(3),
+                            Some(ADMIN_CONTENT_RIGHT - ADMIN_CONTENT_X - 40.0),
+                        ));
+                    }
+                    if let Some((px, py, _pw, ph)) = step_row.panel {
+                        // The panel: the status summary (when the step
+                        // reports proof) + the action buttons + Guide.
+                        let mut button_x = px;
+                        for (_, label) in &step.actions {
+                            let w = self.measure_width(label) + 32.0;
+                            nodes.push(rounded(
+                                button_x,
+                                py,
+                                w,
+                                ph,
+                                6.0,
+                                COLOR_PRIMARY,
+                                Rgba::TRANSPARENT,
+                                0.0,
+                                z(3),
+                            ));
+                            nodes.push(text_node(
+                                label,
+                                button_x + 16.0,
+                                py + 9.0,
+                                13.0,
+                                COLOR_WHITE,
+                                z(4),
+                                None,
+                            ));
+                            button_x += w + 8.0;
+                        }
+                        nodes.push(text_node(
+                            "Guide",
+                            button_x + 4.0,
+                            py + 9.0,
+                            13.0,
+                            COLOR_MUTED,
+                            z(4),
+                            None,
+                        ));
+                    }
+                }
+            }
+        }
+        // The usage grid.
+        for (card, metric) in layout.usage_cards.iter().zip(data.metrics.iter()) {
+            let (cx, cy, cw, ch) = *card;
+            nodes.push(rounded(
+                cx,
+                cy,
+                cw,
+                ch,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z(2),
+            ));
+            nodes.push(text_node(
+                &metric.label,
+                cx + ADMIN_CARD_INSET,
+                cy + ADMIN_CARD_INSET,
+                18.0,
+                COLOR_TEXT,
+                z(3),
+                None,
+            ));
+            let amount = admin_amount_text(metric.used, metric.total, metric.show_dollar_sign);
+            nodes.push(text_node(
+                &amount,
+                cx + ADMIN_CARD_INSET,
+                cy + ADMIN_CARD_INSET + 36.0,
+                24.0,
+                COLOR_TEXT,
+                z(3),
+                None,
+            ));
+            if let Some(percent) = metric.percent {
+                let track_y = cy + ADMIN_CARD_INSET + 84.0;
+                nodes.push(SceneNode::Rect {
+                    x: cx + ADMIN_CARD_INSET,
+                    y: track_y,
+                    width: cw - ADMIN_CARD_INSET * 2.0,
+                    height: 4.0,
+                    color_rgba: COLOR_TRACK,
+                    z_index: z(3),
+                });
+                let fill = (cw - ADMIN_CARD_INSET * 2.0) * (percent / 100.0).clamp(0.0, 1.0);
+                nodes.push(SceneNode::Rect {
+                    x: cx + ADMIN_CARD_INSET,
+                    y: track_y,
+                    width: fill,
+                    height: 4.0,
+                    color_rgba: COLOR_PRIMARY,
+                    z_index: z(4),
+                });
+            }
+            if let Some(badge) = &metric.badge {
+                let badge_w = self.measure_width(badge) + 20.0;
+                nodes.push(rounded(
+                    cx + ADMIN_CARD_INSET,
+                    cy + ADMIN_CARD_INSET + 104.0,
+                    badge_w,
+                    20.0,
+                    10.0,
+                    COLOR_BUBBLE_USER,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z(3),
+                ));
+                nodes.push(text_node(
+                    badge,
+                    cx + ADMIN_CARD_INSET + 10.0,
+                    cy + ADMIN_CARD_INSET + 108.0,
+                    12.0,
+                    COLOR_PRIMARY,
+                    z(4),
+                    None,
+                ));
+            }
+            if let Some(detail) = &metric.detail {
+                nodes.push(text_node(
+                    detail,
+                    cx + ADMIN_CARD_INSET,
+                    cy + ADMIN_CARD_INSET + 136.0,
+                    13.0,
+                    COLOR_MUTED,
+                    z(3),
+                    Some(cw - ADMIN_CARD_INSET * 2.0),
+                ));
+            }
+            if metric.show_contact_link {
+                nodes.push(text_node(
+                    "Contact Nomic",
+                    cx + ADMIN_CARD_INSET,
+                    cy + ADMIN_CARD_INSET + 156.0,
+                    13.0,
+                    COLOR_PRIMARY,
+                    z(3),
+                    None,
+                ));
+            }
+        }
+        // The active-users card.
+        let (gx, gy, gw, gh) = layout.chart_card;
+        nodes.push(rounded(
+            gx,
+            gy,
+            gw,
+            gh,
+            8.0,
+            COLOR_WHITE,
+            COLOR_BORDER,
+            1.0,
+            z(2),
+        ));
+        nodes.push(text_node(
+            "Active users",
+            gx + ADMIN_CARD_INSET,
+            gy + ADMIN_CARD_INSET,
+            18.0,
+            COLOR_TEXT,
+            z(3),
+            None,
+        ));
+        nodes.push(text_node(
+            "?",
+            gx + ADMIN_CARD_INSET + 110.0,
+            gy + ADMIN_CARD_INSET + 2.0,
+            13.0,
+            COLOR_MUTED,
+            z(3),
+            None,
+        ));
+        if let Some((period, _, _, _)) = data
+            .users_totals
+            .filter(|(period, _, _, _)| period.is_some())
+        {
+            let period = period.expect("filtered to Some");
+            nodes.push(text_node(
+                &format!("{}", period as u64),
+                gx + ADMIN_CARD_INSET,
+                gy + ADMIN_CARD_INSET + 32.0,
+                24.0,
+                COLOR_TEXT,
+                z(3),
+                None,
+            ));
+        }
+        let (px, py, pw, ph) = layout.chart_plot;
+        let has_series = !layout.chart_points.is_empty();
+        if has_series {
+            // The y grid (React's gridY): one line per y tick.
+            for (_, _, ty) in &layout.chart_y_labels {
+                nodes.push(SceneNode::Rect {
+                    x: px + ADMIN_CHART_MARGIN_LEFT,
+                    y: ty + 6.0,
+                    width: pw - ADMIN_CHART_MARGIN_LEFT - ADMIN_CHART_MARGIN_RIGHT,
+                    height: 1.0,
+                    color_rgba: COLOR_BORDER,
+                    z_index: z(3),
+                });
+            }
+            // The series: the point markers connected by dotted segments
+            // (the path-node interim).
+            for (index, (x, y)) in layout.chart_points.iter().enumerate() {
+                if index > 0 {
+                    let (lx, ly) = layout.chart_points[index - 1];
+                    let steps = ((x - lx).abs() / 8.0).ceil().max(1.0);
+                    for step in 1..steps as usize {
+                        let t = step as f64 / steps;
+                        nodes.push(SceneNode::Circle {
+                            cx: lx + (x - lx) * t,
+                            cy: ly + (y - ly) * t,
+                            radius: 1.5,
+                            fill_rgba: COLOR_PRIMARY,
+                            stroke_rgba: Rgba::TRANSPARENT,
+                            stroke_width: 0.0,
+                            stroke_align: StrokeAlign::Inside,
+                            z_index: z(4),
+                        });
+                    }
+                }
+                nodes.push(SceneNode::Circle {
+                    cx: *x,
+                    cy: *y,
+                    radius: 3.0,
+                    fill_rgba: COLOR_PRIMARY,
+                    stroke_rgba: Rgba::TRANSPARENT,
+                    stroke_width: 0.0,
+                    stroke_align: StrokeAlign::Inside,
+                    z_index: z(5),
+                });
+            }
+            for (label, x, y) in &layout.chart_x_labels {
+                nodes.push(text_node(label, *x, *y, 12.0, COLOR_MUTED, z(3), None));
+            }
+            for (label, x, y) in &layout.chart_y_labels {
+                nodes.push(text_node(label, *x, *y, 12.0, COLOR_MUTED, z(3), None));
+            }
+            // The footer: the window totals + the export intents' zones.
+            let footer_y = py + ph + 20.0;
+            nodes.push(SceneNode::Rect {
+                x: px,
+                y: footer_y,
+                width: pw,
+                height: 1.0,
+                color_rgba: COLOR_BORDER,
+                z_index: z(3),
+            });
+            let windows = [
+                ("Last 24h", data.users_totals.and_then(|(_, a, _, _)| a)),
+                ("Last 7d", data.users_totals.and_then(|(_, _, b, _)| b)),
+                ("Last 30d", data.users_totals.and_then(|(_, _, _, c)| c)),
+            ];
+            for (slot, (label, value)) in windows.iter().enumerate() {
+                let wx = px + (slot as f64) * 120.0;
+                nodes.push(text_node(
+                    label,
+                    wx,
+                    footer_y + 16.0,
+                    13.0,
+                    COLOR_MUTED,
+                    z(3),
+                    None,
+                ));
+                nodes.push(text_node(
+                    &value
+                        .map(|v| format!("{}", v as u64))
+                        .unwrap_or_else(|| "-".to_string()),
+                    wx,
+                    footer_y + 38.0,
+                    18.0,
+                    COLOR_TEXT,
+                    z(3),
+                    None,
+                ));
+            }
+            nodes.push(rounded(
+                pw + px - 108.0,
+                footer_y + 16.0,
+                48.0,
+                28.0,
+                6.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z(3),
+            ));
+            nodes.push(text_node(
+                "CSV",
+                pw + px - 98.0,
+                footer_y + 23.0,
+                11.0,
+                COLOR_MUTED,
+                z(4),
+                None,
+            ));
+            nodes.push(rounded(
+                pw + px - 56.0,
+                footer_y + 16.0,
+                48.0,
+                28.0,
+                6.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                z(3),
+            ));
+            nodes.push(text_node(
+                "JSON",
+                pw + px - 46.0,
+                footer_y + 23.0,
+                11.0,
+                COLOR_MUTED,
+                z(4),
+                None,
+            ));
+        } else {
+            // React's empty variant.
+            nodes.push(text_node(
+                "No activity data for this period",
+                px,
+                py + 24.0,
+                13.0,
+                COLOR_MUTED,
+                z(3),
+                None,
+            ));
+        }
+        let _ = gh;
+        nodes
+    }
+
+    /// The admin surface's tap dispatch: the nav rows, the banner's
+    /// Review/dismiss, the setup steps' expanders, the analytics
+    /// collapsible, and the export zones. Unbuilt pages publish their nav
+    /// intent and keep the surface (the projects row-tap precedent).
+    fn dispatch_admin_tap(
+        &mut self,
+        x: f64,
+        y: f64,
+        _is_double: bool,
+        _modifiers: Option<TapModifiers>,
+    ) -> Option<TapOutcome> {
+        if !self.admin_screen || self.spec.name != "desktop" {
+            return None;
+        }
+        let layout = self.admin_layout();
+        // The nav rows route first (the band owns its column).
+        for row in &layout.nav_rows {
+            let (rx, ry, rw, rh) = row.rect;
+            if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
+                if row.caret && x >= ADMIN_NAV_RIGHT - 28.0 {
+                    // The collapsible's caret zone toggles the sub-items.
+                    self.admin_analytics_open = !self.admin_analytics_open;
+                    self.last_action = if self.admin_analytics_open {
+                        "admin-analytics-open".to_string()
+                    } else {
+                        "admin-analytics-close".to_string()
+                    };
+                    return Some(self.outcome(1));
+                }
+                if row.slug == "overview" {
+                    self.admin_nav = Some("overview".to_string());
+                    self.last_action = "admin-nav:overview".to_string();
+                    return Some(self.outcome(1));
+                }
+                self.last_action = format!("admin-nav-intent:{}", row.slug);
+                return Some(self.outcome(1));
+            }
+        }
+        // The banner's zones.
+        if let Some((bx, by, bw, bh)) = layout.banner {
+            if x >= bx && x <= bx + bw && y >= by && y <= by + bh {
+                let (rx, ry, rw, rh) = ADMIN_BANNER_REVIEW;
+                if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
+                    self.last_action = "admin-nav-intent:action-requests".to_string();
+                    return Some(self.outcome(1));
+                }
+                let (dx, dy, dw, dh) = ADMIN_BANNER_DISMISS;
+                if x >= dx && x <= dx + dw && y >= dy && y <= dy + dh {
+                    self.admin_banner_dismissed = true;
+                    self.last_action = "admin-banner-dismiss".to_string();
+                    return Some(self.outcome(1));
+                }
+            }
+        }
+        // The setup steps' expanders (React's selectedId toggle).
+        for step in &layout.steps {
+            let (sx, sy, sw, sh) = step.row;
+            if x >= sx && x <= sx + sw && y >= sy && y <= sy + sh {
+                if self.admin_selected_step.as_deref() == Some(step.id.as_str()) {
+                    self.admin_selected_step = None;
+                    self.last_action = "admin-setup-step-collapse".to_string();
+                } else {
+                    self.admin_selected_step = Some(step.id.clone());
+                    self.last_action = format!("admin-setup-step:{}", step.id);
+                    // React's panel buttons ride the expansion; the
+                    // actions' intents publish on their own zones.
+                }
+                return Some(self.outcome(1));
+            }
+            if let Some((px, py, pw, ph)) = step.panel {
+                if x >= px && x <= px + pw && y >= py && y <= py + ph {
+                    // The panel's action buttons publish their intents
+                    // (React navigates; the destinations land with their
+                    // pages' slices); the Guide link publishes the step's
+                    // guide href (React's external link).
+                    let step_data = self
+                        .admin_data
+                        .as_ref()
+                        .and_then(|data| data.steps.iter().find(|s| s.id == step.id).cloned());
+                    if let Some(step_data) = step_data.as_ref() {
+                        for (intent, label) in &step_data.actions {
+                            let w = self.measure_width(label) + 32.0;
+                            if x >= px && x <= px + w {
+                                self.last_action = format!("admin-setup-intent:{intent}");
+                                return Some(self.outcome(1));
+                            }
+                        }
+                    }
+                    self.last_action = format!(
+                        "admin-guide-intent:{}",
+                        step_data
+                            .as_ref()
+                            .and_then(|data| data.guide_href.as_deref())
+                            .unwrap_or("")
+                    );
+                    return Some(self.outcome(1));
+                }
+            }
+        }
+        // The chart's export zones (the downloads ride a later lane; the
+        // intents publish today).
+        if !layout.chart_points.is_empty() {
+            let (px, py, pw, ph) = layout.chart_plot;
+            let footer_y = py + ph + 20.0;
+            if y >= footer_y && y <= footer_y + 48.0 {
+                if x >= pw + px - 108.0 && x <= pw + px - 60.0 {
+                    self.last_action = "admin-export-csv".to_string();
+                    return Some(self.outcome(1));
+                }
+                if x >= pw + px - 56.0 && x <= pw + px - 8.0 {
+                    self.last_action = "admin-export-json".to_string();
+                    return Some(self.outcome(1));
+                }
+            }
+        }
+        None
+    }
+}
+
+const ADMIN_COLOR_WARNING: Rgba = Rgba(176, 128, 32, 255);
 
 // ── Global-search parity: the /search page's paint ──────────────────────────
 impl AppInteractions {
@@ -20866,6 +22284,178 @@ impl WorkflowRow {
         self.is_organization_wide || !self.placements.is_empty() || self.hidden_placement_count > 0
     }
 }
+/// Parse the scanned admin Overview page data (the invoker's
+/// extractAdminOverviewPageData shape): the setup steps, the usage
+/// metrics, the active-users chart block, the pending-requests banner
+/// count, and the nav gates. Tolerant per row (a malformed step or
+/// metric skips); the envelope itself must be an object.
+fn parse_admin_overview_data(json: &str) -> Result<AdminOverviewData, String> {
+    let value: Value =
+        serde_json::from_str(json).map_err(|err| format!("invalid admin envelope: {err}"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "admin page data is not an object".to_string())?;
+    let mut data = AdminOverviewData::default();
+    if let Some(steps) = object.get("steps").and_then(Value::as_array) {
+        for step in steps {
+            let Some(id) = step.get("id").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if id.is_empty() {
+                continue;
+            }
+            let Some(title) = step.get("title").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if title.is_empty() {
+                continue;
+            }
+            data.steps.push(AdminSetupStep {
+                id: id.to_string(),
+                title: title.to_string(),
+                description: step
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                guide_href: step
+                    .get("guideHref")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                done: step
+                    .get("status")
+                    .and_then(|status| status.get("done"))
+                    .and_then(Value::as_bool),
+                summary: step
+                    .get("status")
+                    .and_then(|status| status.get("summary"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                actions: step
+                    .get("actions")
+                    .and_then(Value::as_array)
+                    .map(|actions| {
+                        actions
+                            .iter()
+                            .filter_map(|action| {
+                                // The button's display label: a link
+                                // action's own label; an integration
+                                // action derives React's "Set up
+                                // {title}" from the slug (the shell
+                                // carries no IntegrationConfigs table —
+                                // the title-case derivation is the
+                                // documented interim).
+                                let slug = action
+                                    .get("slug")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .unwrap_or("");
+                                let label = action
+                                    .get("label")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty());
+                                let kind =
+                                    action.get("kind").and_then(Value::as_str).unwrap_or("link");
+                                let intent = if kind == "integration" {
+                                    slug.to_string()
+                                } else {
+                                    action
+                                        .get("href")
+                                        .and_then(Value::as_str)
+                                        .map(str::trim)
+                                        .unwrap_or("")
+                                        .to_string()
+                                };
+                                let display = match (label, slug.is_empty()) {
+                                    (Some(label), _) => label.to_string(),
+                                    (None, false) => {
+                                        let mut chars = slug.chars();
+                                        match chars.next() {
+                                            Some(first) => format!(
+                                                "Set up {}{}",
+                                                first.to_ascii_uppercase(),
+                                                chars.as_str()
+                                            ),
+                                            None => return None,
+                                        }
+                                    }
+                                    (None, true) => return None,
+                                };
+                                if intent.is_empty() {
+                                    return None;
+                                }
+                                Some((intent, display))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            });
+        }
+    }
+    if let Some(metrics) = object.get("metrics").and_then(Value::as_array) {
+        for metric in metrics {
+            let Some(label) = metric.get("label").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if label.is_empty() {
+                continue;
+            }
+            data.metrics.push(AdminUsageMetric {
+                label: label.to_string(),
+                used: metric.get("used").and_then(Value::as_f64).unwrap_or(0.0),
+                total: metric.get("total").and_then(Value::as_f64),
+                percent: metric.get("percent").and_then(Value::as_f64),
+                badge: metric
+                    .get("badge")
+                    .and_then(|badge| badge.get("label"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                detail: metric
+                    .get("detail")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                show_dollar_sign: metric
+                    .get("showDollarSign")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                show_contact_link: metric
+                    .get("showContactLink")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            });
+        }
+    }
+    if let Some(users) = object.get("users") {
+        if let Some(rows) = users.get("data").and_then(Value::as_array) {
+            data.users_data = rows
+                .iter()
+                .filter_map(|row| {
+                    let date = row.get("date").and_then(Value::as_str)?;
+                    let count = row.get("count").and_then(Value::as_f64)?;
+                    Some((date.trim().to_string(), count))
+                })
+                .collect();
+        }
+        if let Some(totals) = users.get("totals") {
+            data.users_totals = Some((
+                totals.get("period").and_then(Value::as_f64),
+                totals.get("last24h").and_then(Value::as_f64),
+                totals.get("last7d").and_then(Value::as_f64),
+                totals.get("last30d").and_then(Value::as_f64),
+            ));
+        }
+    }
+    data.banner_count = object.get("count").and_then(Value::as_u64);
+    if let Some(gates) = object.get("enabledGates").and_then(Value::as_array) {
+        data.enabled_gates = gates
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+    }
+    Ok(data)
+}
+
 /// Parse the scanned workflows-page array (a bare JSON array — the
 /// bridge already unwrapped the named `workflows` prop). Rows without
 /// an id or a name are skipped; a non-array envelope is rejected
