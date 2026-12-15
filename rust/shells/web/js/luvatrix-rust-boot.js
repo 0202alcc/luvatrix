@@ -209,6 +209,15 @@ async function main() {
         frame: frameName,
         canvas,
         getBaseJson: () => baseSceneJson,
+        onDriveDrop: (files) => {
+          // The dropped files ride the SAME upload lane the input change
+          // does (the drive area's drop target — React's DragDropWrapper's
+          // drop).
+          const dataBridge = globalThis.__luvatrixNomicDataBridge;
+          if (dataBridge?.driveUploadFiles) {
+            void dataBridge.driveUploadFiles(files);
+          }
+        },
         repaint: async (base, interactions) => {
           if (!runtime || !base) return;
           await present(interactions.compose(base));

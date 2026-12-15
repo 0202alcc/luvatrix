@@ -4,7 +4,7 @@
 // The ui_state literal is one flat json! object whose key chain grows
 // with the shell's published surface; serde_json's macro recurses per
 // key, so the crate carries the headroom explicitly.
-#![recursion_limit = "512"]
+#![recursion_limit = "1024"]
 //! The same `luvatrix-runtime` headless renderer that draws on Metal and
 //! lavapipe compiles for `wasm32-unknown-unknown` and renders inside the
 //! browser: scene v0 JSON in, RGBA frames out. The D6 fallback chain
