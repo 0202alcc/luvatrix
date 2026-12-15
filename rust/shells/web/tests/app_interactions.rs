@@ -17042,6 +17042,55 @@ fn the_annotations_menu_closes_on_escape_and_outside_taps() {
 }
 
 #[test]
+fn the_annotations_menu_clamps_inside_the_pane_on_the_phone() {
+    let mut m = mobile();
+    m.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    m.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    // A drawn markup puts the session over the exportable count gate.
+    assert!(m.pdf_tool_native("rectangle"));
+    assert!(m.pdf_markup_begin_native(120.0, 150.0));
+    assert!(m.pdf_markup_extend_native(260.0, 330.0));
+    assert!(m.pdf_markup_end_native());
+    let nodes = composed_nodes(&m.compose(representative_mobile_base()).expect("compose"));
+    let button = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-download-simple")
+        .expect("the download icon paints on the phone pane")
+        .clone();
+    let cx = button["x"].as_f64().unwrap() + button["width"].as_f64().unwrap() / 2.0;
+    let cy = button["y"].as_f64().unwrap() + button["height"].as_f64().unwrap() / 2.0;
+    assert_eq!(
+        m.tap(cx, cy).last_action(),
+        "pdf-download-menu-open",
+        "the phone trigger opens the menu over a markup"
+    );
+    // The align-end card collision-shifts into the pane (the React
+    // DropdownMenuContent's avoidCollisions default): the rows paint
+    // whole inside the frame, never spilling off the phone's left edge.
+    let nodes = composed_nodes(&m.compose(representative_mobile_base()).expect("compose"));
+    let with = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"].as_str() == Some("With annotations"))
+        .expect("the export row paints on the phone")
+        .clone();
+    let x = with["x"].as_f64().unwrap();
+    let w = with["box_width_px"]
+        .as_f64()
+        .or_else(|| with["width"].as_f64())
+        .unwrap_or(0.0);
+    assert!(
+        x >= 0.0,
+        "the menu card never spills off the pane's left edge (was {x})"
+    );
+    assert!(
+        x + w <= 390.0,
+        "the menu card stays inside the phone frame (x {x}, w {w})"
+    );
+}
+
+#[test]
 fn the_busy_download_absorbs_its_taps_and_paints_the_spinner() {
     let mut d = desktop();
     d.apply_file_info_native("f-1", &file_info_envelope())

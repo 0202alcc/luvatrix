@@ -9929,12 +9929,14 @@ impl AppInteractions {
     /// rows (With annotations / Without annotations).
     fn pdf_download_menu_box(&self, layout: &PdfLayout) -> (f64, f64, f64, f64) {
         let (bx, by, bw, bh) = layout.download;
-        (
-            bx + bw - PDF_MENU_W,
-            by + bh + 8.0,
-            PDF_MENU_W,
-            2.0 * PDF_MENU_ROW_H + 1.0,
-        )
+        // The align-end card collision-shifts into the pane (the React
+        // DropdownMenuContent's avoidCollisions default): the card keeps
+        // its right edge at the trigger's right until that would spill
+        // off a pane edge, then shifts the minimum back inside.
+        let x = (bx + bw - PDF_MENU_W)
+            .max(layout.panel.0)
+            .min(layout.panel.0 + layout.panel.2 - PDF_MENU_W);
+        (x, by + bh + 8.0, PDF_MENU_W, 2.0 * PDF_MENU_ROW_H + 1.0)
     }
 
     /// The Escape path's core: the shortcuts dialog first, then the
