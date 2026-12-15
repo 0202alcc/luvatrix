@@ -15536,3 +15536,107 @@ fn home_and_new_chat_leave_the_dev_screen() {
         "the mobile new chat returns to the chat surface"
     );
 }
+
+// ── Developer parity: the /dev landing's data layer ─────────────────────────
+// The landing's scanned state rides the bridge's getDevPageData() (the
+// page's own server-rendered render: inline stats, no named prop, no
+// action, no API route). The scan fails closed: a field the scan could
+// not read structurally publishes null (a visible gap), never a guessed
+// zero; a real zero publishes zero.
+fn dev_page_envelope() -> String {
+    serde_json::json!({
+        "sandbox": true,
+        "counts": {
+            "folderCount": 41,
+            "mcpConnectionCount": 2,
+            "driveSyncCount": 0,
+            "indexFileRequestCount": 9,
+            "permissionSetCount": 4,
+            "workflowCount": 12,
+            "artifactCount": 0,
+            "tagCount": 3,
+            "projectCount": 7,
+            "integrationCount": 1,
+            "spendEventCount": 88,
+            "poolCount": 2
+        },
+        "build": {
+            "namespace": "acme-prod",
+            "buildSource": "Production Build",
+            "gitCommitSha": "a1b2c3d4e5f6",
+            "environment": "production"
+        }
+    })
+    .to_string()
+}
+
+#[test]
+fn the_dev_landing_scans_adopt_the_rendered_state() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(state(&mut d)["devPage"], Value::Null, "no page at rest");
+    let adopted = d
+        .apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    assert_eq!(adopted, 1, "a valid landing adopts");
+    let s = state(&mut d);
+    let page = &s["devPage"];
+    assert_eq!(page["sandbox"], true);
+    assert_eq!(page["counts"]["folderCount"], 41);
+    assert_eq!(page["counts"]["artifactCount"], 0, "a real zero stays zero");
+    assert_eq!(page["counts"]["tagCount"], 3);
+    assert_eq!(page["build"]["namespace"], "acme-prod");
+    assert_eq!(page["build"]["buildSource"], "Production Build");
+    assert_eq!(page["build"]["gitCommitSha"], "a1b2c3d4e5f6");
+    assert_eq!(page["build"]["environment"], "production");
+}
+
+#[test]
+fn the_dev_scan_fails_closed_on_unreadable_fields() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // A count the scan could not read publishes null — a visible gap,
+    // never a guessed zero (React renders a number there; the shell's
+    // gap tells the truth about the scan).
+    let envelope = serde_json::json!({
+        "sandbox": false,
+        "counts": {"folderCount": "not-a-number", "tagCount": 3},
+        "build": {"namespace": null}
+    })
+    .to_string();
+    d.apply_dev_page_data_native(&envelope)
+        .expect("the landing still adopts");
+    let s = state(&mut d);
+    assert_eq!(s["devPage"]["counts"]["folderCount"], Value::Null);
+    assert_eq!(s["devPage"]["counts"]["tagCount"], 3);
+    assert_eq!(s["devPage"]["build"]["namespace"], Value::Null);
+    assert_eq!(s["devPage"]["sandbox"], false);
+}
+
+#[test]
+fn the_dev_scan_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.apply_dev_page_data_native("[]").is_err());
+    assert!(d.apply_dev_page_data_native("\"page\"").is_err());
+    assert!(d.apply_dev_page_data_native("not json").is_err());
+    assert_eq!(
+        state(&mut d)["devPage"],
+        Value::Null,
+        "a rejected envelope adopts nothing"
+    );
+}
+
+#[test]
+fn the_dev_landing_leaves_the_at_rest_frame_untouched() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let before = d.compose(representative_desktop_base()).expect("composes");
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let after = d.compose(representative_desktop_base()).expect("composes");
+    assert_eq!(
+        before, after,
+        "the scanned landing never touches the at-rest frame while the screen is closed"
+    );
+}

@@ -1405,6 +1405,12 @@ pub struct AppInteractions {
     /// whole frame (the paint follows). Home and a new session return to
     /// the chat surface.
     dev_screen: bool,
+    /// The scanned /dev landing state (the bridge's getDevPageData()
+    /// output): the sandbox gate, the twelve rendered counts (None = the
+    /// scan read nothing — a visible gap, never a guessed zero), and the
+    /// build info strings. The screen's loading shape (React's own
+    /// Suspense skeleton) paints until this lands.
+    dev_page: Option<DevPageData>,
     // ── Global-search parity: the /search results page (the drive-search
     // submit intent's consumer; React is the spec) ───────────────────────────
     /// The screen flag: the /search results page owns the main column the
@@ -4300,6 +4306,50 @@ impl AppInteractions {
             } else {
                 "chat"
             },
+            // Developer parity: the scanned /dev landing state (the
+            // cards' counts, the sandbox gate, the build info) — null
+            // until a scan lands (the screen's loading shape paints
+            // React's own Suspense skeleton until then).
+            "devPage": match &self.dev_page {
+                Some(page) => {
+                    let count = |value: Option<f64>| match value {
+                        // A prisma count renders as an integer; keep the
+                        // published number integral so consumers read 41,
+                        // never 41.0 (a fractional count keeps its fraction).
+                        Some(number) if number.fract() == 0.0 => json!(number as u64),
+                        Some(number) => json!(number),
+                        None => Value::Null,
+                    };
+                    let text = |value: &Option<String>| match value {
+                        Some(text) => Value::from(text.clone()),
+                        None => Value::Null,
+                    };
+                    json!({
+                        "sandbox": page.sandbox,
+                        "counts": {
+                            "folderCount": count(page.counts.folder_count),
+                            "mcpConnectionCount": count(page.counts.mcp_connection_count),
+                            "driveSyncCount": count(page.counts.drive_sync_count),
+                            "indexFileRequestCount": count(page.counts.index_file_request_count),
+                            "permissionSetCount": count(page.counts.permission_set_count),
+                            "workflowCount": count(page.counts.workflow_count),
+                            "artifactCount": count(page.counts.artifact_count),
+                            "tagCount": count(page.counts.tag_count),
+                            "projectCount": count(page.counts.project_count),
+                            "integrationCount": count(page.counts.integration_count),
+                            "spendEventCount": count(page.counts.spend_event_count),
+                            "poolCount": count(page.counts.pool_count),
+                        },
+                        "build": {
+                            "namespace": text(&page.build.namespace),
+                            "buildSource": text(&page.build.build_source),
+                            "gitCommitSha": text(&page.build.git_commit_sha),
+                            "environment": text(&page.build.environment),
+                        },
+                    })
+                }
+                None => Value::Null,
+            },
             "driveNav": match &self.drive_nav {
                 Some(nav) => {
                     let mut json = json!({ "seq": nav.seq });
@@ -5464,6 +5514,19 @@ impl AppInteractions {
             .map_err(|err| JsValue::from_str(&err))
     }
 
+    /// Adopt the /dev tools landing's scanned state from the bridge's
+    /// `getDevPageData()` output (the page's own server-rendered render).
+    /// Returns 1 when the landing adopts. The scan fails closed: a field
+    /// the scan could not read structurally publishes null — a visible
+    /// gap, never a guessed zero (a real zero publishes zero).
+    pub fn apply_dev_page_data(
+        &mut self,
+        page_json: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_dev_page_data_core(&page_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
     /// Replace the archived list from the bridge's
     /// `listArchivedWorkflows()` output (the same bare array the page
     /// scan produces). Returns the number of rows adopted; an empty
@@ -5904,6 +5967,7 @@ impl AppInteractions {
             share_dialog: None,
             self_serve: false,
             dev_screen: false,
+            dev_page: None,
             search_screen: false,
             search_query: String::new(),
             search_bar_open: false,
@@ -6174,6 +6238,15 @@ impl AppInteractions {
         now_ms: f64,
     ) -> Result<u32, String> {
         self.apply_workflows_page_data_core(workflows_json, now_ms)
+    }
+
+    /// The dev-landing parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_dev_page_data_native(
+        &mut self,
+        page_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_dev_page_data_core(page_json)
     }
 }
 // ── internal: state machine ─────────────────────────────────────────────────
@@ -10417,6 +10490,16 @@ impl AppInteractions {
             }
         }
         Ok(count)
+    }
+
+    /// The portable core behind `apply_dev_page_data` (String errors).
+    /// The landing's scanned state replaces the shell's wholesale (the
+    /// page render is the truth); the screen opens only through its own
+    /// navigation, the data fills it.
+    fn apply_dev_page_data_core(&mut self, page_json: &str) -> Result<u32, String> {
+        let parsed = parse_dev_page_data(page_json)?;
+        self.dev_page = Some(parsed);
+        Ok(1)
     }
 
     /// The portable core behind `apply_archived_workflows_page_data`
@@ -20914,9 +20997,116 @@ struct ParsedWorkflow {
     last_activity_at: Option<String>,
     project_id: Option<String>,
 }
-/// The stored workflows row (the paint layer derives the display
-/// stamp — the relative last-activity label — without touching the
-/// parser).
+// ── Developer parity: the /dev landing's scanned state ──────────────────────
+/// The fields the React landing renders (dev/(tools)/page.tsx): the
+/// sandbox gate, the twelve count-backed cards' counts, and the build
+/// info strings. A field the scan could not read structurally stays None
+/// (the shell paints a visible gap — never a guessed zero; a real zero
+/// publishes zero).
+struct DevPageData {
+    sandbox: bool,
+    counts: DevCounts,
+    build: DevBuildInfo,
+}
+
+struct DevCounts {
+    folder_count: Option<f64>,
+    mcp_connection_count: Option<f64>,
+    drive_sync_count: Option<f64>,
+    index_file_request_count: Option<f64>,
+    permission_set_count: Option<f64>,
+    workflow_count: Option<f64>,
+    artifact_count: Option<f64>,
+    tag_count: Option<f64>,
+    project_count: Option<f64>,
+    integration_count: Option<f64>,
+    spend_event_count: Option<f64>,
+    pool_count: Option<f64>,
+}
+
+struct DevBuildInfo {
+    namespace: Option<String>,
+    build_source: Option<String>,
+    git_commit_sha: Option<String>,
+    environment: Option<String>,
+}
+
+/// Parse the bridge's getDevPageData() output. The envelope must be an
+/// object (the extractor's contract); unknown keys ignore (React may add
+/// stats), a count that is neither a number nor a numeric string reads
+/// None, a build field that is not a string reads None.
+fn parse_dev_page_data(page_json: &str) -> Result<DevPageData, String> {
+    let value: Value =
+        serde_json::from_str(page_json).map_err(|err| format!("malformed dev page: {err}"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "malformed dev page: not an object".to_string())?;
+    let mut counts = DevCounts {
+        folder_count: None,
+        mcp_connection_count: None,
+        drive_sync_count: None,
+        index_file_request_count: None,
+        permission_set_count: None,
+        workflow_count: None,
+        artifact_count: None,
+        tag_count: None,
+        project_count: None,
+        integration_count: None,
+        spend_event_count: None,
+        pool_count: None,
+    };
+    if let Some(counts_value) = object.get("counts") {
+        if let Some(counts_object) = counts_value.as_object() {
+            let read = |key: &str| -> Option<f64> {
+                match counts_object.get(key) {
+                    Some(Value::Number(number)) => number.as_f64(),
+                    Some(Value::String(text)) => text.parse::<f64>().ok(),
+                    _ => None,
+                }
+            };
+            counts.folder_count = read("folderCount");
+            counts.mcp_connection_count = read("mcpConnectionCount");
+            counts.drive_sync_count = read("driveSyncCount");
+            counts.index_file_request_count = read("indexFileRequestCount");
+            counts.permission_set_count = read("permissionSetCount");
+            counts.workflow_count = read("workflowCount");
+            counts.artifact_count = read("artifactCount");
+            counts.tag_count = read("tagCount");
+            counts.project_count = read("projectCount");
+            counts.integration_count = read("integrationCount");
+            counts.spend_event_count = read("spendEventCount");
+            counts.pool_count = read("poolCount");
+        }
+    }
+    let build = match object.get("build") {
+        Some(build_value) => {
+            let read = |key: &str| -> Option<String> {
+                build_value
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            };
+            DevBuildInfo {
+                namespace: read("namespace"),
+                build_source: read("buildSource"),
+                git_commit_sha: read("gitCommitSha"),
+                environment: read("environment"),
+            }
+        }
+        None => DevBuildInfo {
+            namespace: None,
+            build_source: None,
+            git_commit_sha: None,
+            environment: None,
+        },
+    };
+    Ok(DevPageData {
+        sandbox: object.get("sandbox").and_then(Value::as_bool).unwrap_or(false),
+        counts,
+        build,
+    })
+}
+
 #[derive(Clone)]
 struct WorkflowRow {
     id: String,
