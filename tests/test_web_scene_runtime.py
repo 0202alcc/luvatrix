@@ -1740,3 +1740,117 @@ def test_app_interactions_glue_forwards_the_search_arrows():
     assert re.search(
         r"move_drive_search_cursor", glue
     ), "the arrows dial the search cursor mover"
+
+def test_data_bridge_carries_the_projects_page_scan_lane():
+    """Projects slice 1: the data bridge exposes the scanned projects-list
+    lane — a thin caller over the invoker's getProjectsPageData (the
+    /projects page's server-rendered `projects` prop; no list action
+    exists), feeding the wasm state's apply_projects_page_data, and
+    refetching whenever the shell enters the projects screen;
+    soft-degrading when the invoker is absent (grep gate over the shipped
+    source; the behavioral contracts live in the bridge's own wire tests
+    and the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "getProjectsPageData" in bridge
+    ), "the list lane dials the invoker's page scan"
+    assert (
+        "apply_projects_page_data" in bridge
+    ), "scanned rows feed the wasm state"
+    assert (
+        "export async function fetchProjects" in bridge
+    ), "the lane is exported"
+    # The soft-degradation contract: a missing invoker skips, it never throws.
+    assert re.search(
+        r"if\s*\(!actions\?\.getProjectsPageData\b", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+    # The screen-entry observer: entering the projects screen refetches the
+    # list (the fresh truth, like the list-watch's reseed).
+    assert re.search(
+        r'screen\s*===\s*"projects"[\s\S]{0,400}?fetchProjects', bridge
+    ), "entering the projects screen drives the list fetch"
+
+
+def test_data_bridge_carries_the_project_detail_lane():
+    """Projects slice 1: the detail lane — a tapped project row fetches
+    its detail through the invoker's getProjectSessions and feeds the
+    wasm state's apply_project_detail (the detail screen opens when the
+    data lands); soft-degrading when the invoker is absent (grep gate
+    over the shipped source; the behavioral contracts live in the
+    bridge's own wire tests and the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "getProjectSessions" in bridge
+    ), "the detail lane dials the invoker"
+    assert (
+        "apply_project_detail" in bridge
+    ), "the detail feeds the wasm state"
+    assert (
+        "export async function fetchProjectDetail" in bridge
+    ), "the detail lane is exported"
+    # The observer wiring: the tapped project row triggers the fetch.
+    assert re.search(
+        r'project-row[\s\S]{0,400}?fetchProjectDetail', bridge
+    ), "the tapped project row drives the detail fetch"
+
+
+def test_data_bridge_carries_the_project_create_lane():
+    """Projects slice 1: the create lane — the one-shot
+    projectCreateCommitted name invokes the already-bridged createProject
+    and refetches the list so the new project paints; soft-degrading when
+    the invoker is absent (grep gate over the shipped source; the
+    capture's commit/cancel contracts live in the wasm state's rust
+    tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "projectCreateCommitted" in bridge
+    ), "the one-shot commit observable is observed"
+    assert "createProject" in bridge, "the committed name creates the project"
+    assert re.search(
+        r"createProject\(\{[\s\S]{0,200}?name:", bridge
+    ), "the committed name rides the React create action's payload"
+    assert re.search(
+        r"createProject[\s\S]{0,400}?fetchProjects", bridge
+    ), "the list refetches so the new project paints"
+
+
+def test_data_bridge_opens_a_project_session_from_the_detail():
+    """Projects slice 2: the detail's session rows open their session
+    through the bridge's existing open-session flow (the same
+    get_conversation + watch lane the sidebar rows ride) — the wasm
+    state's selectedProjectSessionId is the affordance; soft-degrading
+    like every lane (grep gate over the shipped source; the selection's
+    contracts live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "selectedProjectSessionId" in bridge
+    ), "the session selection is the affordance the bridge observes"
+    assert re.search(
+        r"selectedProjectSessionId[\s\S]{0,400}?openSession\(", bridge
+    ), "the tapped session row rides the bridge's open-session flow"
+
+
+def test_data_bridge_redirects_the_created_project_to_its_detail():
+    """Projects slice 5: React's create wizard redirects to the new
+    project's page — the bridge's create lane follows with the fresh
+    list (the region label's source of truth), opens the created
+    project's detail by id, and fetches its sessions; a create without
+    an id still refetches the list (grep gate over the shipped source;
+    the open-by-id contract lives in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"createProject[\s\S]{0,600}?open_project_detail", bridge
+    ), "the create lane opens the created project by id"
+    assert re.search(
+        r"open_project_detail[\s\S]{0,300}?fetchProjectDetail", bridge
+    ), "the opened detail fetches its sessions"

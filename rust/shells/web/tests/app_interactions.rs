@@ -8388,3 +8388,1497 @@ fn the_target_folders_own_integration_scopes_the_submit() {
         "the target folder's integration id scopes the submit (React's OR rule)"
     );
 }
+
+// ── Projects slice 1: the scanned projects data layer ───────────────────────
+// The bridge's getProjectsPageData() output rides into the wasm state as a
+// JSON array — the same normalization the /projects flight scan produces
+// ({id, name, description, projectNumber, createdAt, updatedAt, imageUrl,
+// integration, members}); the compact compiled row renders the React table's
+// NAME and LAST-UPDATED columns, and the rest publishes for the detail
+// surface.
+
+fn projects_page_data() -> String {
+    r#"[
+        {"id": "p-1", "name": "Reservoir retrofit",
+         "description": "Dam retrofit scope documents",
+         "projectNumber": "1042",
+         "createdAt": "2026-11-02T10:00:00.000Z",
+         "updatedAt": "2026-12-14T03:14:00.000Z",
+         "imageUrl": null,
+         "integration": null,
+         "members": [
+            {"id": "u-1", "name": "Alec", "email": "alec@nomic.ai", "image": null,
+             "permission": "ADMIN"}
+         ]},
+        {"id": "p-2", "name": "Seismic survey 2026",
+         "description": null,
+         "projectNumber": null,
+         "createdAt": "2026-12-10T09:00:00.000Z",
+         "updatedAt": "2026-12-13T21:00:00.000Z",
+         "imageUrl": null,
+         "integration": "autodesk",
+         "members": []}
+    ]"#
+    .to_string()
+}
+
+#[test]
+fn projects_page_data_adopts_the_scanned_rows() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the scanned array adopts");
+    assert_eq!(adopted, 2);
+    let s = state(&mut d);
+    let projects = s["projects"]
+        .as_array()
+        .expect("the published projects array");
+    assert_eq!(projects.len(), 2, "every renderable row publishes");
+    assert_eq!(projects[0]["id"], "p-1");
+    assert_eq!(projects[0]["name"], "Reservoir retrofit");
+    assert_eq!(projects[0]["description"], "Dam retrofit scope documents");
+    assert_eq!(projects[0]["projectNumber"], "1042");
+    assert_eq!(projects[0]["integration"], Value::Null);
+    assert_eq!(projects[0]["updatedAt"], "2026-12-14T03:14:00.000Z");
+    assert_eq!(
+        projects[0]["memberCount"], 1,
+        "the member stack publishes as a count, not a payload"
+    );
+    assert_eq!(projects[1]["id"], "p-2");
+    assert_eq!(projects[1]["integration"], "autodesk");
+    assert_eq!(projects[1]["memberCount"], 0);
+    assert!(
+        projects[1]["description"].is_null(),
+        "a missing description stays absent, never an empty string"
+    );
+}
+
+#[test]
+fn projects_page_data_rides_the_relative_updated_stamp() {
+    // The compact row's stamp slot carries the React table's Last-updated
+    // column: the compiled relative-time stamp, computed from the scanned
+    // updatedAt (the sessions data layer's own rule).
+    let mut d = desktop();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    let s = state(&mut d);
+    let projects = s["projects"].as_array().unwrap();
+    assert_eq!(
+        projects[0]["updatedStamp"], "6m",
+        "03:14 against 03:20 reads 6m"
+    );
+    assert_eq!(
+        projects[1]["updatedStamp"], "6h",
+        "Dec 13 21:00 against Dec 14 03:20 reads 6h"
+    );
+}
+
+#[test]
+fn projects_page_data_skips_unrenderable_rows_and_keeps_the_rest() {
+    let mut d = desktop();
+    let json = r#"[
+        {"name": "No id", "updatedAt": "2026-12-13T21:00:00.000Z"},
+        {"id": "p-ok", "name": "Good row", "updatedAt": "2026-12-13T21:00:00.000Z"},
+        {"id": "", "name": "Blank id"},
+        {"id": "p-noname", "name": "  "},
+        {"id": "p-noupdate", "name": "No stamp"}
+    ]"#
+    .to_string();
+    let adopted = d
+        .apply_projects_page_data_native(&json, NOW_MS)
+        .expect("the array itself parses");
+    assert_eq!(
+        adopted, 2,
+        "a row without an id, a blank id, and a blank name never render"
+    );
+    let s = state(&mut d);
+    let projects = s["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 2);
+    assert_eq!(projects[0]["id"], "p-ok");
+    assert_eq!(
+        projects[1]["updatedStamp"], "",
+        "a row without updatedAt publishes an empty stamp"
+    );
+}
+
+#[test]
+fn projects_page_data_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    assert!(d
+        .apply_projects_page_data_native("{ not json", NOW_MS)
+        .is_err());
+    assert!(d
+        .apply_projects_page_data_native(r#"{"projects": []}"#, NOW_MS)
+        .is_err());
+    let s = state(&mut d);
+    assert!(
+        s["projects"].as_array().unwrap().is_empty(),
+        "a rejected envelope adopts nothing"
+    );
+}
+
+#[test]
+fn projects_page_data_adopting_an_empty_list_clears_the_rows() {
+    let mut d = desktop();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the first scan adopts");
+    let adopted = d
+        .apply_projects_page_data_native("[]", NOW_MS)
+        .expect("an empty scan is a valid scan");
+    assert_eq!(adopted, 0);
+    let s = state(&mut d);
+    assert!(
+        s["projects"].as_array().unwrap().is_empty(),
+        "the fresh scan is the new truth: a deleted project leaves the list"
+    );
+}
+
+#[test]
+fn projects_page_data_leaves_the_at_rest_frame_untouched() {
+    // Projects slice 1: adopting the scanned rows is a DATA-layer change —
+    // until the projects surface paints, the at-rest frame must stay
+    // byte-identical on both frames (the same invariant the sessions and
+    // tags data layers pin).
+    for frame in ["mobile", "desktop"] {
+        let mut ix = AppInteractions::new_native(frame).expect("frame builds");
+        register_test_font(&mut ix);
+        let base = if frame == "mobile" {
+            mapped_mobile_base()
+        } else {
+            mapped_desktop_base()
+        };
+        let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+            .as_array()
+            .unwrap()
+            .clone();
+        ix.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+            .expect("the scanned rows adopt");
+        let composed_frame = ix.compose(base.clone()).expect("compose at rest");
+        let after = composed_nodes(&composed_frame);
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "{frame}: no overlays and no surgery at rest with projects data present"
+        );
+        assert_eq!(ix.overlay_nodes_json(), "[]");
+        for (composed, base) in after.iter().zip(before.iter()) {
+            assert_eq!(
+                &canonical_node(composed),
+                &canonical_node(base),
+                "{frame}: every at-rest node is the base node unchanged"
+            );
+        }
+    }
+}
+
+// ── Projects slice 1: the projects screen navigation ────────────────────────
+// React's Projects surface is a first-class destination (the sidebar nav's
+// Projects item → /projects); in the one-app shell the same destination hangs
+// off the home-pill destinations menu's existing Projects option (both
+// frames), the shell's Home returns from it, and a new session navigates back
+// into the chat. The screen is state first: the published ui_state carries
+// `screen` ("chat" | "projects"), the rows ride the data layer, the paint
+// follows.
+
+/// Dispatch one home-pill menu option tap by label (the tags slice's own
+/// helper keeps its name; this one stays projects-scoped).
+fn menu_tap(ix: &mut AppInteractions, control: &str, label: &str) -> String {
+    tap(ix, control);
+    let options = state(ix)["menuOptions"].as_array().unwrap().clone();
+    let option = options
+        .iter()
+        .find(|o| o["label"] == label)
+        .unwrap_or_else(|| panic!("the {label} option exists in the {control} menu"))
+        .clone();
+    ix.tap(
+        option["x"].as_f64().unwrap() + option["width"].as_f64().unwrap() / 2.0,
+        option["y"].as_f64().unwrap() + option["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+
+#[test]
+fn projects_slice_starts_on_the_chat_screen() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(state(&mut d)["screen"], "chat");
+    let mut m = mobile();
+    register_test_font(&mut m);
+    assert_eq!(state(&mut m)["screen"], "chat");
+}
+
+#[test]
+fn the_home_pill_reaches_the_projects_surface() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(
+        menu_tap(&mut d, "home-pill", "Projects"),
+        "menu-select:home-pill:Projects"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "projects",
+        "the Projects destination opens the projects screen"
+    );
+    // The screen carries the adopted rows with it.
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the scanned rows adopt");
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "projects");
+    assert_eq!(s["projects"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn the_projects_screen_is_reachable_on_mobile_too() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    menu_tap(&mut m, "home-pill", "Projects");
+    assert_eq!(
+        state(&mut m)["screen"],
+        "projects",
+        "the destination exists on both frames (state-only paint on mobile, like sessions)"
+    );
+}
+
+#[test]
+fn home_returns_from_the_projects_screen_to_the_chat() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    menu_tap(&mut d, "home-pill", "Projects");
+    assert_eq!(state(&mut d)["screen"], "projects");
+    assert_eq!(
+        menu_tap(&mut d, "home-pill", "Home"),
+        "menu-select:home-pill:Home"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "the shell's Home is the way back"
+    );
+}
+
+#[test]
+fn a_new_session_leaves_the_projects_screen() {
+    // React parity: starting a new chat navigates back into the chat
+    // surface, wherever the viewer was.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    menu_tap(&mut d, "home-pill", "Projects");
+    assert_eq!(state(&mut d)["screen"], "projects");
+    assert_eq!(tap(&mut d, "new-session"), "select:new-session");
+    assert_eq!(state(&mut d)["screen"], "chat");
+}
+
+// ── Projects slice 1: the projects list paints through the compiled rows ────
+// The same compiled sidebar row donors the sessions and tags rows render
+// through carry the projects list: the region's label weaves "Projects", each
+// project paints its name in the title slot and its relative updated stamp in
+// the stamp slot (the React table's Name and Last-updated columns). Mobile
+// stays state-only (no compiled list region). Paint exists only while the
+// projects surface owns its region — the at-rest and chat frames are never
+// touched.
+
+#[test]
+fn the_projects_screen_paints_the_scanned_rows_through_the_compiled_rows() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().filter(|t| **t == "Projects").count() == 1,
+        "the region label reads Projects while the projects screen owns it: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Past sessions"),
+        "the sessions label yields with its rows: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Reservoir retrofit"),
+        "the scanned rows paint: {texts:?}"
+    );
+    assert!(texts.iter().any(|t| t == "Seismic survey 2026"));
+    // The stamp slots carry the relative updated stamps.
+    let stamps: Vec<&String> = texts.iter().filter(|t| *t == "6m" || *t == "6h").collect();
+    assert_eq!(
+        stamps.len(),
+        2,
+        "both rows paint their relative updated stamps: {texts:?}"
+    );
+
+    // Home restores the compiled region untouched.
+    menu_tap(&mut d, "home-pill", "Home");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Past sessions"),
+        "the compiled label returns with its rows: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Projects"),
+        "the projects paint leaves with its screen"
+    );
+}
+
+#[test]
+fn the_projects_screen_owns_nothing_without_data_or_off_desktop() {
+    // The region is owned only while the projects screen is open AND rows
+    // are loaded (desktop). An empty scan owns nothing; the chat frame
+    // keeps its sessions; mobile stays state-only.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let base = mapped_desktop_base();
+    let at_rest: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+
+    // Open with no data: the hero owns the main column (the React empty
+    // state shows immediately; the scan swaps it for rows when it lands)
+    // plus the pill's own tap-feedback ring.
+    menu_tap(&mut d, "home-pill", "Projects");
+    let nodes = composed(&mut d, &base);
+    // The welcome headline is REPLACED by the hero's headline (the same
+    // donor, the same weave the greeting rides): base - welcome + ring +
+    // hero headline + button + button label.
+    assert_eq!(
+        nodes.len(),
+        at_rest.len() - 1 + 4,
+        "the hero (headline + React's button) plus the pill's tap ring"
+    );
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t == "Seismic survey 2026"),
+        "no scanned project content paints without rows: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Past sessions"),
+        "the compiled label stands while the hero owns the main column"
+    );
+
+    // An empty scan adopts (a valid scan) — the hero stands.
+    d.apply_projects_page_data_native("[]", NOW_MS)
+        .expect("an empty scan is a valid scan");
+    let nodes = composed(&mut d, &base);
+    assert_eq!(nodes.len(), at_rest.len() - 1 + 4);
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Projects") && texts.iter().any(|t| t == "New project"),
+        "the hero paints over the empty scan: {texts:?}"
+    );
+    // The CTA is React's own button: a teal-500 fill (React's --primary,
+    // sRGB 105,154,137) under the white label — the visual-first rule.
+    let button = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "rounded_rect"
+                && n["color_rgba"]
+                    .as_array()
+                    .map(|c| c[..3] == [105, 154, 137])
+                    .unwrap_or(false)
+        })
+        .expect("the hero CTA paints React's primary fill");
+    assert_eq!(button["height"], 32.0, "the button is React's h-8");
+    assert_eq!(button["radius"], 8.0, "the button is React's rounded-md");
+
+    // The chat surface with rows loaded keeps the sessions paint.
+    d.apply_agent_list(v0_agent_list(), NOW_MS).expect("adopt");
+    menu_tap(&mut d, "home-pill", "Home");
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(
+        texts.iter().any(|t| t == "Draft the quarterly report"),
+        "the sessions rows render through the region on chat: {texts:?}"
+    );
+
+    // Mobile: the destination exists, the paint never does.
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut m, "home-pill", "Projects");
+    let mbase = mapped_mobile_base();
+    let before: Vec<Value> = serde_json::from_str::<Value>(&mbase).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let after = composed(&mut m, &mbase);
+    assert_eq!(
+        after.len(),
+        before.len() + 1,
+        "mobile stays state-only with projects data present (the pill's tap ring alone)"
+    );
+    assert_eq!(m.overlay_nodes_json().matches("rounded_rect").count(), 1);
+    let texts = node_texts(&after);
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "Reservoir retrofit" || *t == "Seismic survey 2026" || *t == "Projects"),
+        "no project content paints on the mobile compile: {texts:?}"
+    );
+}
+
+// ── Projects slice 1: the project row tap publishes its selection ───────────
+// The projects screen's rows answer taps the way the sessions rows do: the
+// tapped row publishes its selection (index + the project's id) — the
+// affordance the detail surface hangs off.
+
+#[test]
+fn a_project_row_tap_publishes_the_selected_project() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+
+    // The rows control's first row slot (the compiled region's geometry).
+    let rect = d
+        .control_rect("past-rows".to_string())
+        .expect("the rows control exists on desktop");
+    let (x, y, _w, _h) = (rect[0], rect[1], rect[2], rect[3]);
+    let outcome = d.tap(x + 40.0, y + 10.0);
+    assert_eq!(outcome.last_action(), "select-project-row:0");
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["project-row"], 0);
+    assert_eq!(
+        s["selectedProjectId"], "p-1",
+        "the selection carries the project's id, not just the slot"
+    );
+
+    // The second row selects its own project.
+    let row_pitch = 29.0;
+    let outcome = d.tap(x + 40.0, y + 10.0 + row_pitch);
+    assert_eq!(outcome.last_action(), "select-project-row:1");
+    assert_eq!(state(&mut d)["selectedProjectId"], "p-2");
+}
+
+#[test]
+fn a_project_row_tap_beyond_the_rows_is_dead() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    // Two rows loaded: the create affordance owns the third slot (the
+    // tags list's own idiom), so the fourth slot (and beyond) is dead.
+    // The control hit itself still reports executed=1 (the shell's
+    // re-present contract) — but it selects nothing and changes no action.
+    let before = state(&mut d)["lastAction"].clone();
+    let outcome = d.tap(rect[0] + 40.0, rect[1] + 10.0 + 3.0 * 29.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["lastAction"], before,
+        "a slot beyond the loaded rows does nothing"
+    );
+    assert!(s["selectedProjectId"].is_null());
+    let _ = outcome;
+}
+
+#[test]
+fn the_sessions_rows_stay_dead_while_the_projects_screen_owns_the_region() {
+    // The region's truth follows its owner: with the projects screen open
+    // the compiled region answers PROJECT taps, never session ones — a
+    // long-press opens no session row menu over projects rows.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS).expect("adopt");
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    let (x, y) = (rect[0] + 40.0, rect[1] + 10.0);
+    let outcome = d.row_menu(x, y);
+    assert_eq!(
+        outcome.executed(),
+        0,
+        "no session row menu over the projects region"
+    );
+    // And the tap itself selects the project, not the session.
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-project-row:0");
+    assert_eq!(state(&mut d)["selectedProjectId"], "p-1");
+}
+
+// ── Projects slice 1: the project detail data layer ─────────────────────────
+// The bridge's getProjectSessions(projectId) output ({allSessions, sessions} —
+// the project provider's own load) rides into the wasm state; the detail
+// screen opens when its data lands (the same data-driven transition the tag
+// detail rides). The painted rows come from allSessions when the shape
+// carries it (React's default tab when project sharing is enabled), else
+// sessions; each session paints its title (the React card's "Untitled
+// conversation" fallback) and its relative updated stamp.
+
+fn project_detail_data() -> String {
+    r#"{
+        "allSessions": [
+            {"id": "s-1", "title": "Dam instrument readings",
+             "createdAt": "2026-12-12T10:00:00.000Z",
+             "updatedAt": "2026-12-14T03:10:00.000Z",
+             "user": {"id": "u-1", "name": "Alec", "email": "alec@nomic.ai", "image": null}},
+            {"id": "s-2", "title": null,
+             "createdAt": "2026-12-13T10:00:00.000Z",
+             "updatedAt": "2026-12-14T02:00:00.000Z",
+             "user": {"id": "u-2", "name": "Andriy", "email": "andriy@nomic.ai", "image": null}}
+        ],
+        "sessions": [
+            {"id": "s-1", "title": "Dam instrument readings",
+             "createdAt": "2026-12-12T10:00:00.000Z",
+             "updatedAt": "2026-12-14T03:10:00.000Z",
+             "user": {"id": "u-1", "name": "Alec", "email": "alec@nomic.ai", "image": null}}
+        ]
+    }"#
+    .to_string()
+}
+
+#[test]
+fn project_detail_adopts_and_opens_the_detail_screen() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    assert_eq!(state(&mut d)["screen"], "projects");
+
+    let adopted = d
+        .apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("the detail adopts");
+    assert_eq!(adopted, 2, "the painted source's rows adopt");
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "project-detail",
+        "the detail screen opens when its data lands"
+    );
+    let detail = &s["projectDetail"];
+    assert_eq!(
+        detail["id"], "p-1",
+        "the detail carries the selected project"
+    );
+    let sessions = detail["sessions"].as_array().expect("the detail sessions");
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[0]["id"], "s-1");
+    assert_eq!(sessions[0]["title"], "Dam instrument readings");
+    assert_eq!(
+        sessions[1]["title"], "Untitled conversation",
+        "the React card's fallback carries untitled chats"
+    );
+    assert_eq!(sessions[0]["updatedStamp"], "10m");
+    assert_eq!(
+        sessions[1]["updatedStamp"], "1h",
+        "02:00 against 03:20 reads 1h"
+    );
+}
+
+#[test]
+fn project_detail_paints_from_all_sessions_when_the_shape_carries_it() {
+    // allSessions is the React default tab when project sharing is on; the
+    // sessions key stays the fallback for shapes without it.
+    let mut d = desktop();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("adopt");
+    let s = state(&mut d);
+    assert_eq!(
+        s["projectDetail"]["sessions"].as_array().unwrap().len(),
+        2,
+        "the all-sessions source (2 rows) paints, not the mine scope (1 row)"
+    );
+
+    let mine_only = r#"{"sessions": [{"id": "s-9", "title": "Only mine",
+        "updatedAt": "2026-12-14T03:00:00.000Z"}]}"#
+        .to_string();
+    let mut d2 = desktop();
+    d2.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d2, "home-pill", "Projects");
+    let rect = d2.control_rect("past-rows".to_string()).unwrap();
+    d2.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d2.apply_project_detail_native(&mine_only, NOW_MS)
+        .expect("adopt");
+    let s = state(&mut d2);
+    let sessions = s["projectDetail"]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["title"], "Only mine");
+}
+
+#[test]
+fn project_detail_skips_unrenderable_sessions_and_keeps_the_rest() {
+    let mut d = desktop();
+    let json = r#"{
+        "allSessions": [
+            {"title": "No id", "updatedAt": "2026-12-14T03:00:00.000Z"},
+            {"id": "s-ok", "title": "Good row", "updatedAt": "2026-12-14T03:00:00.000Z"},
+            {"id": "", "title": "Blank id"},
+            {"id": "s-nostamp", "title": "No stamp"}
+        ]
+    }"#
+    .to_string();
+    let adopted = d
+        .apply_project_detail_native(&json, NOW_MS)
+        .expect("the shape itself parses");
+    assert_eq!(
+        adopted, 2,
+        "a session without an id, and a blank id, never render"
+    );
+    let s = state(&mut d);
+    let sessions = s["projectDetail"]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[0]["id"], "s-ok");
+    assert_eq!(
+        sessions[1]["updatedStamp"], "",
+        "a session without updatedAt publishes an empty stamp"
+    );
+}
+
+#[test]
+fn project_detail_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    assert!(d.apply_project_detail_native("{ not json", NOW_MS).is_err());
+    assert!(
+        d.apply_project_detail_native(r#"{"allSessions": "nope"}"#, NOW_MS)
+            .is_err(),
+        "neither key an array rejects"
+    );
+    assert!(
+        d.apply_project_detail_native(r#"{}"#, NOW_MS).is_err(),
+        "neither key present rejects"
+    );
+    let s = state(&mut d);
+    assert!(
+        s["projectDetail"].is_null(),
+        "a rejected envelope adopts nothing"
+    );
+}
+
+#[test]
+fn a_fresh_list_scan_clears_a_stale_selection_and_detail() {
+    // The list is the truth: a fresh scan that drops the selected project
+    // clears the selection and closes the detail (the tags selection's own
+    // rule).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("the detail adopts");
+    assert_eq!(state(&mut d)["screen"], "project-detail");
+
+    // A fresh scan without p-1: the selection and the detail drop.
+    let fresh = r#"[{"id": "p-2", "name": "Seismic survey 2026",
+        "updatedAt": "2026-12-13T21:00:00.000Z"}]"#
+        .to_string();
+    d.apply_projects_page_data_native(&fresh, NOW_MS)
+        .expect("the fresh scan adopts");
+    let s = state(&mut d);
+    assert!(
+        s["selectedProjectId"].is_null(),
+        "the dropped project deselects"
+    );
+    assert!(s["projectDetail"].is_null(), "the detail closes with it");
+    assert_eq!(
+        s["screen"], "projects",
+        "the shell falls back to the projects list, not the chat"
+    );
+}
+
+#[test]
+fn home_leaves_the_detail_for_the_chat() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("adopt");
+    assert_eq!(state(&mut d)["screen"], "project-detail");
+    menu_tap(&mut d, "home-pill", "Home");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "Home is the way back to the chat surface from anywhere"
+    );
+}
+
+// ── Projects slice 1: the detail screen paints ───────────────────────────────
+// The region label weaves the project's own name (from the scanned list —
+// the same weave the greeting rides), and the project's sessions render
+// through the row donors (title in the title slot, the relative updated
+// stamp in the stamp slot — the React card's own fields). An empty project
+// paints React's empty-state copy in the region. Mobile stays state-only.
+
+fn open_project_detail() -> (AppInteractions, String) {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("the detail adopts");
+    (d, mapped_desktop_base())
+}
+
+#[test]
+fn the_project_detail_paints_the_project_and_its_sessions() {
+    let (mut d, base) = open_project_detail();
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(
+        texts.iter().filter(|t| **t == "Reservoir retrofit").count() == 1,
+        "the region label weaves the project's own name: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Past sessions"),
+        "the sessions label yields with its rows: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Dam instrument readings"),
+        "the project's sessions paint: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Untitled conversation"),
+        "untitled chats carry the React fallback: {texts:?}"
+    );
+    let stamps: Vec<&String> = texts.iter().filter(|t| *t == "10m" || *t == "1h").collect();
+    assert_eq!(
+        stamps.len(),
+        2,
+        "both sessions paint their stamps: {texts:?}"
+    );
+
+    // Home restores the compiled region untouched.
+    menu_tap(&mut d, "home-pill", "Home");
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(
+        texts.iter().any(|t| t == "Past sessions"),
+        "the compiled label returns: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Dam instrument readings"),
+        "the detail paint leaves with its screen"
+    );
+}
+
+#[test]
+fn the_project_detail_paints_reacts_empty_state_when_the_project_has_no_sessions() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_project_detail_native(r#"{"allSessions": [], "sessions": []}"#, NOW_MS)
+        .expect("an empty project is a valid project");
+    assert_eq!(state(&mut d)["screen"], "project-detail");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Reservoir retrofit"),
+        "the region label still weaves the project's name: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "No sessions in this project yet."),
+        "the all-sessions tab's empty copy paints in the region: {texts:?}"
+    );
+}
+
+#[test]
+fn the_project_detail_empty_copy_follows_the_painted_source() {
+    // A shape without allSessions paints from the mine scope, and its
+    // empty copy is React's own for that tab.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_project_detail_native(r#"{"sessions": []}"#, NOW_MS)
+        .expect("an empty mine scope is a valid scope");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "No sessions yet. Start a conversation to get started."),
+        "the mine tab's empty copy paints in the region: {texts:?}"
+    );
+}
+
+#[test]
+fn the_project_detail_leaves_the_at_rest_frame_untouched() {
+    // Adopting a detail while the chat surface is active is a DATA-layer
+    // change only — the at-rest frame stays byte-identical (the same
+    // invariant every data layer pins).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let base = mapped_desktop_base();
+    let before: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("the detail adopts");
+    let composed_frame = d.compose(base.clone()).expect("compose at rest");
+    let after = composed_nodes(&composed_frame);
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "no overlays and no surgery at rest"
+    );
+    assert_eq!(d.overlay_nodes_json(), "[]");
+    for (composed, base) in after.iter().zip(before.iter()) {
+        assert_eq!(&canonical_node(composed), &canonical_node(base));
+    }
+}
+
+#[test]
+fn the_project_detail_stays_state_only_on_mobile() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut m, "home-pill", "Projects");
+    let rect = m.control_rect("past-rows".to_string());
+    assert!(
+        rect.is_none(),
+        "mobile has no rows control: the detail opens state-only"
+    );
+    m.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("the detail adopts");
+    assert_eq!(
+        state(&mut m)["screen"],
+        "project-detail",
+        "the screen state rides on both frames"
+    );
+    let mbase = mapped_mobile_base();
+    let before: Vec<Value> = serde_json::from_str::<Value>(&mbase).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let after = composed(&mut m, &mbase);
+    assert_eq!(
+        after.len(),
+        before.len() + 1,
+        "mobile paints nothing but the pill's tap ring"
+    );
+    let texts = node_texts(&after);
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "Dam instrument readings" || *t == "Reservoir retrofit"),
+        "no detail content paints on the mobile compile: {texts:?}"
+    );
+}
+
+// ── Projects slice 1: the create-project affordance + the name capture ──────
+// The React list header carries a "New project" button (plus icon) and the
+// empty state carries the same CTA; the create wizard's first field is the
+// name. The shell mirrors the affordance as a "+ New project" row trailing
+// the projects rows (the tags list's own idiom), and the name capture is an
+// input context like the inline rename: the composer owns the keystrokes
+// while it is open, Enter commits (an empty draft cancels), a tap away
+// cancels, and the committed name publishes once for the bridge.
+
+#[test]
+fn the_projects_list_offers_the_new_project_affordance_where_react_puts_it() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "+ New project"),
+        "the create affordance paints as the trailing row: {texts:?}"
+    );
+
+    // Tapping the create row (the slot after the last project) emits the
+    // intent — and opens the name capture.
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    let create_y = rect[1] + 10.0 + 2.0 * 29.0;
+    let outcome = d.tap(rect[0] + 40.0, create_y);
+    assert_eq!(outcome.last_action(), "project-create-intent");
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["project-create"], true);
+    assert_eq!(
+        s["projectCreate"]["draft"], "",
+        "the capture opens with the intent"
+    );
+    assert_eq!(
+        s["focus"], "project-create",
+        "the capture is its own input context"
+    );
+    assert!(
+        s["selectedProjectId"].is_null(),
+        "the create intent is not a project selection"
+    );
+
+    // A dead slot beyond the affordance is a no-op for the REGION — and
+    // with the capture open, any tap (this one included) cancels the
+    // capture first and swallows itself.
+    let outcome = d.tap(rect[0] + 40.0, rect[1] + 10.0 + 4.0 * 29.0);
+    assert_eq!(
+        outcome.last_action(),
+        "project-create-cancel",
+        "the abandoned capture cancels; the dead slot itself did nothing"
+    );
+    assert!(state(&mut d)["projectCreate"].is_null());
+}
+
+#[test]
+fn the_project_create_capture_commits_a_name() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0 + 2.0 * 29.0);
+    assert_eq!(state(&mut d)["focus"], "project-create");
+
+    // The draft rides the same keystroke lane as the composer.
+    d.insert_text("Waterline ".to_string());
+    d.insert_text("retrofit".to_string());
+    let s = state(&mut d);
+    assert_eq!(s["projectCreate"]["draft"], "Waterline retrofit");
+    assert!(
+        s["text"].as_str().unwrap().is_empty(),
+        "the composer draft stays untouched while the capture owns the keystrokes"
+    );
+
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "project-create-commit");
+    let s = state(&mut d);
+    assert_eq!(
+        s["projectCreateCommitted"], "Waterline retrofit",
+        "the committed name publishes once for the bridge"
+    );
+    assert!(s["projectCreate"].is_null(), "the capture closes on commit");
+    assert!(
+        s["focus"].is_null(),
+        "the capture's commit does not focus the composer"
+    );
+
+    // The commit observable is one-shot: the next submit consumes it and
+    // sends nothing (the composer is empty).
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "submit-blocked-empty",
+        "the consumed commit never sends a chat message"
+    );
+    assert!(state(&mut d)["projectCreateCommitted"].is_null());
+}
+
+#[test]
+fn an_empty_project_create_commit_cancels() {
+    // A blank name never commits — the rename's own rule.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0 + 2.0 * 29.0);
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "project-create-cancel");
+    let s = state(&mut d);
+    assert!(s["projectCreate"].is_null());
+    assert!(s["projectCreateCommitted"].is_null());
+}
+
+#[test]
+fn cancel_project_create_is_a_clean_noop_without_a_capture() {
+    let mut d = desktop();
+    let outcome = d.cancel_project_create();
+    assert_eq!(outcome.executed(), 0, "nothing to cancel executes nothing");
+}
+
+#[test]
+fn the_create_affordance_lives_on_the_projects_list_only() {
+    // The detail screen owns the region while it is open: no create
+    // affordance paints over it, and its rows answer session taps.
+    let (mut d, base) = open_project_detail();
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(
+        !texts.iter().any(|t| t == "+ New project"),
+        "the detail screen carries no create affordance: {texts:?}"
+    );
+}
+
+// ── Projects slice 2: a project's session opens from the detail ─────────────
+// React's project detail opens a chat at /projects/{id}/assistant/{id}: the
+// session card IS the affordance. The shell mirrors it on the compiled
+// region: a detail row tap publishes the session selection and returns to
+// the chat surface (the shell's session view), where the bridge's existing
+// open-session flow paints the transcript and streams the watch. The
+// session-id selection self-clears when the detail re-adopts fresh data.
+
+#[test]
+fn a_project_session_row_tap_publishes_the_session_and_returns_to_chat() {
+    let (mut d, _base) = open_project_detail();
+
+    // The rows control's first row slot (the compiled region's geometry).
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    let outcome = d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    assert_eq!(outcome.last_action(), "select-project-session:0");
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["project-session-row"], 0);
+    assert_eq!(
+        s["selectedProjectSessionId"], "s-1",
+        "the selection carries the session's id for the bridge's open flow"
+    );
+    assert_eq!(
+        s["screen"], "chat",
+        "opening a project session returns to the chat surface (the session view)"
+    );
+    assert!(
+        s["projectDetail"].is_null(),
+        "the detail sub-screen closes — the shell keeps one active surface, like every other navigation"
+    );
+}
+
+#[test]
+fn a_project_session_row_tap_beyond_the_rows_is_dead() {
+    let (mut d, _base) = open_project_detail();
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    let before = state(&mut d)["lastAction"].clone();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0 + 3.0 * 29.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["lastAction"], before,
+        "a slot beyond the loaded sessions does nothing"
+    );
+    assert!(s["selectedProjectSessionId"].is_null());
+}
+
+#[test]
+fn a_fresh_detail_adoption_clears_a_stale_session_selection() {
+    let (mut d, _base) = open_project_detail();
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    assert_eq!(state(&mut d)["selectedProjectSessionId"], "s-1");
+
+    // The fresh detail is the new truth: the re-adopt clears the session
+    // selection (and stays on the detail screen).
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("the re-adopt lands");
+    let s = state(&mut d);
+    assert!(
+        s["selectedProjectSessionId"].is_null(),
+        "the stale session selection drops with the fresh detail"
+    );
+    assert_eq!(s["screen"], "project-detail");
+}
+
+#[test]
+fn the_projects_list_stays_dead_to_session_selections() {
+    // Only the DETAIL's rows open sessions; the projects list's rows
+    // select projects (their own contract) and never a session id.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    let outcome = d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    assert_eq!(outcome.last_action(), "select-project-row:0");
+    let s = state(&mut d);
+    assert!(s["selectedProjectSessionId"].is_null());
+    assert_eq!(s["screen"], "projects");
+}
+
+// ── Projects slice 3: the empty-projects hero ────────────────────────────────
+// React's /projects with no projects renders a centered hero in the main
+// column: the "Projects" headline, the description line, and the "New
+// project" CTA. The shell paints the hero only while the projects screen
+// owns the main column with an empty scan — the headline weaves through the
+// compiled welcome donor's own style (the main column's compiled headline;
+// the same weave the greeting rides), and the CTA rides the row donors'
+// title style. The sidebar keeps its compiled rows the whole time.
+
+#[test]
+fn the_empty_projects_screen_paints_the_hero_in_the_main_column() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native("[]", NOW_MS)
+        .expect("an empty scan is a valid scan");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Projects"),
+        "the hero's headline paints in the main column: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "New project"),
+        "the hero's CTA paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Past sessions"),
+        "the sidebar keeps its compiled rows while the hero owns the main column: {texts:?}"
+    );
+
+    // The hero's CTA opens the create capture (the same intent the list's
+    // trailing affordance opens) — React's hero CTA is the button.
+    let (cta_x, cta_y) = d
+        .control_rect("projects-hero-cta".to_string())
+        .map(|r| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0))
+        .expect("the hero CTA is an active control while the hero paints");
+    let outcome = d.tap(cta_x, cta_y);
+    assert_eq!(outcome.last_action(), "project-create-intent");
+    let s = state(&mut d);
+    assert_eq!(s["focus"], "project-create");
+
+    d.insert_text("Hero project".to_string());
+    let outcome = d.submit();
+    assert_eq!(outcome.last_action(), "project-create-commit");
+    assert_eq!(state(&mut d)["projectCreateCommitted"], "Hero project");
+
+    // Mobile carries the same hero (the compiled welcome weave exists on
+    // both frames; the CTA rides its own frame's rect).
+    let mut m = mobile();
+    register_test_font(&mut m);
+    m.apply_projects_page_data_native("[]", NOW_MS)
+        .expect("an empty scan is a valid scan");
+    menu_tap(&mut m, "home-pill", "Projects");
+    let texts = node_texts(&composed(&mut m, &mapped_mobile_base()));
+    assert!(
+        texts.iter().any(|t| t == "Projects"),
+        "the hero's headline paints on mobile too: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "New project"),
+        "no CTA paints on mobile: the compiled welcome band (316..356) holds the headline alone (the real mobile hero frame is the follow-up): {texts:?}"
+    );
+    assert!(
+        m.control_rect("projects-hero-cta".to_string()).is_none(),
+        "mobile carries no hero CTA control"
+    );
+}
+
+#[test]
+fn the_hero_leaves_when_the_list_has_rows_or_the_screen_closes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let base = mapped_desktop_base();
+    let at_rest: Vec<Value> = serde_json::from_str::<Value>(&base).unwrap()["frame"]["nodes"]
+        .as_array()
+        .unwrap()
+        .clone();
+
+    // Empty scan + open: the hero is up.
+    d.apply_projects_page_data_native("[]", NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(texts.iter().any(|t| t == "Projects"));
+
+    // Rows land (a refetch after creation): the hero leaves, the list owns
+    // the sidebar region again.
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the refetch lands");
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(
+        !texts.iter().any(|t| t == "New project"),
+        "the hero's CTA leaves with the empty state: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Reservoir retrofit"),
+        "the rows paint through the region: {texts:?}"
+    );
+
+    // Home: the welcome headline returns, the hero is gone.
+    menu_tap(&mut d, "home-pill", "Home");
+    let nodes = composed(&mut d, &base);
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t.starts_with("Welcome fellow")),
+        "the compiled welcome returns on chat: {texts:?}"
+    );
+    assert_eq!(
+        nodes.len(),
+        at_rest.len() + 1,
+        "chat after the projects round-trip paints only the pill's tap ring"
+    );
+}
+
+// ── Projects slice 4: the list's search input (React's toolbar) ─────────────
+// React's /projects renders a always-visible search input above the table
+// (the MagnifyingGlass icon, the "Search projects..." placeholder, h-9,
+// rounded-md, the 1px --border) that live-filters by name OR project
+// number, case-insensitively; an all-filtered-out list shows "No projects
+// found."; the query resets when the page unmounts. The shell paints the
+// input chrome only while the projects list owns its region (the compiled
+// band above the compiled rows), focuses it on tap, and keeps the typed
+// query across an outside tap (React keeps the input's value on blur).
+
+#[test]
+fn the_projects_list_paints_reacts_search_input_above_the_rows() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Search projects..."),
+        "the input's placeholder paints: {texts:?}"
+    );
+    // The input chrome: a white rounded rect with the 1px --border
+    // (#E1E1E1) at the control's rect.
+    let input = d
+        .control_rect("projects-search".to_string())
+        .expect("the search control exists while the list owns the region");
+    let chrome = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "rounded_rect"
+                && n["x"] == input[0]
+                && n["y"] == input[1]
+                && n["width"] == input[2]
+        })
+        .expect("the input's chrome paints at the control's rect");
+    assert_eq!(chrome["height"], input[3]);
+    assert_eq!(
+        chrome["stroke_rgba"],
+        serde_json::json!([225, 225, 225, 255]),
+        "the border is React's --border (#E1E1E1)"
+    );
+
+    // At rest the chrome never paints.
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    d2.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    let texts = node_texts(&composed(&mut d2, &mapped_desktop_base()));
+    assert!(
+        !texts.iter().any(|t| t == "Search projects..."),
+        "no search chrome at rest: {texts:?}"
+    );
+}
+
+#[test]
+fn the_search_input_focuses_and_filters_live() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let (sx, sy) = d
+        .control_rect("projects-search".to_string())
+        .map(|r| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0))
+        .expect("the search control");
+    let outcome = d.tap(sx, sy);
+    assert_eq!(outcome.last_action(), "projects-search-focus");
+    assert_eq!(state(&mut d)["focus"], "projects-search");
+
+    // Typing filters by name, case-insensitively.
+    d.insert_text("seis".to_string());
+    let s = state(&mut d);
+    assert_eq!(s["projectsQuery"], "seis");
+    let visible: Vec<&Value> = s["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["visible"] == true)
+        .collect();
+    assert_eq!(
+        visible.len(),
+        1,
+        "only the name match stays visible: {:?}",
+        visible
+            .iter()
+            .map(|p| p["name"].clone())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(visible[0]["name"], "Seismic survey 2026");
+    // The paint follows the filter.
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        !texts.iter().any(|t| t == "Reservoir retrofit"),
+        "the filtered-out row leaves the region: {texts:?}"
+    );
+
+    // The project number matches too (React matches name OR number).
+    d.set_text("1042".to_string());
+    let s = state(&mut d);
+    let visible: Vec<&Value> = s["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["visible"] == true)
+        .collect();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0]["id"], "p-1", "1042 matches p-1 by its number");
+
+    // A query that matches nothing paints React's empty-filter copy.
+    d.set_text("zzz".to_string());
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "No projects found."),
+        "the all-filtered-out copy paints: {texts:?}"
+    );
+}
+
+#[test]
+fn an_outside_tap_keeps_the_query_and_leaving_resets_it() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let (sx, sy) = d
+        .control_rect("projects-search".to_string())
+        .map(|r| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0))
+        .unwrap();
+    d.tap(sx, sy);
+    d.insert_text("reservoir".to_string());
+    assert_eq!(state(&mut d)["projectsQuery"], "reservoir");
+
+    // React keeps the input's value on blur; the shell keeps the query.
+    d.tap(960.0, 300.0);
+    let s = state(&mut d);
+    assert!(
+        s["focus"].is_null() || s["focus"] == "composer",
+        "the input unfocuses on an outside tap"
+    );
+    assert_eq!(
+        s["projectsQuery"], "reservoir",
+        "the query persists across the blur (React keeps the input's value)"
+    );
+
+    // Leaving the screen resets the query (React unmounts the input).
+    menu_tap(&mut d, "home-pill", "Home");
+    assert_eq!(
+        state(&mut d)["projectsQuery"],
+        "",
+        "the query resets with the page (React's local state unmounts)"
+    );
+}
+
+#[test]
+fn the_search_lives_on_the_projects_list_only() {
+    // The detail screen owns the region while it is open: no search chrome
+    // paints over it and the control goes inactive.
+    let (mut d, base) = open_project_detail();
+    // control_rect reports the baked rect for any known id; the CONTROL's
+    // activity is the hit-test surface.
+    let rect = d.control_rect("projects-search".to_string()).unwrap();
+    assert!(
+        d.hit_test(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
+            .is_none(),
+        "the detail owns the region: the search control is inactive"
+    );
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(
+        !texts.iter().any(|t| t == "Search projects..."),
+        "no search chrome over the detail: {texts:?}"
+    );
+    // And at rest the control is never active either.
+    let d2 = desktop();
+    let rect2 = d2.control_rect("projects-search".to_string()).unwrap();
+    assert!(
+        d2.hit_test(rect2[0] + rect2[2] / 2.0, rect2[1] + rect2[3] / 2.0)
+            .is_none(),
+        "no active search control at rest"
+    );
+}
+
+// ── Projects slice 5: the created project opens its detail ──────────────────
+// React's create wizard redirects to the new project's page when the
+// create lands. The shell mirrors it: the bridge creates the project
+// (createProject → {id}), refetches the list (the new row is the truth the
+// region label reads), then opens the new project's detail by id — the
+// same detail surface a row tap opens, driven by data instead of a tap.
+
+#[test]
+fn the_created_project_opens_its_detail_by_id() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("the list adopts");
+    menu_tap(&mut d, "home-pill", "Projects");
+    assert_eq!(state(&mut d)["screen"], "projects");
+
+    // The bridge's post-create sequence: the fresh list adopts first (the
+    // created row is in it), then the detail opens by id.
+    let fresh = r#"[
+        {"id": "p-1", "name": "Reservoir retrofit",
+         "updatedAt": "2026-12-14T03:14:00.000Z"},
+        {"id": "p-2", "name": "Seismic survey 2026",
+         "updatedAt": "2026-12-13T21:00:00.000Z"},
+        {"id": "p-new", "name": "Waterline retrofit",
+         "updatedAt": "2026-12-14T03:19:00.000Z"}
+    ]"#
+    .to_string();
+    d.apply_projects_page_data_native(&fresh, NOW_MS)
+        .expect("the refetch adopts");
+    assert!(
+        d.open_project_detail("p-new".to_string()),
+        "the created project opens by id"
+    );
+    assert_eq!(state(&mut d)["selectedProjectId"], "p-new");
+
+    let detail = r#"{"allSessions": [], "sessions": []}"#.to_string();
+    d.apply_project_detail_native(&detail, NOW_MS)
+        .expect("the created project's empty detail adopts");
+    assert_eq!(state(&mut d)["screen"], "project-detail");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Waterline retrofit"),
+        "the region label reads the created project's name: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "No sessions in this project yet."),
+        "the created project's empty copy paints: {texts:?}"
+    );
+}
+
+#[test]
+fn open_project_detail_fails_closed_for_unknown_ids() {
+    // An id the list does not carry opens nothing (the shell never
+    // invents a project surface for an unknown id).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    assert!(!d.open_project_detail("p-gone".to_string()));
+    assert_eq!(state(&mut d)["screen"], "projects");
+    assert!(state(&mut d)["selectedProjectId"].is_null());
+}
+
+#[test]
+fn a_tapped_row_and_the_created_open_agree_on_the_selection() {
+    // The row tap and the post-create open drive the SAME selection —
+    // the detail surface's single entry contract.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    assert_eq!(state(&mut d)["selectedProjectId"], "p-1");
+    assert!(d.open_project_detail("p-2".to_string()));
+    assert_eq!(state(&mut d)["selectedProjectId"], "p-2");
+}

@@ -61,6 +61,11 @@ const COLOR_BUBBLE_ASSISTANT: Rgba = Rgba(255, 255, 255, 255);
 const COLOR_BORDER: Rgba = Rgba(220, 218, 210, 255);
 const COLOR_RING: Rgba = Rgba(107, 158, 107, 255);
 const COLOR_ROW_FILL: Rgba = Rgba(107, 158, 107, 36);
+/// React's primary button (packages/components globals.css: --primary =
+/// teal-500 oklch(64.6% 0.059 171) -> sRGB (105,154,137); foreground
+/// white). The visual-first rule: the shell paints React's own tokens,
+/// not invented ones.
+const COLOR_PRIMARY: Rgba = Rgba(105, 154, 137, 255);
 const COLOR_SHADOW: Rgba = Rgba(38, 43, 39, 36);
 
 // The painted placeholder's own style, measured from the real frames'
@@ -159,6 +164,9 @@ enum Kind {
     Collapse,
     Item,
     Rows(f64),
+    /// Projects slice 4: the projects list's always-visible search input
+    /// (React's toolbar input; taps focus it, typing filters the rows).
+    ProjectsSearch,
 }
 
 #[derive(Clone, Copy)]
@@ -266,6 +274,9 @@ const MOBILE_CONTROLS: &[Control] = &[
         in_card: true,
         main_column: true,
     },
+    // Projects slice 3: NO mobile hero CTA — the compiled mobile welcome
+    // band (316..356) holds the headline alone; React's mobile CTA needs
+    // the real mobile hero frame to place.
 ];
 
 const DESKTOP_CONTROLS: &[Control] = &[
@@ -397,6 +408,31 @@ const DESKTOP_CONTROLS: &[Control] = &[
         w: 32.0,
         h: 32.0,
         in_card: true,
+        main_column: true,
+    },
+    // Projects slice 3: the empty-projects hero's CTA (the React empty
+    // state's button). Its paint defines its region; it is active only
+    // while the hero owns the main column.
+    Control {
+        id: "projects-hero-cta",
+        kind: Kind::Item,
+        x: 836.0,
+        y: 454.0,
+        w: 140.0,
+        h: 32.0,
+        in_card: false,
+        main_column: true,
+    },
+    // Projects slice 4: the list's search input (React's toolbar: px-6
+    // inset, h-9, max-w-sm). Active only while the list owns the region.
+    Control {
+        id: "projects-search",
+        kind: Kind::ProjectsSearch,
+        x: 280.0,
+        y: 64.0,
+        w: 384.0,
+        h: 36.0,
+        in_card: false,
         main_column: true,
     },
 ];
@@ -944,6 +980,42 @@ pub struct AppInteractions {
     /// Round 7: the last committed rename (id, title) — the glue's one
     /// observable for the server call. Cleared by the next list adopt.
     rename_committed: Option<(String, String)>,
+    /// Projects slice 1: the scanned projects rows (the bridge's
+    /// getProjectsPageData() output), scanned order.
+    projects: Vec<ProjectRow>,
+    /// Projects slice 1: the shell's screen — the home-pill's Projects
+    /// destination opens the projects area (list, then a project's
+    /// detail); Home and a new session return to the chat surface. State
+    /// first; the paint follows (desktop first, like the sessions rows).
+    projects_screen: bool,
+    /// Projects slice 1: the tapped project row's project id (the detail
+    /// surface's affordance) — cleared when a fresh scan drops it.
+    selected_project: Option<String>,
+    /// Projects slice 1: the adopted project detail — Some while the
+    /// detail sub-screen is open (the screen opens when its data lands).
+    project_detail: Option<ProjectDetail>,
+    /// Projects slice 1: the open project-create capture's draft (an input
+    /// context, mirroring the inline rename — the composer owns the
+    /// keystrokes while it is open).
+    project_create: Option<String>,
+    /// Projects slice 2: the tapped project-session row's session id (the
+    /// bridge's open-session affordance) — cleared when the detail
+    /// re-adopts fresh data.
+    selected_project_session: Option<String>,
+    /// Projects slice 1: the last committed project name (one-shot,
+    /// consumed by the next submit; the glue creates the project and
+    /// refetches the list).
+    project_create_committed: Option<String>,
+    /// Projects slice 4: the projects list's search query (React's input
+    /// value) and its focus. The query persists across an outside tap
+    /// (React keeps the input's value on blur) and resets when the screen
+    /// is left (React unmounts the input).
+    projects_search: String,
+    projects_search_focus: bool,
+    /// Compose-transient: the compiled region-label donor (desktop only —
+    /// the "Past sessions" label node the projects list re-weaves while
+    /// its screen owns the region).
+    region_label_donor: Option<SceneNode>,
     /// Drive slice 1: the explorer's current directory page (the bridge's
     /// `readBrowserDirectory()` output, the React explorer's own read):
     /// the page's target (the folder the page sits in), its rows, the
@@ -1227,6 +1299,10 @@ impl AppInteractions {
             self.last_action = "drive-move-root-close".to_string();
             return self.outcome(1);
         }
+        if self.project_create.is_some() {
+            self.cancel_project_create();
+            return self.outcome(1);
+        }
         // An outside-tap dismissal counts as an executed action: the page
         // only re-presents on executed > 0, and a dismissal that does not
         // re-present leaves the stale open toggle on the canvas (the
@@ -1467,6 +1543,11 @@ impl AppInteractions {
             // Tapping anywhere that is not the search control itself
             // dismisses the open dialog (real-app behavior). The
             // control hit itself reports executed=1, which re-presents.
+            // Projects slice 4: the projects search's FOCUS drops the same
+            // way; its query stays (React keeps the input's value).
+            if self.projects_search_focus && control.id != "projects-search" {
+                self.projects_search_focus = false;
+            }
             // (Unreachable while the modal is open — the dialog routes
             // first and returns — kept for the control-loop's contract.)
             if self.search_dialog.is_some() && control.id != "sidebar-search" {
@@ -1474,6 +1555,10 @@ impl AppInteractions {
             }
             self.dispatch(index, x, y, is_double, modifiers);
             return self.outcome(1);
+        }
+        // A complete miss dismisses the open search field too.
+        if self.projects_search_focus {
+            self.projects_search_focus = false;
         }
         // Drive slice 6: the selection bar's menu opens from the label
         // band's tap (the count row — React's bar's own row) when a
@@ -1576,6 +1661,13 @@ impl AppInteractions {
             // query takes the text (React's command input).
             dialog.query.push_str(&text);
             self.last_action = format!("search:{}", dialog.query);
+        } else if self.project_create.is_some() {
+            let draft = self.project_create.get_or_insert_with(String::new);
+            draft.push_str(&text);
+            self.last_action = "project-create-type".to_string();
+        } else if self.projects_search_focus {
+            self.projects_search.push_str(&text);
+            self.last_action = "projects-search-type".to_string();
         } else {
             self.text.push_str(&text);
             self.last_action = "type".to_string();
@@ -1621,6 +1713,12 @@ impl AppInteractions {
         } else if let Some(dialog) = self.search_dialog.as_mut() {
             dialog.query = text;
             self.last_action = format!("search:{}", dialog.query);
+        } else if self.project_create.is_some() {
+            self.project_create = Some(text);
+            self.last_action = "project-create-type".to_string();
+        } else if self.projects_search_focus {
+            self.projects_search = text;
+            self.last_action = "projects-search-type".to_string();
         } else {
             self.text = text;
             self.last_action = "type".to_string();
@@ -1638,6 +1736,25 @@ impl AppInteractions {
         if let Some((_, _)) = self.rename_committed.take() {
             // The previous commit is consumed by the next submit (one-shot
             // semantics for the glue's observer).
+        }
+        // Projects slice 1: the previous project-create commit is consumed
+        // by the next submit (one-shot semantics for the glue's observer).
+        self.project_create_committed.take();
+        // Projects slice 1: an open project-create owns Enter the same way
+        // — the commit (an empty draft cancels, the rename's own rule),
+        // never a send.
+        if let Some(draft) = self.project_create.take() {
+            let name = draft.trim().to_string();
+            if name.is_empty() {
+                // An empty draft cancels — a blank name never commits.
+                self.focus = false;
+                self.last_action = "project-create-cancel".to_string();
+                return self.outcome(1);
+            }
+            self.project_create_committed = Some(name);
+            self.focus = false;
+            self.last_action = "project-create-commit".to_string();
+            return self.outcome(1);
         }
         // Drive slice 2: the same one-shot rule for the drive rename.
         self.drive_rename_committed.take();
@@ -1821,6 +1938,10 @@ impl AppInteractions {
         // Round 12: a long-press dismisses the open project card first —
         // one gesture, one menu (React closes the submenu likewise).
         self.project_menu = None;
+        if self.project_create.is_some() {
+            self.cancel_project_create();
+            return self.outcome(1);
+        }
         if self.row_menu.is_some() {
             if let Some(option) = self.row_menu_option_at(x, y) {
                 self.execute_row_menu_option(&option);
@@ -2571,6 +2692,17 @@ impl AppInteractions {
         }
         merged
     }
+    /// Cancel the open project-create capture (Escape / blur / a tap away
+    /// / an empty commit). Nothing is created; the commit observable stays
+    /// null. A no-op when nothing captures.
+    pub fn cancel_project_create(&mut self) -> TapOutcome {
+        if self.project_create.take().is_none() {
+            return self.outcome(0);
+        }
+        self.focus = false;
+        self.last_action = "project-create-cancel".to_string();
+        self.outcome(1)
+    }
 
     /// Toggle the caret's blink phase (the glue drives this every ~500ms
     /// while the composer is focused; the caret draws only in the on
@@ -2594,6 +2726,10 @@ impl AppInteractions {
         }
         let focus = if self.rename.is_some() {
             Value::from("row-rename")
+        } else if self.project_create.is_some() {
+            Value::from("project-create")
+        } else if self.projects_search_focus {
+            Value::from("projects-search")
         } else if self.search_dialog.is_some() {
             // Round 17: the dialog's input autofocuses (React's
             // autoFocus).
@@ -3064,6 +3200,10 @@ impl AppInteractions {
                 "drive-file"
             } else if self.drive_screen {
                 "drive"
+            } else if self.project_detail.is_some() {
+                "project-detail"
+            } else if self.projects_screen {
+                "projects"
             } else {
                 "chat"
             },
@@ -3186,6 +3326,72 @@ impl AppInteractions {
                         .map(|(label, x, y, w, h)| {
                             json!({"label": label, "x": x, "y": y, "width": w, "height": h})
                         })
+                        .collect::<Vec<_>>(),
+                }),
+                None => Value::Null,
+            },
+            // Projects slice 1: the scanned projects rows (the compact
+            // row's name + relative stamp render; the rest publishes for
+            // the detail surface).
+            "projects": self
+                .projects
+                .iter()
+                .map(|p| {
+                    let visible = self.project_is_visible(p);
+                    let mut row = json!({
+                        "id": p.id,
+                        "name": p.name,
+                        "updatedStamp": p.updated_stamp,
+                        "memberCount": p.member_count,
+                        "visible": visible,
+                    });
+                    if let Some(description) = &p.description {
+                        row["description"] = Value::from(description.clone());
+                    }
+                    if let Some(number) = &p.project_number {
+                        row["projectNumber"] = Value::from(number.clone());
+                    }
+                    if let Some(updated_at) = &p.updated_at {
+                        row["updatedAt"] = Value::from(updated_at.clone());
+                    }
+                    if let Some(integration) = &p.integration {
+                        row["integration"] = Value::from(integration.clone());
+                    }
+                    row
+                })
+                .collect::<Vec<_>>(),
+            // Projects slice 4: the list's search query (React's input
+            // value).
+            "projectsQuery": self.projects_search,
+            // Projects slice 1: the tapped project row's id (the detail
+            // surface's affordance).
+            "selectedProjectId": self.selected_project,
+            // Projects slice 1: the open project-create capture (an input
+            // context) and its one-shot commit observable.
+            "projectCreate": match &self.project_create {
+                Some(draft) => json!({ "draft": draft }),
+                None => Value::Null,
+            },
+            "projectCreateCommitted": match &self.project_create_committed {
+                Some(name) => Value::from(name.clone()),
+                None => Value::Null,
+            },
+            // Projects slice 2: the tapped project-session row's id (the
+            // bridge's open-session affordance).
+            "selectedProjectSessionId": self.selected_project_session,
+            // Projects slice 1: the adopted project detail (null until the
+            // detail's data lands).
+            "projectDetail": match &self.project_detail {
+                Some(detail) => json!({
+                    "id": self.selected_project,
+                    "sessions": detail
+                        .sessions
+                        .iter()
+                        .map(|s| json!({
+                            "id": s.id,
+                            "title": s.title,
+                            "updatedStamp": s.updated_stamp,
+                        }))
                         .collect::<Vec<_>>(),
                 }),
                 None => Value::Null,
@@ -3724,6 +3930,47 @@ impl AppInteractions {
             .map_err(|err| JsValue::from_str(&err))
     }
 
+    /// Projects slice 1: adopt the scanned projects rows (the bridge's
+    /// getProjectsPageData() output). The relative-updated stamp computes
+    /// at adopt time against the caller's now (the sessions data layer's
+    /// rule). Returns the renderable row count.
+    pub fn apply_projects_page_data(
+        &mut self,
+        projects_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_projects_page_data_core(&projects_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Projects slice 5: open a project's detail by id (the bridge's
+    /// post-create redirect: the created project opens the way a tapped
+    /// row does). Succeeds only when the scanned list carries the id —
+    /// the shell never invents a project surface for an unknown id.
+    /// Returns whether the selection moved.
+    pub fn open_project_detail(&mut self, project_id: String) -> bool {
+        let id = project_id.trim().to_string();
+        if id.is_empty() || !self.projects.iter().any(|p| p.id == id) {
+            return false;
+        }
+        self.selected_project = Some(id);
+        self.project_detail = None;
+        true
+    }
+
+    /// Projects slice 1: adopt one project's detail (the bridge's
+    /// getProjectSessions(projectId) output). The detail screen opens when
+    /// its data lands — the same data-driven transition the tag detail
+    /// rides. Returns the painted session count.
+    pub fn apply_project_detail(
+        &mut self,
+        detail_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_project_detail_core(&detail_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
     /// Apply one SESSION watch frame (snapshot / message / live / status /
     /// title) for the active session. Returns 1 when state changed.
     pub fn apply_watch_frame(&mut self, event: String, data_json: String) -> u32 {
@@ -3910,6 +4157,26 @@ impl AppInteractions {
             .as_deref()
             .map(|name| !name.is_empty())
             .unwrap_or(false);
+        // Projects slice 1: the projects area owns the compiled row region
+        // while its screen is open with rows loaded (desktop) — the
+        // sessions rows yield, and the region's label weaves the section's
+        // truth. The capture runs for the owning data (the donors are the
+        // compiled rows themselves).
+        let projects_list_owns = self.projects_screen
+            && self.project_detail.is_none()
+            && !self.projects.is_empty()
+            && self.spec.name == "desktop";
+        let project_detail_owns =
+            self.projects_screen && self.project_detail.is_some() && self.spec.name == "desktop";
+        // Projects slice 3: the empty scan's hero owns the MAIN column
+        // (the React empty state) — the sidebar keeps its compiled rows.
+        let projects_hero_owns =
+            self.projects_screen && self.project_detail.is_none() && self.projects.is_empty();
+        // The hero's headline weaves through the compiled welcome donor,
+        // so the welcome is captured for the hero exactly as the greeting
+        // captures it.
+        let weave_hero = projects_hero_owns;
+        let projects_area_owns_rows = projects_list_owns || project_detail_owns;
         // Drive slice 1: the drive area owns the compiled row region while
         // it is open — the sessions rows yield, and the drive list renders
         // through the same donors (the donors are the compiled rows
@@ -3919,9 +4186,11 @@ impl AppInteractions {
         let drive_area_owns_rows =
             (self.drive_screen || self.move_picker.is_some() || self.share_panel.is_some())
                 && self.spec.name == "desktop";
-        let replace_sessions =
-            !self.drive_screen && !self.sessions.is_empty() && self.spec.name == "desktop";
-        let replace_rows = replace_sessions || drive_area_owns_rows;
+        let replace_sessions = !self.drive_screen
+            && !self.projects_screen
+            && !self.sessions.is_empty()
+            && self.spec.name == "desktop";
+        let replace_rows = replace_sessions || projects_area_owns_rows || drive_area_owns_rows;
         // Round 8: a pinned section re-stacks the sidebar — the compiled
         // "Past sessions" label is masked and repainted below the pins.
         let mask_past_label = !self.pins.is_empty() && self.spec.name == "desktop";
@@ -3935,7 +4204,7 @@ impl AppInteractions {
         // Phase 1 donor capture (before any masking): the compiled nodes
         // the real data renders through — the welcome text (either frame)
         // and, on desktop, the painted "Past sessions" row anchors.
-        let greeting_donor = if weave_greeting {
+        let greeting_donor = if weave_greeting || weave_hero {
             document
                 .frame
                 .nodes
@@ -3954,6 +4223,16 @@ impl AppInteractions {
         } else {
             None
         };
+        // Projects slice 1: the region-label donor — the compiled section
+        // label the projects list re-weaves while it owns the region
+        // (captured here, compose-transient, instead of riding the shared
+        // donors struct: the sessions region keeps its own label).
+        let region_label_donor = if projects_area_owns_rows {
+            capture_region_label_donor(&document.frame.nodes, self.spec.sidebar_width)
+        } else {
+            None
+        };
+        self.region_label_donor = region_label_donor.clone();
         let profile_donor = if weave_greeting {
             capture_profile_donor(
                 &document.frame.nodes,
@@ -3986,8 +4265,9 @@ impl AppInteractions {
                 continue;
             }
             // The woven welcome replaces its painted donor (same node,
-            // same style — only the text changes).
-            if weave_greeting
+            // same style — only the text changes). The hero's headline
+            // weaves through the same donor.
+            if (weave_greeting || weave_hero)
                 && greeting_donor
                     .as_ref()
                     .is_some_and(|donor| same_node(node, donor))
@@ -4026,6 +4306,16 @@ impl AppInteractions {
             // compiled "Past sessions" text so it paints exactly once.
             if mask_past_label
                 && matches!(node, SceneNode::Text { text, .. } if text == PAST_SESSIONS_LABEL)
+            {
+                continue;
+            }
+            // Projects slice 1: while the projects area owns the region its
+            // label weaves — the painted section label yields with the
+            // rows it labels, and the overlay paints once.
+            if projects_area_owns_rows
+                && region_label_donor
+                    .as_ref()
+                    .is_some_and(|donor| same_node(node, donor))
             {
                 continue;
             }
@@ -4086,6 +4376,16 @@ impl AppInteractions {
             row_menu: None,
             rename: None,
             rename_committed: None,
+            projects: Vec::new(),
+            projects_screen: false,
+            selected_project: None,
+            project_detail: None,
+            project_create: None,
+            project_create_committed: None,
+            selected_project_session: None,
+            projects_search: String::new(),
+            projects_search_focus: false,
+            region_label_donor: None,
             drive_target: None,
             drive_rows: Vec::new(),
             drive_ancestors: Vec::new(),
@@ -4233,6 +4533,26 @@ impl AppInteractions {
     /// The conversation envelope parse with plain error text.
     pub fn apply_conversation_native(&mut self, conversation_json: &str) -> Result<u32, String> {
         self.apply_conversation_core(conversation_json)
+    }
+
+    /// The project detail parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_project_detail_native(
+        &mut self,
+        detail_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_project_detail_core(detail_json, now_ms)
+    }
+
+    /// The projects-page parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_projects_page_data_native(
+        &mut self,
+        projects_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_projects_page_data_core(projects_json, now_ms)
     }
 }
 
@@ -4399,6 +4719,12 @@ impl AppInteractions {
     /// the rows control's own grid stays the mapping — the pre-round-9
     /// behavior.
     fn row_index_at(&self, x: f64, y: f64) -> Option<usize> {
+        // Projects slice 1: the region's truth follows its owner — while
+        // the projects screen is open the compiled region answers project
+        // taps, never session ones.
+        if self.projects_screen {
+            return None;
+        }
         let control = self.rows_control()?;
         if !self.contains(control, x, y) {
             return None;
@@ -5112,6 +5438,68 @@ impl AppInteractions {
         Ok(painted)
     }
 
+    /// The portable core behind `apply_projects_page_data` (String errors).
+    fn apply_projects_page_data_core(
+        &mut self,
+        projects_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        let parsed = parse_projects_page_data(projects_json)?;
+        let count = parsed.len() as u32;
+        self.projects = parsed
+            .into_iter()
+            .map(|row| ProjectRow {
+                id: row.id,
+                name: row.name,
+                description: row.description,
+                project_number: row.project_number,
+                updated_stamp: row
+                    .updated_at
+                    .as_deref()
+                    .map(|at| relative_time_from_ms(at, now_ms))
+                    .unwrap_or_default(),
+                updated_at: row.updated_at,
+                integration: row.integration,
+                member_count: row.member_count,
+            })
+            .collect();
+        // The list is the truth: a fresh scan that drops the selected
+        // project clears the selection and closes the detail (the tags
+        // selection's own rule).
+        if let Some(selected) = &self.selected_project {
+            if !self.projects.iter().any(|p| &p.id == selected) {
+                self.selected_project = None;
+                self.project_detail = None;
+            }
+        }
+        Ok(count)
+    }
+
+    /// The portable core behind `apply_project_detail` (String errors).
+    fn apply_project_detail_core(&mut self, detail_json: &str, now_ms: f64) -> Result<u32, String> {
+        let parsed = parse_project_detail(detail_json)?;
+        let count = parsed.sessions.len() as u32;
+        let source_all = parsed.source_all;
+        self.selected_project_session = None;
+        self.project_detail = Some(ProjectDetail {
+            sessions: parsed
+                .sessions
+                .into_iter()
+                .map(|row| ProjectSessionRow {
+                    id: row.id,
+                    title: row.title,
+                    updated_stamp: row
+                        .updated_at
+                        .as_deref()
+                        .map(|at| relative_time_from_ms(at, now_ms))
+                        .unwrap_or_default(),
+                })
+                .collect(),
+            source_all,
+        });
+        Ok(count)
+    }
+
     /// The portable core behind `apply_agent_list` (String errors).
     fn apply_agent_list_core(&mut self, v0_json: &str, now_ms: f64) -> Result<u32, String> {
         let parsed = parse_agent_rows(v0_json)?;
@@ -5679,6 +6067,23 @@ impl AppInteractions {
 
     fn control_active(&self, index: usize) -> bool {
         let control = &self.spec.controls[index];
+        if control.id == "projects-search" {
+            // Projects slice 4: the search input lives only while the
+            // projects LIST owns its region (rows loaded, no detail).
+            return self.projects_screen
+                && self.project_detail.is_none()
+                && !self.projects.is_empty()
+                && self.spec.name == "desktop";
+        }
+        if control.id == "projects-hero-cta" {
+            // Projects slice 3: the hero's CTA is live only while the
+            // hero owns the main column — never at rest, never with rows
+            // (desktop only; the mobile table carries no hero CTA).
+            return self.spec.name == "desktop"
+                && self.projects_screen
+                && self.project_detail.is_none()
+                && self.projects.is_empty();
+        }
         !(self.collapsed && !control.main_column && self.spec.sidebar_width > 0.0)
     }
 
@@ -5770,6 +6175,27 @@ impl AppInteractions {
                     })
                     .unwrap_or_else(|| option.to_string())
             };
+        }
+        // Projects slice 1: the shell's screen navigation — the home-pill's
+        // Projects destination opens the projects area, the same menu's
+        // Home returns to the chat surface. State first; the paint follows.
+        if id == "home-pill" && option == "Projects" {
+            self.projects_screen = true;
+            self.project_detail = None;
+        }
+        if id == "home-pill" && option == "Home" {
+            self.projects_screen = false;
+            self.project_detail = None;
+            self.project_create = None;
+            self.projects_search = String::new();
+            self.projects_search_focus = false;
+        }
+        if id == "hamburger" && option == "New chat" {
+            self.projects_screen = false;
+            self.project_detail = None;
+            self.project_create = None;
+            self.projects_search = String::new();
+            self.projects_search_focus = false;
         }
         self.ring = Some(menu_index);
         self.last_action = format!("menu-select:{id}:{option}");
@@ -6450,14 +6876,40 @@ impl AppInteractions {
                 self.collapsed = true;
                 self.last_action = "sidebar-collapse".to_string();
             }
+            Kind::ProjectsSearch => {
+                // Projects slice 4: the input focuses on tap; the query
+                // persists across later outside taps (React keeps the
+                // input's value on blur).
+                self.projects_search_focus = true;
+                self.last_action = "projects-search-focus".to_string();
+            }
             Kind::Item => {
                 self.set_selection(control.id.to_string(), Value::Bool(true));
                 self.ring = Some(index);
                 self.last_action = format!("select:{}", control.id);
+                if control.id == "projects-hero-cta" {
+                    // Projects slice 3: the hero's CTA opens the same
+                    // name capture the list's trailing affordance opens.
+                    if self.project_create.is_none() {
+                        self.project_create = Some(String::new());
+                        self.focus = true;
+                        self.caret_on = true;
+                    }
+                    self.set_selection("project-create".to_string(), Value::Bool(true));
+                    self.last_action = "project-create-intent".to_string();
+                    return;
+                }
                 if control.id == "new-session" {
                     // Round 5 (core use): New Session unbinds the active
                     // session and clears the thread + status too.
                     self.begin_new_session();
+                    // Projects slice 1: a new session navigates back into
+                    // the chat surface, wherever the viewer was.
+                    self.projects_screen = false;
+                    self.project_detail = None;
+                    self.project_create = None;
+                    self.projects_search = String::new();
+                    self.projects_search_focus = false;
                     self.text = String::new();
                     self.focus = true;
                     // Drive slice 1: a new session navigates back into the
@@ -6606,6 +7058,55 @@ impl AppInteractions {
                             }
                         }
                         return;
+                    }
+                    if self.projects_screen && self.project_detail.is_some() {
+                        // Projects slice 2: the detail's rows open their
+                        // session the way React's project page does — the
+                        // selection carries the session's id (the bridge's
+                        // open-session affordance) and the shell returns
+                        // to the chat surface (the session view). Slots
+                        // beyond the loaded sessions are dead.
+                        if let Some(session) = self
+                            .project_detail
+                            .as_ref()
+                            .and_then(|d| d.sessions.get(row as usize))
+                        {
+                            let id = session.id.clone();
+                            self.set_selection("project-session-row".to_string(), Value::from(row));
+                            self.selected_project_session = Some(id);
+                            // The shell returns to the chat surface (the
+                            // session view) — React leaves the project
+                            // page for the project's session page.
+                            self.projects_screen = false;
+                            self.project_detail = None;
+                            self.last_action = format!("select-project-session:{row}");
+                            return;
+                        }
+                    }
+                    if self.projects_screen {
+                        // Projects slice 1: the projects LIST's rows select
+                        // the tapped project — the selection carries the
+                        // project's id (the detail surface's affordance).
+                        // Slots beyond the loaded rows are dead.
+                        let visible = self.visible_projects();
+                        if row == visible.len() as i64 {
+                            // The create affordance opens the name capture
+                            // — the composer owns the keystrokes from here.
+                            if self.project_create.is_none() {
+                                self.project_create = Some(String::new());
+                                self.focus = true;
+                                self.caret_on = true;
+                            }
+                            self.set_selection("project-create".to_string(), Value::Bool(true));
+                            self.last_action = "project-create-intent".to_string();
+                            return;
+                        } else if let Some(project) = visible.get(row as usize) {
+                            let id = project.id.clone();
+                            self.set_selection("project-row".to_string(), Value::from(row));
+                            self.selected_project = Some(id);
+                            self.last_action = format!("select-project-row:{row}");
+                            return;
+                        }
                     }
                     // The chat surface's rows: main's footer zones + the painted-geometry selection.
                     let _ = pitch;
@@ -8011,8 +8512,12 @@ impl AppInteractions {
         // inside the COMPILED welcome copy, rendered through the compiled
         // donor node itself (same position, size, weight, ink; only the
         // text changed).
+        // The greeting yields while the projects hero owns the main
+        // column (both weave through the same compiled welcome donor).
+        let hero_owns_main =
+            self.projects_screen && self.project_detail.is_none() && self.projects.is_empty();
         if let (Some(name), Some(donor)) = (self.greeting.clone(), self.greeting_donor.clone()) {
-            if !name.is_empty() {
+            if !name.is_empty() && !hero_owns_main {
                 if let SceneNode::Text { .. } = donor {
                     nodes.push(clone_text_node(
                         &donor,
@@ -8035,7 +8540,10 @@ impl AppInteractions {
         // rows — the compile is the layout. Round 8: a pinned section
         // (header + pin rows, in the same compiled styles) sits ABOVE,
         // and the whole Past-sessions section shifts below it.
-        if let (Some(donors), false) = (self.session_donors.clone(), self.sessions.is_empty()) {
+        if let (Some(donors), false) = (
+            self.session_donors.clone(),
+            self.sessions.is_empty() || self.projects_screen,
+        ) {
             // The pinned section: "Pinned" in the compiled label's own
             // style, pin rows in the compiled row style, and (round 10)
             // the pagination footer's Show more / Show less labels in
@@ -9032,6 +9540,292 @@ impl AppInteractions {
                         });
                     }
                 }
+            }
+        }
+
+        // Projects slice 1: the projects LIST renders through the SAME
+        // compiled sidebar donors — the region label weaves "Projects", and
+        // each project paints its name in the title slot and its relative
+        // updated stamp in the stamp slot (the React table's Name and
+        // Last-updated columns). Mobile stays state-only (no compiled list
+        // region), the same constraint the sessions data layer documents.
+        let projects_list_owns = self.projects_screen
+            && self.project_detail.is_none()
+            && !self.projects.is_empty()
+            && self.spec.name == "desktop";
+        // Projects slice 4: the search input's chrome paints with the list
+        // (React's always-visible toolbar input). The typed value paints
+        // in the input's own foreground ink when present; the placeholder
+        // rides React's muted-foreground ink otherwise.
+        if projects_list_owns {
+            let (sx, sy, sw, sh) = self
+                .spec
+                .controls
+                .iter()
+                .find(|c| c.id == "projects-search")
+                .map(|c| (c.x, c.y, c.w, c.h))
+                .unwrap_or((280.0, 64.0, 384.0, 36.0));
+            nodes.push(rounded(
+                sx,
+                sy,
+                sw,
+                sh,
+                8.0,
+                COLOR_WHITE,
+                Rgba(225, 225, 225, 255),
+                1.0,
+                Z_OVERLAY + 44,
+            ));
+            let query = self.projects_search.clone();
+            if query.is_empty() {
+                nodes.push(text_node(
+                    "Search projects...",
+                    sx + 36.0,
+                    sy + 10.0,
+                    14.0,
+                    Rgba(130, 133, 131, 255),
+                    Z_OVERLAY + 45,
+                    Some(sw - 48.0),
+                ));
+            } else {
+                nodes.push(text_node(
+                    &query,
+                    sx + 36.0,
+                    sy + 10.0,
+                    14.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 45,
+                    Some(sw - 48.0),
+                ));
+            }
+        }
+        if let (Some(donors), Some(label_donor), true) = (
+            self.session_donors.clone(),
+            self.region_label_donor.clone(),
+            projects_list_owns,
+        ) {
+            nodes.push(clone_text_node(
+                &label_donor,
+                "Projects".to_string(),
+                None,
+                None,
+                None,
+                Z_OVERLAY + 40,
+            ));
+            // Owned clones: the paint's measure_width borrows self mutably
+            // while the rows borrow it immutably.
+            let visible: Vec<ProjectRow> = self.visible_projects().into_iter().cloned().collect();
+            let rows_to_paint: Vec<(usize, ProjectRow)> = visible
+                .into_iter()
+                .enumerate()
+                .take(donors.capacity)
+                .collect();
+            let stamp_donor_text = match &donors.stamp {
+                SceneNode::Text { text, .. } => text.clone(),
+                _ => String::new(),
+            };
+            let stamp_donor_x = match &donors.stamp {
+                SceneNode::Text { x, .. } => *x,
+                _ => 18.0,
+            };
+            let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
+            for (index, project) in rows_to_paint {
+                let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                // Title: the donor's own style, real text, clamped before
+                // the dot column.
+                let max_title_width = Some((donors.dot_center.0 - 26.0).max(40.0));
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    project.name.clone(),
+                    None,
+                    Some(row_y),
+                    max_title_width,
+                    Z_OVERLAY + 41,
+                ));
+                // The React table's Last-updated column rides the compiled
+                // stamp slot, right-aligned to the compiled edge. An empty
+                // stamp paints nothing — absence stays absence.
+                if !project.updated_stamp.is_empty() {
+                    let stamp_width = self.measure_width(&project.updated_stamp).max(1.0);
+                    nodes.push(clone_text_node(
+                        &donors.stamp,
+                        project.updated_stamp.clone(),
+                        Some((stamp_right_x - stamp_width).max(18.0)),
+                        Some(row_y),
+                        None,
+                        Z_OVERLAY + 42,
+                    ));
+                }
+            }
+            // The create affordance trails the VISIBLE rows — the React
+            // list page puts creation in its header ("New project", the
+            // plus icon) and the empty state carries the same CTA; the
+            // compiled region renders it as the trailing row (the tags
+            // list's own idiom). A query that filters everything out paints
+            // React's empty-filter copy instead.
+            let create_index = self.visible_projects().len();
+            if create_index == 0 {
+                // React's table's own empty-filter row, verbatim.
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    "No projects found.".to_string(),
+                    None,
+                    Some(donors.first_title_y),
+                    Some((donors.dot_center.0 - 26.0).max(40.0)),
+                    Z_OVERLAY + 41,
+                ));
+            } else if create_index < donors.capacity {
+                let create_y = donors.first_title_y + create_index as f64 * donors.pitch;
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    "+ New project".to_string(),
+                    None,
+                    Some(create_y),
+                    Some((donors.dot_center.0 - 26.0).max(40.0)),
+                    Z_OVERLAY + 41,
+                ));
+            }
+        }
+
+        // Projects slice 1: the DETAIL screen — the region label weaves the
+        // project's own name (the scanned list's row for the selection; the
+        // list is the label's source of truth), and the project's sessions
+        // render through the row donors (title in the title slot, the
+        // relative updated stamp in the stamp slot — the React card's own
+        // fields). An empty project paints the React empty-state copy for
+        // the scope the shape painted from.
+        let project_detail_owns =
+            self.projects_screen && self.project_detail.is_some() && self.spec.name == "desktop";
+        if let (Some(donors), Some(label_donor), Some(detail), true) = (
+            self.session_donors.clone(),
+            self.region_label_donor.clone(),
+            self.project_detail.clone(),
+            project_detail_owns,
+        ) {
+            let label = self
+                .selected_project
+                .as_ref()
+                .and_then(|id| self.projects.iter().find(|p| &p.id == id))
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| "Projects".to_string());
+            nodes.push(clone_text_node(
+                &label_donor,
+                label,
+                None,
+                None,
+                None,
+                Z_OVERLAY + 40,
+            ));
+            if detail.sessions.is_empty() {
+                // React's ActivityFeed empty states, verbatim per tab.
+                let empty = if detail.source_all {
+                    "No sessions in this project yet."
+                } else {
+                    "No sessions yet. Start a conversation to get started."
+                };
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    empty.to_string(),
+                    None,
+                    Some(donors.first_title_y),
+                    Some((donors.dot_center.0 - 26.0).max(40.0)),
+                    Z_OVERLAY + 41,
+                ));
+            } else {
+                let rows_to_paint: Vec<(usize, ProjectSessionRow)> = detail
+                    .sessions
+                    .clone()
+                    .into_iter()
+                    .enumerate()
+                    .take(donors.capacity)
+                    .collect();
+                let stamp_donor_text = match &donors.stamp {
+                    SceneNode::Text { text, .. } => text.clone(),
+                    _ => String::new(),
+                };
+                let stamp_donor_x = match &donors.stamp {
+                    SceneNode::Text { x, .. } => *x,
+                    _ => 18.0,
+                };
+                let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
+                for (index, session) in rows_to_paint {
+                    let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                    nodes.push(clone_text_node(
+                        &donors.title,
+                        session.title.clone(),
+                        None,
+                        Some(row_y),
+                        Some((donors.dot_center.0 - 26.0).max(40.0)),
+                        Z_OVERLAY + 41,
+                    ));
+                    if !session.updated_stamp.is_empty() {
+                        let stamp_width = self.measure_width(&session.updated_stamp).max(1.0);
+                        nodes.push(clone_text_node(
+                            &donors.stamp,
+                            session.updated_stamp.clone(),
+                            Some((stamp_right_x - stamp_width).max(18.0)),
+                            Some(row_y),
+                            None,
+                            Z_OVERLAY + 42,
+                        ));
+                    }
+                }
+            }
+        }
+
+        // Projects slice 3: the empty-projects hero — the React empty
+        // state's headline and CTA, woven through the compiled welcome
+        // donor's own style (the main column's compiled headline; the same
+        // weave the greeting rides). The CTA rides the donor's style too —
+        // the compile defines no button style for this state, so the shell
+        // presents the CTA as headline-styled text over its own hit rect
+        // (a sensible visible state, not a claimed design fidelity). The
+        // sidebar keeps its compiled rows the whole time.
+        if let (Some(donor), true) = (self.greeting_donor.clone(), hero_owns_main) {
+            if matches!(donor, SceneNode::Text { .. }) {
+                nodes.push(clone_text_node(
+                    &donor,
+                    "Projects".to_string(),
+                    None,
+                    None,
+                    None,
+                    Z_OVERLAY + 40,
+                ));
+            }
+            // The CTA paints as React's own button (the visual-first
+            // rule): the default variant — teal-500 fill, white 14px
+            // medium label, radius 8 (rounded-md), h-8 — at the control's
+            // rect. Desktop only: the compiled mobile welcome band holds
+            // the headline alone (the real mobile hero frame is the
+            // follow-up).
+            if self.spec.name == "desktop" {
+                let (bx, by, bw, bh) = self
+                    .spec
+                    .controls
+                    .iter()
+                    .find(|c| c.id == "projects-hero-cta")
+                    .map(|c| (c.x, c.y, c.w, c.h))
+                    .unwrap_or((836.0, 454.0, 140.0, 32.0));
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    8.0,
+                    COLOR_PRIMARY,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    Z_OVERLAY + 41,
+                ));
+                nodes.push(text_node(
+                    "New project",
+                    bx + 12.0,
+                    by + 9.0,
+                    14.0,
+                    COLOR_WHITE,
+                    Z_OVERLAY + 42,
+                    Some(bw - 24.0),
+                ));
             }
         }
 
@@ -11743,5 +12537,242 @@ fn drive_status_label(status: DriveStatus) -> &'static str {
         DriveStatus::Failed => "Couldn't index",
         DriveStatus::NotIndexed => "Not indexed",
         DriveStatus::Unopenable => "Can't open",
+    }
+}
+
+// ── Projects slice 1: the scanned projects data layer ───────────────────────
+// The /projects page server-renders the viewer's projects (ProjectsDataTable's
+// `projects` prop; no list action exists). The bridge's getProjectsPageData()
+// page scan rides the same normalized shape in: {id, name, description,
+// projectNumber, createdAt, updatedAt, imageUrl, integration, members}. The
+// compact compiled sidebar row renders the React table's NAME and LAST-UPDATED
+// columns (title + stamp slots); description, number, integration, and the
+// member stack's size publish for the detail surface.
+
+/// One scanned project row: the list's renderable state.
+#[derive(Clone)]
+struct ProjectRow {
+    id: String,
+    name: String,
+    description: Option<String>,
+    project_number: Option<String>,
+    updated_at: Option<String>,
+    /// The relative-time stamp computed from `updated_at` at adopt time
+    /// (the sessions data layer's own rule).
+    updated_stamp: String,
+    /// The integration slug (null = a native Nomic project).
+    integration: Option<String>,
+    member_count: usize,
+}
+
+fn parse_projects_page_data(json: &str) -> Result<Vec<ParsedProjectRow>, String> {
+    let value: Value =
+        serde_json::from_str(json).map_err(|err| format!("projects envelope: {err}"))?;
+    let rows = value
+        .as_array()
+        .ok_or_else(|| "projects envelope: not an array".to_string())?;
+    let parsed = rows
+        .iter()
+        .filter_map(|row| {
+            let id = row.get("id").and_then(Value::as_str)?;
+            if id.trim().is_empty() {
+                return None;
+            }
+            let name = row.get("name").and_then(Value::as_str)?;
+            if name.trim().is_empty() {
+                return None;
+            }
+            let description = row
+                .get("description")
+                .and_then(Value::as_str)
+                .filter(|d| !d.trim().is_empty())
+                .map(str::to_string);
+            let project_number = row
+                .get("projectNumber")
+                .and_then(Value::as_str)
+                .filter(|n| !n.trim().is_empty())
+                .map(str::to_string);
+            let updated_at = row
+                .get("updatedAt")
+                .and_then(Value::as_str)
+                .filter(|u| !u.trim().is_empty())
+                .map(str::to_string);
+            let integration = row
+                .get("integration")
+                .and_then(Value::as_str)
+                .filter(|i| !i.trim().is_empty())
+                .map(str::to_string);
+            let member_count = row
+                .get("members")
+                .and_then(Value::as_array)
+                .map(|members| members.len())
+                .unwrap_or(0);
+            Some(ParsedProjectRow {
+                id: id.to_string(),
+                name: name.to_string(),
+                description,
+                project_number,
+                updated_at,
+                integration,
+                member_count,
+            })
+        })
+        .collect();
+    Ok(parsed)
+}
+
+/// The parse's intermediate row (before the relative stamp exists).
+struct ParsedProjectRow {
+    id: String,
+    name: String,
+    description: Option<String>,
+    project_number: Option<String>,
+    updated_at: Option<String>,
+    integration: Option<String>,
+    member_count: usize,
+}
+
+/// Projects slice 1: the compiled region-label donor — the painted
+/// "Past sessions" section label the projects list re-weaves while its
+/// screen owns the region (the donor carries the compiled label's own
+/// style; only the text changes). None when the frame paints no such
+/// label (mobile).
+fn capture_region_label_donor(nodes: &[SceneNode], sidebar_width: f64) -> Option<SceneNode> {
+    if sidebar_width <= 0.0 {
+        return None;
+    }
+    nodes.iter().find_map(|node| match node {
+        SceneNode::Text { text, x, .. }
+            if text == PAST_SESSIONS_LABEL && *x >= 0.0 && *x < sidebar_width =>
+        {
+            Some(node.clone())
+        }
+        _ => None,
+    })
+}
+
+// ── Projects slice 1: the project detail ────────────────────────────────────
+// The detail lane's data is the project provider's own load shape
+// ({allSessions, sessions} — the getProjectSessions action's output). The
+// painted rows come from allSessions when the shape carries it (the React
+// default tab when project sharing is enabled), else sessions.
+
+/// One session in an open project's detail.
+#[derive(Clone)]
+struct ProjectSessionRow {
+    id: String,
+    title: String,
+    updated_stamp: String,
+}
+
+/// The adopted detail: the open project's sessions and which scope the
+/// shape painted from (the React tabs' empty copies differ per scope).
+#[derive(Clone)]
+struct ProjectDetail {
+    sessions: Vec<ProjectSessionRow>,
+    /// True when the shape carried allSessions (the React default tab
+    /// when project sharing is enabled); false when it painted from the
+    /// mine scope.
+    source_all: bool,
+}
+
+fn parse_project_detail(json: &str) -> Result<ParsedProjectDetail, String> {
+    let value: Value =
+        serde_json::from_str(json).map_err(|err| format!("project detail envelope: {err}"))?;
+    // The painted source: allSessions when the shape carries it as an
+    // array (the React default tab when project sharing is on), else
+    // sessions. Neither present (or neither an array) rejects — a shape
+    // the action never produces is never invented into rows.
+    let source_all = value
+        .get("allSessions")
+        .map(Value::is_array)
+        .unwrap_or(false);
+    let rows = value
+        .get("allSessions")
+        .filter(|v| v.is_array())
+        .or_else(|| value.get("sessions").filter(|v| v.is_array()))
+        .and_then(Value::as_array)
+        .ok_or_else(|| "project detail envelope: no sessions array".to_string())?;
+    let parsed = rows
+        .iter()
+        .filter_map(|row| {
+            let id = row.get("id").and_then(Value::as_str)?;
+            if id.trim().is_empty() {
+                return None;
+            }
+            // The React card's own fallback: `session.title ||
+            // 'Untitled conversation'`.
+            let title = row
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .unwrap_or("Untitled conversation")
+                .to_string();
+            let updated_at = row
+                .get("updatedAt")
+                .and_then(Value::as_str)
+                .filter(|u| !u.trim().is_empty())
+                .map(str::to_string);
+            Some(ParsedProjectSession {
+                id: id.to_string(),
+                title,
+                updated_at,
+            })
+        })
+        .collect();
+    Ok(ParsedProjectDetail {
+        sessions: parsed,
+        source_all,
+    })
+}
+
+struct ParsedProjectDetail {
+    sessions: Vec<ParsedProjectSession>,
+    source_all: bool,
+}
+
+struct ParsedProjectSession {
+    id: String,
+    title: String,
+    updated_at: Option<String>,
+}
+
+// ── Projects slice 4: the list's search filter ──────────────────────────────
+// React's /projects search matches a project's name OR its project number,
+// case-insensitively; the matched rows are the table's visible ones.
+
+impl AppInteractions {
+    /// The projects rows the search leaves visible, in scanned order (an
+    /// empty query is every row).
+    fn visible_projects(&self) -> Vec<&ProjectRow> {
+        let query = self.projects_search.to_lowercase();
+        if query.is_empty() {
+            return self.projects.iter().collect();
+        }
+        self.projects
+            .iter()
+            .filter(|p| {
+                p.name.to_lowercase().contains(&query)
+                    || p.project_number
+                        .as_deref()
+                        .map(|n| n.to_lowercase().contains(&query))
+                        .unwrap_or(false)
+            })
+            .collect()
+    }
+
+    /// One row's search visibility (the published flag's source).
+    fn project_is_visible(&self, row: &ProjectRow) -> bool {
+        let query = self.projects_search.to_lowercase();
+        if query.is_empty() {
+            return true;
+        }
+        row.name.to_lowercase().contains(&query)
+            || row
+                .project_number
+                .as_deref()
+                .map(|n| n.to_lowercase().contains(&query))
+                .unwrap_or(false)
     }
 }
