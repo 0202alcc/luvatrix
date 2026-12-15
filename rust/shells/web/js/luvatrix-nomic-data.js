@@ -441,6 +441,7 @@ function wireCoreUse(interactions, presentComposed) {
     deleteConfirm: null,
     deleteMove: null,
     shareCopy: null,
+    shareFile: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -760,6 +761,14 @@ function wireCoreUse(interactions, presentComposed) {
             });
             interactions.open_share_dialog(stateJson);
             presentComposed();
+          try {
+            const visibility = await actions.invoke("getSessionFileVisibilityInfo", { sessionId });
+            if (interactions.apply_share_visibility(JSON.stringify(visibility ?? {})) > 0) {
+              presentComposed();
+            }
+          } catch {
+            stats().errors += 1;
+          }
           } catch {
             stats().errors += 1;
           }
@@ -807,6 +816,36 @@ function wireCoreUse(interactions, presentComposed) {
             interactions.set_share_link_copied(false);
             presentComposed();
           }, 2000);
+        } catch {
+          stats().errors += 1;
+        }
+      })();
+      return;
+    }
+    // Round 15: the files view's actions — shareChatUploads shares the
+    // chat's uploads (one file, or every private file at once), then the
+    // visibility refetch repaints the lists.
+    if (lastAction.startsWith("share-file:") && lastAction !== seen.shareFile) {
+      seen.shareFile = lastAction;
+      const parts = lastAction.split(":"); // share-file <sessionId> <fileId|all>
+      const sessionId = parts[1];
+      const target = parts.slice(2).join(":");
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions) return;
+        try {
+          const state = JSON.parse(interactions.ui_state_json());
+          const privateFiles =
+            state.shareDialog?.visibility?.privateUploadFiles ?? [];
+          const fileIds =
+            target === "all"
+              ? privateFiles.map((file) => file.id)
+              : [target];
+          if (fileIds.length === 0) return;
+          await actions.invoke("shareChatUploads", { sessionId, fileIds });
+          const visibility = await actions.invoke("getSessionFileVisibilityInfo", { sessionId });
+          interactions.apply_share_visibility(JSON.stringify(visibility ?? {}));
+          presentComposed();
         } catch {
           stats().errors += 1;
         }

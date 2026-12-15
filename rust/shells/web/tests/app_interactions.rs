@@ -4130,8 +4130,16 @@ fn the_share_dialog_paints_the_owner_block_with_react_s_layout() {
 
     let nodes = composed(&mut d, &mapped_desktop_base());
     let texts = node_texts(&nodes);
-    for copy in ["Session owner", "E2E Agent", "agent@drive-e2e.local", "Owner"] {
-        assert!(texts.iter().any(|t| t == copy), "`{copy}` paints: {texts:?}");
+    for copy in [
+        "Session owner",
+        "E2E Agent",
+        "agent@drive-e2e.local",
+        "Owner",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == copy),
+            "`{copy}` paints: {texts:?}"
+        );
     }
 
     // The avatar fallback: React's initialFor — the first alphanumeric
@@ -4230,7 +4238,8 @@ fn the_files_view_lists_uploads_with_react_s_actions() {
             r#"{"privateUploadFiles": [{"id": "f-1", "name": "Notes.pdf"}], "sharedUploadFiles": [{"id": "f-2", "name": "Deck.pptx"}], "externalIntegrationFiles": [{"id": "f-3", "name": "Drive doc"}]}"#
                 .to_string()
         ),
-        1
+        3,
+        "the count spans all three visibility lists"
     );
     // Straight to the files view for this test (the notice's routing is
     // pinned in the warning test).
@@ -4249,7 +4258,10 @@ fn the_files_view_lists_uploads_with_react_s_actions() {
         "External integration files",
         "Drive doc",
     ] {
-        assert!(texts.iter().any(|t| t == copy), "`{copy}` paints: {texts:?}");
+        assert!(
+            texts.iter().any(|t| t == copy),
+            "`{copy}` paints: {texts:?}"
+        );
     }
 
     // Tapping a private file's Share emits the share-file intent (the

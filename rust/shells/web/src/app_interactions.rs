@@ -578,6 +578,44 @@ struct ShareDialog {
     owner_email: String,
     options_open: bool,
     copied: bool,
+    /// Round 15: which view the dialog shows — React's SessionShareView
+    /// swaps to SessionFilesView when the viewer reviews their files.
+    view: ShareView,
+    /// Round 15: the chat's upload visibility, adopted from
+    /// getSessionFileVisibilityInfo while the dialog is open.
+    visibility: Option<ShareVisibility>,
+}
+
+/// Round 15: the share dialog's two views (React's main/files swap).
+#[derive(Clone, Copy, PartialEq)]
+enum ShareView {
+    Main,
+    Files,
+}
+
+impl ShareView {
+    fn as_str(&self) -> &'static str {
+        match self {
+            ShareView::Main => "main",
+            ShareView::Files => "files",
+        }
+    }
+}
+
+/// One file row in the visibility lists.
+#[derive(Clone)]
+struct ShareFile {
+    id: String,
+    name: String,
+}
+
+/// Round 15: the chat's upload visibility (getSessionFileVisibilityInfo's
+/// three lists, in the server's order).
+#[derive(Clone, Default)]
+struct ShareVisibility {
+    private: Vec<ShareFile>,
+    shared: Vec<ShareFile>,
+    external: Vec<ShareFile>,
 }
 
 /// One of the General access select's choices — React's
@@ -840,7 +878,59 @@ impl AppInteractions {
                 }
                 self.share_dialog = None;
                 dismissed = true;
+            } else if self
+                .share_dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.view == ShareView::Files)
+            {
+                // Round 15: the files view — the back button, the
+                // private rows' Share actions, and the Share-all button;
+                // anything else inside the dialog is a body hit.
+                let (bx, by, bw, bh) = self.share_files_back_rect();
+                if x >= bx && x <= bx + bw && y >= by && y <= by + bh {
+                    if let Some(dialog) = &mut self.share_dialog {
+                        dialog.view = ShareView::Main;
+                    }
+                    return self.outcome(1);
+                }
+                let session_id = self
+                    .share_dialog
+                    .as_ref()
+                    .map(|dialog| dialog.session_id.clone())
+                    .unwrap_or_default();
+                for (file, _, _, action) in self.share_files_rows() {
+                    let Some((ax, ay, aw, ah)) = action else {
+                        continue;
+                    };
+                    if x >= ax && x <= ax + aw && y >= ay && y <= ay + ah {
+                        self.last_action = format!("share-file:{}:{}", session_id, file.id);
+                        return self.outcome(1);
+                    }
+                }
+                if self.share_files_share_all_shown() {
+                    let (sx, sy, sw, sh) = self.share_all_rect();
+                    if x >= sx && x <= sx + sw && y >= sy && y <= sy + sh {
+                        self.last_action = format!("share-file:{session_id}:all");
+                        return self.outcome(1);
+                    }
+                }
+                if inside_dialog {
+                    return self.outcome(1);
+                }
+                self.share_dialog = None;
+                dismissed = true;
             } else {
+                // Round 15: the notice's Review files button opens the
+                // files view.
+                if self.share_notice_shown() {
+                    let (rx, ry, rw, rh) = self.share_review_rect();
+                    if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
+                        if let Some(dialog) = &mut self.share_dialog {
+                            dialog.view = ShareView::Files;
+                        }
+                        return self.outcome(1);
+                    }
+                }
                 let (tx, ty, tw, th) = self.share_dialog_trigger_rect();
                 if x >= tx && x <= tx + tw && y >= ty && y <= ty + th {
                     if let Some(dialog) = &mut self.share_dialog {
@@ -1410,9 +1500,78 @@ impl AppInteractions {
             owner_email,
             options_open: false,
             copied: false,
+            view: ShareView::Main,
+            visibility: None,
         });
         self.last_action = "share-dialog-open".to_string();
         true
+    }
+
+    /// Round 15 — adopt `getSessionFileVisibilityInfo`'s result while the
+    /// share dialog is open (`{privateUploadFiles, sharedUploadFiles,
+    /// externalIntegrationFiles}`, each `[{id, name, kind}]`). Returns
+    /// the adopted file count; fail-closed: garbage adopts nothing and
+    /// leaves the prior list intact.
+    pub fn apply_share_visibility(&mut self, visibility_json: String) -> u32 {
+        if self.share_dialog.is_none() {
+            return 0;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&visibility_json) else {
+            return 0;
+        };
+        if !value.is_object() {
+            return 0;
+        }
+        let parse_list = |key: &str| -> Vec<ShareFile> {
+            value
+                .get(key)
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(|row| {
+                            let id = row.get("id")?.as_str()?.trim().to_string();
+                            if id.is_empty() {
+                                return None;
+                            }
+                            let name = row
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .trim()
+                                .to_string();
+                            Some(ShareFile { id, name })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let visibility = ShareVisibility {
+            private: parse_list("privateUploadFiles"),
+            shared: parse_list("sharedUploadFiles"),
+            external: parse_list("externalIntegrationFiles"),
+        };
+        let count =
+            (visibility.private.len() + visibility.shared.len() + visibility.external.len()) as u32;
+        if let Some(dialog) = &mut self.share_dialog {
+            dialog.visibility = Some(visibility);
+        }
+        count
+    }
+
+    /// Round 15: switch the dialog's view (React's Review files / back
+    /// navigation). Returns whether the view changed.
+    pub fn set_share_view(&mut self, view: &str) -> bool {
+        let next = match view.trim() {
+            "files" => ShareView::Files,
+            "main" => ShareView::Main,
+            _ => return false,
+        };
+        let Some(dialog) = self.share_dialog.as_mut() else {
+            return false;
+        };
+        let changed = dialog.view != next;
+        dialog.view = next;
+        changed
     }
 
     /// Round 14: the copy-link button's flip — the glue writes the
@@ -1697,6 +1856,60 @@ impl AppInteractions {
                 let (copy, done) = self.share_footer_rects();
                 let (cx, cy, cw, ch) = copy;
                 let (fx, fy, fw, fh) = done;
+                let visibility_json = dialog.visibility.as_ref().map(|visibility| {
+                    let list = |files: &[ShareFile]| {
+                        files
+                            .iter()
+                            .map(|file| json!({"id": file.id, "name": file.name}))
+                            .collect::<Vec<_>>()
+                    };
+                    json!({
+                        "privateUploadFiles": list(&visibility.private),
+                        "sharedUploadFiles": list(&visibility.shared),
+                        "externalIntegrationFiles": list(&visibility.external),
+                    })
+                });
+                let files_json = if dialog.view == ShareView::Files {
+                    let (back_x, back_y, back_w, back_h) = self.share_files_back_rect();
+                    let rows = self
+                        .share_files_rows()
+                        .into_iter()
+                        .map(|(file, kind, (x, y, w, h), action)| {
+                            let action_json = match (kind, action) {
+                                ("private", Some((ax, ay, aw, ah))) => json!({
+                                    "label": "Share", "x": ax, "y": ay, "width": aw, "height": ah,
+                                }),
+                                ("shared", Some((ax, ay, aw, ah))) => json!({
+                                    "label": "Shared", "x": ax, "y": ay, "width": aw, "height": ah,
+                                }),
+                                _ => Value::Null,
+                            };
+                            json!({
+                                "id": file.id,
+                                "name": file.name,
+                                "state": kind,
+                                "x": x,
+                                "y": y,
+                                "width": w,
+                                "height": h,
+                                "action": action_json,
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    let share_all = if self.share_files_share_all_shown() {
+                        let (sx, sy, sw, sh) = self.share_all_rect();
+                        json!({"x": sx, "y": sy, "width": sw, "height": sh})
+                    } else {
+                        Value::Null
+                    };
+                    json!({
+                        "back": {"x": back_x, "y": back_y, "width": back_w, "height": back_h},
+                        "rows": rows,
+                        "shareAll": share_all,
+                    })
+                } else {
+                    Value::Null
+                };
                 json!({
                     "sessionId": dialog.session_id,
                     "preset": dialog.preset,
@@ -1705,6 +1918,15 @@ impl AppInteractions {
                     "selfServe": self.self_serve,
                     "optionsOpen": dialog.options_open,
                     "copied": dialog.copied,
+                    "view": dialog.view.as_str(),
+                    "visibility": visibility_json,
+                    "files": files_json,
+                    "reviewFiles": if self.share_notice_shown() {
+                        let (rx, ry, rw, rh) = self.share_review_rect();
+                        json!({"x": rx, "y": ry, "width": rw, "height": rh})
+                    } else {
+                        Value::Null
+                    },
                     "owner": if dialog.owner_name.is_empty() && dialog.owner_email.is_empty() {
                         Value::Null
                     } else {
@@ -2693,18 +2915,103 @@ impl AppInteractions {
 
     // ── Round 14 internals: the share dialog + the search results panel ──
 
-    /// React's modal rect: max-w-lg (512px), centered in the frame.
+    /// React's modal rect: max-w-lg (512px), centered in the frame. The
+    /// height grows with the owner block and the private-files notice
+    /// (round 15), exactly the sections React stacks.
     fn share_dialog_box(&self) -> (f64, f64, f64, f64) {
-        let (width, height) = (512.0, 250.0);
+        let width = 512.0;
+        let height = match self.share_dialog.as_ref().map(|d| d.view) {
+            Some(ShareView::Files) => self.share_files_height(),
+            _ => self.share_main_height(),
+        };
         let x = ((self.spec.width - width) / 2.0).max(8.0);
         let y = ((self.spec.height - height) / 2.0).max(8.0);
         (x, y, width, height)
     }
 
-    /// The General access select's trigger row (the current choice).
+    /// The main view's height: the base (framing + select + footer)
+    /// grows by the owner block and the private-files notice.
+    fn share_main_height(&self) -> f64 {
+        let owner = self
+            .share_dialog
+            .as_ref()
+            .map(|d| !d.owner_name.is_empty() || !d.owner_email.is_empty())
+            .unwrap_or(false);
+        let notice = self.share_notice_shown();
+        let mut height = 250.0;
+        if owner {
+            height += 74.0;
+        }
+        if notice {
+            height += 78.0;
+        }
+        height
+    }
+
+    /// The files view's height: the header, the sections' rows, and the
+    /// share-all button when more than one private file exists.
+    fn share_files_height(&self) -> f64 {
+        let Some(Some(visibility)) = self.share_dialog.as_ref().map(|d| d.visibility.clone())
+        else {
+            return 250.0;
+        };
+        let mut height = 110.0; // back + title + description
+        if !visibility.private.is_empty() || !visibility.shared.is_empty() {
+            height += 24.0; // the "Your uploaded files" label
+            height += (visibility.private.len() + visibility.shared.len()) as f64 * 40.0;
+        }
+        if !visibility.external.is_empty() {
+            height += 24.0 + visibility.external.len() as f64 * 40.0;
+        }
+        if visibility.private.len() > 1 {
+            height += 48.0; // the Share-all button
+        }
+        height + 20.0
+    }
+
+    /// Whether the private-files notice paints: React's
+    /// SessionFileAccessNotice — a non-PRIVATE preset with private
+    /// uploads loaded.
+    fn share_notice_shown(&self) -> bool {
+        self.share_dialog
+            .as_ref()
+            .map(|dialog| {
+                dialog.preset != "PRIVATE"
+                    && dialog
+                        .visibility
+                        .as_ref()
+                        .map(|visibility| !visibility.private.is_empty())
+                        .unwrap_or(false)
+            })
+            .unwrap_or(false)
+    }
+
+    /// The General access select's trigger row (the current choice),
+    /// below the owner block when one paints.
     fn share_dialog_trigger_rect(&self) -> Rect {
         let (dx, dy, dw, _) = self.share_dialog_box();
-        (dx + 24.0, dy + 106.0, dw - 48.0, 68.0)
+        let owner = self
+            .share_dialog
+            .as_ref()
+            .map(|d| !d.owner_name.is_empty() || !d.owner_email.is_empty())
+            .unwrap_or(false);
+        let y = if owner { dy + 168.0 } else { dy + 106.0 };
+        (dx + 24.0, y, dw - 48.0, 68.0)
+    }
+
+    /// The private-files notice's rect (the banner), below the trigger.
+    fn share_notice_rect(&self) -> Rect {
+        let (_, _, tx, _) = self.share_dialog_trigger_rect();
+        let (_, ty, _, th) = self.share_dialog_trigger_rect();
+        let _ = tx;
+        let (dx, _, dw, _) = self.share_dialog_box();
+        (dx + 24.0, ty + th + 12.0, dw - 48.0, 64.0)
+    }
+
+    /// The notice's Review files button rect (right side of the banner).
+    fn share_review_rect(&self) -> Rect {
+        let (nx, ny, nw, nh) = self.share_notice_rect();
+        (nx + nw - 96.0 - 12.0, ny + (nh - 28.0) / 2.0, 96.0, 28.0)
     }
 
     /// The select's floating choice rows — React's SelectContent, one
@@ -2724,11 +3031,94 @@ impl AppInteractions {
             .find(|(_, (rx, ry, rw, rh))| x >= *rx && x <= rx + rw && y >= *ry && y <= ry + rh)
     }
 
-    /// The footer: Copy link at the left (React's mr-auto), Done at the
-    /// right.
+    /// The files view's back button rect.
+    fn share_files_back_rect(&self) -> Rect {
+        let (dx, dy, _, _) = self.share_dialog_box();
+        (dx + 24.0, dy + 18.0, 64.0, 28.0)
+    }
+
+    /// The files view's rows with their action rects: uploads first
+    /// (private rows carry the Share action, shared rows the disabled
+    /// Shared), then the external rows (no action).
+    fn share_files_rows(&self) -> Vec<(ShareFile, &'static str, Rect, Option<Rect>)> {
+        let Some(visibility) = self
+            .share_dialog
+            .as_ref()
+            .and_then(|dialog| dialog.visibility.clone())
+        else {
+            return Vec::new();
+        };
+        let (box_x, _, box_w, _) = self.share_dialog_box();
+        let mut y = {
+            let (_, dy, _, _) = self.share_dialog_box();
+            let mut y = dy + 78.0;
+            if !(visibility.private.is_empty() && visibility.shared.is_empty()) {
+                y += 24.0; // the "Your uploaded files" label
+            }
+            y
+        };
+        let mut rows = Vec::new();
+        for file in visibility.private.iter() {
+            rows.push((
+                file.clone(),
+                "private",
+                (box_x + 24.0, y, box_w - 48.0, 40.0),
+                Some((box_x + box_w - 24.0 - 76.0 - 12.0, y + 6.0, 76.0, 28.0)),
+            ));
+            y += 40.0;
+        }
+        for file in visibility.shared.iter() {
+            rows.push((
+                file.clone(),
+                "shared",
+                (box_x + 24.0, y, box_w - 48.0, 40.0),
+                Some((box_x + box_w - 24.0 - 84.0 - 12.0, y + 6.0, 84.0, 28.0)),
+            ));
+            y += 40.0;
+        }
+        for file in visibility.external.iter() {
+            rows.push((
+                file.clone(),
+                "external",
+                (box_x + 24.0, y, box_w - 48.0, 40.0),
+                None,
+            ));
+            y += 40.0;
+        }
+        rows
+    }
+
+    /// Whether the files view's Share-all button paints: React's >1
+    /// private-file gate.
+    fn share_files_share_all_shown(&self) -> bool {
+        self.share_dialog
+            .as_ref()
+            .and_then(|dialog| dialog.visibility.as_ref())
+            .map(|visibility| visibility.private.len() > 1)
+            .unwrap_or(false)
+    }
+
+    /// The files view's Share-all button rect (more than one private
+    /// file); below the rows.
+    fn share_all_rect(&self) -> Rect {
+        let (box_x, _, box_w, _) = self.share_dialog_box();
+        let last_y = self
+            .share_files_rows()
+            .last()
+            .map(|(_, _, (_, ry, _, rh), _)| ry + rh)
+            .unwrap_or(0.0);
+        (box_x + 24.0, last_y + 8.0, box_w - 48.0, 36.0)
+    }
+
     fn share_footer_rects(&self) -> (Rect, Rect) {
-        let (dx, dy, dw, _) = self.share_dialog_box();
-        let footer_y = dy + 190.0;
+        let (dx, _, dw, _) = self.share_dialog_box();
+        let (_, _, _, trigger_bottom) = self.share_dialog_trigger_rect();
+        let footer_y = if self.share_notice_shown() {
+            let (_, _, _, notice_bottom) = self.share_notice_rect();
+            notice_bottom + 12.0
+        } else {
+            trigger_bottom + 16.0
+        };
         (
             (dx + 24.0, footer_y, 110.0, 36.0),
             (dx + dw - 24.0 - 80.0, footer_y, 80.0, 36.0),
@@ -4079,186 +4469,507 @@ impl AppInteractions {
                 0.0,
                 Z_DIALOG_BAND + 1,
             ));
-            nodes.push(text_node(
-                "Share session",
-                dx + 24.0,
-                dy + 24.0,
-                16.0,
-                COLOR_TEXT,
-                Z_DIALOG_BAND + 2,
-                Some(dw - 48.0),
-            ));
-            nodes.push(text_node(
-                "Choose who can access this session and what they can do.",
-                dx + 24.0,
-                dy + 50.0,
-                13.0,
-                COLOR_MUTED,
-                Z_DIALOG_BAND + 2,
-                Some(dw - 48.0),
-            ));
-            nodes.push(text_node(
-                "General access",
-                dx + 24.0,
-                dy + 86.0,
-                13.0,
-                COLOR_TEXT,
-                Z_DIALOG_BAND + 2,
-                Some(dw - 48.0),
-            ));
-            let (tx, ty, tw, th) = self.share_dialog_trigger_rect();
-            let current_value = format!("{}:{}", dialog.preset, dialog.level);
-            let current = self
-                .share_choices()
-                .into_iter()
-                .find(|choice| choice.value == current_value);
-            let (current_label, current_description) = current
-                .map(|choice| (choice.label, choice.description))
-                .unwrap_or_else(|| {
-                    (
-                        "Private".to_string(),
-                        "Only you can access this session.".to_string(),
-                    )
-                });
-            nodes.push(rounded(
-                tx,
-                ty,
-                tw,
-                th,
-                12.0,
-                COLOR_WHITE,
-                COLOR_BORDER,
-                1.0,
-                Z_DIALOG_BAND + 3,
-            ));
-            nodes.push(text_node(
-                &current_label,
-                tx + 16.0,
-                ty + 12.0,
-                13.0,
-                COLOR_TEXT,
-                Z_DIALOG_BAND + 4,
-                Some(tw - 32.0),
-            ));
-            nodes.push(text_node(
-                &current_description,
-                tx + 16.0,
-                ty + 34.0,
-                11.0,
-                COLOR_MUTED,
-                Z_DIALOG_BAND + 4,
-                Some(tw - 32.0),
-            ));
-            if dialog.options_open {
-                let (ddx, _, ddw, _) = self.share_dialog_trigger_rect();
-                let drop_y = ty + th + 4.0;
-                let drop_height = self.share_choices().len() as f64 * 56.0 + 8.0;
-                nodes.push(SceneNode::Shadow {
-                    x: ddx,
-                    y: drop_y,
-                    width: ddw,
-                    height: drop_height,
-                    radius: 12.0,
-                    color_rgba: COLOR_SHADOW,
-                    offset_x: 0.0,
-                    offset_y: 4.0,
-                    blur_radius: 16.0,
-                    spread: 0.0,
-                    z_index: Z_DIALOG_BAND + 5,
-                });
+            if dialog.view == ShareView::Main {
+                nodes.push(text_node(
+                    "Share session",
+                    dx + 24.0,
+                    dy + 24.0,
+                    16.0,
+                    COLOR_TEXT,
+                    Z_DIALOG_BAND + 2,
+                    Some(dw - 48.0),
+                ));
+                nodes.push(text_node(
+                    "Choose who can access this session and what they can do.",
+                    dx + 24.0,
+                    dy + 50.0,
+                    13.0,
+                    COLOR_MUTED,
+                    Z_DIALOG_BAND + 2,
+                    Some(dw - 48.0),
+                ));
+                // Round 15: the owner block — React's avatar fallback (the
+                // single letter on its email-keyed solid circle; the image
+                // lane is PR #447's), the name over the email, and the
+                // Owner label at the right.
+                let has_owner = !dialog.owner_name.is_empty() || !dialog.owner_email.is_empty();
+                let general_access_y = if has_owner { dy + 148.0 } else { dy + 86.0 };
+                if has_owner {
+                    nodes.push(text_node(
+                        "Session owner",
+                        dx + 24.0,
+                        dy + 78.0,
+                        13.0,
+                        COLOR_TEXT,
+                        Z_DIALOG_BAND + 2,
+                        Some(dw - 48.0),
+                    ));
+                    let (r, g, b) = {
+                        let color = avatar_color(&dialog.owner_email);
+                        (color.0, color.1, color.2)
+                    };
+                    nodes.push(SceneNode::Circle {
+                        cx: dx + 42.0,
+                        cy: dy + 118.0,
+                        radius: 18.0,
+                        fill_rgba: Rgba(r, g, b, 255),
+                        stroke_rgba: Rgba::TRANSPARENT,
+                        stroke_width: 0.0,
+                        stroke_align: StrokeAlign::Inside,
+                        z_index: Z_DIALOG_BAND + 3,
+                    });
+                    nodes.push(text_node(
+                        &avatar_initial(&dialog.owner_name, &dialog.owner_email).to_string(),
+                        dx + 42.0,
+                        dy + 111.0,
+                        12.0,
+                        COLOR_WHITE,
+                        Z_DIALOG_BAND + 4,
+                        Some(24.0),
+                    ));
+                    let (display_name, display_email) = if dialog.owner_name.is_empty() {
+                        (dialog.owner_email.clone(), String::new())
+                    } else {
+                        (dialog.owner_name.clone(), dialog.owner_email.clone())
+                    };
+                    nodes.push(text_node(
+                        &display_name,
+                        dx + 72.0,
+                        dy + 102.0,
+                        13.0,
+                        COLOR_TEXT,
+                        Z_DIALOG_BAND + 4,
+                        Some(dw - 72.0 - 120.0),
+                    ));
+                    if !display_email.is_empty() {
+                        nodes.push(text_node(
+                            &display_email,
+                            dx + 72.0,
+                            dy + 122.0,
+                            13.0,
+                            COLOR_MUTED,
+                            Z_DIALOG_BAND + 4,
+                            Some(dw - 72.0 - 120.0),
+                        ));
+                    }
+                    nodes.push(text_node(
+                        "Owner",
+                        dx + dw - 24.0 - 60.0,
+                        dy + 110.0,
+                        13.0,
+                        COLOR_MUTED,
+                        Z_DIALOG_BAND + 4,
+                        Some(60.0),
+                    ));
+                }
+                nodes.push(text_node(
+                    "General access",
+                    dx + 24.0,
+                    general_access_y,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_DIALOG_BAND + 2,
+                    Some(dw - 48.0),
+                ));
+                let (tx, ty, tw, th) = self.share_dialog_trigger_rect();
+                let current_value = format!("{}:{}", dialog.preset, dialog.level);
+                let current = self
+                    .share_choices()
+                    .into_iter()
+                    .find(|choice| choice.value == current_value);
+                let (current_label, current_description) = current
+                    .map(|choice| (choice.label, choice.description))
+                    .unwrap_or_else(|| {
+                        (
+                            "Private".to_string(),
+                            "Only you can access this session.".to_string(),
+                        )
+                    });
                 nodes.push(rounded(
-                    ddx,
-                    drop_y,
-                    ddw,
-                    drop_height,
+                    tx,
+                    ty,
+                    tw,
+                    th,
                     12.0,
                     COLOR_WHITE,
                     COLOR_BORDER,
                     1.0,
-                    Z_DIALOG_BAND + 6,
+                    Z_DIALOG_BAND + 3,
                 ));
-                for (choice, (rx, ry, rw, rh)) in self.share_choice_rects() {
-                    let is_current = choice.value == current_value;
-                    if is_current {
-                        nodes.push(rounded(
-                            rx + 4.0,
-                            ry + 4.0,
-                            rw - 8.0,
-                            rh - 8.0,
-                            8.0,
-                            COLOR_ROW_FILL,
-                            Rgba::TRANSPARENT,
-                            0.0,
-                            Z_DIALOG_BAND + 7,
+                nodes.push(text_node(
+                    &current_label,
+                    tx + 16.0,
+                    ty + 12.0,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_DIALOG_BAND + 4,
+                    Some(tw - 32.0),
+                ));
+                nodes.push(text_node(
+                    &current_description,
+                    tx + 16.0,
+                    ty + 34.0,
+                    11.0,
+                    COLOR_MUTED,
+                    Z_DIALOG_BAND + 4,
+                    Some(tw - 32.0),
+                ));
+                if dialog.options_open {
+                    let (ddx, _, ddw, _) = self.share_dialog_trigger_rect();
+                    let drop_y = ty + th + 4.0;
+                    let drop_height = self.share_choices().len() as f64 * 56.0 + 8.0;
+                    nodes.push(SceneNode::Shadow {
+                        x: ddx,
+                        y: drop_y,
+                        width: ddw,
+                        height: drop_height,
+                        radius: 12.0,
+                        color_rgba: COLOR_SHADOW,
+                        offset_x: 0.0,
+                        offset_y: 4.0,
+                        blur_radius: 16.0,
+                        spread: 0.0,
+                        z_index: Z_DIALOG_BAND + 5,
+                    });
+                    nodes.push(rounded(
+                        ddx,
+                        drop_y,
+                        ddw,
+                        drop_height,
+                        12.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_DIALOG_BAND + 6,
+                    ));
+                    for (choice, (rx, ry, rw, rh)) in self.share_choice_rects() {
+                        let is_current = choice.value == current_value;
+                        if is_current {
+                            nodes.push(rounded(
+                                rx + 4.0,
+                                ry + 4.0,
+                                rw - 8.0,
+                                rh - 8.0,
+                                8.0,
+                                COLOR_ROW_FILL,
+                                Rgba::TRANSPARENT,
+                                0.0,
+                                Z_DIALOG_BAND + 7,
+                            ));
+                        }
+                        nodes.push(text_node(
+                            &choice.label,
+                            rx + 16.0,
+                            ry + 10.0,
+                            13.0,
+                            if choice.disabled {
+                                COLOR_MUTED
+                            } else {
+                                COLOR_TEXT
+                            },
+                            Z_DIALOG_BAND + 8,
+                            Some(rw - 32.0),
+                        ));
+                        nodes.push(text_node(
+                            &choice.description,
+                            rx + 16.0,
+                            ry + 30.0,
+                            11.0,
+                            COLOR_MUTED,
+                            Z_DIALOG_BAND + 8,
+                            Some(rw - 32.0),
                         ));
                     }
+                }
+                // Round 15: the private-files notice — React's
+                // SessionFileAccessNotice (a non-PRIVATE preset with private
+                // uploads loaded): the count-and-grammar headline, the
+                // dedicated-copy warning line, and the Review files button.
+                if self.share_notice_shown() {
+                    let (nx, ny, nw, nh) = self.share_notice_rect();
+                    nodes.push(rounded(
+                        nx,
+                        ny,
+                        nw,
+                        nh,
+                        8.0,
+                        Rgba(255, 251, 235, 255),
+                        Rgba(245, 158, 11, 77),
+                        1.0,
+                        Z_DIALOG_BAND + 3,
+                    ));
+                    let (visibility_count, visibility_copy) = {
+                        let visibility = dialog.visibility.clone().unwrap_or_default();
+                        (
+                        visibility.private.len(),
+                        "Others won't be able to open these files, but they still see what this session already shows from them.",
+                    )
+                    };
+                    let headline = if visibility_count == 1 {
+                        "1 referenced file may not be accessible".to_string()
+                    } else {
+                        format!("{visibility_count} referenced files may not be accessible")
+                    };
                     nodes.push(text_node(
-                        &choice.label,
-                        rx + 16.0,
-                        ry + 10.0,
+                        &headline,
+                        nx + 12.0,
+                        ny + 10.0,
                         13.0,
-                        if choice.disabled {
-                            COLOR_MUTED
-                        } else {
-                            COLOR_TEXT
-                        },
-                        Z_DIALOG_BAND + 8,
-                        Some(rw - 32.0),
+                        COLOR_TEXT,
+                        Z_DIALOG_BAND + 4,
+                        Some(nw - 24.0 - 108.0),
                     ));
                     nodes.push(text_node(
-                        &choice.description,
-                        rx + 16.0,
-                        ry + 30.0,
+                        visibility_copy,
+                        nx + 12.0,
+                        ny + 30.0,
                         11.0,
                         COLOR_MUTED,
-                        Z_DIALOG_BAND + 8,
-                        Some(rw - 32.0),
+                        Z_DIALOG_BAND + 4,
+                        Some(nw - 24.0 - 108.0),
+                    ));
+                    let (rx, ry, rw, rh) = self.share_review_rect();
+                    nodes.push(rounded(
+                        rx,
+                        ry,
+                        rw,
+                        rh,
+                        6.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_DIALOG_BAND + 5,
+                    ));
+                    nodes.push(text_node(
+                        "Review files",
+                        rx + 10.0,
+                        ry + 7.0,
+                        13.0,
+                        COLOR_TEXT,
+                        Z_DIALOG_BAND + 6,
+                        Some(rw - 20.0),
+                    ));
+                }
+                let (copy, done) = self.share_footer_rects();
+                let (cx, cy, cw, ch) = copy;
+                nodes.push(rounded(
+                    cx,
+                    cy,
+                    cw,
+                    ch,
+                    8.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_DIALOG_BAND + 3,
+                ));
+                nodes.push(text_node(
+                    if dialog.copied { "Copied" } else { "Copy link" },
+                    cx + 12.0,
+                    cy + 10.0,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_DIALOG_BAND + 4,
+                    Some(cw - 24.0),
+                ));
+                let (fx, fy, fw, fh) = done;
+                nodes.push(rounded(
+                    fx,
+                    fy,
+                    fw,
+                    fh,
+                    8.0,
+                    COLOR_TEXT,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    Z_DIALOG_BAND + 3,
+                ));
+                nodes.push(text_node(
+                    "Done",
+                    fx + 12.0,
+                    fy + 10.0,
+                    13.0,
+                    COLOR_WHITE,
+                    Z_DIALOG_BAND + 4,
+                    Some(fw - 24.0),
+                ));
+            // Round 15: the files view — React's SessionFilesView: the
+            // back button, the title and description, the uploads
+            // sections with their Share / Shared actions, and the
+            // Share-all button at more than one private file.
+            } else {
+                let (back_x, back_y, back_w, back_h) = self.share_files_back_rect();
+                nodes.push(rounded(
+                    back_x,
+                    back_y,
+                    back_w,
+                    back_h,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_DIALOG_BAND + 3,
+                ));
+                nodes.push(text_node(
+                    "Back",
+                    back_x + 10.0,
+                    back_y + 7.0,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_DIALOG_BAND + 4,
+                    Some(back_w - 20.0),
+                ));
+                nodes.push(text_node(
+                    "Share files",
+                    back_x + back_w + 12.0,
+                    back_y + 4.0,
+                    16.0,
+                    COLOR_TEXT,
+                    Z_DIALOG_BAND + 4,
+                    Some(dw - back_w - 60.0),
+                ));
+                nodes.push(text_node(
+                    "Manage file visibility so others can see them in this session.",
+                    dx + 24.0,
+                    dy + 50.0,
+                    13.0,
+                    COLOR_MUTED,
+                    Z_DIALOG_BAND + 2,
+                    Some(dw - 48.0),
+                ));
+                let Some(visibility) = dialog.visibility.clone() else {
+                    return nodes;
+                };
+                let y = dy + 78.0;
+                if !visibility.private.is_empty() || !visibility.shared.is_empty() {
+                    nodes.push(text_node(
+                        "Your uploaded files",
+                        dx + 24.0,
+                        y,
+                        11.0,
+                        COLOR_MUTED,
+                        Z_DIALOG_BAND + 2,
+                        Some(dw - 48.0),
+                    ));
+                    for (file, kind, (rx, ry, rw, _rh), action) in self.share_files_rows() {
+                        if kind == "external" {
+                            continue;
+                        }
+                        nodes.push(text_node(
+                            &file.name,
+                            rx + 8.0,
+                            ry + 11.0,
+                            13.0,
+                            COLOR_TEXT,
+                            Z_DIALOG_BAND + 4,
+                            Some(rw - 120.0),
+                        ));
+                        if let Some((ax, ay, aw, ah)) = action {
+                            let (label, ink) = if kind == "private" {
+                                ("Share", COLOR_TEXT)
+                            } else {
+                                ("Shared", COLOR_MUTED)
+                            };
+                            nodes.push(rounded(
+                                ax,
+                                ay,
+                                aw,
+                                ah,
+                                6.0,
+                                COLOR_WHITE,
+                                COLOR_BORDER,
+                                1.0,
+                                Z_DIALOG_BAND + 5,
+                            ));
+                            nodes.push(text_node(
+                                label,
+                                ax + 10.0,
+                                ay + 7.0,
+                                13.0,
+                                ink,
+                                Z_DIALOG_BAND + 6,
+                                Some(aw - 20.0),
+                            ));
+                        }
+                    }
+                }
+                if !visibility.external.is_empty() {
+                    // The external section's label sits one band above
+                    // the first external row.
+                    let external_top = self
+                        .share_files_rows()
+                        .iter()
+                        .find(|(file, kind, _, _)| {
+                            *kind == "external"
+                                && !visibility
+                                    .private
+                                    .iter()
+                                    .chain(visibility.shared.iter())
+                                    .any(|f| f.id == file.id)
+                        })
+                        .map(|(_, _, (_, ry, _, _), _)| *ry)
+                        .unwrap_or(y);
+                    nodes.push(text_node(
+                        "External integration files",
+                        dx + 24.0,
+                        external_top - 24.0,
+                        11.0,
+                        COLOR_MUTED,
+                        Z_DIALOG_BAND + 2,
+                        Some(dw - 48.0),
+                    ));
+
+                    for (file, _, (rx, ry, rw, _rh), _) in self.share_files_rows() {
+                        if file.id.is_empty() {
+                            continue;
+                        }
+                        // External rows only paint where the row scan
+                        // placed them; the shared/private rows already
+                        // painted above.
+                        let _ = (rx, rw);
+                        if visibility
+                            .private
+                            .iter()
+                            .chain(visibility.shared.iter())
+                            .any(|f| f.id == file.id)
+                        {
+                            continue;
+                        }
+                        nodes.push(text_node(
+                            &file.name,
+                            dx + 32.0,
+                            ry + 11.0,
+                            13.0,
+                            COLOR_TEXT,
+                            Z_DIALOG_BAND + 4,
+                            Some(rw - 40.0),
+                        ));
+                    }
+                }
+                if self.share_files_share_all_shown() {
+                    let (sx, sy, sw, sh) = self.share_all_rect();
+                    nodes.push(rounded(
+                        sx,
+                        sy,
+                        sw,
+                        sh,
+                        8.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_DIALOG_BAND + 5,
+                    ));
+                    nodes.push(text_node(
+                        "Share all with organization",
+                        sx + 12.0,
+                        sy + 10.0,
+                        13.0,
+                        COLOR_TEXT,
+                        Z_DIALOG_BAND + 6,
+                        Some(sw - 24.0),
                     ));
                 }
             }
-            let (copy, done) = self.share_footer_rects();
-            let (cx, cy, cw, ch) = copy;
-            nodes.push(rounded(
-                cx,
-                cy,
-                cw,
-                ch,
-                8.0,
-                COLOR_WHITE,
-                COLOR_BORDER,
-                1.0,
-                Z_DIALOG_BAND + 3,
-            ));
-            nodes.push(text_node(
-                if dialog.copied { "Copied" } else { "Copy link" },
-                cx + 12.0,
-                cy + 10.0,
-                13.0,
-                COLOR_TEXT,
-                Z_DIALOG_BAND + 4,
-                Some(cw - 24.0),
-            ));
-            let (fx, fy, fw, fh) = done;
-            nodes.push(rounded(
-                fx,
-                fy,
-                fw,
-                fh,
-                8.0,
-                COLOR_TEXT,
-                Rgba::TRANSPARENT,
-                0.0,
-                Z_DIALOG_BAND + 3,
-            ));
-            nodes.push(text_node(
-                "Done",
-                fx + 12.0,
-                fy + 10.0,
-                13.0,
-                COLOR_WHITE,
-                Z_DIALOG_BAND + 4,
-                Some(fw - 24.0),
-            ));
         }
 
         // Round 12: the Add-to-project card — the row menu's card idiom
@@ -4819,6 +5530,42 @@ fn parse_agent_rows(v0_json: &str) -> Result<Vec<ParsedAgent>, String> {
         });
     }
     Ok(agents)
+}
+
+/// React's UserAvatar.initialFor — the first alphanumeric character of
+/// the name (the email when the name is empty), uppercased.
+fn avatar_initial(name: &str, email: &str) -> char {
+    let source = if name.trim().is_empty() { email } else { name };
+    let letter = source
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .unwrap_or_else(|| source.chars().next().unwrap_or(' '));
+    letter.to_uppercase().next().unwrap_or(letter)
+}
+
+/// React's UserAvatar.colorForKey — the email hashed with the JS int32
+/// wrapping (hash*31 + charCode)|0, indexing the ten solid Tailwind
+/// palette colors the fallback circles use.
+fn avatar_color(email: &str) -> Rgba {
+    const COLORS: [(u8, u8, u8); 10] = [
+        (234, 88, 12),  // orange-600
+        (37, 99, 235),  // blue-600
+        (5, 150, 105),  // emerald-600
+        (124, 58, 237), // violet-600
+        (217, 119, 6),  // amber-600
+        (13, 148, 136), // teal-600
+        (225, 29, 72),  // rose-600
+        (8, 145, 178),  // cyan-600
+        (79, 70, 229),  // indigo-600
+        (101, 163, 13), // lime-600
+    ];
+    let mut hash: i32 = 0;
+    for ch in email.chars() {
+        hash = hash.wrapping_mul(31).wrapping_add(ch as u32 as i32);
+    }
+    let index = (hash as i64).unsigned_abs() as usize % COLORS.len();
+    let (r, g, b) = COLORS[index];
+    Rgba(r, g, b, 255)
 }
 
 /// The session status dot palette (the sidebar's status-dot language):
