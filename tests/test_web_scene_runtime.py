@@ -2555,3 +2555,57 @@ def test_data_bridge_carries_the_dev_page_scan_lane():
     assert re.search(
         r'screen\s*===\s*"dev"[\s\S]{0,400}?fetchDevPageData', bridge
     ), "entering the dev screen drives the landing fetch"
+def _shipped_shell_js_modules() -> list[tuple[str, Path]]:
+    """The four shipped shell JS modules (the boot, the scene runtime, the
+    interaction glue, the data bridge) — the files a browser loads as ES
+    modules, in their boot order."""
+    js_dir = ROOT / "rust" / "shells" / "web" / "js"
+    return [
+        (name, js_dir / name)
+        for name in (
+            "luvatrix-scene-runtime.js",
+            "luvatrix-rust-boot.js",
+            "luvatrix-app-interactions.js",
+            "luvatrix-nomic-data.js",
+        )
+    ]
+
+
+def _node_available() -> bool:
+    try:
+        completed = subprocess.run(
+            ["node", "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return completed.returncode == 0
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_shipped_shell_js_modules_parse_as_es_modules():
+    """Every shipped shell JS module parses under the ES-module goal —
+    the goal the browser actually loads them with. The plain
+    ``node --check`` gate parses a different goal and has shipped files
+    that import() rejects (the ladder's merge interleaving duplicated a
+    module-top const in the interaction glue and truncated the data
+    bridge's catch block; both shipped green under the plain check while
+    the browser lane could not load either module). This gate runs the
+    parser's own module goal on the shipped bytes."""
+    for name, path in _shipped_shell_js_modules():
+        assert path.is_file(), f"shipped module missing: {name}"
+        completed = subprocess.run(
+            ["node", "--input-type=module", "--check"],
+            input=path.read_text(encoding="utf-8"),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        assert completed.returncode == 0, (
+            f"{name} does not parse as an ES module (the browser's load "
+            f"goal): {completed.stderr.strip()[:400]}"
+        )
