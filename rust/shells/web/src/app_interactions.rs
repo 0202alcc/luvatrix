@@ -1488,6 +1488,9 @@ pub struct AppInteractions {
     /// The pane's inline edit (the page-number or the zoom percent
     /// field) — the house input context.
     pdf_edit: Option<PdfEdit>,
+    /// Misc parity: the full-frame screen owner (the React routes served
+    /// outside the dashboard layout). None = the dashboard owns the frame.
+    misc_screen: Option<MiscScreen>,
 }
 
 /// One /search hit: the /api/files/search row the results table renders
@@ -1625,6 +1628,17 @@ impl AppInteractions {
         is_double: bool,
         modifiers: Option<TapModifiers>,
     ) -> TapOutcome {
+        // Misc parity: a full-frame page owns the frame — the compiled
+        // controls and the other screens' regions yield entirely (React
+        // serves these pages outside the dashboard; nothing behind them
+        // remains interactive). The page's own taps route first; a tap
+        // off-target is a no-op outcome.
+        if self.misc_screen.is_some() {
+            if let Some(outcome) = self.misc_tap(x, y) {
+                return outcome;
+            }
+            return self.outcome(0);
+        }
         if self.collapsed {
             let (ex, ey, ew, eh) = self.spec.expand_rect;
             if x >= ex && x <= ex + ew && y >= ey && y <= ey + eh {
@@ -3526,6 +3540,35 @@ impl AppInteractions {
         let pdf_scroll_x_value = self.pdf_scroll_x;
         let pdf_zoom_value = self.pdf_zoom;
         let pdf_current_page_value = self.pdf_current_page();
+        // Misc parity: the full-frame family ranks ABOVE the dashboard's
+        // screens — React serves those routes outside the dashboard
+        // layout, so while one owns the frame the chain reports it first.
+        let misc_screen_key: &str = if let Some(misc) = &self.misc_screen {
+            misc.key()
+        } else if self.workflows_screen {
+            "workflows"
+        } else if self.share_panel.is_some() {
+            "drive-share"
+        } else if self.move_picker.is_some() {
+            "drive-move"
+        } else if self.drive_file.is_some() {
+            "drive-file"
+        } else if self.drive_screen {
+            "drive"
+        } else if self.project_detail.is_some() {
+            "project-detail"
+        } else if self.projects_screen {
+            "projects"
+        } else if self.tag_detail.is_some() {
+            "tag-detail"
+        } else if self.tags_screen {
+            "tags"
+        } else if self.search_screen {
+            "search"
+        } else {
+            "chat"
+        };
+        let misc_page_state = self.misc_state_json();
         let mut selection = Map::new();
         for (key, value) in &self.selection {
             selection.insert(key.clone(), value.clone());
@@ -4261,29 +4304,11 @@ impl AppInteractions {
             // destination opens the drive area; Home and a new session
             // return to the chat surface. The drive fetch trigger rides
             // beside it ({path, seq}; null while the area is closed).
-            "screen": if self.workflows_screen {
-                "workflows"
-            } else if self.share_panel.is_some() {
-                "drive-share"
-            } else if self.move_picker.is_some() {
-                "drive-move"
-            } else if self.drive_file.is_some() {
-                "drive-file"
-            } else if self.drive_screen {
-                "drive"
-            } else if self.project_detail.is_some() {
-                "project-detail"
-            } else if self.projects_screen {
-                "projects"
-            } else if self.tag_detail.is_some() {
-                "tag-detail"
-            } else if self.tags_screen {
-                "tags"
-            } else if self.search_screen {
-                "search"
-            } else {
-                "chat"
-            },
+            "screen": misc_screen_key,
+            // Misc parity: the full-frame page's own state — the flat
+            // object carries every screen's adopted fields beside its
+            // key (null while no screen is open).
+            "misc": misc_page_state,
             "driveNav": match &self.drive_nav {
                 Some(nav) => {
                     let mut json = json!({ "seq": nav.seq });
@@ -5628,7 +5653,16 @@ impl AppInteractions {
         // pass, so no shape can mask covered text). The sidebar keeps its
         // chrome and rows beside the panel, like the React split view.
         let pdf_screen_open = self.pdf.as_ref().is_some_and(|pdf| pdf.open);
+        // Misc parity: a full-frame page owns the ENTIRE frame on
+        // desktop (React serves those routes outside the dashboard
+        // layout — no sidebar, no chrome) — every base node but the
+        // clear yields and the page's own paint carries the frame.
+        // Mobile parity is state-only: the compiled mobile frame stays.
+        let misc_full_frame = self.misc_screen.is_some() && self.spec.sidebar_width != 0.0;
         for node in document.frame.nodes.iter() {
+            if misc_full_frame && !matches!(node, SceneNode::Clear { .. }) {
+                continue;
+            }
             if pdf_screen_open && !matches!(node, SceneNode::Clear { .. }) {
                 if self.spec.sidebar_width == 0.0 {
                     continue;
@@ -5927,6 +5961,7 @@ impl AppInteractions {
             pdf_scroll_x: 0.0,
             pdf_menu_open: false,
             pdf_edit: None,
+            misc_screen: None,
         }
     }
 }
@@ -8583,6 +8618,7 @@ impl AppInteractions {
         if id == "home-pill" && option == "Projects" {
             self.projects_screen = true;
             self.project_detail = None;
+            self.misc_screen = None;
         }
         if id == "home-pill" && option == "Home" {
             self.projects_screen = false;
@@ -8605,14 +8641,20 @@ impl AppInteractions {
         // state the way React's navigation does.
         if id == "home-pill" && option == "Workflows" {
             self.enter_workflows_screen();
+            self.misc_screen = None;
         }
+        // Misc parity: the Home and new-chat destinations return to the
+        // chat surface from a full-frame page too (React's navigation
+        // away from the gate pages).
         if id == "home-pill" && option == "Home" {
             self.leave_workflows_screen();
+            self.misc_screen = None;
         }
         // Workflows parity: a new chat navigates back into the chat
         // surface, wherever the viewer was.
         if id == "hamburger" && option == "New chat" {
             self.leave_workflows_screen();
+            self.misc_screen = None;
         }
         // Global-search parity: the shell's screen follows its destinations
         // — the home-pill's Home and the hamburger's New chat return to the
@@ -8632,6 +8674,7 @@ impl AppInteractions {
             // opening Tags leaves the other screens.
             self.leave_workflows_screen();
             self.leave_search_screen();
+            self.misc_screen = None;
             self.projects_screen = false;
             self.project_detail = None;
             self.project_create = None;
@@ -8709,6 +8752,9 @@ impl AppInteractions {
             id: None,
             seq: self.drive_seq,
         });
+        // Misc parity: the drive destination leaves a full-frame page
+        // (destinations-exclusive, the tags-open rule).
+        self.misc_screen = None;
     }
 
     /// Open the share panel for one file (React's FolderShareDialog): the
@@ -10326,6 +10372,9 @@ impl AppInteractions {
         self.workflows_show_archived = false;
         self.focus = false;
         self.caret_on = false;
+        // Misc parity: the workflows destination leaves a full-frame
+        // page (destinations-exclusive, the tags-open rule).
+        self.misc_screen = None;
     }
 
     /// The portable core behind `apply_workflows_page_data` (String
@@ -11556,6 +11605,14 @@ impl AppInteractions {
 
     fn overlay_nodes(&mut self) -> Vec<SceneNode> {
         let mut nodes: Vec<SceneNode> = Vec::new();
+
+        // Misc parity: the open full-frame page replaces the overlays
+        // wholesale — it IS the surface now (React serves it outside the
+        // dashboard), and the dashboard's transient overlays return when
+        // it closes. Mobile parity is state-only: no overlay paint.
+        if self.misc_screen.is_some() {
+            return self.misc_overlay_nodes();
+        }
 
         // PDF phase 3 (Lane A): the open pages panel replaces the chat
         // overlays wholesale — the panel is the surface now, and the
@@ -15594,6 +15651,2747 @@ impl AppInteractions {
         }
     }
 }
+// ── Misc parity: the full-frame screens ─────────────────────────────────────
+// The React routes served OUTSIDE the dashboard layout: the first-run
+// welcome card, the auth gates (unauthorized / waiting / disabled), the
+// organization chooser, the bare setup page, and the not-found / error
+// pages. React serves each as a whole page — no sidebar, no composer, no
+// chrome — so the shell owns the entire frame while one is open
+// (destinations-exclusive: only one owns the frame, the dashboard's own
+// screens yield to it, and the compiled mobile controls stay dead under
+// it). React is the spec for every visual call; the pages' data rides the
+// invoker's page scans (get*PageData on dev-alec's same-origin invoker).
+//
+// The icon-glyph register (the same interim the drive/parse lanes carry):
+// the pages' Phosphor glyphs (ShieldWarning, EnvelopeSimple, Buildings,
+// SignIn, SignOut, UserPlus, ArrowSquareOut, CaretDown, Copy, ArrowLeft,
+// ArrowRight, FolderSimple, AsteriskSimple) have no compiled asset in the
+// capture, so each paints a labeled stand-in with React's exact geometry
+// and behavior; the icon-asset lane (#447) replaces them.
+
+/// React's --warning (yellow-600): the ShieldWarning / WarningCircle
+/// glyphs' color on the auth gates.
+const COLOR_WARNING: Rgba = Rgba(161, 98, 7, 255);
+/// React's --background (gray-50): the pages' own page background where
+/// the JSX names `bg-background` (the welcome card's page, the
+/// unauthorized card's and the org chooser's backdrop).
+const COLOR_PAGE_BG: Rgba = Rgba(250, 250, 249, 255);
+/// React's --muted-foreground (gray-600 at 60%): the pages' secondary
+/// text (the compiled capture's own placeholder carries the same pair).
+const COLOR_MUTED_TEXT: Rgba = Rgba(46, 52, 48, 153);
+/// React's --border (#E1E1E1 = gray-200): the pages' card and row
+/// borders (the tokens' own gray-200; the dashboard's warmer compiled
+/// border stays the dashboard's).
+const COLOR_PAGE_BORDER: Rgba = Rgba(225, 225, 225, 255);
+/// React's --surface-subtle (gray-200): the error details box's fill.
+const COLOR_SURFACE_SUBTLE: Rgba = Rgba(225, 225, 225, 255);
+/// React's --muted (teal-600 at 8% over the card): the destination
+/// cards' icon wells.
+const COLOR_MUTED_WELL: Rgba = Rgba(240, 245, 243, 255);
+/// React's --surface-disabled: the disabled buttons' fill.
+const COLOR_DISABLED_FILL: Rgba = Rgba(235, 236, 235, 255);
+/// React's --text-disabled: the disabled buttons' label color.
+const COLOR_DISABLED_TEXT: Rgba = Rgba(126, 129, 127, 255);
+
+/// The laid-out tap regions: (id, rect) pairs the paint produces and
+/// the taps recompute.
+type MiscTapRects = Vec<(String, (f64, f64, f64, f64))>;
+/// One wrapped word's placed row: (x, word, link id, measured width).
+type MiscWordLine = Vec<(f64, String, Option<String>, f64)>;
+
+/// The shadcn Button's height (size default h-8) — every painted page
+/// button shares it.
+const MISC_BUTTON_H: f64 = 32.0;
+/// The shadcn Card's radius (--radius-card = 20px).
+const MISC_CARD_RADIUS: f64 = 20.0;
+/// The full-frame screens' z base (the overlay tier; the whole-frame
+/// owner paints above every dropped dashboard node).
+const MISC_Z: i64 = Z_OVERLAY;
+
+/// The /welcome first-run card's adopted page (the invoker's
+/// getWelcomePageData shape: the WelcomeContinueButton's own props plus
+/// the policy anchors' hrefs).
+#[derive(Clone, Debug)]
+struct WelcomePageData {
+    is_admin: bool,
+    setup_completed: bool,
+    integrations_needing_connection: u32,
+    terms_url: String,
+    privacy_url: String,
+}
+
+/// The /waiting gate's adopted page (the invoker's getWaitingPageData:
+/// the pending flag, the viewer's email, the named admins and the
+/// summarized rest).
+#[derive(Clone, Debug)]
+struct WaitingPageData {
+    email: Option<String>,
+    pending_request: bool,
+    admins: Vec<(String, String)>,
+    more: u32,
+}
+
+/// The /disabled gate's reasons (React's own DisabledReason union — the
+/// page's COPY classifier).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DisabledReason {
+    PendingDeletion,
+    SandboxIneligible,
+    OrgDisabled,
+}
+
+impl DisabledReason {
+    fn as_str(&self) -> &'static str {
+        match self {
+            DisabledReason::PendingDeletion => "pendingDeletion",
+            DisabledReason::SandboxIneligible => "sandboxIneligible",
+            DisabledReason::OrgDisabled => "orgDisabled",
+        }
+    }
+    /// React's COPY row (the page's own Record; the erasure deadline
+    /// rides the constant's 30).
+    fn heading(&self) -> &'static str {
+        match self {
+            DisabledReason::PendingDeletion => "Your account is scheduled for deletion",
+            DisabledReason::SandboxIneligible => "Access to Nomic is not available yet",
+            DisabledReason::OrgDisabled => "Your account is currently disabled",
+        }
+    }
+    fn description(&self) -> &'static str {
+        match self {
+            DisabledReason::PendingDeletion => "You asked us to delete this account, so it can no longer be used. Deletion cannot be undone. Nomic completes data erasure within 30 days of the request.",
+            DisabledReason::SandboxIneligible => "Your account is signed in, but currently not allowed to access Nomic. Please use a company work email, or contact us if you believe this is an error.",
+            DisabledReason::OrgDisabled => "You are not currently allowed to access this organization. Request access to notify your administrator, or contact support if you need help.",
+        }
+    }
+    fn parse(value: &str) -> Option<DisabledReason> {
+        match value {
+            "pendingDeletion" => Some(DisabledReason::PendingDeletion),
+            "sandboxIneligible" => Some(DisabledReason::SandboxIneligible),
+            "orgDisabled" => Some(DisabledReason::OrgDisabled),
+            _ => None,
+        }
+    }
+}
+
+/// The /disabled gate's adopted page (the invoker's getDisabledPageData).
+#[derive(Clone, Debug)]
+struct DisabledPageData {
+    reason: DisabledReason,
+    email: Option<String>,
+    pending_request: bool,
+}
+
+/// One /org-switch membership row (the invoker's row shape: the Switch
+/// anchor's organizationId href with its paired name and role texts).
+#[derive(Clone, Debug)]
+struct OrgMembership {
+    organization_id: String,
+    name: String,
+    role_slug: Option<String>,
+}
+
+/// The /org-switch pending invitation (the accept URL and the invited-to
+/// name).
+#[derive(Clone, Debug)]
+struct OrgInvite {
+    organization_name: Option<String>,
+    accept_url: String,
+}
+
+/// The /org-switch page's adopted data (the invoker's
+/// getOrgSwitchPageData).
+#[derive(Clone, Debug)]
+struct OrgSwitchPageData {
+    memberships: Vec<OrgMembership>,
+    invite: Option<OrgInvite>,
+    sandbox: bool,
+}
+
+/// The error page's own state: whether a Retry stands (React's
+/// chunk-load recovery), the details JSON (the Error boundary's
+/// {ref, error, digest}), and the render's timestamp (React re-renders
+/// a fresh `new Date().toISOString()`; the shell stamps once at open —
+/// the stable, deterministic reading).
+#[derive(Clone, Debug)]
+struct ErrorPageData {
+    retry: bool,
+    details: Option<String>,
+    timestamp: String,
+    details_open: bool,
+}
+
+/// The full-frame screen owner. The variants mirror React's routes;
+/// the data variants carry exactly what the invoker's page scans adopt.
+#[derive(Clone, Debug)]
+enum MiscScreen {
+    Welcome {
+        data: WelcomePageData,
+        /// React's hasAcceptedPolicies (the checkbox's local state).
+        policies_accepted: bool,
+        /// React's isLoading (the continue button's spinner state).
+        continue_loading: bool,
+    },
+    Unauthorized {
+        is_sandbox: bool,
+    },
+    Waiting(WaitingPageData),
+    Disabled(DisabledPageData),
+    OrgSwitch(OrgSwitchPageData),
+    Setup,
+    NotFound {
+        copy_index: usize,
+    },
+    Error(ErrorPageData),
+}
+
+impl MiscScreen {
+    /// The screen key (the ui_state chain's slot — the full-frame family
+    /// ranks above the dashboard's screens; React serves these pages
+    /// outside the dashboard).
+    fn key(&self) -> &'static str {
+        match self {
+            MiscScreen::Welcome { .. } => "welcome",
+            MiscScreen::Unauthorized { .. } => "unauthorized",
+            MiscScreen::Waiting(_) => "waiting",
+            MiscScreen::Disabled(_) => "disabled",
+            MiscScreen::OrgSwitch(_) => "org-switch",
+            MiscScreen::Setup => "setup",
+            MiscScreen::NotFound { .. } => "not-found",
+            MiscScreen::Error(_) => "error",
+        }
+    }
+}
+
+// ── Misc parity: the screens' shared paint helpers ──────────────────────────
+
+/// One button's paint + tap contract (the shadcn Button at the page
+/// scale): default (teal fill, white label), outline (white fill, the
+/// page border, the foreground label), ghost (transparent, the
+/// foreground label), and the disabled pair (React's surface-disabled /
+/// text-disabled). The label centers in the 32px-high rect; the tap
+/// region is the rect itself.
+fn misc_button_nodes(
+    label: &str,
+    rect: (f64, f64, f64, f64),
+    variant: MiscButtonVariant,
+    z: i64,
+) -> Vec<SceneNode> {
+    let (x, y, w, h) = rect;
+    let (fill, stroke, label_color) = match variant {
+        MiscButtonVariant::Default => (COLOR_PRIMARY, Rgba(0, 0, 0, 0), COLOR_WHITE),
+        MiscButtonVariant::Outline => (COLOR_WHITE, COLOR_PAGE_BORDER, COLOR_TEXT),
+        MiscButtonVariant::Ghost => (Rgba(0, 0, 0, 0), Rgba(0, 0, 0, 0), COLOR_TEXT),
+        MiscButtonVariant::Disabled => (COLOR_DISABLED_FILL, Rgba(0, 0, 0, 0), COLOR_DISABLED_TEXT),
+    };
+    let mut nodes = vec![rounded(x, y, w, h, 8.0, fill, stroke, 0.5, z)];
+    nodes.push(centered_text(label, x, y, w, h, 14.0, label_color, z + 2));
+    nodes
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MiscButtonVariant {
+    Default,
+    Outline,
+    Ghost,
+    Disabled,
+}
+
+// ── Misc parity: the screens' state machine ─────────────────────────────────
+
+const NOT_FOUND_DESTINATIONS: [(&str, &str, &str); 2] = [
+    ("Drive", "Browse your files and folders", "Open Drive"),
+    ("Assistant", "Put Nomic to work on a task", "Open Assistant"),
+];
+
+/// React's NOT_FOUND_COPY (components/not-found-copy.ts, verbatim — the
+/// server picks one variant per request; the shell's entry picks the
+/// first and the setter carries any other).
+const NOT_FOUND_COPY: [(&str, &str); 28] = [
+    ("We can't find this page", "The page you are looking for doesn't exist or has been moved. Try one of the destinations below."),
+    ("This page isn't in the set", "Nothing at this address matches a page in Nomic. The link may be out of date, or the page may have moved."),
+    ("No sheet under this number", "This link doesn't open a page. Go back, or continue from Drive or Assistant."),
+    ("That revision isn't here", "The page at this address isn't available. It may have been renamed, moved, or never issued."),
+    ("This link doesn't resolve", "Answers in Nomic point back to a sheet, page, or section. This address doesn't point to a page we can open."),
+    ("Not in the project files", "This path doesn't belong to a page in Nomic. Browse your files in Drive, or start a task in Assistant."),
+    ("We can't open this page", "There's nothing here to show. If you followed a shared link, it may have been renamed or removed."),
+    ("This page was never issued", "No page exists at this address. Head back, or start from one of the destinations below."),
+    ("Outside the drawing set", "Nomic doesn't have a page here. The link may be old, or the path may have changed."),
+    ("Nothing filed at this address", "We looked this path up and came back empty. Open Drive for your files, or Assistant to keep working."),
+    ("Not on the sheet index", "The sheet index doesn't list a page here. It may have been dropped from the set, or the link may be out of date."),
+    ("Callout has no sheet", "The marker points at a sheet that isn't in the set. There's no page at this address."),
+    ("Detail not shown", "The detail this link points at was never drawn. Go back, or continue from Drive or Assistant."),
+    ("Not on the equipment schedule", "No tag on the schedule, and no page at this address. Head back, or open Drive or Assistant."),
+    ("Not on the one-line", "The one-line doesn't continue to a page here. The link may be old, or the sheet may have moved."),
+    ("Not on the riser", "The riser diagram doesn't show a page at this address. Try Drive for your files, or Assistant to keep working."),
+    ("Not on the fire riser", "No fire riser, and no page. This address doesn't open anything in Nomic."),
+    ("Nothing past the match line", "The sheet on the other side of the match line isn't here. Go back, or open a destination below."),
+    ("No section in the project manual", "This path doesn't match a spec section or a page. If a reference sent you here, it may have been revised."),
+    ("Not in the current set", "This page isn't in the set you'd build from. It may have been superseded, voided, or never swapped in."),
+    ("No addendum covers this", "Nothing issued for bid lives at this address. Check the link, or start from Drive or Assistant."),
+    ("Not on the finish schedule", "No room and no finish point here. This address doesn't open a page."),
+    ("Not on the planting plan", "The plant key doesn't lead to a page. There's nothing at this address to open."),
+    ("Noted as by others", "Marked not in contract, and not a page. This address isn't something Nomic can open."),
+    ("Not on the transmittal", "This page was never issued. There's no transmittal for it, and nothing here to open."),
+    ("Not in the model", "This address isn't in the model, and it isn't a page either. Browse Drive, or ask Assistant."),
+    ("Not in the record set", "The record drawings don't include this page. It may never have been issued, or the link is out of date."),
+    ("Not in the shop drawings", "Nothing approved for fabrication lives here. The page may have moved, or it was never issued."),
+];
+
+/// The welcome card's policy anchors when the page scan carries none
+/// (React's own legal-urls constants — the anchors' real targets; the
+/// bridge lanes' observables carry the same values).
+const WELCOME_TERMS_URL: &str = "https://www.nomic.ai/terms-of-service";
+const WELCOME_PRIVACY_URL: &str = "https://www.nomic.ai/privacy-policy";
+
+impl AppInteractions {
+    /// The full-frame page's own state object (the flat per-screen shape
+    /// the bridge and the harnesses read).
+    fn misc_state_json(&self) -> Value {
+        let Some(screen) = &self.misc_screen else {
+            return Value::Null;
+        };
+        let mut json = json!({ "screen": screen.key() });
+        match screen {
+            MiscScreen::Welcome {
+                data,
+                policies_accepted,
+                continue_loading,
+            } => {
+                json["isAdmin"] = Value::from(data.is_admin);
+                json["setupCompleted"] = Value::from(data.setup_completed);
+                json["integrationsNeedingConnection"] =
+                    Value::from(data.integrations_needing_connection);
+                json["termsUrl"] = Value::from(data.terms_url.clone());
+                json["privacyUrl"] = Value::from(data.privacy_url.clone());
+                json["policiesAccepted"] = Value::from(*policies_accepted);
+                json["continueLoading"] = Value::from(*continue_loading);
+            }
+            MiscScreen::Unauthorized { is_sandbox } => {
+                json["isSandbox"] = Value::from(*is_sandbox);
+            }
+            MiscScreen::Waiting(data) => {
+                json["email"] = match &data.email {
+                    Some(email) => Value::from(email.clone()),
+                    None => Value::Null,
+                };
+                json["pendingRequest"] = Value::from(data.pending_request);
+                json["admins"] = json!(data
+                    .admins
+                    .iter()
+                    .map(|(name, email)| json!({ "name": name, "email": email }))
+                    .collect::<Vec<_>>());
+                json["more"] = Value::from(data.more);
+            }
+            MiscScreen::Disabled(data) => {
+                json["reason"] = Value::from(data.reason.as_str());
+                json["email"] = match &data.email {
+                    Some(email) => Value::from(email.clone()),
+                    None => Value::Null,
+                };
+                json["pendingRequest"] = Value::from(data.pending_request);
+            }
+            MiscScreen::OrgSwitch(data) => {
+                json["memberships"] = json!(data
+                    .memberships
+                    .iter()
+                    .map(|row| json!({
+                        "organizationId": row.organization_id,
+                        "name": row.name,
+                        "roleSlug": row.role_slug.clone(),
+                    }))
+                    .collect::<Vec<_>>());
+                json["invite"] = match &data.invite {
+                    Some(invite) => json!({
+                        "organizationName": invite.organization_name.clone(),
+                        "acceptUrl": invite.accept_url,
+                    }),
+                    None => Value::Null,
+                };
+                json["sandbox"] = Value::from(data.sandbox);
+            }
+            MiscScreen::Setup => {}
+            MiscScreen::NotFound { copy_index } => {
+                json["copyIndex"] = Value::from(*copy_index as u64);
+            }
+            MiscScreen::Error(data) => {
+                json["retry"] = Value::from(data.retry);
+                json["details"] = match &data.details {
+                    Some(details) => Value::from(details.clone()),
+                    None => Value::Null,
+                };
+                json["detailsOpen"] = Value::from(data.details_open);
+                json["timestamp"] = Value::from(data.timestamp.clone());
+            }
+        }
+        json
+    }
+
+    /// Open one full-frame screen by its route name (the harness and
+    /// driver entry; the lanes open through the page-data adopts).
+    /// Destinations-exclusive: the dashboard's screens and any open
+    /// full-frame sibling leave — React navigates between these pages.
+    pub fn open_misc_screen(&mut self, name: String) -> bool {
+        self.open_misc_screen_native(&name)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub fn open_misc_screen_native(&mut self, name: &str) -> bool {
+        let opened = match name.trim() {
+            "welcome" => Some(MiscScreen::Welcome {
+                data: WelcomePageData {
+                    is_admin: false,
+                    setup_completed: false,
+                    integrations_needing_connection: 0,
+                    terms_url: WELCOME_TERMS_URL.to_string(),
+                    privacy_url: WELCOME_PRIVACY_URL.to_string(),
+                },
+                policies_accepted: false,
+                continue_loading: false,
+            }),
+            "unauthorized" => Some(MiscScreen::Unauthorized { is_sandbox: false }),
+            "waiting" => Some(MiscScreen::Waiting(WaitingPageData {
+                email: None,
+                pending_request: false,
+                admins: Vec::new(),
+                more: 0,
+            })),
+            "disabled" => Some(MiscScreen::Disabled(DisabledPageData {
+                reason: DisabledReason::OrgDisabled,
+                email: None,
+                pending_request: false,
+            })),
+            "org-switch" => Some(MiscScreen::OrgSwitch(OrgSwitchPageData {
+                memberships: Vec::new(),
+                invite: None,
+                sandbox: false,
+            })),
+            "setup" => Some(MiscScreen::Setup),
+            "not-found" => Some(MiscScreen::NotFound { copy_index: 0 }),
+            "error" => Some(MiscScreen::Error(ErrorPageData {
+                retry: false,
+                details: None,
+                timestamp: self.misc_iso_timestamp(),
+                details_open: true,
+            })),
+            _ => None,
+        };
+        let Some(opened) = opened else {
+            return false;
+        };
+        if self
+            .misc_screen
+            .as_ref()
+            .is_some_and(|open| open.key() == opened.key())
+        {
+            return false;
+        }
+        self.misc_screen = Some(opened);
+        self.clear_other_screens_for_misc();
+        true
+    }
+
+    /// Close the named full-frame screen (the lanes' null page and the
+    /// screens' own back/continue outcomes). True when it closed.
+    pub fn close_misc_screen(&mut self, name: String) -> bool {
+        self.close_misc_screen_native(&name)
+    }
+
+    pub fn close_misc_screen_native(&mut self, name: &str) -> bool {
+        let trimmed = name.trim();
+        if self
+            .misc_screen
+            .as_ref()
+            .is_some_and(|screen| screen.key() == trimmed)
+        {
+            self.misc_screen = None;
+            return true;
+        }
+        false
+    }
+
+    /// The destinations-exclusive clear (the tags-open branch's list —
+    /// every dashboard screen and its transient state leaves while a
+    /// full-frame page owns the frame).
+    fn clear_other_screens_for_misc(&mut self) {
+        self.leave_workflows_screen();
+        self.leave_search_screen();
+        self.projects_screen = false;
+        self.project_detail = None;
+        self.project_create = None;
+        self.projects_search = String::new();
+        self.projects_search_focus = false;
+        self.drive_screen = false;
+        self.drive_nav = None;
+        self.drive_file = None;
+        self.drive_row_menu = None;
+        self.drive_rename = None;
+        self.drive_rename_committed = None;
+        self.move_picker = None;
+        self.move_root_menu = None;
+        self.move_create_committed = None;
+        self.share_panel = None;
+        self.drive_header_menu = None;
+        self.drive_create_draft = None;
+        self.drive_create_committed = None;
+        self.drive_selected.clear();
+        self.drive_last_selected_index = None;
+        self.drive_bar_confirm = None;
+        self.tags_screen = false;
+        self.tag_detail = None;
+        self.tag_create = None;
+    }
+
+    /// Adopt one full-frame page's scan (the bridge's
+    /// `get<Screen>PageData()` output; the shapes are the invoker's own).
+    /// A page's adopt OPENS its screen — the data landing is React's
+    /// navigation there. Returns 1 when the page adopted; 0 when the
+    /// screen is unknown to this branch (the lanes never dial an
+    /// unbuilt screen). A malformed envelope adopts nothing and errors.
+    pub fn apply_misc_page_data(
+        &mut self,
+        screen: String,
+        page_json: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_misc_page_data_native(&screen, &page_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    pub fn apply_misc_page_data_native(
+        &mut self,
+        screen: &str,
+        page_json: &str,
+    ) -> Result<u32, String> {
+        let parsed: Value =
+            serde_json::from_str(page_json).map_err(|err| format!("misc page envelope: {err}"))?;
+        let opened = match screen.trim() {
+            "welcome" => {
+                let data = WelcomePageData {
+                    is_admin: parsed["isAdmin"].as_bool().unwrap_or(false),
+                    setup_completed: parsed["setupCompleted"].as_bool().unwrap_or(false),
+                    integrations_needing_connection: parsed["integrationsNeedingConnection"]
+                        .as_u64()
+                        .unwrap_or(0) as u32,
+                    terms_url: parsed["termsUrl"]
+                        .as_str()
+                        .filter(|url| !url.is_empty())
+                        .unwrap_or(WELCOME_TERMS_URL)
+                        .to_string(),
+                    privacy_url: parsed["privacyUrl"]
+                        .as_str()
+                        .filter(|url| !url.is_empty())
+                        .unwrap_or(WELCOME_PRIVACY_URL)
+                        .to_string(),
+                };
+                MiscScreen::Welcome {
+                    data,
+                    policies_accepted: false,
+                    continue_loading: false,
+                }
+            }
+            "unauthorized" => MiscScreen::Unauthorized {
+                is_sandbox: parsed["isSandbox"].as_bool().unwrap_or(false),
+            },
+            "waiting" => {
+                let mut admins = Vec::new();
+                if let Some(rows) = parsed["admins"].as_array() {
+                    for row in rows {
+                        admins.push((
+                            row["name"].as_str().unwrap_or_default().to_string(),
+                            row["email"].as_str().unwrap_or_default().to_string(),
+                        ));
+                    }
+                }
+                MiscScreen::Waiting(WaitingPageData {
+                    email: parsed["email"].as_str().map(str::to_string),
+                    pending_request: parsed["pendingRequest"].as_bool().unwrap_or(false),
+                    admins,
+                    more: parsed["more"].as_u64().unwrap_or(0) as u32,
+                })
+            }
+            "disabled" => {
+                let reason = parsed["reason"]
+                    .as_str()
+                    .and_then(DisabledReason::parse)
+                    .ok_or_else(|| "misc page envelope: no disabled reason".to_string())?;
+                MiscScreen::Disabled(DisabledPageData {
+                    reason,
+                    email: parsed["email"].as_str().map(str::to_string),
+                    pending_request: parsed["pendingRequest"].as_bool().unwrap_or(false),
+                })
+            }
+            "org-switch" => {
+                let mut memberships = Vec::new();
+                if let Some(rows) = parsed["memberships"].as_array() {
+                    for row in rows {
+                        memberships.push(OrgMembership {
+                            organization_id: row["organizationId"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_string(),
+                            name: row["name"].as_str().unwrap_or_default().to_string(),
+                            role_slug: row["roleSlug"].as_str().map(str::to_string),
+                        });
+                    }
+                }
+                let invite = parsed["invite"].as_object().map(|invite| OrgInvite {
+                    organization_name: invite["organizationName"].as_str().map(str::to_string),
+                    accept_url: invite["acceptUrl"].as_str().unwrap_or_default().to_string(),
+                });
+                MiscScreen::OrgSwitch(OrgSwitchPageData {
+                    memberships,
+                    invite,
+                    sandbox: parsed["sandbox"].as_bool().unwrap_or(false),
+                })
+            }
+            "setup" => MiscScreen::Setup,
+            _ => return Ok(0),
+        };
+        self.misc_screen = Some(opened);
+        self.clear_other_screens_for_misc();
+        Ok(1)
+    }
+
+    /// The request-access ack (the bridge's post-invoke outcome — React's
+    /// setRequested(true), including the "already pending" error's
+    /// settle). True when an open waiting/disabled screen took it.
+    pub fn set_misc_access_requested(&mut self) -> bool {
+        match &mut self.misc_screen {
+            Some(MiscScreen::Waiting(data)) => {
+                data.pending_request = true;
+                true
+            }
+            Some(MiscScreen::Disabled(data)) => {
+                data.pending_request = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The welcome continue's ack (the bridge's post-action outcome —
+    /// React's isLoading clears after the action attempt either way).
+    /// True when the open welcome card took it.
+    pub fn ack_welcome_continue(&mut self) -> bool {
+        if let Some(MiscScreen::Welcome {
+            continue_loading, ..
+        }) = &mut self.misc_screen
+        {
+            *continue_loading = false;
+            return true;
+        }
+        false
+    }
+
+    /// The not-found copy's variant setter (React picks one per request;
+    /// the shell's entry defaults to the first and the setter carries
+    /// any other).
+    pub fn set_misc_not_found_copy(&mut self, index: u32) -> bool {
+        let index = index as usize;
+        if index >= NOT_FOUND_COPY.len() {
+            return false;
+        }
+        if let Some(MiscScreen::NotFound { copy_index }) = &mut self.misc_screen {
+            *copy_index = index;
+            return true;
+        }
+        false
+    }
+
+    /// The error page's fields setter (the Error boundary's props): the
+    /// retry availability and the details JSON (empty clears them).
+    pub fn set_misc_error(&mut self, retry: bool, details: String) -> bool {
+        if let Some(MiscScreen::Error(data)) = &mut self.misc_screen {
+            data.retry = retry;
+            data.details = if details.is_empty() {
+                None
+            } else {
+                Some(details)
+            };
+            data.details_open = true;
+            return true;
+        }
+        false
+    }
+
+    /// React's `new Date().toISOString()` from the glue's fed clock (the
+    /// search clock; an unfed clock stamps nothing — the fail-soft
+    /// reading).
+    fn misc_iso_timestamp(&self) -> String {
+        if !self.search_now_ms.is_finite() {
+            return String::new();
+        }
+        let ms = self.search_now_ms.max(0.0) as i64;
+        let secs = ms.div_euclid(1000);
+        let millis = ms.rem_euclid(1000);
+        let days = secs.div_euclid(86_400);
+        let secs_of_day = secs.rem_euclid(86_400);
+        let (year, month, day) = civil_from_days(days);
+        format!(
+            "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{millis:03}Z",
+            secs_of_day / 3600,
+            (secs_of_day % 3600) / 60,
+            secs_of_day % 60
+        )
+    }
+}
+
+/// Howard Hinnant's civil-from-days (the ISO date the error page's
+/// timestamp renders); the shell has no calendar crate.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    ((if m <= 2 { y + 1 } else { y }), m as u32, d as u32)
+}
+
+// ── Misc parity: the screens' paint + taps ──────────────────────────────────
+
+impl AppInteractions {
+    /// The open full-frame page's overlay paint (desktop only — mobile
+    /// parity is state-only, the house rule; the compiled mobile frame
+    /// stays while the state records the screen).
+    pub fn misc_overlay_nodes(&mut self) -> Vec<SceneNode> {
+        if self.spec.sidebar_width == 0.0 {
+            return Vec::new();
+        }
+        match &self.misc_screen {
+            Some(MiscScreen::Welcome { .. }) => self.welcome_overlay_nodes(),
+            Some(MiscScreen::Unauthorized { .. }) => self.unauthorized_overlay_nodes(),
+            Some(MiscScreen::Waiting(_)) => self.waiting_overlay_nodes(),
+            Some(MiscScreen::Disabled(_)) => self.disabled_overlay_nodes(),
+            Some(MiscScreen::OrgSwitch(_)) => self.org_switch_overlay_nodes(),
+            Some(MiscScreen::Setup) => self.setup_overlay_nodes(),
+            Some(MiscScreen::NotFound { .. }) => self.not_found_overlay_nodes(),
+            Some(MiscScreen::Error(_)) => self.error_overlay_nodes(),
+            None => Vec::new(),
+        }
+    }
+
+    /// The full-frame tap dispatch (the guard's router): Some = the tap
+    /// acted; None = off-target dead space (React's full pages do
+    /// nothing there).
+    fn misc_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        match &self.misc_screen {
+            Some(MiscScreen::Welcome { .. }) => self.welcome_tap(x, y),
+            Some(MiscScreen::Unauthorized { .. }) => self.unauthorized_tap(x, y),
+            Some(MiscScreen::Waiting(_)) => self.waiting_tap(x, y),
+            Some(MiscScreen::Disabled(_)) => self.disabled_tap(x, y),
+            Some(MiscScreen::OrgSwitch(_)) => self.org_switch_tap(x, y),
+            Some(MiscScreen::Setup) => None,
+            Some(MiscScreen::NotFound { .. }) => self.not_found_tap(x, y),
+            Some(MiscScreen::Error(_)) => self.error_tap(x, y),
+            None => None,
+        }
+    }
+
+    /// The horizontally centered x of a block of `width` inside the frame.
+    fn misc_center_x(&self, width: f64) -> f64 {
+        (self.spec.width - width) / 2.0
+    }
+
+    /// The vertically centered y of a block of `height` inside the frame.
+    fn misc_center_y(&self, height: f64) -> f64 {
+        (self.spec.height - height) / 2.0
+    }
+
+    // ── /setup ──────────────────────────────────────────────────────────────
+
+    /// React's (setup)/setup page: one unstyled `<h1>Setup</h1>` on the
+    /// body's background — the browser's own h1 (32px bold, its default
+    /// margins) and nothing else.
+    fn setup_overlay_nodes(&self) -> Vec<SceneNode> {
+        vec![
+            SceneNode::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: self.spec.width,
+                height: self.spec.height,
+                color_rgba: COLOR_PAGE_BG,
+                z_index: MISC_Z,
+            },
+            text_node_weighted("Setup", 8.0, 29.0, 32.0, COLOR_TEXT, MISC_Z + 1, None, 700),
+        ]
+    }
+
+    // ── /welcome ────────────────────────────────────────────────────────────
+
+    /// The welcome card's layout constants (the React JSX's own sizes:
+    /// the card w-2xl h-96, the 384px continue block, the 112px button).
+    const WELCOME_CARD_W: f64 = 672.0;
+    const WELCOME_CARD_H: f64 = 384.0;
+    const WELCOME_CONTINUE_WIDTH: f64 = 384.0;
+    const WELCOME_BUTTON_W: f64 = 112.0;
+
+    fn welcome_card_rect(&self) -> (f64, f64, f64, f64) {
+        (
+            self.misc_center_x(Self::WELCOME_CARD_W),
+            self.misc_center_y(Self::WELCOME_CARD_H),
+            Self::WELCOME_CARD_W,
+            Self::WELCOME_CARD_H,
+        )
+    }
+
+    /// The welcome state's read (the paint and the taps share it).
+    fn welcome_state(&self) -> Option<(WelcomePageData, bool, bool)> {
+        match &self.misc_screen {
+            Some(MiscScreen::Welcome {
+                data,
+                policies_accepted,
+                continue_loading,
+            }) => Some((data.clone(), *policies_accepted, *continue_loading)),
+            _ => None,
+        }
+    }
+
+    /// The policy label's pieces (React's PolicyAgreementCheckbox text;
+    /// the anchors carry their own ids).
+    fn welcome_label_pieces() -> Vec<(&'static str, bool, &'static str)> {
+        vec![
+            ("I agree to the Nomic", false, ""),
+            ("Terms of Service", true, "terms"),
+            ("and acknowledge its", false, ""),
+            ("Privacy Policy", true, "privacy"),
+        ]
+    }
+
+    /// The continue block's shared layout: the label's wrapped rows and
+    /// the links' tap regions (the paint lays the nodes out, the taps
+    /// read the same wrap).
+    fn welcome_label_layout(&mut self, x: f64, y: f64) -> (Vec<SceneNode>, MiscTapRects, usize) {
+        let pieces = Self::welcome_label_pieces();
+        let text_width = Self::WELCOME_CONTINUE_WIDTH - 28.0;
+        let space_w = self.measure_width(" ").max(14.0 * 0.28);
+        let mut lines: Vec<MiscWordLine> = Vec::new();
+        let mut line: MiscWordLine = Vec::new();
+        let mut cursor = x;
+        for (text, is_link, link_id) in &pieces {
+            for word in text.split(' ').filter(|w| !w.is_empty()) {
+                let word_w = self.measure_width(word);
+                if !line.is_empty() && cursor - x + word_w > text_width {
+                    lines.push(std::mem::take(&mut line));
+                    cursor = x;
+                }
+                line.push((
+                    cursor,
+                    word.to_string(),
+                    is_link.then(|| link_id.to_string()),
+                    word_w,
+                ));
+                cursor += word_w + space_w;
+            }
+        }
+        if !line.is_empty() {
+            lines.push(line);
+        }
+        let line_count = lines.len();
+        let mut nodes = Vec::new();
+        let mut links: MiscTapRects = Vec::new();
+        for (line_index, line) in lines.iter().enumerate() {
+            let line_y = y + line_index as f64 * 20.0;
+            for (word_x, word, link, word_w) in line {
+                nodes.push(text_node_weighted(
+                    word,
+                    *word_x,
+                    line_y,
+                    14.0,
+                    COLOR_TEXT,
+                    MISC_Z + 2,
+                    None,
+                    600,
+                ));
+                if let Some(id) = link {
+                    nodes.push(SceneNode::Rect {
+                        x: *word_x,
+                        y: line_y + 14.0 * 1.12,
+                        width: *word_w,
+                        height: 1.0,
+                        color_rgba: COLOR_TEXT,
+                        z_index: MISC_Z + 3,
+                    });
+                    if let Some(entry) = links.iter_mut().find(|(existing, _)| existing == id) {
+                        let (ex, ey, ew, _) = entry.1;
+                        let x0 = ex.min(*word_x);
+                        let x1 = (ex + ew).max(word_x + word_w);
+                        entry.1 = (x0, ey, x1 - x0, 20.0);
+                    } else {
+                        links.push((id.clone(), (*word_x, line_y, *word_w, 20.0)));
+                    }
+                }
+            }
+        }
+        (nodes, links, line_count)
+    }
+
+    fn welcome_overlay_nodes(&mut self) -> Vec<SceneNode> {
+        let Some((_data, accepted, loading)) = self.welcome_state() else {
+            return Vec::new();
+        };
+        let (card_x, card_y, card_w, card_h) = self.welcome_card_rect();
+        let center_x = card_x + card_w / 2.0;
+        let mut nodes = vec![
+            SceneNode::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: self.spec.width,
+                height: self.spec.height,
+                color_rgba: COLOR_PAGE_BG,
+                z_index: MISC_Z,
+            },
+            rounded(
+                card_x,
+                card_y,
+                card_w,
+                card_h,
+                MISC_CARD_RADIUS,
+                COLOR_WHITE,
+                COLOR_PAGE_BORDER,
+                0.5,
+                MISC_Z + 1,
+            ),
+        ];
+        // The content stack (React's centered column, gap-4): the logo
+        // stand-in, the headline, the continue block. The logo register:
+        // React paints the Logo wordmark SVG; the shell paints the
+        // wordmark's text until the icon-asset lane lands.
+        let (_, _, label_lines) = self.welcome_label_layout(0.0, 0.0);
+        let logo_h = 28.0;
+        let headline_h = 35.0;
+        let stack_h =
+            logo_h + 16.0 + headline_h + 16.0 + label_lines as f64 * 20.0 + 12.0 + MISC_BUTTON_H;
+        let mut y = card_y + (card_h - stack_h) / 2.0;
+        nodes.push(centered_text(
+            "Nomic.",
+            center_x - 60.0,
+            y,
+            120.0,
+            logo_h,
+            26.0,
+            COLOR_TEXT,
+            MISC_Z + 2,
+        ));
+        y += logo_h + 16.0;
+        nodes.push(centered_text(
+            "Welcome to Nomic",
+            center_x - 200.0,
+            y,
+            400.0,
+            headline_h,
+            24.0,
+            COLOR_TEXT,
+            MISC_Z + 2,
+        ));
+        y += headline_h + 16.0;
+        let block_x = center_x - Self::WELCOME_CONTINUE_WIDTH / 2.0;
+        let checkbox = (block_x, y + 2.0, 16.0, 16.0);
+        nodes.push(rounded(
+            checkbox.0,
+            checkbox.1,
+            16.0,
+            16.0,
+            4.0,
+            if accepted { COLOR_PRIMARY } else { COLOR_WHITE },
+            if accepted {
+                Rgba(0, 0, 0, 0)
+            } else {
+                COLOR_PAGE_BORDER
+            },
+            if accepted { 0.0 } else { 0.5 },
+            MISC_Z + 2,
+        ));
+        if accepted {
+            // The check's two strokes (the Phosphor Check glyph's stand-in).
+            nodes.push(SceneNode::Rect {
+                x: checkbox.0 + 3.5,
+                y: checkbox.1 + 8.0,
+                width: 2.0,
+                height: 5.0,
+                color_rgba: COLOR_WHITE,
+                z_index: MISC_Z + 3,
+            });
+            nodes.push(SceneNode::Rect {
+                x: checkbox.0 + 5.5,
+                y: checkbox.1 + 5.0,
+                width: 2.0,
+                height: 8.0,
+                color_rgba: COLOR_WHITE,
+                z_index: MISC_Z + 3,
+            });
+        }
+        let (label_nodes, _, _) = self.welcome_label_layout(checkbox.0 + 28.0, y);
+        nodes.extend(label_nodes);
+        let button_y = y + label_lines as f64 * 20.0 + 12.0;
+        let (variant, label) = if loading {
+            (MiscButtonVariant::Disabled, "…")
+        } else if accepted {
+            (MiscButtonVariant::Default, "Get Started")
+        } else {
+            (MiscButtonVariant::Disabled, "Get Started")
+        };
+        nodes.extend(misc_button_nodes(
+            label,
+            (
+                center_x - Self::WELCOME_BUTTON_W / 2.0,
+                button_y,
+                Self::WELCOME_BUTTON_W,
+                MISC_BUTTON_H,
+            ),
+            variant,
+            MISC_Z + 2,
+        ));
+        nodes
+    }
+
+    fn welcome_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        let (data, accepted, loading) = self.welcome_state()?;
+        let (card_x, card_y, card_w, card_h) = self.welcome_card_rect();
+        let center_x = card_x + card_w / 2.0;
+        let (_, _, label_lines) = self.welcome_label_layout(0.0, 0.0);
+        let logo_h = 28.0;
+        let headline_h = 35.0;
+        let stack_top = card_y
+            + (card_h
+                - (logo_h
+                    + 16.0
+                    + headline_h
+                    + 16.0
+                    + label_lines as f64 * 20.0
+                    + 12.0
+                    + MISC_BUTTON_H))
+                / 2.0;
+        let label_y = stack_top + logo_h + 16.0 + headline_h + 16.0;
+        let checkbox_y = label_y + 2.0;
+        let label_x = center_x - Self::WELCOME_CONTINUE_WIDTH / 2.0 + 28.0;
+        let (_, links, _) = self.welcome_label_layout(label_x, label_y);
+        let checkbox = (
+            center_x - Self::WELCOME_CONTINUE_WIDTH / 2.0,
+            checkbox_y,
+            16.0,
+            16.0,
+        );
+        if Self::rect_contains(checkbox, x, y) {
+            if loading {
+                return Some(self.outcome(0));
+            }
+            if let Some(MiscScreen::Welcome {
+                policies_accepted, ..
+            }) = &mut self.misc_screen
+            {
+                *policies_accepted = !*policies_accepted;
+                self.last_action = if *policies_accepted {
+                    "welcome-policies-accept".to_string()
+                } else {
+                    "welcome-policies-unaccept".to_string()
+                };
+                return Some(self.outcome(1));
+            }
+        }
+        for (id, rect) in &links {
+            if Self::rect_contains(*rect, x, y) {
+                let _ = &data;
+                self.last_action = format!("welcome-open-{id}");
+                return Some(self.outcome(1));
+            }
+        }
+        let button_y = checkbox_y - 2.0 + label_lines as f64 * 20.0 + 12.0;
+        let button = (
+            center_x - Self::WELCOME_BUTTON_W / 2.0,
+            button_y,
+            Self::WELCOME_BUTTON_W,
+            MISC_BUTTON_H,
+        );
+        if Self::rect_contains(button, x, y) {
+            if loading || !accepted {
+                return Some(self.outcome(0));
+            }
+            if let Some(MiscScreen::Welcome {
+                data,
+                continue_loading,
+                ..
+            }) = &mut self.misc_screen
+            {
+                *continue_loading = true;
+                let route = if data.is_admin && !data.setup_completed {
+                    "login-rules"
+                } else if data.integrations_needing_connection > 0 {
+                    "connect-integrations"
+                } else {
+                    "assistant"
+                };
+                self.last_action = format!("welcome-continue:{route}");
+                return Some(self.outcome(1));
+            }
+        }
+        None
+    }
+}
+
+// ── Misc parity: the auth gates' shared shell + the gates ───────────────────
+
+/// The AccessBlockedShell's layout spec (the React component's own
+/// slots) — the two gates render through it.
+struct AccessBlockedSpec<'a> {
+    eyebrow: &'a str,
+    heading: &'a str,
+    description: &'a str,
+    email: Option<&'a str>,
+    /// The waiting gate's administrators card (name, email) rows and
+    /// the summarized rest; empty = no card (the disabled gate).
+    admins: &'a [(String, String)],
+    admins_more: u32,
+    /// The action buttons (id, variant, label) before the shared
+    /// Contact support / Sign out pair.
+    actions: Vec<(&'a str, MiscButtonVariant, &'a str)>,
+}
+
+/// The laid-out shell: the nodes, the buttons' and links' tap regions.
+struct AccessBlockedPaint {
+    nodes: Vec<SceneNode>,
+    buttons: MiscTapRects,
+    admin_links: MiscTapRects,
+    help: (f64, f64, f64, f64),
+}
+
+impl AppInteractions {
+    /// The AccessBlockedShell (components/auth/access-blocked-shell):
+    /// the centered white page, the logo, the eyebrow/heading/
+    /// description, the signed-in email, the children card, the action
+    /// row, and the Help Center footer. React is the spec; the glyph
+    /// register covers the EnvelopeSimple / SignOut / arrow icons.
+    #[allow(clippy::too_many_lines)]
+    fn access_blocked_shell(&mut self, spec: &AccessBlockedSpec) -> AccessBlockedPaint {
+        let column_w = 448.0;
+        let column_x = self.misc_center_x(column_w);
+        let line = 20.0;
+        let heading_line = 35.0;
+        // Measure the wrapped row counts (the paint and the taps share
+        // the geometry through the same measures).
+        let heading_lines = self.misc_wrapped_lines(spec.heading, column_w, 24.0);
+        let desc_lines = self.misc_wrapped_lines(spec.description, column_w, 14.0);
+        let has_card = !spec.admins.is_empty();
+        let card_rows = spec.admins.len() as f64;
+        let card_h = if has_card {
+            16.0 + line
+                + 8.0
+                + card_rows * line
+                + if spec.admins_more > 0 { line } else { 0.0 }
+                + 16.0
+        } else {
+            0.0
+        };
+        let button_w = |label: &str, me: &mut Self| -> f64 { me.measure_width(label) + 24.0 };
+        let action_widths: Vec<f64> = spec
+            .actions
+            .iter()
+            .map(|(_, _, label)| button_w(label, self))
+            .collect();
+        let shared_widths: [f64; 2] = [
+            button_w("Contact support", self),
+            button_w("Sign out", self),
+        ];
+        let mut actions_row_w = shared_widths[0] + 8.0 + shared_widths[1];
+        if !action_widths.is_empty() {
+            actions_row_w += action_widths.iter().sum::<f64>() + 8.0 * (action_widths.len() as f64);
+        }
+        let total = 28.0
+            + 32.0
+            + line
+            + 12.0
+            + heading_lines as f64 * heading_line
+            + 12.0
+            + desc_lines as f64 * line
+            + 8.0
+            + if spec.email.is_some() { line } else { 32.0 }
+            + if has_card { card_h + 32.0 } else { 0.0 }
+            + MISC_BUTTON_H
+            + 32.0
+            + line;
+        let top = self.misc_center_y(total);
+        let mut nodes = vec![SceneNode::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: self.spec.width,
+            height: self.spec.height,
+            color_rgba: COLOR_WHITE,
+            z_index: MISC_Z,
+        }];
+        let mut buttons = Vec::new();
+        let mut admin_links = Vec::new();
+        let mut y = top;
+        // The logo stand-in (the register: React paints the Logo SVG).
+        nodes.push(centered_text(
+            "Nomic.",
+            column_x,
+            y,
+            column_w,
+            28.0,
+            26.0,
+            COLOR_TEXT,
+            MISC_Z + 2,
+        ));
+        y += 28.0 + 32.0;
+        nodes.push(centered_text(
+            spec.eyebrow,
+            column_x,
+            y,
+            column_w,
+            line,
+            14.0,
+            COLOR_PRIMARY,
+            MISC_Z + 2,
+        ));
+        y += line + 12.0;
+        nodes.push(centered_text(
+            spec.heading,
+            column_x,
+            y,
+            column_w,
+            heading_lines as f64 * heading_line,
+            24.0,
+            COLOR_TEXT,
+            MISC_Z + 2,
+        ));
+        y += heading_lines as f64 * heading_line + 12.0;
+        nodes.push(centered_text(
+            spec.description,
+            column_x,
+            y,
+            column_w,
+            desc_lines as f64 * line,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 2,
+        ));
+        y += desc_lines as f64 * line + 8.0;
+        if let Some(email) = spec.email {
+            // "Signed in as <email>": the label muted, the address
+            // foreground medium (React's two spans).
+            let label_w = self.measure_width("Signed in as ");
+            let email_w = self.measure_width(email);
+            let pair_x = column_x + (column_w - (label_w + email_w)) / 2.0;
+            nodes.push(text_node(
+                "Signed in as ",
+                pair_x,
+                y,
+                14.0,
+                COLOR_MUTED_TEXT,
+                MISC_Z + 2,
+                None,
+            ));
+            nodes.push(text_node_weighted(
+                email,
+                pair_x + label_w,
+                y,
+                14.0,
+                COLOR_TEXT,
+                MISC_Z + 2,
+                None,
+                500,
+            ));
+            y += line;
+        }
+        y += 32.0;
+        if has_card {
+            // The administrators card (React's rounded-lg border p-4,
+            // text-left): the label, the rows ("Name · " muted with the
+            // mailto link foreground medium), the summarized rest.
+            nodes.push(rounded(
+                column_x,
+                y,
+                column_w,
+                card_h,
+                10.0,
+                COLOR_WHITE,
+                COLOR_PAGE_BORDER,
+                0.5,
+                MISC_Z + 2,
+            ));
+            let mut row_y = y + 16.0;
+            nodes.push(text_node_weighted(
+                "Your administrators",
+                column_x + 16.0,
+                row_y,
+                14.0,
+                COLOR_TEXT,
+                MISC_Z + 3,
+                None,
+                500,
+            ));
+            row_y += line + 8.0;
+            for (name, email) in spec.admins {
+                let prefix = format!("{name} · ");
+                let prefix_w = self.measure_width(&prefix);
+                let email_w = self.measure_width(email);
+                nodes.push(text_node(
+                    &prefix,
+                    column_x + 16.0,
+                    row_y,
+                    14.0,
+                    COLOR_MUTED_TEXT,
+                    MISC_Z + 3,
+                    None,
+                ));
+                nodes.push(text_node_weighted(
+                    email,
+                    column_x + 16.0 + prefix_w,
+                    row_y,
+                    14.0,
+                    COLOR_TEXT,
+                    MISC_Z + 3,
+                    None,
+                    500,
+                ));
+                admin_links.push((
+                    format!("mailto:{email}"),
+                    (column_x + 16.0 + prefix_w, row_y, email_w, line),
+                ));
+                row_y += line;
+            }
+            if spec.admins_more > 0 {
+                nodes.push(text_node(
+                    &format!("and {} more", spec.admins_more),
+                    column_x + 16.0,
+                    row_y,
+                    14.0,
+                    COLOR_MUTED_TEXT,
+                    MISC_Z + 3,
+                    None,
+                ));
+            }
+            y += card_h + 32.0;
+        }
+        // The actions row (React's sm:flex-row sm:flex-wrap
+        // sm:justify-center): the actions, then Contact support and
+        // Sign out, centered with the 8px gaps.
+        let mut row_x = column_x + (column_w - actions_row_w) / 2.0;
+        for ((id, variant, label), width) in spec.actions.iter().zip(&action_widths) {
+            nodes.extend(misc_button_nodes(
+                label,
+                (row_x, y, *width, MISC_BUTTON_H),
+                *variant,
+                MISC_Z + 2,
+            ));
+            buttons.push((id.to_string(), (row_x, y, *width, MISC_BUTTON_H)));
+            row_x += width + 8.0;
+        }
+        nodes.extend(misc_button_nodes(
+            "Contact support",
+            (row_x, y, shared_widths[0], MISC_BUTTON_H),
+            MiscButtonVariant::Outline,
+            MISC_Z + 2,
+        ));
+        buttons.push((
+            "support".to_string(),
+            (row_x, y, shared_widths[0], MISC_BUTTON_H),
+        ));
+        row_x += shared_widths[0] + 8.0;
+        nodes.extend(misc_button_nodes(
+            "Sign out",
+            (row_x, y, shared_widths[1], MISC_BUTTON_H),
+            MiscButtonVariant::Outline,
+            MISC_Z + 2,
+        ));
+        buttons.push((
+            "signout".to_string(),
+            (row_x, y, shared_widths[1], MISC_BUTTON_H),
+        ));
+        y += MISC_BUTTON_H + 32.0;
+        // The Help Center footer: "Need help? " muted + the link.
+        let need_w = self.measure_width("Need help? ");
+        let link_text = "Visit the Help Center";
+        let link_w = self.measure_width(link_text);
+        let footer_x = column_x + (column_w - (need_w + link_w)) / 2.0;
+        nodes.push(text_node(
+            "Need help? ",
+            footer_x,
+            y,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 2,
+            None,
+        ));
+        nodes.push(text_node_weighted(
+            link_text,
+            footer_x + need_w,
+            y,
+            14.0,
+            COLOR_TEXT,
+            MISC_Z + 2,
+            None,
+            500,
+        ));
+        nodes.push(SceneNode::Rect {
+            x: footer_x + need_w,
+            y: y + 14.0 * 1.12,
+            width: link_w,
+            height: 1.0,
+            color_rgba: COLOR_TEXT,
+            z_index: MISC_Z + 3,
+        });
+        AccessBlockedPaint {
+            nodes,
+            buttons,
+            admin_links,
+            help: (footer_x + need_w, y, link_w, line),
+        }
+    }
+
+    /// The wrapped line count of one text at a size inside a width (the
+    /// paint and the taps' shared measure — the same word flow the
+    /// renderer's max_width wrap performs).
+    fn misc_wrapped_lines(&mut self, text: &str, max_width: f64, size: f64) -> usize {
+        let space_w = self.measure_width(" ").max(size * 0.28);
+        let mut lines = 1;
+        let mut cursor = 0.0;
+        for word in text.split(' ').filter(|w| !w.is_empty()) {
+            let word_w = self.measure_width(word);
+            if cursor > 0.0 && cursor + word_w > max_width {
+                lines += 1;
+                cursor = 0.0;
+            }
+            cursor += word_w + space_w;
+        }
+        lines
+    }
+
+    // ── /unauthorized ───────────────────────────────────────────────────────
+
+    fn unauthorized_is_sandbox(&self) -> Option<bool> {
+        match &self.misc_screen {
+            Some(MiscScreen::Unauthorized { is_sandbox }) => Some(*is_sandbox),
+            _ => None,
+        }
+    }
+
+    /// The unauthorized card (React's UnauthorizedCard): the centered
+    /// max-w-md Card whose variant turns on isSandbox — the self-serve
+    /// plan card (Contact Nomic / Back to Nomic) or the admin-gate card
+    /// (the guidance paragraph + Back to Nomic / the account switcher /
+    /// Contact Support). The ShieldWarning glyph paints its "!" stand-in
+    /// (the register).
+    #[allow(clippy::too_many_lines)]
+    fn unauthorized_paint(&mut self) -> (Vec<SceneNode>, MiscTapRects) {
+        let Some(is_sandbox) = self.unauthorized_is_sandbox() else {
+            return (Vec::new(), Vec::new());
+        };
+        let card_w = 448.0;
+        let card_x = self.misc_center_x(card_w);
+        let inner_x = card_x + 20.0;
+        let inner_w = card_w - 40.0;
+        let line = 20.0;
+        let mut nodes = vec![SceneNode::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: self.spec.width,
+            height: self.spec.height,
+            color_rgba: COLOR_PAGE_BG,
+            z_index: MISC_Z,
+        }];
+        let mut taps: MiscTapRects = Vec::new();
+        let (title, description) = if is_sandbox {
+            (
+                "This page isn't part of your plan",
+                "Admin settings and integrations come with Nomic Business and Enterprise.",
+            )
+        } else {
+            (
+                "This page is for admins",
+                "You're signed in, but this page needs admin access in your organization.",
+            )
+        };
+        let desc_lines = self.misc_wrapped_lines(description, inner_w, 14.0);
+        let buttons: Vec<(&str, MiscButtonVariant, &str)> = if is_sandbox {
+            vec![
+                ("contact-sales", MiscButtonVariant::Default, "Contact Nomic"),
+                ("back", MiscButtonVariant::Outline, "Back to Nomic"),
+            ]
+        } else {
+            vec![
+                ("back", MiscButtonVariant::Default, "Back to Nomic"),
+                (
+                    "signout",
+                    MiscButtonVariant::Outline,
+                    "Sign in with a different account",
+                ),
+                ("support", MiscButtonVariant::Ghost, "Contact Support"),
+            ]
+        };
+        let guidance = "If someone sent you this link, ask them for the project or page link from the main app instead, or ask an admin for access.";
+        let guidance_lines = if is_sandbox {
+            0
+        } else {
+            self.misc_wrapped_lines(guidance, inner_w, 14.0)
+        };
+        let buttons_h =
+            (buttons.len() as f64) * MISC_BUTTON_H + (buttons.len().saturating_sub(1)) as f64 * 8.0;
+        let card_h = 20.0
+            + 48.0
+            + 16.0
+            + 35.0
+            + 6.0
+            + desc_lines as f64 * line
+            + 16.0
+            + guidance_lines as f64 * line
+            + if guidance_lines > 0 { 16.0 } else { 0.0 }
+            + buttons_h
+            + 20.0;
+        let card_y = self.misc_center_y(card_h);
+        nodes.push(rounded(
+            card_x,
+            card_y,
+            card_w,
+            card_h,
+            MISC_CARD_RADIUS,
+            COLOR_WHITE,
+            COLOR_PAGE_BORDER,
+            0.5,
+            MISC_Z + 1,
+        ));
+        let mut y = card_y + 20.0;
+        // The ShieldWarning glyph's stand-in (the register): the bare
+        // "!" in the warning color, 48px, centered.
+        nodes.push(centered_text(
+            "!",
+            card_x,
+            y,
+            card_w,
+            48.0,
+            44.0,
+            COLOR_WARNING,
+            MISC_Z + 2,
+        ));
+        y += 48.0 + 16.0;
+        nodes.push(centered_text(
+            title,
+            card_x,
+            y,
+            card_w,
+            35.0,
+            24.0,
+            COLOR_TEXT,
+            MISC_Z + 2,
+        ));
+        y += 35.0 + 6.0;
+        nodes.push(centered_text(
+            description,
+            card_x,
+            y,
+            card_w,
+            desc_lines as f64 * line,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 2,
+        ));
+        y += desc_lines as f64 * line + 16.0;
+        if guidance_lines > 0 {
+            nodes.push(centered_text(
+                guidance,
+                card_x,
+                y,
+                card_w,
+                guidance_lines as f64 * line,
+                14.0,
+                COLOR_MUTED_TEXT,
+                MISC_Z + 2,
+            ));
+            y += guidance_lines as f64 * line + 16.0;
+        }
+        for (id, variant, label) in &buttons {
+            nodes.extend(misc_button_nodes(
+                label,
+                (inner_x, y, inner_w, MISC_BUTTON_H),
+                *variant,
+                MISC_Z + 2,
+            ));
+            taps.push((id.to_string(), (inner_x, y, inner_w, MISC_BUTTON_H)));
+            y += MISC_BUTTON_H + 8.0;
+        }
+        (nodes, taps)
+    }
+
+    fn unauthorized_overlay_nodes(&mut self) -> Vec<SceneNode> {
+        self.unauthorized_paint().0
+    }
+
+    fn unauthorized_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        let (_, taps) = self.unauthorized_paint();
+        for (id, rect) in &taps {
+            if Self::rect_contains(*rect, x, y) {
+                match id.as_str() {
+                    "back" => {
+                        self.last_action = "unauthorized-back".to_string();
+                        // React's Link href="/": the shell's page closes
+                        // back onto the chat surface.
+                        let closed = self.close_misc_screen_native("unauthorized");
+                        return Some(self.outcome(u32::from(closed)));
+                    }
+                    "contact-sales" => {
+                        self.last_action = "unauthorized-contact-sales".to_string();
+                        return Some(self.outcome(1));
+                    }
+                    "signout" => {
+                        self.last_action = "unauthorized-signout".to_string();
+                        return Some(self.outcome(1));
+                    }
+                    "support" => {
+                        self.last_action = "unauthorized-contact-support".to_string();
+                        return Some(self.outcome(1));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None
+    }
+
+    // ── /waiting ────────────────────────────────────────────────────────────
+
+    fn waiting_state(&self) -> Option<WaitingPageData> {
+        match &self.misc_screen {
+            Some(MiscScreen::Waiting(data)) => Some(data.clone()),
+            _ => None,
+        }
+    }
+
+    fn waiting_overlay_nodes(&mut self) -> Vec<SceneNode> {
+        let Some(data) = self.waiting_state() else {
+            return Vec::new();
+        };
+        let request_variant = if data.pending_request {
+            MiscButtonVariant::Disabled
+        } else {
+            MiscButtonVariant::Default
+        };
+        let spec = AccessBlockedSpec {
+            eyebrow: "Waiting for a seat",
+            heading: "Your organization has no free seats",
+            description: "Your account is active, but every seat in your organization's Nomic plan is taken. You'll get in automatically the next time you open Nomic after a seat frees up. To get in sooner, request a seat or ask an administrator to free one.",
+            email: data.email.as_deref(),
+            admins: &data.admins,
+            admins_more: data.more,
+            actions: vec![
+                (
+                    "request",
+                    request_variant,
+                    if data.pending_request {
+                        "Access requested"
+                    } else {
+                        "Request access"
+                    },
+                ),
+                ("try-again", MiscButtonVariant::Outline, "Try again"),
+            ],
+        };
+        self.access_blocked_shell(&spec).nodes
+    }
+
+    fn waiting_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        let data = self.waiting_state()?;
+        let request_variant = if data.pending_request {
+            MiscButtonVariant::Disabled
+        } else {
+            MiscButtonVariant::Default
+        };
+        let spec = AccessBlockedSpec {
+            eyebrow: "Waiting for a seat",
+            heading: "Your organization has no free seats",
+            description: "Your account is active, but every seat in your organization's Nomic plan is taken. You'll get in automatically the next time you open Nomic after a seat frees up. To get in sooner, request a seat or ask an administrator to free one.",
+            email: data.email.as_deref(),
+            admins: &data.admins,
+            admins_more: data.more,
+            actions: vec![
+                (
+                    "request",
+                    request_variant,
+                    if data.pending_request {
+                        "Access requested"
+                    } else {
+                        "Request access"
+                    },
+                ),
+                ("try-again", MiscButtonVariant::Outline, "Try again"),
+            ],
+        };
+        let paint = self.access_blocked_shell(&spec);
+        for (id, rect) in &paint.buttons {
+            if Self::rect_contains(*rect, x, y) {
+                self.last_action = match id.as_str() {
+                    "request" => {
+                        if data.pending_request {
+                            // React's disabled button never fires.
+                            return Some(self.outcome(0));
+                        }
+                        "waiting-request-access".to_string()
+                    }
+                    "try-again" => "waiting-try-again".to_string(),
+                    "support" => "waiting-contact-support".to_string(),
+                    "signout" => "waiting-signout".to_string(),
+                    _ => return Some(self.outcome(0)),
+                };
+                return Some(self.outcome(1));
+            }
+        }
+        for (mailto, rect) in &paint.admin_links {
+            if Self::rect_contains(*rect, x, y) {
+                self.last_action = format!("waiting-admin-mailto:{mailto}");
+                return Some(self.outcome(1));
+            }
+        }
+        if Self::rect_contains(paint.help, x, y) {
+            self.last_action = "waiting-help-center".to_string();
+            return Some(self.outcome(1));
+        }
+        None
+    }
+
+    // ── /disabled ───────────────────────────────────────────────────────────
+
+    fn disabled_state(&self) -> Option<DisabledPageData> {
+        match &self.misc_screen {
+            Some(MiscScreen::Disabled(data)) => Some(data.clone()),
+            _ => None,
+        }
+    }
+
+    fn disabled_overlay_nodes(&mut self) -> Vec<SceneNode> {
+        let Some(data) = self.disabled_state() else {
+            return Vec::new();
+        };
+        let spec = self.disabled_spec(&data);
+        self.access_blocked_shell(&spec).nodes
+    }
+
+    /// The disabled gate's shell spec (React's COPY rows verbatim; the
+    /// request access rides only the orgDisabled reason, and without
+    /// actions the Sign out becomes the primary button).
+    fn disabled_spec<'a>(&self, data: &'a DisabledPageData) -> AccessBlockedSpec<'a> {
+        let mut actions = Vec::new();
+        if data.reason == DisabledReason::OrgDisabled {
+            let variant = if data.pending_request {
+                MiscButtonVariant::Disabled
+            } else {
+                MiscButtonVariant::Default
+            };
+            actions.push((
+                "request",
+                variant,
+                if data.pending_request {
+                    "Access requested"
+                } else {
+                    "Request access"
+                },
+            ));
+        }
+        AccessBlockedSpec {
+            eyebrow: "Access restricted",
+            heading: data.reason.heading(),
+            description: data.reason.description(),
+            email: data.email.as_deref(),
+            admins: &[],
+            admins_more: 0,
+            actions,
+        }
+    }
+
+    fn disabled_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        let data = self.disabled_state()?;
+        let spec = self.disabled_spec(&data);
+        let paint = self.access_blocked_shell(&spec);
+        for (id, rect) in &paint.buttons {
+            if Self::rect_contains(*rect, x, y) {
+                self.last_action = match id.as_str() {
+                    "request" => {
+                        if data.pending_request {
+                            return Some(self.outcome(0));
+                        }
+                        "disabled-request-access".to_string()
+                    }
+                    "support" => "disabled-contact-support".to_string(),
+                    "signout" => "disabled-signout".to_string(),
+                    _ => return Some(self.outcome(0)),
+                };
+                return Some(self.outcome(1));
+            }
+        }
+        if Self::rect_contains(paint.help, x, y) {
+            self.last_action = "disabled-help-center".to_string();
+            return Some(self.outcome(1));
+        }
+        None
+    }
+
+    // ── /org-switch ─────────────────────────────────────────────────────────
+
+    fn org_switch_state(&self) -> Option<OrgSwitchPageData> {
+        match &self.misc_screen {
+            Some(MiscScreen::OrgSwitch(data)) => Some(data.clone()),
+            _ => None,
+        }
+    }
+
+    /// The org chooser's card (React's max-w-xl Card): the title row,
+    /// the description, the memberships / invite / notice content, and
+    /// the sign-out footer. The nodes and the tap regions build
+    /// together.
+    #[allow(clippy::too_many_lines)]
+    fn org_switch_paint(&mut self) -> (Vec<SceneNode>, MiscTapRects) {
+        let Some(data) = self.org_switch_state() else {
+            return (Vec::new(), Vec::new());
+        };
+        let card_w = 576.0;
+        let card_x = self.misc_center_x(card_w);
+        let inner_x = card_x + 20.0;
+        let inner_w = card_w - 40.0;
+        let line = 20.0;
+        let mut nodes = vec![SceneNode::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: self.spec.width,
+            height: self.spec.height,
+            color_rgba: COLOR_PAGE_BG,
+            z_index: MISC_Z,
+        }];
+        let mut taps: MiscTapRects = Vec::new();
+        // The content height drives the card's box (the React card's
+        // auto height): header + rows/notice + footer.
+        let role_lines = data.memberships.len();
+        let body_kind = if !data.memberships.is_empty() {
+            OrgBody::Memberships
+        } else if data.invite.is_some() {
+            OrgBody::Invite
+        } else {
+            OrgBody::Notice
+        };
+        let desc_lines = self.misc_wrapped_lines(
+            "We need additional context to sign you in to this instance.",
+            inner_w,
+            14.0,
+        );
+        let body_h = match &body_kind {
+            OrgBody::Memberships => {
+                role_lines as f64 * (12.0 + line + 17.0 + 12.0)
+                    + role_lines.saturating_sub(1) as f64 * 12.0
+            }
+            OrgBody::Invite => {
+                let data_invite = data.invite.clone().unwrap_or(OrgInvite {
+                    organization_name: None,
+                    accept_url: String::new(),
+                });
+                let invite_head = if data_invite.organization_name.is_some() {
+                    1
+                } else {
+                    0
+                };
+                16.0 + (invite_head as f64) * line + 2.0 * line + 12.0 + MISC_BUTTON_H + 16.0
+            }
+            OrgBody::Notice => {
+                let notice_copy = if data.sandbox {
+                    "You're signed in, but this is Nomic's self-serve workspace. If your company already has a Nomic workspace, ask your administrator for its URL and sign in there. Otherwise, sign out and continue with a different account."
+                } else {
+                    "If you were recently invited, check your email and accept the invitation first. If you have already accepted your invite, or weren't invited, contact your administrator."
+                };
+                let desc_body = self.misc_wrapped_lines(notice_copy, inner_w - 36.0, 14.0);
+                let link_line = if data.sandbox { 0.0 } else { line };
+                16.0 + line + 4.0 + desc_body as f64 * line + link_line + 16.0
+            }
+        };
+        let footer_h = 8.0 + 2.0 * 17.0 + 8.0 + MISC_BUTTON_H;
+        let card_h =
+            20.0 + line + 6.0 + desc_lines as f64 * line + 20.0 + body_h + 20.0 + footer_h + 20.0;
+        let card_y = self.misc_center_y(card_h);
+        nodes.push(rounded(
+            card_x,
+            card_y,
+            card_w,
+            card_h,
+            MISC_CARD_RADIUS,
+            COLOR_WHITE,
+            COLOR_PAGE_BORDER,
+            0.5,
+            MISC_Z + 1,
+        ));
+        let mut y = card_y + 20.0;
+        // The title row (the Buildings icon's stand-in beside it).
+        nodes.push(text_node_weighted(
+            "▣",
+            inner_x,
+            y,
+            20.0,
+            COLOR_TEXT,
+            MISC_Z + 2,
+            None,
+            400,
+        ));
+        nodes.push(text_node_weighted(
+            "Choose an organization",
+            inner_x + 28.0,
+            y,
+            16.0,
+            COLOR_TEXT,
+            MISC_Z + 2,
+            None,
+            600,
+        ));
+        y += line + 6.0;
+        nodes.push(text_node(
+            "We need additional context to sign you in to this instance.",
+            inner_x,
+            y,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 2,
+            None,
+        ));
+        y += desc_lines as f64 * line + 20.0;
+        match body_kind {
+            OrgBody::Memberships => {
+                for (index, row) in data.memberships.iter().enumerate() {
+                    let row_h = 12.0 + line + 17.0 + 12.0;
+                    let row_y = y + index as f64 * (row_h + 12.0);
+                    nodes.push(rounded(
+                        inner_x,
+                        row_y,
+                        inner_w,
+                        row_h,
+                        8.0,
+                        COLOR_WHITE,
+                        COLOR_PAGE_BORDER,
+                        0.5,
+                        MISC_Z + 2,
+                    ));
+                    nodes.push(text_node_weighted(
+                        &row.name,
+                        inner_x + 12.0,
+                        row_y + 12.0,
+                        14.0,
+                        COLOR_TEXT,
+                        MISC_Z + 3,
+                        None,
+                        500,
+                    ));
+                    nodes.push(text_node(
+                        row.role_slug
+                            .as_ref()
+                            .map(|slug| format!("Role: {slug}"))
+                            .unwrap_or_else(|| "Member".to_string())
+                            .as_str(),
+                        inner_x + 12.0,
+                        row_y + 12.0 + line,
+                        12.0,
+                        COLOR_MUTED_TEXT,
+                        MISC_Z + 3,
+                        None,
+                    ));
+                    let switch_label = "Switch";
+                    let switch_w = self.measure_width(switch_label) + 24.0;
+                    let switch_x = inner_x + inner_w - 12.0 - switch_w;
+                    let switch_y = row_y + (row_h - MISC_BUTTON_H) / 2.0;
+                    nodes.extend(misc_button_nodes(
+                        switch_label,
+                        (switch_x, switch_y, switch_w, MISC_BUTTON_H),
+                        MiscButtonVariant::Default,
+                        MISC_Z + 3,
+                    ));
+                    taps.push((
+                        format!("switch:{}", row.organization_id),
+                        (switch_x, switch_y, switch_w, MISC_BUTTON_H),
+                    ));
+                }
+                y += body_h;
+            }
+            OrgBody::Invite => {
+                let invite = data.invite.clone().unwrap_or(OrgInvite {
+                    organization_name: None,
+                    accept_url: String::new(),
+                });
+                nodes.push(rounded(
+                    inner_x,
+                    y,
+                    inner_w,
+                    body_h,
+                    8.0,
+                    COLOR_WHITE,
+                    COLOR_PAGE_BORDER,
+                    0.5,
+                    MISC_Z + 2,
+                ));
+                let mut row_y = y + 16.0;
+                nodes.push(text_node(
+                    "✉",
+                    inner_x + 16.0,
+                    row_y + 2.0,
+                    20.0,
+                    COLOR_PRIMARY,
+                    MISC_Z + 3,
+                    None,
+                ));
+                let head = invite
+                    .organization_name
+                    .as_ref()
+                    .map(|name| format!("You've been invited to {name}"))
+                    .unwrap_or_else(|| "You've been invited".to_string());
+                nodes.push(text_node_weighted(
+                    &head,
+                    inner_x + 16.0 + 28.0,
+                    row_y,
+                    14.0,
+                    COLOR_TEXT,
+                    MISC_Z + 3,
+                    None,
+                    500,
+                ));
+                row_y += line + 4.0;
+                nodes.push(text_node(
+                    "Accept your invitation to finish joining and get started.",
+                    inner_x + 16.0 + 28.0,
+                    row_y,
+                    14.0,
+                    COLOR_MUTED_TEXT,
+                    MISC_Z + 3,
+                    None,
+                ));
+                row_y += line + 12.0;
+                nodes.extend(misc_button_nodes(
+                    "Accept invitation",
+                    (inner_x + 16.0, row_y, inner_w - 32.0, MISC_BUTTON_H),
+                    MiscButtonVariant::Default,
+                    MISC_Z + 3,
+                ));
+                taps.push((
+                    "accept-invite".to_string(),
+                    (inner_x + 16.0, row_y, inner_w - 32.0, MISC_BUTTON_H),
+                ));
+                y += body_h;
+            }
+            OrgBody::Notice => {
+                let (head, copy) = if data.sandbox {
+                    (
+                        "Your organization already uses Nomic",
+                        "You're signed in, but this is Nomic's self-serve workspace. If your company already has a Nomic workspace, ask your administrator for its URL and sign in there. Otherwise, sign out and continue with a different account.",
+                    )
+                } else {
+                    (
+                        "No permitted organizations",
+                        "If you were recently invited, check your email and accept the invitation first. If you have already accepted your invite, or weren't invited, contact your administrator.",
+                    )
+                };
+                nodes.push(rounded(
+                    inner_x,
+                    y,
+                    inner_w,
+                    body_h,
+                    8.0,
+                    COLOR_WHITE,
+                    COLOR_PAGE_BORDER,
+                    0.5,
+                    MISC_Z + 2,
+                ));
+                let mut row_y = y + 16.0;
+                nodes.push(text_node(
+                    "!",
+                    inner_x + 16.0,
+                    row_y,
+                    20.0,
+                    COLOR_WARNING,
+                    MISC_Z + 3,
+                    None,
+                ));
+                nodes.push(text_node_weighted(
+                    head,
+                    inner_x + 16.0 + 28.0,
+                    row_y,
+                    14.0,
+                    COLOR_TEXT,
+                    MISC_Z + 3,
+                    None,
+                    500,
+                ));
+                row_y += line + 4.0;
+                let copy_lines = self.misc_wrapped_lines(copy, inner_w - 44.0, 14.0);
+                nodes.push(text_node(
+                    copy,
+                    inner_x + 16.0 + 28.0,
+                    row_y,
+                    14.0,
+                    COLOR_MUTED_TEXT,
+                    MISC_Z + 3,
+                    Some(inner_w - 44.0),
+                ));
+                row_y += copy_lines as f64 * line;
+                if !data.sandbox {
+                    // The invite-help link (React's teal underlined
+                    // Can't find your invite?).
+                    let link_text = "Can't find your invite?";
+                    let link_w = self.measure_width(link_text);
+                    nodes.push(text_node(
+                        link_text,
+                        inner_x + 16.0 + 28.0,
+                        row_y,
+                        14.0,
+                        COLOR_PRIMARY,
+                        MISC_Z + 3,
+                        None,
+                    ));
+                    nodes.push(SceneNode::Rect {
+                        x: inner_x + 16.0 + 28.0,
+                        y: row_y + 14.0 * 1.12,
+                        width: link_w,
+                        height: 1.0,
+                        color_rgba: COLOR_PRIMARY,
+                        z_index: MISC_Z + 4,
+                    });
+                    taps.push((
+                        "invite-help".to_string(),
+                        (inner_x + 16.0 + 28.0, row_y, link_w, line),
+                    ));
+                }
+                y += body_h;
+            }
+        }
+        y += 20.0;
+        // The footer: the hint line, then the full-width Sign out.
+        nodes.push(SceneNode::Rect {
+            x: inner_x,
+            y,
+            width: inner_w,
+            height: 1.0,
+            color_rgba: COLOR_PAGE_BORDER,
+            z_index: MISC_Z + 2,
+        });
+        y += 8.0;
+        nodes.push(text_node(
+            "Something wrong? Try signing out to clear your session history.",
+            inner_x,
+            y,
+            12.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 2,
+            None,
+        ));
+        y += 17.0 + 8.0;
+        nodes.extend(misc_button_nodes(
+            "Sign out",
+            (inner_x, y, inner_w, MISC_BUTTON_H),
+            MiscButtonVariant::Outline,
+            MISC_Z + 2,
+        ));
+        taps.push(("signout".to_string(), (inner_x, y, inner_w, MISC_BUTTON_H)));
+        (nodes, taps)
+    }
+
+    fn org_switch_overlay_nodes(&mut self) -> Vec<SceneNode> {
+        self.org_switch_paint().0
+    }
+
+    fn org_switch_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        let (_, taps) = self.org_switch_paint();
+        for (id, rect) in &taps {
+            if Self::rect_contains(*rect, x, y) {
+                self.last_action = match id.as_str() {
+                    "accept-invite" => "org-switch-accept-invite".to_string(),
+                    "invite-help" => "org-switch-invite-help".to_string(),
+                    "signout" => "org-switch-signout".to_string(),
+                    other => {
+                        let org_id = other.strip_prefix("switch:").unwrap_or(other);
+                        format!("org-switch-login:{org_id}")
+                    }
+                };
+                return Some(self.outcome(1));
+            }
+        }
+        None
+    }
+
+    // ── /not-found ──────────────────────────────────────────────────────────
+
+    fn not_found_state(&self) -> Option<usize> {
+        match &self.misc_screen {
+            Some(MiscScreen::NotFound { copy_index }) => Some(*copy_index),
+            _ => None,
+        }
+    }
+
+    /// The 404 page (React's ErrorPage 404 mode): the brandmark, the
+    /// 404 eyebrow, the picked copy variant, the two buttons, the two
+    /// destination cards, and the Help Center footer. The nodes and the
+    /// tap regions build together.
+    #[allow(clippy::too_many_lines)]
+    fn not_found_paint(&mut self) -> (Vec<SceneNode>, MiscTapRects) {
+        let Some(copy_index) = self.not_found_state() else {
+            return (Vec::new(), Vec::new());
+        };
+        let (title, description) = NOT_FOUND_COPY[copy_index.min(NOT_FOUND_COPY.len() - 1)];
+        let column_w = 448.0;
+        let column_x = self.misc_center_x(column_w);
+        let line = 20.0;
+        let heading_line = 35.0;
+        let mut nodes = vec![SceneNode::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: self.spec.width,
+            height: self.spec.height,
+            color_rgba: COLOR_WHITE,
+            z_index: MISC_Z,
+        }];
+        let mut taps: MiscTapRects = Vec::new();
+        let desc_lines = self.misc_wrapped_lines(description, column_w, 14.0);
+        let back_w = self.measure_width("Go Back") + 24.0;
+        let home_w = self.measure_width("Go Home") + 24.0;
+        let column_h = 40.0
+            + 24.0
+            + line
+            + 12.0
+            + heading_line
+            + 12.0
+            + desc_lines as f64 * line
+            + 32.0
+            + MISC_BUTTON_H;
+        let cards_w = 1024.0;
+        let cards_x = self.misc_center_x(cards_w);
+        let card_w = (cards_w - 16.0) / 2.0;
+        // One destination card's box (the React Card: the icon well,
+        // the title, the description, the cta footer, the 20px gaps).
+        let card_h = 20.0 + 40.0 + 20.0 + line + 6.0 + line + 20.0 + line + 20.0;
+        let help_line = line;
+        let total = column_h + 48.0 + card_h + 32.0 + help_line;
+        let top = self.misc_center_y(total);
+        let mut y = top;
+        // The brandmark stand-in (the register: React paints the
+        // Brandmark SVG; the shell paints its mark's tile).
+        nodes.push(rounded(
+            column_x + (column_w - 40.0) / 2.0,
+            y,
+            40.0,
+            40.0,
+            10.0,
+            COLOR_PRIMARY,
+            Rgba(0, 0, 0, 0),
+            0.0,
+            MISC_Z + 2,
+        ));
+        nodes.push(centered_text(
+            "N",
+            column_x + (column_w - 40.0) / 2.0,
+            y,
+            40.0,
+            40.0,
+            20.0,
+            COLOR_WHITE,
+            MISC_Z + 3,
+        ));
+        y += 40.0 + 24.0;
+        nodes.push(centered_text(
+            "404 error",
+            column_x,
+            y,
+            column_w,
+            line,
+            14.0,
+            COLOR_PRIMARY,
+            MISC_Z + 2,
+        ));
+        y += line + 12.0;
+        nodes.push(centered_text(
+            title,
+            column_x,
+            y,
+            column_w,
+            heading_line,
+            24.0,
+            COLOR_TEXT,
+            MISC_Z + 2,
+        ));
+        y += heading_line + 12.0;
+        nodes.push(centered_text(
+            description,
+            column_x,
+            y,
+            column_w,
+            desc_lines as f64 * line,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 2,
+        ));
+        y += desc_lines as f64 * line + 32.0;
+        let buttons_w = back_w + 8.0 + home_w;
+        let mut bx = column_x + (column_w - buttons_w) / 2.0;
+        nodes.extend(misc_button_nodes(
+            "Go Back",
+            (bx, y, back_w, MISC_BUTTON_H),
+            MiscButtonVariant::Outline,
+            MISC_Z + 2,
+        ));
+        taps.push(("go-back".to_string(), (bx, y, back_w, MISC_BUTTON_H)));
+        bx += back_w + 8.0;
+        nodes.extend(misc_button_nodes(
+            "Go Home",
+            (bx, y, home_w, MISC_BUTTON_H),
+            MiscButtonVariant::Default,
+            MISC_Z + 2,
+        ));
+        taps.push(("go-home".to_string(), (bx, y, home_w, MISC_BUTTON_H)));
+        y += MISC_BUTTON_H + 48.0;
+        // The two destination cards (React's grid-cols-2 gap-4).
+        for (index, (title, description, cta)) in NOT_FOUND_DESTINATIONS.iter().enumerate() {
+            let card_x = cards_x + index as f64 * (card_w + 16.0);
+            nodes.push(rounded(
+                card_x,
+                y,
+                card_w,
+                card_h,
+                MISC_CARD_RADIUS,
+                COLOR_WHITE,
+                COLOR_PAGE_BORDER,
+                0.5,
+                MISC_Z + 2,
+            ));
+            // The icon well: the folder's shape pair for Drive, the
+            // asterisk glyph for Assistant (the register: React paints
+            // the Phosphor icons).
+            let well_x = card_x + 20.0;
+            let well_y = y + 20.0;
+            nodes.push(rounded(
+                well_x,
+                well_y,
+                40.0,
+                40.0,
+                10.0,
+                COLOR_MUTED_WELL,
+                Rgba(0, 0, 0, 0),
+                0.0,
+                MISC_Z + 3,
+            ));
+            if index == 0 {
+                nodes.push(rounded(
+                    well_x + 11.0,
+                    well_y + 13.0,
+                    18.0,
+                    14.0,
+                    2.0,
+                    COLOR_TEXT,
+                    Rgba(0, 0, 0, 0),
+                    0.0,
+                    MISC_Z + 4,
+                ));
+                nodes.push(SceneNode::Rect {
+                    x: well_x + 11.0,
+                    y: well_y + 10.0,
+                    width: 9.0,
+                    height: 4.0,
+                    color_rgba: COLOR_TEXT,
+                    z_index: MISC_Z + 4,
+                });
+            } else {
+                nodes.push(centered_text(
+                    "*",
+                    well_x,
+                    well_y,
+                    40.0,
+                    40.0,
+                    22.0,
+                    COLOR_TEXT,
+                    MISC_Z + 4,
+                ));
+            }
+            let content_x = card_x + 20.0;
+            let mut row_y = well_y + 40.0 + 20.0;
+            nodes.push(text_node_weighted(
+                title,
+                content_x,
+                row_y,
+                14.0,
+                COLOR_TEXT,
+                MISC_Z + 3,
+                None,
+                500,
+            ));
+            row_y += line + 6.0;
+            nodes.push(text_node(
+                description,
+                content_x,
+                row_y,
+                14.0,
+                COLOR_MUTED_TEXT,
+                MISC_Z + 3,
+                None,
+            ));
+            row_y += line + 20.0;
+            let cta_w = self.measure_width(cta);
+            nodes.push(text_node_weighted(
+                cta,
+                content_x,
+                row_y,
+                14.0,
+                COLOR_TEXT,
+                MISC_Z + 3,
+                None,
+                500,
+            ));
+            nodes.push(text_node(
+                "→",
+                content_x + cta_w + 8.0,
+                row_y,
+                14.0,
+                COLOR_TEXT,
+                MISC_Z + 3,
+                None,
+            ));
+            taps.push((
+                if index == 0 {
+                    "open-drive".to_string()
+                } else {
+                    "open-assistant".to_string()
+                },
+                (card_x, y, card_w, card_h),
+            ));
+        }
+        y += card_h + 32.0;
+        // The Help Center footer under the cards.
+        let need_w = self.measure_width("Need help? ");
+        let link_text = "Visit the Help Center";
+        let link_w = self.measure_width(link_text);
+        let footer_x = self.misc_center_x(need_w + link_w);
+        nodes.push(text_node(
+            "Need help? ",
+            footer_x,
+            y,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 2,
+            None,
+        ));
+        nodes.push(text_node_weighted(
+            link_text,
+            footer_x + need_w,
+            y,
+            14.0,
+            COLOR_TEXT,
+            MISC_Z + 2,
+            None,
+            500,
+        ));
+        nodes.push(SceneNode::Rect {
+            x: footer_x + need_w,
+            y: y + 14.0 * 1.12,
+            width: link_w,
+            height: 1.0,
+            color_rgba: COLOR_TEXT,
+            z_index: MISC_Z + 3,
+        });
+        taps.push((
+            "help".to_string(),
+            (footer_x + need_w, y, link_w, help_line),
+        ));
+        (nodes, taps)
+    }
+
+    fn not_found_overlay_nodes(&mut self) -> Vec<SceneNode> {
+        self.not_found_paint().0
+    }
+
+    fn not_found_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        let (_, taps) = self.not_found_paint();
+        for (id, rect) in &taps {
+            if Self::rect_contains(*rect, x, y) {
+                match id.as_str() {
+                    "go-back" | "go-home" => {
+                        self.last_action = format!("not-found-{id}");
+                        // React's router.back()/Link home: the shell's
+                        // page closes back onto the chat surface.
+                        let closed = self.close_misc_screen_native("not-found");
+                        return Some(self.outcome(u32::from(closed)));
+                    }
+                    "open-drive" => {
+                        self.last_action = "not-found-open-drive".to_string();
+                        self.close_misc_screen_native("not-found");
+                        self.open_drive_root();
+                        return Some(self.outcome(1));
+                    }
+                    "open-assistant" => {
+                        self.last_action = "not-found-open-assistant".to_string();
+                        self.close_misc_screen_native("not-found");
+                        return Some(self.outcome(1));
+                    }
+                    "help" => {
+                        self.last_action = "not-found-help-center".to_string();
+                        return Some(self.outcome(1));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None
+    }
+
+    // ── /error ──────────────────────────────────────────────────────────────
+
+    fn error_state(&self) -> Option<ErrorPageData> {
+        match &self.misc_screen {
+            Some(MiscScreen::Error(data)) => Some(data.clone()),
+            _ => None,
+        }
+    }
+
+    /// The error page (React's ErrorPage error mode): the heading, the
+    /// copy (the retry line when recovery stands), the buttons, the
+    /// details box with its copy + collapse pair, and the timestamp.
+    #[allow(clippy::too_many_lines)]
+    fn error_paint(&mut self) -> (Vec<SceneNode>, MiscTapRects) {
+        let Some(data) = self.error_state() else {
+            return (Vec::new(), Vec::new());
+        };
+        let column_w = 448.0;
+        let column_x = self.misc_center_x(column_w);
+        let line = 20.0;
+        let heading_line = 35.0;
+        let mut nodes = vec![SceneNode::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: self.spec.width,
+            height: self.spec.height,
+            color_rgba: COLOR_PAGE_BG,
+            z_index: MISC_Z,
+        }];
+        let mut taps: MiscTapRects = Vec::new();
+        let copy_text = if data.retry {
+            "This page failed to load some of its code. Retrying may fix it."
+        } else {
+            "We ran into an issue while trying to load this page. The error has been logged and our engineering team will look into it."
+        };
+        let copy_lines = self.misc_wrapped_lines(copy_text, column_w, 14.0);
+        let back_w = self.measure_width("Back to Nomic") + 24.0 + 16.0 + 8.0;
+        let retry_w = self.measure_width("Retry") + 24.0;
+        let buttons_w = if data.retry {
+            retry_w + 8.0 + back_w
+        } else {
+            back_w
+        };
+        let details_lines: Vec<String> = data
+            .details
+            .as_ref()
+            .map(|details| {
+                details
+                    .lines()
+                    .flat_map(|row| {
+                        let wrapped = self.misc_wrapped_lines(row, column_w - 24.0, 12.0);
+                        std::iter::repeat_n(row.to_string(), wrapped.max(1))
+                            .collect::<Vec<String>>()
+                            .into_iter()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let details_h = if data.details.is_some() {
+            12.0 + line
+                + if data.details_open {
+                    12.0 + details_lines.len() as f64 * 17.0
+                } else {
+                    0.0
+                }
+        } else {
+            0.0
+        };
+        let total = heading_line
+            + 16.0
+            + copy_lines as f64 * line
+            + 32.0
+            + MISC_BUTTON_H
+            + if data.details.is_some() {
+                24.0 + details_h
+            } else {
+                0.0
+            }
+            + 16.0
+            + 17.0;
+        let top = self.misc_center_y(total);
+        let mut y = top;
+        nodes.push(centered_text(
+            "Something went wrong",
+            column_x,
+            y,
+            column_w,
+            heading_line,
+            24.0,
+            COLOR_TEXT,
+            MISC_Z + 2,
+        ));
+        y += heading_line + 16.0;
+        nodes.push(centered_text(
+            copy_text,
+            column_x,
+            y,
+            column_w,
+            copy_lines as f64 * line,
+            14.0,
+            COLOR_MUTED_TEXT,
+            MISC_Z + 2,
+        ));
+        y += copy_lines as f64 * line + 32.0;
+        let mut bx = column_x + (column_w - buttons_w) / 2.0;
+        if data.retry {
+            nodes.extend(misc_button_nodes(
+                "Retry",
+                (bx, y, retry_w, MISC_BUTTON_H),
+                MiscButtonVariant::Default,
+                MISC_Z + 2,
+            ));
+            taps.push(("retry".to_string(), (bx, y, retry_w, MISC_BUTTON_H)));
+            bx += retry_w + 8.0;
+        }
+        nodes.extend(misc_button_nodes(
+            "Back to Nomic",
+            (bx, y, back_w, MISC_BUTTON_H),
+            if data.retry {
+                MiscButtonVariant::Outline
+            } else {
+                MiscButtonVariant::Default
+            },
+            MISC_Z + 2,
+        ));
+        taps.push(("back".to_string(), (bx, y, back_w, MISC_BUTTON_H)));
+        y += MISC_BUTTON_H;
+        if data.details.is_some() {
+            y += 24.0;
+            nodes.push(rounded(
+                column_x,
+                y,
+                column_w,
+                details_h,
+                8.0,
+                COLOR_SURFACE_SUBTLE,
+                COLOR_PAGE_BORDER,
+                0.5,
+                MISC_Z + 2,
+            ));
+            nodes.push(text_node_weighted(
+                "Error message",
+                column_x + 16.0,
+                y + 12.0,
+                14.0,
+                COLOR_TEXT,
+                MISC_Z + 3,
+                None,
+                500,
+            ));
+            // The copy + collapse pair (the 24px ghost buttons' labeled
+            // stand-ins — the register).
+            let copy_label_w = self.measure_width("Copy");
+            let toggle_label = if data.details_open { "–" } else { "+" };
+            let toggle_w = self.measure_width(toggle_label).max(10.0);
+            let pair_x = column_x + column_w - 16.0 - copy_label_w - 8.0 - toggle_w;
+            nodes.push(text_node(
+                "Copy",
+                pair_x,
+                y + 13.0,
+                12.0,
+                COLOR_TEXT,
+                MISC_Z + 3,
+                None,
+            ));
+            taps.push((
+                "copy".to_string(),
+                (pair_x - 4.0, y + 6.0, copy_label_w + 8.0, 24.0),
+            ));
+            nodes.push(text_node(
+                toggle_label,
+                pair_x + copy_label_w + 8.0,
+                y + 13.0,
+                12.0,
+                COLOR_TEXT,
+                MISC_Z + 3,
+                None,
+            ));
+            taps.push((
+                "toggle".to_string(),
+                (pair_x + copy_label_w + 4.0, y + 6.0, toggle_w + 8.0, 24.0),
+            ));
+            if data.details_open {
+                let Some(details) = &data.details else {
+                    return (nodes, taps);
+                };
+                let mut row_y = y + 12.0 + line + 12.0;
+                for row in details.lines() {
+                    nodes.push(text_node(
+                        row,
+                        column_x + 12.0,
+                        row_y,
+                        12.0,
+                        COLOR_MUTED_TEXT,
+                        MISC_Z + 3,
+                        Some(column_w - 24.0),
+                    ));
+                    row_y += 17.0;
+                }
+            }
+            y += details_h;
+        }
+        y += 16.0;
+        if !data.timestamp.is_empty() {
+            let stamp_w = self.measure_width(&data.timestamp);
+            nodes.push(text_node(
+                &data.timestamp,
+                column_x + column_w - stamp_w,
+                y,
+                12.0,
+                COLOR_MUTED_TEXT,
+                MISC_Z + 2,
+                None,
+            ));
+        }
+        (nodes, taps)
+    }
+
+    fn error_overlay_nodes(&mut self) -> Vec<SceneNode> {
+        self.error_paint().0
+    }
+
+    fn error_tap(&mut self, x: f64, y: f64) -> Option<TapOutcome> {
+        let (_, taps) = self.error_paint();
+        for (id, rect) in &taps {
+            if Self::rect_contains(*rect, x, y) {
+                match id.as_str() {
+                    "retry" => {
+                        self.last_action = "error-retry".to_string();
+                        self.close_misc_screen_native("error");
+                        return Some(self.outcome(1));
+                    }
+                    "back" => {
+                        self.last_action = "error-back".to_string();
+                        self.close_misc_screen_native("error");
+                        return Some(self.outcome(1));
+                    }
+                    "copy" => {
+                        self.last_action = "error-copy-details".to_string();
+                        return Some(self.outcome(1));
+                    }
+                    "toggle" => {
+                        if let Some(MiscScreen::Error(data)) = &mut self.misc_screen {
+                            data.details_open = !data.details_open;
+                        }
+                        self.last_action = "error-toggle-details".to_string();
+                        return Some(self.outcome(1));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None
+    }
+}
+
+/// The org chooser's body kind (React's three content states).
+enum OrgBody {
+    Memberships,
+    Invite,
+    Notice,
+}
+
 // ── node constructors ─────────────────────────────────────────────────────
 
 // The node constructors mirror the scene fields one-to-one; packing them
@@ -16954,6 +19752,9 @@ impl AppInteractions {
         self.reset_search_page_state();
         self.search_integration_slug = slug;
         self.search_query = trimmed;
+        // Misc parity: the search destination leaves a full-frame page
+        // (destinations-exclusive, the tags-open rule).
+        self.misc_screen = None;
         // The bar shows the query (React's input binds it); the field is not
         // auto-focused (React has no autofocus; the suggestions open on
         // focus).
