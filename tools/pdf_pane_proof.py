@@ -5,7 +5,11 @@ Boots the compiled assistant frame through the wasm lane inside headless
 Chrome (the same plumbing the web scene gate uses), drives the PDF pane's
 wasm surface with fixture data directly (no backend: apply_file_info /
 apply_render_pages / bind_page_raster through the boot's asset seam),
-presents each proof state, and captures the canvas as PNGs.
+presents each proof state, and captures the canvas as PNGs — the reading
+lane's states (loading sheet, reading pane, thumbnails rail) plus the
+second pass's (the markup pill, a drawn markup with its style bar and the
+width menu, the annotated download menu + the busy spinner, the page
+comparison's palette) and the closed pane at rest.
 
 The frames are the pane's own states over the compiled Figma frame — the
 PDF surface has no Figma frame of its own (declared in the PR body); the
@@ -98,21 +102,10 @@ _DRIVER_PAGE = """<!DOCTYPE html>
 <pre id="{error_marker}" style="display:none"></pre>
 <script type="module">
 import init, * as runtime from "./wasm/luvatrix_web.js";
-import { fetchBounded } from "./runtime/luvatrix-scene-runtime.js";
+import { fetchBounded, fetchImageAssetRgba } from "./runtime/luvatrix-scene-runtime.js";
 
 const RESULT_MARKER = "{result_marker}";
 const ERROR_MARKER = "{error_marker}";
-
-function report(result) {
-  document.getElementById(RESULT_MARKER).textContent = JSON.stringify(result);
-}
-
-function fail(message) {
-  document.getElementById(ERROR_MARKER).textContent = JSON.stringify({
-    status: "error",
-    message: String(message),
-  });
-}
 
 async function loadSceneDocument(url) {
   const bytes = await fetchBounded(url, 64 * 1024 * 1024);
@@ -124,7 +117,6 @@ async function main() {
     document.getElementById(ERROR_MARKER).textContent =
       JSON.stringify({ status: "progress", at: label });
   };
-  progress("start");
   const input = await (await fetch("./proof-input.json")).json();
   progress("input loaded");
   await init();
@@ -178,9 +170,12 @@ async function main() {
     canvas,
     getBaseJson: () => JSON.stringify(scene),
     repaint: async (base, interactions) => {
-      // The present path mirrors the boot's: prep through the runtime's
-      // asset table, present, read back to the canvas.
-      await runtimeInstance.present_scene(wirePrep(base));
+      // The present path mirrors the boot's: compose the wasm's overlay
+      // nodes into the base scene, prep through the runtime's asset
+      // table, present, read back to the canvas.
+      await runtimeInstance.present_scene(
+        wirePrep(interactions.compose(base)),
+      );
       const rgba = await runtimeInstance.read_rgba();
       const ctx = canvas.getContext("2d");
       ctx.putImageData(
@@ -225,7 +220,38 @@ async function main() {
   };
 
   const interactions = app.interactions;
+
+  // The icon-asset lane (the boot's rule): the interactions layer's own
+  // chrome paints image nodes whose vector assets ride the runtime's icon
+  // dir — register them so the pane's icons paint (an unloaded icon
+  // drops, never fatal).
+  for (const id of interactions.overlay_image_ids()) {
+    if (loadedAssets.has(id)) continue;
+    try {
+      const rgba = await fetchImageAssetRgba(`./runtime/icons/${id}.svg`);
+      await runtimeInstance.insert_asset(id, rgba.width, rgba.height, rgba.bytes);
+      loadedAssets.add(id);
+    } catch (error) {
+      console.warn(`skipping unloaded overlay asset ${id} (${error})`);
+    }
+  }
+
   interactions.apply_file_info("f-proof-1", JSON.stringify(input.file_info));
+
+  const shots = [];
+  const capture = async (label) => {
+    shots.push({
+      label,
+      data_url: canvas.toDataURL("image/png"),
+    });
+  };
+
+  // The fresh adopt's loading phase: the draft-sheet loader covers the
+  // viewport (the sweep band rides its tick) until the first window
+  // answers.
+  for (let tick = 0; tick < 20; tick++) interactions.pdf_loader_tick();
+  await app.presentComposed();
+  await capture("loading-sheet");
 
   const results = [];
   for (const page of input.raster_pages) {
@@ -261,30 +287,102 @@ async function main() {
     }
   }
   await app.presentComposed();
-
-  // The proof states: the reading pane, then the thumbnails rail open,
-  // then the zoom menu open.
-  const shots = [];
-  const capture = async (label) => {
-    shots.push({
-      label,
-      data_url: canvas.toDataURL("image/png"),
-    });
-  };
   await capture("reading-pane");
 
-  interactions.tap(280 + 12 + 14, 10 + 14); // the thumbnails toggle
+  // The thumbnails toggle (the header's first control on the mobile
+  // pane): open the rail, then close it again for the reading states.
+  interactions.tap(12 + 14, 4 + 14);
   await app.presentComposed();
   await capture("thumbnails-open");
+  interactions.tap(12 + 14, 4 + 14);
+  await app.presentComposed();
+
+  // The markup tools' pill: the rectangle tool pressed (a pinned
+  // default on the phone pane's four shown).
+  interactions.pdf_tool("rectangle");
+  await app.presentComposed();
+  await capture("markup-pill");
+
+  // A drawn markup, auto-selected: the rectangle draws over page 1 and
+  // the style bar rides above the pill.
+  interactions.pdf_markup_begin(120, 150);
+  interactions.pdf_markup_extend(260, 330);
+  interactions.pdf_markup_end();
+  await app.presentComposed();
+  await capture("markup-drawn");
+
+  // The style bar's width menu (the selected rectangle's rows).
+  interactions.pdf_style_menu("width");
+  await app.presentComposed();
+  await capture("style-menu");
+  interactions.pdf_style_menu("none");
+  await app.presentComposed();
+
+  // The download menu: one drawn markup makes the trigger carry the
+  // session's exportable count, so the tap opens With/Without
+  // annotations; the outside tap closes it (absorbed).
+  interactions.tap(16 + 44, 2 + 16);
+  await app.presentComposed();
+  await capture("download-menu");
+  interactions.tap(195, 200);
+  await app.presentComposed();
+
+  // The busy spinner on the download control (the export flight).
+  interactions.set_pdf_download_busy(true);
+  await app.presentComposed();
+  await capture("download-busy");
+  interactions.set_pdf_download_busy(false);
+  await app.presentComposed();
+
+  // The page comparison: the overlay document's cite opens the palette
+  // (loading), then its raster binds ready and both sheets show.
+  interactions.apply_pdf_comparison(
+    JSON.stringify({
+      basePageNumber: 1,
+      baseName: input.file_info.file.name,
+      overlayFileVersionId: "fv-proof-2",
+      overlayPageNumber: 1,
+      overlayName: "Site plan (rev A).pdf",
+      alignment: { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 },
+      region: null,
+      openNonce: 1,
+    }),
+  );
+  await app.presentComposed();
+  await capture("comparison-loading");
+  try {
+    const bytes = await (await fetch("./rasters/page-3.png")).arrayBuffer();
+    const overlay = await insertImageAsset(bytes, "pdf-fv-proof-2-1-r72");
+    interactions.bind_comparison_raster(
+      "fv-proof-2",
+      1,
+      overlay.synthetic,
+      overlay.width,
+      overlay.height,
+      72,
+    );
+  } catch (error) {
+    console.warn(`overlay raster failed: ${error}`);
+  }
+  await app.presentComposed();
+  await capture("comparison-palette");
 
   interactions.close_pdf();
   await app.presentComposed();
   await capture("chat-at-rest");
 
-  report({ status: "ok", shots });
+  return { status: "ok", shots };
 }
 
-main().catch((error) => fail(error.message || String(error)));
+// The chrome gate driver awaits this promise (the gate page's contract);
+// the DOM markers above stay for the progress trace.
+globalThis.__luvatrixGateOutcome = main().then(
+  (outcome) => outcome,
+  (error) => ({
+    status: "error",
+    message: (error && error.message) || String(error),
+  }),
+);
 </script>
 </body>
 </html>
