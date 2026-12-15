@@ -17084,6 +17084,7 @@ fn search_absolute_stamp(iso: &str) -> String {
 }
 
 // ── Global-search parity: the /search page's state machine ──────────────────
+#[wasm_bindgen]
 impl AppInteractions {
     /// Open the /search results page with a seeded query (React's
     /// `/search?q=…` contract; the bridge consumes the Drive slice's
@@ -17612,7 +17613,7 @@ impl AppInteractions {
     /// The select-all checkbox's state over the selectable rows in view:
     /// React's `boolean | 'indeterminate'` as "all" / "indeterminate" /
     /// "none".
-    pub fn search_select_all_state(&self) -> &'static str {
+    fn search_select_all_state(&self) -> &'static str {
         let selectable: Vec<&SearchHit> = self
             .search_rows
             .iter()
@@ -17669,6 +17670,7 @@ impl AppInteractions {
     }
 }
 
+#[wasm_bindgen]
 impl AppInteractions {
     /// The ⌘K chord's toggle (React's GlobalSearchShortcut): the palette
     /// opens over any surface with a fresh query and results (React's
@@ -18027,6 +18029,7 @@ impl SearchHit {
     }
 }
 
+#[wasm_bindgen]
 impl AppInteractions {
     /// Adopt one /api/files/search response (React's performSearch
     /// continuation). The pending request decides replace-vs-append
@@ -19014,6 +19017,7 @@ fn y_at_row(row: usize) -> f64 {
 }
 
 // ── Global-search parity: the ui_state projection + the native shims ────────
+#[wasm_bindgen]
 impl AppInteractions {
     /// The /search page's published state (the bridge's lanes and the
     /// harnesses read it; the paint reads the same fields).
