@@ -15435,3 +15435,291 @@ fn the_zoom_edit_ride_escape_and_blur_like_the_page_field() {
         "the blur committed the changed draft"
     );
 }
+
+// ── CAD viewers parity: the drawing pane's data layer ───────────────────────
+// React mounts the DwgViewer for a CAD file's page (file-explorer-view.tsx:
+// kind file + mimeInfo.isCad + latestFileVersionId). The shell's cad lane
+// mirrors the pdf lane's producer contract: request_cad publishes
+// cadRequest {fileId, seq} (seq is the state's monotonic counter, NOT a
+// selection key, so a re-tap after a close retriggers the fetch), the
+// file-info adopt IS the open intent, and the source phases carry React's
+// DwgFreeViewer load states (ready / unavailable / error). The request
+// never touches lastAction; close keeps the DATA published (the render
+// cache rule) so a re-open shows the bound preview.
+
+fn cad_info_envelope() -> String {
+    r#"{
+        "file": {"name": "Site plan.dwg", "mimeType": "application/acad"},
+        "fileVersion": {"id": "fv-1", "size": 2048, "shortId": "abc"},
+        "pageImageUrl": null,
+        "view": "full"
+    }"#
+    .to_string()
+}
+
+#[test]
+fn cad_info_opens_the_cad_document_slot() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the file-info envelope adopts");
+    assert_eq!(adopted, 1, "a first adopt changes the document");
+    let s = state(&mut d);
+    let cad = s["cad"]
+        .as_object()
+        .expect("the open cad document publishes");
+    assert_eq!(cad["fileId"], "f-1");
+    assert_eq!(cad["fileName"], "Site plan.dwg");
+    assert_eq!(cad["fileVersionId"], "fv-1");
+    assert_eq!(cad["open"], true, "the adopt IS the open intent");
+    assert_eq!(cad["phase"], "loading", "no source yet");
+    assert!(cad["preview"].is_null(), "no preview bound yet");
+    assert!(cad["canSave"].is_null(), "no canSave read yet");
+    // A landing document fulfills whatever producer request was pending.
+    assert!(s["cadRequest"].is_null());
+}
+
+#[test]
+fn cad_info_readopting_the_same_document_is_a_no_op() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the first adopt");
+    let adopted = d
+        .apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the re-adopt parses");
+    assert_eq!(adopted, 0, "an identical document re-adopt changes nothing");
+}
+
+#[test]
+fn cad_info_new_version_clears_the_bound_preview() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the first adopt");
+    d.apply_cad_source_native("fv-1", "ready")
+        .expect("the source turns ready");
+    d.bind_cad_preview_native("fv-1", "asset-1", 640.0, 480.0)
+        .expect("the preview binds");
+    let next_version = r#"{
+        "file": {"name": "Site plan.dwg", "mimeType": "application/acad"},
+        "fileVersion": {"id": "fv-2", "size": 4096, "shortId": "abd"},
+        "pageImageUrl": null,
+        "view": "full"
+    }"#
+    .to_string();
+    let adopted = d
+        .apply_cad_info_native("f-1", &next_version)
+        .expect("the new version adopts");
+    assert_eq!(adopted, 1, "a new version changes the document");
+    let cad = state(&mut d)["cad"].as_object().unwrap().clone();
+    assert_eq!(cad["fileVersionId"], "fv-2");
+    assert!(
+        cad["preview"].is_null(),
+        "the old version's preview never rides into the new drawing"
+    );
+    assert_eq!(cad["phase"], "loading", "the new drawing has no source yet");
+}
+
+#[test]
+fn cad_info_rejects_malformed_envelopes_and_blank_ids() {
+    let mut d = desktop();
+    assert!(d.apply_cad_info_native("f-1", "{ not json").is_err());
+    assert!(
+        d.apply_cad_info_native("f-1", r#"{"file": {"name": "x.dwg"}}"#).is_err(),
+        "a document without a version id is not one the lane can serve"
+    );
+    assert!(d.apply_cad_info_native("", &cad_info_envelope()).is_err());
+    assert!(d.apply_cad_info_native("   ", &cad_info_envelope()).is_err());
+}
+
+#[test]
+fn cad_source_ready_marks_the_document_ready() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    d.apply_cad_source_native("fv-1", "ready")
+        .expect("the ready source adopts");
+    let cad = state(&mut d)["cad"].as_object().unwrap().clone();
+    assert_eq!(cad["phase"], "ready");
+    assert!(
+        cad["preview"].is_null(),
+        "the preview binds separately (the decoded asset)"
+    );
+}
+
+#[test]
+fn cad_source_unavailable_and_error_carry_the_react_load_states() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    d.apply_cad_source_native("fv-1", "unavailable")
+        .expect("the null source url adopts");
+    assert_eq!(
+        state(&mut d)["cad"]["phase"],
+        "unavailable",
+        "getDwgSourceUrl returned null: React's unavailable load state"
+    );
+    d.apply_cad_source_native("fv-1", "error")
+        .expect("the thrown fetch adopts");
+    assert_eq!(
+        state(&mut d)["cad"]["phase"],
+        "error",
+        "a thrown fetch: React's error load state"
+    );
+    assert!(
+        d.apply_cad_source_native("fv-1", "nonsense").is_err(),
+        "an unknown source status is a protocol error, not a phase"
+    );
+}
+
+#[test]
+fn cad_source_for_another_version_is_a_stale_race() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    assert!(
+        d.apply_cad_source_native("fv-other", "ready").is_err(),
+        "a source response for a version the pane never opened is stale"
+    );
+    assert_eq!(
+        state(&mut d)["cad"]["phase"],
+        "loading",
+        "the stale response never moved the open document's phase"
+    );
+}
+
+#[test]
+fn cad_can_save_keys_to_the_open_file() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    d.apply_cad_can_save_native("f-1", true)
+        .expect("the open file's canSave adopts");
+    assert_eq!(state(&mut d)["cad"]["canSave"], true);
+    assert!(
+        d.apply_cad_can_save_native("f-other", false).is_err(),
+        "a canSave read for another file is a stale race"
+    );
+    assert_eq!(
+        state(&mut d)["cad"]["canSave"],
+        true,
+        "the stale read never moved the open file's gate"
+    );
+}
+
+#[test]
+fn bind_cad_preview_binds_the_decoded_asset() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    d.apply_cad_source_native("fv-1", "ready")
+        .expect("the source turns ready");
+    d.bind_cad_preview_native("fv-1", "asset-1", 640.0, 480.0)
+        .expect("the preview binds");
+    let preview = state(&mut d)["cad"]["preview"]
+        .as_object()
+        .expect("the bound preview publishes")
+        .clone();
+    assert_eq!(preview["assetId"], "asset-1");
+    assert_eq!(preview["width"], 640.0);
+    assert_eq!(preview["height"], 480.0);
+    // A rebind replaces the raster (a decode retry's own asset).
+    d.bind_cad_preview_native("fv-1", "asset-2", 800.0, 600.0)
+        .expect("the rebind replaces");
+    let preview = state(&mut d)["cad"]["preview"].as_object().unwrap().clone();
+    assert_eq!(preview["assetId"], "asset-2");
+}
+
+#[test]
+fn bind_cad_preview_guards_like_the_pdf_bind() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    assert!(
+        d.bind_cad_preview_native("fv-1", "", 640.0, 480.0).is_err(),
+        "a blank asset id binds nothing"
+    );
+    assert!(
+        d.bind_cad_preview_native("fv-1", "asset-1", 0.0, 480.0).is_err(),
+        "a zero width is not a decodable raster"
+    );
+    assert!(
+        d.bind_cad_preview_native("fv-1", "asset-1", 640.0, f64::NAN)
+            .is_err(),
+        "a non-finite height is not a raster"
+    );
+    assert!(
+        d.bind_cad_preview_native("fv-other", "asset-1", 640.0, 480.0)
+            .is_err(),
+        "a bind for another version is a stale race"
+    );
+    assert!(state(&mut d)["cad"]["preview"].is_null());
+}
+
+#[test]
+fn request_cad_publishes_the_seq_request_without_touching_last_action() {
+    let mut d = desktop();
+    tap(&mut d, "drive");
+    let before = state(&mut d)["lastAction"].clone();
+    let seq = d.request_cad_native("f-9").expect("a valid id requests");
+    assert_eq!(seq, 1, "the seq is the state's monotonic counter");
+    assert_eq!(state(&mut d)["lastAction"], before);
+    let s = state(&mut d);
+    assert_eq!(s["cadRequest"]["fileId"], "f-9");
+    assert_eq!(s["cadRequest"]["seq"], 1);
+    assert!(d.request_cad_native("").is_err(), "a blank id rejects");
+    assert!(d.request_cad_native("   ").is_err(), "a blank id rejects");
+}
+
+#[test]
+fn request_cad_retriggers_after_a_close() {
+    let mut d = desktop();
+    let seq = d.request_cad_native("f-9").expect("the first request");
+    assert_eq!(seq, 1);
+    d.apply_cad_info_native("f-9", &cad_info_envelope())
+        .expect("the document opens");
+    assert!(
+        state(&mut d)["cadRequest"].is_null(),
+        "the adopt fulfills the pending request"
+    );
+    d.close_cad_native();
+    let seq = d.request_cad_native("f-9").expect("the re-request");
+    assert_eq!(seq, 2, "a re-tap after a close bumps the seq");
+    assert_eq!(state(&mut d)["cadRequest"]["seq"], 2);
+}
+
+#[test]
+fn close_cad_keeps_the_data_published() {
+    let mut d = desktop();
+    d.apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    d.apply_cad_source_native("fv-1", "ready")
+        .expect("the source turns ready");
+    d.bind_cad_preview_native("fv-1", "asset-1", 640.0, 480.0)
+        .expect("the preview binds");
+    let closed = d.close_cad_native();
+    assert!(closed, "the open pane closes");
+    let cad = state(&mut d)["cad"].as_object().unwrap().clone();
+    assert_eq!(cad["open"], false, "the pane closed");
+    assert_eq!(
+        cad["preview"]["assetId"],
+        "asset-1",
+        "the data stays published: a producer re-open shows the bound preview, never a blank slate"
+    );
+    assert!(!d.close_cad_native(), "no second close of a closed pane");
+}
+
+#[test]
+fn request_cad_only_dispatches_for_cad_mimes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1); // Spec.pdf
+    let _ = d.tap(x, y);
+    let _ = d.double_tap(x, y);
+    assert!(
+        state(&mut d)["cadRequest"].is_null(),
+        "the PDF's viewer entry never publishes a cad request"
+    );
+}
