@@ -49,6 +49,10 @@ use wasm_bindgen::prelude::*;
 /// Overlay nodes sit above the base art (the real frames' z stays ~<= 101).
 const Z_OVERLAY: i64 = 9000;
 
+/// Round 13: the delete dialog's z band — above every menu card (the
+/// project card tops out at +77), a modal over all of them.
+const Z_DIALOG_BAND: i64 = Z_OVERLAY + 90;
+
 const COLOR_TEXT: Rgba = Rgba(38, 43, 39, 255);
 const COLOR_MUTED: Rgba = Rgba(163, 163, 154, 255);
 const COLOR_WHITE: Rgba = Rgba(255, 255, 255, 255);
@@ -75,17 +79,24 @@ const PLACEHOLDER_LINE_HEIGHT: f64 = 20.0;
 const PLACEHOLDER_BOX: (f64, f64) = (135.0, 20.0);
 
 const PLACEHOLDER: &str = "Ask Nomic anything...";
-const SEARCH_PLACEHOLDER: &str = "Search...";
+const SEARCH_PLACEHOLDER: &str = "Search chats...";
 const WELCOME_PREFIX: &str = "Welcome fellow";
 const FONT_FAMILY: &str = "Switzer";
 
 const PLUS_OPTIONS: &[&str] = &["Upload file", "Take photo", "Add from Drive"];
 const INTEGRATIONS_OPTIONS: &[&str] = &["Integrations/MCPs", "Connect MCP", "Manage tools"];
 const MODEL_OPTIONS: &[&str] = &["Sonnet 4.5", "Opus 4.5", "Haiku 4.5"];
-const HAMBURGER_OPTIONS: &[&str] = &["New chat", "Search chats", "Settings", "Log out"];
+const HAMBURGER_OPTIONS: &[&str] = &["New chat", "Drive", "Search chats", "Settings", "Log out"];
 const HOME_OPTIONS: &[&str] = &["Home", "Projects", "Notifications"];
 
 const MENU_ROW_HEIGHT: f64 = 29.0;
+
+/// A (x, y, w, h) rect in frame coordinates.
+type Rect = (f64, f64, f64, f64);
+
+/// Round 10: the pinned section's page size (React's PINS_PAGE_SIZE —
+/// five pins per page; Show more adds a page, Show less collapses).
+const PINS_PAGE_SIZE: usize = 5;
 
 // ── Phase 1 (PLT-4026): the data layer in the COMPILED frames ────────────────
 // The painted at-rest UI IS the Figma compile, so real data renders through
@@ -107,10 +118,16 @@ const PAST_SESSIONS_LABEL: &str = "Past sessions";
 /// styling real data renders through. Recomputed per compose; never stale.
 #[derive(Clone)]
 struct SessionRowDonors {
+    /// The compiled "Past sessions" section label — the pinned section's
+    /// header renders through it (round 8).
     /// Style donors: the first painted row's title and timestamp nodes —
     /// the real rows clone their exact compiled styles.
     title: SceneNode,
     stamp: SceneNode,
+    /// The region's section label ("Past sessions") — the drive screen
+    /// (and any other area that owns the region) weaves its own label
+    /// through it while it owns the region.
+    label: SceneNode,
     /// Every painted row node the real rows replace (titles, timestamps,
     /// status-dot images) — the exact mask set.
     masked: Vec<SceneNode>,
@@ -470,6 +487,37 @@ struct SessionRow {
     title: String,
     status: String,
     subtitle: String,
+    /// Round 8: which product surface owns the session — background
+    /// (v0 API agents) or interactive (the React app's web chats). The
+    /// glue routes submits by it: interactive sessions go through
+    /// /api/assistant/<id>/submit, background through v0 followup_agent.
+    kind: SessionKind,
+}
+
+/// Round 10: a pinned row — the pin payload's own fields plus the
+/// updatedAt instant the recency sort reads. A pin whose activity is
+/// still resolving (no updatedAt yet) carries positive infinity so it
+/// sorts first, matching React's pending-row ordering.
+struct PinRow {
+    id: String,
+    title: String,
+    status: String,
+    updated_ms: f64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionKind {
+    Background,
+    Interactive,
+}
+
+impl SessionKind {
+    fn as_str(&self) -> &'static str {
+        match self {
+            SessionKind::Background => "background",
+            SessionKind::Interactive => "interactive",
+        }
+    }
 }
 
 /// Round 7 (PLT-4026): the minimal row menu (Alec's 7:21a decision) — a
@@ -489,8 +537,372 @@ struct RenameEdit {
     draft: String,
 }
 
+/// Drive slice 2: the inline rename capture on a drive row — the hidden
+/// native input types into `draft` while this is set (composer and search
+/// untouched; the tag-create pattern's input-context shape).
+#[derive(Clone)]
+struct DriveRenameEdit {
+    file_id: String,
+    draft: String,
+}
+
+/// Drive slice 3: one share-panel collaborator — the Collaborator
+/// projection the sharing UIs surface ({userId, email, name, image,
+/// permission} at the effective role).
+#[derive(Clone)]
+struct ShareCollaborator {
+    user_id: String,
+    name: Option<String>,
+    email: String,
+    permission: Option<&'static str>,
+}
+
+/// Drive slice 3: one project group row (Admins / Members / Viewers) with
+/// its role on the file — `permission: None` when the group holds no role
+/// (the panel's re-add surface), never a guessed level.
+#[derive(Clone)]
+struct ShareGroup {
+    group_id: String,
+    label: String,
+    permission: Option<&'static str>,
+}
+
+/// Drive slice 3: the adopted sharing info (the getFileSharingInfo
+/// output's fields the panel renders).
+#[derive(Clone)]
+struct ShareInfo {
+    can_manage: bool,
+    org_access: Option<&'static str>,
+    collaborators: Vec<ShareCollaborator>,
+    groups: Vec<ShareGroup>,
+    nomic_support: Option<(String, Option<&'static str>)>,
+}
+
+/// Drive slice 10: one running upload's progress (the file's name and
+/// its transfer percent).
+#[derive(Clone)]
+struct UploadProgress {
+    name: String,
+    percent: u32,
+}
+
+/// Drive slice 8: one typeahead match (the organization person the
+/// combobox lists).
+#[derive(Clone)]
+struct SharePerson {
+    id: String,
+    name: Option<String>,
+    email: String,
+}
+
+/// Drive slice 3: the open share panel — React's FolderShareDialog as a
+/// sub-screen: the file it shares, its own read (the bridge's
+/// getFileSharingInfo landing), the invite capture, the access level the
+/// invite grants (React's 'view' default), and the org-scope change's
+/// pending confirm step.
+struct SharePanel {
+    file_id: String,
+    is_folder: bool,
+    copy_link: String,
+    info: Option<ShareInfo>,
+    invite: Option<String>,
+    /// The typeahead's matches (the bridge's searchOrganizationPeople
+    /// output) — cleared once the draft carries the chosen email.
+    suggestions: Vec<SharePerson>,
+    /// The keyboard highlight (React's combobox cursor) — None until an
+    /// arrow moves it.
+    invite_cursor: Option<usize>,
+    invite_access: &'static str,
+    pending_org: Option<&'static str>,
+    read_seq: u64,
+    row_menu: Option<(String, f64, f64)>, // (target key, anchor x, y)
+}
+
+impl SharePanel {
+    /// The open row menu's options — the org scope's menu (its levels,
+    /// the current first) or the confirm step, or a collaborator's access
+    /// menu (their current level first, then the others, then Remove).
+    fn row_menu_options(&self) -> Vec<String> {
+        let Some((target, _, _)) = &self.row_menu else {
+            return Vec::new();
+        };
+        if target == "org" {
+            if self.pending_org.is_some() {
+                return vec!["Cancel".to_string(), "Continue".to_string()];
+            }
+            let mut options = Vec::new();
+            match self.info.as_ref().and_then(|info| info.org_access) {
+                Some("READ") => options.push("Can view".to_string()),
+                Some("WRITE") => options.push("Can edit".to_string()),
+                _ => options.push("Invited only".to_string()),
+            }
+            for level in ["Invited only", "Can view", "Can edit"] {
+                if options[0] != level {
+                    options.push(level.to_string());
+                }
+            }
+            return options;
+        }
+        let Some(info) = &self.info else {
+            return Vec::new();
+        };
+        let Some(person) = info.collaborators.iter().find(|p| p.user_id == *target) else {
+            return Vec::new();
+        };
+        let mut options = Vec::new();
+        let current = match person.permission {
+            Some("WRITE") => "Can edit",
+            Some("ADMIN") => "Can admin",
+            _ => "Can view",
+        };
+        options.push(current.to_string());
+        for level in ["Can edit", "Can view", "Can admin", "Remove"] {
+            if options[0] != level {
+                options.push(level.to_string());
+            }
+        }
+        options
+    }
+}
+
+/// Drive slice 6: the tap modifiers (React's ctrl/meta toggle and shift
+/// range) carried through the modifier-aware tap lane.
+#[derive(Clone, Copy)]
+pub struct TapModifiers {
+    pub ctrl: bool,
+    pub shift: bool,
+}
+
+/// Drive slice 4: the drive search capture — React's FileSearchBar on the
+/// drive pages: the draft (the bridge's debounce trigger), the adopted
+/// suggestion hits, and the seq. The results replace the list rows while
+/// the capture is open (React's suggestion dropdown over the page).
+struct DriveSearch {
+    draft: String,
+    results: Vec<DriveRow>,
+    /// The keyboard highlight (React's selectedIndex) — None until an
+    /// arrow moves it; ArrowUp from the first clears it.
+    cursor: Option<usize>,
+    seq: u64,
+}
+
+/// Drive slice 3: one writable project root (the move picker's root
+/// switcher rows — React's DriveRootBrowser dropdown): a null folder id
+/// means the project root gets created on first open (the picker then
+/// rides the bridge's ensureProjectRootFolder lane).
+#[derive(Clone)]
+struct MoveProjectRoot {
+    id: String,
+    name: String,
+    root_folder_file_id: Option<String>,
+}
+
+/// Drive slice 3: the move picker's fetch trigger — the location to read
+/// (a path, or an id for the resolve lane), the project scope it browses
+/// in (None = the viewer namespace), and the monotonic seq.
+struct MoveNav {
+    path: Option<String>,
+    id: Option<String>,
+    project_id: Option<String>,
+    seq: u64,
+}
+
+/// Drive slice 3: the open move picker — React's MoveFilesDialog as a
+/// sub-screen: the item being moved, its own directory page (a separate
+/// explorer instance; the list's rows stay put), the viewed destination,
+/// the create-folder capture, and the root it browses in.
+struct MovePicker {
+    /// The carried files (React's fileIds[]): one for the row menu's Move,
+    /// the session's uploads for the delete flow's hand-off.
+    file_ids: Vec<String>,
+    /// The explicitly selected destination folder (React's selectedIds[0]
+    /// — the Move commit's first choice, the viewed folder the fallback).
+    selected: Option<String>,
+    /// The pending session-move request (the delete flow's hand-off): the
+    /// session whose uploads the bridge is fetching. Clears when the
+    /// uploads land (the pdfRequest rule — a failed fetch leaves it).
+    session_move: Option<(String, u64)>,
+    nav: Option<MoveNav>,
+    rows: Vec<DriveRow>,
+    target: Option<DriveEntry>,
+    ancestors: Vec<DriveBreadcrumb>,
+    creating: Option<String>,
+}
+
+/// Drive slice 2: the open drive row menu — the file id (never the index:
+/// the list can refetch underneath an open menu, and the row resolves by
+/// id), the anchor point, and the delete confirmation step (React's
+/// ConfirmationDialog semantics, the menu idiom's shape).
+struct DriveRowMenu {
+    file_id: String,
+    anchor: (f64, f64),
+    confirming_delete: bool,
+}
+
 /// The row menu's options, in paint order.
-const ROW_MENU_OPTIONS: &[&str] = &["Rename", "Delete"];
+/// The row menu's base options, in paint order. Round 8 appends Share and
+/// Pin/Unpin dynamically (the pinned set decides Pin vs Unpin).
+const ROW_MENU_BASE_OPTIONS: &[&str] = &["Share", "Rename", "Add to project", "Delete"];
+
+/// Round 12: the Add-to-project card — the row menu's submenu (React's
+/// MoveToProjectMenu): the viewer's writable projects, each row its
+/// name; the current project's row is disabled and checked. The home
+/// surface's sessions are never in a project (React's global history is
+/// projectId-scoped out), so `current` stays false here and the
+/// "No Project" row never applies.
+#[derive(Clone)]
+struct ProjectOption {
+    id: String,
+    name: String,
+    current: bool,
+    disabled: bool,
+}
+
+#[derive(Clone)]
+struct ProjectMenu {
+    session_id: String,
+    options: Vec<ProjectOption>,
+    anchor: (f64, f64),
+}
+
+/// Round 13: the delete confirmation's choice (React's radio group;
+/// move is the default).
+#[derive(Clone, Copy, PartialEq)]
+enum DeleteChoice {
+    Move,
+    Delete,
+}
+
+impl DeleteChoice {
+    fn as_str(&self) -> &'static str {
+        match self {
+            DeleteChoice::Move => "move",
+            DeleteChoice::Delete => "delete",
+        }
+    }
+}
+
+/// Round 13: the open delete confirmation — React's DeleteSessionDialog
+/// ("Delete chat?", the count-and-noun description, the Move files /
+/// Delete files choice, Cancel + Continue). Continue on Move files
+/// hands off to the Drive area's move-files surface (a reported
+/// blocker); Continue on Delete files deletes.
+#[derive(Clone)]
+struct DeleteDialog {
+    session_id: String,
+    count: u32,
+    noun: String,
+    choice: DeleteChoice,
+}
+
+/// Round 13: a tap's routed action inside the open delete dialog.
+enum DeleteDialogAction {
+    Choice(DeleteChoice),
+    Cancel,
+    Continue,
+}
+
+/// Round 17: the chat search dialog's state — React's SearchChatsDialog:
+/// the typed query, the adopted results (searchSessionsAction), and the
+/// loading flag the glue reports while a search is in flight.
+#[derive(Clone)]
+struct SearchDialog {
+    query: String,
+    /// The query that produced the results (React's appliedQuery — the
+    /// highlights line up with the displayed list, not in-flight input).
+    applied_query: String,
+    results: Vec<SearchRow>,
+    loading: bool,
+}
+
+/// Round 18: one band of the search dialog's body — a group heading or
+/// a result row (the result index into the dialog's list).
+enum SearchLayoutItem {
+    Label(&'static str),
+    Row(usize),
+}
+
+/// One adopted search result, with the updatedAt instant the buckets,
+/// stamps, and React's NaN-falls-to-Older rule read (an unparseable
+/// timestamp reads as NaN, exactly `new Date(bad).getTime()`'s NaN).
+#[derive(Clone)]
+struct SearchRow {
+    id: String,
+    title: String,
+    updated_ms: f64,
+}
+
+/// Round 14: the share surface — React's SessionShareView as a modal
+/// (the round-8 card rebuilt after the divergence check): the loaded
+/// sharing state, the General access select's open state, the
+/// copy-link flip, and the instance's self-serve mode (the ORG copy's
+/// source; adopted from the served flight stream, dedicated until it
+/// lands).
+#[derive(Clone)]
+struct ShareDialog {
+    session_id: String,
+    preset: String,
+    /// The audience's level; PRIVATE normalizes to READ (a private
+    /// session has no audience).
+    level: String,
+    can_collaborate: bool,
+    owner_name: String,
+    owner_email: String,
+    options_open: bool,
+    copied: bool,
+    /// Round 15: which view the dialog shows — React's SessionShareView
+    /// swaps to SessionFilesView when the viewer reviews their files.
+    view: ShareView,
+    /// Round 15: the chat's upload visibility, adopted from
+    /// getSessionFileVisibilityInfo while the dialog is open.
+    visibility: Option<ShareVisibility>,
+}
+
+/// Round 15: the share dialog's two views (React's main/files swap).
+#[derive(Clone, Copy, PartialEq)]
+enum ShareView {
+    Main,
+    Files,
+}
+
+impl ShareView {
+    fn as_str(&self) -> &'static str {
+        match self {
+            ShareView::Main => "main",
+            ShareView::Files => "files",
+        }
+    }
+}
+
+/// One file row in the visibility lists.
+#[derive(Clone)]
+struct ShareFile {
+    id: String,
+    name: String,
+}
+
+/// Round 15: the chat's upload visibility (getSessionFileVisibilityInfo's
+/// three lists, in the server's order).
+#[derive(Clone, Default)]
+struct ShareVisibility {
+    private: Vec<ShareFile>,
+    shared: Vec<ShareFile>,
+    external: Vec<ShareFile>,
+}
+
+/// One of the General access select's choices — React's
+/// GeneralAccessChoice without the icon (the compiled capture carries
+/// no icon set; the interim paints the labeled rows and the glyphs are
+/// reported for the icon-asset lane).
+#[derive(Clone)]
+struct ShareChoice {
+    value: String,
+    preset: String,
+    level: String,
+    label: String,
+    description: String,
+    disabled: bool,
+}
 
 /// One dispatched event's observable outcome.
 #[wasm_bindgen]
@@ -529,8 +941,13 @@ pub struct AppInteractions {
     session_status: Option<String>,
     menu: Option<usize>,
     selection: Vec<(String, Value)>,
-    search_open: bool,
-    search: Option<String>,
+    /// Round 17: the chat search surface — React's SearchChatsDialog (a
+    /// centered command palette; the sidebar's search button opens it).
+    search_dialog: Option<SearchDialog>,
+    /// Round 18: the search clock — now and the viewer's LOCAL midnight
+    /// (the glue feeds both; React groups days in the viewer's zone).
+    search_now_ms: f64,
+    search_midnight_ms: f64,
     collapsed: bool,
     chip_label: Option<String>,
     last_action: String,
@@ -599,6 +1016,129 @@ pub struct AppInteractions {
     /// the "Past sessions" label node the projects list re-weaves while
     /// its screen owns the region).
     region_label_donor: Option<SceneNode>,
+    /// Drive slice 1: the explorer's current directory page (the bridge's
+    /// `readBrowserDirectory()` output, the React explorer's own read):
+    /// the page's target (the folder the page sits in), its rows, the
+    /// breadcrumb trail, the pagination cursor, and the drive sync
+    /// summary. State first; the paint follows (desktop first, like the
+    /// sessions rows).
+    drive_target: Option<DriveEntry>,
+    drive_rows: Vec<DriveRow>,
+    drive_ancestors: Vec<DriveBreadcrumb>,
+    drive_next_cursor: Option<String>,
+    drive_sync: Option<DriveSync>,
+    /// The adopted page's availableIntegrations seed — the provider's
+    /// scope-match set (React seeds its set from the page the same way).
+    /// Drives the scoped search submit's slug and the /search Select's
+    /// slug→id resolution; a page that seeds nothing leaves it empty.
+    drive_integrations: Vec<DriveIntegration>,
+    /// Drive slice 1: the open file page's file (the tapped file row's
+    /// own data — the page's target IS the file, the same truth the list
+    /// row came from). Some while the file sub-screen is open.
+    drive_file: Option<DriveRow>,
+    /// Drive slice 1: the shell's screen — the sidebar's Drive
+    /// destination opens the drive area (the list, then a folder's page,
+    /// then a file's page); Home and a new session return to the chat
+    /// surface.
+    drive_screen: bool,
+    /// Drive slice 1: the drive area's fetch trigger — the path to read
+    /// (None = the bridge resolves the row's id first) and the monotonic
+    /// seq that makes a re-navigation observable (the same pattern as the
+    /// PDF lane's pdfRequest: deliberately NOT a selection key, so a
+    /// re-open or a re-tap retriggers the fetch while the bridge dedups
+    /// on path/id:seq).
+    drive_nav: Option<DriveNav>,
+    drive_seq: u64,
+    /// Drive slice 2: the viewer's personal uploads folder id (the
+    /// row-menu capability rule's own input — the uploads root itself
+    /// can't be renamed, moved, deleted, or shared). The bridge adopts it
+    /// from the invoker's getPersonalUploadsFolderId read (the React
+    /// provider's own mount-time fetch); an empty id clears.
+    personal_uploads_folder_id: Option<String>,
+    /// Drive slice 2: the open drive row menu (the file id + the anchor
+    /// point + the delete-confirm step).
+    drive_row_menu: Option<DriveRowMenu>,
+    /// Drive slice 2: the active inline rename capture on a drive row.
+    drive_rename: Option<DriveRenameEdit>,
+    /// Drive slice 3: the open move picker (React's MoveFilesDialog as a
+    /// sub-screen) and its writable-project roots; the create-folder
+    /// capture's one-shot commit rides beside them.
+    move_picker: Option<MovePicker>,
+    move_projects: Vec<MoveProjectRoot>,
+    move_root_menu: Option<(f64, f64)>,
+    move_create_committed: Option<(String, String)>,
+    move_seq: u64,
+    /// Drive slice 4: the drive search capture (the FileSearchBar).
+    drive_search: Option<DriveSearch>,
+    /// Drive slice 6: the multi-selection (React's selectedIds) and the
+    /// shift range's anchor (React's lastSelectedIndex).
+    drive_selected: Vec<String>,
+    drive_last_selected_index: Option<usize>,
+    /// Drive slice 6: the selection bar's pending delete confirm (the
+    /// carried ids) and its anchor (the menu idiom's placement).
+    /// Drive slice 6: the selection bar's menu (the bar's actions; the
+    /// delete's confirm step is the menu's second state) and its anchor.
+    drive_bar_menu: Option<(f64, f64)>,
+    drive_bar_confirm: Option<Vec<String>>,
+    /// Drive slice 7: the header menu (Create folder / Start session) and
+    /// the list-level create capture + its one-shot commit.
+    drive_header_menu: Option<(f64, f64)>,
+    drive_create_draft: Option<String>,
+    drive_create_committed: Option<(String, String)>,
+    /// Drive slice 10: the running uploads' progress (React's per-file
+    /// bars) — the names and their percents, cleared when they end.
+    drive_uploads: Vec<UploadProgress>,
+    /// Drive slice 3: the open share panel (the Permissions surface).
+    share_panel: Option<SharePanel>,
+    share_seq: u64,
+    /// Drive slice 3: the invite capture's one-shot commit (email,
+    /// access) — the bridge's addFileCollaborator trigger.
+    share_invite_committed: Option<(String, String)>,
+    /// Drive slice 2: the last committed drive rename (file id, name) —
+    /// the glue's one-shot observable for actions.renameFile. Consumed by
+    /// the next submit; cleared by the next page adopt.
+    drive_rename_committed: Option<(String, String)>,
+    /// Drive slice 1: the pending full-viewer request (the PDF lane's
+    /// producer contract) — {fileId, seq} with the state's monotonic
+    /// counter; deliberately NOT a selection key, so a re-tap of the same
+    /// file after a close retriggers the fetch. Consumed by the bridge's
+    /// pdf lane; a failed fetch leaves it published.
+    pdf_request: Option<PdfRequest>,
+    pdf_seq: u64,
+    /// Round 8: the pinned section's rows (listPins — session pins only
+    /// while the compile has no project-row region).
+    pins: Vec<PinRow>,
+    /// Round 10: how many pins the pinned section shows (the page size
+    /// is five; Show more reveals the next five, Show less collapses).
+    pins_shown: usize,
+    /// Round 12: the viewer's writable projects (getWritableProjects) —
+    /// the Add-to-project card's rows, in their served order.
+    writable_projects: Vec<ProjectOption>,
+    /// Round 12: the open Add-to-project card (the row menu's submenu).
+    project_menu: Option<ProjectMenu>,
+    /// Round 13: the open delete confirmation (React's
+    /// DeleteSessionDialog), opened by the glue after the uploads check.
+    delete_dialog: Option<DeleteDialog>,
+    /// Round 11: the pagination footer's tap zones, captured at the last
+    /// compose (the paint owns the geometry; taps follow it): the Show
+    /// more zone and the Show less zone, each (x, y, w, h) in frame
+    /// coordinates, when that label painted.
+    footer_more_rect: Option<(f64, f64, f64, f64)>,
+    footer_less_rect: Option<(f64, f64, f64, f64)>,
+    /// Round 8: the server-provided model picker rows — (label, value)
+    /// pairs; the label paints, the value rides the launch paths. None
+    /// keeps the compiled demo rows (the fail-soft default while the
+    /// invoker is unserved).
+    model_options: Option<Vec<(String, String)>>,
+    /// Round 8: the picker's selection — "auto" or a served model name.
+    /// The launch paths carry it (interactive settingsMessages.model /
+    /// v0 launch body.model).
+    selected_model: String,
+    /// Round 14: the open share dialog (React's SessionShareView).
+    share_dialog: Option<ShareDialog>,
+    /// Round 14: the instance's self-serve mode — the ORG copy's source,
+    /// adopted from the served flight stream (dedicated until it lands).
+    self_serve: bool,
 }
 
 #[wasm_bindgen]
@@ -659,6 +1199,28 @@ impl AppInteractions {
     /// collapsed-state expand affordance, and control taps all route
     /// through here.
     pub fn tap(&mut self, x: f64, y: f64) -> TapOutcome {
+        self.tap_dispatch(x, y, false, None)
+    }
+
+    /// The double-tap lane (Alec's strict-parity call — React's
+    /// single-click-selects, double-click-opens): the glue detects the
+    /// second tap of a double-click (the same point within React's
+    /// dblclick window) and calls this instead of the second tap. Every
+    /// surface's double tap behaves exactly as its second tap would,
+    /// except the drive rows: the double tap OPENS the row (the row's own
+    /// open — a folder navigates, a file opens its page), while the first
+    /// tap's select published nothing more than the selection.
+    pub fn double_tap(&mut self, x: f64, y: f64) -> TapOutcome {
+        self.tap_dispatch(x, y, true, None)
+    }
+
+    fn tap_dispatch(
+        &mut self,
+        x: f64,
+        y: f64,
+        is_double: bool,
+        modifiers: Option<TapModifiers>,
+    ) -> TapOutcome {
         if self.collapsed {
             let (ex, ey, ew, eh) = self.spec.expand_rect;
             if x >= ex && x <= ex + ew && y >= ey && y <= ey + eh {
@@ -672,6 +1234,69 @@ impl AppInteractions {
         // abandoned by tapping away must not trigger anything else).
         if self.rename.is_some() {
             self.cancel_rename();
+            return self.outcome(1);
+        }
+        // Drive slice 2: an open drive rename capture swallows the next
+        // tap the same way — an edit abandoned by tapping away must not
+        // rename anything or trigger anything else.
+        if self.drive_rename.is_some() {
+            self.cancel_drive_rename();
+            return self.outcome(1);
+        }
+        // Drive slice 7: the header menu — Create folder opens the
+        // capture, Start session publishes the create-with-file
+        // observable; a tap anywhere else closes it.
+        if self.drive_header_menu.is_some() {
+            if let Some(option) = self.drive_header_option_at(x, y) {
+                self.execute_drive_header_option(&option);
+                return self.outcome(1);
+            }
+            self.drive_header_menu = None;
+            self.last_action = "drive-header-close".to_string();
+            return self.outcome(1);
+        }
+        // Drive slice 6: the selection bar's menu — a tap on an option
+        // acts; the delete's choice lands as the confirm step (the menu's
+        // second state, React's ConfirmationDialog semantics); a tap
+        // anywhere else closes it.
+        if self.drive_bar_menu.is_some() {
+            if let Some(option) = self.drive_bar_option_at(x, y) {
+                self.execute_drive_bar_option(&option);
+                return self.outcome(1);
+            }
+            self.drive_bar_menu = None;
+            self.drive_bar_confirm = None;
+            self.last_action = "drive-bar-close".to_string();
+            return self.outcome(1);
+        }
+        // Drive slice 3: the share panel's row menu — a tap on an option
+        // acts (the access upsert, the revoke, the scope confirm); a tap
+        // anywhere else closes it.
+        if self
+            .share_panel
+            .as_ref()
+            .is_some_and(|panel| panel.row_menu.is_some())
+        {
+            if let Some(option) = self.share_row_option_at(x, y) {
+                self.execute_share_row_option(&option);
+                return self.outcome(1);
+            }
+            if let Some(panel) = self.share_panel.as_mut() {
+                panel.row_menu = None;
+                panel.pending_org = None;
+            }
+            self.last_action = "drive-share-menu-close".to_string();
+            return self.outcome(1);
+        }
+        // Drive slice 3: the move picker's root-switch menu — a tap on an
+        // option switches the root; a tap anywhere else closes it.
+        if self.move_root_menu.is_some() {
+            if let Some(option) = self.move_root_option_at(x, y) {
+                self.execute_move_root_option(&option);
+                return self.outcome(1);
+            }
+            self.move_root_menu = None;
+            self.last_action = "drive-move-root-close".to_string();
             return self.outcome(1);
         }
         if self.project_create.is_some() {
@@ -692,6 +1317,136 @@ impl AppInteractions {
             self.menu = None;
             dismissed = true;
         }
+        // Round 14: the open share dialog — React's SessionShareView as
+        // a modal, the topmost surface. With the select open its choice
+        // rows route first (a selection emits the round-8 intent shape
+        // and closes the dropdown, the dialog stays; a disabled choice
+        // emits nothing); a dialog-body tap off the dropdown closes just
+        // the dropdown (React's select swallows its outside tap); the
+        // trigger toggles the dropdown; the footer copies or closes; an
+        // outside-of-dialog tap closes the whole dialog.
+        if self.share_dialog.is_some() {
+            let inside_dialog = {
+                let (dx, dy, dw, dh) = self.share_dialog_box();
+                x >= dx && x <= dx + dw && y >= dy && y <= dy + dh
+            };
+            if self
+                .share_dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.options_open)
+            {
+                if let Some((choice, _)) = self.share_choice_at(x, y) {
+                    if !choice.disabled {
+                        let session_id = self
+                            .share_dialog
+                            .as_ref()
+                            .map(|dialog| dialog.session_id.clone())
+                            .unwrap_or_default();
+                        if let Some(dialog) = &mut self.share_dialog {
+                            dialog.preset = choice.preset.clone();
+                            dialog.level = choice.level.clone();
+                            dialog.options_open = false;
+                        }
+                        self.last_action = if choice.preset == "PRIVATE" {
+                            format!("share-select:{session_id}:PRIVATE")
+                        } else {
+                            format!(
+                                "share-select:{}:{}:{}",
+                                session_id, choice.preset, choice.level
+                            )
+                        };
+                    }
+                    return self.outcome(1);
+                }
+                if inside_dialog {
+                    if let Some(dialog) = &mut self.share_dialog {
+                        dialog.options_open = false;
+                    }
+                    return self.outcome(1);
+                }
+                self.share_dialog = None;
+                dismissed = true;
+            } else if self
+                .share_dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.view == ShareView::Files)
+            {
+                // Round 15: the files view — the back button, the
+                // private rows' Share actions, and the Share-all button;
+                // anything else inside the dialog is a body hit.
+                let (bx, by, bw, bh) = self.share_files_back_rect();
+                if x >= bx && x <= bx + bw && y >= by && y <= by + bh {
+                    if let Some(dialog) = &mut self.share_dialog {
+                        dialog.view = ShareView::Main;
+                    }
+                    return self.outcome(1);
+                }
+                let session_id = self
+                    .share_dialog
+                    .as_ref()
+                    .map(|dialog| dialog.session_id.clone())
+                    .unwrap_or_default();
+                for (file, _, _, action) in self.share_files_rows() {
+                    let Some((ax, ay, aw, ah)) = action else {
+                        continue;
+                    };
+                    if x >= ax && x <= ax + aw && y >= ay && y <= ay + ah {
+                        self.last_action = format!("share-file:{}:{}", session_id, file.id);
+                        return self.outcome(1);
+                    }
+                }
+                if self.share_files_share_all_shown() {
+                    let (sx, sy, sw, sh) = self.share_all_rect();
+                    if x >= sx && x <= sx + sw && y >= sy && y <= sy + sh {
+                        self.last_action = format!("share-file:{session_id}:all");
+                        return self.outcome(1);
+                    }
+                }
+                if inside_dialog {
+                    return self.outcome(1);
+                }
+                self.share_dialog = None;
+                dismissed = true;
+            } else {
+                // Round 15: the notice's Review files button opens the
+                // files view.
+                if self.share_notice_shown() {
+                    let (rx, ry, rw, rh) = self.share_review_rect();
+                    if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
+                        if let Some(dialog) = &mut self.share_dialog {
+                            dialog.view = ShareView::Files;
+                        }
+                        return self.outcome(1);
+                    }
+                }
+                let (tx, ty, tw, th) = self.share_dialog_trigger_rect();
+                if x >= tx && x <= tx + tw && y >= ty && y <= ty + th {
+                    if let Some(dialog) = &mut self.share_dialog {
+                        dialog.options_open = true;
+                    }
+                    return self.outcome(1);
+                }
+                let (copy, done) = self.share_footer_rects();
+                if Self::rect_contains(copy, x, y) {
+                    let session_id = self
+                        .share_dialog
+                        .as_ref()
+                        .map(|dialog| dialog.session_id.clone())
+                        .unwrap_or_default();
+                    self.last_action = format!("share-copy:{session_id}");
+                    return self.outcome(1);
+                }
+                if Self::rect_contains(done, x, y) {
+                    self.share_dialog = None;
+                    return self.outcome(1);
+                }
+                if inside_dialog {
+                    return self.outcome(1);
+                }
+                self.share_dialog = None;
+                dismissed = true;
+            }
+        }
         // Round 7: the open row menu routes like the control menus — an
         // option hit executes, an outside tap closes and keeps going.
         if self.row_menu.is_some() {
@@ -702,32 +1457,146 @@ impl AppInteractions {
             self.row_menu = None;
             dismissed = true;
         }
+        // Round 17: the open search dialog routes like the modals — a
+        // result tap opens that chat, New chat starts a fresh session,
+        // and an inside tap is swallowed.
+        if self.search_dialog.is_some() {
+            if let Some(index) = self.search_result_at(x, y) {
+                let id = self
+                    .search_dialog
+                    .as_ref()
+                    .map(|dialog| dialog.results[index].id.clone())
+                    .unwrap_or_default();
+                self.close_search();
+                self.last_action = format!("search-select:{id}");
+                return self.outcome(1);
+            }
+            if self.search_new_chat_hit(x, y) {
+                self.close_search();
+                self.begin_new_session();
+                self.last_action = "search-new-chat".to_string();
+                return self.outcome(1);
+            }
+            let (dx, dy, dw, dh) = self.search_dialog_box();
+            if x >= dx && x <= dx + dw && y >= dy && y <= dy + dh {
+                return self.outcome(1);
+            }
+            self.close_search();
+            self.last_action = "search-close".to_string();
+            dismissed = true;
+            return self.outcome(if dismissed { 1 } else { 0 });
+        }
+        // Round 13: the open delete dialog is the topmost surface — a
+        // choice row selects, the footer buttons confirm or cancel, an
+        // outside tap closes (React's outside dismissal), and nothing
+        // here deletes by itself: the glue acts on the emitted intents.
+        if self.delete_dialog.is_some() {
+            if let Some(action) = self.delete_dialog_action_at(x, y) {
+                match action {
+                    DeleteDialogAction::Choice(choice) => {
+                        if let Some(dialog) = &mut self.delete_dialog {
+                            dialog.choice = choice;
+                        }
+                    }
+                    DeleteDialogAction::Cancel => {
+                        self.delete_dialog = None;
+                    }
+                    DeleteDialogAction::Continue => {
+                        let dialog = self.delete_dialog.take().expect("dialog was open");
+                        self.last_action = match dialog.choice {
+                            DeleteChoice::Delete => {
+                                format!("delete-confirm:{}", dialog.session_id)
+                            }
+                            DeleteChoice::Move => {
+                                format!("delete-continue:{}:move", dialog.session_id)
+                            }
+                        };
+                    }
+                }
+                return self.outcome(1);
+            }
+            self.delete_dialog = None;
+            dismissed = true;
+        }
+        // Round 12: the open project card routes like the row menu — an
+        // option hit executes (a disabled row emits nothing and keeps
+        // the card open), an outside tap closes and keeps going.
+        if self.project_menu.is_some() {
+            if let Some(option) = self.project_menu_option_at(x, y) {
+                if !option.disabled {
+                    let session_id = self
+                        .project_menu
+                        .take()
+                        .map(|menu| menu.session_id)
+                        .unwrap_or_default();
+                    self.last_action = format!("move-select:{}:{}", session_id, option.id);
+                }
+                return self.outcome(1);
+            }
+            self.project_menu = None;
+            dismissed = true;
+        }
         for (index, control) in self.spec.controls.iter().enumerate() {
             if !self.control_active(index) || !self.contains(control, x, y) {
                 continue;
             }
             // Tapping anywhere that is not the search control itself
-            // dismisses the open search field (real-app behavior). The
+            // dismisses the open dialog (real-app behavior). The
             // control hit itself reports executed=1, which re-presents.
             // Projects slice 4: the projects search's FOCUS drops the same
             // way; its query stays (React keeps the input's value).
             if self.projects_search_focus && control.id != "projects-search" {
                 self.projects_search_focus = false;
             }
-            if self.search_open && control.id != "sidebar-search" {
-                self.search_open = false;
-                self.search = None;
+            // (Unreachable while the modal is open — the dialog routes
+            // first and returns — kept for the control-loop's contract.)
+            if self.search_dialog.is_some() && control.id != "sidebar-search" {
+                self.close_search();
             }
-            self.dispatch(index, x, y);
+            self.dispatch(index, x, y, is_double, modifiers);
             return self.outcome(1);
         }
         // A complete miss dismisses the open search field too.
         if self.projects_search_focus {
             self.projects_search_focus = false;
         }
-        if self.search_open {
-            self.search_open = false;
-            self.search = None;
+        // Drive slice 6: the selection bar's menu opens from the label
+        // band's tap (the count row — React's bar's own row) when a
+        // selection exists. The band's geometry is stable (right above
+        // the rows region), not a live donor — the taps run between
+        // composes.
+        if self.drive_screen
+            && self.drive_file.is_none()
+            && self.move_picker.is_none()
+            && self.share_panel.is_none()
+            && self.drive_bar_menu.is_none()
+            && self.drive_header_menu.is_none()
+        {
+            // The label band (React's bar replaces the title row either
+            // way): a selection opens the bar's menu, none opens the
+            // header's.
+            if let Some(control) = self
+                .spec
+                .controls
+                .iter()
+                .find(|c| matches!(c.kind, Kind::Rows(_)))
+            {
+                let band_top = control.y - MENU_ROW_HEIGHT;
+                if y >= band_top && y <= control.y + 4.0 {
+                    if self.drive_selected.is_empty() {
+                        self.drive_header_menu = Some((x, y));
+                        self.last_action = "drive-header-open".to_string();
+                    } else {
+                        self.drive_bar_menu = Some((x, y));
+                        self.last_action = "drive-bar-open".to_string();
+                    }
+                    return self.outcome(1);
+                }
+            }
+        }
+        // A complete miss dismisses the open dialog too.
+        if self.search_dialog.is_some() {
+            self.close_search();
             self.last_action = "search-close".to_string();
             dismissed = true;
         }
@@ -754,6 +1623,44 @@ impl AppInteractions {
         if let Some(rename) = self.rename.as_mut() {
             rename.draft.push_str(&text);
             self.last_action = "rename-type".to_string();
+        } else if let Some(rename) = self.drive_rename.as_mut() {
+            rename.draft.push_str(&text);
+            self.last_action = "drive-rename-type".to_string();
+        } else if self
+            .move_picker
+            .as_mut()
+            .is_some_and(|picker| picker.creating.is_some())
+        {
+            let draft = self
+                .move_picker
+                .as_mut()
+                .and_then(|picker| picker.creating.as_mut())
+                .unwrap();
+            draft.push_str(&text);
+            self.last_action = "drive-move-create-type".to_string();
+        } else if self
+            .share_panel
+            .as_mut()
+            .is_some_and(|panel| panel.invite.is_some())
+        {
+            let draft = self
+                .share_panel
+                .as_mut()
+                .and_then(|panel| panel.invite.as_mut())
+                .unwrap();
+            draft.push_str(&text);
+            self.last_action = "drive-share-invite-type".to_string();
+        } else if let Some(draft) = self.drive_create_draft.as_mut() {
+            draft.push_str(&text);
+            self.last_action = "drive-create-type".to_string();
+        } else if let Some(search) = self.drive_search.as_mut() {
+            search.draft.push_str(&text);
+            self.last_action = format!("drive-search:{}", search.draft);
+        } else if let Some(dialog) = self.search_dialog.as_mut() {
+            // Round 17: the dialog's input is the active field — the
+            // query takes the text (React's command input).
+            dialog.query.push_str(&text);
+            self.last_action = format!("search:{}", dialog.query);
         } else if self.project_create.is_some() {
             let draft = self.project_create.get_or_insert_with(String::new);
             draft.push_str(&text);
@@ -761,10 +1668,6 @@ impl AppInteractions {
         } else if self.projects_search_focus {
             self.projects_search.push_str(&text);
             self.last_action = "projects-search-type".to_string();
-        } else if self.search_open {
-            let search = self.search.get_or_insert_with(String::new);
-            search.push_str(&text);
-            self.last_action = format!("search:{}", search);
         } else {
             self.text.push_str(&text);
             self.last_action = "type".to_string();
@@ -777,15 +1680,45 @@ impl AppInteractions {
         if let Some(rename) = self.rename.as_mut() {
             rename.draft = text;
             self.last_action = "rename-type".to_string();
+        } else if let Some(rename) = self.drive_rename.as_mut() {
+            rename.draft = text;
+            self.last_action = "drive-rename-type".to_string();
+        } else if self
+            .move_picker
+            .as_mut()
+            .is_some_and(|picker| picker.creating.is_some())
+        {
+            let draft = self
+                .move_picker
+                .as_mut()
+                .and_then(|picker| picker.creating.as_mut())
+                .unwrap();
+            *draft = text;
+            self.last_action = "drive-move-create-type".to_string();
+        } else if self
+            .share_panel
+            .as_mut()
+            .is_some_and(|panel| panel.invite.is_some())
+        {
+            let draft = self
+                .share_panel
+                .as_mut()
+                .and_then(|panel| panel.invite.as_mut())
+                .unwrap();
+            *draft = text;
+            self.last_action = "drive-share-invite-type".to_string();
+        } else if let Some(draft) = self.drive_create_draft.as_mut() {
+            *draft = text;
+            self.last_action = "drive-create-type".to_string();
+        } else if let Some(dialog) = self.search_dialog.as_mut() {
+            dialog.query = text;
+            self.last_action = format!("search:{}", dialog.query);
         } else if self.project_create.is_some() {
             self.project_create = Some(text);
             self.last_action = "project-create-type".to_string();
         } else if self.projects_search_focus {
             self.projects_search = text;
             self.last_action = "projects-search-type".to_string();
-        } else if self.search_open {
-            self.search = Some(text);
-            self.last_action = format!("search:{}", self.search.clone().unwrap_or_default());
         } else {
             self.text = text;
             self.last_action = "type".to_string();
@@ -821,6 +1754,144 @@ impl AppInteractions {
             self.project_create_committed = Some(name);
             self.focus = false;
             self.last_action = "project-create-commit".to_string();
+            return self.outcome(1);
+        }
+        // Drive slice 2: the same one-shot rule for the drive rename.
+        self.drive_rename_committed.take();
+        if let Some(rename) = self.drive_rename.take() {
+            let name = rename.draft.trim().to_string();
+            if name.is_empty() {
+                // An empty draft cancels — a blank name never commits.
+                self.focus = false;
+                self.last_action = "drive-rename-cancel".to_string();
+                return self.outcome(1);
+            }
+            self.drive_rename_committed = Some((rename.file_id, name));
+            self.focus = false;
+            self.last_action = "drive-rename-commit".to_string();
+            return self.outcome(1);
+        }
+        // Drive slice 3: the move picker's create-folder capture owns
+        // Enter the same way — the commit (an empty draft cancels), the
+        // one-shot observable carrying the parent folder's id.
+        self.move_create_committed.take();
+        if let Some(draft) = self
+            .move_picker
+            .as_mut()
+            .and_then(|picker| picker.creating.take())
+        {
+            let name = draft.trim().to_string();
+            self.focus = false;
+            if name.is_empty() {
+                self.last_action = "drive-move-create-cancel".to_string();
+                return self.outcome(1);
+            }
+            let parent = self
+                .move_picker
+                .as_ref()
+                .and_then(|picker| picker.target.as_ref().map(|t| t.id.clone()))
+                .unwrap_or_default();
+            self.move_create_committed = Some((parent, name));
+            self.last_action = "drive-move-create-commit".to_string();
+            return self.outcome(1);
+        }
+        // Drive slice 11: the drive search capture owns Enter — the
+        // HIGHLIGHTED suggestion opens (React's selectedIndex rule) and a
+        // bare Enter submits to /search?q= (the global results page's
+        // intent — the page lands in the parallel worker's PR); an empty
+        // draft is a recorded no-op (React's rule on Drive pages).
+        if let Some(search) = self.drive_search.take() {
+            self.focus = false;
+            let highlighted = search
+                .cursor
+                .and_then(|cursor| search.results.get(cursor))
+                .cloned();
+            if let Some(hit) = highlighted {
+                self.open_drive_hit(hit);
+                return self.outcome(1);
+            }
+            let query = search.draft.trim().to_string();
+            if query.is_empty() {
+                self.last_action = "drive-search-empty".to_string();
+                return self.outcome(1);
+            }
+            // React's scoped submit (FileSearchBar.handleSearch): the
+            // header hands the bar the current integration's service, so a
+            // scoped submit carries it — the driveSearchSubmitIntent
+            // contract (the dev-alec producer composer): the trimmed
+            // query, then the TAB-slug suffix when the drive screen is
+            // scoped; the consumer splits at the LAST tab (a trimmed query
+            // can never end in one). Unscoped stays byte-identical to the
+            // pre-suffix publish.
+            let mut intent = format!("drive-search-submit:{query}");
+            if let Some(slug) =
+                drive_scope_slug(self.drive_target.as_ref(), &self.drive_integrations)
+            {
+                intent.push('\t');
+                intent.push_str(&slug);
+            }
+            self.last_action = intent;
+            return self.outcome(1);
+        }
+        // Drive slice 7: the list-level create capture owns Enter the same
+        // way — the commit (an empty draft cancels), the one-shot
+        // observable carrying the viewed folder as the parent.
+        self.drive_create_committed.take();
+        if let Some(draft) = self.drive_create_draft.take() {
+            let name = draft.trim().to_string();
+            self.focus = false;
+            if name.is_empty() {
+                self.last_action = "drive-create-cancel".to_string();
+                return self.outcome(1);
+            }
+            let parent = self
+                .drive_target
+                .as_ref()
+                .map(|target| target.id.clone())
+                .unwrap_or_default();
+            self.drive_create_committed = Some((parent, name));
+            self.last_action = "drive-create-commit".to_string();
+            return self.outcome(1);
+        }
+        // Drive slice 3: the share panel's invite capture owns Enter the
+        // same way — the commit (an empty draft cancels), the one-shot
+        // observable carrying the email and the access level.
+        self.share_invite_committed.take();
+        if let Some(panel) = self.share_panel.as_mut() {
+            // React's combobox: Enter selects the HIGHLIGHTED match when
+            // the arrows moved; otherwise the typed draft commits.
+            let highlighted = panel
+                .invite_cursor
+                .and_then(|cursor| panel.suggestions.get(cursor))
+                .map(|person| person.email.clone());
+            if let Some(email) = highlighted {
+                // React's combobox: the selection FILLS the input (the
+                // invite itself fires on the confirm).
+                panel.invite = Some(email);
+                panel.invite_cursor = None;
+                panel.suggestions.clear();
+                self.last_action = "drive-share-invite-pick".to_string();
+                return self.outcome(1);
+            }
+        }
+        if let Some(draft) = self
+            .share_panel
+            .as_mut()
+            .and_then(|panel| panel.invite.take())
+        {
+            let email = draft.trim().to_string();
+            self.focus = false;
+            if email.is_empty() {
+                self.last_action = "drive-share-invite-cancel".to_string();
+                return self.outcome(1);
+            }
+            let access = self
+                .share_panel
+                .as_ref()
+                .map(|panel| panel.invite_access)
+                .unwrap_or("view");
+            self.share_invite_committed = Some((email, access.to_string()));
+            self.last_action = "drive-share-invite-commit".to_string();
             return self.outcome(1);
         }
         if let Some(rename) = self.rename.take() {
@@ -864,6 +1935,9 @@ impl AppInteractions {
             self.cancel_rename();
             return self.outcome(1);
         }
+        // Round 12: a long-press dismisses the open project card first —
+        // one gesture, one menu (React closes the submenu likewise).
+        self.project_menu = None;
         if self.project_create.is_some() {
             self.cancel_project_create();
             return self.outcome(1);
@@ -873,6 +1947,17 @@ impl AppInteractions {
                 self.execute_row_menu_option(&option);
                 return self.outcome(1);
             }
+            // A long-press on another row swaps the menu to it (the
+            // press sits inside the open card, off every option); a
+            // press nowhere closes.
+            if let Some(index) = self.row_index_at(x, y) {
+                self.row_menu = Some(RowMenu {
+                    session_id: self.combined_row_id(index).unwrap_or_default(),
+                    anchor: (x, y),
+                });
+                self.last_action = "row-menu-open".to_string();
+                return self.outcome(1);
+            }
             self.row_menu = None;
             self.last_action = "row-menu-close".to_string();
             return self.outcome(1);
@@ -880,10 +1965,43 @@ impl AppInteractions {
         match self.row_index_at(x, y) {
             Some(index) => {
                 self.row_menu = Some(RowMenu {
-                    session_id: self.sessions[index].id.clone(),
+                    session_id: self.combined_row_id(index).unwrap_or_default(),
                     anchor: (x, y),
                 });
                 self.last_action = "row-menu-open".to_string();
+                self.outcome(1)
+            }
+            None => self.outcome(0),
+        }
+    }
+
+    /// Open or drive the drive row menu (React's FileListRowActionMenu,
+    /// the sessions row menu's card idiom): the first call opens the menu
+    /// anchored at the point when a drive row is there; a follow-up call
+    /// taps an option (or confirms/cancels the delete step) or closes.
+    /// No-op when the drive list doesn't own the region.
+    pub fn drive_row_menu(&mut self, x: f64, y: f64) -> TapOutcome {
+        if self.drive_row_menu.is_some() {
+            if let Some(option) = self.drive_menu_option_at(x, y) {
+                self.execute_drive_menu_option(&option);
+                return self.outcome(1);
+            }
+            self.drive_row_menu = None;
+            self.last_action = "drive-menu-close".to_string();
+            return self.outcome(1);
+        }
+        if !self.drive_screen || self.drive_file.is_some() {
+            return self.outcome(0);
+        }
+        match self.drive_row_index_at(x, y) {
+            Some(index) => {
+                let file_id = self.drive_rows[index].id.clone();
+                self.drive_row_menu = Some(DriveRowMenu {
+                    file_id,
+                    anchor: (x, y),
+                    confirming_delete: false,
+                });
+                self.last_action = "drive-menu-open".to_string();
                 self.outcome(1)
             }
             None => self.outcome(0),
@@ -902,6 +2020,678 @@ impl AppInteractions {
         self.outcome(1)
     }
 
+    /// Cancel the open drive rename capture (Escape / blur / a tap away /
+    /// an empty commit). The row keeps its name; the commit observable
+    /// stays null. A no-op when nothing captures.
+    pub fn cancel_drive_rename(&mut self) -> TapOutcome {
+        if self.drive_rename.take().is_none() {
+            return self.outcome(0);
+        }
+        self.focus = false;
+        self.last_action = "drive-rename-cancel".to_string();
+        self.outcome(1)
+    }
+    // ── Round 8 (PLT-4026): the five flags, state in Rust; I/O in the ────
+    // glue through the thin drive-next invoker surface.
+
+    /// Flag 1 — adopt `searchSessionsAction` results
+    /// (`[{id, title, updatedAt}]`), painted while the search field is
+    /// open. Returns the adopted count; garbage adopts nothing.
+    /// Flag 1 — adopt `searchSessionsAction`'s results
+    /// (`[{id, title, updatedAt}]`) into the open dialog. Returns the
+    /// adopted count; fail-closed: garbage adopts nothing and leaves the
+    /// prior list intact.
+    pub fn apply_search_results(&mut self, results_json: String) -> u32 {
+        let Ok(rows) = serde_json::from_str::<Value>(&results_json) else {
+            return 0;
+        };
+        let Some(items) = rows.as_array() else {
+            return 0;
+        };
+        let parsed: Vec<SearchRow> = items
+            .iter()
+            .filter_map(|item| {
+                let id = item.get("id")?.as_str()?.trim().to_string();
+                if id.is_empty() {
+                    return None;
+                }
+                let title = item
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| "New chat".to_string());
+                let updated_ms = item
+                    .get("updatedAt")
+                    .and_then(Value::as_str)
+                    .and_then(iso8601_to_epoch_ms)
+                    .unwrap_or(f64::NAN);
+                Some(SearchRow {
+                    id,
+                    title,
+                    updated_ms,
+                })
+            })
+            .collect();
+        let count = parsed.len() as u32;
+        // The dialog's list is bounded — React scrolls a 60vh list; the
+        // shell paints sixteen rows (the modal's visible band).
+        if let Some(dialog) = &mut self.search_dialog {
+            dialog.results = parsed.into_iter().take(16).collect();
+            dialog.applied_query = dialog.query.trim().to_string();
+            dialog.loading = false;
+        }
+        count
+    }
+
+    /// Round 18: the search clock — now and the viewer's LOCAL midnight
+    /// (the glue feeds both per search; React groups days in the
+    /// viewer's zone). Returns whether the clock changed.
+    pub fn set_search_day_boundary(&mut self, now_ms: f64, midnight_ms: f64) -> bool {
+        let changed = self.search_now_ms != now_ms || self.search_midnight_ms != midnight_ms;
+        self.search_now_ms = now_ms;
+        self.search_midnight_ms = midnight_ms;
+        changed
+    }
+
+    /// React's groupSessionsByDate bucket for one result: the labels in
+    /// React's order; an unset clock buckets to "" (no group label
+    /// paints), and a NaN timestamp — a malformed updatedAt reads NaN
+    /// exactly like `new Date(bad).getTime()` — falls to Older.
+    fn search_bucket_of(&self, updated_ms: f64) -> &'static str {
+        if self.search_midnight_ms <= 0.0 {
+            return "";
+        }
+        const DAY: f64 = 86_400_000.0;
+        let midnight = self.search_midnight_ms;
+        if updated_ms >= midnight {
+            "Today"
+        } else if updated_ms >= midnight - DAY {
+            "Yesterday"
+        } else if updated_ms >= midnight - 7.0 * DAY {
+            "Previous 7 Days"
+        } else if updated_ms >= midnight - 30.0 * DAY {
+            "Previous 30 Days"
+        } else {
+            "Older"
+        }
+    }
+
+    /// React's formatRelativeTimeShort (showAgo default true): the
+    /// short vocabulary, then the absolute UTC date past a week.
+    fn search_stamp_of(&self, updated_ms: f64) -> String {
+        if updated_ms.is_nan() {
+            return "Invalid date".to_string();
+        }
+        let now = if self.search_now_ms.is_nan() {
+            0.0
+        } else {
+            self.search_now_ms
+        };
+        let diff_ms = (now - updated_ms).max(0.0);
+        let diff_mins = (diff_ms / 60_000.0).floor() as i64;
+        let diff_hours = (diff_ms / 3_600_000.0).floor() as i64;
+        let diff_days = (diff_ms / 86_400_000.0).floor() as i64;
+        if diff_mins < 1 {
+            return "just now".to_string();
+        }
+        if diff_mins < 60 {
+            return format!("{diff_mins}m ago");
+        }
+        if diff_hours < 24 {
+            return format!("{diff_hours}h ago");
+        }
+        if diff_days < 7 {
+            return format!("{diff_days}d ago");
+        }
+        utc_absolute_date(updated_ms)
+    }
+
+    /// Round 17: the glue's search-in-flight flag — React shows
+    /// "Searching…" while a request runs with no results yet.
+    pub fn set_search_loading(&mut self, loading: bool) -> bool {
+        let Some(dialog) = self.search_dialog.as_mut() else {
+            return false;
+        };
+        let changed = dialog.loading != loading;
+        dialog.loading = loading;
+        changed
+    }
+
+    /// Flag 2 — adopt `listPins` results (session pins only; the compile
+    /// has no project-row region, so project pins stay state-only for
+    /// now). Returns the adopted session-pin count; garbage adopts
+    /// nothing. An empty payload clears the section.
+    pub fn apply_pins(&mut self, pins_json: String) -> u32 {
+        let Ok(items) = serde_json::from_str::<Value>(&pins_json) else {
+            return 0;
+        };
+        let Some(array) = items.as_array() else {
+            return 0;
+        };
+        let mut parsed: Vec<PinRow> = array
+            .iter()
+            .filter(|item| item.get("itemType").and_then(Value::as_str) == Some("session"))
+            .filter_map(|item| {
+                let id = item.get("itemId")?.as_str()?.trim().to_string();
+                if id.is_empty() {
+                    return None;
+                }
+                let title = item
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| "New chat".to_string());
+                let updated_ms = item
+                    .get("updatedAt")
+                    .and_then(Value::as_str)
+                    .and_then(iso8601_to_epoch_ms)
+                    .unwrap_or(f64::INFINITY);
+                Some(PinRow {
+                    id,
+                    title,
+                    status: item
+                        .get("sessionStatus")
+                        .and_then(Value::as_str)
+                        .unwrap_or("finished")
+                        .to_string(),
+                    updated_ms,
+                })
+            })
+            .collect();
+        // Round 10: recency order — a pin whose activity is still
+        // resolving (no updatedAt) sorts first, then newest updatedAt
+        // first (React's comparePrioritizedFirstByRecency for the
+        // sessions group; stable, so ties keep the served order).
+        parsed.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
+        let count = parsed.len() as u32;
+        self.pins = parsed;
+        count
+    }
+
+    /// Round 12 — adopt `getWritableProjects`
+    /// (`[{id, name, rootFolderFileId}]`) — the Add-to-project card's
+    /// rows, in their served order. Returns the adopted count;
+    /// fail-closed: garbage adopts nothing and leaves the list intact.
+    pub fn apply_writable_projects(&mut self, projects_json: String) -> u32 {
+        let Ok(items) = serde_json::from_str::<Value>(&projects_json) else {
+            return 0;
+        };
+        let Some(array) = items.as_array() else {
+            return 0;
+        };
+        let parsed: Vec<ProjectOption> = array
+            .iter()
+            .filter_map(|item| {
+                let id = item.get("id")?.as_str()?.trim().to_string();
+                if id.is_empty() {
+                    return None;
+                }
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| id.clone());
+                Some(ProjectOption {
+                    id,
+                    name,
+                    current: false,
+                    disabled: false,
+                })
+            })
+            .collect();
+        let count = parsed.len() as u32;
+        self.writable_projects = parsed;
+        count
+    }
+
+    /// The Add-to-project card's options: the adopted writable projects;
+    /// none adopted renders React's exact disabled placeholder row.
+    fn project_menu_options(&self) -> Vec<ProjectOption> {
+        if self.writable_projects.is_empty() {
+            return vec![ProjectOption {
+                id: String::new(),
+                name: "No projects available".to_string(),
+                current: false,
+                disabled: true,
+            }];
+        }
+        self.writable_projects.clone()
+    }
+
+    /// Round 13 — open the delete confirmation from the glue's uploads
+    /// check (`{sessionId, uploads: {fileIds, itemNoun}}`). React opens
+    /// the dialog only when uploads exist, so an empty or missing
+    /// uploads payload (and garbage) opens nothing — the caller deletes
+    /// immediately instead. Returns whether the dialog opened.
+    pub fn open_delete_dialog(&mut self, state_json: String) -> bool {
+        let Ok(value) = serde_json::from_str::<Value>(&state_json) else {
+            return false;
+        };
+        let Some(session_id) = value
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        else {
+            return false;
+        };
+        let Some(uploads) = value.get("uploads").filter(|uploads| uploads.is_object()) else {
+            return false;
+        };
+        let Some(count) = uploads
+            .get("fileIds")
+            .and_then(Value::as_array)
+            .map(|ids| ids.len() as u32)
+            .filter(|count| *count > 0)
+        else {
+            return false;
+        };
+        let noun = match uploads.get("itemNoun").and_then(Value::as_str) {
+            Some("folder") => {
+                if count == 1 {
+                    "folder"
+                } else {
+                    "folders"
+                }
+            }
+            _ => {
+                if count == 1 {
+                    "file"
+                } else {
+                    "files"
+                }
+            }
+        };
+        self.delete_dialog = Some(DeleteDialog {
+            session_id,
+            count,
+            noun: noun.to_string(),
+            choice: DeleteChoice::Move,
+        });
+        true
+    }
+
+    /// Flag 3 — store the server-provided model picker rows
+    /// (`getPickerOptions`: `{models: [{value, label}], defaultModel}`).
+    /// "Auto" leads the list; each row keeps its served VALUE (what the
+    /// launch paths send) alongside its display label. Returns whether
+    /// the rows changed. Without a call (the invoker unserved) the
+    /// compiled demo rows stay.
+    pub fn set_model_options(&mut self, options_json: String) -> bool {
+        let Ok(value) = serde_json::from_str::<Value>(&options_json) else {
+            return false;
+        };
+        let Some(models) = value.get("models").and_then(Value::as_array) else {
+            return false;
+        };
+        let mut rows: Vec<(String, String)> = vec![("Auto".to_string(), "auto".to_string())];
+        for model in models {
+            // The served row: `value` is the ModelName the launch paths
+            // send back; `label` is the display row (fallback to value).
+            let Some(row_value) = model
+                .get("value")
+                .or_else(|| model.get("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let label = model
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .unwrap_or(row_value.as_str())
+                .to_string();
+            if !rows.iter().any(|(_, v)| *v == row_value) {
+                rows.push((label, row_value));
+            }
+        }
+        if rows.len() < 2 {
+            return false;
+        }
+        let changed = self.model_options.as_ref() != Some(&rows);
+        self.model_options = Some(rows);
+        changed
+    }
+
+    /// Flag 4 — open the share surface with `getSessionSharingState`'s
+    /// result. Round 14: React's SessionShareView as a modal — the
+    /// loaded sharing state, the General access select (closed), the
+    /// copy-link flip reset. A private session normalizes its level to
+    /// READ (it has no audience).
+    pub fn open_share_dialog(&mut self, state_json: String) -> bool {
+        let Ok(value) = serde_json::from_str::<Value>(&state_json) else {
+            return false;
+        };
+        let Some(session_id) = value
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+        else {
+            return false;
+        };
+        let preset = value
+            .pointer("/sharing/preset")
+            .and_then(Value::as_str)
+            .unwrap_or("PRIVATE")
+            .trim()
+            .to_string();
+        let level = match value.pointer("/sharing/level").and_then(Value::as_str) {
+            Some(level) if !level.trim().is_empty() => level.trim().to_string(),
+            _ => "READ".to_string(),
+        };
+        let can_collaborate = value
+            .get("canCollaborate")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let owner_name = value
+            .pointer("/owner/name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let owner_email = value
+            .pointer("/owner/email")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        self.share_dialog = Some(ShareDialog {
+            session_id,
+            preset,
+            level,
+            can_collaborate,
+            owner_name,
+            owner_email,
+            options_open: false,
+            copied: false,
+            view: ShareView::Main,
+            visibility: None,
+        });
+        self.last_action = "share-dialog-open".to_string();
+        true
+    }
+
+    /// Round 15 — adopt `getSessionFileVisibilityInfo`'s result while the
+    /// share dialog is open (`{privateUploadFiles, sharedUploadFiles,
+    /// externalIntegrationFiles}`, each `[{id, name, kind}]`). Returns
+    /// the adopted file count; fail-closed: garbage adopts nothing and
+    /// leaves the prior list intact.
+    pub fn apply_share_visibility(&mut self, visibility_json: String) -> u32 {
+        if self.share_dialog.is_none() {
+            return 0;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&visibility_json) else {
+            return 0;
+        };
+        if !value.is_object() {
+            return 0;
+        }
+        let parse_list = |key: &str| -> Vec<ShareFile> {
+            value
+                .get(key)
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(|row| {
+                            let id = row.get("id")?.as_str()?.trim().to_string();
+                            if id.is_empty() {
+                                return None;
+                            }
+                            let name = row
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .trim()
+                                .to_string();
+                            Some(ShareFile { id, name })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let visibility = ShareVisibility {
+            private: parse_list("privateUploadFiles"),
+            shared: parse_list("sharedUploadFiles"),
+            external: parse_list("externalIntegrationFiles"),
+        };
+        let count =
+            (visibility.private.len() + visibility.shared.len() + visibility.external.len()) as u32;
+        if let Some(dialog) = &mut self.share_dialog {
+            dialog.visibility = Some(visibility);
+        }
+        count
+    }
+
+    /// Round 15: switch the dialog's view (React's Review files / back
+    /// navigation). Returns whether the view changed.
+    pub fn set_share_view(&mut self, view: &str) -> bool {
+        let next = match view.trim() {
+            "files" => ShareView::Files,
+            "main" => ShareView::Main,
+            _ => return false,
+        };
+        let Some(dialog) = self.share_dialog.as_mut() else {
+            return false;
+        };
+        let changed = dialog.view != next;
+        dialog.view = next;
+        changed
+    }
+
+    /// Round 14: the copy-link button's flip — the glue writes the
+    /// clipboard and reports back; React reverts after two seconds.
+    pub fn set_share_link_copied(&mut self, copied: bool) -> bool {
+        let Some(dialog) = self.share_dialog.as_mut() else {
+            return false;
+        };
+        let changed = dialog.copied != copied;
+        dialog.copied = copied;
+        changed
+    }
+
+    /// Round 14: the instance's self-serve mode — the ORG copy's source.
+    /// Returns whether the mode changed (the glue re-presents when it
+    /// did).
+    pub fn set_self_serve_mode(&mut self, self_serve: bool) -> bool {
+        let changed = self.self_serve != self_serve;
+        self.self_serve = self_serve;
+        changed
+    }
+
+    /// Round 19: restore the sticky composer model — the glue reads the
+    /// persisted preference (React's model-preference-storage keys) and
+    /// hands the VALUE here; React's isPickable gate decides: "auto" is
+    /// always pickable, a concrete model must be a served picker VALUE.
+    /// The chip repaints the restored row's display label (React's
+    /// getModelDisplayName). Returns whether the selection changed.
+    pub fn set_selected_model(&mut self, model: String) -> bool {
+        let model = model.trim().to_string();
+        if model.is_empty() {
+            return false;
+        }
+        let is_auto = model == "auto";
+        let label = if is_auto {
+            Some("Auto".to_string())
+        } else {
+            self.model_options.as_ref().and_then(|rows| {
+                rows.iter()
+                    .find(|(_, value)| *value == model)
+                    .map(|(label, _)| label.clone())
+            })
+        };
+        let Some(label) = label else {
+            return false;
+        };
+        let changed = self.selected_model != model;
+        self.selected_model = model;
+        self.chip_label = Some(label);
+        changed
+    }
+
+    /// React's buildGeneralAccessChoices, ported for the home surface
+    /// (hasProject is false there — the project rows only ride a
+    /// PROJECT-preset current state, which the home list never serves).
+    fn share_choices(&self) -> Vec<ShareChoice> {
+        let Some(dialog) = &self.share_dialog else {
+            return Vec::new();
+        };
+        let can = dialog.can_collaborate;
+        let current_preset = dialog.preset.as_str();
+        let current_level = dialog.level.as_str();
+        let include_project = current_preset == "PROJECT";
+        let show_write =
+            |preset: &str| can || (current_preset == preset && current_level == "WRITE");
+        let (org_view, org_chat) = if self.self_serve {
+            (
+                (
+                    "Anyone with the link can view",
+                    "Anyone signed in with the link can view this session.",
+                ),
+                (
+                    "Anyone with the link can chat",
+                    "Anyone signed in with the link can view and send messages.",
+                ),
+            )
+        } else {
+            (
+                (
+                    "Everyone at your organization can view",
+                    "Anyone in your org can view this session and its uploads.",
+                ),
+                (
+                    "Everyone at your organization can chat",
+                    "Anyone in your org can view and send messages in this session.",
+                ),
+            )
+        };
+        let mut choices = vec![ShareChoice {
+            value: "PRIVATE:READ".to_string(),
+            preset: "PRIVATE".to_string(),
+            level: "READ".to_string(),
+            label: "Private".to_string(),
+            description: "Only you can access this session.".to_string(),
+            disabled: false,
+        }];
+        if include_project {
+            choices.push(ShareChoice {
+                value: "PROJECT:READ".to_string(),
+                preset: "PROJECT".to_string(),
+                level: "READ".to_string(),
+                label: "Project members can view".to_string(),
+                description: "Project members can view this session and its uploads.".to_string(),
+                disabled: false,
+            });
+            if show_write("PROJECT") {
+                choices.push(ShareChoice {
+                    value: "PROJECT:WRITE".to_string(),
+                    preset: "PROJECT".to_string(),
+                    level: "WRITE".to_string(),
+                    label: "Project members can chat".to_string(),
+                    description: "Project members can view and send messages in this session."
+                        .to_string(),
+                    disabled: !can,
+                });
+            }
+        }
+        choices.push(ShareChoice {
+            value: "ORG:READ".to_string(),
+            preset: "ORG".to_string(),
+            level: "READ".to_string(),
+            label: org_view.0.to_string(),
+            description: org_view.1.to_string(),
+            disabled: false,
+        });
+        if show_write("ORG") {
+            choices.push(ShareChoice {
+                value: "ORG:WRITE".to_string(),
+                preset: "ORG".to_string(),
+                level: "WRITE".to_string(),
+                label: org_chat.0.to_string(),
+                description: org_chat.1.to_string(),
+                disabled: !can,
+            });
+        }
+        choices
+    }
+
+    /// Flag 5 — merge `getChatHistoryAction`'s interactive chats
+    /// (`{success, chatHistory: [...]}`) into the session list. Existing
+    /// rows update in place (a list-watch frame may have announced one
+    /// already); interactive rows sort ahead of the background agents.
+    /// Returns the adopted/updated chat count; garbage merges nothing.
+    pub fn merge_chat_history(&mut self, history_json: String) -> u32 {
+        let Ok(value) = serde_json::from_str::<Value>(&history_json) else {
+            return 0;
+        };
+        if value.get("success").and_then(Value::as_bool) != Some(true) {
+            return 0;
+        }
+        let Some(items) = value.get("chatHistory").and_then(Value::as_array) else {
+            return 0;
+        };
+        let mut merged = 0;
+        for item in items {
+            let Some(id) = item
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let title = item
+                .get("title")
+                .and_then(Value::as_str)
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "New chat".to_string());
+            let status = item
+                .get("sessionStatus")
+                .or_else(|| item.get("status"))
+                .and_then(Value::as_str)
+                .unwrap_or("finished")
+                .to_string();
+            match self.sessions.iter_mut().find(|row| row.id == id) {
+                Some(row) => {
+                    let changed = row.title != title
+                        || row.status != status
+                        || row.kind != SessionKind::Interactive;
+                    if changed {
+                        merged += 1;
+                    }
+                    row.title = title;
+                    row.status = status;
+                    row.kind = SessionKind::Interactive;
+                }
+                None => {
+                    self.sessions.push(SessionRow {
+                        id,
+                        title,
+                        status,
+                        subtitle: String::new(),
+                        kind: SessionKind::Interactive,
+                    });
+                    merged += 1;
+                }
+            }
+        }
+        if merged > 0 {
+            // Interactive chats first (they are the React app's main
+            // list), preserving each group's own order.
+            self.sessions
+                .sort_by_key(|row| row.kind == SessionKind::Background);
+        }
+        merged
+    }
     /// Cancel the open project-create capture (Escape / blur / a tap away
     /// / an empty commit). Nothing is created; the commit observable stays
     /// null. A no-op when nothing captures.
@@ -940,20 +2730,225 @@ impl AppInteractions {
             Value::from("project-create")
         } else if self.projects_search_focus {
             Value::from("projects-search")
+        } else if self.search_dialog.is_some() {
+            // Round 17: the dialog's input autofocuses (React's
+            // autoFocus).
+            Value::from("search-dialog")
         } else {
             self.focus.then_some("composer").into()
         };
+        // The delete confirmation's value, built outside the big state
+        // macro (the nested json! depth would blow the recursion limit).
+        let delete_dialog_json = match &self.delete_dialog {
+            Some(dialog) => {
+                let (cancel, confirm) = self.delete_dialog_button_rects();
+                let (cx, cy, cw, ch) = cancel;
+                let (fx, fy, fw, fh) = confirm;
+                let confirm_label = if dialog.choice == DeleteChoice::Delete {
+                    "Delete chat"
+                } else {
+                    "Continue"
+                };
+                let choices = self
+                    .delete_dialog_choice_rects()
+                    .into_iter()
+                    .map(|(choice, x, y, w, h)| {
+                        let label = if choice == DeleteChoice::Move {
+                            "Move files"
+                        } else {
+                            "Delete files"
+                        };
+                        json!({
+                            "label": label,
+                            "choice": choice.as_str(),
+                            "x": x,
+                            "y": y,
+                            "width": w,
+                            "height": h,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                json!({
+                    "sessionId": dialog.session_id,
+                    "count": dialog.count,
+                    "noun": dialog.noun,
+                    "choice": dialog.choice.as_str(),
+                    "confirmLabel": confirm_label,
+                    "choices": choices,
+                    "cancel": {"x": cx, "y": cy, "width": cw, "height": ch},
+                    "confirm": {"x": fx, "y": fy, "width": fw, "height": fh},
+                })
+            }
+            None => Value::Null,
+        };
+        // The share dialog's value, likewise built outside the big state
+        // macro (the nested json! depth would blow the recursion limit).
+        let share_dialog_json = match &self.share_dialog {
+            Some(dialog) => {
+                let (tx, ty, tw, th) = self.share_dialog_trigger_rect();
+                let current_value = format!("{}:{}", dialog.preset, dialog.level);
+                let (current_label, current_description) = self
+                    .share_choices()
+                    .into_iter()
+                    .find(|choice| choice.value == current_value)
+                    .map(|choice| (choice.label, choice.description))
+                    .unwrap_or_else(|| {
+                        (
+                            "Private".to_string(),
+                            "Only you can access this session.".to_string(),
+                        )
+                    });
+                let choices_json = self
+                    .share_choice_rects()
+                    .into_iter()
+                    .map(|(choice, (x, y, w, h))| {
+                        json!({
+                            "value": choice.value,
+                            "label": choice.label,
+                            "description": choice.description,
+                            "disabled": choice.disabled,
+                            "x": x,
+                            "y": y,
+                            "width": w,
+                            "height": h,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                let (copy, done) = self.share_footer_rects();
+                let (cx, cy, cw, ch) = copy;
+                let (fx, fy, fw, fh) = done;
+                let visibility_json = dialog.visibility.as_ref().map(|visibility| {
+                    let list = |files: &[ShareFile]| {
+                        files
+                            .iter()
+                            .map(|file| json!({"id": file.id, "name": file.name}))
+                            .collect::<Vec<_>>()
+                    };
+                    json!({
+                        "privateUploadFiles": list(&visibility.private),
+                        "sharedUploadFiles": list(&visibility.shared),
+                        "externalIntegrationFiles": list(&visibility.external),
+                    })
+                });
+                let files_json = if dialog.view == ShareView::Files {
+                    let (back_x, back_y, back_w, back_h) = self.share_files_back_rect();
+                    let rows = self
+                        .share_files_rows()
+                        .into_iter()
+                        .map(|(file, kind, (x, y, w, h), action)| {
+                            let action_json = match (kind, action) {
+                                ("private", Some((ax, ay, aw, ah))) => json!({
+                                    "label": "Share", "x": ax, "y": ay, "width": aw, "height": ah,
+                                }),
+                                ("shared", Some((ax, ay, aw, ah))) => json!({
+                                    "label": "Shared", "x": ax, "y": ay, "width": aw, "height": ah,
+                                }),
+                                _ => Value::Null,
+                            };
+                            json!({
+                                "id": file.id,
+                                "name": file.name,
+                                "state": kind,
+                                "x": x,
+                                "y": y,
+                                "width": w,
+                                "height": h,
+                                "action": action_json,
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    let share_all = if self.share_files_share_all_shown() {
+                        let (sx, sy, sw, sh) = self.share_all_rect();
+                        json!({"x": sx, "y": sy, "width": sw, "height": sh})
+                    } else {
+                        Value::Null
+                    };
+                    json!({
+                        "back": {"x": back_x, "y": back_y, "width": back_w, "height": back_h},
+                        "rows": rows,
+                        "shareAll": share_all,
+                    })
+                } else {
+                    Value::Null
+                };
+                json!({
+                    "sessionId": dialog.session_id,
+                    "preset": dialog.preset,
+                    "level": dialog.level,
+                    "canCollaborate": dialog.can_collaborate,
+                    "selfServe": self.self_serve,
+                    "optionsOpen": dialog.options_open,
+                    "copied": dialog.copied,
+                    "view": dialog.view.as_str(),
+                    "visibility": visibility_json,
+                    "files": files_json,
+                    "reviewFiles": if self.share_notice_shown() {
+                        let (rx, ry, rw, rh) = self.share_review_rect();
+                        json!({"x": rx, "y": ry, "width": rw, "height": rh})
+                    } else {
+                        Value::Null
+                    },
+                    "owner": if dialog.owner_name.is_empty() && dialog.owner_email.is_empty() {
+                        Value::Null
+                    } else {
+                        json!({"name": dialog.owner_name, "email": dialog.owner_email})
+                    },
+                    "trigger": {
+                        "label": current_label,
+                        "description": current_description,
+                        "x": tx,
+                        "y": ty,
+                        "width": tw,
+                        "height": th,
+                    },
+                    "choices": choices_json,
+                    "copyLink": {"x": cx, "y": cy, "width": cw, "height": ch},
+                    "done": {"x": fx, "y": fy, "width": fw, "height": fh},
+                })
+            }
+            None => Value::Null,
+        };
+        // The search dialog's value, built outside the big state macro
+        // (the recursion limit again).
+        let search_dialog_json = match &self.search_dialog {
+            Some(dialog) => {
+                let (dx, dy, dw, dh) = self.search_dialog_box();
+                let (ix, iy, iw, ih) = self.search_dialog_input_rect();
+                let (nx, ny, nw, nh) = self.search_new_chat_rect();
+                let results = self
+                    .search_result_rects()
+                    .into_iter()
+                    .zip(dialog.results.iter())
+                    .map(|((x, y, w, h), row)| {
+                        json!({
+                            "id": row.id,
+                            "title": row.title,
+                            "bucket": self.search_bucket_of(row.updated_ms),
+                            "stamp": self.search_stamp_of(row.updated_ms),
+                            "x": x,
+                            "y": y,
+                            "width": w,
+                            "height": h,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                json!({
+                    "query": dialog.query,
+                    "appliedQuery": dialog.applied_query,
+                    "loading": dialog.loading,
+                    "input": {"x": ix, "y": iy, "width": iw, "height": ih},
+                    "newChat": {"x": nx, "y": ny, "width": nw, "height": nh},
+                    "results": results,
+                    "x": dx,
+                    "y": dy,
+                    "width": dw,
+                    "height": dh,
+                })
+            }
+            None => Value::Null,
+        };
         let state = json!({
             "frame": self.spec.name,
-            // Projects slice 1: the shell's screen — the projects area's
-            // destination owns the surface while it is open.
-            "screen": if self.project_detail.is_some() {
-                "project-detail"
-            } else if self.projects_screen {
-                "projects"
-            } else {
-                "chat"
-            },
             "focus": focus,
             // The observable blink phase (harness surface): true only
             // while focused AND in the blink's on phase.
@@ -963,8 +2958,7 @@ impl AppInteractions {
             "menu": self.menu.map(|i| self.spec.controls[i].id),
             "menuOptions": self.menu_options_json(),
             "selection": selection,
-            "search": self.search,
-            "searchOpen": self.search_open,
+            "searchDialog": search_dialog_json,
             "collapsed": self.collapsed,
             "chip": self.chip_label,
             "thread": self
@@ -993,8 +2987,349 @@ impl AppInteractions {
                     "title": s.title,
                     "status": s.status,
                     "subtitle": s.subtitle,
+                    "kind": s.kind.as_str(),
                 }))
                 .collect::<Vec<_>>(),
+            // Drive slice 1: the explorer's directory page (the bridge's
+            // readBrowserDirectory output — the page's target folder, its
+            // rows in server order, the breadcrumb trail, the pagination
+            // cursor, and the drive sync summary).
+            "driveTarget": match &self.drive_target {
+                Some(target) => json!({
+                    "id": target.id,
+                    "name": target.name,
+                    "kind": match target.kind {
+                        DriveKind::Directory => "directory",
+                        DriveKind::File => "file",
+                    },
+                    "path": target.path,
+                }),
+                None => Value::Null,
+            },
+            // The adopted page's availableIntegrations seed — the set the
+            // scoped search submit's slug validates against, published so
+            // the /search page's Select can resolve a slug to its
+            // integration id without a further invoker lane.
+            "driveIntegrations": self
+                .drive_integrations
+                .iter()
+                .map(|integration| {
+                    json!({"id": integration.id, "service": integration.service})
+                })
+                .collect::<Vec<_>>(),
+            "driveRows": self
+                .drive_rows
+                .iter()
+                .map(|row| {
+                    let mut json = json!({
+                        "id": row.id,
+                        "name": row.name,
+                        "kind": match row.kind {
+                            DriveKind::Directory => "directory",
+                            DriveKind::File => "file",
+                        },
+                        "canWrite": row.can_write,
+                        "canAdmin": row.can_admin,
+                        // The manage group's live block (rename/move/
+                        // delete/share): integration-owned rows, the
+                        // personal uploads root, and non-admin rows are
+                        // out (React's getFileCapabilities, mirrored
+                        // from the same inputs).
+                        "manage": self.drive_row_manage(row),
+                    });
+                    // Absence stays absence: a field the entry shape
+                    // carried publishes, one it didn't never invents.
+                    if let Some(mime) = &row.mime_type {
+                        json["mimeType"] = Value::from(mime.clone());
+                    }
+                    if let Some(size) = row.size {
+                        json["size"] = Value::from(size);
+                    }
+                    if let Some(at) = &row.updated_at {
+                        json["updatedAt"] = Value::from(at.clone());
+                    }
+                    if !row.stamp.is_empty() {
+                        json["updated"] = Value::from(row.stamp.clone());
+                    }
+                    if let Some(path) = &row.path {
+                        json["path"] = Value::from(path.clone());
+                    }
+                    if let Some(parent) = &row.parent_id {
+                        json["parentId"] = Value::from(parent.clone());
+                    }
+                    if let Some(creator) = &row.creator {
+                        json["creator"] = Value::from(creator.clone());
+                    }
+                    if let Some(service) = &row.source_service {
+                        json["source"] = Value::from(service.clone());
+                    }
+                    if let Some(url) = &row.source_url {
+                        json["sourceUrl"] = Value::from(url.clone());
+                    }
+                    if let Some(download) = row.download {
+                        json["download"] = Value::from(download.as_str());
+                    }
+                    if let Some(status) = row.status {
+                        json["status"] = Value::from(status.as_str());
+                    }
+                    json
+                })
+                .collect::<Vec<_>>(),
+            // Drive slice 6: the multi-selection (React's selectedIds)
+            // and the selection bar's rows + confirm step.
+            "driveSelectedIds": self
+                .drive_selected
+                .iter()
+                .map(|id| Value::from(id.clone()))
+                .collect::<Vec<_>>(),
+            "driveBar": self.drive_bar_options_json(),
+            // Drive slice 7: the header menu + the list-level create
+            // capture and its one-shot commit.
+            "driveHeader": match &self.drive_header_menu {
+                Some(_) => Value::from(
+                    self.drive_header_option_rects()
+                        .into_iter()
+                        .map(|(label, x, y, w, h)| {
+                            json!({"label": label, "x": x, "y": y, "width": w, "height": h})
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                None => Value::Null,
+            },
+            "driveCreate": match &self.drive_create_draft {
+                Some(draft) => json!({ "draft": draft }),
+                None => Value::Null,
+            },
+            "driveCreateCommitted": match &self.drive_create_committed {
+                Some((parent, name)) => json!({
+                    "parentId": parent,
+                    "name": name,
+                }),
+                None => Value::Null,
+            },
+            // Drive slice 10: the running uploads' progress (the names and
+            // their percents).
+            "driveUploads": self
+                .drive_uploads
+                .iter()
+                .map(|upload| {
+                    json!({
+                        "name": upload.name,
+                        "percent": upload.percent,
+                    })
+                })
+                .collect::<Vec<_>>(),
+            "driveBarConfirm": match &self.drive_bar_confirm {
+                Some(_) => Value::from(
+                    vec!["Continue", "Cancel"]
+                        .into_iter()
+                        .map(Value::from)
+                        .collect::<Vec<_>>(),
+                ),
+                None => Value::Null,
+            },
+            "driveLabel": self.drive_label(),
+            "driveAncestors": self
+                .drive_ancestors
+                .iter()
+                .map(|crumb| json!({
+                    "id": crumb.id,
+                    "name": crumb.name,
+                    "path": crumb.path,
+                }))
+                .collect::<Vec<_>>(),
+            "driveNextCursor": match &self.drive_next_cursor {
+                Some(cursor) => Value::from(cursor.clone()),
+                None => Value::Null,
+            },
+            // Drive slice 4: the drive search capture — the draft (the
+            // bridge's debounce trigger) and the adopted suggestion hits.
+            "driveSearch": match &self.drive_search {
+                Some(search) => {
+                    let mut json = json!({
+                        "draft": search.draft,
+                        "seq": search.seq,
+                    });
+                    if let Some(cursor) = search.cursor {
+                        json["cursor"] = Value::from(cursor);
+                    }
+                    json["results"] = Value::from(
+                        search
+                            .results
+                            .iter()
+                            .map(|row| {
+                                let mut json = json!({
+                                    "id": row.id,
+                                    "name": row.name,
+                                    "kind": match row.kind {
+                                        DriveKind::Directory => "directory",
+                                        DriveKind::File => "file",
+                                    },
+                                });
+                                if !row.stamp.is_empty() {
+                                    json["trail"] = Value::from(row.stamp.clone());
+                                }
+                                if let Some(status) = row.status {
+                                    json["status"] = Value::from(status.as_str());
+                                }
+                                json
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                    json
+                }
+                None => Value::Null,
+            },
+            "personalUploadsFolderId": match &self.personal_uploads_folder_id {
+                Some(id) => Value::from(id.clone()),
+                None => Value::Null,
+            },
+            "driveSync": match &self.drive_sync {
+                Some(sync) => json!({ "phase": sync.phase }),
+                None => Value::Null,
+            },
+            // Drive slice 1: the shell's screen — the sidebar's Drive
+            // destination opens the drive area; Home and a new session
+            // return to the chat surface. The drive fetch trigger rides
+            // beside it ({path, seq}; null while the area is closed).
+            "screen": if self.share_panel.is_some() {
+                "drive-share"
+            } else if self.move_picker.is_some() {
+                "drive-move"
+            } else if self.drive_file.is_some() {
+                "drive-file"
+            } else if self.drive_screen {
+                "drive"
+            } else if self.project_detail.is_some() {
+                "project-detail"
+            } else if self.projects_screen {
+                "projects"
+            } else {
+                "chat"
+            },
+            "driveNav": match &self.drive_nav {
+                Some(nav) => {
+                    let mut json = json!({ "seq": nav.seq });
+                    if let Some(path) = &nav.path {
+                        json["path"] = Value::from(path.clone());
+                    }
+                    if let Some(id) = &nav.id {
+                        json["id"] = Value::from(id.clone());
+                    }
+                    json
+                }
+                None => Value::Null,
+            },
+            // Drive slice 1: the open file page's file (the tapped row's
+            // own data; null while no file page is open).
+            "driveFile": match &self.drive_file {
+                Some(file) => {
+                    let mut json = json!({
+                        "id": file.id,
+                        "name": file.name,
+                        "kind": match file.kind {
+                            DriveKind::Directory => "directory",
+                            DriveKind::File => "file",
+                        },
+                        "canWrite": file.can_write,
+                    });
+                    if let Some(mime) = &file.mime_type {
+                        json["mimeType"] = Value::from(mime.clone());
+                    }
+                    if let Some(size) = file.size {
+                        json["size"] = Value::from(size);
+                    }
+                    if let Some(at) = &file.updated_at {
+                        json["updatedAt"] = Value::from(at.clone());
+                    }
+                    if !file.stamp.is_empty() {
+                        json["updated"] = Value::from(file.stamp.clone());
+                    }
+                    if let Some(path) = &file.path {
+                        json["path"] = Value::from(path.clone());
+                    }
+                    if let Some(parent) = &file.parent_id {
+                        json["parentId"] = Value::from(parent.clone());
+                    }
+                    if let Some(creator) = &file.creator {
+                        json["creator"] = Value::from(creator.clone());
+                    }
+                    if let Some(service) = &file.source_service {
+                        json["source"] = Value::from(service.clone());
+                    }
+                    if let Some(status) = file.status {
+                        json["status"] = Value::from(status.as_str());
+                    }
+                    json
+                }
+                None => Value::Null,
+            },
+            // Drive slice 1: the file page's painted rows (the fields and
+            // the viewer entry), shared with the tap dispatch so the two
+            // can never drift.
+            "driveFilePage": self
+                .drive_file_page_rows()
+                .into_iter()
+                .map(Value::from)
+                .collect::<Vec<_>>(),
+            // Drive slice 1: the pending full-viewer request (the PDF
+            // lane's producer contract: {fileId, seq} | null; the bridge
+            // dedups on fileId:seq and a failed fetch leaves it
+            // published).
+            "pdfRequest": match &self.pdf_request {
+                Some(request) => json!({
+                    "fileId": request.file_id,
+                    "seq": request.seq,
+                }),
+                None => Value::Null,
+            },
+            // Drive slice 2: the open drive row menu (the file id + the
+            // gated option rects, the harness's click targets).
+            "driveRowMenu": match &self.drive_row_menu {
+                Some(menu) => json!({
+                    "fileId": menu.file_id,
+                    "options": self.drive_menu_options_json(),
+                }),
+                None => Value::Null,
+            },
+            // Drive slice 2: the open rename capture and its one-shot
+            // commit observable (the glue's actions.renameFile trigger).
+            "driveRename": match &self.drive_rename {
+                Some(rename) => json!({
+                    "fileId": rename.file_id,
+                    "draft": rename.draft,
+                }),
+                None => Value::Null,
+            },
+            "driveRenameCommitted": match &self.drive_rename_committed {
+                Some((file_id, name)) => json!({
+                    "fileId": file_id,
+                    "name": name,
+                }),
+                None => Value::Null,
+            },
+            // Drive slice 3: the move picker's live state (the item, the
+            // fetch trigger, its own page's rows/target/trail, the create
+            // capture, the writable roots) and the painted row list the
+            // tap dispatch reads.
+            "driveMove": self.drive_move_json(),
+            "driveMovePage": self
+                .move_picker_rows()
+                .into_iter()
+                .map(Value::from)
+                .collect::<Vec<_>>(),
+            "driveMoveRootMenu": match &self.move_root_menu {
+                Some(_) => json!({
+                    "options": self
+                        .move_root_option_rects()
+                        .into_iter()
+                        .map(|(label, x, y, w, h)| {
+                            json!({"label": label, "x": x, "y": y, "width": w, "height": h})
+                        })
+                        .collect::<Vec<_>>(),
+                }),
+                None => Value::Null,
+            },
             // Projects slice 1: the scanned projects rows (the compact
             // row's name + relative stamp render; the rest publishes for
             // the detail surface).
@@ -1061,6 +3396,85 @@ impl AppInteractions {
                 }),
                 None => Value::Null,
             },
+            "driveMoveCreate": match &self.move_create_committed {
+                Some((parent, name)) => json!({
+                    "parentId": parent,
+                    "name": name,
+                }),
+                None => Value::Null,
+            },
+            // Drive slice 3: the share panel's live state (the file, its
+            // copy link, its read's landing, the invite capture), the
+            // painted row list, and the open row menu.
+            "driveShare": self.share_panel_json(),
+            "driveSharePage": self
+                .share_panel_rows()
+                .into_iter()
+                .map(Value::from)
+                .collect::<Vec<_>>(),
+            // Drive slice 3: the invite capture's one-shot commit (email,
+            // access) — the bridge's addFileCollaborator trigger.
+            "shareInviteCommitted": match &self.share_invite_committed {
+                Some((email, access)) => json!({
+                    "email": email,
+                    "access": access,
+                }),
+                None => Value::Null,
+            },
+            "driveShareRowMenu": match &self.share_panel {
+                Some(panel) if panel.row_menu.is_some() => json!({
+                    "options": panel
+                        .row_menu_options()
+                        .into_iter()
+                        .zip(self.share_row_menu_option_rects())
+                        .map(|(label, (_, x, y, w, h))| {
+                            json!({"label": label, "x": x, "y": y, "width": w, "height": h})
+                        })
+                        .collect::<Vec<_>>(),
+                }),
+                _ => Value::Null,
+            },
+            "pins": self
+                .pins
+                .iter()
+                .map(|s| json!({
+                    "id": s.id,
+                    "title": s.title,
+                    "status": s.status,
+                }))
+                .collect::<Vec<_>>(),
+            // Round 10: the pinned page state — how many pins paint.
+            "pinsShown": self.pins_shown_effective(),
+            // Round 9: the combined painted rows — pins first, then the
+            // past rows — the order the rows paint in; the glue opens
+            // rows[row].id (and dedupes by id, not by index: pins
+            // arriving shift the indexes).
+            "rows": self
+                .pins
+                .iter()
+                .map(|s| json!({"id": s.id, "kind": "pin"}))
+                .chain(self.sessions.iter().map(|s| json!({"id": s.id, "kind": "past"})))
+                .collect::<Vec<_>>(),
+            "modelOptions": self
+                .model_options
+                .as_ref()
+                .map(|rows| rows.iter().map(|(label, _)| label.clone()).collect::<Vec<_>>())
+                .unwrap_or_else(|| {
+                    ["Auto"]
+                        .iter()
+                        .chain(MODEL_OPTIONS.iter())
+                        .map(|o| o.to_string())
+                        .collect()
+                }),
+            "selectedModel": self.selected_model,
+            "shareDialog": share_dialog_json,
+            // Round 8: the active session's kind — the glue routes
+            // submits and stops by it (interactive vs v0 background).
+            "activeSessionKind": self
+                .active_session
+                .as_deref()
+                .and_then(|id| self.sessions.iter().find(|row| row.id == id))
+                .map(|row| row.kind.as_str()),
             // Round 7 (PLT-4026): the minimal row menu + the rename flow.
             "rowMenu": match &self.row_menu {
                 Some(menu) => json!({
@@ -1069,6 +3483,18 @@ impl AppInteractions {
                 }),
                 None => Value::Null,
             },
+            // Round 12: the Add-to-project card — the row menu's
+            // submenu over the adopted writable projects.
+            "projectMenu": match &self.project_menu {
+                Some(menu) => json!({
+                    "sessionId": menu.session_id,
+                    "options": self.project_menu_options_json(),
+                }),
+                None => Value::Null,
+            },
+            // Round 13: the delete confirmation — React's dialog copy,
+            // the choice state, and the tappable rects.
+            "deleteDialog": delete_dialog_json,
             "rename": match &self.rename {
                 Some(rename) => json!({
                     "sessionId": rename.session_id,
@@ -1128,12 +3554,236 @@ impl AppInteractions {
         changed
     }
 
+    /// Store the viewer's personal uploads folder id (the row-menu
+    /// capability rule's own input). Returns whether the stored id
+    /// changed; an empty id means no data and clears.
+    pub fn set_personal_uploads_folder_id(&mut self, id: String) -> bool {
+        let trimmed = id.trim().to_string();
+        if trimmed.is_empty() {
+            return self.personal_uploads_folder_id.take().is_some();
+        }
+        let changed = self.personal_uploads_folder_id.as_deref() != Some(trimmed.as_str());
+        if changed {
+            self.personal_uploads_folder_id = Some(trimmed);
+        }
+        changed
+    }
+
     /// Replace the session list from the v0 `list_agents` envelope
     /// (`{data: [{id, status, title, updatedAt}], nextCursor}`). Returns
     /// the number of rows adopted. The next compose replaces the painted
     /// past-session rows. A malformed envelope adopts nothing and errors.
     pub fn apply_agent_list(&mut self, v0_json: String, now_ms: f64) -> Result<u32, JsValue> {
         self.apply_agent_list_core(&v0_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Replace the drive area's directory page from the bridge's
+    /// `readBrowserDirectory()` output — the React explorer's own read,
+    /// the unwrapped `{target, entries, nextCursor, ancestors, driveSync}`
+    /// page. `now_ms` stamps each row's relative-time display (the
+    /// sessions rows' own rule). Returns the number of rows adopted; an
+    /// empty entries array is a valid page and clears the list. A
+    /// malformed envelope adopts nothing and errors.
+    pub fn apply_drive_directory(
+        &mut self,
+        page_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_drive_directory_core(&page_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Adopt the move picker's writable-project roots (the bridge's
+    /// `getWritableProjects()` output — React's DriveRootBrowser
+    /// dropdown rows). Returns the number of roots adopted; a malformed
+    /// envelope adopts nothing and errors.
+    pub fn apply_move_projects(&mut self, projects_json: String) -> Result<u32, JsValue> {
+        self.apply_move_projects_core(&projects_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Replace the move picker's directory page from the bridge's
+    /// `readBrowserDirectory()` output for the picker's own browse (the
+    /// same unwrapped page shape the list rides). Returns the number of
+    /// rows adopted. A malformed envelope adopts nothing and errors.
+    pub fn apply_move_directory(&mut self, page_json: String, now_ms: f64) -> Result<u32, JsValue> {
+        self.apply_move_directory_core(&page_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// The modifier-aware tap (the multi-select lane): ctrl/meta toggles
+    /// the row in the selection, shift selects the range from the
+    /// last-selected row, and a plain modifier call behaves like a plain
+    /// tap. The glue routes a modifier-holding click here; a modifier
+    /// click never participates in the double-tap detection.
+    pub fn tap_with_modifiers(&mut self, x: f64, y: f64, ctrl: bool, shift: bool) -> TapOutcome {
+        self.tap_dispatch(x, y, false, Some(TapModifiers { ctrl, shift }))
+    }
+
+    /// Replace the drive search's suggestion hits (the bridge's
+    /// `/api/files/search` output — the same fields the drive rows ride,
+    /// plus the breadcrumb trail). Returns the number of hits adopted. A
+    /// malformed envelope adopts nothing and errors.
+    pub fn apply_drive_search_results(
+        &mut self,
+        results_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_drive_search_results_core(&results_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+    /// Begin the drive uploads (the bridge's input change): the carried
+    /// names publish at 0.
+    pub fn begin_drive_uploads(&mut self, names_json: String) -> Result<u32, JsValue> {
+        self.begin_drive_uploads_core(&names_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Set one uploading file's percent (the bridge's part-PUT progress
+    /// events).
+    pub fn set_drive_upload_progress(&mut self, name: String, percent: u32) -> bool {
+        let percent = percent.clamp(0, 100);
+        let changed = self
+            .drive_uploads
+            .iter_mut()
+            .find(|upload| upload.name == name)
+            .is_some_and(|upload| {
+                if upload.percent == percent {
+                    false
+                } else {
+                    upload.percent = percent;
+                    true
+                }
+            });
+        changed
+    }
+
+    /// End the drive uploads (the last completion): the card leaves.
+    pub fn end_drive_uploads(&mut self) -> bool {
+        let had = !self.drive_uploads.is_empty();
+        self.drive_uploads.clear();
+        had
+    }
+
+    /// Move the invite typeahead's keyboard highlight (the glue forwards
+    /// the arrows while the capture owns the input). Positive is down;
+    /// the position clamps at the ends.
+    pub fn move_invite_cursor(&mut self, delta: i64) -> bool {
+        let Some(panel) = self.share_panel.as_mut() else {
+            return false;
+        };
+        if panel.suggestions.is_empty() {
+            return false;
+        }
+        let count = panel.suggestions.len() as i64;
+        let next = match panel.invite_cursor {
+            Some(current) => (current as i64 + delta).clamp(0, count - 1) as usize,
+            None if delta > 0 => 0,
+            None => (count - 1) as usize,
+        };
+        let changed = panel.invite_cursor != Some(next);
+        panel.invite_cursor = Some(next);
+        changed
+    }
+
+    /// Adopt the invite typeahead's matches (the bridge's
+    /// `searchOrganizationPeople()` output). Returns the number of
+    /// matches adopted; a malformed envelope adopts nothing and errors.
+    pub fn apply_invite_suggestions(&mut self, people_json: String) -> Result<u32, JsValue> {
+        self.apply_invite_suggestions_core(&people_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// The modifier-aware tap, for the native test surface.
+    pub fn tap_with_modifiers_native(
+        &mut self,
+        x: f64,
+        y: f64,
+        ctrl: bool,
+        shift: bool,
+    ) -> TapOutcome {
+        self.tap_with_modifiers(x, y, ctrl, shift)
+    }
+
+    /// The search-results parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_drive_search_results_native(
+        &mut self,
+        results_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_drive_search_results_core(results_json, now_ms)
+    }
+
+    /// The search cursor mover, for the native test surface.
+    pub fn move_drive_search_cursor_native(&mut self, delta: i64) -> bool {
+        self.move_drive_search_cursor(delta)
+    }
+
+    /// Cancel the drive search capture, for the native test surface.
+    pub fn cancel_drive_search_native(&mut self) -> TapOutcome {
+        self.cancel_drive_search()
+    }
+
+    /// Move the search suggestions' keyboard highlight (the glue forwards
+    /// the arrows while the capture owns the input). Positive is down;
+    /// ArrowUp from the first CLEARS the highlight (React's prev > 0
+    /// rule) and the position clamps at the end.
+    pub fn move_drive_search_cursor(&mut self, delta: i64) -> bool {
+        let Some(search) = self.drive_search.as_mut() else {
+            return false;
+        };
+        if search.results.is_empty() {
+            return false;
+        }
+        let count = search.results.len() as i64;
+        let next = match (search.cursor, delta) {
+            (Some(current), 1) => (current as i64 + 1).min(count - 1) as usize,
+            (Some(0), -1) => {
+                // ArrowUp from the first: the highlight clears.
+                search.cursor = None;
+                return true;
+            }
+            (Some(current), -1) => (current as i64 - 1).max(0) as usize,
+            (None, 1) => 0,
+            (None, -1) => return false,
+            _ => return false,
+        };
+        let changed = search.cursor != Some(next);
+        search.cursor = Some(next);
+        changed
+    }
+
+    /// Cancel the drive search capture (Escape / blur / the toggle). The
+    /// results clear with it.
+    pub fn cancel_drive_search(&mut self) -> TapOutcome {
+        if self.drive_search.take().is_none() {
+            return self.outcome(0);
+        }
+        self.focus = false;
+        self.last_action = "drive-search-close".to_string();
+        self.outcome(1)
+    }
+
+    /// Adopt the share panel's sharing info (the bridge's
+    /// `getFileSharingInfo()` output). Returns the number of
+    /// collaborators adopted; a malformed envelope adopts nothing and
+    /// errors.
+    pub fn apply_sharing_info(&mut self, info_json: String) -> Result<u32, JsValue> {
+        self.apply_sharing_info_core(&info_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Request the file's full viewer (the PDF lane's producer contract):
+    /// the request publishes as `pdfRequest` {fileId, seq} — seq is the
+    /// state's monotonic counter, deliberately NOT a selection key, so a
+    /// re-tap of the same file after a close retriggers the fetch. The
+    /// request never touches lastAction (the caller keeps its own
+    /// observable) and errors only on a blank file id — a valid request
+    /// never throws. Returns the request's seq.
+    pub fn request_pdf(&mut self, file_id: String) -> Result<u32, JsValue> {
+        self.request_pdf_core(&file_id)
             .map_err(|err| JsValue::from_str(&err))
     }
 
@@ -1179,11 +3829,14 @@ impl AppInteractions {
                         u32::from(changed)
                     }
                     None => {
+                        // The list-watch wire streams INTERACTIVE sessions
+                        // only, so announced rows are interactive chats.
                         self.sessions.push(SessionRow {
                             id: session_id,
                             title: "New session".to_string(),
                             status,
                             subtitle,
+                            kind: SessionKind::Interactive,
                         });
                         1
                     }
@@ -1210,6 +3863,7 @@ impl AppInteractions {
                             title,
                             status: "finished".to_string(),
                             subtitle: String::new(),
+                            kind: SessionKind::Interactive,
                         });
                         1
                     }
@@ -1523,9 +4177,23 @@ impl AppInteractions {
         // captures it.
         let weave_hero = projects_hero_owns;
         let projects_area_owns_rows = projects_list_owns || project_detail_owns;
-        let replace_sessions =
-            !self.projects_screen && !self.sessions.is_empty() && self.spec.name == "desktop";
-        let replace_rows = replace_sessions || projects_area_owns_rows;
+        // Drive slice 1: the drive area owns the compiled row region while
+        // it is open — the sessions rows yield, and the drive list renders
+        // through the same donors (the donors are the compiled rows
+        // themselves). The capture runs for the owning data (the move
+        // picker owns it too — the delete flow's hand-off opens it without
+        // the drive screen).
+        let drive_area_owns_rows =
+            (self.drive_screen || self.move_picker.is_some() || self.share_panel.is_some())
+                && self.spec.name == "desktop";
+        let replace_sessions = !self.drive_screen
+            && !self.projects_screen
+            && !self.sessions.is_empty()
+            && self.spec.name == "desktop";
+        let replace_rows = replace_sessions || projects_area_owns_rows || drive_area_owns_rows;
+        // Round 8: a pinned section re-stacks the sidebar — the compiled
+        // "Past sessions" label is masked and repainted below the pins.
+        let mask_past_label = !self.pins.is_empty() && self.spec.name == "desktop";
         let input_rect = self
             .spec
             .controls
@@ -1616,11 +4284,28 @@ impl AppInteractions {
                 continue;
             }
             // Real rows replace the painted sidebar rows they render
-            // through (the donors are exactly the masked nodes).
-            if replace_sessions
+            // through (the donors are exactly the masked nodes) — the
+            // sessions rows normally, the drive rows while the drive
+            // screen owns the region. The drive screen also weaves the
+            // region's label (the sessions label yields with its rows).
+            if replace_rows
                 && session_donors
                     .as_ref()
                     .is_some_and(|donors| donors.is_donor(node))
+            {
+                continue;
+            }
+            if drive_area_owns_rows
+                && session_donors
+                    .as_ref()
+                    .is_some_and(|donors| same_node(node, &donors.label))
+            {
+                continue;
+            }
+            // Round 8: the pinned section moves the label down — mask the
+            // compiled "Past sessions" text so it paints exactly once.
+            if mask_past_label
+                && matches!(node, SceneNode::Text { text, .. } if text == PAST_SESSIONS_LABEL)
             {
                 continue;
             }
@@ -1672,8 +4357,9 @@ impl AppInteractions {
             thread: Vec::new(),
             menu: None,
             selection: Vec::new(),
-            search_open: false,
-            search: None,
+            search_dialog: None,
+            search_now_ms: f64::NAN,
+            search_midnight_ms: 0.0,
             collapsed: false,
             chip_label: None,
             last_action: String::new(),
@@ -1700,6 +4386,50 @@ impl AppInteractions {
             projects_search: String::new(),
             projects_search_focus: false,
             region_label_donor: None,
+            drive_target: None,
+            drive_rows: Vec::new(),
+            drive_ancestors: Vec::new(),
+            drive_next_cursor: None,
+            drive_sync: None,
+            drive_integrations: Vec::new(),
+            drive_file: None,
+            drive_screen: false,
+            drive_nav: None,
+            drive_seq: 0,
+            personal_uploads_folder_id: None,
+            drive_row_menu: None,
+            drive_rename: None,
+            drive_rename_committed: None,
+            move_picker: None,
+            move_projects: Vec::new(),
+            move_root_menu: None,
+            move_create_committed: None,
+            move_seq: 0,
+            drive_search: None,
+            drive_selected: Vec::new(),
+            drive_last_selected_index: None,
+            drive_bar_menu: None,
+            drive_bar_confirm: None,
+            drive_header_menu: None,
+            drive_create_draft: None,
+            drive_create_committed: None,
+            drive_uploads: Vec::new(),
+            share_panel: None,
+            share_seq: 0,
+            share_invite_committed: None,
+            pdf_request: None,
+            pdf_seq: 0,
+            pins: Vec::new(),
+            pins_shown: PINS_PAGE_SIZE,
+            footer_more_rect: None,
+            footer_less_rect: None,
+            writable_projects: Vec::new(),
+            project_menu: None,
+            delete_dialog: None,
+            model_options: None,
+            selected_model: "auto".to_string(),
+            share_dialog: None,
+            self_serve: false,
         }
     }
 }
@@ -1721,6 +4451,83 @@ impl AppInteractions {
     /// error-path tests.
     pub fn apply_agent_list_native(&mut self, v0_json: &str, now_ms: f64) -> Result<u32, String> {
         self.apply_agent_list_core(v0_json, now_ms)
+    }
+
+    /// The drive directory page parse with plain error text, for the
+    /// native error-path tests.
+    pub fn apply_drive_directory_native(
+        &mut self,
+        page_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_drive_directory_core(page_json, now_ms)
+    }
+
+    /// The pdf request with plain error text, for the native error-path
+    /// tests.
+    pub fn request_pdf_native(&mut self, file_id: &str) -> Result<u32, String> {
+        self.request_pdf_core(file_id)
+    }
+
+    /// The uploads-begin with plain error text, for the native test
+    /// surface.
+    pub fn begin_drive_uploads_native(&mut self, names_json: &str) -> Result<u32, String> {
+        self.begin_drive_uploads_core(names_json)
+    }
+
+    /// The progress setter, for the native test surface.
+    pub fn set_drive_upload_progress_native(&mut self, name: &str, percent: u32) -> bool {
+        self.set_drive_upload_progress(name.to_string(), percent)
+    }
+
+    /// The cursor mover, for the native test surface.
+    pub fn move_invite_cursor_native(&mut self, delta: i64) -> bool {
+        self.move_invite_cursor(delta)
+    }
+
+    /// The typeahead parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_invite_suggestions_native(&mut self, people_json: &str) -> Result<u32, String> {
+        self.apply_invite_suggestions_core(people_json)
+    }
+
+    /// The sharing-info parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_sharing_info_native(&mut self, info_json: &str) -> Result<u32, String> {
+        self.apply_sharing_info_core(info_json)
+    }
+
+    /// The session-move hand-off with plain error text, for the native
+    /// error-path tests.
+    pub fn begin_session_move_native(&mut self, session_id: &str) -> Result<u32, String> {
+        self.begin_session_move_core(session_id)
+    }
+
+    /// The uploads fill with plain error text, for the native error-path
+    /// tests.
+    pub fn fill_move_session_uploads_native(&mut self, uploads_json: &str) -> Result<u32, String> {
+        self.fill_move_session_uploads_core(uploads_json)
+    }
+
+    /// The writable-projects parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_move_projects_native(&mut self, projects_json: &str) -> Result<u32, String> {
+        self.apply_move_projects_core(projects_json)
+    }
+
+    /// The move picker's page parse with plain error text, for the
+    /// native error-path tests.
+    pub fn apply_move_directory_native(
+        &mut self,
+        page_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_move_directory_core(page_json, now_ms)
+    }
+
+    /// The personal-uploads id setter for the native test surface.
+    pub fn set_personal_uploads_folder_id_native(&mut self, id: &str) -> bool {
+        self.set_personal_uploads_folder_id(id.to_string())
     }
 
     /// The conversation envelope parse with plain error text.
@@ -1771,6 +4578,12 @@ impl AppInteractions {
         if let Some(row) = self.sessions.iter_mut().find(|row| row.id == session_id) {
             row.title = title.to_string();
         }
+        // Round 16: a pinned row paints the session's LIVE title (React's
+        // pinned rows read the chat history's live title) — the same
+        // update reaches the pin row the moment it lands.
+        if let Some(pin) = self.pins.iter_mut().find(|pin| pin.id == session_id) {
+            pin.title = title.to_string();
+        }
     }
 
     // ── Round 7 internals: the row menu + the inline rename ──────────────
@@ -1783,14 +4596,128 @@ impl AppInteractions {
             .iter()
             .enumerate()
             .find(|(_, c)| matches!(c.kind, Kind::Rows(_)))?;
-        if self.control_active(index) && !self.sessions.is_empty() {
+        // The drive screen owns the region while it is open — its rows
+        // answer taps too (the breadcrumb trail's rows included).
+        let region_has_rows = if self.drive_screen {
+            !self.drive_rows.is_empty() || !self.drive_ancestors.is_empty()
+        } else {
+            !self.sessions.is_empty()
+        };
+        if self.control_active(index) && region_has_rows {
             Some(control)
         } else {
             None
         }
     }
 
-    /// The row index under a point, when a rendered row is there.
+    /// The painted rows' grid when the compiled donors are present: the
+    /// first painted row's y and the row pitch. The rows control's static
+    /// grid sits one label-band above the compiled paint (control y 333,
+    /// first painted title y 372 on the mapped desktop frame) — the taps
+    /// follow the paint, not the stale control grid.
+    fn painted_rows_grid(&self) -> Option<(f64, f64)> {
+        let donors = self.session_donors.as_ref()?;
+        Some((donors.first_title_y, donors.pitch))
+    }
+
+    /// How many past rows the compose paints with the current pins
+    /// (the pinned section takes a header, its shown pin rows, and any
+    /// pagination footer bands from the compiled region's capacity).
+    fn painted_past_count(&self) -> Option<usize> {
+        let donors = self.session_donors.as_ref()?;
+        let taken = self.pinned_bands();
+        let capacity = donors.capacity.saturating_sub(taken).max(1);
+        Some(self.sessions.len().min(capacity))
+    }
+
+    /// The bands the pinned section takes ahead of the past rows: the
+    /// shown pin rows, the section header, and any pagination footer
+    /// bands. Zero when no pins paint.
+    fn pinned_bands(&self) -> usize {
+        if self.pins.is_empty() {
+            return 0;
+        }
+        self.pins_shown_effective() + 1 + self.pins_footer_bands()
+    }
+
+    /// How many pins the pinned section paints (the page state, clamped
+    /// to the pins that exist).
+    fn pins_shown_effective(&self) -> usize {
+        self.pins_shown.min(self.pins.len())
+    }
+
+    /// The pagination footer's bands: React paints ONE row (Show more
+    /// stretching from the left, Show less right after it; a lone label
+    /// takes the whole row), so the footer takes one band whenever
+    /// either label applies — nothing when neither does.
+    fn pins_footer_bands(&self) -> usize {
+        if self.pins.is_empty() {
+            return 0;
+        }
+        let shown = self.pins_shown_effective();
+        let can_show_more = self.pins.len() > shown;
+        let can_show_less = shown > PINS_PAGE_SIZE;
+        (can_show_more || can_show_less) as usize
+    }
+
+    /// The footer action under a point, when a footer label painted
+    /// there: Some(0) shows more, Some(1) shows less. The zones are the
+    /// rects the last compose captured — the paint owns the geometry.
+    fn pins_footer_action_at(&self, x: f64, y: f64) -> Option<u8> {
+        let hit = |rect: &(f64, f64, f64, f64)| {
+            let (rx, ry, rw, rh) = *rect;
+            x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+        };
+        if self.footer_more_rect.as_ref().is_some_and(hit) {
+            return Some(0);
+        }
+        if self.footer_less_rect.as_ref().is_some_and(hit) {
+            return Some(1);
+        }
+        None
+    }
+
+    /// The painted y of combined row `index` (the combined rows list:
+    /// every pin in recency order, then the past rows). A pin row
+    /// paints only while its page shows it; a past row paints below the
+    /// pinned section's bands. Without pins the past rows start
+    /// directly at the origin (the compiled label sits above it).
+    fn painted_row_y(&self, index: usize) -> Option<f64> {
+        let (origin, pitch) = self.painted_rows_grid()?;
+        let pins_total = self.pins.len();
+        if index < pins_total {
+            let shown = self.pins_shown_effective();
+            return (index < shown).then_some(origin + index as f64 * pitch);
+        }
+        let past = index.checked_sub(pins_total)?;
+        let label_band = if pins_total == 0 { 0 } else { 1 };
+        Some(
+            origin
+                + (self.pins_shown_effective() + self.pins_footer_bands() + label_band + past)
+                    as f64
+                    * pitch,
+        )
+    }
+
+    /// The session id of combined painted row `index` (pins first, then
+    /// the past rows).
+    fn combined_row_id(&self, index: usize) -> Option<String> {
+        if index < self.pins.len() {
+            return Some(self.pins[index].id.clone());
+        }
+        self.sessions
+            .get(index.checked_sub(self.pins.len())?)
+            .map(|row| row.id.clone())
+    }
+
+    /// The combined painted row index under a point, when a rendered row
+    /// is there — the index into the combined rows list (every pin in
+    /// recency order, then the past rows): pin rows first (their painted
+    /// bands), then the pagination footer bands and the repainted
+    /// "Past sessions" label band (neither is a row), then the past
+    /// rows. With no compiled donors (a harness that never composed)
+    /// the rows control's own grid stays the mapping — the pre-round-9
+    /// behavior.
     fn row_index_at(&self, x: f64, y: f64) -> Option<usize> {
         // Projects slice 1: the region's truth follows its owner — while
         // the projects screen is open the compiled region answers project
@@ -1806,19 +4733,42 @@ impl AppInteractions {
             Kind::Rows(pitch) => pitch,
             _ => return None,
         };
-        let index = ((y - control.y) / pitch).floor() as usize;
-        if index < self.sessions.len() {
-            Some(index)
-        } else {
-            None
+        let Some((origin, painted_pitch)) = self.painted_rows_grid() else {
+            let index = ((y - control.y) / pitch).floor() as usize;
+            // The fallback grid indexes the past rows; the combined rows
+            // list puts every pin ahead of them, so the combined index
+            // carries the pin offset (combined_row_id reads this space).
+            return (index < self.sessions.len()).then_some(self.pins.len() + index);
+        };
+        let y_rel = y - origin;
+        if y_rel < 0.0 {
+            return None;
         }
+        let slot = (y_rel / painted_pitch).floor() as usize;
+        let pins_total = self.pins.len();
+        if pins_total == 0 {
+            // The painted rows start directly at the origin: every slot
+            // is a past row.
+            let painted_past = self.painted_past_count()?;
+            return (slot < painted_past).then_some(slot);
+        }
+        let shown = self.pins_shown_effective();
+        if slot < shown {
+            return Some(slot);
+        }
+        // The footer bands and the repainted "Past sessions" label band
+        // are not rows.
+        let first_past_slot = shown + self.pins_footer_bands() + 1;
+        let past = slot.checked_sub(first_past_slot)?;
+        let painted_past = self.painted_past_count()?;
+        (past < painted_past).then_some(pins_total + past)
     }
 
     /// The row menu's card rect, anchored at the press point and clamped
     /// inside the frame (and inside the sidebar's width band on desktop).
     fn row_menu_box(&self) -> (f64, f64, f64, f64) {
         let width = 140.0;
-        let height = ROW_MENU_OPTIONS.len() as f64 * MENU_ROW_HEIGHT + 12.0;
+        let height = self.row_menu_options().len() as f64 * MENU_ROW_HEIGHT + 12.0;
         let Some(menu) = &self.row_menu else {
             return (0.0, 0.0, width, height);
         };
@@ -1836,15 +4786,36 @@ impl AppInteractions {
         (x, y, width, height)
     }
 
+    /// Round 12: the row menu's options — React's owner menu, in React's
+    /// order: the pin toggle leads, then Share, Rename, Add to project,
+    /// Delete.
+    fn row_menu_options(&self) -> Vec<String> {
+        let mut options: Vec<String> = Vec::new();
+        if let Some(menu) = &self.row_menu {
+            let pinned = self.pins.iter().any(|pin| pin.id == menu.session_id);
+            options.push(if pinned {
+                "Unpin".to_string()
+            } else {
+                "Pin".to_string()
+            });
+        }
+        options.extend(
+            ROW_MENU_BASE_OPTIONS
+                .iter()
+                .map(|option| option.to_string()),
+        );
+        options
+    }
+
     /// The row menu's option rects (frame coordinates).
     fn row_menu_option_rects(&self) -> Vec<(String, f64, f64, f64, f64)> {
         let (bx, by, bw, _) = self.row_menu_box();
-        ROW_MENU_OPTIONS
-            .iter()
+        self.row_menu_options()
+            .into_iter()
             .enumerate()
             .map(|(i, option)| {
                 (
-                    option.to_string(),
+                    option,
                     bx,
                     by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
                     bw,
@@ -1861,6 +4832,321 @@ impl AppInteractions {
             .map(|(label, _, _, _, _)| label)
     }
 
+    // ── Round 14 internals: the share dialog + the search results panel ──
+
+    /// React's modal rect: max-w-lg (512px), centered in the frame. The
+    /// height grows with the owner block and the private-files notice
+    /// (round 15), exactly the sections React stacks.
+    fn share_dialog_box(&self) -> (f64, f64, f64, f64) {
+        let width = 512.0;
+        let height = match self.share_dialog.as_ref().map(|d| d.view) {
+            Some(ShareView::Files) => self.share_files_height(),
+            _ => self.share_main_height(),
+        };
+        let x = ((self.spec.width - width) / 2.0).max(8.0);
+        let y = ((self.spec.height - height) / 2.0).max(8.0);
+        (x, y, width, height)
+    }
+
+    /// The main view's height: the base (framing + select + footer)
+    /// grows by the owner block and the private-files notice.
+    fn share_main_height(&self) -> f64 {
+        let owner = self
+            .share_dialog
+            .as_ref()
+            .map(|d| !d.owner_name.is_empty() || !d.owner_email.is_empty())
+            .unwrap_or(false);
+        let notice = self.share_notice_shown();
+        let mut height = 250.0;
+        if owner {
+            height += 74.0;
+        }
+        if notice {
+            height += 78.0;
+        }
+        height
+    }
+
+    /// The files view's height: the header, the sections' rows, and the
+    /// share-all button when more than one private file exists.
+    fn share_files_height(&self) -> f64 {
+        let Some(Some(visibility)) = self.share_dialog.as_ref().map(|d| d.visibility.clone())
+        else {
+            return 250.0;
+        };
+        let mut height = 110.0; // back + title + description
+        if !visibility.private.is_empty() || !visibility.shared.is_empty() {
+            height += 24.0; // the "Your uploaded files" label
+            height += (visibility.private.len() + visibility.shared.len()) as f64 * 40.0;
+        }
+        if !visibility.external.is_empty() {
+            height += 24.0 + visibility.external.len() as f64 * 40.0;
+        }
+        if visibility.private.len() > 1 {
+            height += 48.0; // the Share-all button
+        }
+        height + 20.0
+    }
+
+    /// Whether the private-files notice paints: React's
+    /// SessionFileAccessNotice — a non-PRIVATE preset with private
+    /// uploads loaded.
+    fn share_notice_shown(&self) -> bool {
+        self.share_dialog
+            .as_ref()
+            .map(|dialog| {
+                dialog.preset != "PRIVATE"
+                    && dialog
+                        .visibility
+                        .as_ref()
+                        .map(|visibility| !visibility.private.is_empty())
+                        .unwrap_or(false)
+            })
+            .unwrap_or(false)
+    }
+
+    /// The General access select's trigger row (the current choice),
+    /// below the owner block when one paints.
+    fn share_dialog_trigger_rect(&self) -> Rect {
+        let (dx, dy, dw, _) = self.share_dialog_box();
+        let owner = self
+            .share_dialog
+            .as_ref()
+            .map(|d| !d.owner_name.is_empty() || !d.owner_email.is_empty())
+            .unwrap_or(false);
+        let y = if owner { dy + 168.0 } else { dy + 106.0 };
+        (dx + 24.0, y, dw - 48.0, 68.0)
+    }
+
+    /// The private-files notice's rect (the banner), below the trigger.
+    fn share_notice_rect(&self) -> Rect {
+        let (_, _, tx, _) = self.share_dialog_trigger_rect();
+        let (_, ty, _, th) = self.share_dialog_trigger_rect();
+        let _ = tx;
+        let (dx, _, dw, _) = self.share_dialog_box();
+        (dx + 24.0, ty + th + 12.0, dw - 48.0, 64.0)
+    }
+
+    /// The notice's Review files button rect (right side of the banner).
+    fn share_review_rect(&self) -> Rect {
+        let (nx, ny, nw, nh) = self.share_notice_rect();
+        (nx + nw - 96.0 - 12.0, ny + (nh - 28.0) / 2.0, 96.0, 28.0)
+    }
+
+    /// The select's floating choice rows — React's SelectContent, one
+    /// row per choice below the trigger.
+    fn share_choice_rects(&self) -> Vec<(ShareChoice, Rect)> {
+        let (tx, ty, tw, _) = self.share_dialog_trigger_rect();
+        self.share_choices()
+            .into_iter()
+            .enumerate()
+            .map(|(i, choice)| (choice, (tx, ty + 68.0 + 4.0 + i as f64 * 56.0, tw, 56.0)))
+            .collect()
+    }
+
+    fn share_choice_at(&self, x: f64, y: f64) -> Option<(ShareChoice, Rect)> {
+        self.share_choice_rects()
+            .into_iter()
+            .find(|(_, (rx, ry, rw, rh))| x >= *rx && x <= rx + rw && y >= *ry && y <= ry + rh)
+    }
+
+    /// The files view's back button rect.
+    fn share_files_back_rect(&self) -> Rect {
+        let (dx, dy, _, _) = self.share_dialog_box();
+        (dx + 24.0, dy + 18.0, 64.0, 28.0)
+    }
+
+    /// The files view's rows with their action rects: uploads first
+    /// (private rows carry the Share action, shared rows the disabled
+    /// Shared), then the external rows (no action).
+    fn share_files_rows(&self) -> Vec<(ShareFile, &'static str, Rect, Option<Rect>)> {
+        let Some(visibility) = self
+            .share_dialog
+            .as_ref()
+            .and_then(|dialog| dialog.visibility.clone())
+        else {
+            return Vec::new();
+        };
+        let (box_x, _, box_w, _) = self.share_dialog_box();
+        let mut y = {
+            let (_, dy, _, _) = self.share_dialog_box();
+            let mut y = dy + 78.0;
+            if !(visibility.private.is_empty() && visibility.shared.is_empty()) {
+                y += 24.0; // the "Your uploaded files" label
+            }
+            y
+        };
+        let mut rows = Vec::new();
+        for file in visibility.private.iter() {
+            rows.push((
+                file.clone(),
+                "private",
+                (box_x + 24.0, y, box_w - 48.0, 40.0),
+                Some((box_x + box_w - 24.0 - 76.0 - 12.0, y + 6.0, 76.0, 28.0)),
+            ));
+            y += 40.0;
+        }
+        for file in visibility.shared.iter() {
+            rows.push((
+                file.clone(),
+                "shared",
+                (box_x + 24.0, y, box_w - 48.0, 40.0),
+                Some((box_x + box_w - 24.0 - 84.0 - 12.0, y + 6.0, 84.0, 28.0)),
+            ));
+            y += 40.0;
+        }
+        for file in visibility.external.iter() {
+            rows.push((
+                file.clone(),
+                "external",
+                (box_x + 24.0, y, box_w - 48.0, 40.0),
+                None,
+            ));
+            y += 40.0;
+        }
+        rows
+    }
+
+    /// Whether the files view's Share-all button paints: React's >1
+    /// private-file gate.
+    fn share_files_share_all_shown(&self) -> bool {
+        self.share_dialog
+            .as_ref()
+            .and_then(|dialog| dialog.visibility.as_ref())
+            .map(|visibility| visibility.private.len() > 1)
+            .unwrap_or(false)
+    }
+
+    /// The files view's Share-all button rect (more than one private
+    /// file); below the rows.
+    fn share_all_rect(&self) -> Rect {
+        let (box_x, _, box_w, _) = self.share_dialog_box();
+        let last_y = self
+            .share_files_rows()
+            .last()
+            .map(|(_, _, (_, ry, _, rh), _)| ry + rh)
+            .unwrap_or(0.0);
+        (box_x + 24.0, last_y + 8.0, box_w - 48.0, 36.0)
+    }
+
+    fn share_footer_rects(&self) -> (Rect, Rect) {
+        let (dx, _, dw, _) = self.share_dialog_box();
+        let (_, _, _, trigger_bottom) = self.share_dialog_trigger_rect();
+        let footer_y = if self.share_notice_shown() {
+            let (_, _, _, notice_bottom) = self.share_notice_rect();
+            notice_bottom + 12.0
+        } else {
+            trigger_bottom + 16.0
+        };
+        (
+            (dx + 24.0, footer_y, 110.0, 36.0),
+            (dx + dw - 24.0 - 80.0, footer_y, 80.0, 36.0),
+        )
+    }
+
+    /// The search dialog's rect — React's max-w-xl (576px) command
+    /// palette, centered in the frame. The height follows the content:
+    /// the input row, New chat, the results (sixteen-row paint cap), or
+    /// the loading/empty band.
+    fn search_dialog_box(&self) -> (f64, f64, f64, f64) {
+        let width = 576.0;
+        let Some(dialog) = &self.search_dialog else {
+            return (0.0, 0.0, width, 68.0);
+        };
+        let bands: f64 = self
+            .search_dialog_layout()
+            .iter()
+            .map(|item| match item {
+                SearchLayoutItem::Label(_) => 28.0,
+                SearchLayoutItem::Row(_) => 36.0,
+            })
+            .sum();
+        let band = if dialog.results.is_empty() { 48.0 } else { 0.0 };
+        let height = 12.0 + 48.0 + 8.0 + 36.0 + bands + band + 12.0;
+        let x = ((self.spec.width - width) / 2.0).max(8.0);
+        let y = ((self.spec.height - height) / 2.0).max(8.0);
+        (x, y, width, height)
+    }
+
+    /// The dialog's input row (the command input, autofocus).
+    fn search_dialog_input_rect(&self) -> (f64, f64, f64, f64) {
+        let (dx, dy, dw, _) = self.search_dialog_box();
+        (dx + 12.0, dy + 12.0, dw - 24.0, 48.0)
+    }
+
+    /// The leading New chat row's rect.
+    fn search_new_chat_rect(&self) -> (f64, f64, f64, f64) {
+        let (dx, _, dw, _) = self.search_dialog_box();
+        let (_, iy, _, ih) = self.search_dialog_input_rect();
+        (dx + 12.0, iy + ih + 8.0, dw - 24.0, 36.0)
+    }
+
+    fn search_new_chat_hit(&self, x: f64, y: f64) -> bool {
+        if self.search_dialog.is_none() {
+            return false;
+        }
+        let (rx, ry, rw, rh) = self.search_new_chat_rect();
+        x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+    }
+
+    /// The dialog body's bands (round 18): a group label or a result
+    /// row, in paint order — the paint owns the geometry, the taps
+    /// follow it.
+    fn search_dialog_layout(&self) -> Vec<SearchLayoutItem> {
+        let Some(dialog) = &self.search_dialog else {
+            return Vec::new();
+        };
+        let mut items = Vec::new();
+        let mut previous_bucket = "";
+        for (index, row) in dialog.results.iter().enumerate() {
+            let bucket = self.search_bucket_of(row.updated_ms);
+            if !bucket.is_empty() && bucket != previous_bucket {
+                items.push(SearchLayoutItem::Label(bucket));
+                previous_bucket = bucket;
+            }
+            items.push(SearchLayoutItem::Row(index));
+        }
+        items
+    }
+
+    /// The adopted results' painted rows (inside the dialog, below New
+    /// chat; the group labels take their own bands between them).
+    fn search_result_rects(&self) -> Vec<(f64, f64, f64, f64)> {
+        let Some(dialog) = &self.search_dialog else {
+            return Vec::new();
+        };
+        if dialog.results.is_empty() {
+            return Vec::new();
+        }
+        let (dx, _, dw, _) = self.search_dialog_box();
+        let (_, ny, _, nh) = self.search_new_chat_rect();
+        let mut y = ny + nh;
+        let mut rects = Vec::new();
+        for item in self.search_dialog_layout() {
+            match item {
+                SearchLayoutItem::Label(_) => y += 28.0,
+                SearchLayoutItem::Row(_) => {
+                    rects.push((dx + 12.0, y, dw - 24.0, 36.0));
+                    y += 36.0;
+                }
+            }
+        }
+        rects
+    }
+
+    fn search_result_at(&self, x: f64, y: f64) -> Option<usize> {
+        self.search_result_rects()
+            .iter()
+            .position(|(rx, ry, rw, rh)| x >= *rx && x <= rx + rw && y >= *ry && y <= ry + rh)
+    }
+
+    /// Close the search dialog and drop its results (every dismissal
+    /// path); a fresh open starts empty (React resets the query on
+    /// open).
+    fn close_search(&mut self) {
+        self.search_dialog = None;
+    }
+
     /// The row menu options with rects, for ui_state (harness clicks).
     fn row_menu_options_json(&self) -> Vec<Value> {
         self.row_menu_option_rects()
@@ -1869,10 +5155,141 @@ impl AppInteractions {
             .collect()
     }
 
+    /// The Add-to-project card's rect — the row menu's card idiom,
+    /// anchored where the menu was, clamped in frame (and inside the
+    /// sidebar's width band on desktop).
+    fn project_menu_box(&self) -> (f64, f64, f64, f64) {
+        let width = 180.0;
+        let height = self
+            .project_menu
+            .as_ref()
+            .map(|menu| menu.options.len() as f64 * MENU_ROW_HEIGHT + 12.0)
+            .unwrap_or(64.0);
+        let sidebar = self.spec.sidebar_width;
+        let max_x = if sidebar > 0.0 {
+            (sidebar - width - 8.0).max(8.0)
+        } else {
+            (self.spec.width - width - 8.0).max(8.0)
+        };
+        let Some(menu) = &self.project_menu else {
+            return (0.0, 0.0, width, height);
+        };
+        let x = menu.anchor.0.clamp(8.0, max_x);
+        let y = menu
+            .anchor
+            .1
+            .clamp(8.0, (self.spec.height - height - 8.0).max(8.0));
+        (x, y, width, height)
+    }
+
+    /// The card's option rows with their rects (frame coordinates).
+    fn project_menu_option_rects(&self) -> Vec<(ProjectOption, f64, f64, f64, f64)> {
+        let (bx, by, bw, _) = self.project_menu_box();
+        let options = self
+            .project_menu
+            .as_ref()
+            .map(|menu| menu.options.clone())
+            .unwrap_or_default();
+        options
+            .into_iter()
+            .enumerate()
+            .map(|(i, option)| {
+                (
+                    option,
+                    bx,
+                    by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    bw,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
+    }
+
+    fn project_menu_option_at(&self, x: f64, y: f64) -> Option<ProjectOption> {
+        self.project_menu_option_rects()
+            .into_iter()
+            .find(|(_, ox, oy, ow, oh)| x >= *ox && x <= ox + ow && y >= *oy && y <= oy + oh)
+            .map(|(option, _, _, _, _)| option)
+    }
+
+    /// The card's options with rects, for ui_state (harness clicks).
+    fn project_menu_options_json(&self) -> Vec<Value> {
+        self.project_menu_option_rects()
+            .into_iter()
+            .map(|(option, x, y, w, h)| {
+                json!({
+                    "id": option.id,
+                    "name": option.name,
+                    "current": option.current,
+                    "disabled": option.disabled,
+                    "x": x,
+                    "y": y,
+                    "width": w,
+                    "height": h,
+                })
+            })
+            .collect()
+    }
+
+    /// The delete dialog's card rect — React's centered modal: a fixed
+    /// size card centered in the frame (the compiled paint has no modal
+    /// donor; the card is built from React's UI, the house pattern).
+    fn delete_dialog_box(&self) -> (f64, f64, f64, f64) {
+        let (width, height) = (320.0, 252.0);
+        let x = ((self.spec.width - width) / 2.0).max(8.0);
+        let y = ((self.spec.height - height) / 2.0).max(8.0);
+        (x, y, width, height)
+    }
+
+    /// The dialog's internal layout: the two choice rows and the two
+    /// footer buttons, as rects in frame coordinates.
+    fn delete_dialog_choice_rects(&self) -> Vec<(DeleteChoice, f64, f64, f64, f64)> {
+        let (dx, dy, dw, _) = self.delete_dialog_box();
+        let row_w = dw - 2.0 * 20.0;
+        vec![
+            (DeleteChoice::Move, dx + 20.0, dy + 74.0, row_w, 52.0),
+            (DeleteChoice::Delete, dx + 20.0, dy + 134.0, row_w, 52.0),
+        ]
+    }
+
+    fn delete_dialog_button_rects(&self) -> (Rect, Rect) {
+        let (dx, dy, dw, _) = self.delete_dialog_box();
+        // Right-aligned footer: Continue at the edge, Cancel to its left.
+        let confirm = (dx + dw - 20.0 - 96.0, dy + 200.0, 96.0, 32.0);
+        let cancel = (dx + dw - 20.0 - 96.0 - 8.0 - 76.0, dy + 200.0, 76.0, 32.0);
+        (cancel, confirm)
+    }
+
+    /// The dialog action under a point: a choice row selects it; the
+    /// footer buttons confirm or cancel.
+    fn delete_dialog_action_at(&self, x: f64, y: f64) -> Option<DeleteDialogAction> {
+        for (choice, rx, ry, rw, rh) in self.delete_dialog_choice_rects() {
+            if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
+                return Some(DeleteDialogAction::Choice(choice));
+            }
+        }
+        let (cancel, confirm) = self.delete_dialog_button_rects();
+        if Self::rect_contains(confirm, x, y) {
+            return Some(DeleteDialogAction::Continue);
+        }
+        if Self::rect_contains(cancel, x, y) {
+            return Some(DeleteDialogAction::Cancel);
+        }
+        None
+    }
+
+    fn rect_contains(rect: (f64, f64, f64, f64), x: f64, y: f64) -> bool {
+        let (rx, ry, rw, rh) = rect;
+        x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+    }
+
     /// Execute one row menu option: Rename opens the inline edit seeded
     /// with the row's current title; Delete emits the delete intent (the
     /// row stays until the authoritative refetch repaints — a failed
-    /// delete must not vanish it).
+    /// delete must not vanish it); Share emits the share intent (the
+    /// glue fetches the sharing state and opens the share card); Pin /
+    /// Unpin emit the pin intent (the glue calls the pin actions and
+    /// refreshes the pinned section).
     fn execute_row_menu_option(&mut self, option: &str) {
         let Some(menu) = self.row_menu.take() else {
             return;
@@ -1885,6 +5302,14 @@ impl AppInteractions {
                     .iter()
                     .find(|row| row.id == id)
                     .map(|row| row.title.clone())
+                    .or_else(|| {
+                        // Round 9: a pinned session that is not in the
+                        // loaded past list still renames from its pin row.
+                        self.pins
+                            .iter()
+                            .find(|row| row.id == id)
+                            .map(|row| row.title.clone())
+                    })
                     .unwrap_or_default();
                 self.rename = Some(RenameEdit {
                     session_id: id.clone(),
@@ -1897,6 +5322,23 @@ impl AppInteractions {
             "Delete" => {
                 self.last_action = format!("row-menu-select:{id}:Delete");
             }
+            "Share" => {
+                self.last_action = format!("row-menu-select:{id}:Share");
+            }
+            "Add to project" => {
+                // Round 12: the row menu closes into the project card —
+                // the adopted writable projects (or React's disabled
+                // placeholder when none).
+                self.project_menu = Some(ProjectMenu {
+                    session_id: id.clone(),
+                    options: self.project_menu_options(),
+                    anchor: menu.anchor,
+                });
+                self.last_action = format!("row-menu-select:{id}:Add to project");
+            }
+            "Pin" | "Unpin" => {
+                self.last_action = format!("row-menu-select:{id}:{option}");
+            }
             _ => {
                 self.last_action = "row-menu-close".to_string();
             }
@@ -1904,13 +5346,49 @@ impl AppInteractions {
     }
 
     /// The rect of the row being renamed (the edit card's slot), from the
-    /// compiled donors when present, else the control geometry.
+    /// compiled donors when present, else the control geometry. A pinned
+    /// session renames on its pin row when it is not in the past list.
     fn rename_row_rect(&self) -> Option<(f64, f64, f64, f64)> {
         let rename = self.rename.as_ref()?;
-        let index = self
+        let past = self
             .sessions
             .iter()
-            .position(|row| row.id == rename.session_id)?;
+            .position(|row| row.id == rename.session_id);
+        let pin = self.pins.iter().position(|row| row.id == rename.session_id);
+        let (index, is_pin) = match (past, pin) {
+            (Some(index), _) => (index, false),
+            (None, Some(index)) => (index, true),
+            (None, None) => return None,
+        };
+        if let Some(donors) = &self.session_donors {
+            let y = if is_pin {
+                donors.first_title_y + index as f64 * donors.pitch
+            } else {
+                self.painted_row_y(self.pins.len() + index)?
+            };
+            let width = (donors.dot_center.0 - 26.0).max(40.0);
+            let title_x = match &donors.title {
+                SceneNode::Text { x, .. } => *x,
+                _ => 18.0,
+            };
+            return Some((title_x, y - 5.0, width, 28.0));
+        }
+        let control = self.rows_control()?;
+        let pitch = match control.kind {
+            Kind::Rows(pitch) => pitch,
+            _ => 29.0,
+        };
+        Some((18.0, control.y + index as f64 * pitch - 5.0, 200.0, 28.0))
+    }
+
+    /// The rect of the drive row being renamed (the edit card's slot),
+    /// from the compiled donors when present, else the control geometry.
+    fn drive_rename_row_rect(&self) -> Option<(f64, f64, f64, f64)> {
+        let rename = self.drive_rename.as_ref()?;
+        let index = self
+            .drive_rows
+            .iter()
+            .position(|row| row.id == rename.file_id)?;
         if let Some(donors) = &self.session_donors {
             let y = donors.first_title_y + index as f64 * donors.pitch;
             let width = (donors.dot_center.0 - 26.0).max(40.0);
@@ -2026,7 +5504,17 @@ impl AppInteractions {
     fn apply_agent_list_core(&mut self, v0_json: &str, now_ms: f64) -> Result<u32, String> {
         let parsed = parse_agent_rows(v0_json)?;
         let count = parsed.len() as u32;
-        self.sessions = parsed
+        // Round 8: the v0 envelope carries BACKGROUND agents only, so it
+        // replaces the background set and PRESERVES merged interactive
+        // rows (a list-watch reseed must not vaporize the React app's
+        // chats). Interactive rows stay first — they are the main list.
+        let interactive: Vec<SessionRow> = self
+            .sessions
+            .iter()
+            .filter(|row| row.kind == SessionKind::Interactive)
+            .cloned()
+            .collect();
+        let background: Vec<SessionRow> = parsed
             .into_iter()
             .map(|agent| SessionRow {
                 id: agent.id,
@@ -2040,8 +5528,10 @@ impl AppInteractions {
                     .as_deref()
                     .map(|at| relative_time_from_ms(at, now_ms))
                     .unwrap_or_default(),
+                kind: SessionKind::Background,
             })
             .collect();
+        self.sessions = interactive.into_iter().chain(background).collect();
         // Round 7: a fresh list is the new truth — the last rename commit
         // is consumed, and an open menu for a session that vanished closes.
         self.rename_committed = None;
@@ -2050,6 +5540,497 @@ impl AppInteractions {
                 self.row_menu = None;
             }
         }
+        Ok(count)
+    }
+
+    /// The portable core behind `apply_drive_directory` (String errors).
+    fn apply_drive_directory_core(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
+        let page = parse_drive_directory(page_json)?;
+        let count = page.entries.len() as u32;
+        self.drive_target = page.target.map(|entry| DriveEntry {
+            id: entry.id,
+            name: entry.name,
+            kind: entry.kind,
+            path: entry.path,
+            source_id: entry.source_id,
+            source_service: entry.source_service,
+        });
+        self.drive_integrations = page.available_integrations;
+        self.drive_rows = page
+            .entries
+            .into_iter()
+            .map(|row| DriveRow {
+                stamp: row
+                    .updated_at
+                    .as_deref()
+                    .map(|at| relative_time_from_ms(at, now_ms))
+                    .unwrap_or_default(),
+                id: row.id,
+                name: row.name,
+                kind: row.kind,
+                mime_type: row.mime_type,
+                size: row.size,
+                updated_at: row.updated_at,
+                path: row.path,
+                parent_id: row.parent_id,
+                can_write: row.can_write,
+                can_admin: row.can_admin,
+                download: row.download,
+                creator: row.creator,
+                source_service: row.source_service,
+                source_url: row.source_url,
+                status: row.status,
+                indexing_failed: row.indexing_failed,
+            })
+            .collect();
+        self.drive_ancestors = page.ancestors;
+        self.drive_next_cursor = page.next_cursor;
+        self.drive_sync = page.sync;
+        // A fresh page is the new truth: the rename capture and its
+        // one-shot commit clear with it (the sessions list's own rule).
+        self.drive_rename = None;
+        self.drive_rename_committed = None;
+        Ok(count)
+    }
+
+    /// The portable core behind `request_pdf` (String errors).
+    fn request_pdf_core(&mut self, file_id: &str) -> Result<u32, String> {
+        let id = file_id.trim();
+        if id.is_empty() {
+            return Err("pdf request needs a file id".to_string());
+        }
+        self.pdf_seq += 1;
+        self.pdf_request = Some(PdfRequest {
+            file_id: id.to_string(),
+            seq: self.pdf_seq,
+        });
+        Ok(self.pdf_seq as u32)
+    }
+
+    /// The portable core behind `apply_move_projects` (String errors).
+    fn apply_move_projects_core(&mut self, projects_json: &str) -> Result<u32, String> {
+        let value: Value = serde_json::from_str(projects_json)
+            .map_err(|err| format!("invalid move projects envelope: {err}"))?;
+        let rows = value
+            .as_array()
+            .ok_or_else(|| "move projects data is not an array".to_string())?;
+        let mut projects: Vec<MoveProjectRoot> = Vec::with_capacity(rows.len());
+        for row in rows {
+            let Some(id) = row.get("id").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if id.is_empty() {
+                continue;
+            }
+            let Some(name) = row.get("name").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            projects.push(MoveProjectRoot {
+                id: id.to_string(),
+                name: name.to_string(),
+                root_folder_file_id: row
+                    .get("rootFolderFileId")
+                    .and_then(Value::as_str)
+                    .filter(|folder| !folder.trim().is_empty())
+                    .map(str::to_string),
+            });
+        }
+        let count = projects.len() as u32;
+        self.move_projects = projects;
+        Ok(count)
+    }
+
+    /// The portable core behind `apply_drive_search_results` (String
+    /// errors) — the hits parse through the same row parser, the trail
+    /// becoming the display stamp (React's Drive > ... suggestion line).
+    fn apply_drive_search_results_core(
+        &mut self,
+        results_json: &str,
+        _now_ms: f64,
+    ) -> Result<u32, String> {
+        let value: Value = serde_json::from_str(results_json)
+            .map_err(|err| format!("invalid search envelope: {err}"))?;
+        let rows = value
+            .get("files")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "search envelope has no files array".to_string())?;
+        let mut hits: Vec<DriveRow> = Vec::with_capacity(rows.len());
+        for row in rows {
+            let Some(id) = row.get("id").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if id.is_empty() {
+                continue;
+            }
+            let Some(name) = row.get("name").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let kind = match row.get("kind").and_then(Value::as_str) {
+                Some("file") => DriveKind::File,
+                Some("directory") => DriveKind::Directory,
+                _ => continue,
+            };
+            let mime_type = row
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let trail = row
+                .get("breadcrumbs")
+                .and_then(Value::as_array)
+                .map(|crumbs| {
+                    crumbs
+                        .iter()
+                        .filter_map(|crumb| crumb.get("name").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join(" / ")
+                })
+                .unwrap_or_default();
+            let status = drive_row_status(kind, mime_type.as_deref(), row.get("indexing"));
+            hits.push(DriveRow {
+                id: id.to_string(),
+                name: name.to_string(),
+                kind,
+                stamp: trail,
+                mime_type,
+                size: row.get("size").and_then(Value::as_i64),
+                updated_at: row
+                    .get("contentUpdatedAt")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                path: row.get("path").and_then(Value::as_str).map(str::to_string),
+                parent_id: row
+                    .get("parentId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                can_write: row
+                    .get("capabilities")
+                    .and_then(|caps| caps.get("write"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                can_admin: row
+                    .get("capabilities")
+                    .and_then(|caps| caps.get("admin"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                download: row
+                    .get("capabilities")
+                    .and_then(|caps| caps.get("download"))
+                    .and_then(|download| download.get("kind"))
+                    .and_then(Value::as_str)
+                    .and_then(|kind| match kind {
+                        "allowed" => Some(DownloadKind::Allowed),
+                        "connect" => Some(DownloadKind::Connect),
+                        "unavailable" => Some(DownloadKind::Unavailable),
+                        _ => None,
+                    }),
+                creator: row
+                    .get("source")
+                    .and_then(|source| source.get("uploader"))
+                    .and_then(|uploader| {
+                        uploader
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .filter(|name| !name.trim().is_empty())
+                            .or_else(|| uploader.get("email").and_then(Value::as_str))
+                    })
+                    .map(str::to_string),
+                source_service: row
+                    .get("integration")
+                    .and_then(|integration| integration.get("service"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                source_url: None,
+                status,
+                indexing_failed: row
+                    .get("indexing")
+                    .and_then(|indexing| indexing.get("operations"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|operations| {
+                        operations.iter().any(|operation| {
+                            is_badge_operation(
+                                operation
+                                    .get("operation")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default(),
+                            ) && operation.get("status").and_then(Value::as_str) == Some("FAILED")
+                        })
+                    }),
+            });
+        }
+        let count = hits.len() as u32;
+        if let Some(search) = self.drive_search.as_mut() {
+            search.results = hits;
+            search.cursor = None;
+        }
+        Ok(count)
+    }
+
+    /// The portable core behind `begin_drive_uploads` (String errors).
+    fn begin_drive_uploads_core(&mut self, names_json: &str) -> Result<u32, String> {
+        let value: Value = serde_json::from_str(names_json)
+            .map_err(|err| format!("invalid uploads envelope: {err}"))?;
+        let rows = value
+            .as_array()
+            .ok_or_else(|| "uploads data is not an array".to_string())?;
+        let uploads: Vec<UploadProgress> = rows
+            .iter()
+            .filter_map(|row| {
+                let name = row.as_str().map(str::trim)?;
+                if name.is_empty() {
+                    return None;
+                }
+                Some(UploadProgress {
+                    name: name.to_string(),
+                    percent: 0,
+                })
+            })
+            .collect();
+        let count = uploads.len() as u32;
+        self.drive_uploads = uploads;
+        Ok(count)
+    }
+
+    /// The portable core behind `apply_invite_suggestions` (String
+    /// errors).
+    fn apply_invite_suggestions_core(&mut self, people_json: &str) -> Result<u32, String> {
+        let value: Value = serde_json::from_str(people_json)
+            .map_err(|err| format!("invalid people envelope: {err}"))?;
+        let rows = value
+            .as_array()
+            .ok_or_else(|| "people data is not an array".to_string())?;
+        let people: Vec<SharePerson> = rows
+            .iter()
+            .filter_map(|row| {
+                let id = row.get("id").and_then(Value::as_str).map(str::trim)?;
+                if id.is_empty() {
+                    return None;
+                }
+                let email = row.get("email").and_then(Value::as_str).map(str::trim)?;
+                if email.is_empty() {
+                    return None;
+                }
+                Some(SharePerson {
+                    id: id.to_string(),
+                    name: row
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|name| !name.trim().is_empty())
+                        .map(str::to_string),
+                    email: email.to_string(),
+                })
+            })
+            .collect();
+        let count = people.len() as u32;
+        if let Some(panel) = self.share_panel.as_mut() {
+            panel.suggestions = people;
+            panel.invite_cursor = None;
+        }
+        Ok(count)
+    }
+
+    /// The portable core behind `apply_sharing_info` (String errors).
+    fn apply_sharing_info_core(&mut self, info_json: &str) -> Result<u32, String> {
+        let value: Value = serde_json::from_str(info_json)
+            .map_err(|err| format!("invalid sharing info: {err}"))?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| "sharing info is not an object".to_string())?;
+        let permission_str = |value: Option<&Value>| -> Option<&'static str> {
+            match value.and_then(Value::as_str) {
+                Some("READ") => Some("READ"),
+                Some("WRITE") => Some("WRITE"),
+                Some("ADMIN") => Some("ADMIN"),
+                _ => None,
+            }
+        };
+        let collaborators = object
+            .get("collaborators")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| {
+                        let user_id = row.get("userId").and_then(Value::as_str).map(str::trim)?;
+                        if user_id.is_empty() {
+                            return None;
+                        }
+                        let email = row
+                            .get("email")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string();
+                        Some(ShareCollaborator {
+                            user_id: user_id.to_string(),
+                            name: row
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .filter(|name| !name.trim().is_empty())
+                                .map(str::to_string),
+                            email,
+                            permission: permission_str(row.get("permission")),
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let groups = object
+            .get("groups")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| {
+                        let group_id = row.get("groupId").and_then(Value::as_str).map(str::trim)?;
+                        if group_id.is_empty() {
+                            return None;
+                        }
+                        Some(ShareGroup {
+                            group_id: group_id.to_string(),
+                            label: row
+                                .get("label")
+                                .and_then(Value::as_str)
+                                .unwrap_or("Group")
+                                .to_string(),
+                            permission: permission_str(row.get("permission")),
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let info = ShareInfo {
+            can_manage: object
+                .get("canManageAccess")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            org_access: permission_str(object.get("orgAccess")),
+            nomic_support: object.get("nomicSupport").and_then(|support| {
+                let group_id = support.get("groupId").and_then(Value::as_str)?;
+                Some((
+                    group_id.to_string(),
+                    permission_str(support.get("permission")),
+                ))
+            }),
+            collaborators,
+            groups,
+        };
+        let count = info.collaborators.len() as u32;
+        if let Some(panel) = self.share_panel.as_mut() {
+            panel.info = Some(info);
+        }
+        Ok(count)
+    }
+
+    /// The portable core behind `begin_session_move` (String errors).
+    fn begin_session_move_core(&mut self, session_id: &str) -> Result<u32, String> {
+        let id = session_id.trim();
+        if id.is_empty() {
+            return Err("session move needs a session id".to_string());
+        }
+        self.move_seq += 1;
+        self.move_picker = Some(MovePicker {
+            file_ids: Vec::new(),
+            session_move: Some((id.to_string(), self.move_seq)),
+            selected: None,
+            nav: Some(MoveNav {
+                path: None,
+                id: Some("upload".to_string()),
+                project_id: None,
+                seq: 1,
+            }),
+            rows: Vec::new(),
+            target: None,
+            ancestors: Vec::new(),
+            creating: None,
+        });
+        self.drive_row_menu = None;
+        self.drive_rename = None;
+        self.drive_rename_committed = None;
+        self.last_action = format!("drive-move-session-open:{id}");
+        Ok(self.move_seq as u32)
+    }
+
+    /// The portable core behind `fill_move_session_uploads` (String
+    /// errors).
+    fn fill_move_session_uploads_core(&mut self, uploads_json: &str) -> Result<u32, String> {
+        let value: Value = serde_json::from_str(uploads_json)
+            .map_err(|err| format!("invalid uploads envelope: {err}"))?;
+        let rows = value
+            .as_array()
+            .ok_or_else(|| "uploads data is not an array".to_string())?;
+        let ids: Vec<String> = rows
+            .iter()
+            .filter_map(|row| {
+                let id = row
+                    .get("id")
+                    .or_else(|| row.get("fileId"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)?;
+                if id.is_empty() {
+                    return None;
+                }
+                Some(id.to_string())
+            })
+            .collect();
+        let count = ids.len() as u32;
+        if let Some(picker) = self.move_picker.as_mut() {
+            picker.file_ids = ids;
+            picker.session_move = None;
+        }
+        Ok(count)
+    }
+
+    /// The portable core behind `apply_move_directory` (String errors) —
+    /// the list's parse, feeding the picker's own page (a separate
+    /// explorer instance; the list's rows stay put). A fresh page is the
+    /// new truth: the create capture and its commit clear with it.
+    fn apply_move_directory_core(&mut self, page_json: &str, now_ms: f64) -> Result<u32, String> {
+        let page = parse_drive_directory(page_json)?;
+        let count = page.entries.len() as u32;
+        let Some(picker) = self.move_picker.as_mut() else {
+            return Ok(0);
+        };
+        picker.target = page.target.map(|entry| DriveEntry {
+            id: entry.id,
+            name: entry.name,
+            kind: entry.kind,
+            path: entry.path,
+            source_id: entry.source_id,
+            source_service: entry.source_service,
+        });
+        picker.rows = page
+            .entries
+            .into_iter()
+            .map(|row| DriveRow {
+                stamp: row
+                    .updated_at
+                    .as_deref()
+                    .map(|at| relative_time_from_ms(at, now_ms))
+                    .unwrap_or_default(),
+                id: row.id,
+                name: row.name,
+                kind: row.kind,
+                mime_type: row.mime_type,
+                size: row.size,
+                updated_at: row.updated_at,
+                path: row.path,
+                parent_id: row.parent_id,
+                can_write: row.can_write,
+                can_admin: row.can_admin,
+                download: row.download,
+                creator: row.creator,
+                source_service: row.source_service,
+                source_url: row.source_url,
+                status: row.status,
+                indexing_failed: row.indexing_failed,
+            })
+            .collect();
+        picker.ancestors = page.ancestors;
+        picker.creating = None;
+        self.move_create_committed = None;
         Ok(count)
     }
 
@@ -2125,32 +6106,46 @@ impl AppInteractions {
     fn menu_box(&self, menu_index: usize) -> (f64, f64, f64, f64) {
         let control = &self.spec.controls[menu_index];
         let (x, y, w, h) = self.effective_rect(control);
-        let rows = match control.kind {
-            Kind::Menu(options) => options.len() as f64,
-            _ => 1.0,
-        };
+        let rows = self.menu_options_for(menu_index).len().max(1) as f64;
         (x, y + h + 4.0, w.max(180.0), rows * MENU_ROW_HEIGHT + 12.0)
     }
 
-    fn menu_option_rects(&self, menu_index: usize) -> Vec<(String, f64, f64, f64, f64)> {
+    /// The options one control's menu lists. The model picker's rows come
+    /// from the server (round 8: getPickerOptions via the invoker); every
+    /// other menu keeps its compiled constants. The picker's fail-soft
+    /// default prepends "Auto" to the compiled demo rows — Auto is the
+    /// product's real picker row.
+    fn menu_options_for(&self, menu_index: usize) -> Vec<String> {
         let control = &self.spec.controls[menu_index];
-        let (bx, by, bw, _) = self.menu_box(menu_index);
         match control.kind {
-            Kind::Menu(options) => options
-                .iter()
-                .enumerate()
-                .map(|(i, option)| {
-                    (
-                        option.to_string(),
-                        bx,
-                        by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
-                        bw,
-                        MENU_ROW_HEIGHT,
-                    )
-                })
-                .collect(),
+            Kind::Menu(options) if control.id == "model" => match self.model_options.as_ref() {
+                Some(rows) => rows.iter().map(|(label, _)| label.clone()).collect(),
+                None => ["Auto"]
+                    .iter()
+                    .chain(options.iter())
+                    .map(|o| o.to_string())
+                    .collect(),
+            },
+            Kind::Menu(options) => options.iter().map(|o| o.to_string()).collect(),
             _ => Vec::new(),
         }
+    }
+
+    fn menu_option_rects(&self, menu_index: usize) -> Vec<(String, f64, f64, f64, f64)> {
+        let (bx, by, bw, _) = self.menu_box(menu_index);
+        self.menu_options_for(menu_index)
+            .into_iter()
+            .enumerate()
+            .map(|(i, option)| {
+                (
+                    option,
+                    bx,
+                    by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    bw,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
     }
 
     fn menu_option_at(&self, menu_index: usize, x: f64, y: f64) -> Option<String> {
@@ -2166,6 +6161,20 @@ impl AppInteractions {
         self.set_selection(id.to_string(), Value::from(option));
         if id == "model" {
             self.chip_label = Some(option.to_string());
+            // Round 8: the picker's selection persists as the served
+            // VALUE (what the launch paths send); the label paints.
+            self.selected_model = if option == "Auto" {
+                "auto".to_string()
+            } else {
+                self.model_options
+                    .as_ref()
+                    .and_then(|rows| {
+                        rows.iter()
+                            .find(|(label, _)| label == option)
+                            .map(|(_, value)| value.clone())
+                    })
+                    .unwrap_or_else(|| option.to_string())
+            };
         }
         // Projects slice 1: the shell's screen navigation — the home-pill's
         // Projects destination opens the projects area, the same menu's
@@ -2190,6 +6199,34 @@ impl AppInteractions {
         }
         self.ring = Some(menu_index);
         self.last_action = format!("menu-select:{id}:{option}");
+        // Drive slice 1: the drive area opens from the sidebar's Drive
+        // destination (desktop) or the mobile drawer's Drive entry (the
+        // React app's mobile nav maps the sidebar's Drive link onto the
+        // drawer).
+        if id == "hamburger" && option == "Drive" {
+            self.open_drive_root();
+        }
+        // Drive slice 1: the shell's Home (the home-pill) and a new
+        // session (the hamburger) navigate back into the chat surface,
+        // wherever the viewer was — the drive area closes with them.
+        if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
+            self.drive_screen = false;
+            self.drive_nav = None;
+            self.drive_file = None;
+            self.drive_row_menu = None;
+            self.drive_rename = None;
+            self.drive_rename_committed = None;
+            self.move_picker = None;
+            self.move_root_menu = None;
+            self.move_create_committed = None;
+            self.share_panel = None;
+            self.drive_header_menu = None;
+            self.drive_create_draft = None;
+            self.drive_create_committed = None;
+            self.drive_selected.clear();
+            self.drive_last_selected_index = None;
+            self.drive_bar_confirm = None;
+        }
     }
 
     fn set_selection(&mut self, key: String, value: Value) {
@@ -2197,7 +6234,592 @@ impl AppInteractions {
         self.selection.push((key, value));
     }
 
-    fn dispatch(&mut self, index: usize, x: f64, y: f64) {
+    /// Open the drive area at its root (the sidebar's Drive destination —
+    /// React's /drive). A fresh open re-points the fetch trigger at the
+    /// root and bumps the seq, so a re-open retriggers the fetch (the
+    /// same seq rationale as the PDF lane's pdfRequest); the adopted rows
+    /// stay until the refetch lands, and any open file page closes.
+    fn open_drive_root(&mut self) {
+        self.drive_screen = true;
+        self.drive_file = None;
+        self.drive_seq += 1;
+        self.drive_nav = Some(DriveNav {
+            path: Some("/".to_string()),
+            id: None,
+            seq: self.drive_seq,
+        });
+    }
+
+    /// Open the share panel for one file (React's FolderShareDialog): the
+    /// panel carries the file and the read trigger publishes (the
+    /// pdfRequest seq pattern); the copy link is the drive route.
+    fn open_share_panel(&mut self, file_id: String, is_folder: bool) {
+        self.share_seq += 1;
+        self.share_panel = Some(SharePanel {
+            copy_link: format!("/drive/{file_id}"),
+            file_id,
+            is_folder,
+            info: None,
+            invite: None,
+            suggestions: Vec::new(),
+            invite_cursor: None,
+            invite_access: "view",
+            pending_org: None,
+            read_seq: self.share_seq,
+            row_menu: None,
+        });
+        self.drive_row_menu = None;
+        self.drive_rename = None;
+        self.drive_rename_committed = None;
+        self.last_action = "drive-share-open".to_string();
+    }
+
+    /// The share panel's painted rows — the layout the paint and the tap
+    /// dispatch share: the copy-link affordance, the general-access row
+    /// (its value), the group rows, the collaborator rows, and the invite
+    /// affordance. Rows the viewer can't manage stay painted but dead
+    /// (React's disabled selects).
+    fn share_panel_rows(&self) -> Vec<String> {
+        let Some(panel) = &self.share_panel else {
+            return Vec::new();
+        };
+        // React's panel order: the invite row, the individuals, the
+        // project groups, Nomic Support, and the general access scope;
+        // the Copy link is the dialog footer's affordance and trails.
+        let mut rows = vec!["Add people".to_string()];
+        for person in &panel.suggestions {
+            rows.push(person.email.clone());
+        }
+        if let Some(info) = &panel.info {
+            for person in &info.collaborators {
+                rows.push(person.name.clone().unwrap_or_else(|| person.email.clone()));
+            }
+            for group in &info.groups {
+                rows.push(match group.permission {
+                    Some("ADMIN") => format!("{} \u{b7} Can admin", group.label),
+                    Some("WRITE") => format!("{} \u{b7} Can edit", group.label),
+                    Some("READ") => format!("{} \u{b7} Can view", group.label),
+                    _ => format!("{} \u{b7} No access", group.label),
+                });
+            }
+            if let Some((_, permission)) = &info.nomic_support {
+                rows.push(match permission {
+                    Some("READ") => "Nomic Support \u{b7} Can view".to_string(),
+                    Some("WRITE") => "Nomic Support \u{b7} Can edit".to_string(),
+                    Some("ADMIN") => "Nomic Support \u{b7} Can admin".to_string(),
+                    _ => "Nomic Support \u{b7} No access".to_string(),
+                });
+            }
+            rows.push(match info.org_access {
+                Some("WRITE") => "Can edit".to_string(),
+                Some("READ") => "Can view".to_string(),
+                _ => "Invited only".to_string(),
+            });
+        }
+        rows.push("Copy link".to_string());
+        rows
+    }
+
+    /// Navigate to a breadcrumb crumb (the React header trail's links):
+    /// picker browses from My Drive — the uploads root, the dialog's own
+    /// default — and the fetch trigger carries the uploads slug for the
+    /// bridge's resolve lane.
+    /// The OPEN dispatch's viewer entry (the PDF lane's producer notes):
+    /// a PDF-like file's open fires request_pdf ONCE per open (the seq
+    /// models open→Close→re-open — every open bumps it), the surface
+    /// never throwing on a valid id; a non-PDF id would fetch file-info
+    /// and fail at render-pages, so only application/pdf dispatches —
+    /// React's viewer routing matched.
+    fn dispatch_viewer_entry(&mut self, entry: &DriveRow) {
+        let is_pdf = entry
+            .mime_type
+            .as_deref()
+            .map(|mime| mime.trim().eq_ignore_ascii_case("application/pdf"))
+            .unwrap_or(false);
+        if !is_pdf {
+            return;
+        }
+        let _ = self.request_pdf_core(&entry.id);
+    }
+
+    /// Open one search hit (React's suggestion selection): a file opens
+    /// its page (riding the list row's own data when present), a
+    /// directory navigates into it. The capture closes with the
+    /// navigation.
+    fn open_drive_hit(&mut self, hit: DriveRow) {
+        self.drive_search = None;
+        // React's clearSelection on every navigation (the path effect).
+        self.drive_selected.clear();
+        self.drive_last_selected_index = None;
+        self.last_action = format!("drive-search-open:{}", hit.id);
+        if hit.kind == DriveKind::File {
+            let id = hit.id.clone();
+            let entry = self
+                .drive_rows
+                .iter()
+                .find(|row| row.id == id.as_str())
+                .cloned()
+                .unwrap_or(hit);
+            let openable =
+                mime_is_context_ready(entry.mime_type.as_deref().and_then(mime_category));
+            self.drive_file = Some(entry.clone());
+            self.drive_screen = true;
+            if openable {
+                self.dispatch_viewer_entry(&entry);
+            }
+        } else {
+            self.drive_file = None;
+            self.drive_seq += 1;
+            let nav_id = hit.path.is_none().then_some(hit.id);
+            self.drive_nav = Some(DriveNav {
+                path: hit.path,
+                id: nav_id,
+                seq: self.drive_seq,
+            });
+        }
+    }
+
+    /// Close the drive search capture (the toggle, Escape, a navigation).
+    fn close_drive_search(&mut self) {
+        self.drive_search = None;
+        self.focus = false;
+        self.last_action = "drive-search-close".to_string();
+    }
+
+    fn open_move_picker(&mut self, file_id: String) {
+        self.move_picker = Some(MovePicker {
+            file_ids: vec![file_id],
+            session_move: None,
+            selected: None,
+            nav: Some(MoveNav {
+                path: None,
+                id: Some("upload".to_string()),
+                project_id: None,
+                seq: 1,
+            }),
+            rows: Vec::new(),
+            target: None,
+            ancestors: Vec::new(),
+            creating: None,
+        });
+        self.drive_row_menu = None;
+        self.drive_rename = None;
+        self.drive_rename_committed = None;
+        self.last_action = "drive-move-open".to_string();
+    }
+
+    /// Open the move picker for a SESSION's uploads (the Assistant area's
+    /// delete dialog handing off — React's delete-session dialog routing
+    /// the move choice to the Drive area's move-files surface). The
+    /// picker opens pending: the request publishes as
+    /// driveMove.sessionMove {sessionId, seq} (the pdfRequest seq
+    /// pattern — deliberately NOT a selection key), and the bridge fills
+    /// the carried files through the uploads lane. Returns the request's
+    /// seq.
+    pub fn begin_session_move(&mut self, session_id: String) -> Result<u32, JsValue> {
+        self.begin_session_move_core(&session_id)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Fill the pending session move with the session's uploads (the
+    /// bridge's getSessionUploads output). Returns the number of files
+    /// carried; rows without an id are skipped (an upload without its
+    /// identity is not one the dialog can move). A malformed envelope
+    /// adopts nothing and errors.
+    pub fn fill_move_session_uploads(&mut self, uploads_json: String) -> Result<u32, JsValue> {
+        self.fill_move_session_uploads_core(&uploads_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// The move picker's painted rows — the layout the paint and the tap
+    /// dispatch share so they can never drift: the root row (React's
+    /// dropdown trigger), the trail crumbs, the page's rows (folders
+    /// navigate, files render dead — React's folders-only selection), and
+    /// the create/Move-here affordances.
+    fn move_picker_rows(&self) -> Vec<String> {
+        let Some(picker) = &self.move_picker else {
+            return Vec::new();
+        };
+        let mut rows = vec!["My Drive".to_string()];
+        let parents = picker.ancestors.len().saturating_sub(1);
+        for crumb in picker.ancestors.iter().take(parents) {
+            rows.push(crumb.name.clone());
+        }
+        for row in &picker.rows {
+            rows.push(row.name.clone());
+        }
+        rows.push("+ Create folder".to_string());
+        rows.push("Move here".to_string());
+        rows
+    }
+
+    /// Navigate the move picker (React's picker navigation): a path
+    /// re-points directly, an id resolves through the bridge's resolve
+    /// lane — with the project scope riding when the picker browses a
+    /// project's tree (the caller supplies the scope; the within-tree
+    /// callers pass the picker's current one).
+    fn navigate_move_picker(&mut self, path: Option<String>, id: Option<String>) {
+        let project_id = self
+            .move_picker
+            .as_ref()
+            .and_then(|picker| picker.nav.as_ref())
+            .and_then(|nav| nav.project_id.clone());
+        self.navigate_move_picker_scoped(path, id, project_id);
+    }
+
+    /// The scoped form — a root switch sets the scope it switches to.
+    fn navigate_move_picker_scoped(
+        &mut self,
+        path: Option<String>,
+        id: Option<String>,
+        project_id: Option<String>,
+    ) {
+        let Some(picker) = self.move_picker.as_mut() else {
+            return;
+        };
+        let seq = picker.nav.as_ref().map(|nav| nav.seq).unwrap_or(0) + 1;
+        picker.nav = Some(MoveNav {
+            path,
+            id,
+            project_id,
+            seq,
+        });
+    }
+
+    /// Navigate to a breadcrumb crumb (the React header trail's links):
+    /// the root crumb re-points at the drive root, a parent crumb at its
+    /// own path (a crumb without a path resolves by id, the same lane a
+    /// pathless row rides). The file page closes — the crumb navigates
+    /// the LIST.
+    fn navigate_drive_crumb(&mut self, crumb: usize) {
+        // React's clearSelection on every navigation (the path effect).
+        self.drive_selected.clear();
+        self.drive_last_selected_index = None;
+        let trail = self.drive_crumb_rows();
+        let Some((root_label, entry)) = trail.get(crumb) else {
+            return;
+        };
+        let (path, id) = match entry {
+            Some(crumb) => (crumb.path.clone(), crumb.id.clone()),
+            None => (Some("/".to_string()), String::new()),
+        };
+        let _ = root_label;
+        self.drive_file = None;
+        self.drive_seq += 1;
+        self.drive_nav = Some(DriveNav {
+            path: path.clone(),
+            id: path.is_none().then_some(id),
+            seq: self.drive_seq,
+        });
+        self.last_action = format!("select-drive-crumb:{crumb}");
+    }
+
+    /// Open the move picker for a SELECTION (the bar's Move): the carried
+    /// files are the selection's ids.
+    fn open_move_picker_ids(&mut self, file_ids: Vec<String>) {
+        self.drive_search = None;
+        self.move_seq += 1;
+        self.move_picker = Some(MovePicker {
+            file_ids,
+            session_move: None,
+            selected: None,
+            nav: Some(MoveNav {
+                path: None,
+                id: Some("upload".to_string()),
+                project_id: None,
+                seq: 1,
+            }),
+            rows: Vec::new(),
+            target: None,
+            ancestors: Vec::new(),
+            creating: None,
+        });
+        self.drive_row_menu = None;
+        self.drive_rename = None;
+        self.drive_rename_committed = None;
+        self.drive_selected.clear();
+        self.drive_last_selected_index = None;
+        self.last_action = "drive-move-open".to_string();
+    }
+
+    /// The bar menu's box (the row menu's card idiom at the label band's
+    /// tap point); the confirm step re-renders it with two options.
+    fn drive_bar_menu_box(&self) -> (f64, f64, f64, f64) {
+        let width = 140.0;
+        let count = if self.drive_bar_confirm.is_some() {
+            2
+        } else {
+            self.drive_bar_options().len()
+        };
+        let height = count as f64 * MENU_ROW_HEIGHT + 12.0;
+        let Some((ax, ay)) = self.drive_bar_menu else {
+            return (0.0, 0.0, width, height);
+        };
+        let sidebar = self.spec.sidebar_width;
+        let max_x = if sidebar > 0.0 {
+            (sidebar - width - 8.0).max(8.0)
+        } else {
+            (self.spec.width - width - 8.0).max(8.0)
+        };
+        let x = ax.clamp(8.0, max_x);
+        let y = ay.clamp(8.0, (self.spec.height - height - 8.0).max(8.0));
+        (x, y, width, height)
+    }
+
+    /// The header menu's box (the row menu's card idiom at the label
+    /// band's tap point).
+    fn drive_header_menu_box(&self) -> (f64, f64, f64, f64) {
+        let width = 140.0;
+        let height = 2.0 * MENU_ROW_HEIGHT + 12.0;
+        let Some((ax, ay)) = self.drive_header_menu else {
+            return (0.0, 0.0, width, height);
+        };
+        let sidebar = self.spec.sidebar_width;
+        let max_x = if sidebar > 0.0 {
+            (sidebar - width - 8.0).max(8.0)
+        } else {
+            (self.spec.width - width - 8.0).max(8.0)
+        };
+        let x = ax.clamp(8.0, max_x);
+        let y = ay.clamp(8.0, (self.spec.height - height - 8.0).max(8.0));
+        (x, y, width, height)
+    }
+
+    fn drive_header_option_rects(&self) -> Vec<(String, f64, f64, f64, f64)> {
+        let (bx, by, bw, _) = self.drive_header_menu_box();
+        vec!["Add files", "Create folder", "Start session"]
+            .into_iter()
+            .map(String::from)
+            .enumerate()
+            .map(|(i, label)| {
+                (
+                    label,
+                    bx,
+                    by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    bw,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
+    }
+
+    fn drive_header_option_at(&self, x: f64, y: f64) -> Option<String> {
+        self.drive_header_option_rects()
+            .into_iter()
+            .find(|(_, ox, oy, ow, oh)| x >= *ox && x <= ox + ow && y >= *oy && y <= oy + oh)
+            .map(|(label, _, _, _, _)| label)
+    }
+
+    /// Execute one header-menu option (the no-inert rule): Create folder
+    /// opens the capture (the parent is the viewed folder), Start session
+    /// publishes the create-with-file observable and lands in the chat.
+    fn execute_drive_header_option(&mut self, option: &str) {
+        let target_id = self
+            .drive_target
+            .as_ref()
+            .map(|target| target.id.clone())
+            .unwrap_or_default();
+        self.drive_header_menu = None;
+        match option {
+            "Add files" => {
+                // React's bar's primary action: the file input opens (the
+                // bridge's own multi-file input — the upload lane's bytes
+                // flow is bridge-side).
+                self.last_action = "drive-header-upload".to_string();
+            }
+            "Create folder" => {
+                if self.drive_create_draft.is_none() {
+                    self.drive_create_draft = Some(String::new());
+                    self.focus = true;
+                    self.caret_on = true;
+                }
+                self.last_action = "drive-header-create-intent".to_string();
+            }
+            "Start session" => {
+                self.last_action = format!("drive-header-session:{target_id}");
+                // React's Start session routes to the chat surface with
+                // the folder attached (the bridge's create-and-bind).
+                self.drive_screen = false;
+                self.drive_nav = None;
+                self.drive_file = None;
+                self.drive_row_menu = None;
+                self.drive_rename = None;
+                self.drive_rename_committed = None;
+                self.drive_selected.clear();
+                self.drive_last_selected_index = None;
+            }
+            _ => {
+                self.last_action = "drive-header-close".to_string();
+            }
+        }
+    }
+
+    /// The bar menu's option rects.
+    fn drive_bar_option_rects(&self) -> Vec<(String, f64, f64, f64, f64)> {
+        let (bx, by, bw, _) = self.drive_bar_menu_box();
+        let labels: Vec<String> = if self.drive_bar_confirm.is_some() {
+            vec!["Continue".to_string(), "Cancel".to_string()]
+        } else {
+            self.drive_bar_options()
+                .into_iter()
+                .map(String::from)
+                .collect()
+        };
+        labels
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| {
+                (
+                    label,
+                    bx,
+                    by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    bw,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
+    }
+
+    fn drive_bar_option_at(&self, x: f64, y: f64) -> Option<String> {
+        self.drive_bar_option_rects()
+            .into_iter()
+            .find(|(_, ox, oy, ow, oh)| x >= *ox && x <= ox + ow && y >= *oy && y <= oy + oh)
+            .map(|(label, _, _, _, _)| label)
+    }
+
+    /// Execute one bar-menu option (the no-inert rule); the delete's
+    /// choice lands as the confirm step (the menu's second state).
+    fn execute_drive_bar_option(&mut self, option: &str) {
+        if self.drive_bar_confirm.is_some() {
+            match option {
+                "Continue" => {
+                    let ids = self.drive_bar_confirm.take().unwrap_or_default();
+                    self.drive_selected.clear();
+                    self.drive_last_selected_index = None;
+                    self.drive_bar_menu = None;
+                    self.last_action = format!("drive-bar-delete:{}", ids.join(","));
+                }
+                _ => {
+                    self.drive_bar_confirm = None;
+                    self.drive_bar_menu = None;
+                    self.last_action = "drive-bar-delete-cancel".to_string();
+                }
+            }
+            return;
+        }
+        match option {
+            "Clear" => {
+                self.drive_selected.clear();
+                self.drive_last_selected_index = None;
+                self.drive_bar_menu = None;
+                self.last_action = "drive-bar-clear".to_string();
+            }
+            "Start session" => {
+                let ids = self.drive_selected.clone();
+                self.drive_bar_menu = None;
+                self.last_action = format!("drive-bar-session:{}", ids.join(","));
+            }
+            "Move" => {
+                let ids = self.drive_selected.clone();
+                self.drive_bar_menu = None;
+                self.open_move_picker_ids(ids);
+            }
+            "Delete" => {
+                // The confirm step re-renders INSIDE the menu (the menu's
+                // second state) — the menu stays open.
+                self.drive_bar_confirm = Some(self.drive_selected.clone());
+                self.last_action = "drive-bar-delete-confirm".to_string();
+            }
+            _ => {
+                self.drive_bar_menu = None;
+                self.last_action = "drive-bar-close".to_string();
+            }
+        }
+    }
+
+    /// The plain selection: ONE row (replacing — React's plain click).
+    fn apply_plain_drive_selection(&mut self, row: usize, id: &str) {
+        self.drive_selected = vec![id.to_string()];
+        self.drive_last_selected_index = Some(row);
+    }
+
+    /// The ctrl/meta toggle (React's toggle-one).
+    fn toggle_drive_selection(&mut self, row: usize, id: &str) {
+        if let Some(position) = self
+            .drive_selected
+            .iter()
+            .position(|selected| selected == id)
+        {
+            self.drive_selected.remove(position);
+        } else {
+            self.drive_selected.push(id.to_string());
+        }
+        self.drive_last_selected_index = Some(row);
+    }
+
+    /// The shift range (React's range from the last-selected row).
+    fn range_drive_selection(&mut self, row: usize) {
+        let Some(anchor) = self.drive_last_selected_index else {
+            // No anchor: React's selection treats it as the plain click.
+            let id = self.drive_rows.get(row).map(|row| row.id.clone());
+            if let Some(id) = id {
+                self.apply_plain_drive_selection(row, &id);
+            }
+            return;
+        };
+        let (start, end) = if anchor <= row {
+            (anchor, row)
+        } else {
+            (row, anchor)
+        };
+        self.drive_selected = self
+            .drive_rows
+            .get(start..=end)
+            .map(|rows| rows.iter().map(|row| row.id.clone()).collect())
+            .unwrap_or_default();
+        // The anchor stays (React's shift extends from the original
+        // anchor; a subsequent plain click re-anchors).
+    }
+
+    fn open_drive_row(&mut self, row: usize) -> String {
+        let Some(entry) = self.drive_rows.get(row).cloned() else {
+            return self.last_action.clone();
+        };
+        // React's clearSelection on every navigation (the path effect).
+        self.drive_selected.clear();
+        self.drive_last_selected_index = None;
+        let id = entry.id.clone();
+        if entry.kind == DriveKind::File {
+            // React's canOpenRow gate: a type no viewer opens stays put
+            // (the row renders, nothing opens).
+            if !mime_is_context_ready(entry.mime_type.as_deref().and_then(mime_category)) {
+                self.last_action = "drive-row-blocked".to_string();
+                return self.last_action.clone();
+            }
+            self.dispatch_viewer_entry(&entry);
+            self.drive_file = Some(entry);
+            self.last_action = format!("drive-row-open:{id}");
+            return self.last_action.clone();
+        }
+        self.drive_file = None;
+        self.drive_seq += 1;
+        self.drive_nav = Some(DriveNav {
+            path: entry.path.clone(),
+            id: entry.path.is_none().then_some(id),
+            seq: self.drive_seq,
+        });
+        self.last_action = format!("select-drive-row:{row}");
+        self.last_action.clone()
+    }
+
+    fn dispatch(
+        &mut self,
+        index: usize,
+        x: f64,
+        y: f64,
+        is_double: bool,
+        modifiers: Option<TapModifiers>,
+    ) {
         let control = self.spec.controls[index];
         match control.kind {
             Kind::Input => {
@@ -2213,13 +6835,40 @@ impl AppInteractions {
                 self.last_action = format!("menu-open:{}", control.id);
             }
             Kind::Search => {
-                if self.search_open {
-                    self.search_open = false;
-                    self.search = None;
+                // Drive slice 4: the drive screen's search control opens
+                // the DRIVE search capture (React's FileSearchBar on the
+                // drive pages); the chat surface's own search keeps its
+                // behavior.
+                if self.drive_screen || self.move_picker.is_some() {
+                    if self.drive_search.is_some() {
+                        self.close_drive_search();
+                    } else {
+                        self.drive_search = Some(DriveSearch {
+                            draft: String::new(),
+                            results: Vec::new(),
+                            cursor: None,
+                            seq: 1,
+                        });
+                        self.focus = true;
+                        self.caret_on = true;
+                        self.last_action = "drive-search-open".to_string();
+                    }
+                    return;
+                }
+                if self.search_dialog.is_some() {
+                    self.close_search();
                     self.last_action = "search-close".to_string();
                 } else {
-                    self.search_open = true;
-                    self.search = Some(String::new());
+                    // Round 17: React's SearchChatsDialog — autofocus on
+                    // open (the glue takes the hidden native input).
+                    self.search_dialog = Some(SearchDialog {
+                        query: String::new(),
+                        applied_query: String::new(),
+                        results: Vec::new(),
+                        loading: false,
+                    });
+                    self.focus = true;
+                    self.caret_on = true;
                     self.last_action = "search-open".to_string();
                 }
             }
@@ -2263,11 +6912,153 @@ impl AppInteractions {
                     self.projects_search_focus = false;
                     self.text = String::new();
                     self.focus = true;
+                    // Drive slice 1: a new session navigates back into the
+                    // chat surface, wherever the viewer was.
+                    self.drive_screen = false;
+                    self.drive_nav = None;
+                    self.drive_file = None;
+                    self.drive_row_menu = None;
+                    self.drive_rename = None;
+                    self.drive_rename_committed = None;
+                    self.move_picker = None;
+                    self.move_root_menu = None;
+                    self.move_create_committed = None;
+                    self.share_panel = None;
+                }
+                if control.id == "drive" {
+                    // Drive slice 1: the sidebar's Drive destination opens
+                    // the drive area at its root — React's /drive.
+                    self.open_drive_root();
                 }
             }
             Kind::Rows(pitch) => {
                 let row = ((y - control.y) / pitch).floor() as i64;
                 if y >= control.y && y <= control.y + control.h && row >= 0 {
+                    // Drive slice 1: the drive LIST's rows answer taps
+                    // while the drive screen owns the region — a folder
+                    // navigates into the folder, a file opens the file
+                    // page. The slots beyond the adopted rows are dead.
+                    // Drive slice 4: the search results' taps navigate to
+                    // the hits while the capture is open (React's
+                    // suggestion selection).
+                    if self.drive_search.is_some() {
+                        let hit = self
+                            .drive_search
+                            .as_ref()
+                            .and_then(|search| search.results.get(row as usize))
+                            .cloned();
+                        if let Some(hit) = hit {
+                            self.open_drive_hit(hit);
+                        }
+                        return;
+                    }
+                    // Drive slice 3: the share panel's rows answer taps
+                    // while the panel owns the region — the copy link
+                    // copies, the general-access row and the collaborator
+                    // rows open their access menus, the invite affordance
+                    // opens the capture.
+                    if self.share_panel.is_some() {
+                        let rows = self.share_panel_rows();
+                        let Some(text) = rows.get(row as usize) else {
+                            return;
+                        };
+                        self.dispatch_share_panel_row(row as usize, text);
+                        return;
+                    }
+                    // Drive slice 3: the move picker's rows answer taps
+                    // while the picker owns the region — the root row
+                    // opens the root-switch menu, the trail crumbs
+                    // navigate, folder rows navigate in (the destination
+                    // follows the view), file rows are dead (React's
+                    // folders-only selection), and the affordances act.
+                    if self.move_picker.is_some() {
+                        let rows = self.move_picker_rows();
+                        let Some(text) = rows.get(row as usize) else {
+                            return;
+                        };
+                        self.dispatch_move_picker_row(row as usize, text, is_double);
+                        return;
+                    }
+                    if self.drive_screen && self.drive_file.is_none() {
+                        // Drive slice 3: the breadcrumb trail's rows sit
+                        // above the file rows; a crumb tap navigates to
+                        // the crumb (the React header trail's links).
+                        let trail_len = self.drive_crumb_rows().len();
+                        if (row as usize) < trail_len {
+                            self.set_selection("drive-crumb".to_string(), Value::from(row));
+                            self.navigate_drive_crumb(row as usize);
+                            return;
+                        }
+                        let file_row = row as usize - trail_len;
+                        if file_row < self.drive_rows.len() {
+                            // Drive slice 8: the checkbox column's pure
+                            // toggle (React's stopPropagation'd checkbox —
+                            // the row's select/open never fires from it).
+                            if x <= 40.0 {
+                                let id = self.drive_rows[file_row].id.clone();
+                                if let Some(position) = self
+                                    .drive_selected
+                                    .iter()
+                                    .position(|selected| selected == &id)
+                                {
+                                    self.drive_selected.remove(position);
+                                } else {
+                                    self.drive_selected.push(id.clone());
+                                }
+                                self.drive_last_selected_index = Some(file_row);
+                                self.last_action = format!("drive-checkbox-toggle:{id}");
+                                return;
+                            }
+                            // Drive slice 6: React's selection semantics —
+                            // the plain tap selects ONE (replacing), the
+                            // ctrl/meta tap toggles, the shift tap selects
+                            // the range from the last-selected row; the
+                            // double tap opens (the row's own open).
+                            let id = self.drive_rows[file_row].id.clone();
+                            self.set_selection("drive-row".to_string(), Value::from(row));
+                            match (is_double, modifiers) {
+                                (true, _) => {
+                                    self.apply_plain_drive_selection(file_row, &id);
+                                    let action = self.open_drive_row(file_row);
+                                    self.last_action = action;
+                                }
+                                (false, Some(mods)) if mods.ctrl => {
+                                    self.toggle_drive_selection(file_row, &id);
+                                    self.last_action = format!("select-drive-row:{row}");
+                                }
+                                (false, Some(mods)) if mods.shift => {
+                                    self.range_drive_selection(file_row);
+                                    self.last_action = format!("select-drive-row:{row}");
+                                }
+                                (false, _) => {
+                                    self.apply_plain_drive_selection(file_row, &id);
+                                    self.last_action = format!("select-drive-row:{row}");
+                                }
+                            }
+                        }
+                        return;
+                    }
+                    // Drive slice 1: the file page's rows answer the
+                    // viewer entry's tap — the PDF lane's producer call
+                    // (request_pdf publishes pdfRequest and never touches
+                    // lastAction; the entry keeps the drive area's own
+                    // observable). The field rows and the slots beyond
+                    // the painted rows are dead.
+                    if self.drive_screen && self.drive_file.is_some() {
+                        let rows = self.drive_file_page_rows();
+                        if let Some(text) = rows.get(row as usize) {
+                            if text == DRIVE_VIEWER_ENTRY_LABEL {
+                                let file_id = self
+                                    .drive_file
+                                    .as_ref()
+                                    .map(|file| file.id.clone())
+                                    .unwrap_or_default();
+                                self.last_action = format!("drive-viewer-entry:{file_id}");
+                                let _ = self.request_pdf_core(&file_id);
+                            }
+                        }
+                        return;
+                    }
                     if self.projects_screen && self.project_detail.is_some() {
                         // Projects slice 2: the detail's rows open their
                         // session the way React's project page does — the
@@ -2289,8 +7080,10 @@ impl AppInteractions {
                             self.projects_screen = false;
                             self.project_detail = None;
                             self.last_action = format!("select-project-session:{row}");
+                            return;
                         }
-                    } else if self.projects_screen {
+                    }
+                    if self.projects_screen {
                         // Projects slice 1: the projects LIST's rows select
                         // the tapped project — the selection carries the
                         // project's id (the detail surface's affordance).
@@ -2306,19 +7099,44 @@ impl AppInteractions {
                             }
                             self.set_selection("project-create".to_string(), Value::Bool(true));
                             self.last_action = "project-create-intent".to_string();
+                            return;
                         } else if let Some(project) = visible.get(row as usize) {
                             let id = project.id.clone();
                             self.set_selection("project-row".to_string(), Value::from(row));
                             self.selected_project = Some(id);
                             self.last_action = format!("select-project-row:{row}");
+                            return;
+                        }
+                    }
+                    // The chat surface's rows: main's footer zones + the painted-geometry selection.
+                    let _ = pitch;
+                    if let Some(action) = self.pins_footer_action_at(x, y) {
+                        match action {
+                            0 => {
+                                self.pins_shown += PINS_PAGE_SIZE;
+                                self.last_action = "pins-show-more".to_string();
+                            }
+                            _ => {
+                                self.pins_shown = PINS_PAGE_SIZE;
+                                self.last_action = "pins-show-less".to_string();
+                            }
                         }
                     } else {
-                        self.set_selection("past-row".to_string(), Value::from(row));
-                        self.row = Some(row);
-                        self.last_action = format!("select-row:{row}");
+                        match self.row_index_at(x, y) {
+                            Some(row) => {
+                                self.set_selection("past-row".to_string(), Value::from(row as i64));
+                                self.row = Some(row as i64);
+                                self.last_action = format!("select-row:{row}");
+                            }
+                            None => {
+                                // A region hit that names no painted row (the
+                                // section header, the past label, below the
+                                // painted rows) selects nothing — the prior
+                                // selection stands.
+                            }
+                        }
                     }
                 }
-                let _ = x;
             }
         }
     }
@@ -2327,6 +7145,1039 @@ impl AppInteractions {
 // ── internal: overlays and geometry ─────────────────────────────────────────
 
 impl AppInteractions {
+    /// The row's index action (React's indexActionFor): a folder always
+    /// indexes ('index'); an ingestable document reads 'relaunch' when a
+    /// badge operation FAILED, 'index' when not indexed yet, and nothing
+    /// when already indexed; a non-ingestable type offers nothing.
+    fn drive_index_action(&self, row: &DriveRow) -> Option<&'static str> {
+        if row.kind == DriveKind::Directory {
+            return Some("index");
+        }
+        let category = row.mime_type.as_deref().and_then(mime_category);
+        if !matches!(
+            category,
+            Some(MimeCategory::PagedDocument | MimeCategory::DocxLike | MimeCategory::Spreadsheet)
+        ) {
+            return None;
+        }
+        if row.indexing_failed {
+            return Some("relaunch");
+        }
+        if row.status == Some(DriveStatus::Indexed) {
+            return None;
+        }
+        Some("index")
+    }
+
+    /// The drive row index under a point, when the drive screen owns the
+    /// region and a row is there.
+    fn drive_row_index_at(&self, x: f64, y: f64) -> Option<usize> {
+        if !self.drive_screen || self.drive_file.is_some() {
+            return None;
+        }
+        let control = self.rows_control()?;
+        if !self.contains(control, x, y) {
+            return None;
+        }
+        let pitch = match control.kind {
+            Kind::Rows(pitch) => pitch,
+            _ => return None,
+        };
+        let index = ((y - control.y) / pitch).floor() as usize;
+        if index < self.drive_rows.len() {
+            Some(index)
+        } else {
+            None
+        }
+    }
+
+    /// The drive row menu's options for one row, in React's
+    /// FileListRowActionMenu order, gated by the same rules: content
+    /// gates for Open/Start session/Index, the storage+admin gates for
+    /// the manage group's Delete, and the download capability for
+    /// Download. The delete confirmation swaps the list.
+    fn drive_menu_options(&self, file_id: &str, confirming_delete: bool) -> Vec<String> {
+        if confirming_delete {
+            return vec!["Cancel".to_string(), "Delete".to_string()];
+        }
+        let Some(row) = self.drive_rows.iter().find(|row| row.id == file_id) else {
+            return Vec::new();
+        };
+        let context_ready = mime_is_context_ready(row.mime_type.as_deref().and_then(mime_category));
+        let mut options = Vec::new();
+        if row.kind == DriveKind::Directory || context_ready {
+            options.push("Open".to_string());
+        }
+        if let Some(url) = &row.source_url {
+            let service = row
+                .source_service
+                .clone()
+                .unwrap_or_else(|| "source".into());
+            let _ = url;
+            options.push(format!("Open in {service}"));
+        }
+        if matches!(
+            row.download,
+            Some(DownloadKind::Allowed) | Some(DownloadKind::Connect)
+        ) {
+            options.push("Download".to_string());
+        }
+        if self.drive_row_manage(row) {
+            options.push("Rename".to_string());
+            options.push("Move".to_string());
+            options.push("Permissions".to_string());
+        }
+        if row.kind == DriveKind::Directory || context_ready {
+            options.push("Start session".to_string());
+        }
+        match self.drive_index_action(row) {
+            Some("index") => options.push(
+                if row.kind == DriveKind::Directory {
+                    "Index Folder"
+                } else {
+                    "Index Document"
+                }
+                .to_string(),
+            ),
+            Some("relaunch") => options.push("Relaunch Indexing".to_string()),
+            _ => {}
+        }
+        if self.drive_row_manage(row) {
+            options.push("Delete".to_string());
+        }
+        options
+    }
+
+    /// The drive row menu's card rect, the sessions menu's own idiom,
+    /// anchored at the press point and clamped inside the frame (and the
+    /// sidebar's width band on desktop).
+    fn drive_menu_box(&self) -> (f64, f64, f64, f64) {
+        let width = 140.0;
+        let count = self
+            .drive_row_menu
+            .as_ref()
+            .map(|menu| {
+                self.drive_menu_options(&menu.file_id, menu.confirming_delete)
+                    .len()
+            })
+            .unwrap_or(0)
+            .max(1);
+        let height = count as f64 * MENU_ROW_HEIGHT + 12.0;
+        let Some(menu) = &self.drive_row_menu else {
+            return (0.0, 0.0, width, height);
+        };
+        let sidebar = self.spec.sidebar_width;
+        let max_x = if sidebar > 0.0 {
+            (sidebar - width - 8.0).max(8.0)
+        } else {
+            (self.spec.width - width - 8.0).max(8.0)
+        };
+        let x = menu.anchor.0.clamp(8.0, max_x);
+        let y = menu
+            .anchor
+            .1
+            .clamp(8.0, (self.spec.height - height - 8.0).max(8.0));
+        (x, y, width, height)
+    }
+
+    /// The drive row menu's option rects (frame coordinates).
+    fn drive_menu_option_rects(&self) -> Vec<(String, f64, f64, f64, f64)> {
+        let (bx, by, bw, _) = self.drive_menu_box();
+        let labels = self
+            .drive_row_menu
+            .as_ref()
+            .map(|menu| self.drive_menu_options(&menu.file_id, menu.confirming_delete))
+            .unwrap_or_default();
+        labels
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| {
+                (
+                    label,
+                    bx,
+                    by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    bw,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
+    }
+
+    /// The move picker's root-switch menu box — the row menu's card
+    /// idiom, anchored at the root row.
+    fn move_root_menu_box(&self) -> (f64, f64, f64, f64) {
+        let width = 140.0;
+        // My Drive + the writable projects.
+        let count = self.move_projects.len() + 1;
+        let height = count as f64 * MENU_ROW_HEIGHT + 12.0;
+        let Some((ax, ay)) = self.move_root_menu else {
+            return (0.0, 0.0, width, height);
+        };
+        let sidebar = self.spec.sidebar_width;
+        let max_x = if sidebar > 0.0 {
+            (sidebar - width - 8.0).max(8.0)
+        } else {
+            (self.spec.width - width - 8.0).max(8.0)
+        };
+        let x = ax.clamp(8.0, max_x);
+        let y = ay.clamp(8.0, (self.spec.height - height - 8.0).max(8.0));
+        (x, y, width, height)
+    }
+
+    fn move_root_option_rects(&self) -> Vec<(String, f64, f64, f64, f64)> {
+        let (bx, by, bw, _) = self.move_root_menu_box();
+        let mut labels = vec!["My Drive".to_string()];
+        labels.extend(self.move_projects.iter().map(|p| p.name.clone()));
+        labels
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| {
+                (
+                    label,
+                    bx,
+                    by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    bw,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
+    }
+
+    fn move_root_option_at(&self, x: f64, y: f64) -> Option<String> {
+        self.move_root_option_rects()
+            .into_iter()
+            .find(|(_, ox, oy, ow, oh)| x >= *ox && x <= ox + ow && y >= *oy && y <= oy + oh)
+            .map(|(label, _, _, _, _)| label)
+    }
+
+    /// The drive menu's options with rects, for ui_state (harness clicks).
+    fn drive_menu_options_json(&self) -> Vec<Value> {
+        self.drive_menu_option_rects()
+            .into_iter()
+            .map(|(label, x, y, w, h)| {
+                json!({"label": label, "x": x, "y": y, "width": w, "height": h})
+            })
+            .collect()
+    }
+
+    fn drive_menu_option_at(&self, x: f64, y: f64) -> Option<String> {
+        self.drive_menu_option_rects()
+            .into_iter()
+            .find(|(_, ox, oy, ow, oh)| x >= *ox && x <= ox + ow && y >= *oy && y <= oy + oh)
+            .map(|(label, _, _, _, _)| label)
+    }
+
+    /// Execute one drive row menu option — every item acts (the no-inert
+    /// rule): Open performs the row's own open, Download/Start session/
+    /// Index/Relaunch and the confirmed Delete publish the bridge's
+    /// observables, Rename waits for its capture (the item is not offered
+    /// until then), and the delete step re-renders as Cancel | Delete.
+    fn execute_drive_menu_option(&mut self, option: &str) {
+        let Some(menu) = self.drive_row_menu.take() else {
+            return;
+        };
+        let id = menu.file_id.clone();
+        if menu.confirming_delete {
+            match option {
+                "Delete" => {
+                    self.last_action = format!("drive-menu:{id}:Delete confirmed");
+                }
+                _ => {
+                    self.last_action = "drive-menu-close".to_string();
+                }
+            }
+            return;
+        }
+        match option {
+            "Open" => {
+                let index = self.drive_rows.iter().position(|row| row.id == id);
+                if let Some(index) = index {
+                    self.open_drive_row(index);
+                } else {
+                    self.last_action = "drive-menu-close".to_string();
+                }
+            }
+            "Download" => {
+                self.last_action = format!("drive-menu:{id}:Download");
+            }
+            "Move" => {
+                // React's MoveFilesDialog: the picker opens carrying the
+                // item, browsing from My Drive (the uploads root — the
+                // dialog's own default root).
+                self.open_move_picker(id);
+            }
+            "Permissions" => {
+                // React's FolderShareDialog: the share panel opens
+                // carrying the file, its read riding the bridge.
+                let is_folder = self
+                    .drive_rows
+                    .iter()
+                    .find(|row| row.id == id)
+                    .is_some_and(|row| row.kind == DriveKind::Directory);
+                self.open_share_panel(id, is_folder);
+            }
+            "Rename" => {
+                // React's RenameFileDialog: the capture opens seeded with
+                // the row's current name, the composer owning the
+                // keystrokes from here.
+                let draft = self
+                    .drive_rows
+                    .iter()
+                    .find(|row| row.id == id)
+                    .map(|row| row.name.clone())
+                    .unwrap_or_default();
+                self.drive_rename = Some(DriveRenameEdit {
+                    file_id: id.clone(),
+                    draft,
+                });
+                self.focus = true;
+                self.caret_on = true;
+                self.last_action = format!("drive-menu:{id}:Rename");
+            }
+            "Start session" => {
+                self.last_action = format!("drive-menu:{id}:Start session");
+                // React's startChatWithFile routes to
+                // /assistant?fileIds=<id> — the chat surface, wherever
+                // the viewer was. The drive area closes with the
+                // navigation (the same rule a new session follows); the
+                // bridge's create-and-bind lands the session in the chat.
+                self.drive_screen = false;
+                self.drive_nav = None;
+                self.drive_file = None;
+                self.drive_row_menu = None;
+                self.drive_rename = None;
+                self.drive_rename_committed = None;
+            }
+            "Delete" => {
+                // React's ConfirmationDialog: the menu re-renders as the
+                // confirmation step (Cancel | Delete) instead of firing.
+                self.drive_row_menu = Some(DriveRowMenu {
+                    file_id: id,
+                    anchor: menu.anchor,
+                    confirming_delete: true,
+                });
+                self.last_action = "drive-delete-confirm".to_string();
+            }
+            "Index Document" | "Index Folder" => {
+                self.last_action = format!("drive-menu:{id}:Index");
+            }
+            "Relaunch Indexing" => {
+                self.last_action = format!("drive-menu:{id}:Relaunch");
+            }
+            other if other.starts_with("Open in ") => {
+                self.last_action = format!("drive-menu:{id}:{other}");
+            }
+            _ => {
+                self.last_action = "drive-menu-close".to_string();
+            }
+        }
+    }
+
+    /// The share row menu's box — the row menu's card idiom, anchored at
+    /// the tapped row.
+    fn share_row_menu_box(&self) -> (f64, f64, f64, f64) {
+        let width = 140.0;
+        let count = self
+            .share_panel
+            .as_ref()
+            .map(|panel| panel.row_menu_options().len())
+            .unwrap_or(0)
+            .max(1);
+        let height = count as f64 * MENU_ROW_HEIGHT + 12.0;
+        let Some((_, ax, ay)) = self.share_panel.as_ref().and_then(|p| p.row_menu.clone()) else {
+            return (0.0, 0.0, width, height);
+        };
+        let sidebar = self.spec.sidebar_width;
+        let max_x = if sidebar > 0.0 {
+            (sidebar - width - 8.0).max(8.0)
+        } else {
+            (self.spec.width - width - 8.0).max(8.0)
+        };
+        let x = ax.clamp(8.0, max_x);
+        let y = ay.clamp(8.0, (self.spec.height - height - 8.0).max(8.0));
+        (x, y, width, height)
+    }
+
+    fn share_row_menu_option_rects(&self) -> Vec<(String, f64, f64, f64, f64)> {
+        let (bx, by, bw, _) = self.share_row_menu_box();
+        self.share_panel
+            .as_ref()
+            .map(|panel| panel.row_menu_options())
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| {
+                (
+                    label,
+                    bx,
+                    by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    bw,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
+    }
+
+    fn share_row_option_at(&self, x: f64, y: f64) -> Option<String> {
+        self.share_row_menu_option_rects()
+            .into_iter()
+            .find(|(_, ox, oy, ow, oh)| x >= *ox && x <= ox + ow && y >= *oy && y <= oy + oh)
+            .map(|(label, _, _, _, _)| label)
+    }
+
+    /// Dispatch one painted share-panel row (the shared layout function
+    /// keeps the paint and the taps aligned). Every affordance acts (the
+    /// no-inert rule); rows the viewer can't manage record the blocked
+    /// tap (React's disabled selects).
+    fn dispatch_share_panel_row(&mut self, row: usize, text: &str) {
+        let can_manage = self
+            .share_panel
+            .as_ref()
+            .and_then(|panel| panel.info.as_ref())
+            .is_some_and(|info| info.can_manage);
+        match text {
+            "Copy link" => {
+                self.last_action = "drive-share-copy-link".to_string();
+            }
+            "Add people" => {
+                if !can_manage {
+                    self.last_action = "drive-share-blocked".to_string();
+                    return;
+                }
+                let Some(panel) = self.share_panel.as_mut() else {
+                    return;
+                };
+                if panel.invite.is_none() {
+                    panel.invite = Some(String::new());
+                    self.focus = true;
+                    self.caret_on = true;
+                }
+                self.last_action = "drive-share-invite-intent".to_string();
+            }
+            "Invited only" | "Can view" | "Can edit" => {
+                // The general-access row: its tap opens the scope menu
+                // when the viewer can manage.
+                if !can_manage {
+                    self.last_action = "drive-share-blocked".to_string();
+                    return;
+                }
+                let (x, y) = self.share_row_anchor(row);
+                if let Some(panel) = self.share_panel.as_mut() {
+                    panel.row_menu = Some(("org".to_string(), x, y));
+                }
+                self.last_action = "drive-share-org-open".to_string();
+            }
+            other if other.contains('@') => {
+                // Drive slice 8: the typeahead row's tap fills the draft
+                // with the email (React's combobox selection) and clears
+                // the matches.
+                let Some(panel) = self.share_panel.as_mut() else {
+                    return;
+                };
+                if panel.invite.is_some() {
+                    panel.invite = Some(other.to_string());
+                    panel.suggestions.clear();
+                    self.last_action = "drive-share-invite-pick".to_string();
+                } else {
+                    self.last_action = "drive-share-blocked".to_string();
+                }
+            }
+            other => {
+                // The collaborator rows (after the chrome) open their
+                // access menus; the group rows record their tap (their
+                // role change rides the group menu — the same idiom, the
+                // group's own options).
+                let Some(panel) = self.share_panel.as_ref() else {
+                    return;
+                };
+                let Some(info) = &panel.info else {
+                    return;
+                };
+                // The people start right after the invite row (slot 0).
+                let person_index = row as i64 - 1;
+                if person_index >= 0 && (person_index as usize) < info.collaborators.len() {
+                    let person = &info.collaborators[person_index as usize];
+                    let key = person.user_id.clone();
+                    let (x, y) = self.share_row_anchor(row);
+                    if let Some(panel) = self.share_panel.as_mut() {
+                        panel.row_menu = Some((key, x, y));
+                    }
+                    self.last_action = "drive-share-person-open".to_string();
+                } else {
+                    self.last_action = "drive-share-blocked".to_string();
+                }
+                let _ = other;
+            }
+        }
+    }
+
+    /// The painted y of one share-panel row (the row menus' anchor).
+    fn share_row_anchor(&self, row: usize) -> (f64, f64) {
+        if let (Some(donors), true) = (self.session_donors.clone(), self.spec.name == "desktop") {
+            return (18.0, donors.first_title_y + row as f64 * donors.pitch);
+        }
+        let control = self
+            .spec
+            .controls
+            .iter()
+            .find(|c| matches!(c.kind, Kind::Rows(_)));
+        if let Some(control) = control {
+            return (18.0, control.y + row as f64 * 29.0);
+        }
+        (18.0, 333.0)
+    }
+
+    /// Dispatch the share row menu (React's per-row select / the org
+    /// scope's confirm step).
+    fn execute_share_row_option(&mut self, option: &str) {
+        let Some((target, _, _)) = self.share_panel.as_ref().and_then(|p| p.row_menu.clone())
+        else {
+            return;
+        };
+        if target == "org" {
+            // The org scope's flow: a choice lands as the pending confirm
+            // (React's ShareConfirmDialog semantics — the menu re-renders
+            // as Cancel | Continue); Continue publishes the save.
+            match option {
+                "Cancel" => {
+                    if let Some(panel) = self.share_panel.as_mut() {
+                        panel.pending_org = None;
+                        panel.row_menu = None;
+                    }
+                    self.last_action = "drive-share-org-cancel".to_string();
+                }
+                "Continue" => {
+                    let scope = self
+                        .share_panel
+                        .as_ref()
+                        .and_then(|panel| panel.pending_org)
+                        .unwrap_or("none");
+                    if let Some(panel) = self.share_panel.as_mut() {
+                        panel.pending_org = None;
+                        panel.row_menu = None;
+                    }
+                    self.last_action = format!("drive-share-org:{scope}");
+                }
+                chosen => {
+                    let scope = match chosen {
+                        "Invited only" => "none",
+                        "Can view" => "READ",
+                        "Can edit" => "WRITE",
+                        _ => "none",
+                    };
+                    if let Some(panel) = self.share_panel.as_mut() {
+                        panel.pending_org = Some(scope);
+                    }
+                    self.last_action = "drive-share-org-confirm".to_string();
+                }
+            }
+            return;
+        }
+        // A collaborator row's menu: the access upsert or the remove.
+        match option {
+            "Remove" => {
+                self.last_action = format!("drive-share-remove:{target}");
+            }
+            "Can view" => {
+                self.last_action = format!("drive-share-role:{target}:view");
+            }
+            "Can edit" => {
+                self.last_action = format!("drive-share-role:{target}:edit");
+            }
+            "Can admin" => {
+                self.last_action = format!("drive-share-role:{target}:admin");
+            }
+            _ => {
+                if let Some(panel) = self.share_panel.as_mut() {
+                    panel.row_menu = None;
+                }
+                self.last_action = "drive-share-menu-close".to_string();
+            }
+        }
+        if let Some(panel) = self.share_panel.as_mut() {
+            panel.row_menu = None;
+        }
+    }
+
+    /// Dispatch one painted move-picker row (the shared layout function
+    /// keeps the paint and the taps aligned). Every affordance acts (the
+    /// no-inert rule).
+    fn dispatch_move_picker_row(&mut self, row: usize, text: &str, is_double: bool) {
+        match text {
+            "My Drive" => {
+                // React's root trigger: the dropdown opens (the shell's
+                // menu idiom) at the row's press point.
+                let (x, y) = self.move_picker_anchor(row);
+                self.move_root_menu = Some((x, y));
+                self.last_action = "drive-move-root-open".to_string();
+            }
+            "+ Create folder" => {
+                let Some(picker) = self.move_picker.as_mut() else {
+                    return;
+                };
+                if picker.creating.is_none() {
+                    picker.creating = Some(String::new());
+                    self.focus = true;
+                    self.caret_on = true;
+                }
+                self.last_action = "drive-move-create-intent".to_string();
+            }
+            "Move here" => {
+                // React's destinationFolderId: the explicit selection,
+                // else the folder currently viewed in the picker. React's
+                // handleMove guard: nothing carried commits nothing (the
+                // button is inert with fileIds empty).
+                let Some(picker) = self.move_picker.as_ref() else {
+                    return;
+                };
+                if picker.file_ids.is_empty() {
+                    self.last_action = "drive-move-blocked".to_string();
+                    return;
+                }
+                let destination = picker
+                    .selected
+                    .clone()
+                    .or_else(|| picker.target.as_ref().map(|target| target.id.clone()))
+                    .unwrap_or_default();
+                let file_ids = picker.file_ids.join(",");
+                self.move_picker = None;
+                self.move_root_menu = None;
+                self.move_create_committed = None;
+                self.last_action = format!("drive-move-commit:{file_ids}:{destination}");
+            }
+            _ => {
+                // The trail crumbs sit between the root row and the page
+                // rows; a crumb navigates to its own entry, a folder row
+                // navigates in, a file row is dead (React's folders-only
+                // selection).
+                let Some(picker) = self.move_picker.as_ref() else {
+                    return;
+                };
+                let parents = picker.ancestors.len().saturating_sub(1);
+                if row > 0 && row <= parents {
+                    let crumb = &picker.ancestors[row - 1];
+                    let path = crumb.path.clone();
+                    let id = crumb.id.clone();
+                    self.navigate_move_picker(path, Some(id));
+                    self.last_action = format!("select-drive-crumb:{row}");
+                    return;
+                }
+                let page_row = row - 1 - parents;
+                if let Some(entry) = picker.rows.get(page_row) {
+                    if entry.kind != DriveKind::Directory {
+                        // React's move-dialog rows: documents render
+                        // disabled — a tap is a recorded no-op.
+                        self.last_action = "drive-move-blocked".to_string();
+                        return;
+                    }
+                    if is_double {
+                        // The double tap enters the folder (React's
+                        // dblclick); the destination follows the view.
+                        let path = entry.path.clone();
+                        let id = entry.id.clone();
+                        self.navigate_move_picker(path, Some(id));
+                        self.last_action = format!("select-drive-row:{page_row}");
+                    } else {
+                        // The single tap selects the destination (React's
+                        // selectedIds[0] — the Move commit's first choice).
+                        let id = entry.id.clone();
+                        if let Some(picker) = self.move_picker.as_mut() {
+                            picker.selected = Some(id);
+                        }
+                        self.last_action = format!("select-drive-row:{page_row}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The painted y of one move-picker row (the root menu's anchor).
+    fn move_picker_anchor(&self, row: usize) -> (f64, f64) {
+        if let (Some(donors), true) = (self.session_donors.clone(), self.spec.name == "desktop") {
+            return (18.0, donors.first_title_y + row as f64 * donors.pitch);
+        }
+        let control = self
+            .spec
+            .controls
+            .iter()
+            .find(|c| matches!(c.kind, Kind::Rows(_)));
+        if let Some(control) = control {
+            return (18.0, control.y + row as f64 * 29.0);
+        }
+        (18.0, 333.0)
+    }
+
+    /// Dispatch the move picker's root-switch menu (React's dropdown): My
+    /// Drive re-points at the uploads root; a project at its root folder
+    /// id — or, when the project has no folder yet, the ensure observable
+    /// the bridge resolves before navigating.
+    fn execute_move_root_option(&mut self, option: &str) {
+        self.move_root_menu = None;
+        if option == "My Drive" {
+            self.navigate_move_picker(None, Some("upload".to_string()));
+            self.last_action = "drive-move-root:upload".to_string();
+            return;
+        }
+        let Some(project) = self
+            .move_projects
+            .iter()
+            .find(|project| project.name == option)
+            .cloned()
+        else {
+            self.last_action = "drive-move-root-close".to_string();
+            return;
+        };
+        match project.root_folder_file_id {
+            Some(folder_id) => {
+                self.navigate_move_picker_scoped(None, Some(folder_id), Some(project.id.clone()));
+                self.last_action = format!("drive-move-root:{}", project.id);
+            }
+            None => {
+                // The project has no root folder yet: the bridge creates
+                // it (ensureProjectRootFolder) and then points the picker
+                // at the new folder.
+                self.last_action = format!("drive-move-ensure:{}", project.id);
+            }
+        }
+    }
+
+    /// The manage group's live block for one drive row — React's
+    /// getFileCapabilities rule: rename/move/delete/share are blocked when
+    /// the file is owned by a connected integration (the crawler owns it;
+    /// a row with no integration is synthetic and blocked the same way),
+    /// when the row IS the viewer's personal uploads root, or when the
+    /// viewer lacks ADMIN on it. Runs live so a late-adopted uploads id
+    /// re-derives the same rows' blocks (the provider's per-render rule).
+    fn drive_row_manage(&self, row: &DriveRow) -> bool {
+        let integration_owned = match &row.source_service {
+            Some(service) => service != "upload",
+            None => true,
+        };
+        let uploads_root = self
+            .personal_uploads_folder_id
+            .as_deref()
+            .is_some_and(|id| id == row.id);
+        !(integration_owned || uploads_root) && row.can_admin
+    }
+
+    /// The bar menu's options with rects, for ui_state (harness clicks).
+    fn drive_bar_options_json(&self) -> Value {
+        if self.drive_bar_menu.is_none() {
+            return Value::Null;
+        }
+        Value::from(
+            self.drive_bar_option_rects()
+                .into_iter()
+                .map(|(label, x, y, w, h)| {
+                    json!({"label": label, "x": x, "y": y, "width": w, "height": h})
+                })
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    /// The selection bar's actions — React's bar's primary actions (the
+    /// count is the label): Clear, Start session, Move, and Delete (the
+    /// delete carrying its own confirmation step). The bar opens as a
+    /// menu from the label band's tap — React's bar is always inline, the
+    /// shell's actions sit one tap deeper (the count stays the label;
+    /// documented deviation).
+    fn drive_bar_options(&self) -> Vec<&'static str> {
+        if self.drive_selected.is_empty() {
+            return Vec::new();
+        }
+        vec!["Clear", "Start session", "Move", "Delete"]
+    }
+
+    /// The breadcrumb trail's crumb rows — React's header trail
+    /// (getFileExplorerHeaderPath): the drive root label first, then each
+    /// PARENT folder (the page's ancestors minus the current folder,
+    /// which is the title weave instead). Empty on the root page.
+    fn drive_crumb_rows(&self) -> Vec<(&'static str, Option<&DriveBreadcrumb>)> {
+        if self.drive_file.is_some() || self.drive_ancestors.is_empty() {
+            return Vec::new();
+        }
+        let mut rows: Vec<(&'static str, Option<&DriveBreadcrumb>)> = vec![("Drive", None)];
+        let parents = self.drive_ancestors.len() - 1;
+        for crumb in self.drive_ancestors.iter().take(parents) {
+            rows.push(("", Some(crumb)));
+        }
+        rows
+    }
+
+    /// The move picker's published state — the helper keeps the ui_state
+    /// assembly small (serde_json's json! recursion budget is finite).
+    fn drive_move_json(&self) -> Value {
+        let Some(picker) = &self.move_picker else {
+            return Value::Null;
+        };
+        let mut json = json!({
+            "files": picker
+                .file_ids
+                .iter()
+                .map(|id| Value::from(id.clone()))
+                .collect::<Vec<_>>(),
+            "selected": match &picker.selected {
+                Some(id) => Value::from(id.clone()),
+                None => Value::Null,
+            },
+            "rows": picker
+                .rows
+                .iter()
+                .map(|row| {
+                    json!({
+                        "id": row.id,
+                        "name": row.name,
+                        "kind": match row.kind {
+                            DriveKind::Directory => "directory",
+                            DriveKind::File => "file",
+                        },
+                    })
+                })
+                .collect::<Vec<_>>(),
+            "target": match &picker.target {
+                Some(target) => json!({
+                    "id": target.id,
+                    "name": target.name,
+                    "path": target.path,
+                }),
+                None => Value::Null,
+            },
+            "projects": self
+                .move_projects
+                .iter()
+                .map(|project| {
+                    let mut json = json!({
+                        "id": project.id,
+                        "name": project.name,
+                    });
+                    if let Some(folder) = &project.root_folder_file_id {
+                        json["rootFolderFileId"] = Value::from(folder.clone());
+                    }
+                    json
+                })
+                .collect::<Vec<_>>(),
+        });
+        json["ancestors"] = Value::from(
+            picker
+                .ancestors
+                .iter()
+                .map(|crumb| {
+                    json!({
+                        "id": crumb.id,
+                        "name": crumb.name,
+                        "path": crumb.path,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        );
+        if let Some(nav) = &picker.nav {
+            let mut nav_json = json!({ "seq": nav.seq });
+            if let Some(path) = &nav.path {
+                nav_json["path"] = Value::from(path.clone());
+            }
+            if let Some(id) = &nav.id {
+                nav_json["id"] = Value::from(id.clone());
+            }
+            if let Some(project) = &nav.project_id {
+                nav_json["projectId"] = Value::from(project.clone());
+            }
+            json["nav"] = nav_json;
+        }
+        if let Some(draft) = &picker.creating {
+            json["creating"] = Value::from(draft.clone());
+        }
+        if let Some((session_id, seq)) = &picker.session_move {
+            json["sessionMove"] = json!({
+                "sessionId": session_id,
+                "seq": seq,
+            });
+        }
+        json
+    }
+
+    /// The shared file's display name, from the list's own rows.
+    fn share_panel_subject_name(&self, panel: &SharePanel) -> Option<String> {
+        self.drive_rows
+            .iter()
+            .find(|row| row.id == panel.file_id)
+            .map(|row| row.name.clone())
+    }
+
+    /// A painted row's access stamp (the React select's value) for the
+    /// collaborator rows.
+    fn share_row_stamp(&self, text: &str) -> Option<String> {
+        let info = self.share_panel.as_ref()?.info.as_ref()?;
+        let person = info
+            .collaborators
+            .iter()
+            .find(|person| person.name.as_deref() == Some(text) || person.email == text)?;
+        Some(match person.permission {
+            Some("WRITE") => "Can edit".to_string(),
+            Some("ADMIN") => "Can admin".to_string(),
+            _ => "Can view".to_string(),
+        })
+    }
+
+    /// The stamp donor's own text (the right-edge anchor).
+    fn stamp_donor_text_of(&self, donors: &SessionRowDonors) -> String {
+        match &donors.stamp {
+            SceneNode::Text { text, .. } => text.clone(),
+            _ => String::new(),
+        }
+    }
+
+    /// The share panel's published state — the helper keeps the ui_state
+    /// assembly small.
+    fn share_panel_json(&self) -> Value {
+        let Some(panel) = &self.share_panel else {
+            return Value::Null;
+        };
+        let mut json = json!({
+            "fileId": panel.file_id,
+            "copyLink": panel.copy_link,
+            "readSeq": panel.read_seq,
+        });
+        if panel.is_folder {
+            json["isFolder"] = Value::from(true);
+        }
+        if let Some(draft) = &panel.invite {
+            json["invite"] = Value::from(draft.clone());
+        }
+        if let Some(cursor) = panel.invite_cursor {
+            json["inviteCursor"] = Value::from(cursor);
+        }
+        json["suggestions"] = Value::from(
+            panel
+                .suggestions
+                .iter()
+                .map(|person| {
+                    let mut json = json!({
+                        "id": person.id,
+                        "email": person.email,
+                    });
+                    if let Some(name) = &person.name {
+                        json["name"] = Value::from(name.clone());
+                    }
+                    json
+                })
+                .collect::<Vec<_>>(),
+        );
+        match &panel.info {
+            Some(info) => {
+                let mut info_json = json!({
+                    "canManage": info.can_manage,
+                    "orgAccess": match info.org_access {
+                        Some(level) => Value::from(level),
+                        None => Value::Null,
+                    },
+                });
+                info_json["collaborators"] = Value::from(
+                    info.collaborators
+                        .iter()
+                        .map(|person| {
+                            let mut json = json!({
+                                "userId": person.user_id,
+                                "email": person.email,
+                            });
+                            if let Some(name) = &person.name {
+                                json["name"] = Value::from(name.clone());
+                            }
+                            if let Some(level) = person.permission {
+                                json["permission"] = Value::from(level.to_string());
+                            }
+                            json
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                info_json["groups"] = Value::from(
+                    info.groups
+                        .iter()
+                        .map(|group| {
+                            let mut json = json!({
+                                "groupId": group.group_id,
+                                "label": group.label,
+                            });
+                            if let Some(level) = group.permission {
+                                json["permission"] = Value::from(level.to_string());
+                            }
+                            json
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                if let Some((group_id, permission)) = &info.nomic_support {
+                    let mut json = json!({ "groupId": group_id });
+                    if let Some(level) = permission {
+                        json["permission"] = Value::from(level.to_string());
+                    }
+                    info_json["nomicSupport"] = json;
+                }
+                json["info"] = info_json;
+            }
+            None => {
+                json["info"] = Value::Null;
+            }
+        }
+        json
+    }
+
+    /// The moved item's display name, from the list's own rows (the
+    /// picker carries only the id; the list is the name's source). The
+    /// single-file case only — the plural title carries the count.
+    fn drive_rows_picked_name(&self, picker: &MovePicker) -> Option<String> {
+        let file_id = picker.file_ids.first()?;
+        self.drive_rows
+            .iter()
+            .find(|row| row.id == file_id.as_str())
+            .map(|row| row.name.clone())
+    }
+
+    /// The drive region's label — the React header's title: "Drive" at
+    /// the root, the page's own target name on a folder page, the file's
+    /// name on the file page.
+    fn drive_label(&self) -> String {
+        if !self.drive_selected.is_empty() {
+            // React's bar replaces the title row: the count is the label.
+            return format!("{} selected", self.drive_selected.len());
+        }
+        if let Some(file) = &self.drive_file {
+            return file.name.clone();
+        }
+        match &self.drive_target {
+            Some(target) if target.path.as_deref() != Some("/") => target.name.clone(),
+            _ => "Drive".to_string(),
+        }
+    }
+
+    /// The file page's painted rows — the fields React's file page
+    /// carries (the type name, the formatted size, the relative update
+    /// stamp, the Status label) and the viewer entry affordance trailing
+    /// them. A type no viewer opens paints React's not-ready copy alone.
+    /// Shared with the tap dispatch so the paint and the taps never
+    /// drift.
+    fn drive_file_page_rows(&self) -> Vec<String> {
+        let Some(file) = &self.drive_file else {
+            return Vec::new();
+        };
+        let category = file.mime_type.as_deref().and_then(mime_category);
+        if !mime_is_context_ready(category) {
+            return vec!["This file is not ready to view yet".to_string()];
+        }
+        let mut rows = vec![drive_mime_type_name(
+            file.mime_type.as_deref().unwrap_or(""),
+        )];
+        if let Some(size) = file.size {
+            rows.push(format_file_size(size));
+        }
+        if !file.stamp.is_empty() {
+            rows.push(file.stamp.clone());
+        }
+        if let Some(status) = file.status {
+            rows.push(drive_status_label(status).to_string());
+        }
+        rows.push(DRIVE_VIEWER_ENTRY_LABEL.to_string());
+        rows
+    }
+
     /// The ink advance of one display string at the placeholder's own
     /// style (14px Switzer), measured with the runtime's layout pass
     /// when fonts are registered, else the conservative estimate.
@@ -2547,43 +8398,6 @@ impl AppInteractions {
             ));
         }
 
-        // The search box.
-        if self.search_open {
-            if let Some(control) = self
-                .spec
-                .controls
-                .iter()
-                .find(|c| matches!(c.kind, Kind::Search))
-            {
-                let (x, y, _, h) = self.effective_rect(control);
-                let (bx, by, bw, bh) = (x, y + h + 6.0, 224.0, 40.0);
-                nodes.push(rounded(
-                    bx,
-                    by,
-                    bw,
-                    bh,
-                    10.0,
-                    COLOR_WHITE,
-                    Rgba::TRANSPARENT,
-                    0.0,
-                    Z_OVERLAY + 7,
-                ));
-                let (content, color) = match self.search.as_deref() {
-                    Some(s) if !s.is_empty() => (s.to_string(), COLOR_TEXT),
-                    _ => (SEARCH_PLACEHOLDER.to_string(), COLOR_MUTED),
-                };
-                nodes.push(text_node(
-                    &content,
-                    bx + 12.0,
-                    by + 10.0,
-                    16.0,
-                    color,
-                    Z_OVERLAY + 8,
-                    Some(bw - 24.0),
-                ));
-            }
-        }
-
         // The collapsed-state expand affordance (the sidebar itself is
         // genuinely re-laid out by compose; this is the way back).
         if self.collapsed {
@@ -2631,7 +8445,10 @@ impl AppInteractions {
             }
         }
 
-        // The past-row highlight (persistent).
+        // The past-row highlight (persistent) — on the selected row's
+        // PAINTED band when the compiled donors are present (pins shift
+        // the past rows; the highlight follows the paint), else the rows
+        // control's own grid (the pre-round-9 harness path).
         if let Some(row) = self.row {
             if let Some(control) = self
                 .spec
@@ -2644,9 +8461,12 @@ impl AppInteractions {
                     _ => 29.0,
                 };
                 let (x, y, w, _) = self.effective_rect(control);
+                let highlight_y = self
+                    .painted_row_y(row.max(0) as usize)
+                    .unwrap_or(y + row as f64 * pitch);
                 nodes.push(rounded(
                     x + 12.0,
-                    y + row as f64 * pitch,
+                    highlight_y,
                     w - 24.0,
                     pitch,
                     6.0,
@@ -2717,17 +8537,157 @@ impl AppInteractions {
         // y, compiled pitch), the compiled "1m"-style timestamps
         // right-aligned to the compiled edge, and status dots at the
         // compiled dot positions. Capacity caps at the painted region's
-        // rows — the compile is the layout.
+        // rows — the compile is the layout. Round 8: a pinned section
+        // (header + pin rows, in the same compiled styles) sits ABOVE,
+        // and the whole Past-sessions section shifts below it.
         if let (Some(donors), false) = (
             self.session_donors.clone(),
             self.sessions.is_empty() || self.projects_screen,
         ) {
+            // The pinned section: "Pinned" in the compiled label's own
+            // style, pin rows in the compiled row style, and (round 10)
+            // the pagination footer's Show more / Show less labels in
+            // the compiled label style. No pins: no section, no shift —
+            // the compile is the layout. The footer's tap zones reset
+            // every compose so a section that stops painting leaves no
+            // stale zones behind.
+            self.footer_more_rect = None;
+            self.footer_less_rect = None;
+            let pinned_shift = self.pinned_bands() as f64 * donors.pitch;
+            if !self.pins.is_empty() {
+                if matches!(donors.label, SceneNode::Text { .. }) {
+                    nodes.push(clone_text_node(
+                        &donors.label,
+                        "Pinned".to_string(),
+                        None,
+                        None,
+                        None,
+                        Z_OVERLAY + 52,
+                    ));
+                }
+                let shown = self.pins_shown_effective();
+                for (index, pin) in self.pins.iter().enumerate().take(shown) {
+                    let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                    nodes.push(clone_text_node(
+                        &donors.title,
+                        pin.title.clone(),
+                        None,
+                        Some(row_y),
+                        Some((donors.dot_center.0 - 26.0).max(40.0)),
+                        Z_OVERLAY + 53,
+                    ));
+                    // A pin is live only while its session runs — the same
+                    // either/or contract as the past rows.
+                    let live =
+                        matches!(pin.status.as_str(), "waiting" | "running" | "awaiting_tool");
+                    if live {
+                        nodes.push(SceneNode::Circle {
+                            cx: donors.dot_center.0,
+                            cy: row_y + donors.dot_center.1,
+                            radius: donors.dot_radius,
+                            fill_rgba: status_dot_color(&pin.status),
+                            stroke_rgba: Rgba::TRANSPARENT,
+                            stroke_width: 0.0,
+                            stroke_align: StrokeAlign::Inside,
+                            z_index: Z_OVERLAY + 54,
+                        });
+                    }
+                }
+                // The pagination footer (round 11): React's ONE row —
+                // "Show more" stretches from the left, "Show less" sits
+                // right after it (auto width), and a lone label takes
+                // the whole row. Each label paints in the compiled
+                // label's own style on the band right below the shown
+                // pin rows; the band's tap zones are captured here so
+                // the taps follow the paint.
+                let can_show_more = self.pins.len() > shown;
+                let can_show_less = shown > PINS_PAGE_SIZE;
+                if can_show_more || can_show_less {
+                    let band_y = donors.first_title_y + shown as f64 * donors.pitch;
+                    let (control_x, control_w) = {
+                        let control = self
+                            .spec
+                            .controls
+                            .iter()
+                            .find(|c| matches!(c.kind, Kind::Rows(_)))
+                            .map(|c| (c.x, c.w))
+                            .unwrap_or((0.0, self.spec.sidebar_width));
+                        (control.0, control.1)
+                    };
+                    let label_x = match &donors.label {
+                        SceneNode::Text { x, .. } => *x,
+                        _ => 18.0,
+                    };
+                    let mut less_x = label_x;
+                    if can_show_more {
+                        let more_width = self.measure_width("Show more");
+                        if can_show_less {
+                            less_x = label_x + more_width + 12.0;
+                            // The more-zone stretches to just short of
+                            // the Show less ink (React's flex-1); the
+                            // 6px midline belongs to neither label.
+                            self.footer_more_rect = Some((
+                                control_x,
+                                band_y,
+                                (less_x - 6.0 - control_x).max(0.0),
+                                donors.pitch,
+                            ));
+                            self.footer_less_rect = Some((
+                                less_x - 6.0,
+                                band_y,
+                                (control_x + control_w - (less_x - 6.0)).max(0.0),
+                                donors.pitch,
+                            ));
+                        } else {
+                            self.footer_more_rect =
+                                Some((control_x, band_y, control_w, donors.pitch));
+                        }
+                        nodes.push(clone_text_node(
+                            &donors.label,
+                            "Show more".to_string(),
+                            Some(label_x),
+                            Some(band_y),
+                            None,
+                            Z_OVERLAY + 55,
+                        ));
+                    }
+                    if can_show_less {
+                        if !can_show_more {
+                            self.footer_less_rect =
+                                Some((control_x, band_y, control_w, donors.pitch));
+                        }
+                        nodes.push(clone_text_node(
+                            &donors.label,
+                            "Show less".to_string(),
+                            Some(less_x),
+                            Some(band_y),
+                            None,
+                            Z_OVERLAY + 55,
+                        ));
+                    }
+                }
+                // The compiled label repaints below the pinned section
+                // (compose masked the painted original).
+                if matches!(donors.label, SceneNode::Text { .. }) {
+                    if let SceneNode::Text { x, y, .. } = &donors.label {
+                        nodes.push(clone_text_node(
+                            &donors.label,
+                            PAST_SESSIONS_LABEL.to_string(),
+                            Some(*x),
+                            Some(*y + pinned_shift),
+                            None,
+                            Z_OVERLAY + 51,
+                        ));
+                    }
+                }
+            }
+            let capacity = donors.capacity.saturating_sub(self.pinned_bands()).max(1);
             let rows_to_paint: Vec<(usize, SessionRow)> = self
                 .sessions
                 .clone()
                 .into_iter()
                 .enumerate()
-                .take(donors.capacity)
+                .take(capacity)
                 .collect();
             let stamp_donor_text = match &donors.stamp {
                 SceneNode::Text { text, .. } => text.clone(),
@@ -2739,7 +8699,7 @@ impl AppInteractions {
             };
             let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
             for (index, row) in rows_to_paint {
-                let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                let row_y = donors.first_title_y + pinned_shift + index as f64 * donors.pitch;
                 // Title: the donor's own style, real text, clamped before
                 // the dot column.
                 let max_title_width = Some((donors.dot_center.0 - 26.0).max(40.0));
@@ -2781,6 +8741,804 @@ impl AppInteractions {
                         None,
                         Z_OVERLAY + 42,
                     ));
+                }
+            }
+        }
+
+        // Drive slice 1: the drive area renders through the SAME compiled
+        // sidebar donors — the LIST paints the directory page's rows (the
+        // name in the title slot, the relative-time stamp in the stamp
+        // slot — React's Last Updated column — and the status as the row
+        // dot, the sessions dot palette's language mapped from React's
+        // Status column). The region label weaves the destination ("Drive"
+        // at the root — the React header's root label). Mobile stays
+        // state-only (no compiled list region), the same constraint the
+        // sessions data layer documents. An empty page paints React's
+        // empty-folder copy.
+        // Drive slice 10: the upload progress card — React's per-file
+        // bars: the file's name in the title style, its percent in the
+        // stamp slot, and the bar as a filled rect whose width is
+        // proportional to the percent.
+        if !self.drive_uploads.is_empty() {
+            if let (Some(donors), true) = (self.session_donors.clone(), self.spec.name == "desktop")
+            {
+                let (bx, by, bw, bh) = {
+                    let count = self.drive_uploads.len() as f64;
+                    (12.0, donors.first_title_y - 6.0, 232.0, count * 28.0 + 12.0)
+                };
+                nodes.push(SceneNode::Shadow {
+                    x: bx,
+                    y: by,
+                    width: bw,
+                    height: bh,
+                    radius: 10.0,
+                    color_rgba: COLOR_SHADOW,
+                    offset_x: 0.0,
+                    offset_y: 6.0,
+                    blur_radius: 24.0,
+                    spread: 0.0,
+                    z_index: Z_OVERLAY + 44,
+                });
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    10.0,
+                    COLOR_WHITE,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    Z_OVERLAY + 45,
+                ));
+                let uploads = self.drive_uploads.clone();
+                for (index, upload) in uploads.iter().enumerate().take(donors.capacity) {
+                    let row_y = by + 6.0 + index as f64 * 28.0;
+                    nodes.push(clone_text_node(
+                        &donors.title,
+                        upload.name.clone(),
+                        Some(bx + 12.0),
+                        Some(row_y + 4.0),
+                        Some(120.0),
+                        Z_OVERLAY + 46,
+                    ));
+                    let percent = format!("{}%", upload.percent);
+                    let stamp_width = self.measure_width(&percent).max(1.0);
+                    nodes.push(clone_text_node(
+                        &donors.stamp,
+                        percent,
+                        Some((bx + bw - 14.0 - stamp_width).max(18.0)),
+                        Some(row_y + 4.0),
+                        None,
+                        Z_OVERLAY + 47,
+                    ));
+                    // The bar: the track + the fill (the width proportional).
+                    let bar_width = bw - 24.0;
+                    nodes.push(SceneNode::Rect {
+                        x: bx + 12.0,
+                        y: row_y + 20.0,
+                        width: bar_width,
+                        height: 4.0,
+                        color_rgba: Rgba(148, 163, 184, 255),
+                        z_index: Z_OVERLAY + 48,
+                    });
+                    let fill_width = (bar_width * upload.percent as f64 / 100.0).max(2.0);
+                    nodes.push(SceneNode::Rect {
+                        x: bx + 12.0,
+                        y: row_y + 20.0,
+                        width: fill_width,
+                        height: 4.0,
+                        color_rgba: Rgba(34, 197, 94, 255),
+                        z_index: Z_OVERLAY + 51,
+                    });
+                }
+            }
+        }
+
+        // Drive slice 7: the header menu's card + the create capture's
+        // edit card (the same idioms the bar/picker cards use).
+        if self.drive_header_menu.is_some() {
+            let (bx, by, bw, bh) = self.drive_header_menu_box();
+            nodes.push(SceneNode::Shadow {
+                x: bx,
+                y: by,
+                width: bw,
+                height: bh,
+                radius: 10.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: Z_OVERLAY + 45,
+            });
+            nodes.push(rounded(
+                bx,
+                by,
+                bw,
+                bh,
+                10.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_OVERLAY + 46,
+            ));
+            for (label, ox, oy, ow, _) in self.drive_header_option_rects() {
+                nodes.push(text_node(
+                    &label,
+                    ox + 16.0,
+                    oy + 7.0,
+                    BUBBLE_FONT,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 47,
+                    Some(ow - 32.0),
+                ));
+            }
+        }
+        if let Some(draft) = self.drive_create_draft.clone() {
+            if let (Some(donors), true) = (self.session_donors.clone(), self.spec.name == "desktop")
+            {
+                let row_y = donors.first_title_y - 5.0;
+                nodes.push(rounded(
+                    18.0,
+                    row_y,
+                    (donors.dot_center.0 - 26.0).max(40.0),
+                    28.0,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 48,
+                ));
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    draft.clone(),
+                    Some(24.0),
+                    Some(row_y + 5.0),
+                    Some((donors.dot_center.0 - 38.0).max(20.0)),
+                    Z_OVERLAY + 49,
+                ));
+                if self.focus && self.caret_on {
+                    let advance = self.measure_width(&draft);
+                    nodes.push(SceneNode::Rect {
+                        x: 24.0 + advance,
+                        y: row_y + 5.0,
+                        width: 2.0,
+                        height: 16.0,
+                        color_rgba: COLOR_TEXT,
+                        z_index: Z_OVERLAY + 50,
+                    });
+                }
+            }
+        }
+
+        // Drive slice 6: the selection bar's menu — the card idiom at the
+        // label band's tap point; the confirm step re-renders it with
+        // Continue | Cancel.
+        if self.drive_bar_menu.is_some() {
+            let (bx, by, bw, bh) = self.drive_bar_menu_box();
+            nodes.push(SceneNode::Shadow {
+                x: bx,
+                y: by,
+                width: bw,
+                height: bh,
+                radius: 10.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: Z_OVERLAY + 45,
+            });
+            nodes.push(rounded(
+                bx,
+                by,
+                bw,
+                bh,
+                10.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_OVERLAY + 46,
+            ));
+            for (label, ox, oy, ow, _) in self.drive_bar_option_rects() {
+                nodes.push(text_node(
+                    &label,
+                    ox + 16.0,
+                    oy + 7.0,
+                    BUBBLE_FONT,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 47,
+                    Some(ow - 32.0),
+                ));
+            }
+        }
+
+        // Drive slice 3: the share panel owns the region while it is
+        // open — React's dialog as a sub-screen painting through the same
+        // donors: the label weaves the dialog's title, the chrome rows
+        // (Copy link, Add people) and the general-access row ride the
+        // label's muted style, the group/collaborator rows ride the title
+        // style with their access in the stamp slot.
+        if let (Some(donors), true) = (
+            self.session_donors.clone(),
+            self.share_panel.is_some() && self.spec.name == "desktop",
+        ) {
+            let title = match &self.share_panel {
+                Some(panel) => match self.share_panel_subject_name(panel) {
+                    Some(name) => format!("Share \u{201c}{name}\u{201d}"),
+                    None => "Share".to_string(),
+                },
+                None => "Share".to_string(),
+            };
+            nodes.push(clone_text_node(
+                &donors.label,
+                title,
+                None,
+                None,
+                None,
+                Z_OVERLAY + 40,
+            ));
+            let rows = self.share_panel_rows();
+            for (index, text) in rows.iter().enumerate().take(donors.capacity) {
+                let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                let is_chrome = *text == "Copy link" || *text == "Add people" || index == 1;
+                let donor = if is_chrome {
+                    &donors.label
+                } else {
+                    &donors.title
+                };
+                nodes.push(clone_text_node(
+                    donor,
+                    text.clone(),
+                    None,
+                    Some(row_y),
+                    Some((donors.dot_center.0 - 26.0).max(40.0)),
+                    Z_OVERLAY + 41,
+                ));
+                if !is_chrome {
+                    // The collaborator rows carry their access level in
+                    // the stamp slot (the React select's value).
+                    if let Some(stamp) = self.share_row_stamp(text) {
+                        let stamp_width = self.measure_width(&stamp).max(1.0);
+                        let stamp_donor_x = match &donors.stamp {
+                            SceneNode::Text { x, .. } => *x,
+                            _ => 18.0,
+                        };
+                        let stamp_right_x = stamp_donor_x
+                            + self
+                                .measure_width(&self.stamp_donor_text_of(&donors))
+                                .max(1.0);
+                        nodes.push(clone_text_node(
+                            &donors.stamp,
+                            stamp,
+                            Some((stamp_right_x - stamp_width).max(18.0)),
+                            Some(row_y),
+                            None,
+                            Z_OVERLAY + 42,
+                        ));
+                    }
+                }
+            }
+            // The row menu paints (the card idiom) when open.
+            if self
+                .share_panel
+                .as_ref()
+                .is_some_and(|panel| panel.row_menu.is_some())
+            {
+                let (bx, by, bw, bh) = self.share_row_menu_box();
+                nodes.push(SceneNode::Shadow {
+                    x: bx,
+                    y: by,
+                    width: bw,
+                    height: bh,
+                    radius: 10.0,
+                    color_rgba: COLOR_SHADOW,
+                    offset_x: 0.0,
+                    offset_y: 6.0,
+                    blur_radius: 24.0,
+                    spread: 0.0,
+                    z_index: Z_OVERLAY + 45,
+                });
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    10.0,
+                    COLOR_WHITE,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    Z_OVERLAY + 46,
+                ));
+                for (label, ox, oy, ow, _) in self.share_row_menu_option_rects() {
+                    nodes.push(text_node(
+                        &label,
+                        ox + 16.0,
+                        oy + 7.0,
+                        BUBBLE_FONT,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 47,
+                        Some(ow - 32.0),
+                    ));
+                }
+            }
+            // The invite capture paints (the edit card idiom).
+            if let Some(draft) = self
+                .share_panel
+                .as_ref()
+                .and_then(|panel| panel.invite.clone())
+            {
+                let invite_slot = self
+                    .share_panel_rows()
+                    .iter()
+                    .position(|row| row == "Add people")
+                    .unwrap_or(0);
+                let invite_y = donors.first_title_y + invite_slot as f64 * donors.pitch - 5.0;
+                nodes.push(rounded(
+                    18.0,
+                    invite_y,
+                    (donors.dot_center.0 - 26.0).max(40.0),
+                    28.0,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 48,
+                ));
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    draft.clone(),
+                    Some(24.0),
+                    Some(invite_y + 5.0),
+                    Some((donors.dot_center.0 - 38.0).max(20.0)),
+                    Z_OVERLAY + 49,
+                ));
+                if self.focus && self.caret_on {
+                    let advance = self.measure_width(&draft);
+                    nodes.push(SceneNode::Rect {
+                        x: 24.0 + advance,
+                        y: invite_y + 5.0,
+                        width: 2.0,
+                        height: 16.0,
+                        color_rgba: COLOR_TEXT,
+                        z_index: Z_OVERLAY + 50,
+                    });
+                }
+            }
+        }
+
+        // Drive slice 3: the move picker owns the region while it is
+        // open — React's dialog as a sub-screen painting through the same
+        // donors: the label weaves the dialog's title, the root row and
+        // the trail crumbs ride the label's muted style, the page's rows
+        // ride the title style (folders navigate, files render dead), and
+        // the create/Move-here affordances trail.
+        if let (Some(donors), true) = (
+            self.session_donors.clone(),
+            self.move_picker.is_some() && self.spec.name == "desktop",
+        ) {
+            let title = match &self.move_picker {
+                Some(picker) => match picker.file_ids.len() {
+                    0 => "Move to folder".to_string(),
+                    1 => match self.drive_rows_picked_name(picker) {
+                        Some(name) => format!("Move {name} to folder"),
+                        None => "Move file to folder".to_string(),
+                    },
+                    count => format!("Move {count} files to folder"),
+                },
+                None => "Move to folder".to_string(),
+            };
+            nodes.push(clone_text_node(
+                &donors.label,
+                title,
+                None,
+                None,
+                None,
+                Z_OVERLAY + 40,
+            ));
+            let rows = self.move_picker_rows();
+            let stamp_donor_text = match &donors.stamp {
+                SceneNode::Text { text, .. } => text.clone(),
+                _ => String::new(),
+            };
+            let stamp_donor_x = match &donors.stamp {
+                SceneNode::Text { x, .. } => *x,
+                _ => 18.0,
+            };
+            let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
+            for (index, text) in rows.iter().enumerate().take(donors.capacity) {
+                let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                let is_chrome = index == 0
+                    || *text == "+ Create folder"
+                    || *text == "Move here"
+                    || index
+                        < 1 + self
+                            .move_picker
+                            .as_ref()
+                            .map(|picker| picker.ancestors.len().saturating_sub(1))
+                            .unwrap_or(0);
+                let donor = if is_chrome {
+                    &donors.label
+                } else {
+                    &donors.title
+                };
+                nodes.push(clone_text_node(
+                    donor,
+                    text.clone(),
+                    None,
+                    Some(row_y),
+                    Some((donors.dot_center.0 - 26.0).max(40.0)),
+                    Z_OVERLAY + 41,
+                ));
+                if !is_chrome {
+                    // The page rows carry their relative-time stamps (the
+                    // React picker's rows render the full list row).
+                    let page_row = index
+                        - 1
+                        - self
+                            .move_picker
+                            .as_ref()
+                            .map(|picker| picker.ancestors.len().saturating_sub(1))
+                            .unwrap_or(0);
+                    let stamp = self
+                        .move_picker
+                        .as_ref()
+                        .and_then(|picker| picker.rows.get(page_row))
+                        .map(|row| row.stamp.clone())
+                        .unwrap_or_default();
+                    if !stamp.is_empty() {
+                        let stamp_width = self.measure_width(&stamp).max(1.0);
+                        nodes.push(clone_text_node(
+                            &donors.stamp,
+                            stamp,
+                            Some((stamp_right_x - stamp_width).max(18.0)),
+                            Some(row_y),
+                            None,
+                            Z_OVERLAY + 42,
+                        ));
+                    }
+                }
+            }
+            // The root-switch menu paints (the card idiom) when open.
+            if self.move_root_menu.is_some() {
+                let (bx, by, bw, bh) = self.move_root_menu_box();
+                nodes.push(SceneNode::Shadow {
+                    x: bx,
+                    y: by,
+                    width: bw,
+                    height: bh,
+                    radius: 10.0,
+                    color_rgba: COLOR_SHADOW,
+                    offset_x: 0.0,
+                    offset_y: 6.0,
+                    blur_radius: 24.0,
+                    spread: 0.0,
+                    z_index: Z_OVERLAY + 45,
+                });
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    10.0,
+                    COLOR_WHITE,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    Z_OVERLAY + 46,
+                ));
+                for (label, ox, oy, ow, _) in self.move_root_option_rects() {
+                    nodes.push(text_node(
+                        &label,
+                        ox + 16.0,
+                        oy + 7.0,
+                        BUBBLE_FONT,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 47,
+                        Some(ow - 32.0),
+                    ));
+                }
+            }
+            // The create-folder capture paints (the edit card idiom) with
+            // the caret while focused.
+            if let Some(draft) = self
+                .move_picker
+                .as_ref()
+                .and_then(|picker| picker.creating.clone())
+            {
+                let create_slot = self
+                    .move_picker_rows()
+                    .iter()
+                    .position(|row| row == "+ Create folder")
+                    .unwrap_or(0);
+                let (cx, cy, cw, ch) = {
+                    let y = donors.first_title_y + create_slot as f64 * donors.pitch - 5.0;
+                    (18.0, y, (donors.dot_center.0 - 26.0).max(40.0), 28.0)
+                };
+                nodes.push(rounded(
+                    cx,
+                    cy,
+                    cw,
+                    ch,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 48,
+                ));
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    draft.clone(),
+                    Some(cx + 6.0),
+                    Some(cy + 5.0),
+                    Some((cw - 12.0).max(20.0)),
+                    Z_OVERLAY + 49,
+                ));
+                if self.focus && self.caret_on {
+                    let advance = self.measure_width(&draft);
+                    nodes.push(SceneNode::Rect {
+                        x: cx + 6.0 + advance,
+                        y: cy + 5.0,
+                        width: 2.0,
+                        height: 16.0,
+                        color_rgba: COLOR_TEXT,
+                        z_index: Z_OVERLAY + 50,
+                    });
+                }
+            }
+        }
+
+        if let (Some(donors), true) = (
+            self.session_donors.clone(),
+            self.drive_screen && self.spec.name == "desktop" && self.move_picker.is_none(),
+        ) {
+            // The region label weaves the destination: "Drive" at the
+            // root, the folder's name on a folder page, the file's name
+            // on the file page (React's header title).
+            nodes.push(clone_text_node(
+                &donors.label,
+                self.drive_label(),
+                None,
+                None,
+                None,
+                Z_OVERLAY + 40,
+            ));
+            // The file page owns the region alone: the file's fields
+            // paint through the same donors (the shared row list the tap
+            // dispatch reads), the folder list yields entirely.
+            if self.drive_file.is_some() {
+                let rows = self.drive_file_page_rows();
+                let max_title_width = Some((donors.dot_center.0 - 26.0).max(40.0));
+                for (index, text) in rows.iter().enumerate().take(donors.capacity) {
+                    let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                    nodes.push(clone_text_node(
+                        &donors.title,
+                        text.clone(),
+                        None,
+                        Some(row_y),
+                        max_title_width,
+                        Z_OVERLAY + 41,
+                    ));
+                }
+            } else if self.drive_search.is_some() {
+                // The search results replace the list rows while the
+                // capture is open (React's suggestion dropdown over the
+                // page): the name in the title slot, the trail in the
+                // stamp slot, the status as the dot.
+                let hits = self
+                    .drive_search
+                    .as_ref()
+                    .map(|search| search.results.clone())
+                    .unwrap_or_default();
+                let stamp_donor_text = match &donors.stamp {
+                    SceneNode::Text { text, .. } => text.clone(),
+                    _ => String::new(),
+                };
+                let stamp_donor_x = match &donors.stamp {
+                    SceneNode::Text { x, .. } => *x,
+                    _ => 18.0,
+                };
+                let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
+                let cursor = self.drive_search.as_ref().and_then(|search| search.cursor);
+                for (index, row) in hits.into_iter().enumerate().take(donors.capacity) {
+                    let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                    if cursor == Some(index) {
+                        // The keyboard highlight (React's bg-accent
+                        // suggestion row — the shell's marker in the dot
+                        // slot, the glyph register's language).
+                        nodes.push(SceneNode::Circle {
+                            cx: donors.dot_center.0,
+                            cy: row_y + donors.dot_center.1,
+                            radius: donors.dot_radius,
+                            fill_rgba: Rgba(59, 130, 246, 255),
+                            stroke_rgba: Rgba::TRANSPARENT,
+                            stroke_width: 0.0,
+                            stroke_align: StrokeAlign::Inside,
+                            z_index: Z_OVERLAY + 43,
+                        });
+                    }
+                    nodes.push(clone_text_node(
+                        &donors.title,
+                        row.name.clone(),
+                        None,
+                        Some(row_y),
+                        Some((donors.dot_center.0 - 26.0).max(40.0)),
+                        Z_OVERLAY + 41,
+                    ));
+                    if !row.stamp.is_empty() {
+                        let stamp_width = self.measure_width(&row.stamp).max(1.0);
+                        nodes.push(clone_text_node(
+                            &donors.stamp,
+                            row.stamp.clone(),
+                            Some((stamp_right_x - stamp_width).max(18.0)),
+                            Some(row_y),
+                            None,
+                            Z_OVERLAY + 42,
+                        ));
+                    }
+                    if let Some(status) = row.status {
+                        nodes.push(SceneNode::Circle {
+                            cx: donors.dot_center.0,
+                            cy: row_y + donors.dot_center.1,
+                            radius: donors.dot_radius,
+                            fill_rgba: drive_status_dot_color(status),
+                            stroke_rgba: Rgba::TRANSPARENT,
+                            stroke_width: 0.0,
+                            stroke_align: StrokeAlign::Inside,
+                            z_index: Z_OVERLAY + 43,
+                        });
+                    }
+                }
+            } else {
+                // The breadcrumb trail paints as the region's prefix rows
+                // (React's header trail, the shell's row idiom): each
+                // crumb in the region label's own muted style — a
+                // navigation affordance, not a file row.
+                let trail = self.drive_crumb_rows();
+                let trail_len = trail.len();
+                for (index, (root_label, crumb)) in
+                    trail.into_iter().enumerate().take(donors.capacity)
+                {
+                    let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                    let text = match crumb {
+                        Some(crumb) => crumb.name.clone(),
+                        None => root_label.to_string(),
+                    };
+                    nodes.push(clone_text_node(
+                        &donors.label,
+                        text,
+                        None,
+                        Some(row_y),
+                        None,
+                        Z_OVERLAY + 41,
+                    ));
+                }
+                if self.drive_rows.is_empty() && trail_len == 0 {
+                    nodes.push(clone_text_node(
+                        &donors.title,
+                        "No files found in this folder".to_string(),
+                        None,
+                        Some(donors.first_title_y),
+                        Some((donors.dot_center.0 - 26.0).max(40.0)),
+                        Z_OVERLAY + 41,
+                    ));
+                }
+                let rows_to_paint: Vec<(usize, DriveRow)> = self
+                    .drive_rows
+                    .clone()
+                    .into_iter()
+                    .enumerate()
+                    .take(donors.capacity.saturating_sub(trail_len))
+                    .collect();
+                let stamp_donor_text = match &donors.stamp {
+                    SceneNode::Text { text, .. } => text.clone(),
+                    _ => String::new(),
+                };
+                let stamp_donor_x = match &donors.stamp {
+                    SceneNode::Text { x, .. } => *x,
+                    _ => 18.0,
+                };
+                let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
+                for (index, row) in rows_to_paint {
+                    let row_y = donors.first_title_y + (index + trail_len) as f64 * donors.pitch;
+                    // Drive slice 2: the row under an open rename capture
+                    // yields its title slot to the edit card (the sessions
+                    // rename's own rule).
+                    if self
+                        .drive_rename
+                        .as_ref()
+                        .is_some_and(|rename| rename.file_id == row.id)
+                    {
+                        continue;
+                    }
+                    nodes.push(clone_text_node(
+                        &donors.title,
+                        row.name.clone(),
+                        None,
+                        Some(row_y),
+                        Some((donors.dot_center.0 - 26.0).max(40.0)),
+                        Z_OVERLAY + 41,
+                    ));
+                    if !row.stamp.is_empty() {
+                        let stamp_width = self.measure_width(&row.stamp).max(1.0);
+                        nodes.push(clone_text_node(
+                            &donors.stamp,
+                            row.stamp.clone(),
+                            Some((stamp_right_x - stamp_width).max(18.0)),
+                            Some(row_y),
+                            None,
+                            Z_OVERLAY + 42,
+                        ));
+                    }
+                    if self
+                        .drive_selected
+                        .iter()
+                        .any(|selected| selected == &row.id)
+                    {
+                        // The selection marker (the interim visual for
+                        // React's row highlight — the glyph register).
+                        nodes.push(SceneNode::Circle {
+                            cx: donors.dot_center.0,
+                            cy: row_y + donors.dot_center.1,
+                            radius: donors.dot_radius,
+                            fill_rgba: Rgba(59, 130, 246, 255),
+                            stroke_rgba: Rgba::TRANSPARENT,
+                            stroke_width: 0.0,
+                            stroke_align: StrokeAlign::Inside,
+                            z_index: Z_OVERLAY + 43,
+                        });
+                    } else if let Some(status) = row.status {
+                        nodes.push(SceneNode::Circle {
+                            cx: donors.dot_center.0,
+                            cy: row_y + donors.dot_center.1,
+                            radius: donors.dot_radius,
+                            fill_rgba: drive_status_dot_color(status),
+                            stroke_rgba: Rgba::TRANSPARENT,
+                            stroke_width: 0.0,
+                            stroke_align: StrokeAlign::Inside,
+                            z_index: Z_OVERLAY + 43,
+                        });
+                    }
+                }
+            }
+        }
+
+        // Drive slice 2: the rename capture — an edit card over the
+        // edited row's title slot, the draft in the row title donor's own
+        // style, a caret at the draft's end while focused (the hidden
+        // native input types; the sessions rename's own idiom).
+        if let Some(rename) = self.drive_rename.clone() {
+            if let Some((ex, ey, ew, eh)) = self.drive_rename_row_rect() {
+                nodes.push(rounded(
+                    ex,
+                    ey,
+                    ew,
+                    eh,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 48,
+                ));
+                if let Some(donors) = self.session_donors.clone() {
+                    nodes.push(clone_text_node(
+                        &donors.title,
+                        rename.draft.clone(),
+                        Some(ex + 6.0),
+                        Some(ey + 5.0),
+                        Some((ew - 12.0).max(20.0)),
+                        Z_OVERLAY + 49,
+                    ));
+                    if self.focus && self.caret_on {
+                        let advance = self.measure_width(&rename.draft);
+                        nodes.push(SceneNode::Rect {
+                            x: ex + 6.0 + advance,
+                            y: ey + 5.0,
+                            width: 2.0,
+                            height: 16.0,
+                            color_rgba: COLOR_TEXT,
+                            z_index: Z_OVERLAY + 50,
+                        });
+                    }
                 }
             }
         }
@@ -3131,6 +9889,49 @@ impl AppInteractions {
             }
         }
 
+        // Drive slice 2: the drive row menu — the SAME card idiom (shadow
+        // + white rounded card + option rows), anchored at the press
+        // point, painting above the row band. The delete confirmation
+        // re-renders the same card with Cancel | Delete.
+        if self.drive_row_menu.is_some() {
+            let (bx, by, bw, bh) = self.drive_menu_box();
+            nodes.push(SceneNode::Shadow {
+                x: bx,
+                y: by,
+                width: bw,
+                height: bh,
+                radius: 10.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: Z_OVERLAY + 45,
+            });
+            nodes.push(rounded(
+                bx,
+                by,
+                bw,
+                bh,
+                10.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_OVERLAY + 46,
+            ));
+            for (label, ox, oy, ow, _) in self.drive_menu_option_rects() {
+                nodes.push(text_node(
+                    &label,
+                    ox + 16.0,
+                    oy + 7.0,
+                    BUBBLE_FONT,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 47,
+                    Some(ow - 32.0),
+                ));
+            }
+        }
+
         // Round 7: the inline rename — an edit card over the row's title
         // slot, the draft in the row title donor's own style, a caret at
         // the draft's end while focused (the hidden native input types).
@@ -3186,6 +9987,906 @@ impl AppInteractions {
             }
         }
 
+        // Round 17: the search dialog — React's SearchChatsDialog built
+        // from React's UI (no compiled modal donor): the centered card,
+        // the command input (placeholder while empty; the caret at the
+        // query's end while focused), the leading New chat row, the
+        // "Searching…" / "No chats found." states, and the result rows.
+        // React's row icons (PlusIcon/ChatTextIcon) and the spinner are
+        // the icon lane's — the interim paints the labeled rows.
+        if let Some(dialog) = self.search_dialog.clone() {
+            let (dx, dy, dw, dh) = self.search_dialog_box();
+            nodes.push(SceneNode::Shadow {
+                x: dx,
+                y: dy,
+                width: dw,
+                height: dh,
+                radius: 16.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 8.0,
+                blur_radius: 32.0,
+                spread: 0.0,
+                z_index: Z_DIALOG_BAND,
+            });
+            nodes.push(rounded(
+                dx,
+                dy,
+                dw,
+                dh,
+                16.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_DIALOG_BAND + 1,
+            ));
+            let (ix, iy, iw, _ih) = self.search_dialog_input_rect();
+            let (content, color) = if dialog.query.is_empty() {
+                (SEARCH_PLACEHOLDER.to_string(), COLOR_MUTED)
+            } else {
+                (dialog.query.clone(), COLOR_TEXT)
+            };
+            nodes.push(text_node(
+                &content,
+                ix + 12.0,
+                iy + 14.0,
+                16.0,
+                color,
+                Z_DIALOG_BAND + 2,
+                Some(iw - 24.0),
+            ));
+            // The caret at the query's end while the dialog holds focus.
+            if self.focus && self.caret_on {
+                let advance = if dialog.query.is_empty() {
+                    0.0
+                } else {
+                    self.measure_width(&dialog.query)
+                };
+                nodes.push(SceneNode::Rect {
+                    x: (ix + 12.0 + advance).min(ix + iw - 8.0),
+                    y: iy + 14.0,
+                    width: 2.0,
+                    height: 20.0,
+                    color_rgba: COLOR_TEXT,
+                    z_index: Z_DIALOG_BAND + 3,
+                });
+            }
+            let (nx, ny, nw, nh) = self.search_new_chat_rect();
+            nodes.push(text_node(
+                "New chat",
+                nx + 16.0,
+                ny + 9.0,
+                13.0,
+                COLOR_TEXT,
+                Z_DIALOG_BAND + 2,
+                Some(nw - 32.0),
+            ));
+            if dialog.loading && dialog.results.is_empty() {
+                nodes.push(text_node(
+                    "Searching…",
+                    dx + 24.0,
+                    ny + nh + 16.0,
+                    13.0,
+                    COLOR_MUTED,
+                    Z_DIALOG_BAND + 2,
+                    Some(dw - 48.0),
+                ));
+            } else if dialog.results.is_empty() {
+                nodes.push(text_node(
+                    "No chats found.",
+                    dx + 24.0,
+                    ny + nh + 16.0,
+                    13.0,
+                    COLOR_MUTED,
+                    Z_DIALOG_BAND + 2,
+                    Some(dw - 48.0),
+                ));
+            }
+            // Round 18: the grouped layout — React's group headings in
+            // their bands, the titles with every case-insensitive match
+            // semibold (HighlightedText), and the RelativeTime stamp at
+            // the row's right edge. The paint walks the same band list
+            // the tap rects derive from.
+            let (_, ny, _, nh) = self.search_new_chat_rect();
+            let mut y = ny + nh;
+            for item in self.search_dialog_layout() {
+                match item {
+                    SearchLayoutItem::Label(label) => {
+                        nodes.push(text_node(
+                            label,
+                            dx + 24.0,
+                            y,
+                            12.0,
+                            COLOR_MUTED,
+                            Z_DIALOG_BAND + 2,
+                            Some(dw - 48.0),
+                        ));
+                        y += 28.0;
+                    }
+                    SearchLayoutItem::Row(index) => {
+                        let Some(row) = dialog.results.get(index) else {
+                            continue;
+                        };
+                        let rx = dx + 12.0;
+                        let rw = dw - 24.0;
+                        let mut segment_x = rx + 16.0;
+                        for (segment, matched) in
+                            highlighted_segments(&row.title, &dialog.applied_query)
+                        {
+                            let node = if matched {
+                                text_node_weighted(
+                                    &segment,
+                                    segment_x,
+                                    y + 9.0,
+                                    13.0,
+                                    COLOR_TEXT,
+                                    Z_DIALOG_BAND + 2,
+                                    Some(rw - 32.0),
+                                    600,
+                                )
+                            } else {
+                                text_node(
+                                    &segment,
+                                    segment_x,
+                                    y + 9.0,
+                                    13.0,
+                                    COLOR_TEXT,
+                                    Z_DIALOG_BAND + 2,
+                                    Some(rw - 32.0),
+                                )
+                            };
+                            nodes.push(node);
+                            segment_x += self.measure_width(&segment);
+                        }
+                        let stamp = self.search_stamp_of(row.updated_ms);
+                        let stamp_width = self.measure_width(&stamp);
+                        nodes.push(text_node(
+                            &stamp,
+                            (rx + rw - 16.0 - stamp_width).max(rx + 16.0),
+                            y + 11.0,
+                            12.0,
+                            COLOR_MUTED,
+                            Z_DIALOG_BAND + 2,
+                            Some(96.0),
+                        ));
+                        y += 36.0;
+                    }
+                }
+            }
+        }
+
+        // Round 14: the share dialog — React's SessionShareView built
+        // from React's UI (no compiled modal donor): the centered card,
+        // the framing copy, the General access trigger row, the select's
+        // floating choice rows (the current choice's row rings, disabled
+        // rows in muted ink), and the Copy link + Done footer. React's
+        // choice icons are not in the compiled capture — the interim
+        // paints the labeled rows without them (deviation documented;
+        // the glyphs are reported for the icon-asset lane).
+        if let Some(dialog) = self.share_dialog.clone() {
+            let (dx, dy, dw, dh) = self.share_dialog_box();
+            nodes.push(SceneNode::Shadow {
+                x: dx,
+                y: dy,
+                width: dw,
+                height: dh,
+                radius: 16.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 8.0,
+                blur_radius: 32.0,
+                spread: 0.0,
+                z_index: Z_DIALOG_BAND,
+            });
+            nodes.push(rounded(
+                dx,
+                dy,
+                dw,
+                dh,
+                16.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_DIALOG_BAND + 1,
+            ));
+            if dialog.view == ShareView::Main {
+                nodes.push(text_node(
+                    "Share session",
+                    dx + 24.0,
+                    dy + 24.0,
+                    16.0,
+                    COLOR_TEXT,
+                    Z_DIALOG_BAND + 2,
+                    Some(dw - 48.0),
+                ));
+                nodes.push(text_node(
+                    "Choose who can access this session and what they can do.",
+                    dx + 24.0,
+                    dy + 50.0,
+                    13.0,
+                    COLOR_MUTED,
+                    Z_DIALOG_BAND + 2,
+                    Some(dw - 48.0),
+                ));
+                // Round 15: the owner block — React's avatar fallback (the
+                // single letter on its email-keyed solid circle; the image
+                // lane is PR #447's), the name over the email, and the
+                // Owner label at the right.
+                let has_owner = !dialog.owner_name.is_empty() || !dialog.owner_email.is_empty();
+                let general_access_y = if has_owner { dy + 148.0 } else { dy + 86.0 };
+                if has_owner {
+                    nodes.push(text_node(
+                        "Session owner",
+                        dx + 24.0,
+                        dy + 78.0,
+                        13.0,
+                        COLOR_TEXT,
+                        Z_DIALOG_BAND + 2,
+                        Some(dw - 48.0),
+                    ));
+                    let (r, g, b) = {
+                        let color = avatar_color(&dialog.owner_email);
+                        (color.0, color.1, color.2)
+                    };
+                    nodes.push(SceneNode::Circle {
+                        cx: dx + 42.0,
+                        cy: dy + 118.0,
+                        radius: 18.0,
+                        fill_rgba: Rgba(r, g, b, 255),
+                        stroke_rgba: Rgba::TRANSPARENT,
+                        stroke_width: 0.0,
+                        stroke_align: StrokeAlign::Inside,
+                        z_index: Z_DIALOG_BAND + 3,
+                    });
+                    nodes.push(text_node(
+                        &avatar_initial(&dialog.owner_name, &dialog.owner_email).to_string(),
+                        dx + 42.0,
+                        dy + 111.0,
+                        12.0,
+                        COLOR_WHITE,
+                        Z_DIALOG_BAND + 4,
+                        Some(24.0),
+                    ));
+                    let (display_name, display_email) = if dialog.owner_name.is_empty() {
+                        (dialog.owner_email.clone(), String::new())
+                    } else {
+                        (dialog.owner_name.clone(), dialog.owner_email.clone())
+                    };
+                    nodes.push(text_node(
+                        &display_name,
+                        dx + 72.0,
+                        dy + 102.0,
+                        13.0,
+                        COLOR_TEXT,
+                        Z_DIALOG_BAND + 4,
+                        Some(dw - 72.0 - 120.0),
+                    ));
+                    if !display_email.is_empty() {
+                        nodes.push(text_node(
+                            &display_email,
+                            dx + 72.0,
+                            dy + 122.0,
+                            13.0,
+                            COLOR_MUTED,
+                            Z_DIALOG_BAND + 4,
+                            Some(dw - 72.0 - 120.0),
+                        ));
+                    }
+                    nodes.push(text_node(
+                        "Owner",
+                        dx + dw - 24.0 - 60.0,
+                        dy + 110.0,
+                        13.0,
+                        COLOR_MUTED,
+                        Z_DIALOG_BAND + 4,
+                        Some(60.0),
+                    ));
+                }
+                nodes.push(text_node(
+                    "General access",
+                    dx + 24.0,
+                    general_access_y,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_DIALOG_BAND + 2,
+                    Some(dw - 48.0),
+                ));
+                let (tx, ty, tw, th) = self.share_dialog_trigger_rect();
+                let current_value = format!("{}:{}", dialog.preset, dialog.level);
+                let current = self
+                    .share_choices()
+                    .into_iter()
+                    .find(|choice| choice.value == current_value);
+                let (current_label, current_description) = current
+                    .map(|choice| (choice.label, choice.description))
+                    .unwrap_or_else(|| {
+                        (
+                            "Private".to_string(),
+                            "Only you can access this session.".to_string(),
+                        )
+                    });
+                nodes.push(rounded(
+                    tx,
+                    ty,
+                    tw,
+                    th,
+                    12.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_DIALOG_BAND + 3,
+                ));
+                nodes.push(text_node(
+                    &current_label,
+                    tx + 16.0,
+                    ty + 12.0,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_DIALOG_BAND + 4,
+                    Some(tw - 32.0),
+                ));
+                nodes.push(text_node(
+                    &current_description,
+                    tx + 16.0,
+                    ty + 34.0,
+                    11.0,
+                    COLOR_MUTED,
+                    Z_DIALOG_BAND + 4,
+                    Some(tw - 32.0),
+                ));
+                if dialog.options_open {
+                    let (ddx, _, ddw, _) = self.share_dialog_trigger_rect();
+                    let drop_y = ty + th + 4.0;
+                    let drop_height = self.share_choices().len() as f64 * 56.0 + 8.0;
+                    nodes.push(SceneNode::Shadow {
+                        x: ddx,
+                        y: drop_y,
+                        width: ddw,
+                        height: drop_height,
+                        radius: 12.0,
+                        color_rgba: COLOR_SHADOW,
+                        offset_x: 0.0,
+                        offset_y: 4.0,
+                        blur_radius: 16.0,
+                        spread: 0.0,
+                        z_index: Z_DIALOG_BAND + 5,
+                    });
+                    nodes.push(rounded(
+                        ddx,
+                        drop_y,
+                        ddw,
+                        drop_height,
+                        12.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_DIALOG_BAND + 6,
+                    ));
+                    for (choice, (rx, ry, rw, rh)) in self.share_choice_rects() {
+                        let is_current = choice.value == current_value;
+                        if is_current {
+                            nodes.push(rounded(
+                                rx + 4.0,
+                                ry + 4.0,
+                                rw - 8.0,
+                                rh - 8.0,
+                                8.0,
+                                COLOR_ROW_FILL,
+                                Rgba::TRANSPARENT,
+                                0.0,
+                                Z_DIALOG_BAND + 7,
+                            ));
+                        }
+                        nodes.push(text_node(
+                            &choice.label,
+                            rx + 16.0,
+                            ry + 10.0,
+                            13.0,
+                            if choice.disabled {
+                                COLOR_MUTED
+                            } else {
+                                COLOR_TEXT
+                            },
+                            Z_DIALOG_BAND + 8,
+                            Some(rw - 32.0),
+                        ));
+                        nodes.push(text_node(
+                            &choice.description,
+                            rx + 16.0,
+                            ry + 30.0,
+                            11.0,
+                            COLOR_MUTED,
+                            Z_DIALOG_BAND + 8,
+                            Some(rw - 32.0),
+                        ));
+                    }
+                }
+                // Round 15: the private-files notice — React's
+                // SessionFileAccessNotice (a non-PRIVATE preset with private
+                // uploads loaded): the count-and-grammar headline, the
+                // dedicated-copy warning line, and the Review files button.
+                if self.share_notice_shown() {
+                    let (nx, ny, nw, nh) = self.share_notice_rect();
+                    nodes.push(rounded(
+                        nx,
+                        ny,
+                        nw,
+                        nh,
+                        8.0,
+                        Rgba(255, 251, 235, 255),
+                        Rgba(245, 158, 11, 77),
+                        1.0,
+                        Z_DIALOG_BAND + 3,
+                    ));
+                    let (visibility_count, visibility_copy) = {
+                        let visibility = dialog.visibility.clone().unwrap_or_default();
+                        (
+                        visibility.private.len(),
+                        "Others won't be able to open these files, but they still see what this session already shows from them.",
+                    )
+                    };
+                    let headline = if visibility_count == 1 {
+                        "1 referenced file may not be accessible".to_string()
+                    } else {
+                        format!("{visibility_count} referenced files may not be accessible")
+                    };
+                    nodes.push(text_node(
+                        &headline,
+                        nx + 12.0,
+                        ny + 10.0,
+                        13.0,
+                        COLOR_TEXT,
+                        Z_DIALOG_BAND + 4,
+                        Some(nw - 24.0 - 108.0),
+                    ));
+                    nodes.push(text_node(
+                        visibility_copy,
+                        nx + 12.0,
+                        ny + 30.0,
+                        11.0,
+                        COLOR_MUTED,
+                        Z_DIALOG_BAND + 4,
+                        Some(nw - 24.0 - 108.0),
+                    ));
+                    let (rx, ry, rw, rh) = self.share_review_rect();
+                    nodes.push(rounded(
+                        rx,
+                        ry,
+                        rw,
+                        rh,
+                        6.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_DIALOG_BAND + 5,
+                    ));
+                    nodes.push(text_node(
+                        "Review files",
+                        rx + 10.0,
+                        ry + 7.0,
+                        13.0,
+                        COLOR_TEXT,
+                        Z_DIALOG_BAND + 6,
+                        Some(rw - 20.0),
+                    ));
+                }
+                let (copy, done) = self.share_footer_rects();
+                let (cx, cy, cw, ch) = copy;
+                nodes.push(rounded(
+                    cx,
+                    cy,
+                    cw,
+                    ch,
+                    8.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_DIALOG_BAND + 3,
+                ));
+                nodes.push(text_node(
+                    if dialog.copied { "Copied" } else { "Copy link" },
+                    cx + 12.0,
+                    cy + 10.0,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_DIALOG_BAND + 4,
+                    Some(cw - 24.0),
+                ));
+                let (fx, fy, fw, fh) = done;
+                nodes.push(rounded(
+                    fx,
+                    fy,
+                    fw,
+                    fh,
+                    8.0,
+                    COLOR_TEXT,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    Z_DIALOG_BAND + 3,
+                ));
+                nodes.push(text_node(
+                    "Done",
+                    fx + 12.0,
+                    fy + 10.0,
+                    13.0,
+                    COLOR_WHITE,
+                    Z_DIALOG_BAND + 4,
+                    Some(fw - 24.0),
+                ));
+            // Round 15: the files view — React's SessionFilesView: the
+            // back button, the title and description, the uploads
+            // sections with their Share / Shared actions, and the
+            // Share-all button at more than one private file.
+            } else {
+                let (back_x, back_y, back_w, back_h) = self.share_files_back_rect();
+                nodes.push(rounded(
+                    back_x,
+                    back_y,
+                    back_w,
+                    back_h,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_DIALOG_BAND + 3,
+                ));
+                nodes.push(text_node(
+                    "Back",
+                    back_x + 10.0,
+                    back_y + 7.0,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_DIALOG_BAND + 4,
+                    Some(back_w - 20.0),
+                ));
+                nodes.push(text_node(
+                    "Share files",
+                    back_x + back_w + 12.0,
+                    back_y + 4.0,
+                    16.0,
+                    COLOR_TEXT,
+                    Z_DIALOG_BAND + 4,
+                    Some(dw - back_w - 60.0),
+                ));
+                nodes.push(text_node(
+                    "Manage file visibility so others can see them in this session.",
+                    dx + 24.0,
+                    dy + 50.0,
+                    13.0,
+                    COLOR_MUTED,
+                    Z_DIALOG_BAND + 2,
+                    Some(dw - 48.0),
+                ));
+                let Some(visibility) = dialog.visibility.clone() else {
+                    return nodes;
+                };
+                let y = dy + 78.0;
+                if !visibility.private.is_empty() || !visibility.shared.is_empty() {
+                    nodes.push(text_node(
+                        "Your uploaded files",
+                        dx + 24.0,
+                        y,
+                        11.0,
+                        COLOR_MUTED,
+                        Z_DIALOG_BAND + 2,
+                        Some(dw - 48.0),
+                    ));
+                    for (file, kind, (rx, ry, rw, _rh), action) in self.share_files_rows() {
+                        if kind == "external" {
+                            continue;
+                        }
+                        nodes.push(text_node(
+                            &file.name,
+                            rx + 8.0,
+                            ry + 11.0,
+                            13.0,
+                            COLOR_TEXT,
+                            Z_DIALOG_BAND + 4,
+                            Some(rw - 120.0),
+                        ));
+                        if let Some((ax, ay, aw, ah)) = action {
+                            let (label, ink) = if kind == "private" {
+                                ("Share", COLOR_TEXT)
+                            } else {
+                                ("Shared", COLOR_MUTED)
+                            };
+                            nodes.push(rounded(
+                                ax,
+                                ay,
+                                aw,
+                                ah,
+                                6.0,
+                                COLOR_WHITE,
+                                COLOR_BORDER,
+                                1.0,
+                                Z_DIALOG_BAND + 5,
+                            ));
+                            nodes.push(text_node(
+                                label,
+                                ax + 10.0,
+                                ay + 7.0,
+                                13.0,
+                                ink,
+                                Z_DIALOG_BAND + 6,
+                                Some(aw - 20.0),
+                            ));
+                        }
+                    }
+                }
+                if !visibility.external.is_empty() {
+                    // The external section's label sits one band above
+                    // the first external row.
+                    let external_top = self
+                        .share_files_rows()
+                        .iter()
+                        .find(|(file, kind, _, _)| {
+                            *kind == "external"
+                                && !visibility
+                                    .private
+                                    .iter()
+                                    .chain(visibility.shared.iter())
+                                    .any(|f| f.id == file.id)
+                        })
+                        .map(|(_, _, (_, ry, _, _), _)| *ry)
+                        .unwrap_or(y);
+                    nodes.push(text_node(
+                        "External integration files",
+                        dx + 24.0,
+                        external_top - 24.0,
+                        11.0,
+                        COLOR_MUTED,
+                        Z_DIALOG_BAND + 2,
+                        Some(dw - 48.0),
+                    ));
+
+                    for (file, _, (rx, ry, rw, _rh), _) in self.share_files_rows() {
+                        if file.id.is_empty() {
+                            continue;
+                        }
+                        // External rows only paint where the row scan
+                        // placed them; the shared/private rows already
+                        // painted above.
+                        let _ = (rx, rw);
+                        if visibility
+                            .private
+                            .iter()
+                            .chain(visibility.shared.iter())
+                            .any(|f| f.id == file.id)
+                        {
+                            continue;
+                        }
+                        nodes.push(text_node(
+                            &file.name,
+                            dx + 32.0,
+                            ry + 11.0,
+                            13.0,
+                            COLOR_TEXT,
+                            Z_DIALOG_BAND + 4,
+                            Some(rw - 40.0),
+                        ));
+                    }
+                }
+                if self.share_files_share_all_shown() {
+                    let (sx, sy, sw, sh) = self.share_all_rect();
+                    nodes.push(rounded(
+                        sx,
+                        sy,
+                        sw,
+                        sh,
+                        8.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_DIALOG_BAND + 5,
+                    ));
+                    nodes.push(text_node(
+                        "Share all with organization",
+                        sx + 12.0,
+                        sy + 10.0,
+                        13.0,
+                        COLOR_TEXT,
+                        Z_DIALOG_BAND + 6,
+                        Some(sw - 24.0),
+                    ));
+                }
+            }
+        }
+
+        // Round 12: the Add-to-project card — the row menu's card idiom
+        // over the adopted writable projects (or React's disabled
+        // placeholder); the topmost menu band.
+        if self.project_menu.is_some() {
+            let (bx, by, bw, bh) = self.project_menu_box();
+            nodes.push(SceneNode::Shadow {
+                x: bx,
+                y: by,
+                width: bw,
+                height: bh,
+                radius: 10.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: Z_OVERLAY + 75,
+            });
+            nodes.push(rounded(
+                bx,
+                by,
+                bw,
+                bh,
+                10.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_OVERLAY + 76,
+            ));
+            for (option, ox, oy, ow, _) in self.project_menu_option_rects() {
+                nodes.push(text_node(
+                    &option.name,
+                    ox + 16.0,
+                    oy + 7.0,
+                    BUBBLE_FONT,
+                    if option.disabled {
+                        COLOR_MUTED
+                    } else {
+                        COLOR_TEXT
+                    },
+                    Z_OVERLAY + 77,
+                    Some(ow - 32.0),
+                ));
+            }
+        }
+
+        // Round 13: the delete confirmation — React's modal, built from
+        // React's UI (no compiled modal donor): the centered card, the
+        // title, the count-and-noun description, the two bordered
+        // choice rows (the selected one rings), and the right-aligned
+        // footer buttons (Cancel; Continue, destructive red on the
+        // Delete files choice).
+        if let Some(dialog) = self.delete_dialog.clone() {
+            let (dx, dy, dw, dh) = self.delete_dialog_box();
+            nodes.push(SceneNode::Shadow {
+                x: dx,
+                y: dy,
+                width: dw,
+                height: dh,
+                radius: 16.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 8.0,
+                blur_radius: 32.0,
+                spread: 0.0,
+                z_index: Z_DIALOG_BAND,
+            });
+            nodes.push(rounded(
+                dx,
+                dy,
+                dw,
+                dh,
+                16.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_DIALOG_BAND + 1,
+            ));
+            nodes.push(text_node(
+                "Delete chat?",
+                dx + 20.0,
+                dy + 20.0,
+                16.0,
+                COLOR_TEXT,
+                Z_DIALOG_BAND + 2,
+                Some(dw - 40.0),
+            ));
+            nodes.push(text_node(
+                &format!("This chat has {} uploaded {}.", dialog.count, dialog.noun),
+                dx + 20.0,
+                dy + 46.0,
+                13.0,
+                COLOR_MUTED,
+                Z_DIALOG_BAND + 2,
+                Some(dw - 40.0),
+            ));
+            for (choice, rx, ry, rw, rh) in self.delete_dialog_choice_rects() {
+                let selected = dialog.choice == choice;
+                nodes.push(rounded(
+                    rx,
+                    ry,
+                    rw,
+                    rh,
+                    8.0,
+                    if selected {
+                        COLOR_ROW_FILL
+                    } else {
+                        COLOR_WHITE
+                    },
+                    COLOR_BORDER,
+                    1.0,
+                    Z_DIALOG_BAND + 3,
+                ));
+                let (label, sub) = match choice {
+                    DeleteChoice::Move => (
+                        "Move files",
+                        "Choose a folder to keep them in; only the chat is deleted.",
+                    ),
+                    DeleteChoice::Delete => {
+                        ("Delete files", "The files are deleted along with the chat.")
+                    }
+                };
+                nodes.push(text_node(
+                    label,
+                    rx + 12.0,
+                    ry + 8.0,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_DIALOG_BAND + 4,
+                    Some(rw - 24.0),
+                ));
+                nodes.push(text_node(
+                    sub,
+                    rx + 12.0,
+                    ry + 28.0,
+                    11.0,
+                    COLOR_MUTED,
+                    Z_DIALOG_BAND + 4,
+                    Some(rw - 24.0),
+                ));
+            }
+            let (cancel, confirm) = self.delete_dialog_button_rects();
+            let (cx, cy, cw, ch) = cancel;
+            nodes.push(rounded(
+                cx,
+                cy,
+                cw,
+                ch,
+                8.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                Z_DIALOG_BAND + 3,
+            ));
+            nodes.push(text_node(
+                "Cancel",
+                cx + 12.0,
+                cy + 7.0,
+                13.0,
+                COLOR_TEXT,
+                Z_DIALOG_BAND + 4,
+                Some(cw - 24.0),
+            ));
+            let (fx, fy, fw, fh) = confirm;
+            let destructive = dialog.choice == DeleteChoice::Delete;
+            nodes.push(rounded(
+                fx,
+                fy,
+                fw,
+                fh,
+                8.0,
+                if destructive {
+                    Rgba(239, 68, 68, 255)
+                } else {
+                    COLOR_TEXT
+                },
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_DIALOG_BAND + 3,
+            ));
+            nodes.push(text_node(
+                if destructive {
+                    "Delete chat"
+                } else {
+                    "Continue"
+                },
+                fx + 12.0,
+                fy + 7.0,
+                13.0,
+                COLOR_WHITE,
+                Z_DIALOG_BAND + 4,
+                Some(fw - 24.0),
+            ));
+        }
+
         nodes
     }
 
@@ -3230,6 +10931,11 @@ impl AppInteractions {
             chip_y += self.dock_shift();
         }
         let (ex, ey, ew, eh) = self.spec.expand_rect;
+        let search_result_rects: Vec<Value> = self
+            .search_result_rects()
+            .iter()
+            .map(|(x, y, w, h)| json!({"x": x, "y": y, "width": w, "height": h}))
+            .collect();
         json!({
             "frame": {"width": self.spec.width, "height": self.spec.height},
             "docked": self.docked(),
@@ -3251,6 +10957,7 @@ impl AppInteractions {
                 Value::Null
             },
             "expand": {"x": ex, "y": ey, "width": ew, "height": eh},
+            "searchResults": search_result_rects,
             "controls": controls,
         })
     }
@@ -3412,6 +11119,74 @@ fn rounded(
     }
 }
 
+/// Round 18: a text node with an explicit weight — the search rows'
+/// matched segments paint semibold (React's HighlightedText mark).
+#[allow(clippy::too_many_arguments)]
+fn text_node_weighted(
+    content: &str,
+    x: f64,
+    y: f64,
+    size: f64,
+    color: Rgba,
+    z: i64,
+    max_width: Option<f64>,
+    weight: i64,
+) -> SceneNode {
+    let mut node = text_node(content, x, y, size, color, z, max_width);
+    if let SceneNode::Text { font_weight, .. } = &mut node {
+        *font_weight = weight;
+    }
+    node
+}
+
+/// React's HighlightedText — every case-insensitive occurrence of the
+/// query bolded, the surrounding text regular. Char-wise single-char
+/// lowercase folding (the ASCII-and-Latin behavior of JS's toLowerCase
+/// for realistic queries); segments carry whether they matched.
+fn highlighted_segments(title: &str, query: &str) -> Vec<(String, bool)> {
+    if query.trim().is_empty() {
+        return vec![(title.to_string(), false)];
+    }
+    let fold = |c: char| {
+        let mut lowered = c.to_lowercase();
+        let first = lowered.next().unwrap_or(c);
+        if lowered.next().is_none() {
+            first
+        } else {
+            c
+        }
+    };
+    let query_chars: Vec<char> = query.chars().map(fold).collect();
+    if query_chars.is_empty() {
+        return vec![(title.to_string(), false)];
+    }
+    let title_chars: Vec<char> = title.chars().collect();
+    let folded: Vec<char> = title.chars().map(fold).collect();
+    let needle = query_chars.as_slice();
+    let mut parts: Vec<(String, bool)> = Vec::new();
+    let mut cursor = 0usize;
+    let mut scan = 0usize;
+    while scan + needle.len() <= folded.len() {
+        if folded[scan..scan + needle.len()] == *needle {
+            if scan > cursor {
+                parts.push((title_chars[cursor..scan].iter().collect(), false));
+            }
+            parts.push((
+                title_chars[scan..scan + needle.len()].iter().collect(),
+                true,
+            ));
+            cursor = scan + needle.len();
+            scan = cursor;
+        } else {
+            scan += 1;
+        }
+    }
+    if cursor < title_chars.len() {
+        parts.push((title_chars[cursor..].iter().collect(), false));
+    }
+    parts
+}
+
 fn text_node(
     content: &str,
     x: f64,
@@ -3545,6 +11320,63 @@ fn parse_agent_rows(v0_json: &str) -> Result<Vec<ParsedAgent>, String> {
     Ok(agents)
 }
 
+/// React's formatAbsoluteDateUtc — "Nov 4, 2026" from epoch ms, in UTC
+/// (Intl's month-short/day/year shape, en-US order).
+fn utc_absolute_date(epoch_ms: f64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let secs = (epoch_ms / 1000.0).floor() as i64;
+    let days = secs.div_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{} {}, {}", MONTHS[(m - 1) as usize], d, y)
+}
+
+/// React's UserAvatar.initialFor — the first alphanumeric character of
+/// the name (the email when the name is empty), uppercased.
+fn avatar_initial(name: &str, email: &str) -> char {
+    let source = if name.trim().is_empty() { email } else { name };
+    let letter = source
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .unwrap_or_else(|| source.chars().next().unwrap_or(' '));
+    letter.to_uppercase().next().unwrap_or(letter)
+}
+
+/// React's UserAvatar.colorForKey — the email hashed with the JS int32
+/// wrapping (hash*31 + charCode)|0, indexing the ten solid Tailwind
+/// palette colors the fallback circles use.
+fn avatar_color(email: &str) -> Rgba {
+    const COLORS: [(u8, u8, u8); 10] = [
+        (234, 88, 12),  // orange-600
+        (37, 99, 235),  // blue-600
+        (5, 150, 105),  // emerald-600
+        (124, 58, 237), // violet-600
+        (217, 119, 6),  // amber-600
+        (13, 148, 136), // teal-600
+        (225, 29, 72),  // rose-600
+        (8, 145, 178),  // cyan-600
+        (79, 70, 229),  // indigo-600
+        (101, 163, 13), // lime-600
+    ];
+    let mut hash: i32 = 0;
+    for ch in email.chars() {
+        hash = hash.wrapping_mul(31).wrapping_add(ch as u32 as i32);
+    }
+    let index = (hash as i64).unsigned_abs() as usize % COLORS.len();
+    let (r, g, b) = COLORS[index];
+    Rgba(r, g, b, 255)
+}
+
 /// The session status dot palette (the sidebar's status-dot language):
 /// waiting amber, running blue, awaiting_tool purple, finished green,
 /// stopped slate, failed red; unknown statuses read as slate.
@@ -3673,10 +11505,14 @@ fn capture_session_donors(
     sidebar_width: f64,
     frame_height: f64,
 ) -> Option<SessionRowDonors> {
-    let label_y = nodes.iter().find_map(|node| match node {
-        SceneNode::Text { text, y, .. } if text == PAST_SESSIONS_LABEL => Some(*y),
-        _ => None,
-    })?;
+    let label = nodes
+        .iter()
+        .find(|node| matches!(node, SceneNode::Text { text, .. } if text == PAST_SESSIONS_LABEL))?
+        .clone();
+    let label_y = match &label {
+        SceneNode::Text { y, .. } => *y,
+        _ => return None,
+    };
     if sidebar_width <= 0.0 {
         return None;
     }
@@ -3765,6 +11601,7 @@ fn capture_session_donors(
         .cloned()
         .collect();
     Some(SessionRowDonors {
+        label,
         title: first_title,
         stamp,
         masked,
@@ -3882,6 +11719,825 @@ fn wire_message_to_thread(message: &Value) -> Option<ThreadMessage> {
         .and_then(Value::as_str)
         .map(str::to_string);
     Some(ThreadMessage { role, text, id })
+}
+
+// ── Drive slice 1: the drive directory data layer ───────────────────────────
+// The bridge's readBrowserDirectory() output (the React explorer's own read,
+// unwrapped by the bridge like React's unwrapFilesystemResult) rides into the
+// wasm state as one directory page. The shapes below mirror drive-next's
+// BrowserDirectoryPage/BrowserFileEntry contract
+// (packages/filesystem/src/{entry,browser-entry}.ts) — only the fields the
+// Drive area renders are carried; absence stays absence.
+
+/// A parsed row's kind — the two kinds the explorer renders.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DriveKind {
+    File,
+    Directory,
+}
+
+/// The row's Status-column value — the provider's `effectiveFileStatus`
+/// derivation, mirrored shell-side from the same server snapshot (no SSE
+/// overlay in the shell): React's "Ready to use"/"Indexed"/"Indexing…"/
+/// "Couldn't index"/"Not indexed"/"Can't open" states.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DriveStatus {
+    Ready,
+    Indexed,
+    Indexing,
+    Failed,
+    NotIndexed,
+    Unopenable,
+}
+
+impl DriveStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            DriveStatus::Ready => "ready",
+            DriveStatus::Indexed => "indexed",
+            DriveStatus::Indexing => "indexing",
+            DriveStatus::Failed => "failed",
+            DriveStatus::NotIndexed => "not-indexed",
+            DriveStatus::Unopenable => "unopenable",
+        }
+    }
+}
+
+/// The page's target — the folder the page sits in (the root page's target
+/// is the drive root; the file page's target is the file itself).
+#[derive(Clone)]
+struct DriveEntry {
+    id: String,
+    name: String,
+    kind: DriveKind,
+    path: Option<String>,
+    /// The target's own integration identity (the BrowserEntry's
+    /// integration.{id,service}) — the currentIntegration match's first
+    /// arm (the provider's `integration.id === currentFile?.integration?.id`).
+    source_id: Option<String>,
+    source_service: Option<String>,
+}
+
+/// One page-seeded available integration — the directory page's
+/// availableIntegrations, the set React's provider seeds its scope
+/// matching from before any browserIntegrations fallback. The fields the
+/// currentIntegration match reads, and the id the /search Select's
+/// slug→integrationId resolution needs.
+#[derive(Clone)]
+struct DriveIntegration {
+    id: String,
+    service: String,
+}
+
+/// The drive area's fetch trigger — the path to read (None = the bridge
+/// resolves the carried id first, the resolveExplorerLocation lane) and
+/// the monotonic seq that makes every re-navigation observable.
+struct DriveNav {
+    path: Option<String>,
+    id: Option<String>,
+    seq: u64,
+}
+
+/// The pending full-viewer request (the PDF lane's producer contract) —
+/// the file id and the state's monotonic counter. Not a selection key: a
+/// re-tap of the same file after a close bumps the seq and retriggers.
+struct PdfRequest {
+    file_id: String,
+    seq: u64,
+}
+
+/// The server's `capabilities.download` kinds (drive-next
+/// downloadCapabilitySchema): `allowed` = the stored original's bytes,
+/// `connect` = the viewer must connect the owning source first (offered
+/// too — the click tells them which), `unavailable` = a folder, a file
+/// with no stored version, or a cite-only viewer. Absent on synthetic
+/// entries, which have no stored original.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DownloadKind {
+    Allowed,
+    Connect,
+    Unavailable,
+}
+
+impl DownloadKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            DownloadKind::Allowed => "allowed",
+            DownloadKind::Connect => "connect",
+            DownloadKind::Unavailable => "unavailable",
+        }
+    }
+}
+
+/// One adopted drive row — the BrowserFileEntry fields the Drive list
+/// renders. `status` is derived at adoption (the provider's rule), so the
+/// paint layer never re-derives it; `stamp` is the relative-time display
+/// computed at adoption (the sessions rows' own rule), empty when the
+/// entry carries no timestamp. The capability inputs (write/admin/
+/// download) ride raw: the row-menu blocks derive LIVE from them and the
+/// current personal-uploads id, the way React's getFileCapabilities runs
+/// per render.
+#[derive(Clone)]
+struct DriveRow {
+    id: String,
+    name: String,
+    kind: DriveKind,
+    mime_type: Option<String>,
+    size: Option<i64>,
+    updated_at: Option<String>,
+    stamp: String,
+    path: Option<String>,
+    parent_id: Option<String>,
+    can_write: bool,
+    can_admin: bool,
+    download: Option<DownloadKind>,
+    creator: Option<String>,
+    source_service: Option<String>,
+    source_url: Option<String>,
+    status: Option<DriveStatus>,
+    /// Whether any badge operation FAILED (React's
+    /// `statuses.includes('FAILED')` — the relaunch gate).
+    indexing_failed: bool,
+}
+
+/// One breadcrumb — the ancestor trail the folder page carries.
+#[derive(Clone)]
+struct DriveBreadcrumb {
+    id: String,
+    name: String,
+    path: Option<String>,
+}
+
+/// The drive a page sits in's sync summary (phase only — the shell has no
+/// freshness copy to render yet).
+#[derive(Clone)]
+struct DriveSync {
+    phase: String,
+}
+
+/// One adopted directory page.
+struct ParsedDrivePage {
+    target: Option<DriveEntry>,
+    entries: Vec<ParsedDriveRow>,
+    ancestors: Vec<DriveBreadcrumb>,
+    next_cursor: Option<String>,
+    sync: Option<DriveSync>,
+    /// The page's availableIntegrations seed (the provider's scope-match
+    /// set); absent from the transport is an empty set, never an error.
+    available_integrations: Vec<DriveIntegration>,
+}
+
+/// One parsed entry — the transport shape before adoption.
+struct ParsedDriveRow {
+    id: String,
+    name: String,
+    kind: DriveKind,
+    mime_type: Option<String>,
+    size: Option<i64>,
+    updated_at: Option<String>,
+    path: Option<String>,
+    parent_id: Option<String>,
+    can_write: bool,
+    can_admin: bool,
+    download: Option<DownloadKind>,
+    creator: Option<String>,
+    source_service: Option<String>,
+    source_url: Option<String>,
+    status: Option<DriveStatus>,
+    indexing_failed: bool,
+}
+
+/// The drive-next mime taxonomy's shell-side mirror
+/// (packages/operations/src/mime.ts) — only the classifications the Drive
+/// area renders: whether the type is displayable (opens in a viewer), and
+/// whether it shows the list's indexing badge (ingestable documents and
+/// CAD drawings; BIM models are queryable but never indexed, zip/exe and
+/// other unregistered types have no status at all).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MimeCategory {
+    PagedDocument,
+    DocxLike,
+    Spreadsheet,
+    Markdown,
+    TextLike,
+    Bim,
+    Cad,
+    Image,
+    Video,
+    Model,
+}
+
+/// The one kind an unregistered MIME never gets: a React `mimeInfo` call on
+/// an unregistered type throws, and the shell mirrors the *painted* result —
+/// no status, not openable — rather than the throw.
+fn mime_category(mime: &str) -> Option<MimeCategory> {
+    let mime = mime.trim().to_ascii_lowercase();
+    let mime = mime.as_str();
+    const PAGED: &[&str] = &[
+        "application/pdf",
+        "application/msword",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.ms-powerpoint.presentation.macroenabled.12",
+        "application/vnd.openxmlformats-officedocument.presentationml.template",
+        "application/vnd.ms-powerpoint.template.macroenabled.12",
+    ];
+    const DOCX_LIKE: &[&str] = &[
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.ms-word.document.macroenabled.12",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+        "application/vnd.ms-word.template.macroenabled.12",
+    ];
+    const SPREADSHEET: &[&str] = &[
+        "application/vnd.ms-excel",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel.sheet.macroenabled.12",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
+        "application/vnd.ms-excel.template.macroenabled.12",
+    ];
+    const MARKDOWN: &[&str] = &["text/markdown", "text/x-markdown", "application/markdown"];
+    const TEXT_LIKE: &[&str] = &[
+        "application/json",
+        "application/sql",
+        "application/toml",
+        "application/x-bat",
+        "application/x-fishscript",
+        "application/x-httpd-php",
+        "application/x-ipynb+json",
+        "application/x-perl",
+        "application/x-powershell",
+        "application/x-ruby",
+        "application/x-shellscript",
+        "application/x-subrip",
+        "application/xml",
+        "application/xfdf",
+    ];
+    const BIM: &[&str] = &[
+        "application/x-step",
+        "application/x-ifc",
+        "model/ifc",
+        "application/x-ifczip",
+        "application/vnd.autodesk.revit",
+    ];
+    const CAD: &[&str] = &["application/acad", "image/vnd.dxf"];
+    const IMAGE: &[&str] = &[
+        "image/jpeg",
+        "image/jpg",
+        "image/png",
+        "image/gif",
+        "image/webp",
+        "image/svg+xml",
+        "image/bmp",
+        "image/avif",
+    ];
+    const VIDEO: &[&str] = &["video/mp4", "video/quicktime"];
+    const MODEL: &[&str] = &[
+        "model/gltf-binary",
+        "model/gltf+json",
+        "model/obj",
+        "application/vnd.autodesk.fbx",
+        "model/vnd.collada+xml",
+        "model/stl",
+        "model/x-ply",
+        "model/3mf",
+        "image/x-3ds",
+        "model/vrml",
+        "model/vnd.usdz+zip",
+        "model/vnd.usda",
+        "model/vnd.3dm",
+        "model/x-xyz",
+        "model/x-pts",
+    ];
+    let category = if PAGED.contains(&mime) {
+        MimeCategory::PagedDocument
+    } else if DOCX_LIKE.contains(&mime) {
+        MimeCategory::DocxLike
+    } else if SPREADSHEET.contains(&mime) {
+        MimeCategory::Spreadsheet
+    } else if MARKDOWN.contains(&mime) {
+        MimeCategory::Markdown
+    } else if TEXT_LIKE.contains(&mime) {
+        MimeCategory::TextLike
+    } else if BIM.contains(&mime) {
+        MimeCategory::Bim
+    } else if CAD.contains(&mime) {
+        MimeCategory::Cad
+    } else if IMAGE.contains(&mime) {
+        MimeCategory::Image
+    } else if VIDEO.contains(&mime) {
+        MimeCategory::Video
+    } else if MODEL.contains(&mime) {
+        MimeCategory::Model
+    } else if mime.starts_with("text/") {
+        // React's registry: any text/* counts as text-like.
+        MimeCategory::TextLike
+    } else {
+        return None;
+    };
+    Some(category)
+}
+
+/// Whether a type opens in a viewer (React's `isDisplayable`) or — like
+/// BIM models — is still openable through its dedicated route (React's
+/// `isFileContextReady`: openable OR BIM OR CAD).
+fn mime_is_context_ready(category: Option<MimeCategory>) -> bool {
+    match category {
+        Some(
+            MimeCategory::PagedDocument
+            | MimeCategory::DocxLike
+            | MimeCategory::Spreadsheet
+            | MimeCategory::Markdown
+            | MimeCategory::TextLike
+            | MimeCategory::Cad
+            | MimeCategory::Image
+            | MimeCategory::Video
+            | MimeCategory::Model
+            | MimeCategory::Bim,
+        ) => true,
+        None => false,
+    }
+}
+
+/// Whether the type shows the list's indexing badge (React's
+/// `showsDriveIndexingBadge`: ingestable documents and CAD drawings).
+fn mime_shows_indexing_badge(category: Option<MimeCategory>) -> bool {
+    matches!(
+        category,
+        Some(
+            MimeCategory::PagedDocument
+                | MimeCategory::DocxLike
+                | MimeCategory::Spreadsheet
+                | MimeCategory::Cad
+        )
+    )
+}
+
+/// The failure codes for a file no one can open (drive-next
+/// operations/platform/error-codes.ts) — a FAILED operation whose message
+/// carries one of these reads "Can't open", not merely "Couldn't index".
+fn unopenable_error_code(message: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<Value>(message) else {
+        return false;
+    };
+    matches!(
+        value.get("errorCode").and_then(Value::as_str),
+        Some("CORRUPT_FILE") | Some("ENCRYPTED_FILE") | Some("UNSUPPORTED_FILE")
+    )
+}
+
+/// The list's badge operations (React's LIST_BADGE_OPERATIONS) — the two
+/// operations whose statuses collapse into the row's Status cell.
+fn is_badge_operation(operation: &str) -> bool {
+    operation == "ProcessChunksV2" || operation == "CadExtract"
+}
+
+/// The row's status from the same effective state React's
+/// `effectiveFileStatus` reads: openable types only, the unopenable code
+/// first, then the badge collapse (READY aggregate or CHUNK_V2 membership
+/// reads indexed; any RUNNING/REQUESTED reads indexing; any other FAILED
+/// reads failed; a badge-showing type with no operations reads
+/// not-indexed). Folders and non-openable types paint no status.
+fn drive_row_status(
+    kind: DriveKind,
+    mime_type: Option<&str>,
+    indexing: Option<&Value>,
+) -> Option<DriveStatus> {
+    if kind == DriveKind::Directory {
+        return None;
+    }
+    let category = mime_type.and_then(mime_category);
+    if !mime_is_context_ready(category) {
+        return None;
+    }
+    let operations: Vec<(Option<&str>, Option<&str>)> = indexing
+        .and_then(|indexing| indexing.get("operations"))
+        .and_then(Value::as_array)
+        .map(|operations| {
+            operations
+                .iter()
+                .filter_map(|operation| {
+                    let name = operation.get("operation").and_then(Value::as_str)?;
+                    if !is_badge_operation(name) {
+                        return None;
+                    }
+                    Some((
+                        operation.get("status").and_then(Value::as_str),
+                        operation.get("message").and_then(Value::as_str),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    for (status, message) in &operations {
+        if *status == Some("FAILED") {
+            if let Some(message) = message {
+                if unopenable_error_code(message) {
+                    return Some(DriveStatus::Unopenable);
+                }
+            }
+        }
+    }
+    if !mime_shows_indexing_badge(category) {
+        return Some(DriveStatus::Ready);
+    }
+    let mut failed = false;
+    let mut running = false;
+    let mut all_ready = !operations.is_empty();
+    let mut indexed = indexing
+        .and_then(|indexing| indexing.get("memberships"))
+        .and_then(Value::as_array)
+        .is_some_and(|members| {
+            members
+                .iter()
+                .any(|member| member.as_str() == Some("CHUNK_V2"))
+        });
+    for (status, _) in &operations {
+        match *status {
+            Some("READY") => {}
+            Some("FAILED") => {
+                failed = true;
+                all_ready = false;
+            }
+            Some("RUNNING") | Some("REQUESTED") => {
+                running = true;
+                all_ready = false;
+            }
+            _ => all_ready = false,
+        }
+    }
+    if all_ready {
+        indexed = true;
+    }
+    Some(if running {
+        DriveStatus::Indexing
+    } else if failed {
+        DriveStatus::Failed
+    } else if indexed {
+        DriveStatus::Indexed
+    } else {
+        DriveStatus::NotIndexed
+    })
+}
+
+/// Parse the unwrapped directory page. The envelope must be an object
+/// carrying an `entries` array; rows without an id, a name, or a
+/// file/directory kind are skipped (a row without its identity is not the
+/// page's contract); the target, ancestors, cursor, and sync ride when
+/// present. A malformed envelope is rejected wholesale (adopting nothing).
+fn parse_drive_directory(json: &str) -> Result<ParsedDrivePage, String> {
+    let value: Value =
+        serde_json::from_str(json).map_err(|err| format!("invalid drive page: {err}"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "drive page is not an object".to_string())?;
+    let entries_value = object
+        .get("entries")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "drive page has no entries array".to_string())?;
+    let target = object.get("target").and_then(parse_drive_entry);
+    let entries = entries_value
+        .iter()
+        .filter_map(|row| {
+            let id = row.get("id").and_then(Value::as_str).map(str::trim)?;
+            if id.is_empty() {
+                return None;
+            }
+            let name = row.get("name").and_then(Value::as_str).map(str::trim)?;
+            if name.is_empty() {
+                return None;
+            }
+            let kind = match row.get("kind").and_then(Value::as_str) {
+                Some("file") => DriveKind::File,
+                Some("directory") => DriveKind::Directory,
+                _ => return None,
+            };
+            let mime_type = row
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let status = drive_row_status(kind, mime_type.as_deref(), row.get("indexing"));
+            let capabilities = row.get("capabilities");
+            let indexing_failed = row
+                .get("indexing")
+                .and_then(|indexing| indexing.get("operations"))
+                .and_then(Value::as_array)
+                .is_some_and(|operations| {
+                    operations.iter().any(|operation| {
+                        let name = operation
+                            .get("operation")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        is_badge_operation(name)
+                            && operation.get("status").and_then(Value::as_str) == Some("FAILED")
+                    })
+                });
+            Some(ParsedDriveRow {
+                id: id.to_string(),
+                name: name.to_string(),
+                kind,
+                status,
+                can_write: capabilities
+                    .and_then(|caps| caps.get("write"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                can_admin: capabilities
+                    .and_then(|caps| caps.get("admin"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                download: capabilities
+                    .and_then(|caps| caps.get("download"))
+                    .and_then(|download| download.get("kind"))
+                    .and_then(Value::as_str)
+                    .and_then(|kind| match kind {
+                        "allowed" => Some(DownloadKind::Allowed),
+                        "connect" => Some(DownloadKind::Connect),
+                        "unavailable" => Some(DownloadKind::Unavailable),
+                        _ => None,
+                    }),
+                mime_type,
+                size: row.get("size").and_then(Value::as_i64),
+                updated_at: row
+                    .get("contentUpdatedAt")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                path: row.get("path").and_then(Value::as_str).map(str::to_string),
+                parent_id: row
+                    .get("parentId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                creator: row
+                    .get("source")
+                    .and_then(|source| source.get("uploader"))
+                    .and_then(|uploader| {
+                        uploader
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .filter(|name| !name.trim().is_empty())
+                            .or_else(|| uploader.get("email").and_then(Value::as_str))
+                    })
+                    .map(str::to_string),
+                source_service: row
+                    .get("integration")
+                    .and_then(|integration| integration.get("service"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                source_url: row
+                    .get("source")
+                    .and_then(|source| source.get("url"))
+                    .and_then(Value::as_str)
+                    .filter(|url| !url.trim().is_empty())
+                    .map(str::to_string),
+                indexing_failed,
+            })
+        })
+        .collect();
+    let ancestors = object
+        .get("ancestors")
+        .and_then(Value::as_array)
+        .map(|ancestors| {
+            ancestors
+                .iter()
+                .filter_map(|crumb| {
+                    let id = crumb.get("id").and_then(Value::as_str).map(str::trim)?;
+                    if id.is_empty() {
+                        return None;
+                    }
+                    let name = crumb.get("name").and_then(Value::as_str).map(str::trim)?;
+                    if name.is_empty() {
+                        return None;
+                    }
+                    Some(DriveBreadcrumb {
+                        id: id.to_string(),
+                        name: name.to_string(),
+                        path: crumb
+                            .get("path")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let next_cursor = object
+        .get("nextCursor")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let sync = object.get("driveSync").and_then(|sync| {
+        let phase = sync.get("phase").and_then(Value::as_str).map(str::trim)?;
+        if phase.is_empty() {
+            return None;
+        }
+        Some(DriveSync {
+            phase: phase.to_string(),
+        })
+    });
+    let available_integrations = object
+        .get("availableIntegrations")
+        .and_then(Value::as_array)
+        .map(|integrations| {
+            integrations
+                .iter()
+                .filter_map(|integration| {
+                    let id = integration
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)?;
+                    if id.is_empty() {
+                        return None;
+                    }
+                    let service = integration
+                        .get("service")
+                        .and_then(Value::as_str)
+                        .map(str::trim)?;
+                    if service.is_empty() {
+                        return None;
+                    }
+                    Some(DriveIntegration {
+                        id: id.to_string(),
+                        service: service.to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(ParsedDrivePage {
+        target,
+        entries,
+        ancestors,
+        next_cursor,
+        sync,
+        available_integrations,
+    })
+}
+
+/// Parse the page's target entry (the folder the page sits in, or the
+/// file page's file) — the same minimal fields a row carries. An
+/// unusable target (no id/name/kind) is no target rather than a rejected
+/// page: the entries list stands on its own.
+fn parse_drive_entry(value: &Value) -> Option<DriveEntry> {
+    let id = value.get("id").and_then(Value::as_str).map(str::trim)?;
+    if id.is_empty() {
+        return None;
+    }
+    let name = value.get("name").and_then(Value::as_str).map(str::trim)?;
+    if name.is_empty() {
+        return None;
+    }
+    let kind = match value.get("kind").and_then(Value::as_str) {
+        Some("file") => DriveKind::File,
+        Some("directory") => DriveKind::Directory,
+        _ => return None,
+    };
+    let integration = value.get("integration");
+    Some(DriveEntry {
+        id: id.to_string(),
+        name: name.to_string(),
+        kind,
+        path: value
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        source_id: integration
+            .and_then(|integration| integration.get("id"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        source_service: integration
+            .and_then(|integration| integration.get("service"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
+}
+
+/// The drive screen's integration scope — React's currentIntegration
+/// derivation (file-explorer-provider.tsx): the current folder path's
+/// second segment is the integration slug, matched against the page's
+/// availableIntegrations by service, OR by the target folder's own
+/// integration id; the matched service is what the header hands the
+/// search bar (drive-header-bar.tsx searchBarProps.integrationService),
+/// so it is what the scoped submit's suffix carries. No match (the root,
+/// a project scope, a page that seeded no integrations) is React's
+/// unscoped submit — the publish stays byte-identical. The segment reads
+/// raw (the server paths are not URL-encoded the way React's routed
+/// paths are, so there is nothing to decode).
+fn drive_scope_slug(
+    target: Option<&DriveEntry>,
+    integrations: &[DriveIntegration],
+) -> Option<String> {
+    let target = target?;
+    let slug = target.path.as_deref().and_then(drive_path_slug);
+    integrations
+        .iter()
+        .find(|integration| {
+            Some(integration.service.as_str()) == slug
+                || target.source_id.as_deref() == Some(integration.id.as_str())
+        })
+        .map(|integration| integration.service.clone())
+}
+
+/// React's integrationSlug derivation (file-explorer-provider.tsx): the
+/// drive path's second segment — `/google-drive/…` scopes to
+/// google-drive; the root `/` splits to an empty second segment and
+/// scopes to nothing.
+fn drive_path_slug(path: &str) -> Option<&str> {
+    let mut segments = path.split('/');
+    segments.next()?;
+    let slug = segments.next()?;
+    (!slug.is_empty()).then_some(slug)
+}
+
+/// The drive row's dot color — the status ICON COLORS React's Status
+/// column itself paints (Alec's strict-parity call and standing rule: the
+/// default is whatever React does): the ready/indexed check is accent
+/// green, and the spinner, the warning triangle, the X, and the empty
+/// circle all ride React's text-muted-foreground — the muted slate. React's
+/// drive status column never paints red.
+fn drive_status_dot_color(status: DriveStatus) -> Rgba {
+    match status {
+        DriveStatus::Ready | DriveStatus::Indexed => Rgba(34, 197, 94, 255),
+        DriveStatus::Indexing
+        | DriveStatus::Failed
+        | DriveStatus::NotIndexed
+        | DriveStatus::Unopenable => Rgba(148, 163, 184, 255),
+    }
+}
+
+/// The viewer entry's painted label — the file page's affordance into the
+/// full viewer (the PDF pages screen for PDFs, the lane the request_pdf
+/// surface feeds).
+const DRIVE_VIEWER_ENTRY_LABEL: &str = "Open full viewer";
+
+/// React's formatFileSize at the row's 1 decimal place
+/// (packages/integrations/src/files/format-file-size.ts): 1024-based,
+/// Bytes/KB/MB/GB, trailing zeros dropped the way parseFloat does.
+fn format_file_size(bytes: i64) -> String {
+    if bytes == 0 {
+        return "0 Bytes".to_string();
+    }
+    const SIZES: [&str; 4] = ["Bytes", "KB", "MB", "GB"];
+    let bytes = bytes as f64;
+    let i = ((bytes.ln() / 1024.0_f64.ln()).floor() as usize).min(3);
+    let value = bytes / 1024.0_f64.powi(i as i32);
+    let rounded = (value * 10.0).round() / 10.0;
+    format!("{rounded} {}", SIZES[i])
+}
+
+/// The row icon's type name (drive-next mimeTypeToFileType) — the label
+/// the file page paints where React paints the type icon.
+fn drive_mime_type_name(mime: &str) -> String {
+    match mime.trim().to_ascii_lowercase().as_str() {
+        "application/pdf" => "pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        | "application/vnd.ms-word.document.macroenabled.12"
+        | "application/vnd.openxmlformats-officedocument.wordprocessingml.template"
+        | "application/vnd.ms-word.template.macroenabled.12" => "docx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        | "application/vnd.ms-excel.sheet.macroenabled.12"
+        | "application/vnd.openxmlformats-officedocument.spreadsheetml.template"
+        | "application/vnd.ms-excel.template.macroenabled.12" => "xlsx",
+        "text/csv" => "csv",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        | "application/vnd.ms-powerpoint.presentation.macroenabled.12"
+        | "application/vnd.openxmlformats-officedocument.presentationml.template"
+        | "application/vnd.ms-powerpoint.template.macroenabled.12" => "pptx",
+        "image/jpeg" | "image/jpg" | "image/png" | "image/gif" | "image/webp" => "image",
+        "application/vnd.autodesk.revit" => "revit",
+        "application/x-step" | "application/x-ifc" | "model/ifc" | "application/x-ifczip" => "IFC",
+        "application/acad" | "image/vnd.dwg" => "DWG",
+        "application/vnd.google-apps.presentation" => "google slide",
+        "application/vnd.google-apps.spreadsheet" => "google sheet",
+        "application/vnd.google-apps.document" => "google doc",
+        "application/vnd.google-apps.folder"
+        | "application/vnd.sharepoint.folder"
+        | "application/vnd.egnyte.folder"
+        | "application/vnd.autodesk.acc.folder"
+        | "application/vnd.fieldwire.folder"
+        | "application/vnd.fieldwire.project-folder"
+        | "application/vnd.bentley.folder"
+        | "application/vnd.bentley.itwin.folder"
+        | "application/vnd.trimble.projectsight.folder"
+        | "application/vnd.trimble.projectsight.project-folder"
+        | "application/vnd.procore.folder"
+        | "application/vnd.procore.project-folder"
+        | "application/vnd.aconex.folder"
+        | "application/vnd.aconex.project-folder"
+        | "application/x-directory" => "folder",
+        "application/vnd.nomic-drive.integration-folder" => "integration",
+        other => other,
+    }
+    .to_string()
+}
+
+/// The Status column's label for a row's status (React's
+/// FileStatusIndicator labels).
+fn drive_status_label(status: DriveStatus) -> &'static str {
+    match status {
+        DriveStatus::Ready => "Ready to use",
+        DriveStatus::Indexed => "Indexed",
+        DriveStatus::Indexing => "Indexing\u{2026}",
+        DriveStatus::Failed => "Couldn't index",
+        DriveStatus::NotIndexed => "Not indexed",
+        DriveStatus::Unopenable => "Can't open",
+    }
 }
 
 // ── Projects slice 1: the scanned projects data layer ───────────────────────
