@@ -791,6 +791,49 @@ enum SearchLayoutItem {
     Label(&'static str),
     Row(usize),
 }
+/// Round 20: one pending row of the session's server-side message queue
+/// (React's QueuedAssistantMessage over the AssistantMessageQueue row;
+/// the preview text is the wire content's user.query payload).
+#[derive(Clone)]
+struct QueuedItem {
+    id: String,
+    text: String,
+    row_version: i64,
+    position: i64,
+}
+
+/// Round 20: a tap's routed queue-row action.
+enum QueueHit {
+    Edit(usize),
+    Remove(usize),
+    Send(usize),
+}
+
+/// Round 20: the queue row's inline edit (the rename idiom): the draft,
+/// and the rowVersion captured at edit start — React's
+/// optimistic-concurrency contract (the live version must not ride the
+/// save).
+#[derive(Clone)]
+struct QueueEdit {
+    item_id: String,
+    draft: String,
+    row_version: i64,
+}
+
+/// Round 22: one served model-picker row (React's PickerModel, the
+/// fields the shell consumes).
+#[derive(Clone, PartialEq)]
+struct ModelRow {
+    label: String,
+    value: String,
+    supports_effort: bool,
+}
+
+/// Round 22: the thinking-effort vocabulary (React's
+/// THINKING_EFFORT_VALUES); the default rides DEFAULT_ASSISTANT_MODE.
+const THINKING_EFFORT_VALUES: [&str; 4] = ["low", "medium", "high", "xhigh"];
+const DEFAULT_THINKING_EFFORT: &str = "medium";
+
 /// One adopted search result, with the updatedAt instant the buckets,
 /// stamps, and React's NaN-falls-to-Older rule read (an unparseable
 /// timestamp reads as NaN, exactly `new Date(bad).getTime()`'s NaN).
@@ -1746,6 +1789,18 @@ pub struct AppInteractions {
     /// Round 17: the chat search surface — React's SearchChatsDialog (a
     /// centered command palette; the sidebar's search button opens it).
     search_dialog: Option<SearchDialog>,
+    /// Round 20: the active session's pending-message queue (React's
+    /// QueuedListPanel data, server-owned state).
+    queue: Vec<QueuedItem>,
+    queue_ready: bool,
+    /// React's isQueuePaused — true only while pending rows exist.
+    queue_paused: bool,
+    /// The multi-row panel's collapsed state (React's collapsible).
+    queue_collapsed: bool,
+    /// The open inline edit on a queue row.
+    queue_edit: Option<QueueEdit>,
+    /// The last committed queue edit (id, draft, rowVersion-at-start).
+    queue_edit_committed: Option<(String, String, i64)>,
     /// Round 18: the search clock — now and the viewer's LOCAL midnight
     /// (the glue feeds both; React groups days in the viewer's zone).
     search_now_ms: f64,
@@ -2005,15 +2060,22 @@ pub struct AppInteractions {
     /// coordinates, when that label painted.
     footer_more_rect: Option<(f64, f64, f64, f64)>,
     footer_less_rect: Option<(f64, f64, f64, f64)>,
-    /// Round 8: the server-provided model picker rows — (label, value)
-    /// pairs; the label paints, the value rides the launch paths. None
-    /// keeps the compiled demo rows (the fail-soft default while the
-    /// invoker is unserved).
-    model_options: Option<Vec<(String, String)>>,
+    /// Round 8: the server-provided model picker rows; the label paints,
+    /// the value rides the launch paths, and (round 22) the row carries
+    /// React's supportsThinkingEffort gate. None keeps the compiled demo
+    /// rows (the fail-soft default while the invoker is unserved).
+    model_options: Option<Vec<ModelRow>>,
+    /// Round 22: the recommended list — the picker's first screen, each
+    /// row the effort clicking it applies (React's recommended).
+    model_recommended: Vec<(String, String)>,
     /// Round 8: the picker's selection — "auto" or a served model name.
     /// The launch paths carry it (interactive settingsMessages.model /
     /// v0 launch body.model).
     selected_model: String,
+    /// Round 22: the thinking effort — low/medium/high/xhigh, default
+    /// medium; the picker pick and the sticky restore resolve it through
+    /// React's supportsThinkingEffort gate.
+    selected_effort: String,
     /// Round 14: the open share dialog (React's SessionShareView).
     share_dialog: Option<ShareDialog>,
     /// Round 14: the instance's self-serve mode — the ORG copy's source,
@@ -2695,6 +2757,52 @@ impl AppInteractions {
             self.last_action = "search-close".to_string();
             dismissed = true;
             return self.outcome(if dismissed { 1 } else { 0 });
+        }
+        // Round 20: the queued panel's rows route before the controls —
+        // the header toggles the collapse, a row's rail action emits its
+        // intent, and an inside tap is swallowed.
+        if self.queue_panel_visible() {
+            let (hx, hy, hw, hh) = self.queue_header_rect();
+            if x >= hx && x <= hx + hw && y >= hy && y <= hy + hh {
+                if self.queue.len() > 1 {
+                    self.queue_collapsed = !self.queue_collapsed;
+                    self.last_action = if self.queue_collapsed {
+                        "queue-collapse".to_string()
+                    } else {
+                        "queue-expand".to_string()
+                    };
+                    return self.outcome(1);
+                }
+                return self.outcome(1);
+            }
+            if let Some(hit) = self.queue_hit(x, y) {
+                match hit {
+                    QueueHit::Send(index) => {
+                        let id = self.queue[index].id.clone();
+                        self.last_action = format!("queue-steer:{id}");
+                    }
+                    QueueHit::Remove(index) => {
+                        let id = self.queue[index].id.clone();
+                        self.last_action = format!("queue-cancel:{id}");
+                    }
+                    QueueHit::Edit(index) => {
+                        let item = self.queue[index].clone();
+                        self.queue_edit = Some(QueueEdit {
+                            item_id: item.id.clone(),
+                            draft: item.text.clone(),
+                            row_version: item.row_version,
+                        });
+                        self.focus = true;
+                        self.caret_on = true;
+                        self.last_action = format!("queue-edit:{}", item.id);
+                    }
+                }
+                return self.outcome(1);
+            }
+            let (px, py, pw, ph) = self.queue_panel_rect();
+            if x >= px && x <= px + pw && y >= py && y <= py + ph {
+                return self.outcome(1);
+            }
         }
         // Round 13: the open delete dialog is the topmost surface — a
         // choice row selects, the footer buttons confirm or cancel, an
@@ -3428,6 +3536,10 @@ impl AppInteractions {
         if let Some(rename) = self.rename.as_mut() {
             rename.draft.push_str(&text);
             self.last_action = "rename-type".to_string();
+        } else if let Some(edit) = self.queue_edit.as_mut() {
+            // Round 20: the queue row's inline editor takes the typing.
+            edit.draft.push_str(&text);
+            self.last_action = "queue-type".to_string();
         } else if self.tag_create.is_some() {
             let draft = self.tag_create.get_or_insert_with(String::new);
             draft.push_str(&text);
@@ -3512,6 +3624,9 @@ impl AppInteractions {
         if let Some(rename) = self.rename.as_mut() {
             rename.draft = text;
             self.last_action = "rename-type".to_string();
+        } else if let Some(edit) = self.queue_edit.as_mut() {
+            edit.draft = text;
+            self.last_action = "queue-type".to_string();
         } else if self.tag_create.is_some() {
             self.tag_create = Some(text);
             self.last_action = "tag-create-type".to_string();
@@ -3613,6 +3728,32 @@ impl AppInteractions {
         if let Some((_, _)) = self.rename_committed.take() {
             // The previous commit is consumed by the next submit (one-shot
             // semantics for the glue's observer).
+        }
+        // Round 20: an open queue edit owns Enter — React's save path.
+        // An empty draft stays editing (React toasts and keeps the
+        // editor); an unchanged draft just exits; otherwise the commit
+        // carries the rowVersion captured at edit start.
+        if let Some(edit) = self.queue_edit.clone() {
+            let next = edit.draft.trim().to_string();
+            if next.is_empty() {
+                self.last_action = "queue-commit-blocked-empty".to_string();
+                return self.outcome(1);
+            }
+            let preview = self
+                .queue
+                .iter()
+                .find(|row| row.id == edit.item_id)
+                .map(|row| row.text.clone())
+                .unwrap_or_default();
+            self.queue_edit = None;
+            self.focus = false;
+            if next == preview {
+                self.last_action = format!("queue-edit-exit:{}", edit.item_id);
+                return self.outcome(1);
+            }
+            self.queue_edit_committed = Some((edit.item_id.clone(), next, edit.row_version));
+            self.last_action = format!("queue-commit:{}", edit.item_id);
+            return self.outcome(1);
         }
         // Tags slice 3: the previous tag-create commit is consumed by the
         // next submit (one-shot semantics for the glue's observer).
@@ -4174,6 +4315,19 @@ impl AppInteractions {
         utc_absolute_date(updated_ms)
     }
 
+    /// Round 21: the streaming reveal's primitive — replace the
+    /// in-flight assistant bubble's text with the smoothed prefix (the
+    /// glue's reveal controller drives it; React's useStreamingText is
+    /// the behavior being matched). Returns 1 when an in-flight
+    /// assistant row took the text, 0 when none exists (fail soft).
+    pub fn set_streaming_text(&mut self, text: String) -> u32 {
+        let Some(index) = self.thread.iter().rposition(|m| m.role == "assistant") else {
+            return 0;
+        };
+        self.thread[index].text = text;
+        1
+    }
+
     /// Round 17: the glue's search-in-flight flag — React shows
     /// "Searching…" while a request runs with no results yet.
     pub fn set_search_loading(&mut self, loading: bool) -> bool {
@@ -4183,6 +4337,178 @@ impl AppInteractions {
         let changed = dialog.loading != loading;
         dialog.loading = loading;
         changed
+    }
+
+    // ── Round 20 (LPM-11): the queued-list panel — React's
+    // QueuedListPanel over the server's AssistantMessageQueue. ──────────
+
+    /// Adopt `GET /api/assistant/{sessionId}/queue`'s result: pending
+    /// rows only, in `position` order. Sets the queue ready. Returns the
+    /// pending count; fail-closed: garbage adopts nothing.
+    pub fn apply_queue_snapshot(&mut self, items_json: String) -> u32 {
+        let Ok(value) = serde_json::from_str::<Value>(&items_json) else {
+            return 0;
+        };
+        let Some(items) = value.get("items").and_then(Value::as_array) else {
+            return 0;
+        };
+        let parsed: Vec<QueuedItem> = items
+            .iter()
+            .filter_map(|item| {
+                if item.get("status").and_then(Value::as_str) != Some("pending") {
+                    return None;
+                }
+                let id = item.get("id")?.as_str()?.trim().to_string();
+                if id.is_empty() {
+                    return None;
+                }
+                let text = Self::queued_preview_text(item.get("content"));
+                let row_version = item.get("rowVersion").and_then(Value::as_i64).unwrap_or(0);
+                let position = item.get("position").and_then(Value::as_i64).unwrap_or(0);
+                Some(QueuedItem {
+                    id,
+                    text,
+                    row_version,
+                    position,
+                })
+            })
+            .collect();
+        let count = parsed.len() as u32;
+        let mut ordered = parsed;
+        ordered.sort_by_key(|row| row.position);
+        self.queue = ordered;
+        self.queue_ready = true;
+        self.queue_paused = !self.queue.is_empty() && self.queue_paused_or_default();
+        count
+    }
+
+    /// React's extractPreviewText: the wire content's `user.query`
+    /// payload's `query` string, with the defensive fallback.
+    fn queued_preview_text(content: Option<&Value>) -> String {
+        let Some(content) = content else {
+            return "Queued message".to_string();
+        };
+        if content.get("type").and_then(Value::as_str) == Some("user.query") {
+            if let Some(query) = content.get("query").and_then(Value::as_str) {
+                let trimmed = query.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
+        }
+        "Queued message".to_string()
+    }
+
+    fn queue_paused_or_default(&self) -> bool {
+        self.queue_paused
+    }
+
+    /// Round 20: the queue's paused flag (React's isQueuePaused — the
+    /// paused notice shows only while pending rows exist). Returns
+    /// whether it changed.
+    pub fn set_queue_paused(&mut self, paused: bool) -> bool {
+        let changed = self.queue_paused != paused;
+        self.queue_paused = paused;
+        changed
+    }
+
+    /// Adopt the session SSE stream's queue events (the server owns the
+    /// canonical state; the panel mirrors it):
+    /// - `queue.added` `{item}` — a new pending row, inserted in
+    ///   position order;
+    /// - `queue.updated` `{item}` — the row's text/version replace;
+    /// - `queue.cancelled` `{id}` — the row leaves the panel;
+    /// - `queue.reserved` `{id}` — the steered row leaves the visible
+    ///   pending list (React's handler does the same);
+    /// - `queue.reordered` `{items: [ids]}` — the panel reorders.
+    /// Returns how many rows the panel changed; unknown events adopt
+    /// nothing.
+    pub fn apply_queue_frame(&mut self, event: String, data_json: String) -> u32 {
+        let Ok(data) = serde_json::from_str::<Value>(&data_json) else {
+            return 0;
+        };
+        match event.as_str() {
+            "queue.added" | "queue.updated" => {
+                let Some(item) = data
+                    .get("item")
+                    .or_else(|| data.get("queuedMessage"))
+                    .or_else(|| data.get("message"))
+                else {
+                    return 0;
+                };
+                if item.get("status").and_then(Value::as_str) != Some("pending") {
+                    return 0;
+                }
+                let Some(id) = item.get("id").and_then(Value::as_str) else {
+                    return 0;
+                };
+                let parsed = QueuedItem {
+                    id: id.trim().to_string(),
+                    text: Self::queued_preview_text(item.get("content")),
+                    row_version: item.get("rowVersion").and_then(Value::as_i64).unwrap_or(0),
+                    position: item.get("position").and_then(Value::as_i64).unwrap_or(0),
+                };
+                if parsed.id.is_empty() {
+                    return 0;
+                }
+                let replaced = self
+                    .queue
+                    .iter()
+                    .position(|row| row.id == parsed.id)
+                    .map(|at| {
+                        self.queue[at] = parsed.clone();
+                    })
+                    .is_some();
+                if !replaced {
+                    self.queue.push(parsed);
+                    self.queue.sort_by_key(|row| row.position);
+                }
+                self.queue_paused = !self.queue.is_empty();
+                1
+            }
+            "queue.cancelled" | "queue.reserved" => {
+                let Some(id) = data
+                    .get("id")
+                    .or_else(|| data.get("itemId"))
+                    .and_then(Value::as_str)
+                else {
+                    return 0;
+                };
+                let before = self.queue.len();
+                self.queue.retain(|row| row.id != id.trim());
+                if self.queue.len() != before {
+                    self.queue_paused = !self.queue.is_empty();
+                    1
+                } else {
+                    0
+                }
+            }
+            "queue.reordered" => {
+                let Some(ids) = data.get("items").and_then(Value::as_array) else {
+                    return 0;
+                };
+                let id_order: Vec<&str> = ids
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .collect();
+                if id_order.is_empty() {
+                    return 0;
+                }
+                let mut changed = 0;
+                for (position, id) in id_order.iter().enumerate() {
+                    if let Some(row) = self.queue.iter_mut().find(|row| row.id == *id) {
+                        if row.position != position as i64 {
+                            row.position = position as i64;
+                            changed += 1;
+                        }
+                    }
+                }
+                self.queue.sort_by_key(|row| row.position);
+                changed
+            }
+            _ => 0,
+        }
     }
 
     /// Flag 2 — adopt `listPins` results (session pins only; the compile
@@ -4355,10 +4681,15 @@ impl AppInteractions {
         let Some(models) = value.get("models").and_then(Value::as_array) else {
             return false;
         };
-        let mut rows: Vec<(String, String)> = vec![("Auto".to_string(), "auto".to_string())];
+        let mut rows: Vec<ModelRow> = vec![ModelRow {
+            label: "Auto".to_string(),
+            value: "auto".to_string(),
+            supports_effort: false,
+        }];
         for model in models {
             // The served row: `value` is the ModelName the launch paths
-            // send back; `label` is the display row (fallback to value).
+            // send back; `label` is the display row (fallback to value);
+            // round 22 carries React's supportsThinkingEffort gate.
             let Some(row_value) = model
                 .get("value")
                 .or_else(|| model.get("name"))
@@ -4376,15 +4707,37 @@ impl AppInteractions {
                 .filter(|l| !l.is_empty())
                 .unwrap_or(row_value.as_str())
                 .to_string();
-            if !rows.iter().any(|(_, v)| *v == row_value) {
-                rows.push((label, row_value));
+            let supports_effort = model
+                .get("supportsThinkingEffort")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !rows.iter().any(|row| row.value == row_value) {
+                rows.push(ModelRow {
+                    label,
+                    value: row_value,
+                    supports_effort,
+                });
             }
         }
         if rows.len() < 2 {
             return false;
         }
+        let recommended: Vec<(String, String)> = value
+            .get("recommended")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| {
+                        let model = row.get("model").and_then(Value::as_str)?.to_string();
+                        let effort = row.get("effort").and_then(Value::as_str)?.to_string();
+                        Some((model, effort))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let changed = self.model_options.as_ref() != Some(&rows);
         self.model_options = Some(rows);
+        self.model_recommended = recommended;
         changed
     }
 
@@ -4533,6 +4886,36 @@ impl AppInteractions {
         changed
     }
 
+    /// Round 22: restore the sticky thinking effort — React's
+    /// pickerThinkingEffort gate: the vocabulary validates
+    /// (low/medium/high/xhigh), and the effort only sticks on the
+    /// CURRENT model when it supports the knob (a non-supporting model
+    /// or Auto resolves to the default). Returns whether the effort
+    /// changed.
+    pub fn set_selected_effort(&mut self, effort: String) -> bool {
+        let effort = effort.trim().to_string();
+        if !THINKING_EFFORT_VALUES.contains(&effort.as_str()) {
+            return false;
+        }
+        let supports = self
+            .model_options
+            .as_ref()
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|row| row.value == self.selected_model)
+                    .map(|row| row.supports_effort)
+            })
+            .unwrap_or(false);
+        let resolved = if self.selected_model == "auto" || !supports {
+            DEFAULT_THINKING_EFFORT.to_string()
+        } else {
+            effort
+        };
+        let changed = self.selected_effort != resolved;
+        self.selected_effort = resolved;
+        changed
+    }
+
     /// Round 19: restore the sticky composer model — the glue reads the
     /// persisted preference (React's model-preference-storage keys) and
     /// hands the VALUE here; React's isPickable gate decides: "auto" is
@@ -4550,16 +4933,31 @@ impl AppInteractions {
         } else {
             self.model_options.as_ref().and_then(|rows| {
                 rows.iter()
-                    .find(|(_, value)| *value == model)
-                    .map(|(label, _)| label.clone())
+                    .find(|row| row.value == model)
+                    .map(|row| row.label.clone())
             })
         };
         let Some(label) = label else {
             return false;
         };
         let changed = self.selected_model != model;
-        self.selected_model = model;
+        self.selected_model = model.clone();
         self.chip_label = Some(label);
+        // Round 22: the restore runs the same gate the pick path runs —
+        // the effort only sticks on a model that supports the knob; a
+        // non-supporting model (or Auto) resolves to the default.
+        let supports = self
+            .model_options
+            .as_ref()
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|row| row.value == model)
+                    .map(|row| row.supports_effort)
+            })
+            .unwrap_or(false);
+        if model == "auto" || !supports {
+            self.selected_effort = DEFAULT_THINKING_EFFORT.to_string();
+        }
         changed
     }
 
@@ -4764,6 +5162,9 @@ impl AppInteractions {
             Value::from("project-create")
         } else if self.projects_search_focus {
             Value::from("projects-search")
+        } else if self.queue_edit.is_some() {
+            // Round 20: the queue row's inline editor takes the keyboard.
+            Value::from("queue-edit")
         } else if self.search_dialog.is_some() {
             // Round 17: the dialog's input autofocuses (React's
             // autoFocus).
@@ -5046,6 +5447,54 @@ impl AppInteractions {
             }
             None => Value::Null,
         };
+        // The queued panel's value, built outside the big state macro
+        // (the recursion limit again).
+        let queue_json = if self.queue_panel_visible() {
+            let (px, py, pw, ph) = self.queue_panel_rect();
+            let (hx, hy, hw, hh) = self.queue_header_rect();
+            let items = self
+                .queue_row_rects()
+                .into_iter()
+                .zip(self.queue.iter())
+                .map(|((_, (x, y, w, h)), row)| {
+                    let (edit, remove, send) = self.queue_action_rects((x, y, w, h));
+                    let (ex, ey, ew, eh) = edit;
+                    let (mx, my, mw, mh) = remove;
+                    let (sx, sy, sw, sh) = send;
+                    json!({
+                        "id": row.id,
+                        "text": row.text,
+                        "rowVersion": row.row_version,
+                        "position": row.position,
+                        "x": x,
+                        "y": y,
+                        "width": w,
+                        "height": h,
+                        "actions": {
+                            "edit": {"x": ex, "y": ey, "width": ew, "height": eh},
+                            "remove": {"x": mx, "y": my, "width": mw, "height": mh},
+                            "send": {"x": sx, "y": sy, "width": sw, "height": sh},
+                        },
+                    })
+                })
+                .collect::<Vec<_>>();
+            json!({
+                "ready": self.queue_ready,
+                "paused": self.queue_paused,
+                "collapsed": self.queue_collapsed,
+                "panel": {"x": px, "y": py, "width": pw, "height": ph},
+                "header": {
+                    "x": hx,
+                    "y": hy,
+                    "width": hw,
+                    "height": hh,
+                    "collapsible": self.queue.len() > 1,
+                },
+                "items": items,
+            })
+        } else {
+            Value::Null
+        };
         // The search dialog's value, built outside the big state macro
         // (the recursion limit again).
         let search_dialog_json = match &self.search_dialog {
@@ -5098,6 +5547,17 @@ impl AppInteractions {
             "menuOptions": self.menu_options_json(),
             "selection": selection,
             "searchDialog": search_dialog_json,
+            "queue": queue_json,
+            "queueEdit": match &self.queue_edit {
+                Some(edit) => json!({"id": edit.item_id, "draft": edit.draft}),
+                None => Value::Null,
+            },
+            "queueEditCommitted": match &self.queue_edit_committed {
+                Some((id, draft, row_version)) => {
+                    json!({"id": id, "draft": draft, "rowVersion": row_version})
+                }
+                None => Value::Null,
+            },
             "collapsed": self.collapsed,
             "chip": self.chip_label,
             "thread": self
@@ -6017,7 +6477,11 @@ impl AppInteractions {
             "modelOptions": self
                 .model_options
                 .as_ref()
-                .map(|rows| rows.iter().map(|(label, _)| label.clone()).collect::<Vec<_>>())
+                .map(|rows| {
+                    rows.iter()
+                        .map(|row| row.label.clone())
+                        .collect::<Vec<_>>()
+                })
                 .unwrap_or_else(|| {
                     ["Auto"]
                         .iter()
@@ -6026,6 +6490,7 @@ impl AppInteractions {
                         .collect()
                 }),
             "selectedModel": self.selected_model,
+            "selectedEffort": self.selected_effort,
             "shareDialog": share_dialog_json,
             // Round 8: the active session's kind — the glue routes
             // submits and stops by it (interactive vs v0 background).
@@ -7722,6 +8187,12 @@ impl AppInteractions {
             menu: None,
             selection: Vec::new(),
             search_dialog: None,
+            queue: Vec::new(),
+            queue_ready: false,
+            queue_paused: false,
+            queue_collapsed: false,
+            queue_edit: None,
+            queue_edit_committed: None,
             search_now_ms: f64::NAN,
             search_midnight_ms: 0.0,
             collapsed: false,
@@ -7854,6 +8325,8 @@ impl AppInteractions {
             delete_dialog: None,
             model_options: None,
             selected_model: "auto".to_string(),
+            selected_effort: DEFAULT_THINKING_EFFORT.to_string(),
+            model_recommended: Vec::new(),
             share_dialog: None,
             self_serve: false,
             search_screen: false,
@@ -9036,6 +9509,90 @@ impl AppInteractions {
             (dx + 24.0, footer_y, 110.0, 36.0),
             (dx + dw - 24.0 - 80.0, footer_y, 80.0, 36.0),
         )
+    }
+
+    // ── Round 20 (LPM-11): the queued-list panel's geometry ─────────────
+
+    /// Whether the queued panel paints: an active session, the queue
+    /// loaded, and pending rows exist (React renders nothing otherwise).
+    fn queue_panel_visible(&self) -> bool {
+        self.active_session.is_some() && self.queue_ready && !self.queue.is_empty()
+    }
+
+    /// The panel's rect: React's max-w-3xl card centered in the main
+    /// column, floating above the composer (8px above its top; the card
+    /// top when the composer is not docked).
+    fn queue_panel_rect(&self) -> Rect {
+        let width = 768.0_f64.min((self.spec.width - self.spec.sidebar_width - 16.0).max(240.0));
+        let composer_top = if self.docked() {
+            self.dock_top()
+        } else {
+            self.spec.card.1
+        };
+        let rows = self.queue.len() as f64;
+        let height = 26.0 + rows * 32.0;
+        let x =
+            self.spec.sidebar_width + ((self.spec.width - self.spec.sidebar_width) - width) / 2.0;
+        let y = composer_top - 8.0 - height;
+        (x.max(8.0), y, width, height)
+    }
+
+    /// The header band ("{count} Queued" + the paused notice).
+    fn queue_header_rect(&self) -> Rect {
+        let (px, py, pw, _) = self.queue_panel_rect();
+        (px, py, pw, 26.0)
+    }
+
+    /// The rows' rects, in the panel's paint order (each 32px under the
+    /// header).
+    fn queue_row_rects(&self) -> Vec<(usize, Rect)> {
+        let (px, _, pw, _) = self.queue_panel_rect();
+        let (_, hy, _, hh) = self.queue_header_rect();
+        self.queue
+            .iter()
+            .enumerate()
+            .map(|(i, _)| (i, (px, hy + hh + i as f64 * 32.0, pw, 32.0)))
+            .collect()
+    }
+
+    /// A row's action rail: Edit / Remove / Send now, right-aligned
+    /// inside the row (React's icon rail; the interim paints labeled
+    /// controls).
+    fn queue_action_rects(&self, row: Rect) -> (Rect, Rect, Rect) {
+        let (rx, ry, rw, rh) = row;
+        let button_w = 56.0;
+        let button_h = 20.0;
+        let cy = ry + (rh - button_h) / 2.0;
+        let send = (rx + rw - 12.0 - button_w, cy, button_w, button_h);
+        let remove = (send.0 - 4.0 - button_w, cy, button_w, button_h);
+        let edit = (remove.0 - 4.0 - button_w, cy, button_w, button_h);
+        (edit, remove, send)
+    }
+
+    /// The queue row (and action) under a point, when the panel paints
+    /// and the row is visible (the collapsed panel shows the header
+    /// only).
+    fn queue_hit(&self, x: f64, y: f64) -> Option<QueueHit> {
+        if !self.queue_panel_visible() || self.queue_collapsed {
+            return None;
+        }
+        for (index, row) in self.queue_row_rects() {
+            let (rx, ry, rw, rh) = row;
+            if x < rx || x > rx + rw || y < ry || y > ry + rh {
+                continue;
+            }
+            let (edit, remove, send) = self.queue_action_rects(row);
+            if Self::rect_contains(send, x, y) {
+                return Some(QueueHit::Send(index));
+            }
+            if Self::rect_contains(remove, x, y) {
+                return Some(QueueHit::Remove(index));
+            }
+            if Self::rect_contains(edit, x, y) {
+                return Some(QueueHit::Edit(index));
+            }
+        }
+        None
     }
 
     /// The search dialog's rect — React's max-w-xl (576px) command
@@ -11967,7 +12524,7 @@ impl AppInteractions {
         let control = &self.spec.controls[menu_index];
         match control.kind {
             Kind::Menu(options) if control.id == "model" => match self.model_options.as_ref() {
-                Some(rows) => rows.iter().map(|(label, _)| label.clone()).collect(),
+                Some(rows) => rows.iter().map(|row| row.label.clone()).collect(),
                 None => ["Auto"]
                     .iter()
                     .chain(options.iter())
@@ -12011,18 +12568,44 @@ impl AppInteractions {
             self.chip_label = Some(option.to_string());
             // Round 8: the picker's selection persists as the served
             // VALUE (what the launch paths send); the label paints.
-            self.selected_model = if option == "Auto" {
-                "auto".to_string()
+            let picked = if option == "Auto" {
+                Some("auto".to_string())
             } else {
-                self.model_options
+                self.model_options.as_ref().and_then(|rows| {
+                    rows.iter()
+                        .find(|row| row.label == option)
+                        .map(|row| row.value.clone())
+                })
+            };
+            if let Some(value) = picked {
+                self.selected_model = value.clone();
+                // Round 22: the pick resolves the effort through React's
+                // pickerThinkingEffort gate — the recommended row's own
+                // effort wins; a supporting model keeps the current
+                // effort; a non-supporting model (or Auto) resets to the
+                // default.
+                let supports = self
+                    .model_options
                     .as_ref()
                     .and_then(|rows| {
                         rows.iter()
-                            .find(|(label, _)| label == option)
-                            .map(|(_, value)| value.clone())
+                            .find(|row| row.value == value)
+                            .map(|row| row.supports_effort)
                     })
-                    .unwrap_or_else(|| option.to_string())
-            };
+                    .unwrap_or(false);
+                let recommended = self
+                    .model_recommended
+                    .iter()
+                    .find(|(model, _)| *model == value)
+                    .map(|(_, effort)| effort.clone());
+                self.selected_effort = if value == "auto" || !supports {
+                    DEFAULT_THINKING_EFFORT.to_string()
+                } else if let Some(effort) = recommended {
+                    effort
+                } else {
+                    self.selected_effort.clone()
+                };
+            }
         }
         // Projects slice 1: the shell's screen navigation — the home-pill's
         // Projects destination opens the projects area, the same menu's
@@ -19796,6 +20379,192 @@ impl AppInteractions {
         if self.search_screen && self.spec.name == "desktop" {
             nodes.extend(self.search_overlay_nodes());
         }
+        // Round 20 (LPM-11): the queued-list panel — REACT-DERIVED (the
+        // Figma-first call is documented in the tests and the PR body:
+        // no compiled frame region exists for it): a card floating above
+        // the composer with the "{count} Queued" header, the paused
+        // notice, and the rows with their action rail (React's icon
+        // rail is the icon lane's — the interim paints labeled
+        // controls).
+        if self.queue_panel_visible() {
+            let (px, py, pw, ph) = self.queue_panel_rect();
+            nodes.push(rounded(
+                px,
+                py,
+                pw,
+                ph,
+                12.0,
+                COLOR_WHITE,
+                COLOR_BORDER,
+                1.0,
+                Z_OVERLAY + 30,
+            ));
+            let (hx, hy, hw, hh) = self.queue_header_rect();
+            nodes.push(text_node(
+                &format!("{} Queued", self.queue.len()),
+                hx + 10.0,
+                hy + 6.0,
+                11.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 31,
+                Some(120.0),
+            ));
+            if self.queue_paused {
+                nodes.push(text_node(
+                    "Paused. Send a message to continue.",
+                    hx + hw - 12.0 - 220.0,
+                    hy + 6.0,
+                    11.0,
+                    COLOR_MUTED,
+                    Z_OVERLAY + 31,
+                    Some(220.0),
+                ));
+            }
+            if !self.queue_collapsed {
+                for (index, (rx, ry, rw, rh)) in self.queue_row_rects() {
+                    let Some(item) = self.queue.get(index) else {
+                        continue;
+                    };
+                    let editing = self
+                        .queue_edit
+                        .as_ref()
+                        .map(|edit| edit.item_id == item.id)
+                        .unwrap_or(false);
+                    if editing {
+                        let draft = self
+                            .queue_edit
+                            .as_ref()
+                            .map(|edit| edit.draft.clone())
+                            .unwrap_or_default();
+                        nodes.push(rounded(
+                            rx + 8.0,
+                            ry + 4.0,
+                            rw - 260.0,
+                            24.0,
+                            4.0,
+                            COLOR_WHITE,
+                            COLOR_BORDER,
+                            1.0,
+                            Z_OVERLAY + 32,
+                        ));
+                        nodes.push(text_node(
+                            &draft,
+                            rx + 14.0,
+                            ry + 8.0,
+                            13.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 33,
+                            Some(rw - 276.0),
+                        ));
+                    } else {
+                        nodes.push(text_node(
+                            &item.text,
+                            rx + 12.0,
+                            ry + 8.0,
+                            13.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 32,
+                            Some(rw - 220.0),
+                        ));
+                    }
+                    let (edit_rect, remove_rect, send_rect) =
+                        self.queue_action_rects((rx, ry, rw, rh));
+                    let (ex, ey, ew, eh) = edit_rect;
+                    nodes.push(rounded(
+                        ex,
+                        ey,
+                        ew,
+                        eh,
+                        4.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_OVERLAY + 32,
+                    ));
+                    nodes.push(text_node(
+                        if editing { "Save" } else { "Edit" },
+                        ex + 8.0,
+                        ey + 3.0,
+                        11.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 33,
+                        Some(ew - 16.0),
+                    ));
+                    if editing {
+                        let (cx2, cy2, cw2, ch2) = (
+                            remove_rect.0 - 4.0 - 56.0,
+                            remove_rect.1,
+                            56.0,
+                            remove_rect.3,
+                        );
+                        nodes.push(rounded(
+                            cx2,
+                            cy2,
+                            cw2,
+                            ch2,
+                            4.0,
+                            COLOR_WHITE,
+                            COLOR_BORDER,
+                            1.0,
+                            Z_OVERLAY + 32,
+                        ));
+                        nodes.push(text_node(
+                            "Cancel",
+                            cx2 + 8.0,
+                            cy2 + 3.0,
+                            11.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 33,
+                            Some(cw2 - 16.0),
+                        ));
+                    }
+                    let (mx, my, mw, mh) = remove_rect;
+                    nodes.push(rounded(
+                        mx,
+                        my,
+                        mw,
+                        mh,
+                        4.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_OVERLAY + 32,
+                    ));
+                    nodes.push(text_node(
+                        "Remove",
+                        mx + 8.0,
+                        my + 3.0,
+                        11.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 33,
+                        Some(mw - 16.0),
+                    ));
+                    let (sx, sy, sw, sh) = send_rect;
+                    nodes.push(rounded(
+                        sx,
+                        sy,
+                        sw,
+                        sh,
+                        4.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_OVERLAY + 32,
+                    ));
+                    nodes.push(text_node(
+                        "Send now",
+                        sx + 8.0,
+                        sy + 3.0,
+                        11.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 33,
+                        Some(sw - 16.0),
+                    ));
+                    let _ = (rh, ph, hh);
+                }
+            }
+        }
+
         // Parse parity: the /developer/parse playground's main-column
         // chrome, its own z-band above the overlays.
         if self.parse_screen && self.spec.name == "desktop" {

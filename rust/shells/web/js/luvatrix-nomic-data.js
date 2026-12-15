@@ -244,6 +244,112 @@ async function resyncConversation(sessionId, interactions, presentComposed) {
   }
 }
 
+// Round 21: the streaming reveal — React's useStreamingText algorithm
+// (EMA-paced rAF reveal with the brake zone, the reveal-rate floor, and
+// word-boundary snapping), with THE REDUCED-RATE DEVIATION: React
+// re-renders per rAF frame; the shell's present rasterizes the whole
+// scene, so the reveal keeps React's pacing but re-presents at most
+// every REVEAL_PRESENT_MS.
+const REVEAL_EMA_ALPHA = 0.3;
+const REVEAL_DEFAULT_INTERVAL_MS = 150;
+const REVEAL_DEFAULT_BATCH_SIZE = 30;
+const REVEAL_MAX_INTERVAL_MS = 1000;
+const REVEAL_MIN_CHARS_PER_MS = 0.03;
+const REVEAL_PRESENT_MS = 100;
+
+function snapToWordBoundary(text, pos) {
+  if (pos >= text.length) return text.length;
+  if (pos <= 0) return 0;
+  if (text[pos] === " " || text[pos] === "\n" || text[pos] === "\t") return pos;
+  for (let i = pos - 1; i >= 0; i--) {
+    const c = text[i];
+    if (c === " " || c === "\n" || c === "\t") return i + 1;
+  }
+  return pos;
+}
+
+class StreamingReveal {
+  constructor(interactions, presentComposed) {
+    this.interactions = interactions;
+    this.presentComposed = presentComposed;
+    this.target = "";
+    this.cursor = 0;
+    this.streaming = false;
+    this.raf = 0;
+    this.lastTime = 0;
+    this.lastPresent = 0;
+    this.avgInterval = REVEAL_DEFAULT_INTERVAL_MS;
+    this.avgBatch = REVEAL_DEFAULT_BATCH_SIZE;
+    this.lastBatchTime = 0;
+    this.revealRate = REVEAL_DEFAULT_BATCH_SIZE / REVEAL_DEFAULT_INTERVAL_MS;
+  }
+
+  start() {
+    this.target = "";
+    this.cursor = 0;
+    this.streaming = true;
+    this.raf = 0;
+    this.lastTime = 0;
+    this.avgInterval = REVEAL_DEFAULT_INTERVAL_MS;
+    this.avgBatch = REVEAL_DEFAULT_BATCH_SIZE;
+    this.lastBatchTime = 0;
+    this.revealRate = REVEAL_DEFAULT_BATCH_SIZE / REVEAL_DEFAULT_INTERVAL_MS;
+  }
+
+  push(delta) {
+    if (!this.streaming) this.start();
+    this.target += delta;
+    if (this.raf === 0) {
+      this.lastTime = 0;
+      this.raf = requestAnimationFrame((t) => this.tick(t));
+    }
+  }
+
+  finish() {
+    if (!this.streaming) return;
+    this.streaming = false;
+    if (this.raf) {
+      cancelAnimationFrame(this.raf);
+      this.raf = 0;
+    }
+    this.interactions.set_streaming_text(this.target);
+    void this.presentComposed();
+  }
+
+  tick(timestamp) {
+    if (!this.streaming) {
+      this.raf = 0;
+      return;
+    }
+    if (this.lastTime === 0) {
+      this.lastTime = timestamp;
+      this.raf = requestAnimationFrame((t) => this.tick(t));
+      return;
+    }
+    const deltaMs = timestamp - this.lastTime;
+    this.lastTime = timestamp;
+    const target = this.target.length;
+    if (this.cursor < target) {
+      const gap = target - this.cursor;
+      const rate = Math.max(this.revealRate, REVEAL_MIN_CHARS_PER_MS);
+      const brakeZone = this.avgBatch * 0.5;
+      const dampen = brakeZone > 0 ? Math.min(gap / brakeZone, 1.0) : 1.0;
+      this.cursor = Math.min(this.cursor + rate * deltaMs * dampen, target);
+      const snapped = snapToWordBoundary(this.target, Math.floor(this.cursor));
+      this.interactions.set_streaming_text(this.target.slice(0, snapped));
+      const now = performance.now();
+      if (now - this.lastPresent >= REVEAL_PRESENT_MS) {
+        this.lastPresent = now;
+        void this.presentComposed();
+      }
+      this.raf = requestAnimationFrame((t) => this.tick(t));
+    } else {
+      this.raf = 0;
+      this.lastTime = 0;
+    }
+  }
+}
+
 class SessionWatch {
   constructor(sessionId, interactions, presentComposed, onFallback) {
     this.sessionId = sessionId;
@@ -252,6 +358,7 @@ class SessionWatch {
     this.onFallback = onFallback;
     this.closed = false;
     this.usingSse = false;
+    this.reveal = new StreamingReveal(interactions, presentComposed);
     this.openWebSocket();
   }
 
@@ -289,6 +396,13 @@ class SessionWatch {
       "session.live",
       "session.status",
       "session.title",
+      // Round 20: the queued-list panel mirrors the server's queue —
+      // the canonical state rides the session stream's queue events.
+      "queue.added",
+      "queue.updated",
+      "queue.cancelled",
+      "queue.reordered",
+      "queue.reserved",
     ]) {
       source.addEventListener(name, (event) => this.ingest(event.data, name));
     }
@@ -309,6 +423,22 @@ class SessionWatch {
     }
     const event = parsed.event || fallbackName;
     if (parsed.event === "heartbeat" || parsed.event === undefined) return;
+    // Round 21: the streaming reveal holds session.live deltas while the
+    // stream runs; any other event ends the reveal (everything shows)
+    // and then applies as before.
+    if (event === "session.live") {
+      const delta = parsed.data?.msg;
+      if (
+        delta?.type === "agent.response.delta" &&
+        typeof delta.delta === "string"
+      ) {
+        this.reveal.push(delta.delta);
+        publish(this.interactions);
+        return;
+      }
+    } else {
+      this.reveal.finish();
+    }
     try {
       const changed = this.interactions.apply_watch_frame(
         event,
@@ -549,6 +679,9 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     shareFile: null,
     userId: null,
     model: null,
+    queueSteer: null,
+    queueCancel: null,
+    queueCommit: null,
     pdfOpenFull: null,
     pdfRequest: null,
     pdfEnsure: null,
@@ -577,6 +710,24 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
         interactions,
         presentComposed,
       );
+      // Round 20: the session's pending queue — the queued-list panel's
+      // data, read once on open; the stream's queue events keep it live.
+      try {
+        const queueResponse = await fetch(
+          `/api/assistant/${encodeURIComponent(sessionId)}/queue`,
+          { credentials: "same-origin" },
+        );
+        if (queueResponse.ok) {
+          const queue = await queueResponse.json().catch(() => null);
+          if (interactions.apply_queue_snapshot(JSON.stringify(queue ?? {})) > 0) {
+            await presentComposed();
+          } else {
+            publish(interactions);
+          }
+        }
+      } catch {
+        stats().errors += 1;
+      }
     } catch (error) {
       console.warn(`open session failed: ${error}`);
       stats().errors += 1;
@@ -1392,6 +1543,100 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
       // The Drive hand-off: the move-files dialog is the Drive area's
       // surface (PR-lane blocker, reported). Nothing deletes here.
       stats().moveHandoffs = (stats().moveHandoffs ?? 0) + 1;
+      return;
+    }
+    // Round 20: the queued panel's actions ride the session's private
+    // queue endpoints (the server owns the state; each action's
+    // authoritative state returns through the same call).
+    if (lastAction.startsWith("queue-steer:") && lastAction !== seen.queueSteer) {
+      seen.queueSteer = lastAction;
+      const sessionId = state.activeSession;
+      const itemId = lastAction.slice("queue-steer:".length);
+      if (sessionId) {
+        (async () => {
+          try {
+            const response = await fetch(
+              `/api/assistant/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}/steer`,
+              { method: "POST", credentials: "same-origin" },
+            );
+            if (response.status === 401) {
+              reAuth();
+              return;
+            }
+            if (!response.ok) {
+              stats().errors += 1;
+            }
+          } catch {
+            stats().errors += 1;
+          }
+        })();
+      }
+      return;
+    }
+    if (lastAction.startsWith("queue-cancel:") && lastAction !== seen.queueCancel) {
+      seen.queueCancel = lastAction;
+      const sessionId = state.activeSession;
+      const itemId = lastAction.slice("queue-cancel:".length);
+      if (sessionId) {
+        (async () => {
+          try {
+            const response = await fetch(
+              `/api/assistant/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
+              { method: "DELETE", credentials: "same-origin" },
+            );
+            if (response.status === 401) {
+              reAuth();
+              return;
+            }
+            if (!response.ok) {
+              stats().errors += 1;
+            }
+          } catch {
+            stats().errors += 1;
+          }
+        })();
+      }
+      return;
+    }
+    if (lastAction.startsWith("queue-commit:") && lastAction !== seen.queueCommit) {
+      seen.queueCommit = lastAction;
+      const sessionId = state.activeSession;
+      const itemId = lastAction.slice("queue-commit:".length);
+      const commit = state.queueEditCommitted;
+      if (sessionId && commit && commit.id === itemId) {
+        (async () => {
+          try {
+            const response = await fetch(
+              `/api/assistant/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
+              {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({ text: commit.draft, rowVersion: commit.rowVersion }),
+              },
+            );
+            if (response.status === 401) {
+              reAuth();
+              return;
+            }
+            if (response.ok) {
+              const data = await response.json().catch(() => null);
+              const item = data?.item ?? data;
+              if (item) {
+                interactions.apply_queue_frame(
+                  "queue.updated",
+                  JSON.stringify({ item }),
+                );
+                presentComposed();
+              }
+            } else {
+              stats().errors += 1;
+            }
+          } catch {
+            stats().errors += 1;
+          }
+        })();
+      }
       return;
     }
     // Round 12: the Add-to-project card's selection — moveAssistantSession,

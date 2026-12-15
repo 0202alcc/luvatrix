@@ -99,6 +99,7 @@ export function attachAppInteractions(env) {
     return { x: (clientX - rect.left) / scale, y: (clientY - rect.top) / scale };
   }
 
+
   // The double-tap lane (the select/open model): the second tap of a
   // double-click — the same point within React's dblclick window — dials
   // the wasm surface's double_tap instead of a second tap.
@@ -120,6 +121,10 @@ export function attachAppInteractions(env) {
       // row's current title as the draft.
       input.focus({ preventScroll: true });
       input.value = state.rename?.draft || "";
+    } else if (state.focus === "queue-edit") {
+      // Round 20: the queue row's inline editor takes the keyboard.
+      input.focus({ preventScroll: true });
+      input.value = state.queueEdit?.draft || "";
     } else if (state.focus === "search-dialog") {
       // Round 17: the search dialog's input takes the keyboard
       // (React's autoFocus).
@@ -236,10 +241,10 @@ export function attachAppInteractions(env) {
           canvas.requestFullscreen().catch(() => {});
         }
       } else if (env.onMiss) {
-      // A tap outside every app control: the page decides (the prototype
-      // replay lane, in the demo).
-      env.onMiss(x, y);
-    }
+        // A tap outside every app control: the page decides (the prototype
+        // replay lane, in the demo).
+        env.onMiss(x, y);
+      }
   }
 
   // Round 7 (PLT-4026): a LONG-PRESS (>= 450ms, < 8px drift) opens the
@@ -652,6 +657,8 @@ export function attachAppInteractions(env) {
       (state.focus === "composer" ||
         state.focus === "row-rename" ||
         state.focus === "pdf-edit" ||
+        state.focus === "search-dialog" ||
+        state.focus === "queue-edit" ||
         state.focus === "parse-edit" ||
         state.searchPage?.barOpen ||
         state.searchPage?.rename)
