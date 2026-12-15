@@ -15435,3 +15435,230 @@ fn the_zoom_edit_ride_escape_and_blur_like_the_page_field() {
         "the blur committed the changed draft"
     );
 }
+
+// ── Round 20 (LPM-11): the queued-list panel — React's QueuedListPanel ──────
+// FIGMA-FIRST CALL (documented per Alec's rule): the compiled Figma
+// frames (mobile 6492:42089 / desktop 2388:41817) carry no queued-panel
+// region, and the assistant Figma file's other frames cannot be
+// enumerated from this VM (no file key; the FIGMA_TOKEN is file-scoped
+// without projects scope) — the panel is REACT-DERIVED, and the frame
+// question is reported for the design-capture lane. React's panel: a
+// server-side pending-message queue rendered above the composer — a
+// "{count} Queued" header (collapsible past one item, chevron glyphs
+// reported missing), the paused notice ("Paused. Send a message to
+// continue."), 32px rows with the preview text and an action rail
+// (Edit / Remove / Send now — icon glyphs reported missing; the interim
+// paints labeled controls), and drag-to-reorder which the shell's
+// tap/long-press pointer model cannot express (a true blocker,
+// reported). Data rides the session SSE stream (queue.*) plus
+// /api/assistant/{sessionId}/queue — both exist backend-side.
+
+fn queue_items_json() -> String {
+    r#"{"items": [
+            {"id": "q-2", "assistantSessionId": "agent-1", "position": 1, "content": {"type": "user.query", "query": "Second queued question"}, "status": "pending", "rowVersion": 3},
+            {"id": "q-1", "assistantSessionId": "agent-1", "position": 0, "content": {"type": "user.query", "query": "First queued question"}, "status": "pending", "rowVersion": 1},
+            {"id": "q-3", "assistantSessionId": "agent-1", "position": 2, "content": {"type": "user.query", "query": "Cancelled one"}, "status": "cancelled", "rowVersion": 2}
+        ]}"#
+    .to_string()
+}
+
+#[test]
+fn the_queue_snapshot_adopts_pending_rows_in_position_order() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.bind_session("agent-1".to_string());
+
+    assert_eq!(d.apply_queue_snapshot(queue_items_json()), 2, "only pending rows adopt");
+    let s = state(&mut d);
+    let queue = &s["queue"];
+    assert_eq!(queue["ready"], true);
+    assert_eq!(queue["items"].as_array().unwrap().len(), 2);
+    assert_eq!(queue["items"][0]["id"], "q-1", "position order wins over served order");
+    assert_eq!(queue["items"][1]["id"], "q-2");
+    assert_eq!(queue["items"][0]["text"], "First queued question");
+    assert_eq!(queue["items"][0]["rowVersion"], 1);
+    assert_eq!(queue["paused"], false);
+}
+
+#[test]
+fn the_queue_panel_paints_above_the_composer_with_react_s_copy() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.bind_session("agent-1".to_string());
+    d.apply_conversation(
+        r#"{"data": {"id": "agent-1", "title": "T", "messages": [{"role": "user", "content": "hi"}]}}"#
+            .to_string(),
+    )
+    .expect("conversation parses");
+    assert_eq!(d.apply_queue_snapshot(queue_items_json()), 2);
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for copy in [
+        "2 Queued",
+        "First queued question",
+        "Second queued question",
+        "Edit",
+        "Remove",
+        "Send now",
+    ] {
+        assert!(texts.iter().any(|t| t == copy), "`{copy}` paints: {texts:?}");
+    }
+
+    // The panel sits ABOVE the docked composer, centered in the main
+    // column at React's max-w-3xl.
+    let s = state(&mut d);
+    let panel = &s["queue"]["panel"];
+    let composer_top = s["geometry"]["composer"]["y"].as_f64().unwrap_or(0.0);
+    let panel_bottom = panel["y"].as_f64().unwrap() + panel["height"].as_f64().unwrap();
+    assert!(
+        panel_bottom <= composer_top,
+        "the panel floats above the composer: {panel:?} vs composer top {composer_top}"
+    );
+    assert!(panel["x"].as_f64().unwrap() >= 256.0, "the panel centers in the main column");
+}
+
+#[test]
+fn the_queue_panel_collapse_and_paused_notice_follow_react() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.bind_session("agent-1".to_string());
+
+    // One pending row: React's single-row panel is NOT collapsible.
+    assert_eq!(d.apply_queue_snapshot(queue_items_json()), 2);
+    let header = state(&mut d)["queue"]["header"].clone();
+    assert_eq!(header["collapsible"], true, "two rows collapse");
+    let outcome = d.tap(
+        header["x"].as_f64().unwrap() + 10.0,
+        header["y"].as_f64().unwrap() + 8.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["queue"]["collapsed"], true, "the header collapses the rows");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        !node_texts(&nodes).iter().any(|t| t == "First queued question"),
+        "the collapsed panel hides its rows"
+    );
+
+    // The paused notice: React's isQueuePaused (pending rows + the
+    // paused queue) shows "Paused. Send a message to continue."
+    assert!(d.set_queue_paused(true));
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        node_texts(&nodes)
+            .iter()
+            .any(|t| t == "Paused. Send a message to continue."),
+        "the paused notice paints"
+    );
+}
+
+#[test]
+fn the_queue_rows_route_their_actions() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.bind_session("agent-1".to_string());
+    d.apply_queue_snapshot(queue_items_json());
+
+    // Send now (steer) emits its intent; the row stays until the server's
+    // reserved event removes it.
+    let row = state(&mut d)["queue"]["items"][0].clone();
+    let send = row["actions"]["send"].clone();
+    let outcome = d.tap(
+        send["x"].as_f64().unwrap() + 8.0,
+        send["y"].as_f64().unwrap() + 8.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["lastAction"], "queue-steer:q-1");
+    assert_eq!(state(&mut d)["queue"]["items"].as_array().unwrap().len(), 2);
+
+    // The reserved event removes the row (the server's own publish).
+    assert_eq!(
+        d.apply_queue_frame(
+            "queue.reserved".to_string(),
+            r#"{"id": "q-1"}"#.to_string()
+        ),
+        1
+    );
+    let s = state(&mut d);
+    let items = s["queue"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], "q-2");
+
+    // Remove emits its intent; the cancelled event then drops the row.
+    let row = state(&mut d)["queue"]["items"][0].clone();
+    let remove = row["actions"]["remove"].clone();
+    let outcome = d.tap(
+        remove["x"].as_f64().unwrap() + 8.0,
+        remove["y"].as_f64().unwrap() + 8.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["lastAction"], "queue-cancel:q-2");
+    assert_eq!(
+        d.apply_queue_frame(
+            "queue.cancelled".to_string(),
+            r#"{"id": "q-2"}"#.to_string()
+        ),
+        1
+    );
+    assert_eq!(
+        state(&mut d)["queue"]["items"].as_array().unwrap().len(),
+        0,
+        "the cancelled row leaves the panel"
+    );
+    assert_eq!(state(&mut d)["queue"]["paused"], false, "no pending rows: not paused");
+}
+
+#[test]
+fn the_queue_edit_is_an_inline_commit_with_row_version() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.bind_session("agent-1".to_string());
+    d.apply_queue_snapshot(queue_items_json());
+
+    // Edit opens an inline editor seeded with the row's preview text.
+    let row = state(&mut d)["queue"]["items"][0].clone();
+    let edit = row["actions"]["edit"].clone();
+    let outcome = d.tap(
+        edit["x"].as_f64().unwrap() + 8.0,
+        edit["y"].as_f64().unwrap() + 8.0,
+    );
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["queueEdit"]["id"], "q-1");
+    assert_eq!(s["queueEdit"]["draft"], "First queued question");
+    assert_eq!(s["focus"], "queue-edit", "the editor takes the keyboard");
+
+    // The commit carries the rowVersion the edit STARTED with (React's
+    // optimistic-concurrency contract) — the glue PATCHes it.
+    d.set_text("First queued question, clarified".to_string());
+    let outcome = d.submit();
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["lastAction"], "queue-commit:q-1");
+    let commit = &s["queueEditCommitted"];
+    assert_eq!(commit["id"], "q-1");
+    assert_eq!(commit["draft"], "First queued question, clarified");
+    assert_eq!(commit["rowVersion"], 1, "the version-at-edit-start, not the live one");
+
+    // The queue.updated event adopts the new text + version.
+    assert_eq!(
+        d.apply_queue_frame(
+            "queue.updated".to_string(),
+            r#"{"item": {"id": "q-1", "assistantSessionId": "agent-1", "position": 0, "content": {"type": "user.query", "query": "First queued question, clarified"}, "status": "pending", "rowVersion": 4}}"#.to_string()
+        ),
+        1
+    );
+    let s = state(&mut d);
+    assert_eq!(s["queue"]["items"][0]["text"], "First queued question, clarified");
+    assert_eq!(s["queue"]["items"][0]["rowVersion"], 4);
+}
