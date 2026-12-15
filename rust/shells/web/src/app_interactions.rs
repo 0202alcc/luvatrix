@@ -416,6 +416,49 @@ const DESKTOP_CONTROLS: &[Control] = &[
         in_card: false,
         main_column: true,
     },
+    // Projects second pass: the filters trigger (React's toolbar button,
+    // the 8px gap after the search input) and the drawer's two input rows
+    // + the clear button. Active only while their surface owns the region.
+    Control {
+        id: "projects-filters",
+        kind: Kind::Item,
+        x: 672.0,
+        y: 64.0,
+        w: 104.0,
+        h: 36.0,
+        in_card: false,
+        main_column: true,
+    },
+    Control {
+        id: "projects-type-select",
+        kind: Kind::Item,
+        x: 432.0,
+        y: 198.0,
+        w: 328.0,
+        h: 36.0,
+        in_card: false,
+        main_column: true,
+    },
+    Control {
+        id: "projects-date-input",
+        kind: Kind::Item,
+        x: 432.0,
+        y: 272.0,
+        w: 328.0,
+        h: 36.0,
+        in_card: false,
+        main_column: true,
+    },
+    Control {
+        id: "projects-clear-filters",
+        kind: Kind::Item,
+        x: 666.0,
+        y: 324.0,
+        w: 94.0,
+        h: 32.0,
+        in_card: false,
+        main_column: true,
+    },
 ];
 const MOBILE_SPEC: FrameSpec = FrameSpec {
     name: "mobile",
@@ -1269,6 +1312,17 @@ pub struct AppInteractions {
     /// is left (React unmounts the input).
     projects_search: String,
     projects_search_focus: bool,
+    /// Projects second pass: the filters drawer's state — React's
+    /// ProjectFilters (the type sentinel 'nomic' matches the
+    /// null-integration rows; the created-on string is the ISO date
+    /// prefix), the drawer's open anchor, the type options' open menu,
+    /// and the date capture's draft (an input context like the create
+    /// capture).
+    projects_filter_type: Option<String>,
+    projects_filter_created_on: Option<String>,
+    projects_filter_menu: Option<(f64, f64)>,
+    projects_type_menu_open: bool,
+    projects_date_capture: Option<String>,
     /// Compose-transient: the compiled region-label donor (desktop only —
     /// the "Past sessions" label node the projects list re-weaves while
     /// its screen owns the region).
@@ -1722,11 +1776,33 @@ impl AppInteractions {
             self.cancel_project_create();
             return self.outcome(1);
         }
+
         // An outside-tap dismissal counts as an executed action: the page
         // only re-presents on executed > 0, and a dismissal that does not
         // re-present leaves the stale open toggle on the canvas (the
         // real-iPhone bug).
         let mut dismissed = false;
+        // Projects second pass: the open type-options card routes like the
+        // other menus — an option hit selects, an outside tap closes and
+        // keeps dispatching.
+        if self.projects_type_menu_open {
+            if let Some(index) = self.projects_type_option_at(x, y) {
+                let options = self.project_type_options();
+                if let Some((value, _)) = options.get(index) {
+                    self.apply_projects_filter_type(value.clone());
+                }
+                self.projects_type_menu_open = false;
+                return self.outcome(1);
+            }
+            self.projects_type_menu_open = false;
+            dismissed = true;
+        }
+        // Projects second pass: an open date capture swallows the next tap
+        // the same way (an abandoned capture keeps the standing filter).
+        if self.projects_date_capture.is_some() {
+            self.cancel_projects_date_capture();
+            return self.outcome(1);
+        }
         if let Some(menu_index) = self.menu {
             if let Some(option) = self.menu_option_at(menu_index, x, y) {
                 self.select_menu_option(menu_index, &option);
@@ -2305,6 +2381,10 @@ impl AppInteractions {
             let draft = self.project_create.get_or_insert_with(String::new);
             draft.push_str(&text);
             self.last_action = "project-create-type".to_string();
+        } else if self.projects_date_capture.is_some() {
+            let draft = self.projects_date_capture.get_or_insert_with(String::new);
+            draft.push_str(&text);
+            self.last_action = "projects-date-type".to_string();
         } else if self.projects_search_focus {
             self.projects_search.push_str(&text);
             self.last_action = "projects-search-type".to_string();
@@ -2386,6 +2466,9 @@ impl AppInteractions {
         } else if self.project_create.is_some() {
             self.project_create = Some(text);
             self.last_action = "project-create-type".to_string();
+        } else if self.projects_date_capture.is_some() {
+            self.projects_date_capture = Some(text);
+            self.last_action = "projects-date-type".to_string();
         } else if self.projects_search_focus {
             self.projects_search = text;
             self.last_action = "projects-search-type".to_string();
@@ -2432,6 +2515,24 @@ impl AppInteractions {
         // Projects slice 1: the previous project-create commit is consumed
         // by the next submit (one-shot semantics for the glue's observer).
         self.project_create_committed.take();
+        // Projects second pass: an open date capture owns Enter first —
+        // the commit sets the Created-on filter (an empty draft clears it,
+        // the field's own clear semantics); never a send.
+        if let Some(draft) = self.projects_date_capture.take() {
+            let value = draft.trim().to_string();
+            self.focus = false;
+            self.projects_filter_created_on = if value.is_empty() {
+                None
+            } else {
+                Some(value.clone())
+            };
+            self.last_action = if value.is_empty() {
+                "projects-date-clear".to_string()
+            } else {
+                "projects-date-commit".to_string()
+            };
+            return self.outcome(1);
+        }
         // Projects slice 1: an open project-create owns Enter the same way
         // — the commit (an empty draft cancels, the rename's own rule),
         // never a send.
@@ -3494,6 +3595,18 @@ impl AppInteractions {
         merged
     }
 
+    /// Cancel the open date capture (Escape / a tap away). The standing
+    /// filter stays whatever it was; nothing publishes. A no-op when
+    /// nothing captures.
+    pub fn cancel_projects_date_capture(&mut self) -> TapOutcome {
+        if self.projects_date_capture.take().is_none() {
+            return self.outcome(0);
+        }
+        self.focus = false;
+        self.last_action = "projects-date-cancel".to_string();
+        self.outcome(1)
+    }
+
     /// Cancel the open project-create capture (Escape / blur / a tap away
     /// / an empty commit). Nothing is created; the commit observable stays
     /// null. A no-op when nothing captures.
@@ -4534,6 +4647,17 @@ impl AppInteractions {
             // Projects slice 4: the list's search query (React's input
             // value).
             "projectsQuery": self.projects_search,
+            // Projects second pass: the filters drawer's live state.
+            "projectsFilters": json!({
+                "projectType": self.projects_filter_type,
+                "createdOn": self.projects_filter_created_on,
+            }),
+            "projectsFilterMenuOpen": self.projects_filter_menu.is_some(),
+            "projectsTypeMenuOpen": self.projects_type_menu_open,
+            "projectsDateCapture": match &self.projects_date_capture {
+                Some(draft) => json!({ "draft": draft }),
+                None => Value::Null,
+            },
             // Projects slice 1: the tapped project row's id (the detail
             // surface's affordance).
             "selectedProjectId": self.selected_project,
@@ -5842,6 +5966,11 @@ impl AppInteractions {
             selected_project_session: None,
             projects_search: String::new(),
             projects_search_focus: false,
+            projects_filter_type: None,
+            projects_filter_created_on: None,
+            projects_filter_menu: None,
+            projects_type_menu_open: false,
+            projects_date_capture: None,
             region_label_donor: None,
             drive_target: None,
             drive_rows: Vec::new(),
@@ -7067,6 +7196,7 @@ impl AppInteractions {
                     .map(|at| relative_time_from_ms(at, now_ms))
                     .unwrap_or_default(),
                 updated_at: row.updated_at,
+                created_at: row.created_at,
                 integration: row.integration,
                 member_count: row.member_count,
             })
@@ -8476,6 +8606,21 @@ impl AppInteractions {
                 && !self.projects.is_empty()
                 && self.spec.name == "desktop";
         }
+        if control.id == "projects-filters" {
+            // Projects second pass: the trigger rides the same ownership.
+            return self.projects_screen
+                && self.project_detail.is_none()
+                && !self.projects.is_empty()
+                && self.spec.name == "desktop";
+        }
+        if control.id == "projects-type-select" || control.id == "projects-date-input" {
+            // The drawer's inputs live only while the drawer is open.
+            return self.projects_filter_menu.is_some();
+        }
+        if control.id == "projects-clear-filters" {
+            // React renders the Clear button only while a filter is active.
+            return self.projects_filter_menu.is_some() && self.projects_has_active_filters();
+        }
         if control.id == "projects-hero-cta" {
             // Projects slice 3: the hero's CTA is live only while the
             // hero owns the main column — never at rest, never with rows
@@ -8590,6 +8735,11 @@ impl AppInteractions {
             self.project_create = None;
             self.projects_search = String::new();
             self.projects_search_focus = false;
+            self.projects_filter_type = None;
+            self.projects_filter_created_on = None;
+            self.projects_filter_menu = None;
+            self.projects_type_menu_open = false;
+            self.projects_date_capture = None;
         }
         if id == "hamburger" && option == "New chat" {
             self.projects_screen = false;
@@ -8597,6 +8747,11 @@ impl AppInteractions {
             self.project_create = None;
             self.projects_search = String::new();
             self.projects_search_focus = false;
+            self.projects_filter_type = None;
+            self.projects_filter_created_on = None;
+            self.projects_filter_menu = None;
+            self.projects_type_menu_open = false;
+            self.projects_date_capture = None;
         }
         // Workflows parity: the shell's screen follows its destinations —
         // the home-pill's Workflows entry opens the workflows surface
@@ -9360,6 +9515,47 @@ impl AppInteractions {
                     self.leave_workflows_screen();
                 }
 
+                if control.id == "projects-filters" {
+                    // Projects second pass: the trigger toggles the drawer
+                    // (React's dropdown trigger).
+                    if self.projects_filter_menu.take().is_some() {
+                        self.projects_type_menu_open = false;
+                        self.last_action = "projects-filter-close".to_string();
+                    } else {
+                        self.projects_filter_menu = Some((672.0, 64.0));
+                        self.last_action = "projects-filter-open".to_string();
+                    }
+                    return;
+                }
+                if control.id == "projects-type-select" {
+                    if self.projects_type_menu_open {
+                        self.projects_type_menu_open = false;
+                        self.last_action = "projects-type-menu-close".to_string();
+                    } else {
+                        self.projects_type_menu_open = true;
+                        self.last_action = "projects-type-menu-open".to_string();
+                    }
+                    return;
+                }
+                if control.id == "projects-date-input" {
+                    // React's date input focuses; the composer owns the
+                    // keystrokes while the capture is open (an Enter
+                    // commits, an empty commit clears the filter).
+                    if self.projects_date_capture.is_none() {
+                        self.projects_date_capture = Some(String::new());
+                        self.focus = true;
+                        self.caret_on = true;
+                    }
+                    self.set_selection("projects-date-input".to_string(), Value::Bool(true));
+                    self.last_action = "projects-date-capture-open".to_string();
+                    return;
+                }
+                if control.id == "projects-clear-filters" {
+                    self.projects_filter_type = None;
+                    self.projects_filter_created_on = None;
+                    self.last_action = "projects-filters-clear".to_string();
+                    return;
+                }
                 if control.id == "projects-hero-cta" {
                     // Projects slice 3: the hero's CTA opens the same
                     // name capture the list's trailing affordance opens.
@@ -9387,6 +9583,11 @@ impl AppInteractions {
                     self.project_create = None;
                     self.projects_search = String::new();
                     self.projects_search_focus = false;
+                    self.projects_filter_type = None;
+                    self.projects_filter_created_on = None;
+                    self.projects_filter_menu = None;
+                    self.projects_type_menu_open = false;
+                    self.projects_date_capture = None;
                     self.text = String::new();
                     self.focus = true;
                     // Drive slice 1: a new session navigates back into the
@@ -13410,6 +13611,247 @@ impl AppInteractions {
         // (React's always-visible toolbar input). The typed value paints
         // in the input's own foreground ink when present; the placeholder
         // rides React's muted-foreground ink otherwise.
+        // Projects second pass: the filters trigger beside the search
+        // input (React's toolbar row) — an outline button with the
+        // "Filters" label and the active dot when a filter is set. The
+        // funnel glyph is NOT in the icon register (reported): the label
+        // is the documented interim.
+        if projects_list_owns {
+            let (tx, ty, tw, th) = PROJECTS_FILTER_TRIGGER;
+            nodes.push(rounded(
+                tx,
+                ty,
+                tw,
+                th,
+                8.0,
+                COLOR_WHITE,
+                Rgba(225, 225, 225, 255),
+                1.0,
+                Z_OVERLAY + 44,
+            ));
+            nodes.push(text_node(
+                "Filters",
+                tx + 16.0,
+                ty + 10.0,
+                14.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 45,
+                Some(tw - 24.0),
+            ));
+            if self.projects_has_active_filters() {
+                nodes.push(SceneNode::Circle {
+                    cx: tx + 16.0 + self.measure_width("Filters") + 8.0,
+                    cy: ty + th / 2.0,
+                    radius: 3.0,
+                    fill_rgba: COLOR_PRIMARY,
+                    stroke_rgba: Rgba::TRANSPARENT,
+                    stroke_width: 0.0,
+                    stroke_align: StrokeAlign::Inside,
+                    z_index: Z_OVERLAY + 46,
+                });
+            }
+        }
+        // The drawer: React's ProjectsFilterDrawer as a card anchored
+        // under the trigger (align end), React's copy verbatim.
+        if self.projects_filter_menu.is_some() {
+            let (dx, dy, dw, dh) = PROJECTS_FILTER_DRAWER;
+            nodes.push(SceneNode::Shadow {
+                x: dx,
+                y: dy,
+                width: dw,
+                height: dh,
+                radius: 12.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: Z_OVERLAY + 50,
+            });
+            nodes.push(rounded(
+                dx,
+                dy,
+                dw,
+                dh,
+                12.0,
+                COLOR_WHITE,
+                Rgba(225, 225, 225, 255),
+                1.0,
+                Z_OVERLAY + 51,
+            ));
+            nodes.push(text_node(
+                "Filters",
+                dx + 16.0,
+                dy + 16.0,
+                14.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 52,
+                None,
+            ));
+            nodes.push(text_node(
+                "Refine your project list",
+                dx + 16.0,
+                dy + 36.0,
+                14.0,
+                Rgba(130, 133, 131, 255),
+                Z_OVERLAY + 52,
+                Some(dw - 32.0),
+            ));
+            nodes.push(text_node(
+                "Project type",
+                dx + 16.0,
+                dy + 68.0,
+                14.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 52,
+                None,
+            ));
+            // The select row: the current value (the all sentinel when
+            // none) inside a bordered field.
+            let current = self
+                .projects_filter_type
+                .clone()
+                .unwrap_or_else(|| "all".to_string());
+            let current_label = self
+                .project_type_options()
+                .into_iter()
+                .find(|(value, _)| *value == current)
+                .map(|(_, label)| label)
+                .unwrap_or_else(|| "All project types".to_string());
+            let (sx2, sy2, sw2, sh2) = PROJECTS_TYPE_SELECT;
+            nodes.push(rounded(
+                sx2,
+                sy2,
+                sw2,
+                sh2,
+                8.0,
+                COLOR_WHITE,
+                Rgba(225, 225, 225, 255),
+                1.0,
+                Z_OVERLAY + 52,
+            ));
+            nodes.push(text_node(
+                &current_label,
+                sx2 + 12.0,
+                sy2 + 10.0,
+                14.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 53,
+                Some(sw2 - 40.0),
+            ));
+            nodes.push(text_node(
+                "Created on",
+                dx + 16.0,
+                dy + 142.0,
+                14.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 52,
+                None,
+            ));
+            // The date row: the committed value or React's placeholder.
+            let (dix, diy, diw, dih) = PROJECTS_DATE_INPUT;
+            nodes.push(rounded(
+                dix,
+                diy,
+                diw,
+                dih,
+                8.0,
+                COLOR_WHITE,
+                Rgba(225, 225, 225, 255),
+                1.0,
+                Z_OVERLAY + 52,
+            ));
+            let shown = self
+                .projects_date_capture
+                .clone()
+                .or_else(|| self.projects_filter_created_on.clone());
+            if let Some(value) = shown.filter(|v| !v.is_empty()) {
+                nodes.push(text_node(
+                    &value,
+                    dix + 12.0,
+                    diy + 10.0,
+                    14.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 53,
+                    Some(diw - 48.0),
+                ));
+            } else {
+                nodes.push(text_node(
+                    "Pick a date",
+                    dix + 12.0,
+                    diy + 10.0,
+                    14.0,
+                    Rgba(130, 133, 131, 255),
+                    Z_OVERLAY + 53,
+                    Some(diw - 48.0),
+                ));
+            }
+            if self.projects_has_active_filters() {
+                let (cx, cy, cw, ch) = PROJECTS_CLEAR_BUTTON;
+                nodes.push(rounded(
+                    cx,
+                    cy,
+                    cw,
+                    ch,
+                    8.0,
+                    COLOR_WHITE,
+                    Rgba(225, 225, 225, 255),
+                    1.0,
+                    Z_OVERLAY + 52,
+                ));
+                nodes.push(text_node(
+                    "Clear filters",
+                    cx + 12.0,
+                    cy + 9.0,
+                    14.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 53,
+                    Some(cw - 24.0),
+                ));
+            }
+        }
+        // The type options card: the menu idiom under the select row.
+        if self.projects_type_menu_open {
+            let (sx2, sy2, sw2, _sh2) = PROJECTS_TYPE_SELECT;
+            let card_y = sy2 + 36.0 + 4.0;
+            let count = self.project_type_options().len();
+            let height = count as f64 * MENU_ROW_HEIGHT + 8.0;
+            nodes.push(SceneNode::Shadow {
+                x: sx2,
+                y: card_y,
+                width: sw2,
+                height,
+                radius: 10.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: Z_OVERLAY + 54,
+            });
+            nodes.push(rounded(
+                sx2,
+                card_y,
+                sw2,
+                height,
+                10.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_OVERLAY + 55,
+            ));
+            for (index, (_, label)) in self.project_type_options().into_iter().enumerate() {
+                nodes.push(text_node(
+                    &label,
+                    sx2 + 16.0,
+                    card_y + 4.0 + index as f64 * MENU_ROW_HEIGHT + 6.0,
+                    BUBBLE_FONT,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 56,
+                    Some(sw2 - 32.0),
+                ));
+            }
+        }
         if projects_list_owns {
             let (sx, sy, sw, sh) = self
                 .spec
@@ -20507,6 +20949,8 @@ struct ProjectRow {
     /// The integration slug (null = a native Nomic project).
     integration: Option<String>,
     member_count: usize,
+    /// The created timestamp (the Created-on filter's match source).
+    created_at: Option<String>,
 }
 fn parse_projects_page_data(json: &str) -> Result<Vec<ParsedProjectRow>, String> {
     let value: Value =
@@ -20540,6 +20984,11 @@ fn parse_projects_page_data(json: &str) -> Result<Vec<ParsedProjectRow>, String>
                 .and_then(Value::as_str)
                 .filter(|u| !u.trim().is_empty())
                 .map(str::to_string);
+            let created_at = row
+                .get("createdAt")
+                .and_then(Value::as_str)
+                .filter(|c| !c.trim().is_empty())
+                .map(str::to_string);
             let integration = row
                 .get("integration")
                 .and_then(Value::as_str)
@@ -20556,6 +21005,7 @@ fn parse_projects_page_data(json: &str) -> Result<Vec<ParsedProjectRow>, String>
                 description,
                 project_number,
                 updated_at,
+                created_at,
                 integration,
                 member_count,
             })
@@ -20570,6 +21020,7 @@ struct ParsedProjectRow {
     description: Option<String>,
     project_number: Option<String>,
     updated_at: Option<String>,
+    created_at: Option<String>,
     integration: Option<String>,
     member_count: usize,
 }
@@ -20678,37 +21129,142 @@ struct ParsedProjectSession {
 // case-insensitively; the matched rows are the table's visible ones.
 
 impl AppInteractions {
+    /// Projects second pass: set the Project type filter (React's select:
+    /// 'all' clears; the 'nomic' sentinel matches the null-integration
+    /// rows; otherwise the integration slug matches exactly).
+    pub fn apply_projects_filter_type(&mut self, value: String) {
+        let trimmed = value.trim().to_string();
+        self.projects_filter_type = if trimmed.is_empty() || trimmed == "all" {
+            None
+        } else {
+            Some(trimmed.clone())
+        };
+        self.last_action = format!("projects-filter-type:{}", trimmed);
+    }
+
+    /// Projects second pass: set the Created-on filter (the ISO date
+    /// prefix; empty clears).
+    pub fn apply_projects_filter_created_on(&mut self, value: String) {
+        let trimmed = value.trim().to_string();
+        self.projects_filter_created_on = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.clone())
+        };
+        self.last_action = format!("projects-filter-created:{}", trimmed);
+    }
+
+    /// Projects second pass: clear both filters (React's Clear filters
+    /// button).
+    pub fn clear_projects_filters(&mut self) {
+        self.projects_filter_type = None;
+        self.projects_filter_created_on = None;
+        self.last_action = "projects-filters-clear".to_string();
+    }
+
+    /// Whether any filter is active (the trigger's dot + the Clear
+    /// button's existence).
+    fn projects_has_active_filters(&self) -> bool {
+        self.projects_filter_type.is_some() || self.projects_filter_created_on.is_some()
+    }
+
+    /// The drawer's Project type options (React's derivation, in its
+    /// order): the all sentinel first, then each distinct integration the
+    /// scanned rows carry (the slug — the served title map is not in the
+    /// scan), with the 'nomic' sentinel when a null-integration row
+    /// exists.
+    fn project_type_options(&self) -> Vec<(String, String)> {
+        let mut options: Vec<(String, String)> =
+            vec![("all".to_string(), "All project types".to_string())];
+        let mut nomic = false;
+        for row in &self.projects {
+            match &row.integration {
+                Some(slug) => {
+                    if !options.iter().any(|(value, _)| value == slug) {
+                        options.push((slug.clone(), slug.clone()));
+                    }
+                }
+                None => nomic = true,
+            }
+        }
+        if nomic {
+            options.push(("nomic".to_string(), "Nomic".to_string()));
+        }
+        options
+    }
+
+    /// The open type-options card's row under a point (the card sits
+    /// under the select row; the row pitch is the app's menu row).
+    fn projects_type_option_at(&self, x: f64, y: f64) -> Option<usize> {
+        let (sx, sy, sw, _sh) = PROJECTS_TYPE_SELECT;
+        let card_y = sy + 36.0 + 4.0;
+        let count = self.project_type_options().len();
+        let height = count as f64 * MENU_ROW_HEIGHT + 8.0;
+        if x < sx || x > sx + sw || y < card_y || y > card_y + height {
+            return None;
+        }
+        let index = ((y - card_y - 4.0) / MENU_ROW_HEIGHT).floor() as usize;
+        if index < count {
+            Some(index)
+        } else {
+            None
+        }
+    }
+
     /// The projects rows the search leaves visible, in scanned order (an
     /// empty query is every row).
     fn visible_projects(&self) -> Vec<&ProjectRow> {
-        let query = self.projects_search.to_lowercase();
-        if query.is_empty() {
-            return self.projects.iter().collect();
-        }
         self.projects
             .iter()
-            .filter(|p| {
-                p.name.to_lowercase().contains(&query)
-                    || p.project_number
-                        .as_deref()
-                        .map(|n| n.to_lowercase().contains(&query))
-                        .unwrap_or(false)
-            })
+            .filter(|p| self.projects_row_matches(p))
             .collect()
     }
 
-    /// One row's search visibility (the published flag's source).
+    /// One row's visibility (the published flag's source): the search
+    /// query (React matches the name OR the project number,
+    /// case-insensitively), the Project type filter (the 'nomic' sentinel
+    /// matches the null-integration rows), and the Created-on filter (the
+    /// createdAt's ISO date prefix) — React's three-part predicate.
     fn project_is_visible(&self, row: &ProjectRow) -> bool {
+        self.projects_row_matches(row)
+    }
+
+    fn projects_row_matches(&self, row: &ProjectRow) -> bool {
         let query = self.projects_search.to_lowercase();
-        if query.is_empty() {
-            return true;
-        }
-        row.name.to_lowercase().contains(&query)
+        let matches_search = query.is_empty()
+            || row.name.to_lowercase().contains(&query)
             || row
                 .project_number
                 .as_deref()
                 .map(|n| n.to_lowercase().contains(&query))
-                .unwrap_or(false)
+                .unwrap_or(false);
+        if !matches_search {
+            return false;
+        }
+        if let Some(filter) = &self.projects_filter_type {
+            let matches_type = match filter.as_str() {
+                "nomic" => row.integration.is_none(),
+                slug => row.integration.as_deref() == Some(slug),
+            };
+            if !matches_type {
+                return false;
+            }
+        }
+        if let Some(created_on) = &self.projects_filter_created_on {
+            let matches_date = row
+                .created_at
+                .as_deref()
+                .map(|at| {
+                    at.get(..10)
+                        .map(|d| d == created_on.as_str())
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false);
+            if !matches_date {
+                return false;
+            }
+        }
+        true
     }
 }
 const COLOR_TRACK: Rgba = Rgba(238, 238, 233, 255);
@@ -20762,6 +21318,18 @@ const OVERLAY_IMAGE_IDS: &[&str] = &[
     "icon-question",
     "icon-user-minus",
 ];
+// Projects second pass: the filters drawer's React-derived geometry (no
+// Figma frame exists for the projects surface — the standing rule derives
+// from React and says so). The trigger sits beside the search input (the
+// toolbar's 8px gap); the drawer anchors below it, right-aligned to the
+// trigger (React's align=end, w-[360px]); the rows ride the drawer's 16px
+// padding and React's vertical rhythm.
+const PROJECTS_FILTER_TRIGGER: (f64, f64, f64, f64) = (672.0, 64.0, 104.0, 36.0);
+const PROJECTS_FILTER_DRAWER: (f64, f64, f64, f64) = (416.0, 108.0, 360.0, 252.0);
+const PROJECTS_TYPE_SELECT: (f64, f64, f64, f64) = (432.0, 198.0, 328.0, 36.0);
+const PROJECTS_DATE_INPUT: (f64, f64, f64, f64) = (432.0, 272.0, 328.0, 36.0);
+const PROJECTS_CLEAR_BUTTON: (f64, f64, f64, f64) = (666.0, 324.0, 94.0, 32.0);
+
 // Workflows parity: the browse table's layout constants (React's
 // /workflows page mapped onto the desktop frame's main column,
 // x 276..1896; no Figma frames exist for the page, so the geometry is

@@ -15483,9 +15483,7 @@ fn the_search_input_carries_the_magnifier_glyph() {
     let input = d.control_rect("projects-search".to_string()).unwrap();
     let icon = nodes
         .iter()
-        .find(|n| {
-            n["type"] == "image" && n["image_id"] == "icon-magnifying-glass"
-        })
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-magnifying-glass")
         .expect("the magnifier paints in the search input");
     assert_eq!(icon["x"], input[0] + 12.0, "React's left-3");
     assert_eq!(icon["y"], input[1] + 10.0);
@@ -15499,5 +15497,247 @@ fn the_search_input_carries_the_magnifier_glyph() {
     assert!(
         texts.iter().any(|t| t == "seis"),
         "the typed query paints at its React offset with the icon present"
+    );
+}
+
+// ── Projects second pass: the filters drawer (React-derived) ────────────────
+// React's /projects toolbar carries a Filters trigger beside the search
+// input (the funnel glyph + "Filters" + the active dot), opening the
+// ProjectsFilterDrawer: the header ("Filters" / "Refine your project
+// list"), the Project type select (All project types + the integrations
+// the scanned rows carry, 'Nomic' for the native ones), the Created on
+// date input, and the Clear filters button while a filter is active. The
+// predicate: the type matches the row's integration ('nomic' matches the
+// null-integration rows), the date matches the createdAt's ISO date
+// prefix. No Figma frame exists for this surface — the layout is
+// React-derived (the PR body says so per the standing rule), painted over
+// the desktop main column only while the projects list owns it.
+
+#[test]
+fn the_filters_trigger_paints_beside_the_search_input() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Filters"),
+        "the trigger's label paints beside the search input: {texts:?}"
+    );
+    // The trigger is an active control only while the list owns the region.
+    let rect = d
+        .control_rect("projects-filters".to_string())
+        .expect("the filters trigger exists while the list owns");
+    assert_eq!(
+        d.hit_test(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
+            .as_deref(),
+        Some("projects-filters")
+    );
+
+    // At rest the trigger is not active.
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    let rect2 = d2.control_rect("projects-filters".to_string()).unwrap();
+    assert!(d2
+        .hit_test(rect2[0] + rect2[2] / 2.0, rect2[1] + rect2[3] / 2.0)
+        .is_none());
+}
+
+#[test]
+fn the_filters_drawer_opens_with_reacts_copy() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("projects-filters".to_string()).unwrap();
+    d.tap(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    assert_eq!(
+        d.tap(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
+            .last_action(),
+        "projects-filter-close",
+        "a second tap on the trigger closes the drawer"
+    );
+    d.tap(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    for copy in [
+        "Filters",
+        "Refine your project list",
+        "Project type",
+        "Created on",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == copy),
+            "the drawer carries React's copy ({copy}): {texts:?}"
+        );
+    }
+    assert!(
+        texts.iter().any(|t| t == "All project types"),
+        "the select shows the all sentinel: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Clear filters"),
+        "no Clear button while nothing is active: {texts:?}"
+    );
+}
+
+#[test]
+fn the_type_select_opens_the_scanned_options_and_filters() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("projects-filters".to_string()).unwrap();
+    d.tap(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    // The drawer shows the select's VALUE; the options open on the tap
+    // (React's Select).
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        !texts.iter().any(|t| t == "autodesk"),
+        "the options stay closed until the select is tapped: {texts:?}"
+    );
+
+    // Tapping the select row opens the options; picking one filters.
+    let select = d.control_rect("projects-type-select".to_string()).unwrap();
+    d.tap(select[0] + select[2] / 2.0, select[1] + select[3] / 2.0);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "autodesk"),
+        "the scanned integration appears as an option (the slug; the served title map is not in the scan): {texts:?}"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["projectsTypeMenuOpen"], true);
+    // The options card paints: tap the 'autodesk' option (the second row).
+    let option_y = select[1] + select[3] + 4.0 + 29.0 + 14.5;
+    d.tap(select[0] + select[2] / 2.0, option_y);
+    let s = state(&mut d);
+    assert_eq!(s["projectsFilters"]["projectType"], "autodesk");
+    assert_eq!(s["projectsTypeMenuOpen"], false);
+    let visible: Vec<&Value> = s["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["visible"] == true)
+        .collect();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(
+        visible[0]["id"], "p-2",
+        "only the autodesk row stays visible"
+    );
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        !texts.iter().any(|t| t == "Reservoir retrofit"),
+        "the filtered-out row leaves the region: {texts:?}"
+    );
+    // The trigger carries React's active dot affordance.
+    assert!(
+        texts.iter().any(|t| t == "Filters"),
+        "the trigger's label stays"
+    );
+}
+
+#[test]
+fn the_nomic_type_filter_matches_null_integration_rows() {
+    // React's sentinel: 'nomic' matches the projects with no integration.
+    let mut d = desktop();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    d.apply_projects_filter_type("nomic".to_string());
+    let s = state(&mut d);
+    let visible: Vec<&Value> = s["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["visible"] == true)
+        .collect();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(
+        visible[0]["id"], "p-1",
+        "the null-integration row matches the nomic sentinel"
+    );
+}
+
+#[test]
+fn the_created_on_filter_matches_the_created_date() {
+    let mut d = desktop();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    d.apply_projects_filter_created_on("2026-12-10".to_string());
+    let s = state(&mut d);
+    let visible: Vec<&Value> = s["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["visible"] == true)
+        .collect();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(
+        visible[0]["id"], "p-2",
+        "the createdAt's date prefix matches"
+    );
+}
+
+#[test]
+fn clear_filters_resets_both_and_the_publish_carries_them() {
+    let mut d = desktop();
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    d.apply_projects_filter_type("autodesk".to_string());
+    d.apply_projects_filter_created_on("2026-12-10".to_string());
+    let s = state(&mut d);
+    assert_eq!(s["projectsFilters"]["projectType"], "autodesk");
+    assert_eq!(s["projectsFilters"]["createdOn"], "2026-12-10");
+    let visible: Vec<&Value> = s["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["visible"] == true)
+        .collect();
+    assert_eq!(
+        visible.len(),
+        1,
+        "the filters AND together: only the row matching both stays"
+    );
+    assert_eq!(
+        visible[0]["id"], "p-2",
+        "p-2 is autodesk AND created 2026-12-10"
+    );
+
+    d.clear_projects_filters();
+    let s = state(&mut d);
+    assert!(s["projectsFilters"]["projectType"].is_null());
+    assert!(s["projectsFilters"]["createdOn"].is_null());
+    assert_eq!(
+        s["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["visible"] == true)
+            .count(),
+        2,
+        "the clear restores every row"
+    );
+}
+
+#[test]
+fn the_filters_chrome_lives_on_the_projects_list_only() {
+    // The detail owns the region while open: no trigger, no drawer, no
+    // chrome.
+    let (mut d, base) = open_project_detail();
+    let rect = d.control_rect("projects-filters".to_string()).unwrap();
+    assert!(
+        d.hit_test(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
+            .is_none(),
+        "the filters trigger is inactive on the detail"
+    );
+    let texts = node_texts(&composed(&mut d, &base));
+    assert!(
+        !texts.iter().any(|t| t == "Refine your project list"),
+        "no drawer chrome over the detail: {texts:?}"
     );
 }
