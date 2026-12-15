@@ -8699,11 +8699,6 @@ impl AppInteractions {
             self.project_create_committed = None;
             self.projects_search = String::new();
             self.projects_search_focus = false;
-            self.projects_filter_type = None;
-            self.projects_filter_created_on = None;
-            self.projects_filter_menu = None;
-            self.projects_type_menu_open = false;
-            self.projects_date_capture = None;
         }
         // Drive slice 1: the shell's Home (the home-pill) and a new
         // session (the hamburger) navigate back into the chat surface,
@@ -9454,11 +9449,6 @@ impl AppInteractions {
                     self.project_create_committed = None;
                     self.projects_search = String::new();
                     self.projects_search_focus = false;
-                    self.projects_filter_type = None;
-                    self.projects_filter_created_on = None;
-                    self.projects_filter_menu = None;
-                    self.projects_type_menu_open = false;
-                    self.projects_date_capture = None;
                 }
                 // Global-search parity: the sidebar's destinations are
                 // exclusive (React navigates away from /search) — every

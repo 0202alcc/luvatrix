@@ -15639,6 +15639,35 @@ fn the_projects_open_leaves_the_other_destinations() {
     assert!(
         s["driveNav"].is_null() || s["driveNav"] == Value::Null,
         "the drive fetch trigger drops with its screen"
+#[test]
+fn the_search_page_paints_the_drive_action_band_and_shifts_the_flow() {
+    // React's DriveHeaderBar on /search: the action band (Add files /
+    // Create folder / Start session) renders as the header's second row,
+    // and the page's flow puts the content below it — the h1, the filter
+    // row, and the table all shift by the band's height (the band shows
+    // unscoped: React's showUploadControls with no current file).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for label in ["Add files", "Create folder", "Start session"] {
+        assert!(
+            texts.iter().any(|t| t == label),
+            "the band paints {label}: {texts:?}"
+        );
+    }
+    let h1 = nodes
+        .iter()
+        .find(|n| n["text"] == "Search Results")
+        .expect("the h1 paints");
+    assert_eq!(
+        h1["y"].as_f64().unwrap(),
+        164.0,
+        "the h1 shifts by the band's second header row (108 + 56)"
     );
 }
 
@@ -15666,4 +15695,121 @@ fn the_drive_open_leaves_the_projects_screens() {
         s["selectedProjectId"].is_null(),
         "the selection drops with it"
     );
+}
+fn the_search_band_hides_when_scoped_to_a_non_upload_integration() {
+    // React's showUploadControls: a non-upload integration scope hides
+    // the band (and the flow closes the row back up).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.open_search_screen_scoped("site".to_string(), "sharepoint".to_string());
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for label in ["Add files", "Create folder"] {
+        assert!(
+            !texts.iter().any(|t| t == label),
+            "the scoped band hides {label}: {texts:?}"
+        );
+    }
+    let h1 = nodes
+        .iter()
+        .find(|n| n["text"] == "Search Results")
+        .expect("the h1 paints");
+    assert_eq!(
+        h1["y"].as_f64().unwrap(),
+        108.0,
+        "no band — the flow keeps the unshifted layout"
+    );
+}
+
+#[test]
+fn the_search_bands_add_files_opens_the_upload_input() {
+    // React's Add files: the same upload affordance the Drive header
+    // carries — the bridge's own multi-file input opens from the intent.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    let outcome = d.tap(354.0, 120.0);
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-header-upload",
+        "the band's Add files rides the same upload lane the Drive header uses"
+    );
+}
+
+#[test]
+fn the_search_bands_create_folder_targets_the_drive_root() {
+    // React's NewFolderDialog on /search: no current folder, so the
+    // create targets the drive root (the null parent).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    assert_eq!(d.tap(478.0, 120.0).executed(), 1);
+    assert_eq!(
+        search(&mut d)["driveCreate"].is_null(),
+        false,
+        "the capture opens"
+    );
+    let outcome = d.submit();
+    assert_eq!(outcome.executed(), 1);
+    let committed = state(&mut d)["driveCreateCommitted"].clone();
+    assert!(
+        committed["parentId"].is_null(),
+        "no current folder — the create targets the drive root: {committed:?}"
+    );
+    assert_eq!(
+        committed["name"], "New Folder",
+        "React's dialog pre-fills the name"
+    );
+}
+
+#[test]
+fn the_search_bands_start_session_starts_with_the_uploads_folder() {
+    // React's sessionFolderId on /search: the personal uploads folder —
+    // the same Start session lane the Drive header uses.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+    assert!(d.set_personal_uploads_folder_id_native("up-1"));
+
+    let outcome = d.tap(602.0, 120.0);
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-header-session:up-1",
+        "the band's Start session carries the uploads folder"
+    );
+}
+
+#[test]
+fn the_search_band_yields_to_the_selection_bar() {
+    // React's selection overlay replaces the band (the bar is the same
+    // row); the shell paints the bar alone while a selection exists.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_page_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+
+    let (cx, cy) = search_row_checkbox_point(&d, 0);
+    d.tap(cx, cy);
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    for label in ["Add files", "Create folder"] {
+        assert!(
+            !texts.iter().any(|t| t == label),
+            "the selection bar replaces the band: {texts:?}"
+        );
+    }
+    assert!(texts.iter().any(|t| t.contains("selected")), "{texts:?}");
 }
