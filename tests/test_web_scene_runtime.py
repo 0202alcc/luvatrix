@@ -2670,6 +2670,46 @@ def test_interactions_glue_routes_the_pdf_edit_context():
         r'focus === "composer"[\s\S]{0,120}?"row-rename"[\s\S]{0,120}?"pdf-edit"', glue
     ), "the caret blink includes the pdf-edit focus"
 
+def test_pass2_palette_and_watch_lanes():
+    """The second pass's lanes: the ⌘K palette's 250ms/limit-10 read (the
+    stale-generation discard), the live status watch's SSE over the visible
+    ids' scope, the band's create-folder commit, and the header's
+    Start-session create."""
+    bridge, glue = _search_bridge_gates()
+    assert re.search(r"apply_palette_results\(", bridge), "the palette's hits land"
+    assert re.search(r"PALETTE_DEBOUNCE_MS\s*=\s*250", bridge), "React's 250ms"
+    assert re.search(r"PALETTE_RESULT_LIMIT\s*=\s*10", bridge), "React's RESULT_LIMIT"
+    assert re.search(r"palette_fetch_failed\(", bridge), "a failed read clears (React's catch)"
+    assert re.search(r"api/files/watch\?ids=", bridge), "the live watch rides React's endpoint"
+    assert re.search(r"apply_search_status_envelope\(", bridge), "the envelopes merge"
+    assert re.search(r"file\.status", bridge), "the SSE event React listens to"
+    assert re.search(r"actions\.createFolder\(", bridge), "the create lane"
+    assert re.search(r"search-header-start-session:", bridge), "the header's create intent"
+    assert re.search(
+        r"toggle_file_palette\(\)", glue
+    ), "the ⌘K chord dials the wasm surface"
+    assert re.search(r"move_palette_cursor\(", glue), "the palette's combobox arrows"
+def test_streaming_reveal_ships_react_s_pacing_with_the_throttled_present():
+    """Round 21 (LPM-11): the shipped data bridge carries the streaming
+    reveal — React's useStreamingText pacing (the EMA constants, the
+    reveal-rate floor, the word-boundary snap) with the wasm-lane
+    deviation: the canvas re-present is throttled (REVEAL_PRESENT_MS)
+    instead of per-frame."""
+    source = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    for marker in (
+        "REVEAL_EMA_ALPHA = 0.3",
+        "REVEAL_DEFAULT_INTERVAL_MS = 150",
+        "REVEAL_DEFAULT_BATCH_SIZE = 30",
+        "REVEAL_MAX_INTERVAL_MS = 1000",
+        "REVEAL_MIN_CHARS_PER_MS = 0.03",
+        "REVEAL_PRESENT_MS = 100",
+        "function snapToWordBoundary",
+        "class StreamingReveal",
+    ):
+        assert marker in source, f"the shipped bridge lacks {marker}"
+
 
 def _shipped_shell_js_modules() -> list[tuple[str, Path]]:
     """The four shipped shell JS modules (the boot, the scene runtime, the
@@ -2699,6 +2739,8 @@ def _node_available() -> bool:
     except (OSError, subprocess.TimeoutExpired):
         return False
     return completed.returncode == 0
+
+
 
 
 def test_data_bridge_carries_the_parse_lanes():
@@ -2863,6 +2905,88 @@ def test_shipped_shell_js_modules_parse_as_es_modules():
             f"goal): {completed.stderr.strip()[:400]}"
         )
 
+def _wasm_glue_exports() -> list[str]:
+    """The generated wasm-bindgen glue's exported method names the data
+    bridge dials — the seam between the two surfaces."""
+    return [
+        "open_search_screen",
+        "open_search_screen_scoped",
+        "apply_search_page",
+        "apply_search_page_native",
+        "apply_search_suggestions",
+        "apply_search_suggestions_native",
+        "apply_search_integrations",
+        "apply_search_integrations_native",
+        "apply_search_status_envelope",
+        "apply_search_status_envelope_native",
+        "apply_palette_results",
+        "apply_palette_results_native",
+        "palette_fetch_failed",
+        "search_fetch_failed",
+        "refresh_search",
+        "toggle_file_palette",
+        "toggle_search_filter",
+        "toggle_search_bar_filter",
+        "clear_search_filters",
+        "toggle_search_select_all",
+        "execute_search_menu_option",
+        "execute_search_scope_option",
+        "move_search_cursor",
+        "move_search_cursor_native",
+        "move_search_selection",
+        "dismiss_search_suggestions",
+        "cancel_search_capture",
+        "remove_search_selection_ids",
+        "leave_search_screen",
+        "open_search_screen_scoped",
+    ]
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_search_bridge_dials_are_wasm_exports():
+    """Every method the data bridge dials must be an exported wasm-bindgen
+    method — the seam the #449 merge wounded: adoption methods born in
+    plain impl blocks never reached the generated glue, so the bridge's
+    search adoption threw (swallowed by its catch) and results never
+    adopted, with every other gate green. The gate builds the bundle,
+    runs wasm-bindgen, and greps the generated glue for each export."""
+    import subprocess
+
+    rust_dir = ROOT / "rust"
+    built = rust_dir / "target" / "wasm32-unknown-unknown" / "release" / "luvatrix_web.wasm"
+    if not built.is_file():
+        subprocess.run(
+            [
+                "cargo", "build", "-p", "luvatrix-web",
+                "--target", "wasm32-unknown-unknown",
+                "--features", "webgl", "--release",
+            ],
+            cwd=rust_dir,
+            env={**os.environ, "RUSTUP_TOOLCHAIN": "1.95"},
+            check=True,
+            timeout=600,
+        )
+    glue_path = rust_dir / "target" / "wasm-bundle" / "luvatrix_web.js"
+    if not glue_path.is_file():
+        subprocess.run(
+            [
+                "wasm-bindgen", "--target", "web",
+                "--out-dir", "target/wasm-bundle",
+                "target/wasm32-unknown-unknown/release/luvatrix_web.wasm",
+            ],
+            cwd=rust_dir,
+            check=True,
+            timeout=300,
+        )
+    glue = glue_path.read_text(encoding="utf-8")
+    missing = [name for name in _wasm_glue_exports() if name not in glue]
+    assert not missing, (
+        "wasm-bindgen exports missing from the generated glue (the bridge's "
+        f"dials would throw): {missing}"
+    )
+
+
+
 
 @pytest.mark.skipif(not _chrome_available(), reason="headless Chrome not installed")
 @pytest.mark.skipif(not _wasm_toolchain_available(), reason="wasm-bindgen-cli not installed")
@@ -3016,117 +3140,319 @@ def test_parse_bridge_dials_live_in_the_wasm_bindgen_impl():
     )
 
 
-
-def _shipped_shell_js_modules() -> list[tuple[str, Path]]:
-    """The four shipped shell JS modules (the boot, the scene runtime, the
-    interaction glue, the data bridge) — the files a browser loads as ES
-    modules, in their boot order."""
-    js_dir = ROOT / "rust" / "shells" / "web" / "js"
-    return [
-        (name, js_dir / name)
-        for name in (
-            "luvatrix-scene-runtime.js",
-            "luvatrix-rust-boot.js",
-            "luvatrix-app-interactions.js",
-            "luvatrix-nomic-data.js",
-        )
-    ]
-
-
-def _node_available() -> bool:
-    try:
-        completed = subprocess.run(
-            ["node", "--version"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=30,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return completed.returncode == 0
-
-
-def test_interaction_glue_focus_branches_own_their_bodies():
-    """The seam gate (the Codes worker's wound class): every focus
-    branch in the interaction glue owns its own body — a branch's lines
-    never drift into the next branch's tail (the ladder's interleaving
-    stranded the search-dialog branch's body inside the pdf-edit
-    branch's tail, where the parse lane's own insertion then inherited
-    it; the branch shipped with an empty body while its lines acted on
-    the wrong context). The gate pins the branch structure: the
-    search-dialog branch carries its input lines, and the
-    searchDialog/query read appears exactly once — inside it. The
-    parse-edit pairs engage when the parse lane's focus branch is
-    present (repair v2's tree carries it; this tree picks the gate up
-    ahead of that lane)."""
-    glue = (
-        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+def test_data_bridge_carries_the_cad_drawing_lane():
+    """CAD viewers parity: the data bridge drives the drawing pane — the
+    cadRequest observer (the pdfRequest seq pattern: the dedup keys on
+    fileId:seq, a failed fetch leaves the request published) fetches the
+    file-info document, resolves the presigned source url through the
+    invoker's getDwgSourceUrl (the RAW drawing bytes — CAD mimes never
+    enter render-pages), reads the drawing's own embedded preview, decodes
+    it through the boot's asset seam, and binds it into the pane; the
+    canSave gate rides its own lane (getCadCanSave). Soft-degrading when
+    the invoker is absent (grep gate over the shipped source; the
+    behavioral contracts live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
     ).read_text(encoding="utf-8")
-    assert glue.count("state.searchDialog?.query") == 1, (
-        "the search-dialog input read appears exactly once"
+    # The observer wiring, with the seq dedup (the pdf observer's shape).
+    assert re.search(
+        r"const cadRequest = state\.cadRequest;[\s\S]{0,900}?fetchCadDrawing\(",
+        bridge,
+    ), "the cadRequest observer drives the drawing fetch"
+    assert re.search(
+        r"cadRequest\.fileId:\$\{cadRequest\.seq\}|`\$\{cadRequest\.fileId\}:\$\{cadRequest\.seq\}`",
+        bridge,
+    ), "the dedup keys on fileId:seq (a re-tap after a close retriggers)"
+    assert (
+        "export async function fetchCadDrawing" in bridge
+    ), "the drawing lane is exported"
+    assert (
+        "export async function fetchCadCanSave" in bridge
+    ), "the canSave lane is exported"
+    # The fetch chain: file-info, the invoker's source action, the raw
+    # bytes, the preview parser, the asset seam, the bind.
+    assert re.search(
+        r"fetchCadDrawing[\s\S]{0,3000}?/api/file-info\?fileId=",
+        bridge,
+    ), "the lane resolves the document through the same file-info lane"
+    assert "getDwgSourceUrl" in bridge, "the source url dials the invoker"
+    assert "apply_cad_info" in bridge, "the document feeds the wasm state"
+    assert "apply_cad_source" in bridge, "the source phases feed the wasm state"
+    assert "apply_cad_can_save" in bridge, "the canSave read feeds the wasm state"
+    assert "bind_cad_preview" in bridge, "the decoded preview binds into the pane"
+    assert "readDwgPreviewImage" in bridge, "the preview parser runs"
+    assert re.search(
+        r'credentials:\s*"omit"', bridge
+    ), "the presigned url's fetch omits credentials (the url's own signature authenticates)"
+    # React's load-state mapping: null url → unavailable, a thrown fetch
+    # → error, a resolved url → ready.
+    assert '"unavailable"' in bridge and '"error"' in bridge and '"ready"' in bridge, (
+        "the three load states carry React's mapping"
     )
+    # The soft-degradation contract: a missing invoker skips, it never throws.
     assert re.search(
-        r'focus === "search-dialog"\)[\s\S]{0,220}?input\.focus[\s\S]{0,120}?'
-        r"input\.value = state\.searchDialog\?\.query",
-        glue,
-    ), "the search-dialog branch owns its body (focus + the dialog's query seed)"
-    # The edit-context branches each seed and select their OWN published
-    # draft — a later branch's seed never rides inside an earlier one.
-    for field, key in (
-        ("pdf-edit", "state.pdfEdit?.draft"),
-        ("parse-edit", "state.parse?.editDraft"),
-    ):
-        if field == "parse-edit" and 'state.focus === "parse-edit"' not in glue:
-            # The parse lane's focus branch is not on this tree yet (the
-            # routing hunks are; the branch itself rides the parse branch —
-            # the branch's test reads state.focus directly, the routing
-            # hunks read through the optional chain).
-            continue
-        assert glue.count(key) == 1, f"the {field} seed appears exactly once"
-        assert re.search(
-            rf'focus === "{field}"\)[\s\S]{{0,420}}?input\.select\(\)',
-            glue,
-        ), f"the {field} branch owns its seed-and-select body"
-    # The parse edit's keyboard routing: the word limit's Enter ends the
-    # edit (blur); the YAML editor's Enter re-seeds from the draft and
-    # keeps editing (React's textarea); the blur ends the context; the
-    # Escape cancels it. (Inert until the parse lane's branch lands.)
+        r"if\s*\(!actions\?\.getDwgSourceUrl\b", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
     assert re.search(
-        r'before\?\.focus === "parse-edit" \? before\?\.parse\?\.editField',
-        glue,
-    ), "the Enter path reads the parse edit's field"
+        r"if\s*\(!actions\?\.getCadCanSave\b", bridge
+    ), "the canSave lane skips soft without the invoker"
+
+
+def test_data_bridge_marks_a_versionless_drawing_not_ready():
+    """CAD viewers parity: React's file area for a CAD file whose file-info
+    resolved with NO version id paints "This file is not ready to view yet"
+    (file-explorer-view.tsx's mount else-branch — the still-indexing
+    upload's state). The bridge's drawing lane never drops that resolution
+    silently: it adopts the not-ready state onto the wasm surface and
+    re-presents, so the file page carries the copy."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
     assert re.search(
-        r'parseEdit === "yaml"[\s\S]{0,120}?editDraft', glue
-    ), "the YAML editor's Enter re-seeds from the published draft"
+        r"if\s*\(!versionId\)\s*\{[\s\S]{0,300}?apply_cad_not_ready\(",
+        bridge,
+    ), "the versionless resolution adopts the not-ready state"
     assert re.search(
-        r'focus === "parse-edit"[\s\S]{0,200}?close_parse_edit', glue
-    ), "the blur/Escape paths route the parse edit's close"
+        r"apply_cad_not_ready\([^)]*\);\s*await presentComposed\(\)",
+        bridge,
+    ), "the adopt re-presents so the file page repaints with the copy"
+
+
+def _run_node_module_script(script: str) -> dict:
+    # The merged bridge carries the parse lane's top-level 100ms tick
+    # interval (a browser-page timer — correct in the page). A node
+    # process that imports the module would hold the event loop on that
+    # timer forever, so the harness exits explicitly once the script's
+    # own statements complete; a thrown error still exits non-zero
+    # before this line runs.
+    completed = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script + "\nprocess.exit(0);\n",
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    if completed.returncode != 0:
+        pytest.fail(f"node script failed:\n{completed.stdout}\n{completed.stderr}")
+    return json.loads(completed.stdout.strip().splitlines()[-1])
 
 
 @pytest.mark.skipif(not _node_available(), reason="node not installed")
-def test_shipped_shell_js_modules_parse_as_es_modules():
-    """Every shipped shell JS module parses under the ES-module goal —
-    the goal the browser actually loads them with. The plain
-    ``node --check`` gate parses a different goal and has shipped files
-    that import() rejects (the ladder's merge interleaving duplicated a
-    module-top const in the interaction glue and truncated the data
-    bridge's catch block; both shipped green under the plain check while
-    the browser lane could not load either module). This gate runs the
-    parser's own module goal on the shipped bytes."""
-    for name, path in _shipped_shell_js_modules():
-        assert path.is_file(), f"shipped module missing: {name}"
-        completed = subprocess.run(
-            ["node", "--input-type=module", "--check"],
-            input=path.read_text(encoding="utf-8"),
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=120,
+def test_dwg_preview_parser_reads_the_embedded_preview():
+    """The bridge's DWG preview parser (the operations/src/cad/
+    dwg-preview-image.ts port) EXECUTES against a synthetic DWG built in
+    this test: the AC10 magic, the preview address at 0x0D, the sentinel
+    directory, the DIB entry (code 2), the 8MB cap, and the BMP re-head
+    the browser decode lane needs (a DIB has no BMP file header)."""
+    import struct
+
+    sentinel = bytes(
+        [0x1F, 0x25, 0x6D, 0x07, 0xD4, 0x36, 0x28, 0x28,
+         0x9D, 0x57, 0xCA, 0x3F, 0x9D, 0x44, 0x10, 0x2B]
+    )
+    # The DIB: a 40-byte BITMAPINFOHEADER (2x1, 24bpp, bottom-up) + pixels.
+    width, height = 2, 1
+    stride = ((width * 24 + 31) // 32) * 4
+    dib = struct.pack("<IiiHHIIiiII", 40, width, height, 1, 24, 0, 0, 0, 0, 0, 0)
+    dib += b"\x10\x20\x30" + b"\x00" * (stride - 3)  # row 0: bottom-up first row
+    dib += b"\x30\x20\x10" + b"\x00" * (stride - 3)  # row 1
+    directory_size = 21 + 9
+    dib_address = 0x40
+    header = bytearray(0x40)
+    header[0:4] = b"AC10"
+    struct.pack_into("<I", header, 0x0D, dib_address)
+    directory = bytearray(sentinel)
+    directory += struct.pack("<I", directory_size)  # overall size (RL)
+    directory.append(1)  # entry count (RC)
+    directory += struct.pack("<BII", 2, dib_address + directory_size, len(dib))
+    dwg = bytearray(header)
+    dwg += b"\x00" * (dib_address - len(dwg))
+    dwg += directory
+    dwg += dib
+    assert len(dwg) == dib_address + directory_size + len(dib)
+
+    script = f"""
+import {{ readDwgPreviewImage, dibToBmp }} from {json.dumps(str(ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"))};
+const bytes = Uint8Array.from([{", ".join(str(b) for b in dwg)}]);
+const read = (start, end) => Promise.resolve(bytes.slice(start, end));
+const preview = await readDwgPreviewImage(read);
+const notDwg = await readDwgPreviewImage(
+  (start, end) => Promise.resolve(new Uint8Array(Math.max(0, end - start)).fill(0x42))
+);
+const bmp = preview && preview.format === "dib" ? dibToBmp(preview.bytes) : null;
+const result = {{
+  format: preview ? preview.format : null,
+  dibLength: preview ? preview.bytes.length : 0,
+  bmpLength: bmp ? bmp.length : 0,
+  bmpMagic: bmp ? String.fromCharCode(bmp[0], bmp[1]) : null,
+  pixelOffset: bmp ? bmp[10] | (bmp[11] << 8) | (bmp[12] << 16) : null,
+  notDwg: notDwg === null,
+}};
+console.log(JSON.stringify(result));
+"""
+    result = _run_node_module_script(script)
+    assert result["format"] == "dib", "the synthetic DWG carries a DIB preview"
+    assert result["dibLength"] == len(dib)
+    assert result["notDwg"], "a non-DWG byte stream yields null"
+    assert result["bmpMagic"] == "BM", "the re-headed BMP carries the file header"
+    assert result["bmpLength"] == 14 + len(dib)
+    assert result["pixelOffset"] == 14 + 40, "the pixels start after the 40-byte header"
+
+
+def test_bridge_dials_live_in_the_wasm_bindgen_impl():
+    """The CAD lane's seam gate (the 12-dial wound class): every
+    ``interactions.`` dial the shipped bridge and glue point at a CAD
+    method must be exported by the generated wasm glue — the glue
+    exports only the ``#[wasm_bindgen]`` impl's methods, so a CAD dial
+    whose implementation sits in a plain impl block throws (swallowed)
+    at runtime and the drawing pane silently never adopts (the parse
+    branch shipped its upload/result/toast/timer/tab/edit/scroll dials
+    in plain blocks; the browser's whole interactive parse surface was
+    dead with every local gate green — the generated ``luvatrix_web.d.ts``
+    carried none of them). Scoped to the CAD lane's dials: the sibling
+    lanes' dials are their lanes' repairs (the parse and settings
+    branches carry their own moves; the pdf scroll trio rides the pdf
+    second-pass branch). The gate binds the source's structure with the
+    string/comment-aware brace walk: each CAD-dialed name appears as a
+    ``pub fn`` inside the ``#[wasm_bindgen]`` impl's span."""
+    src = (
+        ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+    dialed: set[str] = set()
+    for js_name in ("luvatrix-nomic-data.js", "luvatrix-app-interactions.js"):
+        js = (
+            ROOT / "rust" / "shells" / "web" / "js" / js_name
+        ).read_text(encoding="utf-8")
+        dialed.update(
+            name
+            for name in re.findall(r"interactions\.(\w+)\(", js)
+            if "cad" in name
         )
-        assert completed.returncode == 0, (
-            f"{name} does not parse as an ES module (the browser's load "
-            f"goal): {completed.stderr.strip()[:400]}"
+    assert dialed, "the shipped JS dials the CAD surface"
+
+    def skip_atom(src: str, i: int, n: int) -> int | None:
+        """The index past a comment, string, or char literal starting at
+        ``i`` — None when ``src[i]`` is none of them (structure)."""
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            end = src.find("\n", i)
+            return n if end < 0 else end + 1
+        if ch == "/" and nxt == "*":
+            end = src.find("*/", i)
+            return n if end < 0 else end + 2
+        if ch == '"':
+            # A raw string's prefix rides immediately before the quote
+            # (r"…", r#"…"#, br#"…"#).
+            k = i - 1
+            while k >= 0 and src[k] in "rb#":
+                k -= 1
+            prefix = src[k + 1 : i]
+            if "r" in prefix:
+                if "#" in prefix:
+                    end = src.find('"#', i + 1)
+                    return n if end < 0 else end + 2
+                j = i + 1
+                while j < n:
+                    if src[j] == "\\":
+                        j += 2
+                        continue
+                    if src[j] == '"':
+                        return j + 1
+                    j += 1
+                return n
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == '"':
+                    return j + 1
+                j += 1
+            return n
+        if ch == "'":
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == "'":
+                    return j + 1
+                j += 1
+            return n
+        return None
+
+    marker = "#[wasm_bindgen]\nimpl AppInteractions {"
+    start = src.index(marker) + len(marker)
+    i = start
+    depth = 1
+    n = len(src)
+    while i < n and depth > 0:
+        atom = skip_atom(src, i, n)
+        if atom is not None:
+            i = atom
+            continue
+        if src[i] == "{":
+            depth += 1
+        elif src[i] == "}":
+            depth -= 1
+        i += 1
+    span = src[start : i - 1]
+    missing = sorted(
+        name for name in dialed if not re.search(rf"pub fn {name}\(", span)
+    )
+    assert not missing, (
+        "the CAD lanes dial methods the generated glue never exports "
+        f"(they sit outside the #[wasm_bindgen] impl): {missing}"
+    )
+
+def _wasm_bindgen_impl_app_interactions_spans(source: str) -> list[str]:
+    """The spans of every `#[wasm_bindgen] impl AppInteractions` block,
+    brace-matched (wasm-bindgen exports exactly these blocks' methods)."""
+    spans: list[str] = []
+    for match in re.finditer(r"#\[wasm_bindgen\]\s*impl AppInteractions \{", source):
+        depth = 1
+        index = match.end()
+        while depth and index < len(source):
+            char = source[index]
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+            index += 1
+        spans.append(source[match.start():index])
+    return spans
+
+
+def test_codes_page_scan_adopters_are_wasm_exported():
+    """Codes parity: the bridge dials the wasm `AppInteractions` instance
+    directly (`interactions.apply_codes_*_page_data`), and wasm-bindgen
+    exports only the methods inside a `#[wasm_bindgen]`-attributed impl
+    block — an adopter in a plain impl block is invisible to the bridge,
+    the page scans would soft-degrade into empty pages forever, and every
+    text gate stays green (the adopters' `_native` twins test the logic,
+    not the export). The gate brace-matches the attributed impl spans and
+    requires each adopter the bridge actually calls inside one."""
+    source = (
+        ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    spans = _wasm_bindgen_impl_app_interactions_spans(source)
+    assert spans, "the AppInteractions wasm-bindgen impl block is missing"
+    called = set(re.findall(r"interactions\.(apply_codes_\w+)", bridge))
+    assert called == {
+        "apply_codes_explorer_page_data",
+        "apply_codes_documents_page_data",
+        "apply_codes_model_codes_page_data",
+    }, f"the bridge's codes adopters drifted from the gate's contract: {sorted(called)}"
+    for name in sorted(called):
+        assert any(f"pub fn {name}(" in span for span in spans), (
+            f"{name} is called by the bridge but sits outside every "
+            "#[wasm_bindgen] impl AppInteractions block — wasm-bindgen does "
+            "not export it, the scan would soft-degrade into an empty page"
         )
 
 
@@ -3206,52 +3532,3 @@ def test_data_bridge_codes_routes_match_reacts_url_flow():
     assert 'params.set("jurisdiction", request.jurisdiction)' in body
     assert 'String(request.codeYear)' in body, "the year stringifies like the URL"
     assert 'return query ? `/codes?${query}` : "/codes";' in body
-
-
-def _wasm_bindgen_impl_app_interactions_spans(source: str) -> list[str]:
-    """The spans of every `#[wasm_bindgen] impl AppInteractions` block,
-    brace-matched (wasm-bindgen exports exactly these blocks' methods)."""
-    spans: list[str] = []
-    for match in re.finditer(r"#\[wasm_bindgen\]\s*impl AppInteractions \{", source):
-        depth = 1
-        index = match.end()
-        while depth and index < len(source):
-            char = source[index]
-            if char == "{":
-                depth += 1
-            elif char == "}":
-                depth -= 1
-            index += 1
-        spans.append(source[match.start():index])
-    return spans
-
-
-def test_codes_page_scan_adopters_are_wasm_exported():
-    """Codes parity: the bridge dials the wasm `AppInteractions` instance
-    directly (`interactions.apply_codes_*_page_data`), and wasm-bindgen
-    exports only the methods inside a `#[wasm_bindgen]`-attributed impl
-    block — an adopter in a plain impl block is invisible to the bridge,
-    the page scans would soft-degrade into empty pages forever, and every
-    text gate stays green (the adopters' `_native` twins test the logic,
-    not the export). The gate brace-matches the attributed impl spans and
-    requires each adopter the bridge actually calls inside one."""
-    source = (
-        ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
-    ).read_text(encoding="utf-8")
-    bridge = (
-        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
-    ).read_text(encoding="utf-8")
-    spans = _wasm_bindgen_impl_app_interactions_spans(source)
-    assert spans, "the AppInteractions wasm-bindgen impl block is missing"
-    called = set(re.findall(r"interactions\.(apply_codes_\w+)", bridge))
-    assert called == {
-        "apply_codes_explorer_page_data",
-        "apply_codes_documents_page_data",
-        "apply_codes_model_codes_page_data",
-    }, f"the bridge's codes adopters drifted from the gate's contract: {sorted(called)}"
-    for name in sorted(called):
-        assert any(f"pub fn {name}(" in span for span in spans), (
-            f"{name} is called by the bridge but sits outside every "
-            "#[wasm_bindgen] impl AppInteractions block — wasm-bindgen does "
-            "not export it, the scan would soft-degrade into an empty page"
-        )
