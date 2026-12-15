@@ -155,6 +155,14 @@ export function attachAppInteractions(env) {
         input.focus({ preventScroll: true });
         input.value = state.pdfEdit?.draft || "";
         input.select();
+      } else if (state.focus === "parse-edit") {
+        // Parse parity: the parse form's edit context (the word limit +
+        // the YAML editor) takes the keyboard the same way — seeded from
+        // the published draft and SELECTED (typing replaces; the React
+        // controlled input's onFocus swap).
+        input.focus({ preventScroll: true });
+        input.value = state.parse?.editDraft || "";
+        input.select();
         input.focus({ preventScroll: true });
         input.value = state.searchDialog?.query || "";
       } else if (state.searchPage?.barOpen) {
@@ -295,7 +303,24 @@ export function attachAppInteractions(env) {
     "wheel",
     (event) => {
       const state = globalThis[STATE_KEY];
-      if (!state?.pdf?.open) return;
+      if (!state?.pdf?.open) {
+        // Parse parity: the parse surface's scrolled panes (the settings
+        // content and the results content — React's overflow-auto
+        // regions) scroll with the wheel while the tool is open.
+        if (state?.screen === "parse") {
+          event.preventDefault();
+          const rect = canvas.getBoundingClientRect();
+          const frameWidth = state.geometry.frame.width;
+          const scale = rect.width / frameWidth;
+          const deltaY = event.deltaY / scale;
+          const outcome = interactions.scroll_parse(deltaY);
+          globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+          if (outcome.executed() > 0) {
+            presentComposed();
+          }
+        }
+        return;
+      }
       event.preventDefault();
       const rect = canvas.getBoundingClientRect();
       const frameWidth = state.geometry.frame.width;
@@ -432,6 +457,7 @@ export function attachAppInteractions(env) {
       (state.focus === "composer" ||
         state.focus === "row-rename" ||
         state.focus === "pdf-edit" ||
+        state.focus === "parse-edit" ||
         state.searchPage?.barOpen ||
         state.searchPage?.rename)
     ) {

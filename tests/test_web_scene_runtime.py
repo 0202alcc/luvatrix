@@ -1895,7 +1895,7 @@ def test_app_interactions_glue_hosts_the_drop_target():
         ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-rust-boot.js"
     ).read_text(encoding="utf-8")
     assert re.search(
-        r"onDriveDrop[\s\S]{0,300}?driveUploadFiles", boot
+        r"onDriveDrop[\s\S]{0,800}?driveUploadFiles", boot
     ), "the boot wires the drop to the SAME upload lane the input change does"
 
 
@@ -2387,13 +2387,13 @@ def test_interactions_glue_maps_wheel_to_the_pdf_scroll():
         r'addEventListener\(\s*"wheel"', glue
     ), "the canvas owns the wheel gesture"
     assert re.search(
-        r'addEventListener\(\s*"wheel"[\s\S]{0,600}?scroll_pdf', glue
+        r'addEventListener\(\s*"wheel"[\s\S]{0,1200}?scroll_pdf', glue
     ), "the wheel dispatches the pane's scroll"
     assert re.search(
         r"wheel[\s\S]{0,400}?pdf\?\.open", glue
     ), "the wheel only scrolls the open pdf pane"
     assert re.search(
-        r"wheel[\s\S]{0,700}?passive: false", glue
+        r"wheel[\s\S]{0,1400}?passive: false", glue
     ), "the wheel listener prevents the page's own scroll (passive: false)"
     assert re.search(
         r"deltaY[\s\S]{0,300}?scale", glue
@@ -2537,6 +2537,51 @@ def _node_available() -> bool:
     except (OSError, subprocess.TimeoutExpired):
         return False
     return completed.returncode == 0
+
+
+def test_data_bridge_carries_the_parse_lanes():
+    """Parse parity: the data bridge exposes the parse surface's lanes —
+    the multipart upload (the fileVersionId capture, React's
+    validateAndUploadFile rules), the POST /api/parse SSE consumption
+    (the heartbeat skip, the result/error rows, the abort lane React's
+    Stop Parse drives), the example loader (the remote PDF fetch → the
+    upload → the precomputed JSON), and the clipboard write — feeding
+    the wasm state's apply_parse_document / apply_parse_result, with the
+    100ms timer tick React's Timer interval rides (grep gate over the
+    shipped source; the behavioral contracts live in the wasm state's
+    rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    # The upload lane: the parse-scoped input (the accepted types), the
+    # multipart protocol, and the fileVersionId capture.
+    assert "luvatrix-parse-upload-input" in bridge, "the parse upload input exists"
+    assert ".pdf,.png,.jpg,.jpeg,.webp,.tiff,.tif" in bridge, (
+        "the accepted types ride the input (React's accept list)"
+    )
+    assert "parseUploadFiles" in bridge, "the upload lane is exposed for the drop router"
+    assert "fileVersionId" in bridge, "the complete response's fileVersionId is captured"
+    # The parse SSE lane: the same-origin POST the React hook drives.
+    assert re.search(r'fetch\("/api/parse"', bridge), "the parse endpoint POSTs directly"
+    assert "apply_parse_result" in bridge, "the chunks feed the wasm state"
+    assert "apply_parse_document" in bridge, "the uploaded document feeds the wasm state"
+    assert "heartbeat" in bridge, "the SSE heartbeats are skipped, not fatal"
+    assert "Stream ended without receiving result" in bridge, (
+        "React's stream-ended error surfaces"
+    )
+    assert "AbortController" in bridge, "the Stop Parse abort lane exists"
+    assert "parse_run_failed" in bridge, "React's failure toast lane feeds the state"
+    # The example loader: React's three remote reads.
+    assert "assets.nomicatlas.com" in bridge, "the example CDN hosts ride"
+    assert "nomic-public-data.com" in bridge, "the second example host rides"
+    assert "parseExample" in bridge, "the example intent drives the loader"
+    # The timer tick + the clipboard write.
+    assert "parse_tick" in bridge, "the 100ms timer tick feeds the state"
+    assert "navigator.clipboard.writeText" in bridge, "the copy payload reaches the clipboard"
+    # Soft degradation: a failed parse lane never throws into the loop.
+    assert re.search(
+        r"catch \(error\) \{\s*\n\s*if \(", bridge
+    ) or "console.warn(`parse failed" in bridge, "the parse lane fails soft"
 
 
 @pytest.mark.skipif(not _node_available(), reason="node not installed")

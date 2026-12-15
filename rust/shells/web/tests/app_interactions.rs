@@ -16338,3 +16338,315 @@ fn the_document_clear_resets_the_page() {
     let texts = composed_texts(&mut d);
     assert!(texts.iter().any(|t| t == "Explore existing examples"));
 }
+
+// ── Parse parity: the result adoption (the bridge's SSE payloads) ───────────
+
+fn parse_result_envelope() -> String {
+    // The SSE result event's data shape: {chunks: [...]} — the API
+    // chunks carry type/content/bbox/confidence/summary; blocks without
+    // a bbox drop (React's convertApiChunksToParseResult filter).
+    r#"{
+        "chunks": [
+            {
+                "content": "Page one",
+                "blocks": [
+                    {"type": "Title", "content": "Quarterly Report", "bbox": {"left": 10, "top": 20, "width": 300, "height": 40, "page": 1}, "confidence": 0.95},
+                    {"type": "Text", "content": "Body text without a box", "confidence": 0.9},
+                    {"type": "Section Header", "content": "Findings", "bbox": {"left": 10, "top": 80, "width": 200, "height": 30, "page": 1}, "confidence": 0.8, "summary": "A summary line"}
+                ]
+            },
+            {
+                "content": "Page two",
+                "blocks": [
+                    {"type": "Table", "content": "<table><tr><th>A</th></tr></table>", "bbox": {"left": 5, "top": 10, "width": 400, "height": 120, "page": 2}, "confidence": null}
+                ]
+            }
+        ]
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_parse_result_adopts_with_the_no_bbox_filter_and_finishes_the_run() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    tap_parse_control(&mut d, "start-parse");
+    assert_eq!(state(&mut d)["parse"]["isParsing"], true);
+    let adopted = d
+        .apply_parse_result_native(&parse_result_envelope(), 4200.0)
+        .expect("the result adopts");
+    assert_eq!(adopted, 2, "the chunks adopt");
+    let parse = state(&mut d)["parse"].clone();
+    assert_eq!(parse["isParsing"], false, "the run finished");
+    assert_eq!(
+        parse["elapsedMs"], 4200.0,
+        "the bridge carries the measured elapsed"
+    );
+    let result = parse["result"].clone();
+    assert_eq!(result["chunks"].as_array().unwrap().len(), 2);
+    let first_blocks = result["chunks"][0]["blocks"].as_array().unwrap();
+    assert_eq!(
+        first_blocks.len(),
+        2,
+        "the block without a bbox drops (React's filter rule)"
+    );
+    assert_eq!(first_blocks[0]["type"], "Title");
+    assert_eq!(first_blocks[0]["bbox"]["page"], 1);
+    assert_eq!(first_blocks[0]["confidence"], 0.95);
+    assert_eq!(first_blocks[1]["summary"], "A summary line");
+    // The published result is the painted truth (the ui_state result
+    // mirrors the adoption).
+    assert_eq!(parse["result"], result);
+}
+
+#[test]
+fn the_parse_result_rejects_malformed_envelopes_and_keeps_the_state() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    assert!(d.apply_parse_result_native("not json", 0.0).is_err());
+    assert!(d
+        .apply_parse_result_native("{\"chunks\": \"nope\"}", 0.0)
+        .is_err());
+    assert_eq!(state(&mut d)["parse"]["result"], Value::Null);
+    // The stream-ended-without-result error path: React's Error surfaces
+    // through the toast lane (the bridge's catch); the state keeps the
+    // run's shape until the bridge's failure adopt lands.
+    assert_eq!(
+        state(&mut d)["parse"]["isParsing"],
+        false,
+        "the adoption attempt ended the run"
+    );
+}
+
+#[test]
+fn an_empty_result_rejects_like_react() {
+    // React's startParse throws "No chunks returned from parse" when the
+    // stream carries no chunks; the shell's adopt rejects the same way.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    assert!(d
+        .apply_parse_result_native("{\"chunks\": []}", 0.0)
+        .is_err());
+    assert_eq!(state(&mut d)["parse"]["result"], Value::Null);
+}
+
+#[test]
+fn the_uploading_state_swaps_the_drop_zone_copy() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    assert!(d.set_parse_uploading(true), "the uploading state sets");
+    let texts = composed_texts(&mut d);
+    assert!(
+        texts.iter().any(|t| t == "Uploading..."),
+        "React's uploading copy paints: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Please wait while your file is uploaded"),
+        "the uploading sub-copy paints"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "Drop a file here, or click to browse"),
+        "the idle copy yields while the upload runs"
+    );
+    d.set_parse_uploading(false);
+    let texts = composed_texts(&mut d);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Drop a file here, or click to browse"),
+        "the idle copy returns when the upload ends"
+    );
+}
+
+#[test]
+fn a_failed_upload_clears_the_uploading_state_and_keeps_the_zone() {
+    // The bridge's catch: the uploading state clears; the drop zone
+    // stays (the same surface the retry rides).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.set_parse_uploading(true);
+    d.set_parse_uploading(false);
+    let texts = composed_texts(&mut d);
+    assert!(texts
+        .iter()
+        .any(|t| t == "Drop a file here, or click to browse"));
+}
+
+#[test]
+fn an_example_load_publishes_its_arrival_shape() {
+    // React's handleExampleLoaded: the example's document + the
+    // precomputed result land together; the example flag stands, the
+    // Result tab opens, the clock reads 0 (the precomputed result needs
+    // no parse run).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-example-1", "vision-transformers.pdf");
+    let adopted = d
+        .apply_parse_result_native(&parse_result_envelope(), 0.0)
+        .expect("the precomputed result adopts");
+    assert_eq!(adopted, 2);
+    d.mark_parse_from_example();
+    let parse = state(&mut d)["parse"].clone();
+    assert_eq!(parse["isFromExample"], true);
+    assert_eq!(
+        parse["elapsedMs"], 0.0,
+        "the precomputed result's clock reads 0"
+    );
+}
+
+#[test]
+fn the_parse_toast_publishes_and_clears() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.set_parse_toast(
+        "success".to_string(),
+        "Upload successful".to_string(),
+        "doc.pdf has been uploaded".to_string(),
+    );
+    let parse = state(&mut d)["parse"].clone();
+    assert_eq!(parse["toast"]["kind"], "success");
+    assert_eq!(parse["toast"]["title"], "Upload successful");
+    assert_eq!(parse["toast"]["description"], "doc.pdf has been uploaded");
+    // The toast paints React's copy.
+    let texts = composed_texts(&mut d);
+    assert!(texts.iter().any(|t| t == "Upload successful"));
+    assert!(texts.iter().any(|t| t == "doc.pdf has been uploaded"));
+    // The error kind paints in the destructive accent (the lane's shape).
+    d.set_parse_toast(
+        "error".to_string(),
+        "Parse failed".to_string(),
+        "the service error".to_string(),
+    );
+    let parse = state(&mut d)["parse"].clone();
+    assert_eq!(parse["toast"]["kind"], "error");
+    // An unknown kind degrades to the info accent, never a panic.
+    d.set_parse_toast("weird".to_string(), "t".to_string(), "d".to_string());
+    assert_eq!(state(&mut d)["parse"]["toast"]["kind"], "info");
+}
+
+#[test]
+fn a_failed_parse_run_ends_the_run_with_reacts_error_toast() {
+    // React's catch: toast.error('Parse failed', {description: message});
+    // the parsing state ends. The aborted run surfaces nothing (React's
+    // AbortError swallow — the stop already reset the state).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    tap_parse_control(&mut d, "start-parse");
+    d.parse_run_failed("Failed to fetch chunks".to_string());
+    let parse = state(&mut d)["parse"].clone();
+    assert_eq!(parse["isParsing"], false);
+    assert_eq!(parse["result"], Value::Null);
+    assert_eq!(parse["toast"]["kind"], "error");
+    assert_eq!(parse["toast"]["title"], "Parse failed");
+    assert_eq!(parse["toast"]["description"], "Failed to fetch chunks");
+}
+
+#[test]
+fn an_example_arrival_opens_the_result_tab() {
+    // React's handleExampleLoaded: setActiveTab('result') — the example
+    // flow lands on the Result tab with its precomputed content.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-example-1", "vision-transformers.pdf");
+    d.mark_parse_from_example();
+    assert_eq!(state(&mut d)["parse"]["tab"], "result");
+}
+
+#[test]
+fn the_parse_content_panes_scroll_like_react() {
+    // React's overflow-auto regions scroll with the wheel — and only
+    // when the content overflows: a short pane's wheel is a no-op (the
+    // browser's own rule React inherits).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    // The non-admin stack fits the pane: no overflow, no scroll.
+    assert_eq!(
+        d.scroll_parse_native(120.0),
+        0,
+        "a fitting pane never scrolls"
+    );
+    // The admin stack (the Internal Options card + the JSON panel) is
+    // taller than the pane: the scroll acts and clamps at both ends.
+    d.set_parse_admin(true);
+    assert_eq!(
+        d.scroll_parse_native(40.0),
+        1,
+        "the overflowing pane scrolls"
+    );
+    assert!(
+        state(&mut d)["parse"]["settingsScroll"].as_f64().unwrap() > 0.0,
+        "the settings offset moved"
+    );
+    let moved = state(&mut d)["parse"]["settingsScroll"].as_f64().unwrap();
+    assert_eq!(d.scroll_parse_native(-10000.0), 1);
+    assert_eq!(
+        state(&mut d)["parse"]["settingsScroll"].as_f64().unwrap(),
+        0.0,
+        "the scroll clamps at the top"
+    );
+    assert_eq!(d.scroll_parse_native(10000.0), 1);
+    let maxed = state(&mut d)["parse"]["settingsScroll"].as_f64().unwrap();
+    assert!(
+        maxed > moved,
+        "the scroll reaches the stack's end (the admin stack is taller than the pane)"
+    );
+    // The result pane carries its own offset: no result, no overflow.
+    let (tx, ty) = parse_tab_center(&mut d, "Result");
+    d.tap(tx, ty);
+    assert_eq!(
+        d.scroll_parse_native(80.0),
+        0,
+        "the empty result pane never scrolls"
+    );
+    // An adopted result stacks the chunk cards: the pane overflows and
+    // scrolls; the settings offset persists across the tab switch
+    // (React's panes own their scroll positions independently).
+    // A tall result (many text blocks) overflows the pane and scrolls.
+    let mut tall = String::from("{\"chunks\": [");
+    for index in 0..40 {
+        if index > 0 {
+            tall.push(',');
+        }
+        tall.push_str(&format!(
+            "{{\"content\": \"row {index}\", \"blocks\": [{{\"type\": \"Text\", \"content\": \"row {index} text\", \"bbox\": {{\"left\": 0, \"top\": 0, \"width\": 10, \"height\": 10, \"page\": 1}}, \"confidence\": 0.9}}]}}"
+        ));
+    }
+    tall.push_str("]}");
+    d.apply_parse_result_native(&tall, 4200.0)
+        .expect("the result adopts");
+    assert_eq!(d.scroll_parse_native(80.0), 1, "the result pane scrolls");
+    assert_eq!(
+        state(&mut d)["parse"]["resultsScroll"].as_f64().unwrap(),
+        80.0,
+        "the result pane's offset moves"
+    );
+    assert_eq!(
+        state(&mut d)["parse"]["settingsScroll"].as_f64().unwrap(),
+        maxed,
+        "the settings offset persists across the tab switch"
+    );
+    assert_eq!(d.scroll_parse_native(-80.0), 1);
+    assert_eq!(
+        state(&mut d)["parse"]["resultsScroll"].as_f64().unwrap(),
+        0.0
+    );
+}

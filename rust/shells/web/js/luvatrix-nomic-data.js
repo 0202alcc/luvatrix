@@ -2054,6 +2054,54 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
       state.sessionStatus === "running" ||
       state.sessionStatus === "awaiting_tool";
     if (!live) flushPendingFollowup();
+
+    // ── Parse parity: the playground's observers ──
+    // The upload intent: the drop zone's tap opens the bridge's own
+    // parse input (the accepted types ride the input; the bytes flow
+    // through the same multipart protocol the drive lane ships).
+    if (lastAction === "parse-upload-intent" && lastAction !== seen.parseUploadIntent) {
+      seen.parseUploadIntent = lastAction;
+      openParseUploadInput();
+    }
+    // The admin JSON upload intent (the Load-Parse-Result panel's
+    // button).
+    if (lastAction === "parse-json-upload-intent" && lastAction !== seen.parseJsonIntent) {
+      seen.parseJsonIntent = lastAction;
+      openParseJsonInput();
+    }
+    // The start request: the SSE POST lane (deduped on fileVersionId:seq
+    // — a re-tap of Start Parse retriggers; a re-present of the same
+    // request does not).
+    const parseRequest = state.parse?.parseRequest;
+    if (parseRequest?.fileVersionId) {
+      const requestKey = `${parseRequest.fileVersionId}:${parseRequest.seq}`;
+      if (requestKey !== seen.parseRequest) {
+        seen.parseRequest = requestKey;
+        void runParse(parseRequest, interactions, presentComposed);
+      }
+    }
+    // The stop: React's abort — the in-flight controller cancels (the
+    // wasm state already reset; the aborted fetch surfaces nothing).
+    if (lastAction === "parse-stop" && lastAction !== seen.parseStop) {
+      seen.parseStop = lastAction;
+      if (parseAbort) {
+        parseAbort.abort();
+        parseAbort = null;
+      }
+    }
+    // The copy payload: the composed text reaches the clipboard (the
+    // success toast already painted in the wasm state).
+    const parseCopy = state.parse?.parseCopy;
+    if (parseCopy && parseCopy.seq != null && parseCopy.seq !== seen.parseCopy) {
+      seen.parseCopy = parseCopy.seq;
+      void writeParseCopy(parseCopy.text);
+    }
+    // The example load: the remote document + the precomputed result.
+    const parseExample = state.parse?.parseExample;
+    if (parseExample && parseExample.seq != null && parseExample.seq !== seen.parseExample) {
+      seen.parseExample = parseExample.seq;
+      void loadParseExample(parseExample.exampleId, interactions, presentComposed);
+    }
   }, 200);
 }
 
@@ -2383,6 +2431,11 @@ export async function attachNomicData({
   void wireFlags(interactions, presentComposed);
   globalThis.__luvatrixNomicDataBridge = {
     driveUploadFiles,
+    parseUploadFiles,
+  };
+  globalThis.__luvatrixNomicDataHandle = {
+    interactions,
+    presentComposed,
   };
   return { stats: () => stats() };
 }
@@ -3457,3 +3510,494 @@ export async function fetchTagDetail(tagId, interactions, presentComposed) {
     stats().errors += 1;
   }
 }
+
+// ── Parse parity: the /developer/parse playground's lanes ───────────────────
+// The parse tool's endpoints are PLAIN same-origin API routes (no server
+// action, no invoker — the render-pages precedent): POST /api/parse (the
+// SSE stream React's useParseSession consumes: heartbeat events keep the
+// connection alive, the result row carries the chunks, the error row
+// carries the failure) and the multipart /api/upload protocol (the drive
+// lane's; the complete response's fileVersionId is what the parse keys
+// on). React's own client drives both routes the same way.
+
+// The in-flight parse run's abort controller (React's
+// abortControllerRef — one run at a time; the Stop Parse observer
+// aborts it).
+let parseAbort = null;
+
+/** One part PUT (the signed url's bytes; fetch — the parse flow paints
+ * no upload progress, so the XHR progress vehicle stays the drive
+ * lane's alone). */
+async function putParsePart(url, file) {
+  const response = await fetch(url, { method: "PUT", body: file });
+  if (!response.ok) {
+    throw new Error(`part PUT failed (${response.status})`);
+  }
+  return response.headers.get("ETag") ?? "";
+}
+
+// The accepted types + the size cap (React's ParseDropZone
+// ALLOWED_TYPES + the 50MB rule).
+const PARSE_ALLOWED_TYPES = [
+  "application/pdf",
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/tiff",
+];
+const PARSE_MAX_BYTES = 50 * 1024 * 1024;
+
+/** The bridge's own parse file input (raw File objects — the multipart
+ * lane's bytes flow); the listener closes over the current
+ * interactions/presentComposed pair. */
+function parseUploadInput(interactions, presentComposed) {
+  let input = document.getElementById("luvatrix-parse-upload-input");
+  if (!input) {
+    input = document.createElement("input");
+    input.id = "luvatrix-parse-upload-input";
+    input.type = "file";
+    input.accept = ".pdf,.png,.jpg,.jpeg,.webp,.tiff,.tif";
+    input.style.display = "none";
+    document.body.appendChild(input);
+    input.addEventListener("change", () => {
+      const file = input.files?.[0];
+      input.value = "";
+      if (file) {
+        void parseUploadFiles([file], interactions, presentComposed);
+      }
+    });
+  }
+  input.click();
+}
+
+function openParseUploadInput() {
+  // The observers carry no interactions pair; the input re-reads the
+  // attached bridge handle (the same pattern the drive input's
+  // listeners ride).
+  const handle = globalThis.__luvatrixNomicDataHandle;
+  if (handle) {
+    parseUploadInput(handle.interactions, handle.presentComposed);
+  }
+}
+
+/** The admin JSON input (the Load-Parse-Result panel's Upload JSON): a
+ * JSON file's text adopts as the result directly (React's
+ * handleJsonUpload). */
+function openParseJsonInput() {
+  const handle = globalThis.__luvatrixNomicDataHandle;
+  if (!handle) return;
+  const { interactions, presentComposed } = handle;
+  let input = document.getElementById("luvatrix-parse-json-input");
+  if (!input) {
+    input = document.createElement("input");
+    input.id = "luvatrix-parse-json-input";
+    input.type = "file";
+    input.accept = ".json,application/json";
+    input.style.display = "none";
+    document.body.appendChild(input);
+    input.addEventListener("change", async () => {
+      const file = input.files?.[0];
+      input.value = "";
+      if (!file) return;
+      try {
+        const json = JSON.parse(await file.text());
+        if (!json.status || !json.chunks) {
+          throw new Error("Invalid JSON format. Expected { status, chunks } structure.");
+        }
+        const elapsed = json.elapsedMs ?? null;
+        const adopted = interactions.apply_parse_result(
+          JSON.stringify({ chunks: json.chunks }),
+          elapsed ?? 0,
+        );
+        interactions.set_parse_toast(
+          "success",
+          "JSON loaded successfully",
+          `Loaded parse result with ${json.chunks.length} chunks`,
+        );
+        if (adopted > 0) {
+          await presentComposed();
+        } else {
+          publish(interactions);
+        }
+      } catch (error) {
+        console.warn(`json load failed: ${error}`);
+        stats().errors += 1;
+        interactions.set_parse_toast(
+          "error",
+          "Invalid JSON file",
+          error instanceof Error ? error.message : "Could not parse the JSON file. Please check the format.",
+        );
+        publish(interactions);
+      }
+    });
+  }
+  input.click();
+}
+
+/** The validate-and-upload flow (React's validateAndUploadFile): the
+ * type + size gates surface React's exact toasts; the multipart
+ * protocol rides the same four calls the drive lane ships, and the
+ * complete response's fileVersionId adopts as the parse document. */
+async function parseUploadFiles(files, interactionsArg, presentComposedArg) {
+  const handle = globalThis.__luvatrixNomicDataHandle;
+  const interactions = interactionsArg ?? handle?.interactions;
+  let presentComposed = presentComposedArg ?? handle?.presentComposed;
+  if (!interactions) return;
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  const file = files[0];
+  if (!file) return;
+  if (!PARSE_ALLOWED_TYPES.includes(file.type)) {
+    interactions.set_parse_toast(
+      "error",
+      "Invalid file",
+      "Please upload a valid PDF or image file",
+    );
+    publish(interactions);
+    return;
+  }
+  if (file.size > PARSE_MAX_BYTES) {
+    interactions.set_parse_toast(
+      "error",
+      "File too large",
+      "File size exceeds 50MB limit",
+    );
+    publish(interactions);
+    return;
+  }
+  interactions.set_parse_uploading(true);
+  publish(interactions);
+  try {
+    const initiateResponse = await fetch("/api/upload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ action: "initiate", fileName: file.name }),
+    });
+    if (!initiateResponse.ok) {
+      throw new Error(`initiate failed (${initiateResponse.status})`);
+    }
+    const session = await initiateResponse.json();
+
+    const signResponse = await fetch("/api/upload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({
+        action: "signPart",
+        key: session.key,
+        uploadId: session.uploadId,
+        partNumber: 1,
+      }),
+    });
+    if (!signResponse.ok) {
+      throw new Error(`signPart failed (${signResponse.status})`);
+    }
+    const sign = await signResponse.json();
+
+    const etag = await putParsePart(sign.url, file);
+    const completeResponse = await fetch("/api/upload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({
+        action: "complete",
+        key: session.key,
+        uploadId: session.uploadId,
+        parts: [{ PartNumber: 1, ETag: etag }],
+        fileName: file.name,
+      }),
+    });
+    if (!completeResponse.ok) {
+      throw new Error(`complete failed (${completeResponse.status})`);
+    }
+    const complete = await completeResponse.json();
+    stats().parseUploads = (stats().parseUploads ?? 0) + 1;
+    interactions.set_parse_uploading(false);
+    interactions.apply_parse_document(complete.fileVersionId, file.name);
+    interactions.set_parse_toast(
+      "success",
+      "Upload successful",
+      `${file.name} has been uploaded`,
+    );
+    await presentComposed();
+  } catch (error) {
+    console.warn(`parse upload failed: ${error}`);
+    stats().errors += 1;
+    interactions.set_parse_uploading(false);
+    interactions.set_parse_toast(
+      "error",
+      "Upload failed",
+      error instanceof Error ? error.message : "Failed to upload file",
+    );
+    publish(interactions);
+  }
+}
+
+/** The parse run: React's startParse — the POST /api/parse SSE stream,
+ * the heartbeat skip, the result/error rows, and the Stop Parse abort
+ * lane (the fetch's own AbortController signal). */
+async function runParse(request, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  const controller = new AbortController();
+  parseAbort = controller;
+  const startedAt = Date.now();
+  try {
+    const response = await fetch("/api/parse", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({
+        fileVersionId: request.fileVersionId,
+        options: request.options ?? undefined,
+      }),
+      signal: controller.signal,
+    });
+    if (response.status === 401) {
+      reAuth();
+      return;
+    }
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new Error(`Failed to parse document: ${errorText}`);
+    }
+    const chunks = await consumeParseSse(response, controller.signal);
+    const elapsed = Date.now() - startedAt;
+    stats().parseRuns = (stats().parseRuns ?? 0) + 1;
+    const adopted = interactions.apply_parse_result(
+      JSON.stringify({ chunks }),
+      elapsed,
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    if (controller.signal.aborted) {
+      // React's AbortError swallow: the stop already reset the state.
+      return;
+    }
+    console.warn(`parse failed: ${error}`);
+    stats().errors += 1;
+    interactions.parse_run_failed(
+      error instanceof Error ? error.message : "Failed to parse document",
+    );
+    publish(interactions);
+  } finally {
+    if (parseAbort === controller) {
+      parseAbort = null;
+    }
+  }
+}
+
+/** The SSE consumption (React's consumeParseSSEStream over
+ * EventSourceParserStream — the wire's row shape parsed here: the
+ * `event:`/`data:` pairs; heartbeats skip, the error row throws its
+ * message, the result row returns the chunks). */
+async function consumeParseSse(response, signal) {
+  if (!response.body) {
+    throw new Error("Response body is not readable");
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let chunks = null;
+  while (chunks === null) {
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let separator;
+    while ((separator = buffer.indexOf("\n\n")) !== -1 && chunks === null) {
+      const block = buffer.slice(0, separator);
+      buffer = buffer.slice(separator + 2);
+      const event = parseSseBlock(block);
+      if (!event) continue;
+      if (event.event === "heartbeat") continue;
+      if (event.event === "error") {
+        throw new Error(event.data.error);
+      }
+      if (event.event === "result") {
+        chunks = event.data.chunks;
+      }
+    }
+  }
+  if (chunks === null) {
+    throw new Error("Stream ended without receiving result");
+  }
+  return chunks;
+}
+
+function parseSseBlock(block) {
+  let event = "message";
+  let data = "";
+  for (const line of block.split("\n")) {
+    if (line.startsWith("event:")) {
+      event = line.slice(6).trim();
+    } else if (line.startsWith("data:")) {
+      data += (data ? "\n" : "") + line.slice(5).trim();
+    }
+  }
+  if (!data) return null;
+  try {
+    return { event, data: JSON.parse(data) };
+  } catch {
+    return null;
+  }
+}
+
+/** The copy payload's clipboard write (React's
+ * handleCopyToClipboard's write; the toast already painted). */
+async function writeParseCopy(text) {
+  try {
+    await navigator.clipboard.writeText(String(text ?? ""));
+  } catch (error) {
+    console.warn(`copy failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** The example loader (React's loadSampleExample): the remote document
+ * fetch (the CDNs answer the app's origin — the shell is same-origin
+ * with the React app), the multipart upload, then the precomputed
+ * result's fetch feeding the adoption + the example arrival contract. */
+const PARSE_EXAMPLE_SOURCES = {
+  "oil-gas-texas": {
+    fileUrl:
+      "https://assets.nomicatlas.com/permits-texas-examples/pair1/Main-Documents___05022025___PA_42-115-34059-0000_906888_Plat_Nicole%20D%204H_Plat%202_LGL.pdf",
+    parsedResult:
+      "https://assets.nomicatlas.com/permits-texas-examples/pair1/Main-Documents___05022025___PA_42-115-34059-0000_906888_Plat_Nicole%20D%204H_Plat%202_LGL.json",
+  },
+  "scientific-paper": {
+    fileUrl: "https://assets.nomicatlas.com/vision-transformers.pdf",
+    parsedResult: "https://assets.nomicatlas.com/vision-transformers.json",
+  },
+  "perry-trail-bid-drawings": {
+    fileUrl: "https://nomic-public-data.com/demo/2022-05-04_perry_trail_bid_drawings.pdf",
+    parsedResult:
+      "https://nomic-public-data.com/demo/2022-05-04_perry_trail_bid_drawings.json",
+  },
+};
+
+async function loadParseExample(exampleId, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  const source = PARSE_EXAMPLE_SOURCES[exampleId];
+  if (!source) return;
+  try {
+    const response = await fetch(source.fileUrl);
+    if (!response.ok) {
+      throw new Error(`Failed to fetch document: ${response.statusText}`);
+    }
+    const blob = await response.blob();
+    const fileName = source.fileUrl.split("/").pop() || "example-document";
+    const file = new File([blob], fileName, {
+      type: blob.type || "application/pdf",
+    });
+    interactions.set_parse_uploading(true);
+    publish(interactions);
+    // The upload rides the same lane (the accepted types cover the
+    // example's PDFs; the fileVersionId comes back from complete).
+    const fileVersionId = await parseUploadForExample(file, interactions);
+    interactions.set_parse_uploading(false);
+    interactions.apply_parse_document(fileVersionId, fileName);
+    let precomputed = null;
+    if (source.parsedResult) {
+      const parseResponse = await fetch(source.parsedResult);
+      if (parseResponse.ok) {
+        precomputed = await parseResponse.json();
+      }
+    }
+    stats().parseExampleLoads = (stats().parseExampleLoads ?? 0) + 1;
+    if (precomputed?.chunks?.length) {
+      const adopted = interactions.apply_parse_result(
+        JSON.stringify({ chunks: precomputed.chunks }),
+        0,
+      );
+      interactions.mark_parse_from_example();
+      if (adopted > 0) {
+        await presentComposed();
+      } else {
+        publish(interactions);
+      }
+    } else {
+      // No precomputed result: the example still loads its document
+      // (React leaves the result absent; the Settings tab stands).
+      interactions.mark_parse_from_example();
+      interactions.set_parse_tab("settings");
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`example load failed: ${error}`);
+    stats().errors += 1;
+    interactions.set_parse_uploading(false);
+    interactions.set_parse_toast(
+      "error",
+      "Failed to load example",
+      error instanceof Error ? error.message : "Unknown error",
+    );
+    publish(interactions);
+  }
+}
+
+/** The example's own multipart upload (the same protocol without the
+ * drop zone's progress card — React's loadSampleExample awaits the
+ * uploader directly). */
+async function parseUploadForExample(file, interactions) {
+  const initiateResponse = await fetch("/api/upload", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "same-origin",
+    body: JSON.stringify({ action: "initiate", fileName: file.name }),
+  });
+  if (!initiateResponse.ok) {
+    throw new Error(`initiate failed (${initiateResponse.status})`);
+  }
+  const session = await initiateResponse.json();
+  const signResponse = await fetch("/api/upload", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "same-origin",
+    body: JSON.stringify({
+      action: "signPart",
+      key: session.key,
+      uploadId: session.uploadId,
+      partNumber: 1,
+    }),
+  });
+  if (!signResponse.ok) {
+    throw new Error(`signPart failed (${signResponse.status})`);
+  }
+  const sign = await signResponse.json();
+  const etag = await putParsePart(sign.url, file);
+  const completeResponse = await fetch("/api/upload", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "same-origin",
+    body: JSON.stringify({
+      action: "complete",
+      key: session.key,
+      uploadId: session.uploadId,
+      parts: [{ PartNumber: 1, ETag: etag }],
+      fileName: file.name,
+    }),
+  });
+  if (!completeResponse.ok) {
+    throw new Error(`complete failed (${completeResponse.status})`);
+  }
+  const complete = await completeResponse.json();
+  return complete.fileVersionId;
+}
+
+// The timer's tick (React's Timer interval: 100ms while a parse runs —
+// the painted "Parsing for N" recomputes from the carried clock).
+setInterval(() => {
+  const handle = globalThis.__luvatrixNomicDataHandle;
+  if (!handle) return;
+  const state = readState();
+  if (!state?.parse?.isParsing) return;
+  handle.interactions.parse_tick(Date.now());
+  publish(handle.interactions);
+  handle.presentComposed();
+}, 100);

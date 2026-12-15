@@ -1567,6 +1567,8 @@ pub struct AppInteractions {
     parse_copy: Option<(String, u64)>,
     /// The one-shot example-load intent (the example id and its seq).
     parse_example_request: Option<(String, u64)>,
+    /// The upload's in-flight state (React's drop zone's uploading).
+    parse_uploading: bool,
     /// PDF viewer phase 3 (Lane A): the open document and its rendered
     /// pages (None until a file-info adopt names one).
     pdf: Option<PdfDocument>,
@@ -6064,6 +6066,7 @@ impl AppInteractions {
             parse_seq: 0,
             parse_copy: None,
             parse_example_request: None,
+            parse_uploading: false,
             row_menu: None,
             rename: None,
             rename_committed: None,
@@ -10676,6 +10679,7 @@ impl AppInteractions {
         self.parse_request = None;
         self.parse_copy = None;
         self.parse_example_request = None;
+        self.parse_uploading = false;
     }
 
     /// The portable core behind `apply_workflows_page_data` (String
@@ -21044,6 +21048,21 @@ impl AppInteractions {
             "viewMode": if self.parse_view_json { "json" } else { "ui" },
             "isAdmin": self.parse_is_admin,
             "result": self.parse_result_json(),
+            "uploading": self.parse_uploading,
+            "settingsScroll": self.parse_settings_scroll,
+            "resultsScroll": self.parse_results_scroll,
+            "toast": match &self.parse_toast {
+                Some(toast) => json!({
+                    "kind": match toast.kind {
+                        ParseToastKind::Info => "info",
+                        ParseToastKind::Success => "success",
+                        ParseToastKind::Error => "error",
+                    },
+                    "title": toast.title,
+                    "description": toast.description,
+                }),
+                None => Value::Null,
+            },
             "settings": {
                 "figureSummary": self.parse_figure_summary,
                 "tableSummary": self.parse_table_summary,
@@ -21073,6 +21092,12 @@ impl AppInteractions {
             },
             "parseExample": match &self.parse_example_request {
                 Some((example_id, seq)) => json!({ "exampleId": example_id, "seq": seq }),
+                None => Value::Null,
+            },
+            // The active edit's draft (the glue seeds the hidden input
+            // from it — the pdfEdit pattern).
+            "editDraft": match &self.parse_edit {
+                Some(edit) => Value::from(edit.draft.clone()),
                 None => Value::Null,
             },
             // The surface's tappable rects (the workflowsTabs geometry
@@ -21330,6 +21355,7 @@ struct ParseToast {
 enum ParseToastKind {
     Info,
     Success,
+    Error,
 }
 
 /// One example card's data (React's sampleExamples — the copy verbatim).
@@ -22211,26 +22237,51 @@ impl AppInteractions {
                 2.0,
                 z + 2,
             ));
-            nodes.push(centered_text(
-                "Drop a file here, or click to browse",
-                lx,
-                ly + lh / 2.0 - 34.0,
-                lw,
-                28.0,
-                18.0,
-                COLOR_TEXT,
-                z + 3,
-            ));
-            nodes.push(centered_text(
-                "Supports PDF, PNG, JPG, WebP, and TIFF (max 50MB)",
-                lx,
-                ly + lh / 2.0 + 6.0,
-                lw,
-                22.0,
-                14.0,
-                COLOR_MUTED,
-                z + 3,
-            ));
+            if self.parse_uploading {
+                // The spinner's interim shape mark (the ring outline) +
+                // React's uploading copy.
+                nodes.push(centered_text(
+                    "Uploading...",
+                    lx,
+                    ly + lh / 2.0 - 34.0,
+                    lw,
+                    28.0,
+                    18.0,
+                    COLOR_TEXT,
+                    z + 3,
+                ));
+                nodes.push(centered_text(
+                    "Please wait while your file is uploaded",
+                    lx,
+                    ly + lh / 2.0 + 6.0,
+                    lw,
+                    22.0,
+                    14.0,
+                    COLOR_MUTED,
+                    z + 3,
+                ));
+            } else {
+                nodes.push(centered_text(
+                    "Drop a file here, or click to browse",
+                    lx,
+                    ly + lh / 2.0 - 34.0,
+                    lw,
+                    28.0,
+                    18.0,
+                    COLOR_TEXT,
+                    z + 3,
+                ));
+                nodes.push(centered_text(
+                    "Supports PDF, PNG, JPG, WebP, and TIFF (max 50MB)",
+                    lx,
+                    ly + lh / 2.0 + 6.0,
+                    lw,
+                    22.0,
+                    14.0,
+                    COLOR_MUTED,
+                    z + 3,
+                ));
+            }
         }
 
         // ── the right panel's tab row ──
@@ -22498,6 +22549,7 @@ impl AppInteractions {
             let accent = match toast.kind {
                 ParseToastKind::Info => COLOR_PRIMARY,
                 ParseToastKind::Success => PARSE_SUCCESS,
+                ParseToastKind::Error => COLOR_DESTRUCTIVE,
             };
             nodes.push(rounded(
                 tx,
@@ -23407,7 +23459,10 @@ impl AppInteractions {
                 Rgba(163, 163, 154, 179),
                 z + 8,
             ));
+            return;
         }
+        // The result's blocks (or the JSON view) paint below the header.
+        self.paint_parse_result_blocks(nodes, layout, z);
     }
 }
 
@@ -24420,4 +24475,870 @@ fn yaml_scalar_to_json(text: &str) -> Value {
             Value::String(other.to_string())
         }
     }
+}
+
+// ── Parse parity: the bridge-fed adoption lanes ─────────────────────────────
+impl AppInteractions {
+    /// Adopt the parse run's result (the bridge's SSE consumption: the
+    /// `result` event's chunks payload + the measured elapsed ms).
+    /// React's convertApiChunksToParseResult: only the bbox-carrying
+    /// blocks adopt; the UI's chunk keeps its content. An envelope with
+    /// NO chunks rejects (React's "No chunks returned from parse"); a
+    /// malformed envelope adopts nothing and errors. Either way the
+    /// run's parsing flag ends (the await returned or threw).
+    pub fn apply_parse_result(
+        &mut self,
+        result_json: String,
+        elapsed_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_parse_result_core(&result_json, elapsed_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    fn apply_parse_result_core(
+        &mut self,
+        result_json: &str,
+        elapsed_ms: f64,
+    ) -> Result<u32, String> {
+        self.parse_is_parsing = false;
+        let parsed: Value = serde_json::from_str(result_json)
+            .map_err(|err| format!("invalid parse result: {err}"))?;
+        let chunks = parsed
+            .get("chunks")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "invalid parse result: the chunks array is missing".to_string())?;
+        if chunks.is_empty() {
+            return Err("No chunks returned from parse".to_string());
+        }
+        let mut adopted = Vec::with_capacity(chunks.len());
+        for chunk in chunks {
+            let content = chunk
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let mut blocks = Vec::new();
+            for block in chunk
+                .get("blocks")
+                .and_then(Value::as_array)
+                .unwrap_or(&Vec::new())
+            {
+                let Some(bbox) = block.get("bbox") else {
+                    continue;
+                };
+                let (Some(left), Some(top), Some(width), Some(height), Some(page)) = (
+                    bbox.get("left").and_then(Value::as_f64),
+                    bbox.get("top").and_then(Value::as_f64),
+                    bbox.get("width").and_then(Value::as_f64),
+                    bbox.get("height").and_then(Value::as_f64),
+                    bbox.get("page").and_then(Value::as_u64),
+                ) else {
+                    continue;
+                };
+                blocks.push(ParseBlockData {
+                    block_type: block
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Text")
+                        .to_string(),
+                    content: block
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    bbox: ParseBboxData {
+                        left,
+                        top,
+                        width,
+                        height,
+                        page: page as u32,
+                    },
+                    confidence: block.get("confidence").and_then(Value::as_f64),
+                    summary: block
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                });
+            }
+            adopted.push(ParseChunkData { content, blocks });
+        }
+        let count = adopted.len() as u32;
+        self.parse_result = Some(ParseResultData { chunks: adopted });
+        self.parse_elapsed_ms = Some(elapsed_ms.max(0.0));
+        Ok(count)
+    }
+
+    /// The native shim the tests drive.
+    pub fn apply_parse_result_native(
+        &mut self,
+        result_json: &str,
+        elapsed_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_parse_result_core(result_json, elapsed_ms)
+    }
+
+    /// The upload's in-flight state (React's drop zone's uploading).
+    pub fn set_parse_uploading(&mut self, uploading: bool) -> bool {
+        let changed = self.parse_uploading != uploading;
+        self.parse_uploading = uploading;
+        changed
+    }
+
+    /// Mark the loaded document as an example's (React's
+    /// handleExampleLoaded: the flag stands, the clock reads 0, and the
+    /// Result tab opens with the precomputed content).
+    pub fn mark_parse_from_example(&mut self) -> bool {
+        self.parse_is_from_example = true;
+        self.parse_elapsed_ms = Some(0.0);
+        self.parse_start_ms = None;
+        self.parse_is_parsing = false;
+        self.parse_tab = ParseTab::Result;
+        true
+    }
+
+    /// Set the right panel's tab (the bridge's example lane's fallback:
+    /// an example without a precomputed result stays on Settings).
+    pub fn set_parse_tab(&mut self, tab: String) -> bool {
+        let tab = match tab.trim() {
+            "result" => ParseTab::Result,
+            _ => ParseTab::Settings,
+        };
+        if self.parse_tab == tab {
+            return false;
+        }
+        self.parse_tab = tab;
+        true
+    }
+
+    /// Set the painted toast card (the bridge's lanes surface React's
+    /// toasts: the upload/parse/example/copy results and errors).
+    pub fn set_parse_toast(&mut self, kind: String, title: String, description: String) -> bool {
+        let kind = match kind.as_str() {
+            "success" => ParseToastKind::Success,
+            "error" => ParseToastKind::Error,
+            _ => ParseToastKind::Info,
+        };
+        self.parse_toast = Some(ParseToast {
+            kind,
+            title: title.trim().to_string(),
+            description: description.trim().to_string(),
+        });
+        true
+    }
+
+    /// The parse run's failure adopt (React's catch:
+    /// toast.error('Parse failed', {description: message}); the parsing
+    /// state ends, the result stays absent).
+    pub fn parse_run_failed(&mut self, message: String) -> bool {
+        self.parse_is_parsing = false;
+        self.parse_start_ms = None;
+        self.set_parse_toast(
+            "error".to_string(),
+            "Parse failed".to_string(),
+            if message.trim().is_empty() {
+                "Failed to parse document".to_string()
+            } else {
+                message.trim().to_string()
+            },
+        )
+    }
+}
+
+// ── Parse parity: the results' rendering + the scroll ───────────────────────
+impl AppInteractions {
+    /// The settings stack's total (unshifted) height — the scroll's
+    /// overflow measure.
+    fn parse_settings_total_height(&mut self) -> f64 {
+        let saved = self.parse_settings_scroll;
+        self.parse_settings_scroll = 0.0;
+        let stack = self.parse_settings_stack((0.0, 0.0, PARSE_CARD_WIDTH, 0.0));
+        self.parse_settings_scroll = saved;
+        let mut bottom = stack.reset_button.1 + stack.reset_button.3;
+        if let Some(panel) = stack.json_panel {
+            bottom = bottom.max(panel.1 + panel.3);
+        }
+        bottom
+    }
+
+    /// The result stack's total (unshifted) height — the chunk cards'
+    /// column (space-y-8 between the cards).
+    fn parse_results_total_height(&mut self) -> f64 {
+        let Some(result) = self.parse_result.clone() else {
+            return 0.0;
+        };
+        let (cx, _cy, cw, _ch) = self.parse_layout().right_content;
+        let card_width = (cw - 16.0 * 2.0).max(80.0);
+        let inner_width = (card_width - 128.0).max(60.0);
+        let mut total = 0.0;
+        for chunk in &result.chunks {
+            total += 40.0 * 2.0; // py-10
+            for block in &chunk.blocks {
+                total += self.parse_block_height(block, inner_width);
+            }
+        }
+        if result.chunks.len() > 1 {
+            total += 32.0 * (result.chunks.len() - 1) as f64; // space-y-8
+        }
+        let _ = cx;
+        total
+    }
+
+    /// One block's painted height (the typed rendering's metrics).
+    fn parse_block_height(&mut self, block: &ParseBlockData, inner_width: f64) -> f64 {
+        match block.block_type.as_str() {
+            "Title" => {
+                let lines = self.measure_lines_at(
+                    &strip_markdown_hashes(&block.content),
+                    30.0,
+                    inner_width,
+                ) as f64;
+                16.0 + lines * 36.0 + 32.0
+            }
+            "Section Header" => {
+                let lines = self.measure_lines_at(
+                    &strip_markdown_hashes(&block.content),
+                    24.0,
+                    inner_width,
+                ) as f64;
+                32.0 + lines * 32.0 + 16.0
+            }
+            "Text" => {
+                let lines = self.measure_lines_at(&block.content, 16.0, inner_width) as f64;
+                12.0 + lines * 26.0
+            }
+            "List Item" => {
+                let lines = self.measure_lines_at(&block.content, 16.0, inner_width - 20.0) as f64;
+                4.0 + lines * 26.0
+            }
+            "Table" => {
+                let mut height = 32.0;
+                if let Some(summary) = &block.summary {
+                    if !summary.is_empty() {
+                        height += 20.0 + 8.0;
+                    }
+                }
+                height + parse_table_height(&block.content, inner_width)
+            }
+            "Figure" => {
+                let mut height = 32.0 + 16.0 * 2.0;
+                if let Some(summary) = &block.summary {
+                    if !summary.is_empty() {
+                        height += 20.0 + 8.0;
+                    }
+                }
+                let lines = self.measure_lines_at(&block.content, 14.0, inner_width - 32.0) as f64;
+                height + lines * 20.0
+            }
+            "Key Value" => {
+                let mut height = 12.0;
+                for segment in parse_key_value_segments(&block.content) {
+                    match segment.kind {
+                        KeyValueSegmentKind::Table => {
+                            height += parse_table_height(&segment.content, inner_width) + 16.0;
+                        }
+                        KeyValueSegmentKind::Text => {
+                            let lines =
+                                self.measure_lines_at(&segment.content, 16.0, inner_width) as f64;
+                            height += lines * 26.0;
+                        }
+                    }
+                }
+                height
+            }
+            _ => {
+                let lines = self.measure_lines_at(&block.content, 16.0, inner_width) as f64;
+                24.0 + lines * 26.0
+            }
+        }
+    }
+
+    /// The wheel-driven scroll (the glue's parse branch): the active
+    /// tab's pane offsets, clamped at both ends; a fitting pane's wheel
+    /// acts nothing (the browser's own rule React inherits).
+    pub fn scroll_parse(&mut self, delta: f64) -> TapOutcome {
+        let (_cx, _cy, _cw, ch) = self.parse_layout().right_content;
+        let pane_height = ch;
+        let (current, total) = if self.parse_tab == ParseTab::Settings {
+            (
+                self.parse_settings_scroll,
+                self.parse_settings_total_height(),
+            )
+        } else {
+            (self.parse_results_scroll, self.parse_results_total_height())
+        };
+        let max = (total - pane_height).max(0.0);
+        if max <= 0.0 {
+            return self.outcome(0);
+        }
+        let next = (current + delta).clamp(0.0, max);
+        if (next - current).abs() < 0.5 {
+            return self.outcome(0);
+        }
+        if self.parse_tab == ParseTab::Settings {
+            self.parse_settings_scroll = next;
+        } else {
+            self.parse_results_scroll = next;
+        }
+        self.last_action = "parse-scroll".to_string();
+        self.outcome(1)
+    }
+
+    pub fn scroll_parse_native(&mut self, delta: f64) -> u32 {
+        self.scroll_parse(delta).executed()
+    }
+
+    /// The result tab's blocks paint (the adopted result's chunk cards —
+    /// React's ui view; the JSON view paints the pretty-printed
+    /// contract's shape).
+    fn paint_parse_result_blocks(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        layout: &ParseLayout,
+        z: i64,
+    ) {
+        let Some(result) = self.parse_result.clone() else {
+            return;
+        };
+        let (cx, cy, cw, ch) = layout.right_content;
+        let scroll = self.parse_results_scroll;
+        let card_width = (cw - 16.0 * 2.0).max(80.0);
+        let card_x = cx + 8.0;
+        let inner_x = card_x + 64.0; // px-16
+        let inner_width = (card_width - 128.0).max(60.0);
+        if self.parse_view_json {
+            // React's JSON view: the muted panel with the pre-wrapped
+            // mono text (the published contract's own shape — the
+            // chunks without the embed fields).
+            let json = self.parse_copy_payload_json();
+            let lines: Vec<&str> = json.lines().collect();
+            let panel_h = (lines.len() as f64 * 18.0 + 32.0).max(60.0);
+            nodes.push(rounded(
+                cx + 8.0,
+                cy - scroll,
+                card_width,
+                panel_h.min(ch.max(1.0) + scroll),
+                8.0,
+                Rgba(244, 247, 246, 255),
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 8,
+            ));
+            for (index, line) in lines.iter().take(60).enumerate() {
+                nodes.push(text_node(
+                    line,
+                    cx + 24.0,
+                    cy - scroll + 16.0 + index as f64 * 18.0,
+                    13.0,
+                    COLOR_TEXT,
+                    z + 9,
+                    Some(card_width - 32.0),
+                ));
+            }
+            return;
+        }
+        let mut y = cy - scroll;
+        for (chunk_index, chunk) in result.chunks.iter().enumerate() {
+            // The chunk card: bg-background shadow-sm rounded-lg; the
+            // height rides the block stack.
+            let card_h = 40.0 * 2.0
+                + chunk
+                    .blocks
+                    .iter()
+                    .map(|block| self.parse_block_height(block, inner_width))
+                    .sum::<f64>();
+            if y + card_h > cy && y < cy + ch {
+                nodes.push(rounded(
+                    card_x,
+                    y,
+                    card_width,
+                    card_h,
+                    8.0,
+                    COLOR_WHITE,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z + 8,
+                ));
+                let mut block_y = y + 40.0;
+                for (block_index, block) in chunk.blocks.iter().enumerate() {
+                    let selected = self.parse_selected_block == Some((chunk_index, block_index));
+                    self.paint_parse_block(
+                        nodes,
+                        block,
+                        inner_x,
+                        block_y,
+                        inner_width,
+                        selected,
+                        chunk_index,
+                        block_index,
+                        z,
+                    );
+                    block_y += self.parse_block_height(block, inner_width);
+                }
+            }
+            y += card_h + 32.0;
+        }
+    }
+
+    /// One typed block's paint (React's MarkdownBlock cases; the
+    /// selection paints the type's own 20% wash + the confidence tag).
+    #[allow(clippy::too_many_arguments)]
+    fn paint_parse_block(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        block: &ParseBlockData,
+        x: f64,
+        y: f64,
+        width: f64,
+        selected: bool,
+        chunk_index: usize,
+        block_index: usize,
+        z: i64,
+    ) {
+        let color = parse_block_type_color(&block.block_type);
+        let content = strip_markdown_hashes(&block.content);
+        if selected {
+            // The selection wash (the type's color at 20% alpha) with
+            // the px-3 inset.
+            nodes.push(rounded(
+                x - 12.0,
+                y,
+                width + 24.0,
+                self.parse_block_height(block, width),
+                4.0,
+                Rgba(color.0, color.1, color.2, 51),
+                Rgba::TRANSPARENT,
+                0.0,
+                z + 9,
+            ));
+        }
+        match block.block_type.as_str() {
+            "Title" => {
+                let lines = self.measure_lines_at(&content, 30.0, width) as f64;
+                nodes.push(text_node_weighted(
+                    &content,
+                    x + if selected { 12.0 } else { 0.0 },
+                    y + 16.0,
+                    30.0,
+                    COLOR_TEXT,
+                    z + 10,
+                    Some(width),
+                    700,
+                ));
+                let _ = lines;
+            }
+            "Section Header" => {
+                nodes.push(text_node_weighted(
+                    &content,
+                    x + if selected { 12.0 } else { 0.0 },
+                    y + 32.0,
+                    24.0,
+                    COLOR_TEXT,
+                    z + 10,
+                    Some(width),
+                    700,
+                ));
+            }
+            "Text" => {
+                nodes.push(text_node(
+                    &block.content,
+                    x + if selected { 12.0 } else { 0.0 },
+                    y + 6.0,
+                    16.0,
+                    COLOR_TEXT,
+                    z + 10,
+                    Some(width),
+                ));
+            }
+            "List Item" => {
+                nodes.push(text_node(
+                    "-",
+                    x + if selected { 12.0 } else { 0.0 },
+                    y + 2.0,
+                    16.0,
+                    COLOR_TEXT,
+                    z + 10,
+                    None,
+                ));
+                nodes.push(text_node(
+                    &block.content,
+                    x + 20.0 + if selected { 12.0 } else { 0.0 },
+                    y + 2.0,
+                    16.0,
+                    COLOR_TEXT,
+                    z + 10,
+                    Some(width - 20.0),
+                ));
+            }
+            "Table" => {
+                let mut ty = y + 16.0;
+                if let Some(summary) = &block.summary {
+                    if !summary.is_empty() {
+                        nodes.push(text_node_weighted(
+                            summary,
+                            x + if selected { 12.0 } else { 0.0 },
+                            ty,
+                            14.0,
+                            COLOR_TEXT,
+                            z + 10,
+                            Some(width),
+                            500,
+                        ));
+                        ty += 28.0;
+                    }
+                }
+                self.paint_parse_table(nodes, &block.content, x, ty, width, z + 10);
+            }
+            "Figure" => {
+                let fy = y + 16.0;
+                let fh = self.parse_block_height(block, width) - 32.0 - 16.0;
+                nodes.push(rounded(
+                    x,
+                    fy,
+                    width,
+                    fh.max(40.0),
+                    4.0,
+                    Rgba(244, 247, 246, 255),
+                    PARSE_BORDER,
+                    1.0,
+                    z + 10,
+                ));
+                let mut iy = fy + 16.0;
+                if let Some(summary) = &block.summary {
+                    if !summary.is_empty() {
+                        nodes.push(text_node_weighted(
+                            summary,
+                            x + 16.0,
+                            iy,
+                            14.0,
+                            COLOR_TEXT,
+                            z + 11,
+                            Some(width - 32.0),
+                            500,
+                        ));
+                        iy += 28.0;
+                    }
+                }
+                nodes.push(text_node(
+                    &block.content,
+                    x + 16.0,
+                    iy,
+                    14.0,
+                    COLOR_MUTED,
+                    z + 11,
+                    Some(width - 32.0),
+                ));
+            }
+            "Key Value" => {
+                let mut sy = y + 6.0;
+                for segment in parse_key_value_segments(&block.content) {
+                    match segment.kind {
+                        KeyValueSegmentKind::Table => {
+                            self.paint_parse_table(nodes, &segment.content, x, sy, width, z + 10);
+                            sy += parse_table_height(&segment.content, width) + 16.0;
+                        }
+                        KeyValueSegmentKind::Text => {
+                            nodes.push(text_node(
+                                &segment.content,
+                                x + if selected { 12.0 } else { 0.0 },
+                                sy,
+                                16.0,
+                                COLOR_TEXT,
+                                z + 10,
+                                Some(width),
+                            ));
+                            let lines = self.measure_lines_at(&segment.content, 16.0, width) as f64;
+                            sy += lines * 26.0;
+                        }
+                    }
+                }
+            }
+            _ => {
+                nodes.push(text_node(
+                    &block.content,
+                    x + if selected { 12.0 } else { 0.0 },
+                    y + 12.0,
+                    16.0,
+                    COLOR_MUTED,
+                    z + 10,
+                    Some(width),
+                ));
+            }
+        }
+        // The selected block's confidence tag (React's text-3xs tag at
+        // the block's bottom-right).
+        if selected {
+            if let Some(confidence) = block.confidence {
+                if !confidence.is_nan() {
+                    let label = format!("Confidence: {}%", (confidence * 100.0).round() as i64);
+                    nodes.push(text_node(
+                        &label,
+                        x + width - self.measure_width_at(&label, 10.0) - 8.0,
+                        y + self.parse_block_height(block, width) - 14.0,
+                        10.0,
+                        COLOR_MUTED,
+                        z + 11,
+                        None,
+                    ));
+                }
+            }
+        }
+        let _ = (chunk_index, block_index);
+    }
+
+    /// One table's grid paint (the HTML table's rows/cells; the borders
+    /// in the current ink at 20%, the header row's 5% fill, the cells at
+    /// 14px with the px-4 py-2 insets).
+    fn paint_parse_table(
+        &mut self,
+        nodes: &mut Vec<SceneNode>,
+        html: &str,
+        x: f64,
+        y: f64,
+        width: f64,
+        z: i64,
+    ) {
+        let rows = parse_html_table_rows(html);
+        if rows.is_empty() {
+            return;
+        }
+        let cols = rows.iter().map(|row| row.len()).max().unwrap_or(1).max(1);
+        let col_w = width / cols as f64;
+        let border = Rgba(COLOR_TEXT.0, COLOR_TEXT.1, COLOR_TEXT.2, 51);
+        let mut ry = y;
+        for (row_index, row) in rows.iter().enumerate() {
+            let is_header = row_index == 0;
+            if is_header {
+                nodes.push(rounded(
+                    x,
+                    ry,
+                    width,
+                    36.0,
+                    0.0,
+                    Rgba(COLOR_TEXT.0, COLOR_TEXT.1, COLOR_TEXT.2, 13),
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    z,
+                ));
+            }
+            for (col_index, cell) in row.iter().enumerate() {
+                let cell_x = x + col_index as f64 * col_w;
+                nodes.push(rounded(
+                    cell_x,
+                    ry,
+                    col_w,
+                    36.0,
+                    0.0,
+                    Rgba::TRANSPARENT,
+                    border,
+                    1.0,
+                    z,
+                ));
+                nodes.push(text_node(
+                    cell,
+                    cell_x + 16.0,
+                    ry + 8.0,
+                    14.0,
+                    COLOR_TEXT,
+                    z + 1,
+                    Some(col_w - 32.0),
+                ));
+                if is_header {
+                    if let SceneNode::Text {
+                        font_weight: weight,
+                        ..
+                    } = &mut nodes.last_mut().expect("just pushed")
+                    {
+                        *weight = 600;
+                    }
+                }
+            }
+            ry += 36.0;
+        }
+    }
+
+    /// The copy payload's JSON text (the same composition the clipboard
+    /// write carries — the JSON view renders it).
+    fn parse_copy_payload_json(&self) -> String {
+        let Some(result) = &self.parse_result else {
+            return String::new();
+        };
+        let chunks: Vec<Value> = result
+            .chunks
+            .iter()
+            .map(|chunk| {
+                json!({
+                    "content": chunk.content,
+                    "blocks": chunk.blocks.iter().map(|block| json!({
+                        "type": block.block_type,
+                        "content": block.content,
+                        "bbox": {
+                            "left": block.bbox.left,
+                            "top": block.bbox.top,
+                            "width": block.bbox.width,
+                            "height": block.bbox.height,
+                            "page": block.bbox.page,
+                        },
+                        "confidence": block.confidence,
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        serde_json::to_string_pretty(&json!({ "chunks": chunks })).unwrap_or_default()
+    }
+}
+
+/// The markdown heading's hashes strip (React's cleanMarkdownContent).
+fn strip_markdown_hashes(content: &str) -> String {
+    let trimmed = content.trim_start();
+    let mut rest = trimmed;
+    while let Some(stripped) = rest.strip_prefix('#') {
+        rest = stripped;
+    }
+    rest.strip_prefix(' ').unwrap_or(rest).to_string()
+}
+
+/// The block types' annotation colors (React's colors.ts BLOCK_TYPE_RGB —
+/// the standard palette values the file carries verbatim).
+fn parse_block_type_color(block_type: &str) -> Rgba {
+    match block_type {
+        "Title" => Rgba(59, 130, 246, 255),
+        "Section Header" => Rgba(139, 92, 246, 255),
+        "Text" => Rgba(34, 197, 94, 255),
+        "List Item" => Rgba(20, 184, 166, 255),
+        "Table" => Rgba(249, 115, 22, 255),
+        "Figure" => Rgba(236, 72, 153, 255),
+        "Key Value" => Rgba(127, 127, 127, 255),
+        "Header" | "Footer" => Rgba(156, 163, 175, 255),
+        _ => Rgba(239, 68, 68, 255),
+    }
+}
+
+/// The HTML table's rows (the <tr>/<th|td> extraction with the common
+/// entities decoded; the shell paints the grid React's table styling
+/// renders).
+fn parse_html_table_rows(html: &str) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for row_match in html.split("<tr").skip(1) {
+        let Some(row_end) = row_match.find("</tr>") else {
+            continue;
+        };
+        let row_html = &row_match[..row_end];
+        let mut cells = Vec::new();
+        for cell_match in row_html.split("<th").skip(1) {
+            let Some(cell_end) = cell_match.find("</th>") else {
+                continue;
+            };
+            let inner = cell_match
+                .find('>')
+                .map(|i| &cell_match[i + 1..])
+                .unwrap_or(cell_match);
+            cells.push(
+                decode_html_entities(
+                    strip_tags(&inner[..cell_end.max(inner.len().min(cell_end))]).trim(),
+                )
+                .trim()
+                .to_string(),
+            );
+            let _ = cell_end;
+        }
+        for cell_match in row_html.split("<td").skip(1) {
+            let Some(cell_end) = cell_match.find("</td>") else {
+                continue;
+            };
+            let inner = cell_match
+                .find('>')
+                .map(|i| &cell_match[i + 1..])
+                .unwrap_or(cell_match);
+            cells.push(
+                decode_html_entities(&strip_tags(&inner[..cell_end]))
+                    .trim()
+                    .to_string(),
+            );
+        }
+        if !cells.is_empty() {
+            rows.push(cells);
+        }
+    }
+    rows
+}
+
+/// The table's painted height (the rows at the 36px pitch).
+fn parse_table_height(html: &str, width: f64) -> f64 {
+    let rows = parse_html_table_rows(html);
+    if rows.is_empty() {
+        return 0.0;
+    }
+    let _ = width;
+    rows.len() as f64 * 36.0
+}
+
+fn strip_tags(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn decode_html_entities(text: &str) -> String {
+    text.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#039;", "'")
+}
+
+/// The Key Value content's segments (React's parseKeyValueContent: the
+/// tables stay HTML, the rest escapes — the shell keeps the segment
+/// kinds; the text's escaping is the renderer's own concern).
+enum KeyValueSegmentKind {
+    Text,
+    Table,
+}
+
+struct KeyValueSegment {
+    kind: KeyValueSegmentKind,
+    content: String,
+}
+
+fn parse_key_value_segments(content: &str) -> Vec<KeyValueSegment> {
+    let mut segments = Vec::new();
+    let mut rest = content;
+    loop {
+        let Some(start) = rest.to_lowercase().find("<table") else {
+            if !rest.trim().is_empty() {
+                segments.push(KeyValueSegment {
+                    kind: KeyValueSegmentKind::Text,
+                    content: rest.trim().to_string(),
+                });
+            }
+            break;
+        };
+        if !rest[..start].trim().is_empty() {
+            segments.push(KeyValueSegment {
+                kind: KeyValueSegmentKind::Text,
+                content: rest[..start].trim().to_string(),
+            });
+        }
+        let after = &rest[start..];
+        let Some(end) = after.to_lowercase().find("</table>") else {
+            segments.push(KeyValueSegment {
+                kind: KeyValueSegmentKind::Text,
+                content: after.trim().to_string(),
+            });
+            break;
+        };
+        segments.push(KeyValueSegment {
+            kind: KeyValueSegmentKind::Table,
+            content: after[..end + 8].to_string(),
+        });
+        rest = &after[end + 8..];
+    }
+    segments
 }
