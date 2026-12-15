@@ -601,6 +601,9 @@ struct MovePicker {
     /// The carried files (React's fileIds[]): one for the row menu's Move,
     /// the session's uploads for the delete flow's hand-off.
     file_ids: Vec<String>,
+    /// The explicitly selected destination folder (React's selectedIds[0]
+    /// — the Move commit's first choice, the viewed folder the fallback).
+    selected: Option<String>,
     /// The pending session-move request (the delete flow's hand-off): the
     /// session whose uploads the bridge is fetching. Clears when the
     /// uploads land (the pdfRequest rule — a failed fetch leaves it).
@@ -822,6 +825,22 @@ impl AppInteractions {
     /// collapsed-state expand affordance, and control taps all route
     /// through here.
     pub fn tap(&mut self, x: f64, y: f64) -> TapOutcome {
+        self.tap_dispatch(x, y, false)
+    }
+
+    /// The double-tap lane (Alec's strict-parity call — React's
+    /// single-click-selects, double-click-opens): the glue detects the
+    /// second tap of a double-click (the same point within React's
+    /// dblclick window) and calls this instead of the second tap. Every
+    /// surface's double tap behaves exactly as its second tap would,
+    /// except the drive rows: the double tap OPENS the row (the row's own
+    /// open — a folder navigates, a file opens its page), while the first
+    /// tap's select published nothing more than the selection.
+    pub fn double_tap(&mut self, x: f64, y: f64) -> TapOutcome {
+        self.tap_dispatch(x, y, true)
+    }
+
+    fn tap_dispatch(&mut self, x: f64, y: f64, is_double: bool) -> TapOutcome {
         if self.collapsed {
             let (ex, ey, ew, eh) = self.spec.expand_rect;
             if x >= ex && x <= ex + ew && y >= ey && y <= ey + eh {
@@ -909,7 +928,7 @@ impl AppInteractions {
                 self.search_open = false;
                 self.search = None;
             }
-            self.dispatch(index, x, y);
+            self.dispatch(index, x, y, is_double);
             return self.outcome(1);
         }
         // A complete miss dismisses the open search field too.
@@ -2980,6 +2999,7 @@ impl AppInteractions {
         self.move_picker = Some(MovePicker {
             file_ids: Vec::new(),
             session_move: Some((id.to_string(), self.move_seq)),
+            selected: None,
             nav: Some(MoveNav {
                 path: None,
                 id: Some("upload".to_string()),
@@ -3290,6 +3310,24 @@ impl AppInteractions {
     /// picker browses from My Drive — the uploads root, the dialog's own
     /// default — and the fetch trigger carries the uploads slug for the
     /// bridge's resolve lane.
+    /// The OPEN dispatch's viewer entry (the PDF lane's producer notes):
+    /// a PDF-like file's open fires request_pdf ONCE per open (the seq
+    /// models open→Close→re-open — every open bumps it), the surface
+    /// never throwing on a valid id; a non-PDF id would fetch file-info
+    /// and fail at render-pages, so only application/pdf dispatches —
+    /// React's viewer routing matched.
+    fn dispatch_viewer_entry(&mut self, entry: &DriveRow) {
+        let is_pdf = entry
+            .mime_type
+            .as_deref()
+            .map(|mime| mime.trim().eq_ignore_ascii_case("application/pdf"))
+            .unwrap_or(false);
+        if !is_pdf {
+            return;
+        }
+        let _ = self.request_pdf_core(&entry.id);
+    }
+
     /// Open one search hit (React's suggestion selection): a file opens
     /// its page (riding the list row's own data when present), a
     /// directory navigates into it. The capture closes with the
@@ -3305,8 +3343,13 @@ impl AppInteractions {
                 .find(|row| row.id == id.as_str())
                 .cloned()
                 .unwrap_or(hit);
-            self.drive_file = Some(entry);
+            let openable =
+                mime_is_context_ready(entry.mime_type.as_deref().and_then(mime_category));
+            self.drive_file = Some(entry.clone());
             self.drive_screen = true;
+            if openable {
+                self.dispatch_viewer_entry(&entry);
+            }
         } else {
             self.drive_file = None;
             self.drive_seq += 1;
@@ -3330,6 +3373,7 @@ impl AppInteractions {
         self.move_picker = Some(MovePicker {
             file_ids: vec![file_id],
             session_move: None,
+            selected: None,
             nav: Some(MoveNav {
                 path: None,
                 id: Some("upload".to_string()),
@@ -3461,6 +3505,13 @@ impl AppInteractions {
         };
         let id = entry.id.clone();
         if entry.kind == DriveKind::File {
+            // React's canOpenRow gate: a type no viewer opens stays put
+            // (the row renders, nothing opens).
+            if !mime_is_context_ready(entry.mime_type.as_deref().and_then(mime_category)) {
+                self.last_action = "drive-row-blocked".to_string();
+                return self.last_action.clone();
+            }
+            self.dispatch_viewer_entry(&entry);
             self.drive_file = Some(entry);
             self.last_action = format!("drive-row-open:{id}");
             return self.last_action.clone();
@@ -3476,7 +3527,7 @@ impl AppInteractions {
         self.last_action.clone()
     }
 
-    fn dispatch(&mut self, index: usize, x: f64, y: f64) {
+    fn dispatch(&mut self, index: usize, x: f64, y: f64, is_double: bool) {
         let control = self.spec.controls[index];
         match control.kind {
             Kind::Input => {
@@ -3599,7 +3650,7 @@ impl AppInteractions {
                         let Some(text) = rows.get(row as usize) else {
                             return;
                         };
-                        self.dispatch_move_picker_row(row as usize, text);
+                        self.dispatch_move_picker_row(row as usize, text, is_double);
                         return;
                     }
                     if self.drive_screen && self.drive_file.is_none() {
@@ -3615,8 +3666,16 @@ impl AppInteractions {
                         let file_row = row as usize - trail_len;
                         if file_row < self.drive_rows.len() {
                             self.set_selection("drive-row".to_string(), Value::from(row));
-                            let action = self.open_drive_row(file_row);
-                            self.last_action = action;
+                            if is_double {
+                                // The double tap opens (React's dblclick);
+                                // the selection stays published.
+                                let action = self.open_drive_row(file_row);
+                                self.last_action = action;
+                            } else if self.last_action.is_empty()
+                                || !self.last_action.starts_with("select-drive-row:")
+                            {
+                                self.last_action = format!("select-drive-row:{row}");
+                            }
                         }
                         return;
                     }
@@ -4196,7 +4255,7 @@ impl AppInteractions {
     /// Dispatch one painted move-picker row (the shared layout function
     /// keeps the paint and the taps aligned). Every affordance acts (the
     /// no-inert rule).
-    fn dispatch_move_picker_row(&mut self, row: usize, text: &str) {
+    fn dispatch_move_picker_row(&mut self, row: usize, text: &str, is_double: bool) {
         match text {
             "My Drive" => {
                 // React's root trigger: the dropdown opens (the shell's
@@ -4229,9 +4288,9 @@ impl AppInteractions {
                     return;
                 }
                 let destination = picker
-                    .target
-                    .as_ref()
-                    .map(|target| target.id.clone())
+                    .selected
+                    .clone()
+                    .or_else(|| picker.target.as_ref().map(|target| target.id.clone()))
                     .unwrap_or_default();
                 let file_ids = picker.file_ids.join(",");
                 self.move_picker = None;
@@ -4264,10 +4323,22 @@ impl AppInteractions {
                         self.last_action = "drive-move-blocked".to_string();
                         return;
                     }
-                    let path = entry.path.clone();
-                    let id = entry.id.clone();
-                    self.navigate_move_picker(path, Some(id));
-                    self.last_action = format!("select-drive-row:{page_row}");
+                    if is_double {
+                        // The double tap enters the folder (React's
+                        // dblclick); the destination follows the view.
+                        let path = entry.path.clone();
+                        let id = entry.id.clone();
+                        self.navigate_move_picker(path, Some(id));
+                        self.last_action = format!("select-drive-row:{page_row}");
+                    } else {
+                        // The single tap selects the destination (React's
+                        // selectedIds[0] — the Move commit's first choice).
+                        let id = entry.id.clone();
+                        if let Some(picker) = self.move_picker.as_mut() {
+                            picker.selected = Some(id);
+                        }
+                        self.last_action = format!("select-drive-row:{page_row}");
+                    }
                 }
             }
         }
@@ -4370,6 +4441,10 @@ impl AppInteractions {
                 .iter()
                 .map(|id| Value::from(id.clone()))
                 .collect::<Vec<_>>(),
+            "selected": match &picker.selected {
+                Some(id) => Value::from(id.clone()),
+                None => Value::Null,
+            },
             "rows": picker
                 .rows
                 .iter()

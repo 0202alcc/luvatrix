@@ -1466,3 +1466,26 @@ def test_data_bridge_carries_the_drive_search_lane():
     assert re.search(
         r"apply_drive_search_results\(", bridge
     ), "the hits feed the wasm state"
+
+
+def test_app_interactions_glue_carries_the_double_tap_lane():
+    """Drive slice 5: the glue detects the second tap of a double-click
+    (the same point within React's dblclick window) and calls the wasm
+    surface's double_tap instead of the second tap — the select/open
+    model's lane (grep gate over the shipped source; the behavioral
+    contracts live in the wasm state's rust tests)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"double_tap", glue
+    ), "the glue knows the double-tap lane"
+    assert re.search(
+        r"interactions\.double_tap\(", glue
+    ), "the detected double tap dials the wasm surface"
+    assert re.search(
+        r"500", glue
+    ), "the detection window is React's dblclick window"
+    assert re.search(
+        r"Date\.now\(\)", glue
+    ), "the detection times the taps"

@@ -99,10 +99,30 @@ export function attachAppInteractions(env) {
     return { x: (clientX - rect.left) / scale, y: (clientY - rect.top) / scale };
   }
 
+  // The double-tap lane (the select/open model): the second tap of a
+  // double-click — the same point within React's dblclick window — dials
+  // the wasm surface's double_tap instead of a second tap.
+  const DOUBLE_TAP_WINDOW_MS = 500;
+  const DOUBLE_TAP_SLOP_PX = 8;
+  let lastTap = null;
+
   async function dispatchTap(event) {
     const rect = canvas.getBoundingClientRect();
     const { x, y } = framePointWith(rect, event.clientX, event.clientY);
-    const outcome = interactions.tap(x, y);
+    let outcome;
+    const now = Date.now();
+    if (
+      lastTap &&
+      now - lastTap.t <= DOUBLE_TAP_WINDOW_MS &&
+      Math.abs(lastTap.x - x) <= DOUBLE_TAP_SLOP_PX &&
+      Math.abs(lastTap.y - y) <= DOUBLE_TAP_SLOP_PX
+    ) {
+      lastTap = null;
+      outcome = interactions.double_tap(x, y);
+    } else {
+      lastTap = { x, y, t: now };
+      outcome = interactions.tap(x, y);
+    }
     // Publish even on no-ops: the state machine records blocked submits
     // and misses as observable state (harnesses assert on them).
     const state = JSON.parse(interactions.ui_state_json());

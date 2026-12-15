@@ -3278,7 +3278,10 @@ fn a_folder_row_tap_navigates_into_the_folder() {
         .expect("the directory page adopts");
     tap(&mut d, "drive");
     let (x, y) = row_point(&d, 0); // Sites — the folder row
+                                   // The single tap selects (React's single-click); the double tap opens.
     let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-drive-row:0");
+    let outcome = d.double_tap(x, y);
     assert_eq!(outcome.last_action(), "select-drive-row:0");
     let s = state(&mut d);
     assert_eq!(
@@ -3297,14 +3300,15 @@ fn a_folder_row_tap_navigates_into_the_folder() {
 }
 
 #[test]
-fn a_file_row_tap_opens_the_file_page() {
+fn a_file_row_double_tap_opens_the_file_page() {
     let mut d = desktop();
     register_test_font(&mut d);
     d.apply_drive_directory_native(&drive_page(), NOW_MS)
         .expect("the directory page adopts");
     tap(&mut d, "drive");
     let (x, y) = row_point(&d, 1); // Spec.pdf — the file row
-    let outcome = d.tap(x, y);
+    let _ = d.tap(x, y); // the single tap selects
+    let outcome = d.double_tap(x, y);
     assert_eq!(
         outcome.last_action(),
         "drive-row-open:f-2",
@@ -3332,7 +3336,8 @@ fn the_drive_item_retap_returns_to_the_drive_root() {
         .expect("the directory page adopts");
     tap(&mut d, "drive");
     let (x, y) = row_point(&d, 1);
-    d.tap(x, y); // the file page
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // the file page
     assert_eq!(state(&mut d)["screen"], "drive-file");
     assert_eq!(tap(&mut d, "drive"), "select:drive");
     let s = state(&mut d);
@@ -3356,7 +3361,8 @@ fn home_closes_the_file_page_too() {
         .expect("the directory page adopts");
     tap(&mut d, "drive");
     let (x, y) = row_point(&d, 1);
-    d.tap(x, y);
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open
     assert_eq!(state(&mut d)["screen"], "drive-file");
     tap_destination_option(&mut d, "home-pill", "Home");
     assert_eq!(state(&mut d)["screen"], "chat");
@@ -3375,7 +3381,9 @@ fn drive_rows_without_a_path_navigate_by_resolve() {
         .expect("the page adopts");
     tap(&mut d, "drive");
     let (x, y) = row_point(&d, 0);
-    d.tap(x, y);
+    let _ = d.tap(x, y); // the single tap selects
+    let outcome = d.double_tap(x, y); // the open rides the resolve lane
+    assert_eq!(outcome.last_action(), "select-drive-row:0");
     let s = state(&mut d);
     assert!(s["driveNav"]["path"].is_null());
     assert_eq!(s["driveNav"]["id"], "f-9");
@@ -3401,7 +3409,8 @@ fn the_file_page_paints_the_file_fields_and_the_viewer_entry() {
         .expect("the directory page adopts");
     tap(&mut d, "drive");
     let (x, y) = row_point(&d, 1); // Spec.pdf
-    d.tap(x, y);
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open
     assert_eq!(state(&mut d)["screen"], "drive-file");
     let nodes = composed(&mut d, &mapped_desktop_base());
     let texts = node_texts(&nodes);
@@ -3428,8 +3437,9 @@ fn the_viewer_entry_tap_requests_the_pdf_pages() {
         .expect("the directory page adopts");
     tap(&mut d, "drive");
     let (x, y) = row_point(&d, 1);
-    d.tap(x, y); // the file page
-                 // The viewer entry is the file page's last painted row.
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // the file page
+                                // The viewer entry is the file page's last painted row.
     let rows = state(&mut d)["driveFilePage"]
         .as_array()
         .expect("the file page's rows publish")
@@ -3447,12 +3457,14 @@ fn the_viewer_entry_tap_requests_the_pdf_pages() {
     );
     let s = state(&mut d);
     assert_eq!(s["pdfRequest"]["fileId"], "f-2");
-    assert_eq!(s["pdfRequest"]["seq"], 1);
+    // The OPEN itself dispatched first (the entry's tap re-requests —
+    // the manual path after the automatic one), so the seq is 2 here.
+    assert_eq!(s["pdfRequest"]["seq"], 2);
     // A re-tap of the same entry bumps the seq — the contract's retrigger
     // rule (a re-open after a close must refetch).
     d.tap(x, y);
     let s = state(&mut d);
-    assert_eq!(s["pdfRequest"]["seq"], 2);
+    assert_eq!(s["pdfRequest"]["seq"], 3);
     assert_eq!(s["pdfRequest"]["fileId"], "f-2");
 }
 
@@ -3476,7 +3488,7 @@ fn request_pdf_rejects_only_a_blank_id_and_never_touches_last_action() {
 }
 
 #[test]
-fn an_unopenable_file_paints_the_not_ready_copy_and_no_viewer_entry() {
+fn an_unopenable_file_stays_put_on_open() {
     let mut d = desktop();
     register_test_font(&mut d);
     let page = r#"{"target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"}, "entries": [{"id": "f-5", "name": "Bundle.zip", "kind": "file", "mimeType": "application/zip", "size": 999}], "nextCursor": null}"#;
@@ -3484,23 +3496,18 @@ fn an_unopenable_file_paints_the_not_ready_copy_and_no_viewer_entry() {
         .expect("the page adopts");
     tap(&mut d, "drive");
     let (x, y) = row_point(&d, 0);
-    d.tap(x, y);
-    assert_eq!(state(&mut d)["screen"], "drive-file");
-    let nodes = composed(&mut d, &mapped_desktop_base());
-    let texts = node_texts(&nodes);
-    assert!(
-        texts
-            .iter()
-            .any(|t| t == "This file is not ready to view yet"),
-        "React's not-ready copy paints for a type no viewer opens: {texts:?}"
+    let _ = d.tap(x, y); // select
+    let outcome = d.double_tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-row-blocked",
+        "React's canOpenRow gate: a type no viewer opens stays put"
     );
+    assert_eq!(state(&mut d)["screen"], "drive");
     assert!(
-        !texts.iter().any(|t| t == "Open full viewer"),
-        "no viewer entry for a file no viewer opens: {texts:?}"
+        state(&mut d)["driveFile"].is_null(),
+        "no file page opens for a type no viewer opens"
     );
-    // And its rows region is dead — no pdfRequest can fire from it.
-    let (rx, ry) = row_point(&d, 0);
-    d.tap(rx, ry);
     assert!(state(&mut d)["pdfRequest"].is_null());
 }
 
@@ -4377,7 +4384,12 @@ fn the_move_picker_navigates_folders_and_switches_roots() {
     // A folder row tap navigates INTO it (the destination follows the
     // view — React's own fallback rule); the fetch trigger re-points.
     let (x, y) = row_point(&d, 1); // slot 0 is the root row, slot 1 is Sites
+                                   // The single tap selects the destination; the double tap enters.
     let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "select-drive-row:0");
+    let s = state(&mut d);
+    assert_eq!(s["driveMove"]["selected"], "d-1");
+    let outcome = d.double_tap(x, y);
     assert_eq!(outcome.last_action(), "select-drive-row:0");
     let s = state(&mut d);
     assert_eq!(s["driveMove"]["nav"]["path"], "/Sites");
@@ -5092,4 +5104,232 @@ fn enter_selects_the_first_suggestion_and_a_folder_hit_navigates() {
         "the folder hit navigates into itself (the row's own path)"
     );
     assert_eq!(s["driveNav"]["seq"], 2);
+}
+
+// ── Drive slice 5: the select/open row model (Alec's strict-parity call) ────
+// React's drive rows: single-click SELECTS, double-click OPENS
+// (use-file-row-click). The shell's mapping: a single tap on a drive row
+// selects it (the observable carries the row), a DOUBLE TAP opens it (the
+// row's own open — a folder navigates, a file opens its page), and the row
+// menu's Open item opens the same way. The double-tap lane rides the wasm
+// tap surface as its own method (the glue detects the second tap of a
+// double-click — the same point within React's dblclick window — and calls
+// it instead of the second tap; every other surface's double tap behaves
+// exactly as its second tap would).
+
+#[test]
+fn a_single_tap_selects_a_drive_row_and_double_tap_opens_it() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    // The single tap: selection only — no navigation, no file page.
+    let (x, y) = row_point(&d, 0);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "select-drive-row:0",
+        "the single tap selects (React's single-click)"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["selection"]["drive-row"], 0);
+    assert_eq!(s["screen"], "drive", "the single tap navigates nowhere");
+    assert_eq!(
+        s["driveNav"]["seq"], 1,
+        "no fetch-trigger bump on select (the area's own open is seq 1)"
+    );
+    // The double tap: the row's own open (the folder navigates).
+    let outcome = d.double_tap(x, y);
+    assert_eq!(outcome.last_action(), "select-drive-row:0");
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveNav"]["path"], "/Sites",
+        "the double tap opens (the folder navigates — React's dblclick)"
+    );
+    assert_eq!(s["driveNav"]["seq"], 2, "the open bumps the fetch trigger");
+}
+
+#[test]
+fn double_tap_opens_a_file_row_to_its_page() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1); // Spec.pdf
+    let _ = d.tap(x, y); // select
+    let outcome = d.double_tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-row-open:f-2",
+        "the double tap's observable carries the open"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "drive-file", "the double tap opens the page");
+    assert_eq!(s["driveFile"]["id"], "f-2");
+}
+
+#[test]
+fn the_row_menus_open_item_opens_the_selected_row() {
+    // The row menu's Open item opens the same way the double tap does —
+    // one open path, every surface rides it (the PDF lane's
+    // drive-viewer-entry contract: the file's page carries the viewer
+    // entry the request_pdf surface feeds).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1);
+    let _ = d.tap(x, y); // select Spec.pdf
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let open = options
+        .iter()
+        .find(|o| o["label"] == "Open")
+        .expect("the row menu offers Open")
+        .clone();
+    let outcome = d.drive_row_menu(
+        open["x"].as_f64().unwrap() + open["width"].as_f64().unwrap() / 2.0,
+        open["y"].as_f64().unwrap() + open["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-row-open:f-2",
+        "the Open item performs the row's own open"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "drive-file");
+    assert_eq!(s["driveFile"]["id"], "f-2");
+    // The viewer entry rides the page (the PDF lane's observed path).
+    assert!(
+        s["driveFilePage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row == "Open full viewer"),
+        "the file page carries its viewer entry"
+    );
+}
+
+#[test]
+fn the_move_pickers_tap_selects_and_double_tap_enters() {
+    // React's move dialog: single-click selects the destination folder
+    // (the Move button commits to the selection), double-click enters it.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the list page adopts");
+    d.apply_move_projects_native(&writable_projects())
+        .expect("the projects adopt");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    d.drive_row_menu(x, y);
+    let options = state(&mut d)["driveRowMenu"]["options"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let move_item = options
+        .iter()
+        .find(|o| o["label"] == "Move")
+        .unwrap()
+        .clone();
+    d.drive_row_menu(
+        move_item["x"].as_f64().unwrap() + move_item["width"].as_f64().unwrap() / 2.0,
+        move_item["y"].as_f64().unwrap() + move_item["height"].as_f64().unwrap() / 2.0,
+    );
+    d.apply_move_directory_native(&move_page(), NOW_MS)
+        .expect("the picker page adopts");
+
+    // The single tap selects the folder (the destination becomes it).
+    let (x, y) = row_point(&d, 1); // slot 0 is the root row, slot 1 is Sites
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "select-drive-row:0",
+        "the single tap selects the destination"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveMove"]["selected"], "d-1",
+        "the selection carries the folder's id (React's selectedIds[0])"
+    );
+    assert_eq!(
+        s["driveMove"]["nav"]["seq"], 1,
+        "the single tap bumps no fetch trigger (the picker's own open is seq 1)"
+    );
+    // The Move-here commit rides the selection (React's
+    // destinationFolderId = selectedIds[0] ?? fileId).
+    let slots = state(&mut d)["driveMovePage"].as_array().unwrap().clone();
+    let move_slot = slots
+        .iter()
+        .position(|row| row == "Move here")
+        .expect("the Move-here affordance paints");
+    let (mx, my) = row_point(&d, move_slot);
+    let outcome = d.tap(mx, my);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-move-commit:f-up:d-1",
+        "the commit carries the SELECTED destination (React's rule)"
+    );
+    assert_eq!(state(&mut d)["screen"], "drive");
+}
+
+#[test]
+fn a_pdf_file_s_open_dispatches_the_pdf_request_once_per_open() {
+    // The PDF lane's producer notes: request_pdf fires ONCE per OPEN —
+    // the double-tap's second tap or the menu Open is the dispatch point
+    // (the select publishes nothing); every open bumps the seq (the
+    // open→Close→re-open model); and only application/pdf dispatches (a
+    // non-PDF id would fail at render-pages — React's viewer routing).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1); // Spec.pdf
+    let _ = d.tap(x, y); // the select publishes nothing in the PDF lane
+    assert!(state(&mut d)["pdfRequest"].is_null());
+    let _ = d.double_tap(x, y); // the OPEN dispatches
+    let s = state(&mut d);
+    assert_eq!(s["pdfRequest"]["fileId"], "f-2");
+    assert_eq!(s["pdfRequest"]["seq"], 1);
+    // The re-open (Close → re-OPEN) bumps the seq.
+    tap_destination_option(&mut d, "home-pill", "Home");
+    tap(&mut d, "drive");
+    let _ = d.tap(x, y);
+    let _ = d.double_tap(x, y);
+    let s = state(&mut d);
+    assert_eq!(s["pdfRequest"]["seq"], 2);
+}
+
+#[test]
+fn a_non_pdf_file_s_open_dispatches_no_pdf_request() {
+    // React's viewer routing: a non-PDF openable file opens its page
+    // without the render-pages fetch (a non-PDF id would 422/404 there).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let page = r#"{
+        "target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"},
+        "entries": [
+            {"id": "f-img", "name": "Photo.png", "kind": "file",
+             "mimeType": "image/png", "size": 2048,
+             "path": "/Photo.png", "parentId": "up-1",
+             "capabilities": {"write": true, "admin": true}}
+        ],
+        "nextCursor": null
+    }"#
+    .to_string();
+    d.apply_drive_directory_native(&page, NOW_MS)
+        .expect("the page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0);
+    let _ = d.tap(x, y);
+    let _ = d.double_tap(x, y);
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    assert!(state(&mut d)["pdfRequest"].is_null());
 }
