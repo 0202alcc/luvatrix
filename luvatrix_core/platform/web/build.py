@@ -236,6 +236,12 @@ def _copy_runtime_assets(out_path: Path, *, rust_mode: bool = False) -> None:
             "luvatrix-scene-runtime.js",
         ):
             shutil.copy2(shell_js / name, out_path / "runtime" / name)
+        # The icon-asset lane: the shell's own chrome's vector glyphs
+        # (React's icon sources, captured as assets — never font bytes)
+        # ship under runtime/icons/ for the boot's overlay registration.
+        icons_src = src / "icons"
+        if icons_src.is_dir():
+            shutil.copytree(icons_src, out_path / "runtime" / "icons")
         return
     for child in src.iterdir():
         dest = out_path / child.name
