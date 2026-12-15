@@ -799,6 +799,20 @@ struct QueueEdit {
     row_version: i64,
 }
 
+/// Round 22: one served model-picker row (React's PickerModel, the
+/// fields the shell consumes).
+#[derive(Clone, PartialEq)]
+struct ModelRow {
+    label: String,
+    value: String,
+    supports_effort: bool,
+}
+
+/// Round 22: the thinking-effort vocabulary (React's
+/// THINKING_EFFORT_VALUES); the default rides DEFAULT_ASSISTANT_MODE.
+const THINKING_EFFORT_VALUES: [&str; 4] = ["low", "medium", "high", "xhigh"];
+const DEFAULT_THINKING_EFFORT: &str = "medium";
+
 /// One adopted search result, with the updatedAt instant the buckets,
 /// stamps, and React's NaN-falls-to-Older rule read (an unparseable
 /// timestamp reads as NaN, exactly `new Date(bad).getTime()`'s NaN).
@@ -1418,15 +1432,22 @@ pub struct AppInteractions {
     /// coordinates, when that label painted.
     footer_more_rect: Option<(f64, f64, f64, f64)>,
     footer_less_rect: Option<(f64, f64, f64, f64)>,
-    /// Round 8: the server-provided model picker rows — (label, value)
-    /// pairs; the label paints, the value rides the launch paths. None
-    /// keeps the compiled demo rows (the fail-soft default while the
-    /// invoker is unserved).
-    model_options: Option<Vec<(String, String)>>,
+    /// Round 8: the server-provided model picker rows; the label paints,
+    /// the value rides the launch paths, and (round 22) the row carries
+    /// React's supportsThinkingEffort gate. None keeps the compiled demo
+    /// rows (the fail-soft default while the invoker is unserved).
+    model_options: Option<Vec<ModelRow>>,
+    /// Round 22: the recommended list — the picker's first screen, each
+    /// row the effort clicking it applies (React's recommended).
+    model_recommended: Vec<(String, String)>,
     /// Round 8: the picker's selection — "auto" or a served model name.
     /// The launch paths carry it (interactive settingsMessages.model /
     /// v0 launch body.model).
     selected_model: String,
+    /// Round 22: the thinking effort — low/medium/high/xhigh, default
+    /// medium; the picker pick and the sticky restore resolve it through
+    /// React's supportsThinkingEffort gate.
+    selected_effort: String,
     /// Round 14: the open share dialog (React's SessionShareView).
     share_dialog: Option<ShareDialog>,
     /// Round 14: the instance's self-serve mode — the ORG copy's source,
@@ -3434,10 +3455,15 @@ impl AppInteractions {
         let Some(models) = value.get("models").and_then(Value::as_array) else {
             return false;
         };
-        let mut rows: Vec<(String, String)> = vec![("Auto".to_string(), "auto".to_string())];
+        let mut rows: Vec<ModelRow> = vec![ModelRow {
+            label: "Auto".to_string(),
+            value: "auto".to_string(),
+            supports_effort: false,
+        }];
         for model in models {
             // The served row: `value` is the ModelName the launch paths
-            // send back; `label` is the display row (fallback to value).
+            // send back; `label` is the display row (fallback to value);
+            // round 22 carries React's supportsThinkingEffort gate.
             let Some(row_value) = model
                 .get("value")
                 .or_else(|| model.get("name"))
@@ -3455,15 +3481,37 @@ impl AppInteractions {
                 .filter(|l| !l.is_empty())
                 .unwrap_or(row_value.as_str())
                 .to_string();
-            if !rows.iter().any(|(_, v)| *v == row_value) {
-                rows.push((label, row_value));
+            let supports_effort = model
+                .get("supportsThinkingEffort")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !rows.iter().any(|row| row.value == row_value) {
+                rows.push(ModelRow {
+                    label,
+                    value: row_value,
+                    supports_effort,
+                });
             }
         }
         if rows.len() < 2 {
             return false;
         }
+        let recommended: Vec<(String, String)> = value
+            .get("recommended")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| {
+                        let model = row.get("model").and_then(Value::as_str)?.to_string();
+                        let effort = row.get("effort").and_then(Value::as_str)?.to_string();
+                        Some((model, effort))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let changed = self.model_options.as_ref() != Some(&rows);
         self.model_options = Some(rows);
+        self.model_recommended = recommended;
         changed
     }
 
@@ -3612,6 +3660,36 @@ impl AppInteractions {
         changed
     }
 
+    /// Round 22: restore the sticky thinking effort — React's
+    /// pickerThinkingEffort gate: the vocabulary validates
+    /// (low/medium/high/xhigh), and the effort only sticks on the
+    /// CURRENT model when it supports the knob (a non-supporting model
+    /// or Auto resolves to the default). Returns whether the effort
+    /// changed.
+    pub fn set_selected_effort(&mut self, effort: String) -> bool {
+        let effort = effort.trim().to_string();
+        if !THINKING_EFFORT_VALUES.contains(&effort.as_str()) {
+            return false;
+        }
+        let supports = self
+            .model_options
+            .as_ref()
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|row| row.value == self.selected_model)
+                    .map(|row| row.supports_effort)
+            })
+            .unwrap_or(false);
+        let resolved = if self.selected_model == "auto" || !supports {
+            DEFAULT_THINKING_EFFORT.to_string()
+        } else {
+            effort
+        };
+        let changed = self.selected_effort != resolved;
+        self.selected_effort = resolved;
+        changed
+    }
+
     /// Round 19: restore the sticky composer model — the glue reads the
     /// persisted preference (React's model-preference-storage keys) and
     /// hands the VALUE here; React's isPickable gate decides: "auto" is
@@ -3629,16 +3707,31 @@ impl AppInteractions {
         } else {
             self.model_options.as_ref().and_then(|rows| {
                 rows.iter()
-                    .find(|(_, value)| *value == model)
-                    .map(|(label, _)| label.clone())
+                    .find(|row| row.value == model)
+                    .map(|row| row.label.clone())
             })
         };
         let Some(label) = label else {
             return false;
         };
         let changed = self.selected_model != model;
-        self.selected_model = model;
+        self.selected_model = model.clone();
         self.chip_label = Some(label);
+        // Round 22: the restore runs the same gate the pick path runs —
+        // the effort only sticks on a model that supports the knob; a
+        // non-supporting model (or Auto) resolves to the default.
+        let supports = self
+            .model_options
+            .as_ref()
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|row| row.value == model)
+                    .map(|row| row.supports_effort)
+            })
+            .unwrap_or(false);
+        if model == "auto" || !supports {
+            self.selected_effort = DEFAULT_THINKING_EFFORT.to_string();
+        }
         changed
     }
 
@@ -4996,7 +5089,11 @@ impl AppInteractions {
             "modelOptions": self
                 .model_options
                 .as_ref()
-                .map(|rows| rows.iter().map(|(label, _)| label.clone()).collect::<Vec<_>>())
+                .map(|rows| {
+                    rows.iter()
+                        .map(|row| row.label.clone())
+                        .collect::<Vec<_>>()
+                })
                 .unwrap_or_else(|| {
                     ["Auto"]
                         .iter()
@@ -5005,6 +5102,7 @@ impl AppInteractions {
                         .collect()
                 }),
             "selectedModel": self.selected_model,
+            "selectedEffort": self.selected_effort,
             "shareDialog": share_dialog_json,
             // Round 8: the active session's kind — the glue routes
             // submits and stops by it (interactive vs v0 background).
@@ -6258,6 +6356,8 @@ impl AppInteractions {
             delete_dialog: None,
             model_options: None,
             selected_model: "auto".to_string(),
+            selected_effort: DEFAULT_THINKING_EFFORT.to_string(),
+            model_recommended: Vec::new(),
             share_dialog: None,
             self_serve: false,
             search_screen: false,
@@ -8977,7 +9077,7 @@ impl AppInteractions {
         let control = &self.spec.controls[menu_index];
         match control.kind {
             Kind::Menu(options) if control.id == "model" => match self.model_options.as_ref() {
-                Some(rows) => rows.iter().map(|(label, _)| label.clone()).collect(),
+                Some(rows) => rows.iter().map(|row| row.label.clone()).collect(),
                 None => ["Auto"]
                     .iter()
                     .chain(options.iter())
@@ -9021,18 +9121,44 @@ impl AppInteractions {
             self.chip_label = Some(option.to_string());
             // Round 8: the picker's selection persists as the served
             // VALUE (what the launch paths send); the label paints.
-            self.selected_model = if option == "Auto" {
-                "auto".to_string()
+            let picked = if option == "Auto" {
+                Some("auto".to_string())
             } else {
-                self.model_options
+                self.model_options.as_ref().and_then(|rows| {
+                    rows.iter()
+                        .find(|row| row.label == option)
+                        .map(|row| row.value.clone())
+                })
+            };
+            if let Some(value) = picked {
+                self.selected_model = value.clone();
+                // Round 22: the pick resolves the effort through React's
+                // pickerThinkingEffort gate — the recommended row's own
+                // effort wins; a supporting model keeps the current
+                // effort; a non-supporting model (or Auto) resets to the
+                // default.
+                let supports = self
+                    .model_options
                     .as_ref()
                     .and_then(|rows| {
                         rows.iter()
-                            .find(|(label, _)| label == option)
-                            .map(|(_, value)| value.clone())
+                            .find(|row| row.value == value)
+                            .map(|row| row.supports_effort)
                     })
-                    .unwrap_or_else(|| option.to_string())
-            };
+                    .unwrap_or(false);
+                let recommended = self
+                    .model_recommended
+                    .iter()
+                    .find(|(model, _)| *model == value)
+                    .map(|(_, effort)| effort.clone());
+                self.selected_effort = if value == "auto" || !supports {
+                    DEFAULT_THINKING_EFFORT.to_string()
+                } else if let Some(effort) = recommended {
+                    effort
+                } else {
+                    self.selected_effort.clone()
+                };
+            }
         }
         // Projects slice 1: the shell's screen navigation — the home-pill's
         // Projects destination opens the projects area, the same menu's

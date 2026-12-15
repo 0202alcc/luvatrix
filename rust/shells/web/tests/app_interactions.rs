@@ -15761,25 +15761,41 @@ fn a_picker_pick_resolves_the_effort_through_react_s_gate() {
     ));
 
     // Picking a RECOMMENDED row applies its effort (React's
-    // applyEffort).
-    let (x, y) = center(&d, "model");
-    d.tap(x, y); // opens the menu
-    let outcome = d.tap(x, y + 24.0 + 14.0); // the first option row
+    // applyEffort). The options' rects publish in ui_state (the menus'
+    // taps follow the painted rows).
+    let open_menu = |d: &mut AppInteractions| {
+        tap(d, "model");
+        let options = state(d)["menuOptions"].as_array().unwrap().clone();
+        options
+    };
+    let pick = |d: &mut AppInteractions, label: &str| {
+        let options = open_menu(d);
+        let option = options
+            .iter()
+            .find(|o| o["label"].as_str() == Some(label))
+            .cloned()
+            .expect("the option row publishes with its rect");
+        d.tap(
+            option["x"].as_f64().unwrap() + 10.0,
+            option["y"].as_f64().unwrap() + 10.0,
+        )
+    };
+    let outcome = pick(&mut d, "Sonnet 4.5");
     assert_eq!(outcome.executed(), 1);
     let s = state(&mut d);
     assert_eq!(s["selectedModel"], "sonnet-4-5");
-    assert_eq!(s["selectedEffort"], "high", "the recommended row's effort applies");
+    assert_eq!(
+        s["selectedEffort"], "high",
+        "the recommended row's effort applies"
+    );
 
-    // Picking a supporting NON-recommended row keeps the current effort.
-    d.tap(x, y); // reopen
-    let outcome = d.tap(x, y + 24.0 + 14.0 + 29.0); // the second row
+    // Picking a non-supporting row resets the effort to the default.
+    let outcome = pick(&mut d, "Haiku 4.5");
     assert_eq!(outcome.executed(), 1);
-    // Haiku does not support the knob: the effort resets to the default.
     assert_eq!(state(&mut d)["selectedEffort"], "medium");
 
     // Picking Auto resets the effort too (Auto has none).
-    d.tap(x, y);
-    let outcome = d.tap(x, y + 24.0 + 14.0 - 29.0); // the Auto row
+    let outcome = pick(&mut d, "Auto");
     assert_eq!(outcome.executed(), 1);
     assert_eq!(state(&mut d)["selectedEffort"], "medium");
 }
@@ -15789,7 +15805,10 @@ fn the_stored_effort_restores_only_through_a_supporting_model() {
     let mut d = desktop();
     register_test_font(&mut d);
     assert!(d.set_model_options(
-        r#"{"models": [{"value": "sonnet-4-5", "label": "Sonnet 4.5", "supportsThinkingEffort": true}], "defaultModel": "sonnet-4-5"}"#
+        r#"{"models": [
+                {"value": "sonnet-4-5", "label": "Sonnet 4.5", "supportsThinkingEffort": true},
+                {"value": "haiku-4-5", "label": "Haiku 4.5", "supportsThinkingEffort": false}
+            ], "defaultModel": "sonnet-4-5"}"#
             .to_string()
     ));
 
