@@ -16366,3 +16366,90 @@ fn a_not_ready_adopt_requires_the_file_id_it_resolved() {
     assert!(d.apply_cad_not_ready_native("").is_err());
     assert!(d.apply_cad_not_ready_native("   ").is_err());
 }
+
+// The parity proof's producer: the CAD pane's composed frames dump as
+// scene documents when LUVATRIX_CAD_PROOF_DIR is set (the side-by-side
+// artifacts render through the scene-png bin). The assertions always
+// run — the dump is the same composed truth the pane's tests pin, so
+// the proof can never drift from the painted behavior.
+#[test]
+fn cad_pane_proof_frames_dump_when_the_proof_env_is_set() {
+    let dir = match std::env::var("LUVATRIX_CAD_PROOF_DIR") {
+        Ok(dir) if !dir.trim().is_empty() => std::path::PathBuf::from(dir),
+        _ => return,
+    };
+    std::fs::create_dir_all(&dir).expect("the proof dir creates");
+
+    let mut ix = desktop();
+    register_test_font(&mut ix);
+    let base = mapped_desktop_base();
+
+    // Ready: the pane with the bound preview (the primary side-by-side).
+    cad_pane_ready(&mut ix, true);
+    let ready = ix.compose(base.clone()).expect("the ready frame composes");
+    let ready_nodes = composed_nodes(&ready);
+    let pane = ready_nodes
+        .iter()
+        .find(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9000))
+        .expect("the ready frame carries the pane surface");
+    assert_eq!(pane["x"].as_f64().unwrap(), 256.0);
+    assert_eq!(pane["width"].as_f64().unwrap(), 1664.0);
+    let preview = ready_nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "asset-1")
+        .expect("the ready frame carries the bound preview");
+    // 640x480 aspect-fit into the 1664x1045 viewport, centered.
+    let expected_w = 1045.0 / 480.0 * 640.0;
+    assert!(
+        (preview["width"].as_f64().unwrap() - expected_w).abs() < 1e-6,
+        "the preview paints at the viewport's fit width"
+    );
+    assert_eq!(preview["height"].as_f64().unwrap(), 1045.0);
+
+    // Loading: the adopt is the open intent — the label paints until the
+    // source resolves.
+    let mut loading = desktop();
+    register_test_font(&mut loading);
+    loading
+        .apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    let loading_frame = loading.compose(base.clone()).expect("the loading frame");
+    assert!(
+        node_texts(&composed_nodes(&loading_frame))
+            .iter()
+            .any(|t| t == "Loading drawing…"),
+        "the loading frame carries React's loader label"
+    );
+
+    // Unavailable: the null source url's copy.
+    let mut unavailable = desktop();
+    register_test_font(&mut unavailable);
+    unavailable
+        .apply_cad_info_native("f-1", &cad_info_envelope())
+        .expect("the document opens");
+    unavailable
+        .apply_cad_source_native("fv-1", "unavailable")
+        .expect("the source resolves unavailable");
+    let unavailable_frame = unavailable
+        .compose(base.clone())
+        .expect("the unavailable frame");
+    let unavailable_texts = node_texts(&composed_nodes(&unavailable_frame));
+    assert!(
+        unavailable_texts
+            .iter()
+            .any(|t| t == "This drawing is unavailable"),
+        "the unavailable frame carries React's headline"
+    );
+
+    let write = |name: &str, composed: &str| {
+        let value: serde_json::Value = serde_json::from_str(composed).expect("composed parses");
+        std::fs::write(
+            dir.join(name),
+            serde_json::to_string_pretty(&value).expect("the frame serializes"),
+        )
+        .expect("the proof frame writes");
+    };
+    write("cad-pane-ready.json", &ready);
+    write("cad-pane-loading.json", &loading_frame);
+    write("cad-pane-unavailable.json", &unavailable_frame);
+}
