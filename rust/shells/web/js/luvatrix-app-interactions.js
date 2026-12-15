@@ -186,6 +186,13 @@ export function attachAppInteractions(env) {
   // minimal row menu instead of tapping; right-click does the same on
   // desktop mice. The Rust layer owns what opens (it fails closed where
   // no row renders — the plain tap path is untouched).
+  // The double-tap lane (the select/open model): the second tap of a
+  // double-click — the same point within React's dblclick window — dials
+  // the wasm surface's double_tap instead of a second tap.
+  const DOUBLE_TAP_WINDOW_MS = 500;
+  const DOUBLE_TAP_SLOP_PX = 8;
+  let lastTap = null;
+
   let press = null;
   // PDF phase 3 (Lane A): the open pane's DRAG pan — React's viewer pans
   // the document by dragging (the Pan affordance's actual behavior). A
