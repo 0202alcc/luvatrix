@@ -2563,3 +2563,20 @@ def test_shipped_shell_js_modules_parse_as_es_modules():
             f"{name} does not parse as an ES module (the browser's load "
             f"goal): {completed.stderr.strip()[:400]}"
         )
+
+def test_pointer_wiring_ships_the_drag_model_hooks():
+    """The drag-gestures PR: the shipped interaction glue wires the page's
+    pointer events to the drag model (begin on a source hit, move while
+    dragging, end on release) and suppresses the tap and long-press while
+    a drag runs (a drag is not a tap)."""
+    source = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    for marker in (
+        "interactions.drag_begin(",
+        "interactions.drag_move(",
+        "interactions.drag_end(",
+        "shellDrag = true",
+        "shellDrag = false",
+    ):
+        assert marker in source, f"the shipped glue lacks {marker}"
