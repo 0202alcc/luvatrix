@@ -6437,12 +6437,12 @@ fn the_drive_row_menu_opens_with_the_gated_options() {
             "Download",
             "Rename",
             "Move",
-            "Permissions",
             "Start session",
             "Index Document",
+            "Permissions",
             "Delete"
         ],
-        "React's item order with the capability gates — the full menu"
+        "React's item order with the capability gates — the full menu (Permissions after the Start session/Index group, React's current order)"
     );
     // The menu paints — the same card idiom as the sessions row menu.
     let nodes = composed(&mut d, &mapped_desktop_base());
@@ -6485,7 +6485,7 @@ fn the_row_menu_gates_follow_the_capability_rules() {
         labels,
         vec![
             "Open",
-            "Open in sharepoint",
+            "Open in SharePoint",
             "Download",
             "Start session",
             "Index Document"
@@ -15836,4 +15836,55 @@ fn the_search_band_yields_to_the_selection_bar() {
         );
     }
     assert!(texts.iter().any(|t| t.contains("selected")), "{texts:?}");
+}
+
+#[test]
+fn the_drive_selection_bars_permissions_opens_the_share_panel() {
+    // React's bar: Permissions is a single-selection action (the share
+    // dialog acts on one file), gated by the manage capability — the
+    // second pass adds the parked option to the bar's menu.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_capability_page(), NOW_MS)
+        .expect("the directory page adopts");
+    d.set_personal_uploads_folder_id_native("root-1");
+    tap(&mut d, "drive");
+    // The single selection via the checkbox column's pure toggle: the
+    // capability page's first row is the upload-owned admin document.
+    let (_rx, ry) = row_point(&d, 0);
+    d.tap(24.0, ry);
+    assert_eq!(
+        state(&mut d)["driveSelectedIds"].as_array().unwrap().len(),
+        1
+    );
+    // The label band's tap opens the bar menu (the actions).
+    assert_eq!(d.tap(18.0, 324.0).last_action(), "drive-bar-open");
+    let labels: Vec<String> = state(&mut d)["driveBar"]
+        .as_array()
+        .expect("the bar menu publishes")
+        .iter()
+        .filter_map(|o| o["label"].as_str().map(str::to_string))
+        .collect();
+    assert!(
+        labels.iter().any(|label| label == "Permissions"),
+        "the bar's menu lists Permissions: {labels:?}"
+    );
+    // The option's rect comes back in the published menu (the tap routes
+    // through the bar's own dispatch).
+    let options = state(&mut d)["driveBar"].as_array().unwrap().clone();
+    let permissions = options
+        .iter()
+        .find(|o| o["label"] == "Permissions")
+        .expect("the Permissions option paints")
+        .clone();
+    d.tap(
+        permissions["x"].as_f64().unwrap() + permissions["width"].as_f64().unwrap() / 2.0,
+        permissions["y"].as_f64().unwrap() + permissions["height"].as_f64().unwrap() / 2.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "drive-share",
+        "the share panel owns the region (the bar's Permissions)"
+    );
+    assert_eq!(s["driveShare"]["fileId"], "f-up");
 }

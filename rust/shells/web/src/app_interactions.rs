@@ -9326,6 +9326,17 @@ impl AppInteractions {
                 self.drive_bar_menu = None;
                 self.open_move_picker_ids(ids);
             }
+            "Permissions" => {
+                let id = self.drive_selected[0].clone();
+                let is_folder = self
+                    .drive_rows
+                    .iter()
+                    .find(|row| row.id == id)
+                    .map(|row| row.kind == DriveKind::Directory)
+                    .unwrap_or(false);
+                self.drive_bar_menu = None;
+                self.open_share_panel(id, is_folder);
+            }
             "Delete" => {
                 // The confirm step re-renders INSIDE the menu (the menu's
                 // second state) — the menu stays open.
@@ -10652,12 +10663,15 @@ impl AppInteractions {
             options.push("Open".to_string());
         }
         if let Some(url) = &row.source_url {
-            let service = row
+            // React labels the option with the integration's TITLE
+            // (IntegrationConfigs), never the raw service string.
+            let title = row
                 .source_service
-                .clone()
-                .unwrap_or_else(|| "source".into());
+                .as_deref()
+                .and_then(search_integration_title)
+                .unwrap_or("source");
             let _ = url;
-            options.push(format!("Open in {service}"));
+            options.push(format!("Open in {title}"));
         }
         if matches!(
             row.download,
@@ -10668,7 +10682,6 @@ impl AppInteractions {
         if self.drive_row_manage(row) {
             options.push("Rename".to_string());
             options.push("Move".to_string());
-            options.push("Permissions".to_string());
         }
         if row.kind == DriveKind::Directory || context_ready {
             options.push("Start session".to_string());
@@ -10686,6 +10699,10 @@ impl AppInteractions {
             _ => {}
         }
         if self.drive_row_manage(row) {
+            // React's current order: Permissions sits after the Start
+            // session/Index group (the second pass's read of the current
+            // FileListRowActionMenu).
+            options.push("Permissions".to_string());
             options.push("Delete".to_string());
         }
         options
@@ -11328,7 +11345,22 @@ impl AppInteractions {
         if self.drive_selected.is_empty() {
             return Vec::new();
         }
-        vec!["Clear", "Start session", "Move", "Delete"]
+        let mut options = vec!["Clear", "Start session", "Move"];
+        // React's bar: Permissions is a single-selection action (the
+        // share dialog acts on one file), gated by the manage
+        // capability — the second pass adds the parked option.
+        if self.drive_selected.len() == 1
+            && self
+                .drive_rows
+                .iter()
+                .find(|row| Some(&row.id) == self.drive_selected.first())
+                .map(|row| self.drive_row_manage(row))
+                .unwrap_or(false)
+        {
+            options.push("Permissions");
+        }
+        options.push("Delete");
+        options
     }
 
     /// The breadcrumb trail's crumb rows — React's header trail
