@@ -562,6 +562,14 @@ impl SharePanel {
     }
 }
 
+/// Drive slice 6: the tap modifiers (React's ctrl/meta toggle and shift
+/// range) carried through the modifier-aware tap lane.
+#[derive(Clone, Copy)]
+pub struct TapModifiers {
+    pub ctrl: bool,
+    pub shift: bool,
+}
+
 /// Drive slice 4: the drive search capture — React's FileSearchBar on the
 /// drive pages: the draft (the bridge's debounce trigger), the adopted
 /// suggestion hits, and the seq. The results replace the list rows while
@@ -748,6 +756,16 @@ pub struct AppInteractions {
     move_seq: u64,
     /// Drive slice 4: the drive search capture (the FileSearchBar).
     drive_search: Option<DriveSearch>,
+    /// Drive slice 6: the multi-selection (React's selectedIds) and the
+    /// shift range's anchor (React's lastSelectedIndex).
+    drive_selected: Vec<String>,
+    drive_last_selected_index: Option<usize>,
+    /// Drive slice 6: the selection bar's pending delete confirm (the
+    /// carried ids) and its anchor (the menu idiom's placement).
+    /// Drive slice 6: the selection bar's menu (the bar's actions; the
+    /// delete's confirm step is the menu's second state) and its anchor.
+    drive_bar_menu: Option<(f64, f64)>,
+    drive_bar_confirm: Option<Vec<String>>,
     /// Drive slice 3: the open share panel (the Permissions surface).
     share_panel: Option<SharePanel>,
     share_seq: u64,
@@ -825,7 +843,7 @@ impl AppInteractions {
     /// collapsed-state expand affordance, and control taps all route
     /// through here.
     pub fn tap(&mut self, x: f64, y: f64) -> TapOutcome {
-        self.tap_dispatch(x, y, false)
+        self.tap_dispatch(x, y, false, None)
     }
 
     /// The double-tap lane (Alec's strict-parity call — React's
@@ -837,10 +855,16 @@ impl AppInteractions {
     /// open — a folder navigates, a file opens its page), while the first
     /// tap's select published nothing more than the selection.
     pub fn double_tap(&mut self, x: f64, y: f64) -> TapOutcome {
-        self.tap_dispatch(x, y, true)
+        self.tap_dispatch(x, y, true, None)
     }
 
-    fn tap_dispatch(&mut self, x: f64, y: f64, is_double: bool) -> TapOutcome {
+    fn tap_dispatch(
+        &mut self,
+        x: f64,
+        y: f64,
+        is_double: bool,
+        modifiers: Option<TapModifiers>,
+    ) -> TapOutcome {
         if self.collapsed {
             let (ex, ey, ew, eh) = self.spec.expand_rect;
             if x >= ex && x <= ex + ew && y >= ey && y <= ey + eh {
@@ -861,6 +885,20 @@ impl AppInteractions {
         // rename anything or trigger anything else.
         if self.drive_rename.is_some() {
             self.cancel_drive_rename();
+            return self.outcome(1);
+        }
+        // Drive slice 6: the selection bar's menu — a tap on an option
+        // acts; the delete's choice lands as the confirm step (the menu's
+        // second state, React's ConfirmationDialog semantics); a tap
+        // anywhere else closes it.
+        if self.drive_bar_menu.is_some() {
+            if let Some(option) = self.drive_bar_option_at(x, y) {
+                self.execute_drive_bar_option(&option);
+                return self.outcome(1);
+            }
+            self.drive_bar_menu = None;
+            self.drive_bar_confirm = None;
+            self.last_action = "drive-bar-close".to_string();
             return self.outcome(1);
         }
         // Drive slice 3: the share panel's row menu — a tap on an option
@@ -928,8 +966,34 @@ impl AppInteractions {
                 self.search_open = false;
                 self.search = None;
             }
-            self.dispatch(index, x, y, is_double);
+            self.dispatch(index, x, y, is_double, modifiers);
             return self.outcome(1);
+        }
+        // Drive slice 6: the selection bar's menu opens from the label
+        // band's tap (the count row — React's bar's own row) when a
+        // selection exists. The band's geometry is stable (right above
+        // the rows region), not a live donor — the taps run between
+        // composes.
+        if self.drive_screen
+            && self.drive_file.is_none()
+            && self.move_picker.is_none()
+            && self.share_panel.is_none()
+            && !self.drive_selected.is_empty()
+            && self.drive_bar_menu.is_none()
+        {
+            if let Some(control) = self
+                .spec
+                .controls
+                .iter()
+                .find(|c| matches!(c.kind, Kind::Rows(_)))
+            {
+                let band_top = control.y - MENU_ROW_HEIGHT;
+                if y >= band_top && y <= control.y + 4.0 {
+                    self.drive_bar_menu = Some((x, y));
+                    self.last_action = "drive-bar-open".to_string();
+                    return self.outcome(1);
+                }
+            }
         }
         // A complete miss dismisses the open search field too.
         if self.search_open {
@@ -1392,6 +1456,24 @@ impl AppInteractions {
                     json
                 })
                 .collect::<Vec<_>>(),
+            // Drive slice 6: the multi-selection (React's selectedIds)
+            // and the selection bar's rows + confirm step.
+            "driveSelectedIds": self
+                .drive_selected
+                .iter()
+                .map(|id| Value::from(id.clone()))
+                .collect::<Vec<_>>(),
+            "driveBar": self.drive_bar_options_json(),
+            "driveBarConfirm": match &self.drive_bar_confirm {
+                Some(_) => Value::from(
+                    vec!["Continue", "Cancel"]
+                        .into_iter()
+                        .map(Value::from)
+                        .collect::<Vec<_>>(),
+                ),
+                None => Value::Null,
+            },
+            "driveLabel": self.drive_label(),
             "driveAncestors": self
                 .drive_ancestors
                 .iter()
@@ -1747,6 +1829,15 @@ impl AppInteractions {
     pub fn apply_move_directory(&mut self, page_json: String, now_ms: f64) -> Result<u32, JsValue> {
         self.apply_move_directory_core(&page_json, now_ms)
             .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// The modifier-aware tap (the multi-select lane): ctrl/meta toggles
+    /// the row in the selection, shift selects the range from the
+    /// last-selected row, and a plain modifier call behaves like a plain
+    /// tap. The glue routes a modifier-holding click here; a modifier
+    /// click never participates in the double-tap detection.
+    pub fn tap_with_modifiers(&mut self, x: f64, y: f64, ctrl: bool, shift: bool) -> TapOutcome {
+        self.tap_dispatch(x, y, false, Some(TapModifiers { ctrl, shift }))
     }
 
     /// Replace the drive search's suggestion hits (the bridge's
@@ -2303,6 +2394,10 @@ impl AppInteractions {
             move_create_committed: None,
             move_seq: 0,
             drive_search: None,
+            drive_selected: Vec::new(),
+            drive_last_selected_index: None,
+            drive_bar_menu: None,
+            drive_bar_confirm: None,
             share_panel: None,
             share_seq: 0,
             share_invite_committed: None,
@@ -2345,6 +2440,17 @@ impl AppInteractions {
     /// tests.
     pub fn request_pdf_native(&mut self, file_id: &str) -> Result<u32, String> {
         self.request_pdf_core(file_id)
+    }
+
+    /// The modifier-aware tap, for the native test surface.
+    pub fn tap_with_modifiers_native(
+        &mut self,
+        x: f64,
+        y: f64,
+        ctrl: bool,
+        shift: bool,
+    ) -> TapOutcome {
+        self.tap_with_modifiers(x, y, ctrl, shift)
     }
 
     /// The search-results parse with plain error text, for the native
@@ -3217,6 +3323,9 @@ impl AppInteractions {
             self.move_root_menu = None;
             self.move_create_committed = None;
             self.share_panel = None;
+            self.drive_selected.clear();
+            self.drive_last_selected_index = None;
+            self.drive_bar_confirm = None;
         }
     }
 
@@ -3334,6 +3443,9 @@ impl AppInteractions {
     /// navigation.
     fn open_drive_hit(&mut self, hit: DriveRow) {
         self.drive_search = None;
+        // React's clearSelection on every navigation (the path effect).
+        self.drive_selected.clear();
+        self.drive_last_selected_index = None;
         self.last_action = format!("drive-search-open:{}", hit.id);
         if hit.kind == DriveKind::File {
             let id = hit.id.clone();
@@ -3475,6 +3587,9 @@ impl AppInteractions {
     /// pathless row rides). The file page closes — the crumb navigates
     /// the LIST.
     fn navigate_drive_crumb(&mut self, crumb: usize) {
+        // React's clearSelection on every navigation (the path effect).
+        self.drive_selected.clear();
+        self.drive_last_selected_index = None;
         let trail = self.drive_crumb_rows();
         let Some((root_label, entry)) = trail.get(crumb) else {
             return;
@@ -3494,15 +3609,192 @@ impl AppInteractions {
         self.last_action = format!("select-drive-crumb:{crumb}");
     }
 
-    /// The tapped drive row's navigation — a folder re-points the fetch
-    /// trigger at the folder's own path (the located entry's path, React's
-    /// within-page navigation handle; a row without a path carries its id
-    /// for the bridge's resolve lane), a file opens the file page from the
-    /// row's own data. Returns the row's lastAction.
+    /// Open the move picker for a SELECTION (the bar's Move): the carried
+    /// files are the selection's ids.
+    fn open_move_picker_ids(&mut self, file_ids: Vec<String>) {
+        self.drive_search = None;
+        self.move_seq += 1;
+        self.move_picker = Some(MovePicker {
+            file_ids,
+            session_move: None,
+            selected: None,
+            nav: Some(MoveNav {
+                path: None,
+                id: Some("upload".to_string()),
+                project_id: None,
+                seq: 1,
+            }),
+            rows: Vec::new(),
+            target: None,
+            ancestors: Vec::new(),
+            creating: None,
+        });
+        self.drive_row_menu = None;
+        self.drive_rename = None;
+        self.drive_rename_committed = None;
+        self.drive_selected.clear();
+        self.drive_last_selected_index = None;
+        self.last_action = "drive-move-open".to_string();
+    }
+
+    /// The bar menu's box (the row menu's card idiom at the label band's
+    /// tap point); the confirm step re-renders it with two options.
+    fn drive_bar_menu_box(&self) -> (f64, f64, f64, f64) {
+        let width = 140.0;
+        let count = if self.drive_bar_confirm.is_some() {
+            2
+        } else {
+            self.drive_bar_options().len()
+        };
+        let height = count as f64 * MENU_ROW_HEIGHT + 12.0;
+        let Some((ax, ay)) = self.drive_bar_menu else {
+            return (0.0, 0.0, width, height);
+        };
+        let sidebar = self.spec.sidebar_width;
+        let max_x = if sidebar > 0.0 {
+            (sidebar - width - 8.0).max(8.0)
+        } else {
+            (self.spec.width - width - 8.0).max(8.0)
+        };
+        let x = ax.clamp(8.0, max_x);
+        let y = ay.clamp(8.0, (self.spec.height - height - 8.0).max(8.0));
+        (x, y, width, height)
+    }
+
+    /// The bar menu's option rects.
+    fn drive_bar_option_rects(&self) -> Vec<(String, f64, f64, f64, f64)> {
+        let (bx, by, bw, _) = self.drive_bar_menu_box();
+        let labels: Vec<String> = if self.drive_bar_confirm.is_some() {
+            vec!["Continue".to_string(), "Cancel".to_string()]
+        } else {
+            self.drive_bar_options()
+                .into_iter()
+                .map(String::from)
+                .collect()
+        };
+        labels
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| {
+                (
+                    label,
+                    bx,
+                    by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    bw,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
+    }
+
+    fn drive_bar_option_at(&self, x: f64, y: f64) -> Option<String> {
+        self.drive_bar_option_rects()
+            .into_iter()
+            .find(|(_, ox, oy, ow, oh)| x >= *ox && x <= ox + ow && y >= *oy && y <= oy + oh)
+            .map(|(label, _, _, _, _)| label)
+    }
+
+    /// Execute one bar-menu option (the no-inert rule); the delete's
+    /// choice lands as the confirm step (the menu's second state).
+    fn execute_drive_bar_option(&mut self, option: &str) {
+        if self.drive_bar_confirm.is_some() {
+            match option {
+                "Continue" => {
+                    let ids = self.drive_bar_confirm.take().unwrap_or_default();
+                    self.drive_selected.clear();
+                    self.drive_last_selected_index = None;
+                    self.drive_bar_menu = None;
+                    self.last_action = format!("drive-bar-delete:{}", ids.join(","));
+                }
+                _ => {
+                    self.drive_bar_confirm = None;
+                    self.drive_bar_menu = None;
+                    self.last_action = "drive-bar-delete-cancel".to_string();
+                }
+            }
+            return;
+        }
+        match option {
+            "Clear" => {
+                self.drive_selected.clear();
+                self.drive_last_selected_index = None;
+                self.drive_bar_menu = None;
+                self.last_action = "drive-bar-clear".to_string();
+            }
+            "Start session" => {
+                let ids = self.drive_selected.clone();
+                self.drive_bar_menu = None;
+                self.last_action = format!("drive-bar-session:{}", ids.join(","));
+            }
+            "Move" => {
+                let ids = self.drive_selected.clone();
+                self.drive_bar_menu = None;
+                self.open_move_picker_ids(ids);
+            }
+            "Delete" => {
+                // The confirm step re-renders INSIDE the menu (the menu's
+                // second state) — the menu stays open.
+                self.drive_bar_confirm = Some(self.drive_selected.clone());
+                self.last_action = "drive-bar-delete-confirm".to_string();
+            }
+            _ => {
+                self.drive_bar_menu = None;
+                self.last_action = "drive-bar-close".to_string();
+            }
+        }
+    }
+
+    /// The plain selection: ONE row (replacing — React's plain click).
+    fn apply_plain_drive_selection(&mut self, row: usize, id: &str) {
+        self.drive_selected = vec![id.to_string()];
+        self.drive_last_selected_index = Some(row);
+    }
+
+    /// The ctrl/meta toggle (React's toggle-one).
+    fn toggle_drive_selection(&mut self, row: usize, id: &str) {
+        if let Some(position) = self
+            .drive_selected
+            .iter()
+            .position(|selected| selected == id)
+        {
+            self.drive_selected.remove(position);
+        } else {
+            self.drive_selected.push(id.to_string());
+        }
+        self.drive_last_selected_index = Some(row);
+    }
+
+    /// The shift range (React's range from the last-selected row).
+    fn range_drive_selection(&mut self, row: usize) {
+        let Some(anchor) = self.drive_last_selected_index else {
+            // No anchor: React's selection treats it as the plain click.
+            let id = self.drive_rows.get(row).map(|row| row.id.clone());
+            if let Some(id) = id {
+                self.apply_plain_drive_selection(row, &id);
+            }
+            return;
+        };
+        let (start, end) = if anchor <= row {
+            (anchor, row)
+        } else {
+            (row, anchor)
+        };
+        self.drive_selected = self
+            .drive_rows
+            .get(start..=end)
+            .map(|rows| rows.iter().map(|row| row.id.clone()).collect())
+            .unwrap_or_default();
+        // The anchor stays (React's shift extends from the original
+        // anchor; a subsequent plain click re-anchors).
+    }
+
     fn open_drive_row(&mut self, row: usize) -> String {
         let Some(entry) = self.drive_rows.get(row).cloned() else {
             return self.last_action.clone();
         };
+        // React's clearSelection on every navigation (the path effect).
+        self.drive_selected.clear();
+        self.drive_last_selected_index = None;
         let id = entry.id.clone();
         if entry.kind == DriveKind::File {
             // React's canOpenRow gate: a type no viewer opens stays put
@@ -3527,7 +3819,14 @@ impl AppInteractions {
         self.last_action.clone()
     }
 
-    fn dispatch(&mut self, index: usize, x: f64, y: f64, is_double: bool) {
+    fn dispatch(
+        &mut self,
+        index: usize,
+        x: f64,
+        y: f64,
+        is_double: bool,
+        modifiers: Option<TapModifiers>,
+    ) {
         let control = self.spec.controls[index];
         match control.kind {
             Kind::Input => {
@@ -3665,16 +3964,31 @@ impl AppInteractions {
                         }
                         let file_row = row as usize - trail_len;
                         if file_row < self.drive_rows.len() {
+                            // Drive slice 6: React's selection semantics —
+                            // the plain tap selects ONE (replacing), the
+                            // ctrl/meta tap toggles, the shift tap selects
+                            // the range from the last-selected row; the
+                            // double tap opens (the row's own open).
+                            let id = self.drive_rows[file_row].id.clone();
                             self.set_selection("drive-row".to_string(), Value::from(row));
-                            if is_double {
-                                // The double tap opens (React's dblclick);
-                                // the selection stays published.
-                                let action = self.open_drive_row(file_row);
-                                self.last_action = action;
-                            } else if self.last_action.is_empty()
-                                || !self.last_action.starts_with("select-drive-row:")
-                            {
-                                self.last_action = format!("select-drive-row:{row}");
+                            match (is_double, modifiers) {
+                                (true, _) => {
+                                    self.apply_plain_drive_selection(file_row, &id);
+                                    let action = self.open_drive_row(file_row);
+                                    self.last_action = action;
+                                }
+                                (false, Some(mods)) if mods.ctrl => {
+                                    self.toggle_drive_selection(file_row, &id);
+                                    self.last_action = format!("select-drive-row:{row}");
+                                }
+                                (false, Some(mods)) if mods.shift => {
+                                    self.range_drive_selection(file_row);
+                                    self.last_action = format!("select-drive-row:{row}");
+                                }
+                                (false, _) => {
+                                    self.apply_plain_drive_selection(file_row, &id);
+                                    self.last_action = format!("select-drive-row:{row}");
+                                }
                             }
                         }
                         return;
@@ -4413,6 +4727,34 @@ impl AppInteractions {
         !(integration_owned || uploads_root) && row.can_admin
     }
 
+    /// The bar menu's options with rects, for ui_state (harness clicks).
+    fn drive_bar_options_json(&self) -> Value {
+        if self.drive_bar_menu.is_none() {
+            return Value::Null;
+        }
+        Value::from(
+            self.drive_bar_option_rects()
+                .into_iter()
+                .map(|(label, x, y, w, h)| {
+                    json!({"label": label, "x": x, "y": y, "width": w, "height": h})
+                })
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    /// The selection bar's actions — React's bar's primary actions (the
+    /// count is the label): Clear, Start session, Move, and Delete (the
+    /// delete carrying its own confirmation step). The bar opens as a
+    /// menu from the label band's tap — React's bar is always inline, the
+    /// shell's actions sit one tap deeper (the count stays the label;
+    /// documented deviation).
+    fn drive_bar_options(&self) -> Vec<&'static str> {
+        if self.drive_selected.is_empty() {
+            return Vec::new();
+        }
+        vec!["Clear", "Start session", "Move", "Delete"]
+    }
+
     /// The breadcrumb trail's crumb rows — React's header trail
     /// (getFileExplorerHeaderPath): the drive root label first, then each
     /// PARENT folder (the page's ancestors minus the current folder,
@@ -4641,6 +4983,10 @@ impl AppInteractions {
     /// the root, the page's own target name on a folder page, the file's
     /// name on the file page.
     fn drive_label(&self) -> String {
+        if !self.drive_selected.is_empty() {
+            // React's bar replaces the title row: the count is the label.
+            return format!("{} selected", self.drive_selected.len());
+        }
         if let Some(file) = &self.drive_file {
             return file.name.clone();
         }
@@ -5141,6 +5487,48 @@ impl AppInteractions {
         // state-only (no compiled list region), the same constraint the
         // sessions data layer documents. An empty page paints React's
         // empty-folder copy.
+        // Drive slice 6: the selection bar's menu — the card idiom at the
+        // label band's tap point; the confirm step re-renders it with
+        // Continue | Cancel.
+        if self.drive_bar_menu.is_some() {
+            let (bx, by, bw, bh) = self.drive_bar_menu_box();
+            nodes.push(SceneNode::Shadow {
+                x: bx,
+                y: by,
+                width: bw,
+                height: bh,
+                radius: 10.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: Z_OVERLAY + 45,
+            });
+            nodes.push(rounded(
+                bx,
+                by,
+                bw,
+                bh,
+                10.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_OVERLAY + 46,
+            ));
+            for (label, ox, oy, ow, _) in self.drive_bar_option_rects() {
+                nodes.push(text_node(
+                    &label,
+                    ox + 16.0,
+                    oy + 7.0,
+                    BUBBLE_FONT,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 47,
+                    Some(ow - 32.0),
+                ));
+            }
+        }
+
         // Drive slice 3: the share panel owns the region while it is
         // open — React's dialog as a sub-screen painting through the same
         // donors: the label weaves the dialog's title, the chrome rows
@@ -5641,7 +6029,24 @@ impl AppInteractions {
                             Z_OVERLAY + 42,
                         ));
                     }
-                    if let Some(status) = row.status {
+                    if self
+                        .drive_selected
+                        .iter()
+                        .any(|selected| selected == &row.id)
+                    {
+                        // The selection marker (the interim visual for
+                        // React's row highlight — the glyph register).
+                        nodes.push(SceneNode::Circle {
+                            cx: donors.dot_center.0,
+                            cy: row_y + donors.dot_center.1,
+                            radius: donors.dot_radius,
+                            fill_rgba: Rgba(59, 130, 246, 255),
+                            stroke_rgba: Rgba::TRANSPARENT,
+                            stroke_width: 0.0,
+                            stroke_align: StrokeAlign::Inside,
+                            z_index: Z_OVERLAY + 43,
+                        });
+                    } else if let Some(status) = row.status {
                         nodes.push(SceneNode::Circle {
                             cx: donors.dot_center.0,
                             cy: row_y + donors.dot_center.1,

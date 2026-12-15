@@ -5333,3 +5333,210 @@ fn a_non_pdf_file_s_open_dispatches_no_pdf_request() {
     assert_eq!(state(&mut d)["screen"], "drive-file");
     assert!(state(&mut d)["pdfRequest"].is_null());
 }
+
+// ── Drive slice 6: multi-select (React's selection semantics) ───────────────
+// React's useFileSelection: a plain click selects ONE (replacing the
+// selection), ctrl/meta-click toggles the row, shift-click selects the
+// range from the last-selected row, and the selection bar (the title row's
+// replacement) carries the count, Clear, Start session, Move, and Delete —
+// the delete carrying its own confirmation. The modifier-aware tap lane:
+// the glue passes the modifiers through the wasm surface (a modifier click
+// never participates in the double-tap detection).
+
+fn modifier_tap(ix: &mut AppInteractions, x: f64, y: f64, ctrl: bool, shift: bool) -> String {
+    ix.tap_with_modifiers_native(x, y, ctrl, shift)
+        .last_action()
+}
+
+#[test]
+fn plain_ctrl_and_shift_taps_follow_reacts_selection_rules() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x0, y0) = row_point(&d, 0); // Sites
+    let (x1, y1) = row_point(&d, 1); // Spec.pdf
+    let (x2, y2) = row_point(&d, 2); // Notes.docx
+    let (x4, y4) = row_point(&d, 4); // Bundle.zip
+
+    // The plain click selects ONE (replacing).
+    assert_eq!(
+        modifier_tap(&mut d, x0, y0, false, false),
+        "select-drive-row:0"
+    );
+    let s = state(&mut d);
+    let selected = s["driveSelectedIds"].as_array().unwrap();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0], "f-1");
+
+    // The ctrl-click toggles.
+    assert_eq!(
+        modifier_tap(&mut d, x1, y1, true, false),
+        "select-drive-row:1"
+    );
+    let s = state(&mut d);
+    let selected = s["driveSelectedIds"].as_array().unwrap();
+    assert_eq!(selected.len(), 2, "the ctrl-click toggled the row in");
+    // Toggling again removes it.
+    assert_eq!(
+        modifier_tap(&mut d, x1, y1, true, false),
+        "select-drive-row:1"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["driveSelectedIds"].as_array().unwrap().len(), 1);
+
+    // Re-anchor with a plain click (the anchor follows the last
+    // interacted row — the ctrl toggle moved it to row 1), then the
+    // shift-click selects the range 0..=2.
+    assert_eq!(
+        modifier_tap(&mut d, x0, y0, false, false),
+        "select-drive-row:0"
+    );
+    assert_eq!(
+        modifier_tap(&mut d, x2, y2, false, true),
+        "select-drive-row:2"
+    );
+    let s = state(&mut d);
+    let selected = s["driveSelectedIds"].as_array().unwrap();
+    assert_eq!(
+        selected.len(),
+        3,
+        "the range from the last-selected row (0..=2) selects"
+    );
+    // The shift-click further out extends the range.
+    assert_eq!(
+        modifier_tap(&mut d, x4, y4, false, true),
+        "select-drive-row:4"
+    );
+    let s = state(&mut d);
+    assert_eq!(s["driveSelectedIds"].as_array().unwrap().len(), 5);
+}
+
+#[test]
+fn the_selection_bar_opens_from_the_label_and_paints_the_count() {
+    // React's bar replaces the title row for ANY selection: the count
+    // ("N selected") is the label, and the bar's actions open from the
+    // label band's tap (the shell's menu idiom — React's inline bar's
+    // actions sit one tap deeper here; the documented deviation).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x0, y0) = row_point(&d, 0);
+    let (x1, y1) = row_point(&d, 1);
+    let _ = modifier_tap(&mut d, x0, y0, true, false);
+    let _ = modifier_tap(&mut d, x1, y1, true, false);
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveLabel"], "2 selected",
+        "the bar's count weaves the region label (React's bar replacing the title row)"
+    );
+    // The label band's tap opens the bar menu (the actions).
+    let outcome = d.tap(18.0, 324.0); // the label band's tap point
+    assert_eq!(outcome.last_action(), "drive-bar-open");
+    let s = state(&mut d);
+    let options = s["driveBar"].as_array().expect("the bar menu publishes");
+    let labels: Vec<String> = options
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(labels, vec!["Clear", "Start session", "Move", "Delete"]);
+    // The paint: the menu card + the selected rows' markers.
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for label in &labels {
+        assert!(
+            texts.iter().any(|t| t == label),
+            "the {label} option paints in the menu card: {texts:?}"
+        );
+    }
+    let markers: Vec<f64> = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "circle"
+                && n["z_index"].as_i64() == Some(9043)
+                && n["fill_rgba"][0].as_i64() == Some(59)
+                && n["fill_rgba"][1].as_i64() == Some(130)
+        })
+        .map(|n| n["cy"].as_f64().unwrap_or(0.0))
+        .collect();
+    assert_eq!(
+        markers.len(),
+        2,
+        "the two selected rows carry the blue markers: {markers:?}"
+    );
+}
+
+#[test]
+fn clear_empties_and_delete_confirms_then_fires_per_id() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x0, y0) = row_point(&d, 0);
+    let (x1, y1) = row_point(&d, 1);
+    let _ = modifier_tap(&mut d, x0, y0, true, false);
+    let _ = modifier_tap(&mut d, x1, y1, true, false);
+    let _ = d.tap(18.0, 324.0); // the bar menu opens
+    let options = state(&mut d)["driveBar"].as_array().unwrap().clone();
+
+    // Clear empties the selection (the bar leaves, the label returns).
+    let clear = options
+        .iter()
+        .find(|o| o["label"] == "Clear")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        clear["x"].as_f64().unwrap() + clear["width"].as_f64().unwrap() / 2.0,
+        clear["y"].as_f64().unwrap() + clear["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(outcome.last_action(), "drive-bar-clear");
+    let s = state(&mut d);
+    assert!(
+        s["driveSelectedIds"].as_array().unwrap().is_empty(),
+        "the selection cleared"
+    );
+    assert_eq!(s["driveLabel"], "Drive", "the region label returned");
+
+    // Re-select; the Delete carries React's confirmation step.
+    let _ = modifier_tap(&mut d, x0, y0, true, false);
+    let _ = modifier_tap(&mut d, x1, y1, true, false);
+    let _ = d.tap(18.0, 324.0);
+    let options = state(&mut d)["driveBar"].as_array().unwrap().clone();
+    let delete = options
+        .iter()
+        .find(|o| o["label"] == "Delete")
+        .unwrap()
+        .clone();
+    let _ = d.tap(
+        delete["x"].as_f64().unwrap() + delete["width"].as_f64().unwrap() / 2.0,
+        delete["y"].as_f64().unwrap() + delete["height"].as_f64().unwrap() / 2.0,
+    );
+    // The confirm step (React's ConfirmationDialog semantics): Continue | Cancel.
+    let confirm = state(&mut d)["driveBar"]
+        .as_array()
+        .expect("the confirm publishes")
+        .clone();
+    let labels: Vec<String> = confirm
+        .iter()
+        .map(|row| row["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(labels, vec!["Continue", "Cancel"]);
+    let continue_option = confirm
+        .iter()
+        .find(|o| o["label"] == "Continue")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        continue_option["x"].as_f64().unwrap() + continue_option["width"].as_f64().unwrap() / 2.0,
+        continue_option["y"].as_f64().unwrap() + continue_option["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-bar-delete:f-1,f-2",
+        "the confirmed delete's observable carries every selected id (React's per-id deletes)"
+    );
+}

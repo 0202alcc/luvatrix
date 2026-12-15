@@ -330,6 +330,8 @@ function wireCoreUse(interactions, presentComposed) {
     shareInvite: null,
     shareCopy: null,
     driveSearchDraft: null,
+    driveBarDelete: null,
+    driveBarSession: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -788,6 +790,33 @@ function wireCoreUse(interactions, presentComposed) {
                 void fetchDriveSearch(driveSearchDraft, generation, interactions, presentComposed);
             }, 300);
         }
+    }
+    // Drive slice 6: the selection bar's bulk actions — the confirmed
+    // delete dials the delete action per id (React's Promise.all rule),
+    // Start session creates with every selected id attached, and the
+    // picker opens carrying the selection (the state's own arm). The list
+    // refetches after the deletes.
+    if (
+      lastAction.startsWith("drive-bar-delete:") &&
+      lastAction !== seen.driveBarDelete
+    ) {
+      seen.driveBarDelete = lastAction;
+      void driveBarDelete(
+        lastAction.slice("drive-bar-delete:".length).split(","),
+        interactions,
+        presentComposed,
+      );
+    }
+    if (
+      lastAction.startsWith("drive-bar-session:") &&
+      lastAction !== seen.driveBarSession
+    ) {
+      seen.driveBarSession = lastAction;
+      void driveBarSession(
+        lastAction.slice("drive-bar-session:".length).split(","),
+        interactions,
+        presentComposed,
+      );
     }
     // A pending followup flushes the moment the turn ends.
     const live =
@@ -1416,6 +1445,64 @@ async function fetchDriveSearch(query, generation, interactions, presentComposed
     }
   } catch (error) {
     console.warn(`drive search failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Drive slice 6: the selection bar's bulk lanes ───────────────────────────
+// React's bar's deletes run per id (the same per-id rule its row menu
+// rides); Start session creates with the selection attached.
+
+/** The bulk delete: deleteFileAction per id, then the list refetches (the
+ * React bar's per-id deletes, the succeeded ids leaving the list). */
+async function driveBarDelete(fileIds, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.deleteFile) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    let deleted = 0;
+    for (const fileId of fileIds) {
+      try {
+        const result = await actions.deleteFile(fileId);
+        if (result?.success === true || (result?.deletedCount ?? 0) > 0) {
+          deleted += 1;
+        }
+      } catch {
+        // The per-id rule: one failure never abandons the rest.
+      }
+    }
+    stats().barDeletes = (stats().barDeletes ?? 0) + deleted;
+    refetchDriveDirectory(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`bulk delete failed: ${error}`);
+    stats().errors += 1;
+    refetchDriveDirectory(interactions, presentComposed);
+  }
+}
+
+/** The bulk Start session: createAssistantSession with every selected id
+ * attached (the Drive Start-session flow's multi shape). */
+async function driveBarSession(fileIds, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.createAssistantSession) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const envelope = await actions.createAssistantSession({ fileIds });
+    const id = envelope?.data?.id;
+    if (!id) {
+      stats().errors += 1;
+      return;
+    }
+    stats().barSessions = (stats().barSessions ?? 0) + 1;
+    interactions.bind_session(id);
+    await presentComposed();
+    await fetchAgentList(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`bulk session start failed: ${error}`);
     stats().errors += 1;
   }
 }

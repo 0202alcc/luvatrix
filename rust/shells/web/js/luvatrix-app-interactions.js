@@ -109,9 +109,17 @@ export function attachAppInteractions(env) {
   async function dispatchTap(event) {
     const rect = canvas.getBoundingClientRect();
     const { x, y } = framePointWith(rect, event.clientX, event.clientY);
+    const ctrl = event.ctrlKey || event.metaKey;
+    const shift = event.shiftKey;
     let outcome;
     const now = Date.now();
-    if (
+    if (ctrl || shift) {
+      // A modifier-holding click rides the modifier-aware lane; it never
+      // participates in the double-tap detection (React's modifiers are
+      // their own selection gestures).
+      lastTap = null;
+      outcome = interactions.tap_with_modifiers(x, y, ctrl, shift);
+    } else if (
       lastTap &&
       now - lastTap.t <= DOUBLE_TAP_WINDOW_MS &&
       Math.abs(lastTap.x - x) <= DOUBLE_TAP_SLOP_PX &&

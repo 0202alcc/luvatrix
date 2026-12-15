@@ -1489,3 +1489,54 @@ def test_app_interactions_glue_carries_the_double_tap_lane():
     assert re.search(
         r"Date\.now\(\)", glue
     ), "the detection times the taps"
+
+
+def test_app_interactions_glue_carries_the_modifier_tap_lane():
+    """Drive slice 6: the glue passes the click's modifiers through the
+    wasm surface's modifier-aware tap (ctrl/meta toggle, shift range) — a
+    modifier click never participates in the double-tap detection (grep
+    gate over the shipped source; the behavioral contracts live in the
+    wasm state's rust tests)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"tap_with_modifiers", glue
+    ), "the glue knows the modifier-aware tap"
+    assert re.search(
+        r"interactions\.tap_with_modifiers\(", glue
+    ), "a modifier-holding click dials the modifier surface"
+    assert re.search(
+        r"ctrlKey|metaKey", glue
+    ), "the ctrl/meta modifiers read off the event"
+    assert re.search(
+        r"shiftKey", glue
+    ), "the shift modifier reads off the event"
+
+
+def test_data_bridge_carries_the_bulk_selection_lanes():
+    """Drive slice 6: the selection bar's bulk actions ride the invoker —
+    the confirmed delete dials deleteFileAction per id (React's per-id
+    deletes), Start session creates the session with every selected id
+    attached, and Move opens the picker carrying the selection (grep gate
+    over the shipped source; the behavioral contracts live in the wasm
+    state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"drive-bar-delete:[\s\S]{0,300}?driveBarDelete\(", bridge
+    ), "the confirmed delete's branch drives the bulk lane"
+    assert re.search(
+        r"async function driveBarDelete[\s\S]{0,400}?deleteFile\(", bridge
+    ), "the bulk lane dials the delete action per id"
+    assert re.search(
+        r"drive-bar-session:[\s\S]{0,300}?driveBarSession\(", bridge
+    ), "the Start session branch drives the session lane"
+    assert re.search(
+        r"async function driveBarSession[\s\S]{0,400}?createAssistantSession\(",
+        bridge,
+    ), "the session lane creates with the files attached"
+    assert re.search(
+        r"fileIds:\s*selectedIds|fileIds:\s*ids|fileIds:\s*\[", bridge
+    ), "the selection rides the create payload"
