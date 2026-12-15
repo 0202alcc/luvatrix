@@ -482,8 +482,7 @@ export function attachAppInteractions(env) {
         state.focus === "row-rename" ||
         state.focus === "pdf-edit" ||
         state.searchPage?.barOpen ||
-        state.searchPage?.rename
-        )
+        state.searchPage?.rename)
     ) {
       interactions.toggle_caret();
       publish();

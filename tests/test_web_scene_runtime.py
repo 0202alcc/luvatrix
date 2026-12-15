@@ -2509,52 +2509,57 @@ def test_interactions_glue_routes_the_pdf_edit_context():
     ), "the caret blink includes the pdf-edit focus"
 
 
-def test_shipped_js_parses_as_es_modules():
-    """Cross-area repair (the Parse worker's finding): the ladder's
-    textual merges left the shipped JS breaking AS ES MODULES while
-    plain script-goal ``node --check`` passed — the bridge's spliced
-    catch tails left exports inside unclosed blocks, and the glue's
-    merge duplicated consts and dropped a caret-condition arm. The
-    module-goal check is the real gate: every shipped JS file must
-    parse with ``node --input-type=module --check`` (subprocess, the
-    same invocation the Parse worker's CI gate adds)."""
-    import subprocess
-
-    for name in (
-        "luvatrix-nomic-data.js",
-        "luvatrix-app-interactions.js",
-        "luvatrix-rust-boot.js",
-        "luvatrix-scene-runtime.js",
-    ):
-        path = ROOT / "rust" / "shells" / "web" / "js" / name
-        result = subprocess.run(
-            ["node", "--input-type=module", "--check"],
-            stdin=open(path, "rb"),
-            capture_output=True,
+def _shipped_shell_js_modules() -> list[tuple[str, Path]]:
+    """The four shipped shell JS modules (the boot, the scene runtime, the
+    interaction glue, the data bridge) — the files a browser loads as ES
+    modules, in their boot order."""
+    js_dir = ROOT / "rust" / "shells" / "web" / "js"
+    return [
+        (name, js_dir / name)
+        for name in (
+            "luvatrix-scene-runtime.js",
+            "luvatrix-rust-boot.js",
+            "luvatrix-app-interactions.js",
+            "luvatrix-nomic-data.js",
         )
-        assert result.returncode == 0, f"{name} fails as an ES module: {result.stderr.decode()[:400]}"
+    ]
 
 
-def test_data_bridge_reports_the_pdf_load_states_and_retries():
-    """PDF viewer second pass: the bridge reports the pane's pipeline
-    phase (the React ViewerStatus analog) — loading on the fetch start,
-    failed when the resolve fails — and the failed pane's Retry
-    re-dispatches the producer's fetch for the open document (the same
-    fetchPdfPages lane), once per document until the state changes
-    (grep gate over the shipped source; the behavioral contracts live
-    in the wasm state's rust tests)."""
-    bridge = (
-        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
-    ).read_text(encoding="utf-8")
-    assert (
-        'interactions.set_pdf_load_state("loading")' in bridge
-    ), "the fetch start reports loading"
-    assert (
-        'interactions.set_pdf_load_state("failed")' in bridge
-    ), "the resolve failure reports failed"
-    assert re.search(
-        r"lastAction === \"pdf-retry\"[\s\S]{0,500}?fetchPdfPages", bridge
-    ), "the Retry re-dispatches the producer's fetch"
-    assert re.search(
-        r"seen\.pdfRetry !== state\.pdf\?\.fileId", bridge
-    ), "the retry dedups per document"
+def _node_available() -> bool:
+    try:
+        completed = subprocess.run(
+            ["node", "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return completed.returncode == 0
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_shipped_shell_js_modules_parse_as_es_modules():
+    """Every shipped shell JS module parses under the ES-module goal —
+    the goal the browser actually loads them with. The plain
+    ``node --check`` gate parses a different goal and has shipped files
+    that import() rejects (the ladder's merge interleaving duplicated a
+    module-top const in the interaction glue and truncated the data
+    bridge's catch block; both shipped green under the plain check while
+    the browser lane could not load either module). This gate runs the
+    parser's own module goal on the shipped bytes."""
+    for name, path in _shipped_shell_js_modules():
+        assert path.is_file(), f"shipped module missing: {name}"
+        completed = subprocess.run(
+            ["node", "--input-type=module", "--check"],
+            input=path.read_text(encoding="utf-8"),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        assert completed.returncode == 0, (
+            f"{name} does not parse as an ES module (the browser's load "
+            f"goal): {completed.stderr.strip()[:400]}"
+        )

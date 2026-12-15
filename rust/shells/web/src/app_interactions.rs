@@ -893,6 +893,21 @@ struct PdfEdit {
     draft: String,
 }
 
+/// A control's centered Phosphor icon as an image node (the icon-asset
+/// lane's convention: the 16px box; an unregistered asset drops from the
+/// wire and the surface stays alive).
+fn icon_node(id: &str, rect: (f64, f64, f64, f64), z: i64) -> SceneNode {
+    let (rx, ry, rw, rh) = rect;
+    SceneNode::Image {
+        image_id: id.to_string(),
+        x: rx + (rw - 16.0) / 2.0,
+        y: ry + (rh - 16.0) / 2.0,
+        width: 16.0,
+        height: 16.0,
+        z_index: z,
+    }
+}
+
 /// The failed state's Retry hit-test: the same rect the paint emits (the
 /// failure card's centered Retry button).
 fn pdf_failed_retry(x: f64, y: f64, layout: &PdfLayout) -> bool {
@@ -11990,19 +12005,12 @@ impl AppInteractions {
                         .max()
                         .is_some_and(|last| current < last),
                 };
-                let step_color = |enabled| if enabled { COLOR_TEXT } else { COLOR_MUTED };
-                // The back caret.
-                let (bx, by, bw, bh) = layout.prev;
-                nodes.push(centered_text(
-                    "<",
-                    bx,
-                    by,
-                    bw,
-                    bh,
-                    14.0,
-                    step_color(can_step_back),
-                    Z_OVERLAY + 4,
-                ));
+                // The back caret: the real Phosphor icon (the
+                // icon-asset lane). The React ghost's disabled dim is
+                // not expressible for an asset-fixed ink — the
+                // disabled state's cue is the tap's no-op gate
+                // (documented deviation).
+                nodes.push(icon_node("icon-caret-left", layout.prev, Z_OVERLAY + 4));
                 // The readout: the number, then the muted "/ N" beside
                 // it — each in its measured box so the composite's
                 // geometry (and the hit-testing) read true. While the
@@ -12054,24 +12062,13 @@ impl AppInteractions {
                         Z_OVERLAY + 4,
                     ));
                 }
-                // The forward caret.
-                let (bx, by, bw, bh) = layout.next;
-                nodes.push(centered_text(
-                    ">",
-                    bx,
-                    by,
-                    bw,
-                    bh,
-                    14.0,
-                    step_color(can_step_forward),
-                    Z_OVERLAY + 4,
-                ));
+                // The forward caret: the real Phosphor icon.
+                nodes.push(icon_node("icon-caret-right", layout.next, Z_OVERLAY + 4));
+                let _ = can_step_forward;
             }
             // The download affordance (the React header's download
-            // action): a labeled outline control — DEVIATION (the icon
-            // gap, documented + reported): React paints a download
-            // icon; the interim is the labeled outline button (the
-            // React outline-sm precedent).
+            // action): the icon button — the icon-asset lane carries
+            // icon-download-simple (React's DownloadSimpleIcon).
             {
                 let (bx, by, bw, bh) = layout.download;
                 nodes.push(rounded(
@@ -12085,14 +12082,9 @@ impl AppInteractions {
                     1.0,
                     Z_OVERLAY + 3,
                 ));
-                nodes.push(centered_text(
-                    "Download",
-                    bx,
-                    by,
-                    bw,
-                    bh,
-                    13.0,
-                    COLOR_TEXT,
+                nodes.push(icon_node(
+                    "icon-download-simple",
+                    layout.download,
                     Z_OVERLAY + 4,
                 ));
             }
@@ -12123,10 +12115,24 @@ impl AppInteractions {
             // (Lane A's deliverable) and the close affordance (the
             // React tab strip's X, mapped to the shell's labeled
             // control).
-            for (rect, label) in [
-                (layout.link, PDF_OPEN_VIEWER_LABEL),
-                (layout.close, PDF_CLOSE_LABEL),
-            ] {
+            // The close: the X icon button (the React tab strip's X,
+            // the icon-asset lane's icon-x).
+            {
+                let (bx, by, bw, bh) = layout.close;
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    8.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 3,
+                ));
+                nodes.push(icon_node("icon-x", layout.close, Z_OVERLAY + 4));
+            }
+            for (rect, label) in [(layout.link, PDF_OPEN_VIEWER_LABEL)] {
                 let (bx, by, bw, bh) = rect;
                 nodes.push(rounded(
                     bx,
@@ -12294,16 +12300,12 @@ impl AppInteractions {
                 let can_in = zoom < PDF_ZOOM_MAX;
                 let zoom_color = |enabled| if enabled { COLOR_TEXT } else { COLOR_MUTED };
                 let (ox, oy, ow, oh) = layout.zoom_out;
-                nodes.push(centered_text(
-                    "−",
-                    ox,
-                    oy,
-                    ow,
-                    oh,
-                    14.0,
-                    zoom_color(can_out),
+                nodes.push(icon_node(
+                    "icon-minus",
+                    layout.zoom_out,
                     Z_OVERLAY + 9,
                 ));
+                let _ = can_out;
                 let percent = if self
                     .pdf_edit
                     .as_ref()
@@ -12353,30 +12355,21 @@ impl AppInteractions {
                     });
                 }
                 let (ix_, iy, iw_, ih_) = layout.zoom_in;
-                nodes.push(centered_text(
-                    "+",
-                    ix_,
-                    iy,
-                    iw_,
-                    ih_,
-                    14.0,
-                    zoom_color(can_in),
+                nodes.push(icon_node(
+                    "icon-plus",
+                    layout.zoom_in,
                     Z_OVERLAY + 9,
                 ));
+                let _ = can_in;
                 // The presets trigger (the React dropdown's caret-up, a
                 // size-5 ghost right of the readout). DEVIATION (the
                 // icon gap, documented + reported): CaretUpIcon is a
                 // Phosphor glyph the capture lacks — the interim paints
                 // the text stand-in with the exact open behavior.
                 let (tx, ty, tw, th) = layout.zoom_trigger;
-                nodes.push(centered_text(
-                    "▲",
-                    tx,
-                    ty,
-                    tw,
-                    th,
-                    10.0,
-                    COLOR_MUTED,
+                nodes.push(icon_node(
+                    "icon-caret-up",
+                    layout.zoom_trigger,
                     Z_OVERLAY + 9,
                 ));
                 // The open menu: the React dropdown's rows (the fit

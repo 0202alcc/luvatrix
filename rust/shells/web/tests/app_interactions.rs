@@ -15751,3 +15751,111 @@ fn the_loading_state_paints_the_react_loading_label() {
         "the ready pane carries no loading label"
     );
 }
+
+// ── PDF viewer second pass: the real icons (the icon-asset lane) ────────────
+// The icon-asset lane's pipeline (overlay_image_ids + the boot's
+// runtime/icons fetch + the wire prep) carries React's Phosphor glyphs
+// as image nodes. The pane's interim text stand-ins adopt the available
+// ones; the two icons the set lacks (SidebarSimple for the thumbnails
+// toggle, CornersOut/CornersIn for fullscreen) stay interim and are
+// reported.
+
+#[test]
+fn the_pane_s_controls_paint_the_real_phosphor_icons() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let icon = |id: &str| {
+        nodes
+            .iter()
+            .find(|n| n["type"] == "image" && n["image_id"] == id)
+            .cloned()
+    };
+    // The nav's carets, the zoom's minus/plus and caret-up trigger, the
+    // download, and the close: every available icon paints as an image
+    // node at its control's center.
+    for id in [
+        "icon-caret-left",
+        "icon-caret-right",
+        "icon-minus",
+        "icon-plus",
+        "icon-caret-up",
+        "icon-download-simple",
+        "icon-x",
+    ] {
+        let node = icon(id).unwrap_or_else(|| panic!("{id} paints as an image node"));
+        assert_eq!(
+            node["width"].as_f64().unwrap(),
+            16.0,
+            "{id} paints at the 16px icon size"
+        );
+    }
+    // The caret glyphs' text stand-ins are gone.
+    for stale in ["<", ">", "−", "+", "▲"] {
+        assert!(
+            !nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == stale),
+            "the {stale} stand-in yielded to the real icon"
+        );
+    }
+    // The close: the X icon replaces the labeled button (the React tab
+    // strip's X).
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Close"),
+        "the labeled Close yielded to the X icon"
+    );
+    // The two missing icons stay interim (the reported gap), still
+    // functional.
+    assert!(icon("icon-caret-left").is_some());
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "▤"),
+        "the thumbnails toggle stays interim (SidebarSimple is not in the set)"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "⛶"),
+        "the fullscreen affordance stays interim (CornersOut is not in the set)"
+    );
+}
+
+#[test]
+fn the_icons_taps_still_route_their_controls() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // The nav's forward caret (an image node now) still pages.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let caret = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-caret-right")
+        .expect("the caret icon paints")
+        .clone();
+    let cx = caret["x"].as_f64().unwrap() + caret["width"].as_f64().unwrap() / 2.0;
+    let cy = caret["y"].as_f64().unwrap() + caret["height"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the icon's tap pages");
+    assert_eq!(outcome.last_action(), "pdf-page:2");
+    // The close (an X icon now) still closes.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let x_icon = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-x")
+        .expect("the X icon paints")
+        .clone();
+    let cx = x_icon["x"].as_f64().unwrap() + x_icon["width"].as_f64().unwrap() / 2.0;
+    let cy = x_icon["y"].as_f64().unwrap() + x_icon["height"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the X's tap closes");
+    assert_eq!(state(&mut d)["pdf"]["open"], false);
+}
