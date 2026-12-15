@@ -2540,6 +2540,40 @@ def _node_available() -> bool:
 
 
 @pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_interaction_glue_focus_branches_own_their_bodies():
+    """The seam gate (the Parse worker's wound class, v2's canonical
+    gate adapted to this branch): every focus branch in the interaction
+    glue owns its own body — a branch's lines never drift into the next
+    branch's tail. On this branch the ladder's interleaving stranded the
+    search-dialog branch's body inside the pdf-edit branch's tail (the
+    branch shipped with an empty body while its lines ran against the
+    pdf edit's freshly selected draft). The gate pins the branch
+    structure: the search-dialog branch carries its input lines, and the
+    searchDialog/query read appears exactly once — inside it."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert glue.count("state.searchDialog?.query") == 1, (
+        "the search-dialog input read appears exactly once"
+    )
+    assert re.search(
+        r'focus === "search-dialog"\)[\s\S]{0,220}?input\.focus[\s\S]{0,120}?'
+        r"input\.value = state\.searchDialog\?\.query",
+        glue,
+    ), "the search-dialog branch owns its body (focus + the dialog's query seed)"
+    # The edit-context branches each seed and select their OWN published
+    # draft — a later branch's seed never rides inside an earlier one.
+    for field, key in (
+        ("pdf-edit", "state.pdfEdit?.draft"),
+    ):
+        assert glue.count(key) == 1, f"the {field} seed appears exactly once"
+        assert re.search(
+            rf'focus === "{field}"\)[\s\S]{{0,420}}?input\.select\(\)',
+            glue,
+        ), f"the {field} branch owns its seed-and-select body"
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
 def test_shipped_shell_js_modules_parse_as_es_modules():
     """Every shipped shell JS module parses under the ES-module goal —
     the goal the browser actually loads them with. The plain
