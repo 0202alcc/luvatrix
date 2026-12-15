@@ -1945,6 +1945,28 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
           });
           stats().projectCreatesOk = (stats().projectCreatesOk ?? 0) + 1;
           const newId = created?.id;
+          // Projects second pass: React's wizard second step — the
+          // carried files MOVE into the created project's root folder
+          // (the wizard's own move classification rode the bar's gate:
+          // every carried id qualified). A failed step degrades to
+          // React's filesFailed path: the project IS created and the
+          // redirect still happens.
+          const carriedFiles = Array.isArray(state.projectCreateFiles)
+            ? state.projectCreateFiles.filter(
+                (id) => typeof id === "string" && id.length > 0,
+              )
+            : [];
+          if (newId && carriedFiles.length > 0) {
+            const moved = await createProjectFilesStep(
+              newId,
+              carriedFiles,
+              actions,
+            );
+            if (!moved) {
+              stats().projectCreateFilesFailed =
+                (stats().projectCreateFilesFailed ?? 0) + 1;
+            }
+          }
           if (newId) {
             await fetchProjects(interactions, presentComposed);
             if (interactions.open_project_detail(newId)) {
@@ -2372,6 +2394,22 @@ export async function attachNomicData({
       stats().errors += 1;
     }
   })();
+  // Projects second pass: the viewer's user id (React's auth context's
+  // userId — the Create-project-from-files gate's owner comparisons read
+  // it). A null read keeps the gates fail-closed.
+  (async () => {
+    const actions = await loadServerActions();
+    if (!actions?.getViewerId) return;
+    try {
+      const id = await actions.getViewerId();
+      if (id && interactions.set_viewer_id(String(id))) {
+        presentComposed();
+      }
+    } catch (error) {
+      console.warn(`viewer id failed: ${error}`);
+      stats().errors += 1;
+    }
+  })();
   await fetchGreeting(interactions, presentComposed);
   await fetchPersonalUploadsFolderId(interactions);
   await fetchWritableProjects(interactions);
@@ -2790,6 +2828,36 @@ async function driveCreateFolder(parentId, name, interactions, presentComposed) 
 function refetchMoveDirectory(interactions, presentComposed) {
   if (!lastMoveFetch) return;
   void fetchMoveDirectory(lastMoveFetch, interactions, presentComposed);
+}
+
+/** Projects second pass: the create wizard's second step — the carried
+ * files MOVE into the new project's root folder. ensureProjectRootFolder
+ * resolves (or creates) the folder first; moveFiles carries the whole
+ * batch (the same actions React's handleSubmit calls, in the same
+ * order). Returns whether every step landed — a failure leaves the
+ * caller on React's filesFailed path (the project is created, the
+ * redirect still happens). */
+async function createProjectFilesStep(projectId, fileIds, actions) {
+  if (!actions?.ensureProjectRootFolder || !actions?.moveFiles) {
+    return false;
+  }
+  try {
+    const ensured = await actions.ensureProjectRootFolder(projectId);
+    const folderId = ensured?.folderId;
+    if (!folderId) {
+      return false;
+    }
+    const moved = await actions.moveFiles(fileIds, folderId);
+    if (moved?.success === false) {
+      return false;
+    }
+    stats().projectCreateFilesMoved =
+      (stats().projectCreateFilesMoved ?? 0) + fileIds.length;
+    return true;
+  } catch (error) {
+    console.warn(`create-project files move failed: ${error}`);
+    return false;
+  }
 }
 
 /** The Move-here commit: moveFiles with the item and the destination

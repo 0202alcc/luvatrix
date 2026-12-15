@@ -2,11 +2,21 @@
 //! scene-v0 documents (the mapped desktop base + the shell's state) for the
 //! wasm lane's proof renders. Run from the repo root:
 //! `RUSTUP_TOOLCHAIN=1.95 cargo run -p luvatrix-web --example render_projects_surfaces -- <out-dir>`
+//!
+//! Native-only: the composer drives the native test surface's methods
+//! (`*_native`, which the wasm target does not export), so the wasm32
+//! build compiles the example as an empty binary (the same rule the
+//! native test file carries).
 
-use luvatrix_web::app_interactions::AppInteractions;
+#[cfg(target_arch = "wasm32")]
+fn main() {}
 
-fn mapped_desktop_base() -> String {
-    r#"{
+#[cfg(not(target_arch = "wasm32"))]
+mod native {
+    use luvatrix_web::app_interactions::AppInteractions;
+
+    fn mapped_desktop_base() -> String {
+        r#"{
       "version": 0,
       "frame": {
         "revision": 1,
@@ -36,11 +46,11 @@ fn mapped_desktop_base() -> String {
         ]
       }
     }"#
-    .to_string()
-}
+        .to_string()
+    }
 
-fn projects_page_data() -> String {
-    r#"[
+    fn projects_page_data() -> String {
+        r#"[
         {"id": "p-1", "name": "Reservoir retrofit",
          "description": "Dam retrofit scope documents",
          "projectNumber": "1042",
@@ -61,13 +71,13 @@ fn projects_page_data() -> String {
          "integration": "autodesk",
          "members": []}
     ]"#
-    .to_string()
-}
+        .to_string()
+    }
 
-const NOW_MS: f64 = 1_797_218_400_000.0;
+    const NOW_MS: f64 = 1_797_218_400_000.0;
 
-fn project_detail_data() -> String {
-    r#"{
+    fn project_detail_data() -> String {
+        r#"{
         "allSessions": [
             {"id": "s-1", "title": "Dam instrument readings",
              "createdAt": "2026-12-12T10:00:00.000Z",
@@ -85,80 +95,91 @@ fn project_detail_data() -> String {
              "user": {"id": "u-1", "name": "Alec", "email": "alec@nomic.ai", "image": null}}
         ]
     }"#
-    .to_string()
+        .to_string()
+    }
+
+    fn menu_tap(ix: &mut AppInteractions, control: &str, label: &str) {
+        ix.tap(331.5, 26.0);
+        let state: serde_json::Value =
+            serde_json::from_str(&ix.ui_state_json()).expect("ui state parses");
+        let options = state["menuOptions"]
+            .as_array()
+            .expect("menu options")
+            .clone();
+        let option = options
+            .iter()
+            .find(|o| o["label"] == label)
+            .unwrap_or_else(|| panic!("the {label} option exists in the {control} menu"))
+            .clone();
+        let x = option["x"].as_f64().unwrap() + option["width"].as_f64().unwrap() / 2.0;
+        let y = option["y"].as_f64().unwrap() + option["height"].as_f64().unwrap() / 2.0;
+        ix.tap(x, y);
+    }
+
+    fn register_font(ix: &mut AppInteractions) {
+        let bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../assets/fonts/Phosphor.ttf"
+        ))
+        .expect("repo test font readable");
+        ix.set_font_bytes("Switzer-Regular.ttf".to_string(), bytes)
+            .expect("font registers");
+    }
+
+    pub fn run() {
+        let out_dir = std::env::args()
+            .nth(1)
+            .unwrap_or_else(|| "/tmp/projects-proof".to_string());
+        std::fs::create_dir_all(&out_dir).expect("out dir");
+        let base = mapped_desktop_base();
+
+        // 1. The projects LIST with the search input + the filters trigger.
+        let mut d = AppInteractions::new_native("desktop").expect("desktop frame builds");
+        register_font(&mut d);
+        d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+            .expect("adopt");
+        menu_tap(&mut d, "home-pill", "Projects");
+        let composed = d.compose_native(&base).expect("compose");
+        std::fs::write(format!("{out_dir}/projects-list.json"), composed).expect("write");
+
+        // 2. The filters drawer open (React's ProjectsFilterDrawer).
+        let mut d = AppInteractions::new_native("desktop").expect("desktop frame builds");
+        register_font(&mut d);
+        d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+            .expect("adopt");
+        menu_tap(&mut d, "home-pill", "Projects");
+        d.tap(672.0 + 52.0, 64.0 + 18.0);
+        d.tap(432.0 + 164.0, 198.0 + 18.0);
+        let composed = d.compose_native(&base).expect("compose");
+        std::fs::write(format!("{out_dir}/projects-filters.json"), composed).expect("write");
+
+        // 3. The project detail (the Overview's activity feed through the rows).
+        let mut d = AppInteractions::new_native("desktop").expect("desktop frame builds");
+        register_font(&mut d);
+        d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+            .expect("adopt");
+        menu_tap(&mut d, "home-pill", "Projects");
+        let rect = d.control_rect("past-rows".to_string()).expect("rows rect");
+        d.tap(rect[0] + 40.0, rect[1] + 10.0);
+        d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+            .expect("adopt");
+        let composed = d.compose_native(&base).expect("compose");
+        std::fs::write(format!("{out_dir}/project-detail.json"), composed).expect("write");
+
+        // 4. The hero (the empty state).
+        let mut d = AppInteractions::new_native("desktop").expect("desktop frame builds");
+        register_font(&mut d);
+        d.apply_projects_page_data_native("[]", NOW_MS)
+            .expect("empty scan");
+        menu_tap(&mut d, "home-pill", "Projects");
+        let composed = d.compose_native(&base).expect("compose");
+        std::fs::write(format!("{out_dir}/projects-hero.json"), composed).expect("write");
+
+        println!("composed scenes written to {out_dir}");
+    }
 }
 
-fn menu_tap(ix: &mut AppInteractions, control: &str, label: &str) {
-    ix.tap(331.5, 26.0);
-    let state: serde_json::Value =
-        serde_json::from_str(&ix.ui_state_json()).expect("ui state parses");
-    let options = state["menuOptions"].as_array().expect("menu options").clone();
-    let option = options
-        .iter()
-        .find(|o| o["label"] == label)
-        .unwrap_or_else(|| panic!("the {label} option exists in the {control} menu"))
-        .clone();
-    let x = option["x"].as_f64().unwrap() + option["width"].as_f64().unwrap() / 2.0;
-    let y = option["y"].as_f64().unwrap() + option["height"].as_f64().unwrap() / 2.0;
-    ix.tap(x, y);
-}
-
-fn register_font(ix: &mut AppInteractions) {
-    let bytes = std::fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../assets/fonts/Phosphor.ttf"
-    ))
-    .expect("repo test font readable");
-    ix.set_font_bytes("Switzer-Regular.ttf".to_string(), bytes)
-        .expect("font registers");
-}
-
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
-    let out_dir = std::env::args().nth(1).unwrap_or_else(|| "/tmp/projects-proof".to_string());
-    std::fs::create_dir_all(&out_dir).expect("out dir");
-    let base = mapped_desktop_base();
-
-    // 1. The projects LIST with the search input + the filters trigger.
-    let mut d = AppInteractions::new_native("desktop").expect("desktop frame builds");
-    register_font(&mut d);
-    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
-        .expect("adopt");
-    menu_tap(&mut d, "home-pill", "Projects");
-    let composed = d.compose_native(&base).expect("compose");
-    std::fs::write(format!("{out_dir}/projects-list.json"), composed).expect("write");
-
-    // 2. The filters drawer open (React's ProjectsFilterDrawer).
-    let mut d = AppInteractions::new_native("desktop").expect("desktop frame builds");
-    register_font(&mut d);
-    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
-        .expect("adopt");
-    menu_tap(&mut d, "home-pill", "Projects");
-    d.tap(672.0 + 52.0, 64.0 + 18.0);
-    d.tap(432.0 + 164.0, 198.0 + 18.0);
-    let composed = d.compose_native(&base).expect("compose");
-    std::fs::write(format!("{out_dir}/projects-filters.json"), composed).expect("write");
-
-    // 3. The project detail (the Overview's activity feed through the rows).
-    let mut d = AppInteractions::new_native("desktop").expect("desktop frame builds");
-    register_font(&mut d);
-    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
-        .expect("adopt");
-    menu_tap(&mut d, "home-pill", "Projects");
-    let rect = d.control_rect("past-rows".to_string()).expect("rows rect");
-    d.tap(rect[0] + 40.0, rect[1] + 10.0);
-    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
-        .expect("adopt");
-    let composed = d.compose_native(&base).expect("compose");
-    std::fs::write(format!("{out_dir}/project-detail.json"), composed).expect("write");
-
-    // 4. The hero (the empty state).
-    let mut d = AppInteractions::new_native("desktop").expect("desktop frame builds");
-    register_font(&mut d);
-    d.apply_projects_page_data_native("[]", NOW_MS)
-        .expect("empty scan");
-    menu_tap(&mut d, "home-pill", "Projects");
-    let composed = d.compose_native(&base).expect("compose");
-    std::fs::write(format!("{out_dir}/projects-hero.json"), composed).expect("write");
-
-    println!("composed scenes written to {out_dir}");
+    native::run();
 }

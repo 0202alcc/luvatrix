@@ -2047,6 +2047,60 @@ def test_data_bridge_redirects_the_created_project_to_its_detail():
     ), "the opened detail fetches its sessions"
 
 
+def test_data_bridge_carries_the_viewer_id_adoption():
+    """Projects second pass: the attach lane adopts the viewer's user id
+    through the invoker's getViewerId (React's auth context's userId —
+    the Create-project-from-files gate's owner comparisons read it);
+    soft-degrading when the invoker lacks it (grep gate over the shipped
+    source; the fail-closed contract lives in the wasm state's rust
+    tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "getViewerId" in bridge
+    ), "the attach lane dials the invoker's viewer read"
+    assert (
+        "set_viewer_id" in bridge
+    ), "the adopted id feeds the wasm state"
+    assert re.search(
+        r"if\s*\(!actions\?\.getViewerId\b", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+
+
+def test_data_bridge_moves_the_carried_files_into_the_created_project():
+    """Projects second pass: React's wizard second step — the carried
+    files (projectCreateFiles) MOVE into the created project's root
+    folder through the createProjectFilesStep helper:
+    ensureProjectRootFolder resolves (or creates) the folder, then
+    moveFiles carries the batch; a failed step degrades to React's
+    filesFailed path (the project is created, the redirect still
+    happens) (grep gate over the shipped source; the gate/activation
+    contracts live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "projectCreateFiles" in bridge
+    ), "the carried ids are the lane's input"
+    assert re.search(
+        r"createProject\(\{[\s\S]{0,900}?createProjectFilesStep\(", bridge
+    ), "the create lane runs the files step right after the create"
+    assert re.search(
+        r"createProjectFilesStep\([\s\S]{0,400}?open_project_detail", bridge
+    ), "the redirect still follows the files step (React's filesFailed path)"
+    assert re.search(
+        r"async function createProjectFilesStep[\s\S]{0,300}?ensureProjectRootFolder\(",
+        bridge,
+    ), "the root folder resolves (or is created) before the move"
+    assert re.search(
+        r"ensureProjectRootFolder\([\s\S]{0,200}?moveFiles\(", bridge
+    ), "the move rides the resolved folder"
+    assert re.search(
+        r"projectCreateFilesFailed", bridge
+    ), "the failed step counts (the lane never silently drops it)"
+
+
 # ── Global-search parity: the /search results page's bridge gates ───────────
 # React's /search page (nomic-ai/drive-next) is the spec: the results page
 # reads GET /api/files/search at React's own page size (20), the typeahead

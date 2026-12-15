@@ -15922,3 +15922,412 @@ fn the_drive_open_leaves_the_projects_screens() {
         "the selection drops with it"
     );
 }
+
+// ── Projects second pass: Create project from files (React's selection bar) ─
+// React's FileSelectionBar offers "Create project from files" when every
+// selected row would MOVE into the new project (the wizard's own
+// classification): an upload-service file the viewer owns
+// (willMoveIntoProject) that the viewer may manage (the move capability's
+// ADMIN clause), never a session file, never the personal uploads root,
+// never a linked/integration row. Selecting it routes to the create
+// wizard with the selection carried (fileIds=); the shell opens its
+// create capture with the ids carried — the commit lane creates the
+// project and moves the files into its root folder (the wizard's
+// handleSubmit's move step), then opens the created project's detail.
+
+/// The drive ROOT page shape the gate's fixtures ride: the personal
+/// uploads folder is a row here (the folder React excludes by id), beside
+/// owned uploads and the blocked controls (another owner's upload, an
+/// integration row, a non-admin row, a session file).
+fn create_project_drive_page() -> String {
+    r#"{
+        "target": {
+            "id": "drive-root", "name": "Drive", "kind": "directory",
+            "mimeType": "application/vnd.nomic-drive.integration-folder",
+            "path": "/", "parentId": null,
+            "capabilities": {"write": true, "admin": true}
+        },
+        "entries": [
+            {"id": "up-root", "name": "My Uploads", "kind": "directory",
+             "mimeType": "application/x-directory",
+             "contentUpdatedAt": "2026-12-10T10:00:00.000Z",
+             "path": "/My Uploads", "parentId": null,
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "int-up", "service": "upload"}},
+            {"id": "u-1", "name": "Spec.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 48213,
+             "contentUpdatedAt": "2026-12-13T09:30:00.000Z",
+             "path": "/My Uploads/Spec.pdf", "parentId": "up-root",
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "int-up", "service": "upload"},
+             "source": {"url": null, "ownerId": "viewer-1",
+                        "uploader": {"id": "viewer-1", "name": "Alec",
+                                     "email": "alec@nomic.ai", "image": null}}},
+            {"id": "u-2", "name": "Notes.docx", "kind": "file",
+             "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+             "size": 1024,
+             "contentUpdatedAt": "2026-12-12T08:00:00.000Z",
+             "path": "/My Uploads/Notes.docx", "parentId": "up-root",
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "int-up", "service": "upload"},
+             "source": {"url": null, "ownerId": "viewer-1",
+                        "uploader": {"id": "viewer-1", "name": "Alec",
+                                     "email": "alec@nomic.ai", "image": null}}},
+            {"id": "u-3", "name": "Theirs.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 482,
+             "contentUpdatedAt": "2026-12-11T09:30:00.000Z",
+             "path": "/My Uploads/Theirs.pdf", "parentId": "up-root",
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "int-up", "service": "upload"},
+             "source": {"url": null, "ownerId": "someone-else",
+                        "uploader": {"id": "someone-else", "name": "Ben",
+                                     "email": "ben@nomic.ai", "image": null}}},
+            {"id": "u-4", "name": "Integrated.docx", "kind": "file",
+             "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+             "size": 2048,
+             "contentUpdatedAt": "2026-12-11T08:00:00.000Z",
+             "path": "/Integrated.docx", "parentId": null,
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "int-sp", "service": "sharepoint"}},
+            {"id": "u-5", "name": "Risky.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 99,
+             "contentUpdatedAt": "2026-12-11T07:00:00.000Z",
+             "path": "/My Uploads/Risky.pdf", "parentId": "up-root",
+             "capabilities": {"write": true, "admin": false},
+             "integration": {"id": "int-up", "service": "upload"},
+             "source": {"url": null, "ownerId": "viewer-1",
+                        "uploader": {"id": "viewer-1", "name": "Alec",
+                                     "email": "alec@nomic.ai", "image": null}}},
+            {"id": "u-6", "name": "Session.docx", "kind": "file",
+             "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+             "size": 4096,
+             "contentUpdatedAt": "2026-12-11T06:00:00.000Z",
+             "path": "/My Uploads/Session.docx", "parentId": "up-root",
+             "capabilities": {"write": true, "admin": true},
+             "integration": {"id": "int-up", "service": "upload"},
+             "sessionId": "sess-9",
+             "source": {"url": null, "ownerId": "viewer-1",
+                        "uploader": {"id": "viewer-1", "name": "Alec",
+                                     "email": "alec@nomic.ai", "image": null}}}
+        ],
+        "nextCursor": null,
+        "ancestors": [],
+        "driveSync": null
+    }"#
+    .to_string()
+}
+
+fn bar_labels(s: &Value) -> Vec<String> {
+    s["driveBar"]
+        .as_array()
+        .unwrap_or(&Vec::new())
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect()
+}
+
+#[test]
+fn the_selection_bar_offers_create_project_from_files_for_a_movable_selection() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_viewer_id_native("viewer-1");
+    d.set_personal_uploads_folder_id_native("up-root");
+    d.apply_drive_directory_native(&create_project_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    // One owned upload selects: the bar's label is the count.
+    let (x1, y1) = row_point(&d, 1);
+    let _ = modifier_tap(&mut d, x1, y1, false, false);
+    assert_eq!(state(&mut d)["driveLabel"], "1 selected");
+    let _ = d.tap(18.0, 324.0); // the bar menu opens
+    let s = state(&mut d);
+    assert_eq!(
+        bar_labels(&s),
+        vec![
+            "Clear",
+            "Start session",
+            "Move",
+            "Create project from files",
+            "Delete"
+        ],
+        "React's bar order with the create action after Move (Delete last, the remove slot)"
+    );
+    // React's dropdown sizes to its content: the shell's card widens for
+    // the long label (the short-label card is 140 wide).
+    let create = s["driveBar"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Create project from files")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        create["width"].as_f64().unwrap(),
+        216.0,
+        "the long label's card width (the label paints untruncated)"
+    );
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Create project from files"),
+        "the option's label paints in full: {texts:?}"
+    );
+}
+
+#[test]
+fn the_create_project_option_fails_closed_on_every_react_block() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_personal_uploads_folder_id_native("up-root");
+    d.apply_drive_directory_native(&create_project_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let open_bar = |d: &mut AppInteractions| {
+        let _ = d.tap(18.0, 324.0);
+    };
+    // A tap outside the open menu card closes it (the menu's own miss
+    // rule) — each blocked case re-selects from a closed bar.
+    let close_bar = |d: &mut AppInteractions| {
+        assert_eq!(d.tap(960.0, 700.0).last_action(), "drive-bar-close");
+    };
+
+    // No viewer id known yet: the owner comparison fails closed (the
+    // invoker's getViewerId contract — null keeps the gates closed).
+    let (x1, y1) = row_point(&d, 1);
+    let _ = modifier_tap(&mut d, x1, y1, false, false);
+    open_bar(&mut d);
+    assert!(
+        !bar_labels(&state(&mut d))
+            .iter()
+            .any(|l| l == "Create project from files"),
+        "an unknown viewer id keeps the action off the bar"
+    );
+    close_bar(&mut d);
+
+    // The viewer known but the row owned by someone else.
+    d.set_viewer_id_native("viewer-1");
+    let (x3, y3) = row_point(&d, 3);
+    let _ = modifier_tap(&mut d, x3, y3, false, false);
+    open_bar(&mut d);
+    assert!(
+        !bar_labels(&state(&mut d))
+            .iter()
+            .any(|l| l == "Create project from files"),
+        "another owner's upload cannot move into the project"
+    );
+    close_bar(&mut d);
+
+    // An integration-owned row (a linked source, React's storage block).
+    let (x4, y4) = row_point(&d, 4);
+    let _ = modifier_tap(&mut d, x4, y4, false, false);
+    open_bar(&mut d);
+    assert!(
+        !bar_labels(&state(&mut d))
+            .iter()
+            .any(|l| l == "Create project from files"),
+        "an integration row cannot move into the project"
+    );
+    close_bar(&mut d);
+
+    // A non-admin row (the move capability's permission block).
+    let (x5, y5) = row_point(&d, 5);
+    let _ = modifier_tap(&mut d, x5, y5, false, false);
+    open_bar(&mut d);
+    assert!(
+        !bar_labels(&state(&mut d))
+            .iter()
+            .any(|l| l == "Create project from files"),
+        "a row the viewer cannot manage keeps the action off the bar"
+    );
+    close_bar(&mut d);
+
+    // A session file (React's sessionId clause).
+    let (x6, y6) = row_point(&d, 6);
+    let _ = modifier_tap(&mut d, x6, y6, false, false);
+    open_bar(&mut d);
+    assert!(
+        !bar_labels(&state(&mut d))
+            .iter()
+            .any(|l| l == "Create project from files"),
+        "a session file stays with its chat (the action omits)"
+    );
+    close_bar(&mut d);
+
+    // The personal uploads root itself (the drive root lists it as a row).
+    let (x0, y0) = row_point(&d, 0);
+    let _ = modifier_tap(&mut d, x0, y0, false, false);
+    open_bar(&mut d);
+    assert!(
+        !bar_labels(&state(&mut d))
+            .iter()
+            .any(|l| l == "Create project from files"),
+        "the personal uploads root cannot move into the project"
+    );
+    // The card is the short-label width on a blocked bar (the menu still
+    // open — the published rects read only while it paints).
+    assert_eq!(
+        state(&mut d)["driveBar"].as_array().unwrap()[0]["width"]
+            .as_f64()
+            .unwrap(),
+        140.0,
+        "the blocked bars keep the short-label card"
+    );
+    close_bar(&mut d);
+}
+
+#[test]
+fn the_create_project_option_opens_the_create_capture_with_the_files_carried() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_viewer_id_native("viewer-1");
+    d.set_personal_uploads_folder_id_native("up-root");
+    d.apply_drive_directory_native(&create_project_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x1, y1) = row_point(&d, 1);
+    let (x2, y2) = row_point(&d, 2);
+    let _ = modifier_tap(&mut d, x1, y1, false, false);
+    let _ = modifier_tap(&mut d, x2, y2, true, false);
+    let _ = d.tap(18.0, 324.0);
+    let options = state(&mut d)["driveBar"].as_array().unwrap().clone();
+    let create = options
+        .iter()
+        .find(|o| o["label"] == "Create project from files")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        create["x"].as_f64().unwrap() + create["width"].as_f64().unwrap() / 2.0,
+        create["y"].as_f64().unwrap() + create["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-bar-create-project:u-1,u-2",
+        "the activation's observable carries the selection (the move commit lane's idiom)"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "projects",
+        "React routes to /projects/create — the projects surface wins"
+    );
+    assert_eq!(
+        s["focus"], "project-create",
+        "the create capture owns the keystrokes (the wizard's info step)"
+    );
+    assert_eq!(
+        s["projectCreateFiles"],
+        serde_json::json!(["u-1", "u-2"]),
+        "the selection rides the capture (the wizard's pre-selected files)"
+    );
+    assert!(
+        s["driveBar"].is_null(),
+        "the bar menu closed with the navigation"
+    );
+    assert!(
+        s["driveSelectedIds"].as_array().unwrap().is_empty(),
+        "the selection cleared with the drive surface (React's clearSelection)"
+    );
+    assert!(
+        s["driveNav"].is_null(),
+        "the drive fetch trigger drops with its screen"
+    );
+}
+
+#[test]
+fn the_carried_files_ride_the_commit_and_reset_with_the_next_capture() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_viewer_id_native("viewer-1");
+    d.set_personal_uploads_folder_id_native("up-root");
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    d.apply_drive_directory_native(&create_project_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x1, y1) = row_point(&d, 1);
+    let _ = modifier_tap(&mut d, x1, y1, false, false);
+    let _ = d.tap(18.0, 324.0);
+    let options = state(&mut d)["driveBar"].as_array().unwrap().clone();
+    let create = options
+        .iter()
+        .find(|o| o["label"] == "Create project from files")
+        .unwrap()
+        .clone();
+    d.tap(
+        create["x"].as_f64().unwrap() + create["width"].as_f64().unwrap() / 2.0,
+        create["y"].as_f64().unwrap() + create["height"].as_f64().unwrap() / 2.0,
+    );
+    d.insert_text("Tower job".to_string());
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(
+        s["projectCreateCommitted"], "Tower job",
+        "the committed name is the create observable"
+    );
+    assert_eq!(
+        s["projectCreateFiles"],
+        serde_json::json!(["u-1"]),
+        "the files STAY published beside the commit — the bridge's one-shot observer reads both"
+    );
+
+    // The next capture is a plain one (the list's own affordance): the
+    // carried files reset with it — a stale selection never rides a new
+    // project.
+    menu_tap(&mut d, "home-pill", "Home");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 14.0 + 29.0 * 2.0);
+    let s = state(&mut d);
+    assert_eq!(s["focus"], "project-create", "the plain capture opens");
+    assert!(
+        s["projectCreateFiles"].is_null(),
+        "a plain create carries no files"
+    );
+    d.insert_text("Plain".to_string());
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(s["projectCreateCommitted"], "Plain");
+    assert!(
+        s["projectCreateFiles"].is_null(),
+        "the plain commit carries no files either"
+    );
+}
+
+#[test]
+fn the_carried_files_cancel_with_the_capture() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_viewer_id_native("viewer-1");
+    d.set_personal_uploads_folder_id_native("up-root");
+    d.apply_drive_directory_native(&create_project_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x1, y1) = row_point(&d, 1);
+    let _ = modifier_tap(&mut d, x1, y1, false, false);
+    let _ = d.tap(18.0, 324.0);
+    let options = state(&mut d)["driveBar"].as_array().unwrap().clone();
+    let create = options
+        .iter()
+        .find(|o| o["label"] == "Create project from files")
+        .unwrap()
+        .clone();
+    d.tap(
+        create["x"].as_f64().unwrap() + create["width"].as_f64().unwrap() / 2.0,
+        create["y"].as_f64().unwrap() + create["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        state(&mut d)["projectCreateFiles"],
+        serde_json::json!(["u-1"])
+    );
+    // An empty commit cancels (the capture's own rule): the carried files
+    // drop with it — React's abandoned wizard leaves nothing behind.
+    d.submit();
+    let s = state(&mut d);
+    assert!(
+        s["focus"].is_null(),
+        "the capture released the keys (the focus publishes null off a cancel)"
+    );
+    assert!(
+        s["projectCreateFiles"].is_null(),
+        "the cancelled wizard's files drop"
+    );
+}

@@ -1306,6 +1306,12 @@ pub struct AppInteractions {
     /// consumed by the next submit; the glue creates the project and
     /// refetches the list).
     project_create_committed: Option<String>,
+    /// Projects second pass: the create capture's carried file ids
+    /// (React's wizard pre-selecting Drive's Create-project-from-files
+    /// selection — fileIds=). The plain creates carry none; the commit
+    /// keeps them published beside the one-shot commit (the bridge reads
+    /// both), the cancel and every screen leave drop them.
+    project_create_files: Option<Vec<String>>,
     /// Projects slice 4: the projects list's search query (React's input
     /// value) and its focus. The query persists across an outside tap
     /// (React keeps the input's value on blur) and resets when the screen
@@ -1371,6 +1377,12 @@ pub struct AppInteractions {
     /// from the invoker's getPersonalUploadsFolderId read (the React
     /// provider's own mount-time fetch); an empty id clears.
     personal_uploads_folder_id: Option<String>,
+    /// Projects second pass: the viewer's user id (React's auth context's
+    /// userId) — the Create-project-from-files gate's owner comparisons
+    /// read it (willMoveIntoProject's owner clause). The bridge adopts it
+    /// from the invoker's getViewerId read; an empty id clears, and an
+    /// unknown id keeps the gate fail-closed.
+    viewer_id: Option<String>,
     /// Drive slice 2: the open drive row menu (the file id + the anchor
     /// point + the delete-confirm step).
     drive_row_menu: Option<DriveRowMenu>,
@@ -2545,10 +2557,16 @@ impl AppInteractions {
             let name = draft.trim().to_string();
             if name.is_empty() {
                 // An empty draft cancels — a blank name never commits.
+                // The carried files drop with the capture (the abandoned
+                // wizard leaves nothing behind).
+                self.project_create_files = None;
                 self.focus = false;
                 self.last_action = "project-create-cancel".to_string();
                 return self.outcome(1);
             }
+            // The commit KEEPS the carried files published (the bridge's
+            // one-shot observer reads the name and the ids together);
+            // the next capture or cancel resets them.
             self.project_create_committed = Some(name);
             self.focus = false;
             self.last_action = "project-create-commit".to_string();
@@ -3629,11 +3647,13 @@ impl AppInteractions {
 
     /// Cancel the open project-create capture (Escape / blur / a tap away
     /// / an empty commit). Nothing is created; the commit observable stays
-    /// null. A no-op when nothing captures.
+    /// null. The carried files drop with the capture — React's abandoned
+    /// wizard leaves nothing behind. A no-op when nothing captures.
     pub fn cancel_project_create(&mut self) -> TapOutcome {
         if self.project_create.take().is_none() {
             return self.outcome(0);
         }
+        self.project_create_files = None;
         self.focus = false;
         self.last_action = "project-create-cancel".to_string();
         self.outcome(1)
@@ -4386,6 +4406,14 @@ impl AppInteractions {
                 Some(id) => Value::from(id.clone()),
                 None => Value::Null,
             },
+            // Projects second pass: the viewer's user id (React's auth
+            // context's userId; the bridge's getViewerId adoption). The
+            // gates' owner comparisons read it; an unknown id fails
+            // closed.
+            "viewerId": match &self.viewer_id {
+                Some(id) => Value::from(id.clone()),
+                None => Value::Null,
+            },
             "driveSync": match &self.drive_sync {
                 Some(sync) => json!({ "phase": sync.phase }),
                 None => Value::Null,
@@ -4699,6 +4727,17 @@ impl AppInteractions {
                 Some(name) => Value::from(name.clone()),
                 None => Value::Null,
             },
+            // Projects second pass: the create capture's carried file ids
+            // (React's wizard pre-selection; the bridge's create lane
+            // moves them into the created project's root folder).
+            "projectCreateFiles": match &self.project_create_files {
+                Some(ids) => Value::from(
+                    ids.iter()
+                        .map(|id| Value::from(id.clone()))
+                        .collect::<Vec<_>>(),
+                ),
+                None => Value::Null,
+            },
             // Projects slice 2: the tapped project-session row's id (the
             // bridge's open-session affordance).
             "selectedProjectSessionId": self.selected_project_session,
@@ -4907,6 +4946,21 @@ impl AppInteractions {
         let changed = self.personal_uploads_folder_id.as_deref() != Some(trimmed.as_str());
         if changed {
             self.personal_uploads_folder_id = Some(trimmed);
+        }
+        changed
+    }
+
+    /// Store the viewer's user id (the Create-project-from-files gate's
+    /// owner comparisons). Returns whether the stored id changed; an
+    /// empty id means no data and clears.
+    pub fn set_viewer_id(&mut self, id: String) -> bool {
+        let trimmed = id.trim().to_string();
+        if trimmed.is_empty() {
+            return self.viewer_id.take().is_some();
+        }
+        let changed = self.viewer_id.as_deref() != Some(trimmed.as_str());
+        if changed {
+            self.viewer_id = Some(trimmed);
         }
         changed
     }
@@ -5994,6 +6048,7 @@ impl AppInteractions {
             selected_project: None,
             project_detail: None,
             project_create: None,
+            project_create_files: None,
             project_create_committed: None,
             selected_project_session: None,
             projects_search: String::new(),
@@ -6016,6 +6071,7 @@ impl AppInteractions {
             drive_nav: None,
             drive_seq: 0,
             personal_uploads_folder_id: None,
+            viewer_id: None,
             drive_row_menu: None,
             drive_rename: None,
             drive_rename_committed: None,
@@ -6198,6 +6254,11 @@ impl AppInteractions {
     /// The personal-uploads id setter for the native test surface.
     pub fn set_personal_uploads_folder_id_native(&mut self, id: &str) -> bool {
         self.set_personal_uploads_folder_id(id.to_string())
+    }
+
+    /// The viewer-id setter for the native test surface.
+    pub fn set_viewer_id_native(&mut self, id: &str) -> bool {
+        self.set_viewer_id(id.to_string())
     }
 
     /// The conversation envelope parse with plain error text.
@@ -7385,6 +7446,8 @@ impl AppInteractions {
                 source_url: row.source_url,
                 status: row.status,
                 indexing_failed: row.indexing_failed,
+                owner_id: row.owner_id,
+                session_id: row.session_id,
             })
             .collect();
         self.drive_ancestors = page.ancestors;
@@ -7565,6 +7628,19 @@ impl AppInteractions {
                             ) && operation.get("status").and_then(Value::as_str) == Some("FAILED")
                         })
                     }),
+                // The search route's enrichment carries the same gate
+                // inputs (the session ids the directory pages omit).
+                owner_id: row
+                    .get("source")
+                    .and_then(|source| source.get("ownerId"))
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.trim().is_empty())
+                    .map(str::to_string),
+                session_id: row
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.trim().is_empty())
+                    .map(str::to_string),
             });
         }
         let count = hits.len() as u32;
@@ -7830,6 +7906,8 @@ impl AppInteractions {
                 source_url: row.source_url,
                 status: row.status,
                 indexing_failed: row.indexing_failed,
+                owner_id: row.owner_id,
+                session_id: row.session_id,
             })
             .collect();
         picker.ancestors = page.ancestors;
@@ -8789,6 +8867,7 @@ impl AppInteractions {
             self.projects_screen = false;
             self.project_detail = None;
             self.project_create = None;
+            self.project_create_files = None;
             self.projects_search = String::new();
             self.projects_search_focus = false;
             self.projects_filter_type = None;
@@ -8801,6 +8880,7 @@ impl AppInteractions {
             self.projects_screen = false;
             self.project_detail = None;
             self.project_create = None;
+            self.project_create_files = None;
             self.projects_search = String::new();
             self.projects_search_focus = false;
             self.projects_filter_type = None;
@@ -8846,6 +8926,7 @@ impl AppInteractions {
             self.projects_screen = false;
             self.project_detail = None;
             self.project_create = None;
+            self.project_create_files = None;
             self.projects_search = String::new();
             self.projects_search_focus = false;
             self.drive_screen = false;
@@ -8884,6 +8965,7 @@ impl AppInteractions {
             self.selected_project = None;
             self.selected_project_session = None;
             self.project_create = None;
+            self.project_create_files = None;
             self.project_create_committed = None;
             self.projects_search = String::new();
             self.projects_search_focus = false;
@@ -9232,7 +9314,13 @@ impl AppInteractions {
     /// The bar menu's box (the row menu's card idiom at the label band's
     /// tap point); the confirm step re-renders it with two options.
     fn drive_bar_menu_box(&self) -> (f64, f64, f64, f64) {
-        let width = 140.0;
+        // React's dropdown sizes to its content: the create action's long
+        // label paints untruncated, the short-label card stays 140 wide.
+        let width = if self.drive_bar_confirm.is_none() && self.drive_create_project_ready() {
+            216.0
+        } else {
+            140.0
+        };
         let count = if self.drive_bar_confirm.is_some() {
             2
         } else {
@@ -9410,6 +9498,44 @@ impl AppInteractions {
                 let ids = self.drive_selected.clone();
                 self.drive_bar_menu = None;
                 self.open_move_picker_ids(ids);
+            }
+            "Create project from files" => {
+                // React's router.push('/projects/create?fileIds=...'):
+                // the create wizard opens with the selection carried, the
+                // destinations exclusive (the drive surface leaves). The
+                // shell opens its create capture (the wizard's info step)
+                // with the ids riding the state; the commit lane moves
+                // them into the created project's root folder.
+                let ids = self.drive_selected.clone();
+                self.drive_bar_menu = None;
+                self.drive_screen = false;
+                self.drive_nav = None;
+                self.drive_file = None;
+                self.drive_row_menu = None;
+                self.drive_rename = None;
+                self.drive_rename_committed = None;
+                self.move_picker = None;
+                self.move_root_menu = None;
+                self.move_create_committed = None;
+                self.share_panel = None;
+                self.drive_header_menu = None;
+                self.drive_create_draft = None;
+                self.drive_create_committed = None;
+                self.drive_selected.clear();
+                self.drive_last_selected_index = None;
+                self.drive_bar_confirm = None;
+                self.projects_screen = true;
+                self.project_detail = None;
+                self.selected_project = None;
+                self.selected_project_session = None;
+                self.project_create = Some(String::new());
+                self.project_create_files = Some(ids.clone());
+                self.projects_search = String::new();
+                self.projects_search_focus = false;
+                self.focus = true;
+                self.caret_on = true;
+                self.set_selection("project-create".to_string(), Value::Bool(true));
+                self.last_action = format!("drive-bar-create-project:{}", ids.join(","));
             }
             "Delete" => {
                 // The confirm step re-renders INSIDE the menu (the menu's
@@ -9632,6 +9758,9 @@ impl AppInteractions {
                     // name capture the list's trailing affordance opens.
                     if self.project_create.is_none() {
                         self.project_create = Some(String::new());
+                        // A plain create carries no files — a stale
+                        // selection never rides a new project.
+                        self.project_create_files = None;
                         self.focus = true;
                         self.caret_on = true;
                     }
@@ -9652,6 +9781,8 @@ impl AppInteractions {
                     self.projects_screen = false;
                     self.project_detail = None;
                     self.project_create = None;
+                    self.project_create_files = None;
+                    self.project_create_files = None;
                     self.projects_search = String::new();
                     self.projects_search_focus = false;
                     self.projects_filter_type = None;
@@ -9685,6 +9816,8 @@ impl AppInteractions {
                     self.selected_project = None;
                     self.selected_project_session = None;
                     self.project_create = None;
+                    self.project_create_files = None;
+                    self.project_create_files = None;
                     self.project_create_committed = None;
                     self.projects_search = String::new();
                     self.projects_search_focus = false;
@@ -9891,6 +10024,10 @@ impl AppInteractions {
                                 // — the composer owns the keystrokes from here.
                                 if self.project_create.is_none() {
                                     self.project_create = Some(String::new());
+                                    // A plain create carries no files — a
+                                    // stale selection never rides a new
+                                    // project.
+                                    self.project_create_files = None;
                                     self.focus = true;
                                     self.caret_on = true;
                                 }
@@ -11459,12 +11596,46 @@ impl AppInteractions {
     /// delete carrying its own confirmation step). The bar opens as a
     /// menu from the label band's tap — React's bar is always inline, the
     /// shell's actions sit one tap deeper (the count stays the label;
-    /// documented deviation).
+    /// documented deviation). Projects second pass: React's Create-
+    /// project-from-files action rides between Move and the remove slot
+    /// while the selection qualifies (React's gate below).
     fn drive_bar_options(&self) -> Vec<&'static str> {
         if self.drive_selected.is_empty() {
             return Vec::new();
         }
-        vec!["Clear", "Start session", "Move", "Delete"]
+        let mut options = vec!["Clear", "Start session", "Move"];
+        if self.drive_create_project_ready() {
+            options.push("Create project from files");
+        }
+        options.push("Delete");
+        options
+    }
+
+    /// React's canCreateProjectFromFiles gate over the selection: every
+    /// selected row resolves to a listed row (the allSelectedResolved
+    /// rule) that would MOVE into the new project — an upload-service
+    /// file the viewer owns (willMoveIntoProject) that the viewer may
+    /// manage (the move capability's ADMIN clause), never a session file
+    /// (React's selectionIncludesSessionFiles clause), never the personal
+    /// uploads root. The owner comparison needs the viewer's id (the
+    /// bridge's getViewerId adoption); an unknown id fails closed.
+    fn drive_create_project_ready(&self) -> bool {
+        !self.drive_selected.is_empty()
+            && self.drive_selected.iter().all(|id| {
+                self.drive_rows
+                    .iter()
+                    .find(|row| &row.id == id)
+                    .is_some_and(|row| {
+                        row.source_service.as_deref() == Some("upload")
+                            && row.session_id.is_none()
+                            && self.personal_uploads_folder_id.as_deref() != Some(row.id.as_str())
+                            && row.can_admin
+                            && match (&self.viewer_id, &row.owner_id) {
+                                (Some(viewer), Some(owner)) => viewer == owner,
+                                _ => false,
+                            }
+                    })
+            })
     }
 
     /// The breadcrumb trail's crumb rows — React's header trail
@@ -20351,6 +20522,14 @@ struct DriveRow {
     /// Whether any badge operation FAILED (React's
     /// `statuses.includes('FAILED')` — the relaunch gate).
     indexing_failed: bool,
+    /// The row's owner (`source.ownerId` in the raw payload) — the
+    /// Create-project-from-files gate's ownership clause (React's
+    /// willMoveIntoProject).
+    owner_id: Option<String>,
+    /// The row's session binding (`sessionId` on the search hits; the
+    /// directory pages carry none) — the selection bar's session-files
+    /// clause.
+    session_id: Option<String>,
 }
 /// One breadcrumb — the ancestor trail the folder page carries.
 #[derive(Clone)]
@@ -20394,6 +20573,8 @@ struct ParsedDriveRow {
     source_url: Option<String>,
     status: Option<DriveStatus>,
     indexing_failed: bool,
+    owner_id: Option<String>,
+    session_id: Option<String>,
 }
 /// The drive-next mime taxonomy's shell-side mirror
 /// (packages/operations/src/mime.ts) — only the classifications the Drive
@@ -20767,6 +20948,22 @@ fn parse_drive_directory(json: &str) -> Result<ParsedDrivePage, String> {
                     .and_then(|source| source.get("url"))
                     .and_then(Value::as_str)
                     .filter(|url| !url.trim().is_empty())
+                    .map(str::to_string),
+                // The create-project gate's inputs (React's
+                // willMoveIntoProject's owner clause and the selection
+                // bar's session clause): the raw payload's ownerId rides
+                // the source block, the sessionId the row itself (the
+                // search route's enrichment).
+                owner_id: row
+                    .get("source")
+                    .and_then(|source| source.get("ownerId"))
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.trim().is_empty())
+                    .map(str::to_string),
+                session_id: row
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.trim().is_empty())
                     .map(str::to_string),
                 indexing_failed,
             })
