@@ -43,6 +43,36 @@ function reAuth() {
   globalThis.location.href = `/login?returnTo=${encodeURIComponent(path)}`;
 }
 
+// Round 19: the sticky composer model — React's model-preference-storage
+// keys and store semantics, keyed by the viewer's userId (harvested from
+// the chat-history rows the invoker already serves). "auto" stores under
+// the main key only; a concrete model also updates the concrete key.
+function modelPreferenceKey(userId) {
+  return `drive-next:assistant:model-preference:${userId}`;
+}
+function concreteModelPreferenceKey(userId) {
+  return `drive-next:assistant:concrete-model-preference:${userId}`;
+}
+function storeModelPreference(userId, model) {
+  if (typeof window === "undefined" || !userId || !model) return;
+  try {
+    window.localStorage.setItem(modelPreferenceKey(userId), model);
+    if (model !== "auto") {
+      window.localStorage.setItem(concreteModelPreferenceKey(userId), model);
+    }
+  } catch {
+    stats().errors += 1;
+  }
+}
+function readStoredModelPreference(userId) {
+  if (typeof window === "undefined" || !userId) return null;
+  try {
+    return window.localStorage.getItem(modelPreferenceKey(userId));
+  } catch {
+    return null;
+  }
+}
+
 function stats() {
   if (!globalThis[STATS_KEY]) {
     globalThis[STATS_KEY] = { frames: 0, lastFrameMs: 0, errors: 0 };
@@ -307,14 +337,34 @@ function base64Image(file) {
   });
 }
 
+// Round 19: restore the sticky model preference once both the served
+// picker options and the viewer's userId are known; isPickable's gate is
+// Rust's (set_selected_model rejects unpickable values).
+function restoreStickyModel(userId, interactions, presentComposed) {
+  if (!userId) return;
+  const stored = readStoredModelPreference(userId);
+  if (!stored) return;
+  if (interactions.set_selected_model(stored)) {
+    void presentComposed();
+  }
+}
+
 // Round 8: refresh the interactive chats in the list (merge by id — the
 // v0 refetch preserves them, this brings new/updated ones in).
 async function refreshInteractive(interactions, presentComposed) {
   const actions = await loadServerActions();
   if (!actions) return;
   try {
-    const history = await actions.invoke("getChatHistoryAction", {});
+      const history = await actions.invoke("getChatHistoryAction", {});
     const merged = interactions.merge_chat_history(JSON.stringify(history ?? {}));
+    // Round 19: the viewer's userId rides the history rows — the sticky
+    // preference keys use it, matching React's storage.
+    const historyUser =
+      history?.chatHistory?.find((item) => item?.userId)?.userId ?? null;
+    if (historyUser && historyUser !== seen.userId) {
+      seen.userId = historyUser;
+      restoreStickyModel(historyUser, interactions, presentComposed);
+    }
     if (merged > 0) {
       await presentComposed();
     } else {
@@ -446,6 +496,8 @@ function wireCoreUse(interactions, presentComposed) {
     deleteMove: null,
     shareCopy: null,
     shareFile: null,
+    userId: null,
+    model: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -714,6 +766,13 @@ function wireCoreUse(interactions, presentComposed) {
     // search (searchSessionsAction through the invoker); the 200ms tick
     // is the debounce. An empty query lists recent chats, matching the
     // React modal.
+    // Round 19: the picker's selection persists (React's sticky
+    // composer preference) — store on change.
+    const model = state.selectedModel;
+    if (model && model !== seen.model) {
+      seen.model = model;
+      storeModelPreference(seen.userId, model);
+    }
     // Round 17: the search dialog's query drives searchSessionsAction —
     // React's 250ms debounce from the last keystroke, one request in
     // flight, and only the latest request may commit (the out-of-order

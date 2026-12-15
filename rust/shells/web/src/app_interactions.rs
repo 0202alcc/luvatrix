@@ -1726,6 +1726,36 @@ impl AppInteractions {
         changed
     }
 
+    /// Round 19: restore the sticky composer model — the glue reads the
+    /// persisted preference (React's model-preference-storage keys) and
+    /// hands the VALUE here; React's isPickable gate decides: "auto" is
+    /// always pickable, a concrete model must be a served picker VALUE.
+    /// The chip repaints the restored row's display label (React's
+    /// getModelDisplayName). Returns whether the selection changed.
+    pub fn set_selected_model(&mut self, model: String) -> bool {
+        let model = model.trim().to_string();
+        if model.is_empty() {
+            return false;
+        }
+        let is_auto = model == "auto";
+        let label = if is_auto {
+            Some("Auto".to_string())
+        } else {
+            self.model_options.as_ref().and_then(|rows| {
+                rows.iter()
+                    .find(|(_, value)| *value == model)
+                    .map(|(label, _)| label.clone())
+            })
+        };
+        let Some(label) = label else {
+            return false;
+        };
+        let changed = self.selected_model != model;
+        self.selected_model = model;
+        self.chip_label = Some(label);
+        changed
+    }
+
     /// React's buildGeneralAccessChoices, ported for the home surface
     /// (hasProject is false there — the project rows only ride a
     /// PROJECT-preset current state, which the home list never serves).

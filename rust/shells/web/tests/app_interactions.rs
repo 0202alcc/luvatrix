@@ -4706,7 +4706,7 @@ fn the_stored_model_preference_restores_when_pickable() {
     assert!(
         styled_text_nodes(&nodes, "Sonnet 4.5")
             .iter()
-            .any(|n| n["z_index"].as_i64().unwrap_or(0) == 9),
+            .any(|n| n["z_index"].as_i64().unwrap_or(0) == 9006),
         "the restored model paints on the compiled chip"
     );
 }
@@ -4715,7 +4715,11 @@ fn the_stored_model_preference_restores_when_pickable() {
 fn auto_restores_even_without_served_options() {
     let mut d = desktop();
     register_test_font(&mut d);
-    assert!(d.set_selected_model("auto".to_string()));
+    // Auto is always pickable (React's isPickable); restoring it onto an
+    // already-auto selection is a successful no-op (the return reports
+    // whether the selection CHANGED, so the glue skips the re-present).
+    assert_eq!(state(&mut d)["selectedModel"], "auto");
+    assert!(!d.set_selected_model("auto".to_string()));
     assert_eq!(state(&mut d)["selectedModel"], "auto");
 }
 
