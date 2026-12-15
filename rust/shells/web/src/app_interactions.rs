@@ -11572,9 +11572,6 @@ impl AppInteractions {
         }
     }
 
-    /// Delete the selected markup (WebViewer's own Delete key): the
-    /// markup leaves, the selection clears. Nothing selected is a no-op.
-
     /// The comparison's adopt core: the fail-closed parse, then the
     /// state replaces (a new comparison starts fresh — the React key
     /// remount).
