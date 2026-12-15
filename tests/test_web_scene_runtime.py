@@ -2372,6 +2372,27 @@ def test_glue_fetches_the_pdf_producer_request():
     ), "the raster seam rides into the fetch"
 
 
+def test_interactions_glue_draws_the_active_tools_markup_with_the_pointer():
+    """PDF viewer second pass: with a markup tool active the pointer's
+    down/move/up lane DRAWS (pdf_markup_begin/extend/end) instead of
+    panning, and the release never double-dispatches as a tap; a press
+    the wasm rejects (no page under it, the pane's chrome) keeps the
+    pan/tap lanes (grep gate over the shipped glue; the draw contracts
+    live in the wasm state's rust tests)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"markup\?\.tool[\s\S]{0,400}?pdf_markup_begin\(", glue
+    ), "the pointerdown with an active tool begins the draw"
+    assert re.search(
+        r"pdf_markup_begin\([\s\S]{0,1200}?pdf_markup_extend\(", glue
+    ), "the pointermove extends the in-flight draw"
+    assert re.search(
+        r"pdf_markup_extend\([\s\S]{0,1600}?pdf_markup_end\(", glue
+    ), "the pointerup ends the draw"
+
+
 def test_interactions_glue_closes_the_pdf_overlays_on_escape():
     """PDF viewer second pass: the pane's overlays (the tools menu, the
     shortcuts dialog) close on Escape — the glue's Escape chain routes
@@ -2445,10 +2466,10 @@ def test_interactions_glue_pans_the_pdf_pane_by_drag():
         ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
     ).read_text(encoding="utf-8")
     assert re.search(
-        r"pointermove[\s\S]{0,600}?pdf\?\.open", glue
+        r"pointermove[\s\S]{0,1200}?pdf\?\.open", glue
     ), "the drag pans only while the pdf pane is open"
     assert re.search(
-        r"pointermove[\s\S]{0,1400}?scroll_pdf\(", glue
+        r"pointermove[\s\S]{0,2000}?scroll_pdf\(", glue
     ), "the drag pans the stack's axes"
     assert re.search(
         r"scroll_pdf_x\([\s\S]{0,300}?scroll_pdf\(", glue

@@ -16222,3 +16222,199 @@ fn the_shortcuts_dialog_opens_from_the_menu_and_escape_closes_it() {
     assert!(outcome, "the overlay's Escape path closes the dialog");
     assert_eq!(state(&mut d)["pdf"]["markup"]["shortcutsOpen"], false);
 }
+
+// ── PDF viewer second pass: drawing markup (the React tools' draw
+//    behavior) ───────────────────────────────────────────────────────────────
+// With a markup tool active, a drag on a page card draws that tool's
+// markup in PAGE-relative coordinates (it scrolls and zooms with the
+// page, the WebViewer annotation model); the drawn markup selects and
+// the tool stays active (Apryse's tool mode). A click tool (note, text,
+// callout) places on the press and opens its comment edit — the house
+// input context. Without a markup tool the drag stays the pane's pan
+// (the landed contract).
+
+#[test]
+fn a_rectangle_drag_draws_its_markup_in_page_coordinates() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    assert!(d.pdf_tool_native("rectangle"), "the tool chooses");
+    // The first page card sits at (808, 48) sized 560x~724.7 (the
+    // viewport's card width, the letter aspect). A drag across its
+    // middle quarter.
+    assert!(
+        d.pdf_markup_begin_native(900.0, 200.0),
+        "the drag begins on the page"
+    );
+    assert!(
+        d.pdf_markup_extend_native(1000.0, 300.0),
+        "the drag extends"
+    );
+    assert!(
+        d.pdf_markup_end_native(),
+        "the drag ends placing the markup"
+    );
+    let state_value = state(&mut d);
+    let markups = state_value["pdf"]["markups"]
+        .as_array()
+        .expect("markups publish");
+    assert_eq!(markups.len(), 1, "the drag placed one markup");
+    let markup = &markups[0];
+    assert_eq!(markup["tool"], "rectangle");
+    assert_eq!(markup["page"], 1);
+    let x = markup["x"].as_f64().unwrap();
+    let y = markup["y"].as_f64().unwrap();
+    let w = markup["w"].as_f64().unwrap();
+    let h = markup["h"].as_f64().unwrap();
+    assert!(
+        (x - (900.0 - 808.0) / 560.0).abs() < 1e-3,
+        "x normalizes against the page card: {x}"
+    );
+    assert!(
+        (y - (200.0 - 48.0) / (560.0 / (612.0 / 792.0))).abs() < 1e-3,
+        "y normalizes against the page card: {y}"
+    );
+    assert!((w - 100.0 / 560.0).abs() < 1e-3);
+    assert!((h - 100.0 / (560.0 / (612.0 / 792.0))).abs() < 1e-3);
+    // The drawn markup selects and the tool stays active (the React
+    // tool mode).
+    assert_eq!(
+        state(&mut d)["pdf"]["markup"]["tool"],
+        "rectangle",
+        "the tool stays active after the draw"
+    );
+    assert_eq!(
+        state(&mut d)["pdf"]["markup"]["selected"],
+        markup["id"],
+        "the drawn markup selects"
+    );
+    // The paint emits the markup over its page's card: a stroked
+    // rounded-rect at the mapped frame position.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let found = nodes.iter().any(|n| {
+        n["type"] == "rounded_rect"
+            && n["x"].as_f64().unwrap() >= 808.0
+            && n["x"].as_f64().unwrap() <= 900.0
+            && n["y"].as_f64().unwrap() >= 48.0
+            && n["y"].as_f64().unwrap() <= 300.0
+            && n["stroke_width"].as_f64().unwrap_or(0.0) > 0.0
+    });
+    assert!(found, "the rectangle markup paints over the page card");
+}
+
+#[test]
+fn the_note_placement_opens_its_comment_edit_and_commit_writes_it() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    assert!(d.pdf_tool_native("note"));
+    // A note PLACES on the press (a click, not a drag) and opens its
+    // comment edit (the React note popup's input; the house input
+    // context).
+    assert!(d.pdf_markup_begin_native(900.0, 200.0), "the press places");
+    assert!(
+        d.pdf_markup_end_native(),
+        "the release completes the placement"
+    );
+    assert_eq!(
+        state(&mut d)["pdf"]["markup"]["tool"],
+        "note",
+        "the tool stays active (the React tool mode)"
+    );
+    assert_eq!(
+        state(&mut d)["focus"],
+        "pdf-edit",
+        "the note's comment edit opens"
+    );
+    let state_value = state(&mut d);
+    let markups = state_value["pdf"]["markups"]
+        .as_array()
+        .expect("markups publish");
+    assert_eq!(markups.len(), 1);
+    assert_eq!(markups[0]["tool"], "note");
+    assert_eq!(markups[0]["contents"], "");
+    let id = markups[0]["id"].clone();
+    // The commit writes the typed comment (the house edit's Enter path).
+    d.set_text("Check this spec".to_string());
+    let outcome = d.submit();
+    assert_eq!(outcome.executed(), 1, "the Enter commits the comment");
+    let state_value = state(&mut d);
+    let markups = state_value["pdf"]["markups"]
+        .as_array()
+        .expect("markups publish");
+    let note = markups
+        .iter()
+        .find(|m| m["id"] == id)
+        .expect("the note survives the commit");
+    assert_eq!(note["contents"], "Check this spec", "the comment writes");
+    assert_eq!(
+        state(&mut d)["focus"],
+        Value::Null,
+        "the edit ends on commit"
+    );
+}
+
+#[test]
+fn the_freehand_drag_captures_its_points() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    assert!(d.pdf_tool_native("freehand"));
+    assert!(d.pdf_markup_begin_native(900.0, 200.0));
+    assert!(d.pdf_markup_extend_native(940.0, 240.0));
+    assert!(d.pdf_markup_extend_native(980.0, 210.0));
+    assert!(d.pdf_markup_end_native());
+    let state_value = state(&mut d);
+    let markups = state_value["pdf"]["markups"]
+        .as_array()
+        .expect("markups publish");
+    assert_eq!(markups.len(), 1, "the stroke places one markup");
+    assert_eq!(markups[0]["tool"], "freehand");
+    let points = markups[0]["points"]
+        .as_array()
+        .expect("the stroke carries points");
+    assert!(
+        points.len() >= 3,
+        "the captured vertices publish ({} points)",
+        points.len()
+    );
+}
+
+#[test]
+fn a_drag_without_a_markup_tool_never_draws() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // No tool active: the press is not a draw (the pane's pan contract
+    // keeps the drag).
+    assert!(
+        !d.pdf_markup_begin_native(900.0, 200.0),
+        "the press does not begin a draw without a markup tool"
+    );
+    // The Select tool is the same contract (React's EDIT mode with no
+    // markup under the pointer).
+    assert!(d.pdf_tool_native("rectangle"));
+    assert!(d.pdf_markup_begin_native(900.0, 200.0));
+    assert!(d.pdf_markup_extend_native(1000.0, 300.0));
+    assert!(d.pdf_markup_end_native());
+    assert!(d.pdf_tool_native("select"), "the pointer tool returns");
+    assert!(
+        !d.pdf_markup_begin_native(900.0, 300.0),
+        "Select never begins a draw"
+    );
+    assert!(
+        state(&mut d)["pdf"]["markups"]
+            .as_array()
+            .expect("markups")
+            .len()
+            == 1
+    );
+}

@@ -106,6 +106,46 @@ export function attachAppInteractions(env) {
   const DOUBLE_TAP_SLOP_PX = 8;
   let lastTap = null;
 
+  // The hidden input's focus routing (the shared body): the state's
+  // focus context takes the keyboard, seeded per context — the tap path
+  // and the markup draw's placement (a text tool's opened comment edit)
+  // both call it, so a context's seed lives in exactly one branch.
+  function focusInputForState(state) {
+    if (state.focus === "composer") {
+      // The hidden native input is what opens the iOS soft keyboard.
+      input.focus({ preventScroll: true });
+      input.value = state.text;
+    } else if (state.focus === "row-rename") {
+      // Round 7: the inline rename takes the keyboard, seeded with the
+      // row's current title as the draft.
+      input.focus({ preventScroll: true });
+      input.value = state.rename?.draft || "";
+    } else if (state.focus === "search-dialog") {
+      // Round 17: the search dialog's input takes the keyboard
+      // (React's autoFocus).
+      input.focus({ preventScroll: true });
+      input.value = state.searchDialog?.query || "";
+    } else if (state.focus === "pdf-edit") {
+      // PDF phase 3 (Lane A): the pdf fields' edit context (the house
+      // input pattern) takes the keyboard, seeded from the published
+      // draft and SELECTED — typing replaces, the React onFocus swap.
+      input.focus({ preventScroll: true });
+      input.value = state.pdfEdit?.draft || "";
+      input.select();
+    } else if (state.searchPage?.barOpen) {
+      // Global-search parity: the results page's header bar binds the
+      // live query (React's controlled input).
+      input.focus({ preventScroll: true });
+      input.value = state.searchPage.query || "";
+    } else if (state.searchPage?.rename) {
+      // The page's row rename takes the keyboard the same way.
+      input.focus({ preventScroll: true });
+      input.value = state.searchPage.rename.draft || "";
+    } else if (state.lastAction === "search-close") {
+      input.blur();
+    }
+  }
+
   async function dispatchTap(event) {
     const rect = canvas.getBoundingClientRect();
     const { x, y } = framePointWith(rect, event.clientX, event.clientY);
@@ -136,40 +176,7 @@ export function attachAppInteractions(env) {
     const state = JSON.parse(interactions.ui_state_json());
     globalThis[STATE_KEY] = state;
     if (outcome.executed() > 0) {
-      if (state.focus === "composer") {
-        // The hidden native input is what opens the iOS soft keyboard.
-        input.focus({ preventScroll: true });
-        input.value = state.text;
-      } else if (state.focus === "row-rename") {
-        // Round 7: the inline rename takes the keyboard, seeded with the
-        // row's current title as the draft.
-        input.focus({ preventScroll: true });
-        input.value = state.rename?.draft || "";
-      } else if (state.focus === "search-dialog") {
-        // Round 17: the search dialog's input takes the keyboard
-        // (React's autoFocus).
-        input.focus({ preventScroll: true });
-        input.value = state.searchDialog?.query || "";
-      } else if (state.focus === "pdf-edit") {
-        // PDF phase 3 (Lane A): the pdf fields' edit context (the house
-        // input pattern) takes the keyboard, seeded from the published
-        // draft and SELECTED — typing replaces, the React onFocus swap.
-        input.focus({ preventScroll: true });
-        input.value = state.pdfEdit?.draft || "";
-        input.select();
-
-      } else if (state.searchPage?.barOpen) {
-        // Global-search parity: the results page's header bar binds the
-        // live query (React's controlled input).
-        input.focus({ preventScroll: true });
-        input.value = state.searchPage.query || "";
-      } else if (state.searchPage?.rename) {
-        // The page's row rename takes the keyboard the same way.
-        input.focus({ preventScroll: true });
-        input.value = state.searchPage.rename.draft || "";
-      } else if (state.lastAction === "search-close") {
-        input.blur();
-      }
+      focusInputForState(state);
       await presentComposed();
       } else if (state.lastAction === "pdf-download") {
         // PDF viewer second pass: the download intent carries the OPEN
@@ -211,6 +218,11 @@ export function attachAppInteractions(env) {
   // open pans the stack (both axes, the content following the pointer);
   // the release dispatches nothing — a drag is not a tap.
   let pdfDrag = null;
+  // PDF viewer second pass: the markup tools' DRAW lane — a pointer
+  // that begins on a page while a markup tool is active draws that
+  // tool's markup (begin/extend/end) instead of panning or tapping;
+  // the release never double-dispatches as a tap.
+  let pdfDraw = false;
   canvas.addEventListener("pointerdown", (event) => {
     // Only the primary button taps or long-presses — the right button
     // owns the contextmenu path below, and its pointerup must never
@@ -239,12 +251,39 @@ export function attachAppInteractions(env) {
         pdfDrag = { x: event.clientX, y: event.clientY, dragged: true, resize: true };
         return;
       }
+      if (state.pdf?.markup?.tool) {
+        // The draw lane: the press begins the markup draw when the
+        // wasm accepts it (a page card under the pointer, no chrome);
+        // a rejected press keeps the pan/tap lanes.
+        const drawOutcome = interactions.pdf_markup_begin(fx, fy);
+        if (drawOutcome.executed() > 0) {
+          pdfDraw = true;
+          globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+          return;
+        }
+      }
       pdfDrag = { x: event.clientX, y: event.clientY, dragged: false };
     }
   });
   canvas.addEventListener("pointermove", (event) => {
-    if (pdfDrag === null) return;
     const state = globalThis[STATE_KEY];
+    if (pdfDraw) {
+      // The draw's extension: the pointer's frame point feeds the
+      // in-flight markup (the stroke tools capture vertices).
+      if (!state?.pdf?.open) {
+        pdfDraw = false;
+        return;
+      }
+      const rect = canvas.getBoundingClientRect();
+      const scale = rect.width / state.geometry.frame.width;
+      const fx = (event.clientX - rect.left) / scale;
+      const fy = (event.clientY - rect.top) / scale;
+      interactions.pdf_markup_extend(fx, fy);
+      globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+      presentComposed();
+      return;
+    }
+    if (pdfDrag === null) return;
     if (!state?.pdf?.open) {
       pdfDrag = null;
       return;
@@ -274,6 +313,24 @@ export function attachAppInteractions(env) {
   });
   canvas.addEventListener("pointerup", (event) => {
     if (event.button !== 0) return;
+    if (pdfDraw) {
+      // The draw's release: the markup places (a zero-span drag-tool
+      // draw cancels), the tap never dispatches (a draw is not a tap),
+      // and a text tool's opened comment edit takes the hidden input.
+      pdfDraw = false;
+      press = null;
+      const endOutcome = interactions.pdf_markup_end();
+      const state = JSON.parse(interactions.ui_state_json());
+      globalThis[STATE_KEY] = state;
+      // A text tool's placement opened its comment edit — the shared
+      // focus routing takes the hidden input, seeded and selected.
+      focusInputForState(state);
+      if (endOutcome.executed() > 0) {
+        presentComposed();
+      }
+      event.preventDefault();
+      return;
+    }
     const p = press;
     press = null;
     const drag = pdfDrag;
