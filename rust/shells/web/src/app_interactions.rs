@@ -22051,6 +22051,48 @@ impl AppInteractions {
                 // The open select's options publish while it is open (the
                 // tap dispatch's menu rows; null while closed).
                 value["selectOptions"] = self.codes_select_options_json();
+                // The three selects' trigger rects (the taps' seams).
+                value["selects"] = json!(["jurisdiction", "codeYear", "codeFamily"]
+                    .iter()
+                    .map(|which| {
+                        let (x, y, width, height) = Self::codes_select_trigger_rect(which);
+                        json!({"id": which, "x": x, "y": y, "width": width, "height": height})
+                    })
+                    .collect::<Vec<_>>());
+                // The stat cards' View All links (the Adoptions card
+                // carries none).
+                value["viewAll"] = json!([
+                    json!({"page": "jurisdictions", "card": 0}),
+                    json!({"page": "model-codes", "card": 1}),
+                    json!({"page": "documents", "card": 3}),
+                ]
+                .iter()
+                .map(|link| {
+                    let (x, y) = self.codes_view_all_rect(link["card"].as_u64().unwrap() as usize);
+                    json!({
+                        "page": link["page"],
+                        "x": x,
+                        "y": y,
+                        "width": CODES_VIEW_ALL_W,
+                        "height": CODES_VIEW_ALL_H,
+                    })
+                })
+                .collect::<Vec<_>>());
+                // The one-shot selection request (the URL-param flow's
+                // observable; the glue refetches /codes with the params
+                // and the adopt replaces the optimistic selection with
+                // the server's own truth).
+                value["selectionRequest"] = if self.codes_selection_request_seq == 0 {
+                    Value::Null
+                } else {
+                    let explorer_ref = self.codes_explorer.as_ref();
+                    json!({
+                        "seq": self.codes_selection_request_seq,
+                        "jurisdiction": explorer_ref.and_then(|e| e.selected_jurisdiction.clone()),
+                        "codeYear": explorer_ref.and_then(|e| e.selected_code_year),
+                        "codeFamily": explorer_ref.and_then(|e| e.selected_code_family.clone()),
+                    })
+                };
                 value
             }
             None => Value::Null,
@@ -22070,7 +22112,7 @@ impl AppInteractions {
                 })
             }).collect::<Vec<_>>(),
         });
-        let documents = match &self.codes_documents {
+        let mut documents = match &self.codes_documents {
             Some(page) => json!({
                 "documents": page.documents.iter().map(|doc| json!({
                     "hash": doc.hash,
@@ -22095,7 +22137,97 @@ impl AppInteractions {
             }),
             None => Value::Null,
         };
-        let model_codes = match &self.codes_model_codes {
+        // The documents page's own seams: the filter's trigger + options,
+        // and the page's derived view (React's own client computations).
+        if let Some(documents) = documents.as_object_mut() {
+            let (tx, ty, tw, th) = Self::codes_documents_trigger_rect();
+            documents.insert(
+                "filter".to_string(),
+                json!({
+                    "trigger": {"x": tx, "y": ty, "width": tw, "height": th},
+                    "open": self.codes_documents_select_open,
+                    "jurisdiction": self.codes_documents_jurisdiction,
+                }),
+            );
+            if self.codes_documents_select_open {
+                let width = tw.max(240.0);
+                let mut options = vec![(
+                    "__none__".to_string(),
+                    "All jurisdictions".to_string(),
+                )];
+                if let Some(page) = &self.codes_documents {
+                    let mut slugs: Vec<String> = Vec::new();
+                    for doc in &page.documents {
+                        if !slugs.iter().any(|s| s == &doc.jurisdiction_slug) {
+                            slugs.push(doc.jurisdiction_slug.clone());
+                        }
+                    }
+                    let mut named: Vec<(String, String)> = page
+                        .jurisdictions
+                        .iter()
+                        .filter(|j| slugs.contains(&j.slug))
+                        .map(|j| (j.slug.clone(), j.name.clone()))
+                        .collect();
+                    named.sort_by(|a, b| a.1.cmp(&b.1));
+                    options.extend(named);
+                }
+                documents.insert(
+                    "filterOptions".to_string(),
+                    json!(options
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (value, label))| {
+                            json!({
+                                "value": value,
+                                "label": label,
+                                "x": tx,
+                                "y": ty + th + 4.0 + index as f64 * CODES_SELECT_MENU_ROW_H,
+                                "width": width,
+                                "height": CODES_SELECT_MENU_ROW_H,
+                            })
+                        })
+                        .collect::<Vec<_>>()),
+                );
+            }
+            let (filtered, (processed, unprocessed, missing), types) =
+                self.codes_documents_view();
+            documents.insert(
+                "visible".to_string(),                json!(filtered
+                    .iter()
+                    .map(|&index| {
+                        let doc = &self.codes_documents.as_ref().unwrap().documents[index];
+                        json!({
+                            "hash": doc.hash,
+                            "title": doc.title,
+                            "type": doc.doc_type,
+                            "jurisdictionSlug": doc.jurisdiction_slug,
+                            "effectiveDate": doc.effective_date,
+                            "url": doc.url,
+                            "affectedCodes": doc.affected_codes.iter().map(|(title, year)| {
+                                json!({"codeShortTitle": title, "codeYear": year})
+                            }).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect::<Vec<_>>()),
+            );
+            documents.insert(
+                "coverageStats".to_string(),
+                json!({
+                    "processed": processed,
+                    "unprocessed": unprocessed,
+                    "missing": missing,
+                    "total": filtered.len(),
+                }),
+            );
+            documents.insert(
+                "typeCounts".to_string(),
+                json!(types
+                    .iter()
+                    .map(|(kind, count)| json!({"type": kind, "count": count}))
+                    .collect::<Vec<_>>()),
+            );
+        }
+        let mut model_codes = match &self.codes_model_codes {
             Some(page) => json!({
                 "codes": page.codes.iter().map(|c| json!({
                     "shortTitle": c.short_title,
@@ -22135,6 +22267,107 @@ impl AppInteractions {
             }),
             None => Value::Null,
         };
+        // The model-codes page's interactive seams: the copy affordance
+        // and its clipboard payload, the progress stats, the processed
+        // items, the family filter, and the accordion triggers.
+        if let Some(model_codes) = model_codes.as_object_mut() {
+            let (copy_x, copy_y) = Self::codes_copy_rect();
+            model_codes.insert("copy".to_string(), json!({
+                "x": copy_x,
+                "y": copy_y,
+                "width": CODES_COPY_W,
+                "height": CODES_COPY_H,
+            }));
+            model_codes.insert("processedJson".to_string(), Value::from(self.codes_processed_json()));
+            model_codes.insert("progress".to_string(), {
+                let (processed, unprocessed, empty, missing) = self.codes_model_progress();
+                json!({
+                    "processed": processed,
+                    "unprocessed": unprocessed,
+                    "empty": empty,
+                    "missing": missing,
+                    "total": processed + unprocessed + empty + missing,
+                })
+            });
+            model_codes.insert("processedItems".to_string(), json!(self
+                .codes_processed_items()
+                .iter()
+                .map(|(short_title, year)| json!({"shortTitle": short_title, "year": year}))
+                .collect::<Vec<_>>()));
+            let (fx, fy, fw, fh) = Self::codes_families_trigger_rect();
+            let (clear_x, clear_y) = Self::codes_families_clear_rect();
+            let selected = self.codes_family_selected.clone();
+            model_codes.insert(
+                "families".to_string(),
+                json!({
+                    "trigger": {"x": fx, "y": fy, "width": fw, "height": fh},
+                    "selected": selected,
+                    "clear": {"x": clear_x, "y": clear_y, "width": 48.0, "height": 20.0},
+                }),
+            );
+            // The open dropdown's own seams: the search field (the
+            // capture's focus target) and the narrowed option rows.
+            if self.codes_families_open {
+                if let Some((sx, sy, sw, sh)) = self.codes_family_search_rect() {
+                    model_codes.insert(
+                        "familiesSearch".to_string(),
+                        json!({"x": sx, "y": sy, "width": sw, "height": sh}),
+                    );
+                }
+                model_codes.insert(
+                    "familiesOptions".to_string(),
+                    json!(self
+                        .codes_family_rows()
+                        .iter()
+                        .filter(|(value, ..)| value != "__search__")
+                        .map(|(value, label, checked, x, y, w, h)| {
+                            json!({
+                                "value": value,
+                                "label": label,
+                                "checked": checked,
+                                "x": x,
+                                "y": y,
+                                "width": w,
+                                "height": h,
+                            })
+                        })
+                        .collect::<Vec<_>>()),
+                );
+            }
+            // The cards list the family filter leaves visible (React's
+            // filteredCodes; an empty selection is every code).
+            model_codes.insert(
+                "visibleCodes".to_string(),
+                json!(self
+                    .codes_model_codes
+                    .as_ref()
+                    .map(|page| {
+                        page.codes
+                            .iter()
+                            .filter(|code| {
+                                self.codes_family_selected.is_empty()
+                                    || self.codes_family_selected.contains(&code.family)
+                            })
+                            .map(|code| json!({"shortTitle": code.short_title}))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()),
+            );
+            model_codes.insert("cards".to_string(), json!(self
+                .codes_model_card_layouts()
+                .iter()
+                .map(|card| {
+                    json!({
+                        "shortTitle": card.short_title,
+                        "top": card.top,
+                        "height": card.height,
+                        "triggers": card.triggers.iter().map(|(key, label, ty, th)| {
+                            json!({"key": key, "year": label, "y": ty, "height": th})
+                        }).collect::<Vec<_>>(),
+                    })
+                })
+                .collect::<Vec<_>>()));
+        }
         json!({
             "page": self.codes_page.as_str(),
             "tabs": tabs_json,
@@ -22201,9 +22434,12 @@ impl AppInteractions {
             }
             _ => Vec::new(),
         };
+        let (tx, ty, trigger_w, trigger_h) = Self::codes_select_trigger_rect(which);
+        let width = trigger_w.max(200.0);
         json!(options
             .iter()
-            .map(|(value, checked)| {
+            .enumerate()
+            .map(|(index, (value, checked))| {
                 let label = if value == "__none__" {
                     match which {
                         "jurisdiction" => "Select jurisdiction",
@@ -22213,7 +22449,15 @@ impl AppInteractions {
                 } else {
                     value.as_str()
                 };
-                json!({"value": value, "label": label, "checked": checked})
+                json!({
+                    "value": value,
+                    "label": label,
+                    "checked": checked,
+                    "x": tx,
+                    "y": ty + trigger_h + 4.0 + index as f64 * CODES_SELECT_MENU_ROW_H,
+                    "width": width,
+                    "height": CODES_SELECT_MENU_ROW_H,
+                })
             })
             .collect::<Vec<_>>())
     }
@@ -22525,6 +22769,12 @@ impl AppInteractions {
                 self.codes_accordions_open.retain(|open| *open != key);
                 self.last_action = format!("codes-accordion-close:{key}");
             } else {
+                // React's Accordion type="single" collapsible: opening a
+                // group closes the card's other groups (the same code's
+                // keys share the short-title prefix).
+                let prefix = format!("{}-", key.split_once('-').map(|(title, _)| title).unwrap_or(&key));
+                self.codes_accordions_open
+                    .retain(|open| *open == key || !open.starts_with(&prefix));
                 self.codes_accordions_open.push(key.clone());
                 self.last_action = format!("codes-accordion-open:{key}");
             }

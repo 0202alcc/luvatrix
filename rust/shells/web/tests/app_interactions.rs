@@ -26,7 +26,7 @@
 //!   painted icon (300,416), not blank space.
 
 use luvatrix_web::app_interactions::AppInteractions;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 fn mobile() -> AppInteractions {
     AppInteractions::new("mobile".to_string()).expect("mobile frame builds")
@@ -15755,6 +15755,10 @@ fn codes_model_codes_page_data() -> String {
              "jurisdictionSlug": "chicago", "jurisdictionCodeYear": 2019,
              "adoptionYear": 2019, "effectiveStartDate": "2019-06-12T00:00:00.000Z",
              "effectiveEndDate": null, "adoptionState": "ADOPTED_WITHOUT_AMENDMENTS"},
+            {"codeVersionCodeShortTitle": "IBC", "codeVersionYear": 2021,
+             "jurisdictionSlug": "boston", "jurisdictionCodeYear": 2021,
+             "adoptionYear": 2021, "effectiveStartDate": null,
+             "effectiveEndDate": null, "adoptionState": "NOT_ADOPTED"},
             {"codeVersionCodeShortTitle": "IFC", "codeVersionYear": 2021,
              "jurisdictionSlug": "illinois", "jurisdictionCodeYear": null,
              "adoptionYear": 2021, "effectiveStartDate": null,
@@ -15785,7 +15789,7 @@ fn codes_model_codes_page_data_adopts_the_scanned_props() {
     assert_eq!(codes[0]["shortTitle"], "IBC");
     assert_eq!(codes[0]["publisher"], "icc");
     let adoptions = page["codeAdoptions"].as_array().unwrap();
-    assert_eq!(adoptions.len(), 2);
+    assert_eq!(adoptions.len(), 3);
     assert_eq!(adoptions[0]["adoptionState"], "ADOPTED_WITHOUT_AMENDMENTS");
     assert_eq!(adoptions[0]["codeVersionYear"], 2018);
     assert_eq!(
@@ -15913,4 +15917,300 @@ fn tap_codes_tab(ix: &mut AppInteractions, id: &str) -> String {
         tab["y"].as_f64().unwrap() + tab["height"].as_f64().unwrap() / 2.0,
     );
     ix.tap(x, y).last_action()
+}
+
+// ── Codes parity: the pages' own interactions ───────────────────────────────
+// React's own flows: the query explorer's selects ride the URL (the
+// jurisdiction choice clears the year — the "most recent" default — and
+// the placeholder row clears all three), the documents page's
+// jurisdiction filter is pure client state, the model-codes list's
+// family filter is a multi-select with a search field, the accordion
+// expands one year group at a time per code, and the Copy button puts
+// the docs JSON on the clipboard.
+
+#[test]
+fn the_explorer_select_opens_and_its_choice_rides_the_url_flow() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_explorer_page_data_native(&codes_explorer_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    let select = &state(&mut d)["codes"]["explorer"]["selects"]
+        .as_array()
+        .unwrap()[0]
+        .clone();
+    let (sx, sy) = (
+        select["x"].as_f64().unwrap() + select["width"].as_f64().unwrap() / 2.0,
+        select["y"].as_f64().unwrap() + select["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        d.tap(sx, sy).last_action(),
+        "codes-select-open:jurisdiction",
+        "the select trigger opens its option menu"
+    );
+    let options = state(&mut d)["codes"]["explorer"]["selectOptions"]
+        .as_array()
+        .expect("the open select publishes its options")
+        .clone();
+    let chicago = options
+        .iter()
+        .find(|o| o["value"] == "chicago")
+        .expect("the jurisdiction options list the scanned rows")
+        .clone();
+    d.tap(
+        chicago["x"].as_f64().unwrap() + chicago["width"].as_f64().unwrap() / 2.0,
+        chicago["y"].as_f64().unwrap() + chicago["height"].as_f64().unwrap() / 2.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["codes"]["explorer"]["selectedJurisdiction"], "chicago",
+        "the choice is the selection (React's URL param)"
+    );
+    assert_eq!(
+        s["codes"]["explorer"]["selectedCodeYear"], Value::Null,
+        "a new jurisdiction clears the year (React's most-recent default)"
+    );
+    let request = &s["codes"]["explorer"]["selectionRequest"];
+    assert_eq!(request["jurisdiction"], "chicago");
+    assert_eq!(
+        request["codeYear"], Value::Null,
+        "the refetch's params carry the cleared year"
+    );
+}
+
+#[test]
+fn the_year_select_stays_disabled_until_a_jurisdiction_is_picked() {
+    // React's disabled prop: the Code Year select answers nothing while
+    // no jurisdiction is chosen (its option list is the jurisdiction's
+    // own cycle years).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_explorer_page_data_native(&codes_explorer_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    let select = &state(&mut d)["codes"]["explorer"]["selects"]
+        .as_array()
+        .unwrap()[1]
+        .clone();
+    let (sx, sy) = (
+        select["x"].as_f64().unwrap() + select["width"].as_f64().unwrap() / 2.0,
+        select["y"].as_f64().unwrap() + select["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        d.tap(sx, sy).last_action(),
+        "codes-select-disabled:codeYear",
+        "the disabled year select executes nothing"
+    );
+    assert_eq!(
+        state(&mut d)["codes"]["explorer"]["selectOptions"],
+        Value::Null,
+        "no option menu opens"
+    );
+}
+
+#[test]
+fn the_documents_filter_is_pure_client_state() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_documents_page_data_native(&codes_documents_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "documents");
+    let filter = state(&mut d)["codes"]["documents"]["filter"].clone();
+    let (tx, ty) = (
+        filter["trigger"]["x"].as_f64().unwrap() + filter["trigger"]["width"].as_f64().unwrap() / 2.0,
+        filter["trigger"]["y"].as_f64().unwrap() + filter["trigger"]["height"].as_f64().unwrap() / 2.0,
+    );
+    d.tap(tx, ty);
+    let options = state(&mut d)["codes"]["documents"]["filterOptions"]
+        .as_array()
+        .expect("the open filter publishes its options")
+        .clone();
+    let illinois = options
+        .iter()
+        .find(|o| o["value"] == "illinois")
+        .expect("the dropdown lists the documents' jurisdictions (name-sorted)")
+        .clone();
+    d.tap(
+        illinois["x"].as_f64().unwrap() + 100.0,
+        illinois["y"].as_f64().unwrap() + illinois["height"].as_f64().unwrap() / 2.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["codes"]["documents"]["filter"]["jurisdiction"], "illinois",
+        "the filter's selection is client state (React's useState)"
+    );
+    let visible = s["codes"]["documents"]["visible"]
+        .as_array()
+        .expect("the filtered view publishes")
+        .clone();
+    assert_eq!(
+        visible.len(),
+        1,
+        "the table shows only the filtered jurisdiction's documents"
+    );
+    assert_eq!(visible[0]["hash"], "ffffffffffffffff");
+}
+
+#[test]
+fn the_documents_coverage_and_type_counts_recompute() {
+    // React's Coverage card and the per-type cards recompute from the
+    // filtered set.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_documents_page_data_native(&codes_documents_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "documents");
+    let s = state(&mut d);
+    assert_eq!(
+        s["codes"]["documents"]["coverageStats"],
+        json!({"processed": 1, "unprocessed": 0, "missing": 1, "total": 2}),
+        "the unfiltered view's coverage stats"
+    );
+    let types = s["codes"]["documents"]["typeCounts"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(types.len(), 2, "one card per document type");
+    assert_eq!(types[0]["type"], "NEW_ADOPTION");
+    assert_eq!(types[1]["type"], "ERRATA");
+}
+
+#[test]
+fn the_family_multiselect_filters_and_the_search_narrows() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_model_codes_page_data_native(&codes_model_codes_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "model-codes");
+    let families = state(&mut d)["codes"]["modelCodes"]["families"].clone();
+    let (tx, ty) = (
+        families["trigger"]["x"].as_f64().unwrap() + families["trigger"]["width"].as_f64().unwrap() / 2.0,
+        families["trigger"]["y"].as_f64().unwrap() + families["trigger"]["height"].as_f64().unwrap() / 2.0,
+    );
+    d.tap(tx, ty);
+    // The search field sits at the dropdown's top; typing narrows the
+    // option rows (React's MultiSelect search).
+    let search = state(&mut d)["codes"]["modelCodes"]["familiesSearch"]
+        .clone();
+    d.tap(
+        search["x"].as_f64().unwrap() + 40.0,
+        search["y"].as_f64().unwrap() + search["height"].as_f64().unwrap() / 2.0,
+    );
+    d.insert_text("fire".to_string());
+    let options = state(&mut d)["codes"]["modelCodes"]["familiesOptions"]
+        .as_array()
+        .expect("the narrowed options publish")
+        .clone();
+    assert_eq!(
+        options.len(),
+        1,
+        "the fire draft leaves only the Fire Code row: {options:?}"
+    );
+    assert_eq!(options[0]["label"], "Fire Code");
+    d.tap(
+        options[0]["x"].as_f64().unwrap() + 60.0,
+        options[0]["y"].as_f64().unwrap() + options[0]["height"].as_f64().unwrap() / 2.0,
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["codes"]["modelCodes"]["families"]["selected"],
+        json!(["Fire Code"]),
+        "the checked family filters the list"
+    );
+    assert_eq!(
+        s["codes"]["modelCodes"]["visibleCodes"].as_array().unwrap().len(),
+        1,
+        "the cards list shows only the selected family's codes"
+    );
+}
+
+#[test]
+fn the_accordion_opens_one_year_group() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_model_codes_page_data_native(&codes_model_codes_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "model-codes");
+    let trigger = &state(&mut d)["codes"]["modelCodes"]["cards"]
+        .as_array()
+        .unwrap()[0]["triggers"]
+        .as_array()
+        .unwrap()[0]
+        .clone();
+    let (x, y) = (
+        600.0,
+        trigger["y"].as_f64().unwrap() + trigger["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        d.tap(x, y).last_action(),
+        format!("codes-accordion-open:{}", trigger["key"].as_str().unwrap()),
+        "the year trigger opens its group"
+    );
+    assert!(
+        state(&mut d)["codes"]["modelCodes"]["accordions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| *k == trigger["key"]),
+        "the open key publishes"
+    );
+    // React's single-collapsible accordion: opening another group of the
+    // same code closes the first.
+    let second = &state(&mut d)["codes"]["modelCodes"]["cards"]
+        .as_array()
+        .unwrap()[0]["triggers"]
+        .as_array()
+        .unwrap()[1]
+        .clone();
+    d.tap(
+        600.0,
+        second["y"].as_f64().unwrap() + second["height"].as_f64().unwrap() / 2.0,
+    );
+    let open = state(&mut d)["codes"]["modelCodes"]["accordions"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        open.len(),
+        1,
+        "one group stays open (React's single-collapsible type)"
+    );
+    assert_eq!(open[0], second["key"]);
+}
+
+#[test]
+fn the_copy_affordance_publishes_the_clipboard_payload() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_codes_model_codes_page_data_native(&codes_model_codes_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "model-codes");
+    let copy = state(&mut d)["codes"]["modelCodes"]["copy"].clone();
+    assert_eq!(
+        d.tap(
+            copy["x"].as_f64().unwrap() + copy["width"].as_f64().unwrap() / 2.0,
+            copy["y"].as_f64().unwrap() + copy["height"].as_f64().unwrap() / 2.0,
+        )
+        .last_action(),
+        "codes-copy-processed-json"
+    );
+    let binding = state(&mut d);
+    let payload = binding["codes"]["modelCodes"]["processedJson"]
+        .as_str()
+        .expect("the clipboard payload publishes");
+    let parsed: Value =
+        serde_json::from_str(payload).expect("the payload is React's JSON.stringify output");
+    assert_eq!(parsed[0]["shortTitle"], "IBC");
+    assert_eq!(
+        parsed[0]["supportedYears"],
+        json!([2024]),
+        "only the processed year rides the docs list (React's own rule)"
+    );
+    assert_eq!(parsed[0]["adoptingJurisdictionCount"], 2,
+        "the adopting jurisdictions count is the unique set across the code's adoptions");
 }
