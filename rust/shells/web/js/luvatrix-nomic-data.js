@@ -484,10 +484,16 @@ function wireCoreUse(interactions, presentComposed) {
     row: null,
     rowDelete: null,
     rename: null,
+    // Projects slice 1's keys (the ladder's #446):
     projectRow: null,
     projectSession: null,
     projectCreateCommit: null,
     screen: null,
+    // Workflows parity's keys:
+    workflowsScreen: null,
+    workflowDelete: null,
+    workflowsArchivedView: null,
+    workflowUnarchive: null,
     driveNav: null,
     driveMenu: null,
     driveRename: null,
@@ -987,6 +993,400 @@ function wireCoreUse(interactions, presentComposed) {
     // confirmation; uploads null (or a failed/unserved check — the check
     // is assistant-session-scoped, so v0 rows skip it) deletes
     // immediately, as before.
+    if (
+      lastAction.startsWith("row-menu-select:") &&
+      lastAction.endsWith(":Delete") &&
+      lastAction !== seen.rowDelete
+    ) {
+      seen.rowDelete = lastAction;
+      const sessionId = lastAction.slice("row-menu-select:".length, -":Delete".length);
+      stats().deletes = (stats().deletes ?? 0) + 1;
+      (async () => {
+        const actions = await loadServerActions();
+        if (actions) {
+          try {
+            const result = await actions.invoke("getSessionUploads", { sessionId });
+            if (result && result.uploads) {
+              interactions.open_delete_dialog(
+                JSON.stringify({ sessionId, uploads: result.uploads }),
+              );
+              presentComposed();
+              return;
+            }
+          } catch {
+            // The check is assistant-session-scoped; a v0 row (or an
+            // unserved action) deletes immediately.
+          }
+        }
+        deleteSession(sessionId, interactions, presentComposed);
+      })();
+      return;
+    }
+    // Round 13: the delete confirmation's outcomes — the destructive
+    // choice deletes; the move choice hands off to the Drive area's
+    // move-files surface (a reported blocker) and deletes nothing.
+    if (lastAction.startsWith("delete-confirm:") && lastAction !== seen.deleteConfirm) {
+      seen.deleteConfirm = lastAction;
+      deleteSession(lastAction.slice("delete-confirm:".length), interactions, presentComposed);
+      return;
+    }
+    if (lastAction.startsWith("delete-continue:") && lastAction.endsWith(":move") && lastAction !== seen.deleteMove) {
+      seen.deleteMove = lastAction;
+      // The Drive hand-off: the move-files dialog is the Drive area's
+      // surface (PR-lane blocker, reported). Nothing deletes here.
+      stats().moveHandoffs = (stats().moveHandoffs ?? 0) + 1;
+      return;
+    }
+    // Round 12: the Add-to-project card's selection — moveAssistantSession,
+    // then the authoritative refreshes (the moved chat leaves the home
+    // list; React drives the same sidebar refresh).
+    if (lastAction.startsWith("move-select:") && lastAction !== seen.moveSelect) {
+      seen.moveSelect = lastAction;
+      const parts = lastAction.split(":"); // move-select <sessionId> <projectId>
+      const sessionId = parts[1];
+      const projectId = parts[2] === "null" ? null : parts.slice(2).join(":");
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions) {
+          stats().movesSkipped = (stats().movesSkipped ?? 0) + 1;
+          return;
+        }
+        try {
+          await actions.invoke("moveAssistantSession", { sessionId, projectId });
+          stats().movesOk = (stats().movesOk ?? 0) + 1;
+          await refreshInteractive(interactions, presentComposed);
+          void fetchAgentList(interactions, presentComposed);
+        } catch {
+          stats().errors += 1;
+        }
+      })();
+      return;
+    }
+    // Round 7: the rename commit — the row already adopted the title
+    // optimistically; the server rename rides the drive-next invoker
+    // (renameAssistantSession — v0 update_agent changes sharing only,
+    // no title). A missing invoker skips the call (the title stays
+    // local until the list refetches); a failed call refetches so the
+    // row falls back to the truth.
+    const commit = state.renameCommitted;
+    if (
+      commit &&
+      commit.sessionId &&
+      commit.title &&
+      `${commit.sessionId}:${commit.title}` !== seen.rename
+    ) {
+      seen.rename = `${commit.sessionId}:${commit.title}`;
+      stats().renames = (stats().renames ?? 0) + 1;
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions) {
+          stats().renamesSkipped = (stats().renamesSkipped ?? 0) + 1;
+          return;
+        }
+        try {
+          await actions.invoke("renameAssistantSession", {
+            sessionId: commit.sessionId,
+            title: commit.title,
+          });
+          stats().renamesOk = (stats().renamesOk ?? 0) + 1;
+        } catch (error) {
+          console.warn(`rename via server action failed: ${error}`);
+          stats().errors += 1;
+          void fetchAgentList(interactions, presentComposed);
+        }
+      })();
+      return;
+    }
+    // Drive slice 1: the drive area's fetch trigger — the published
+    // driveNav ({path, seq}, or {id, seq} for the resolve lane). The
+    // dedup keys on path/id:seq, so a re-open or a re-tap retriggers the
+    // fetch (the pdfRequest seq pattern); the closed area publishes null
+    // and fetches nothing.
+    const driveNav = state.driveNav;
+    if (driveNav && driveNav.seq != null) {
+      const key = `${driveNav.path ?? ""}:${driveNav.id ?? ""}:${driveNav.seq}`;
+      if (key !== seen.driveNav) {
+        seen.driveNav = key;
+        void fetchDriveDirectory(driveNav, interactions, presentComposed);
+      }
+    }
+    // Drive slice 2: the row menu's actions — every item acts (the
+    // no-inert rule), and every mutation refetches the current directory
+    // page so the paint returns to the truth. The menu's own observable
+    // keys are the state's drive-menu:<fileId>:<action> strings.
+    const menuAction = String(state.lastAction ?? "");
+    if (menuAction.startsWith("drive-menu:") && menuAction !== seen.driveMenu) {
+      seen.driveMenu = menuAction;
+      const fileId = menuAction.slice("drive-menu:".length, menuAction.lastIndexOf(":"));
+      const action = menuAction.slice(menuAction.lastIndexOf(":") + 1);
+      if (action === "Download") {
+        void driveDownload(fileId);
+      } else if (action === "Start session") {
+        void driveStartSession(fileId, interactions, presentComposed);
+      } else if (action === "Index") {
+        void driveIndexDocument(fileId, interactions, presentComposed);
+      } else if (action === "Relaunch") {
+        void driveRelaunchIndexing(fileId, interactions, presentComposed);
+      } else if (action === "Delete confirmed") {
+        void driveDelete(fileId, interactions, presentComposed);
+      } else if (action.startsWith("Open in ")) {
+        const rows = Array.isArray(state.driveRows) ? state.driveRows : [];
+        const row = rows.find((entry) => entry.id === fileId);
+        if (row?.sourceUrl) {
+          stats().driveSourceOpens = (stats().driveSourceOpens ?? 0) + 1;
+          globalThis.open(row.sourceUrl, "_blank", "noopener");
+        }
+      }
+    }
+    // Drive slice 2: the rename commit — the one-shot observable calls
+    // actions.renameFile and refetches (the optimistic paint stays local
+    // until the truth lands).
+    const renameCommit = state.driveRenameCommitted;
+    if (
+      renameCommit?.fileId &&
+      renameCommit.name &&
+      `${renameCommit.fileId}:${renameCommit.name}` !== seen.driveRename
+    ) {
+      seen.driveRename = `${renameCommit.fileId}:${renameCommit.name}`;
+      void driveRename(
+        renameCommit.fileId,
+        renameCommit.name,
+        interactions,
+        presentComposed,
+      );
+    }
+    // Drive slice 3: the move picker's own browse — the published
+    // driveMove.nav trigger ({path|id, projectId?, seq}), the resolve
+    // lane scoped when a project root is in play.
+    const moveState = state.driveMove;
+    if (moveState?.nav && moveState.nav.seq != null) {
+      const nav = moveState.nav;
+      const key = `${nav.path ?? ""}:${nav.id ?? ""}:${nav.projectId ?? ""}:${nav.seq}`;
+      if (key !== seen.moveNav) {
+        seen.moveNav = key;
+        void fetchMoveDirectory(nav, interactions, presentComposed);
+      }
+    }
+    // The ensure lane: a project root the viewer never opened has no
+    // folder yet — ensureProjectRootFolder creates it, then the picker
+    // reads the new root in the project's namespace.
+    const moveEnsureAction = String(state.lastAction ?? "");
+    if (
+      moveEnsureAction.startsWith("drive-move-ensure:") &&
+      moveEnsureAction !== seen.moveEnsure
+    ) {
+      seen.moveEnsure = moveEnsureAction;
+      void driveEnsureProjectRoot(
+        moveEnsureAction.slice("drive-move-ensure:".length),
+        interactions,
+        presentComposed,
+      );
+    }
+    // The create-folder lane: the one-shot capture commit dials
+    // createFolder under the viewed folder and refetches the picker's
+    // page (React's dialog auto-selects the new folder; the destination
+    // follows the view here).
+    const moveCreateState = state.driveMoveCreate;
+    if (
+      moveCreateState?.parentId &&
+      moveCreateState.name &&
+      `${moveCreateState.parentId}:${moveCreateState.name}` !== seen.moveCreate
+    ) {
+      seen.moveCreate = `${moveCreateState.parentId}:${moveCreateState.name}`;
+      void driveCreateFolder(
+        moveCreateState.parentId,
+        moveCreateState.name,
+        interactions,
+        presentComposed,
+      );
+    }
+    // The move commit lane: moveFiles with the item and the destination,
+    // then the list refetches so the moved item leaves it.
+    const moveCommitAction = String(state.lastAction ?? "");
+    if (
+      moveCommitAction.startsWith("drive-move-commit:") &&
+      moveCommitAction !== seen.moveCommit
+    ) {
+      seen.moveCommit = moveCommitAction;
+      const moveRest = moveCommitAction.slice("drive-move-commit:".length);
+      const moveSeparator = moveRest.lastIndexOf(":");
+      const moveFileId = moveRest.slice(0, moveSeparator);
+      const moveDestination = moveRest.slice(moveSeparator + 1);
+      void driveMoveCommit(moveFileId, moveDestination, interactions, presentComposed);
+    }
+    // Drive slice 3: the Assistant delete flow's Move hand-off —
+    // delete-continue:{sessionId}:move hands the session's uploads to the
+    // Drive area's move-files surface (React's delete-session dialog
+    // routing the move choice there). The picker opens in its session
+    // mode and the uploads fill it through the same lane the delete
+    // check rides.
+    if (
+      lastAction.startsWith("delete-continue:") &&
+      lastAction.endsWith(":move") &&
+      lastAction !== seen.deleteMoveHandoff
+    ) {
+      seen.deleteMoveHandoff = lastAction;
+      void driveSessionMove(
+        lastAction.slice("delete-continue:".length, -":move".length),
+        interactions,
+        presentComposed,
+      );
+    }
+    // Drive slice 3: the share panel's lanes — the read trigger, the
+    // copy link, the role upsert, the revoke, the org scope save, and the
+    // invite commit; every mutation refetches the info so the panel
+    // returns to the truth (React's loadInfo rule).
+    const share = state.driveShare;
+    if (share?.readSeq != null && `${share.fileId}:${share.readSeq}` !== seen.shareRead) {
+      seen.shareRead = `${share.fileId}:${share.readSeq}`;
+      lastShareFileId = share.fileId;
+      void fetchSharingInfo(share.fileId, interactions, presentComposed);
+    }
+    if (
+      lastAction === "drive-share-copy-link" &&
+      lastAction !== seen.shareCopy
+    ) {
+      seen.shareCopy = lastAction;
+      void driveShareCopyLink(share?.copyLink ?? "");
+    }
+    if (
+      lastAction.startsWith("drive-share-role:") &&
+      lastAction !== seen.shareRole
+    ) {
+      seen.shareRole = lastAction;
+      const shareRoleParts = lastAction.slice("drive-share-role:".length).split(":");
+      void driveShareRole(shareRoleParts[0], shareRoleParts[1], interactions, presentComposed);
+    }
+    if (
+      lastAction.startsWith("drive-share-remove:") &&
+      lastAction !== seen.shareRemove
+    ) {
+      seen.shareRemove = lastAction;
+      void driveShareRemove(
+        lastAction.slice("drive-share-remove:".length),
+        interactions,
+        presentComposed,
+      );
+    }
+    if (
+      lastAction.startsWith("drive-share-org:") &&
+      lastAction !== seen.shareOrg
+    ) {
+      seen.shareOrg = lastAction;
+      void driveShareOrgScope(
+        lastAction.slice("drive-share-org:".length),
+        interactions,
+        presentComposed,
+      );
+    }
+    const shareInvite = state.shareInviteCommitted;
+    if (
+      shareInvite?.email &&
+      `${shareInvite.email}:${shareInvite.access}` !== seen.shareInvite
+    ) {
+      seen.shareInvite = `${shareInvite.email}:${shareInvite.access}`;
+      void driveShareInvite(
+        shareInvite.email,
+        shareInvite.access,
+        interactions,
+        presentComposed,
+      );
+    }
+    // Drive slice 4: the drive search — the published draft debounces
+    // (React's 300ms) into the /api/files/search read, the hits landing
+    // in the wasm state's suggestions.
+    const driveSearchState = state.driveSearch;
+    const driveSearchDraft = driveSearchState ? String(driveSearchState.draft ?? "") : null;
+    if (driveSearchDraft !== seen.driveSearchDraft) {
+        seen.driveSearchDraft = driveSearchDraft;
+        if (driveSearchTimer) clearTimeout(driveSearchTimer);
+        if (driveSearchDraft && driveSearchDraft.trim().length > 0) {
+            const generation = ++driveSearchGeneration;
+            driveSearchTimer = setTimeout(() => {
+                void fetchDriveSearch(driveSearchDraft, generation, interactions, presentComposed);
+            }, 300);
+        }
+    }
+    // Drive slice 6: the selection bar's bulk actions — the confirmed
+    // delete dials the delete action per id (React's Promise.all rule),
+    // Start session creates with every selected id attached, and the
+    // picker opens carrying the selection (the state's own arm). The list
+    // refetches after the deletes.
+    if (
+      lastAction.startsWith("drive-bar-delete:") &&
+      lastAction !== seen.driveBarDelete
+    ) {
+      seen.driveBarDelete = lastAction;
+      void driveBarDelete(
+        lastAction.slice("drive-bar-delete:".length).split(","),
+        interactions,
+        presentComposed,
+      );
+    }
+    if (
+      lastAction.startsWith("drive-bar-session:") &&
+      lastAction !== seen.driveBarSession
+    ) {
+      seen.driveBarSession = lastAction;
+      void driveBarSession(
+        lastAction.slice("drive-bar-session:".length).split(","),
+        interactions,
+        presentComposed,
+      );
+    }
+    // Drive slice 7: the header menu's actions — the create capture's
+    // commit dials createFolder under the viewed folder and refetches,
+    // Start session creates with the folder attached (the bridge's
+    // create-and-bind, the row-menu lane's own shape).
+    const driveCreateState = state.driveCreateCommitted;
+    if (
+      driveCreateState?.parentId &&
+      driveCreateState.name &&
+      `${driveCreateState.parentId}:${driveCreateState.name}` !== seen.driveCreate
+    ) {
+      seen.driveCreate = `${driveCreateState.parentId}:${driveCreateState.name}`;
+      void driveHeaderCreateFolder(
+        driveCreateState.parentId,
+        driveCreateState.name,
+        interactions,
+        presentComposed,
+      );
+    }
+    if (
+      lastAction.startsWith("drive-header-session:") &&
+      lastAction !== seen.driveHeaderSession
+    ) {
+      seen.driveHeaderSession = lastAction;
+      void driveHeaderSession(
+        lastAction.slice("drive-header-session:".length),
+        interactions,
+        presentComposed,
+      );
+    }
+    // Drive slice 8: the invite typeahead — the published invite draft
+    // (≥ the search floor) debounces into the organization people search,
+    // the matches landing in the panel's suggestions.
+    const inviteDraft = share ? String(share.invite ?? "") : null;
+    if (inviteDraft !== seen.inviteDraft) {
+        seen.inviteDraft = inviteDraft;
+        if (inviteTimer) clearTimeout(inviteTimer);
+        if (inviteDraft && inviteDraft.trim().length >= 3 && inviteDraft.includes("@")) {
+            const generation = ++inviteGeneration;
+            inviteTimer = setTimeout(() => {
+                void fetchInviteSuggestions(inviteDraft.trim(), generation, interactions, presentComposed);
+            }, 300);
+        }
+    }
+    // Drive slice 9: the header's Add files intent — the bridge's own
+    // multi-file input opens (raw File objects, the upload lane's bytes
+    // source; the chat's image input stays data-URL-scoped).
+    if (
+      lastAction === "drive-header-upload" &&
+      lastAction !== seen.driveHeaderUpload
+    ) {
+      seen.driveHeaderUpload = lastAction;
+      driveUploadInput(interactions, presentComposed);
+    }
     // Projects slice 1: entering the projects screen fetches the scanned
     // list (the fresh truth on every entry, like the list-watch's
     // reseed); the screen opens list-first, the paint follows the data.
@@ -1065,422 +1465,93 @@ function wireCoreUse(interactions, presentComposed) {
         }
       })();
     }
-    // Round 7: the row menu's Delete intent — v0 delete_agent, then the
-    // authoritative refetch repaints (a failed delete keeps the row).
-// ── Projects slice 1: the scanned projects list ─────────────────────────────
-// The projects surface reads the viewer's projects through the invoker's
-// getProjectsPageData() — the /projects page's server-rendered `projects`
-// prop (the same flight scan mechanism the tags list and the model picker
-// read; the list page has no list action). Feeds the wasm state's
-// apply_projects_page_data (the relative stamps compute there, against the
-// caller's now). Soft-degrading like every lane: a missing invoker or a
-// failed scan leaves the painted surface alive.
-export async function fetchProjects(interactions, presentComposed) {
-  presentComposed = makePresentComposed(interactions, presentComposed);
-  try {
-    const actions = await loadServerActions();
-    if (!actions?.getProjectsPageData) {
-      stats().projectsSkipped = (stats().projectsSkipped ?? 0) + 1;
-      return;
-    }
-    const projects = await actions.getProjectsPageData();
-    stats().projectsFetches = (stats().projectsFetches ?? 0) + 1;
-    const adopted = interactions.apply_projects_page_data(
-      JSON.stringify(projects),
-    if (
-      lastAction.startsWith("row-menu-select:") &&
-      lastAction.endsWith(":Delete") &&
-      lastAction !== seen.rowDelete
-    ) {
-      seen.rowDelete = lastAction;
-      const sessionId = lastAction.slice("row-menu-select:".length, -":Delete".length);
-      stats().deletes = (stats().deletes ?? 0) + 1;
+    // Workflows parity: the confirmed delete — the one-shot
+    // workflowDeleteCommitted observable calls deleteWorkflow (the
+    // React table's Delete rides the same deleteAssistantAction) and
+    // the authoritative refetch repaints; a missing invoker or a
+    // failed call skips the vanish (the row stays until the truth
+    // lands). The wasm state consumes the observable on the next list
+    // adopt either way.
+    const deleteCommit = state.workflowDeleteCommitted;
+    if (deleteCommit && deleteCommit !== seen.workflowDelete) {
+      seen.workflowDelete = deleteCommit;
+      stats().workflowDeletes = (stats().workflowDeletes ?? 0) + 1;
       (async () => {
         const actions = await loadServerActions();
-        if (actions) {
+        if (!actions?.deleteWorkflow) {
+          stats().workflowDeletesSkipped = (stats().workflowDeletesSkipped ?? 0) + 1;
+          void fetchWorkflows(interactions, presentComposed);
+          return;
+        }
+        try {
+          await actions.deleteWorkflow(deleteCommit);
+          stats().workflowDeletesOk = (stats().workflowDeletesOk ?? 0) + 1;
+        } catch (error) {
+          console.warn(`delete workflow via invoker failed: ${error}`);
+          stats().errors += 1;
+        }
+        void fetchWorkflows(interactions, presentComposed);
+      })();
+    }
+
+    // Workflows parity: opening the workflows screen fetches the scanned
+    // list — the rows feed the wasm state's apply_workflows_page_data
+    // and the paint follows. Every (re)open refetches (the React page
+    // refetches on navigation); leaving the screen resets the watch so
+    // a return refetches too.
+    if (state.screen === "workflows" && seen.workflowsScreen !== "workflows") {
+      seen.workflowsScreen = "workflows";
+      void fetchWorkflows(interactions, presentComposed);
+    } else if (state.screen !== "workflows" && seen.workflowsScreen !== null) {
+      seen.workflowsScreen = null;
+    }
+
+    // Workflows parity: the archived browse mode loads its list lazily —
+    // every mode-on (re)fetches (React's hook revalidates per enable);
+    // leaving the mode resets the watch.
+    if (
+      state.workflowsArchivedView === true &&
+      seen.workflowsArchivedView !== true
+    ) {
+      seen.workflowsArchivedView = true;
+      void fetchArchivedWorkflows(interactions, presentComposed);
+    } else if (
+      state.workflowsArchivedView !== true &&
+      seen.workflowsArchivedView !== null
+    ) {
+      seen.workflowsArchivedView = null;
+    }
+
+    // Workflows parity: the confirmed unarchive — the one-shot
+    // workflowUnarchiveCommitted observable calls unarchiveWorkflow (no
+    // dialog in React) and refetches BOTH lists (the archived cache
+    // drops the row; the active list regains it). A missing invoker
+    // still refetches; the wasm state consumes the observable on the
+    // next archived adopt either way.
+    const unarchiveCommit = state.workflowUnarchiveCommitted;
+    if (unarchiveCommit && unarchiveCommit !== seen.workflowUnarchive) {
+      seen.workflowUnarchive = unarchiveCommit;
+      stats().workflowUnarchives = (stats().workflowUnarchives ?? 0) + 1;
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions?.unarchiveWorkflow) {
+          stats().workflowUnarchivesSkipped =
+            (stats().workflowUnarchivesSkipped ?? 0) + 1;
+        } else {
           try {
-            const result = await actions.invoke("getSessionUploads", { sessionId });
-            if (result && result.uploads) {
-              interactions.open_delete_dialog(
-                JSON.stringify({ sessionId, uploads: result.uploads }),
-              );
-              presentComposed();
-              return;
-            }
-          } catch {
-            // The check is assistant-session-scoped; a v0 row (or an
-            // unserved action) deletes immediately.
+            await actions.unarchiveWorkflow(unarchiveCommit);
+            stats().workflowUnarchivesOk =
+              (stats().workflowUnarchivesOk ?? 0) + 1;
+          } catch (error) {
+            console.warn(`unarchive workflow via invoker failed: ${error}`);
+            stats().errors += 1;
           }
         }
-        deleteSession(sessionId, interactions, presentComposed);
+        void fetchArchivedWorkflows(interactions, presentComposed);
+        void fetchWorkflows(interactions, presentComposed);
       })();
-      return;
     }
-    // Round 13: the delete confirmation's outcomes — the destructive
-    // choice deletes; the move choice hands off to the Drive area's
-    // move-files surface (a reported blocker) and deletes nothing.
-    if (lastAction.startsWith("delete-confirm:") && lastAction !== seen.deleteConfirm) {
-      seen.deleteConfirm = lastAction;
-      deleteSession(lastAction.slice("delete-confirm:".length), interactions, presentComposed);
-      return;
-    }
-    if (lastAction.startsWith("delete-continue:") && lastAction.endsWith(":move") && lastAction !== seen.deleteMove) {
-      seen.deleteMove = lastAction;
-      // The Drive hand-off: the move-files dialog is the Drive area's
-      // surface (PR-lane blocker, reported). Nothing deletes here.
-      stats().moveHandoffs = (stats().moveHandoffs ?? 0) + 1;
-      return;
-    }
-    // Round 12: the Add-to-project card's selection — moveAssistantSession,
-    // then the authoritative refreshes (the moved chat leaves the home
-    // list; React drives the same sidebar refresh).
-    if (lastAction.startsWith("move-select:") && lastAction !== seen.moveSelect) {
-      seen.moveSelect = lastAction;
-      const parts = lastAction.split(":"); // move-select <sessionId> <projectId>
-      const sessionId = parts[1];
-      const projectId = parts[2] === "null" ? null : parts.slice(2).join(":");
-      (async () => {
-        const actions = await loadServerActions();
-        if (!actions) {
-          stats().movesSkipped = (stats().movesSkipped ?? 0) + 1;
-          return;
-        }
-        try {
-          await actions.invoke("moveAssistantSession", { sessionId, projectId });
-          stats().movesOk = (stats().movesOk ?? 0) + 1;
-          await refreshInteractive(interactions, presentComposed);
-          void fetchAgentList(interactions, presentComposed);
-        } catch {
-          stats().errors += 1;
-        }
-      })();
-      return;
-    }
-    // Round 7: the rename commit — the row already adopted the title
-    // optimistically; the server rename rides the drive-next invoker
-    // (renameAssistantSession — v0 update_agent changes sharing only,
-    // no title). A missing invoker skips the call (the title stays
-    // local until the list refetches); a failed call refetches so the
-    // row falls back to the truth.
-    const commit = state.renameCommitted;
-    if (
-      commit &&
-      commit.sessionId &&
-      commit.title &&
-      `${commit.sessionId}:${commit.title}` !== seen.rename
-    ) {
-      seen.rename = `${commit.sessionId}:${commit.title}`;
-      stats().renames = (stats().renames ?? 0) + 1;
-      (async () => {
-        const actions = await loadServerActions();
-        if (!actions) {
-          stats().renamesSkipped = (stats().renamesSkipped ?? 0) + 1;
-          return;
-        }
-        try {
-          await actions.invoke("renameAssistantSession", {
-            sessionId: commit.sessionId,
-            title: commit.title,
-          });
-          stats().renamesOk = (stats().renamesOk ?? 0) + 1;
-        } catch (error) {
-          console.warn(`rename via server action failed: ${error}`);
-          stats().errors += 1;
-          void fetchAgentList(interactions, presentComposed);
-        }
-      })();
-      return;
-    }
-    // Drive slice 1: the drive area's fetch trigger — the published
-    // driveNav ({path, seq}, or {id, seq} for the resolve lane). The
-    // dedup keys on path/id:seq, so a re-open or a re-tap retriggers the
-    // fetch (the pdfRequest seq pattern); the closed area publishes null
-    // and fetches nothing.
-    const driveNav = state.driveNav;
-    if (driveNav && driveNav.seq != null) {
-      const key = `${driveNav.path ?? ""}:${driveNav.id ?? ""}:${driveNav.seq}`;
-      if (key !== seen.driveNav) {
-        seen.driveNav = key;
-        void fetchDriveDirectory(driveNav, interactions, presentComposed);
-      }
-    }
-    // Drive slice 2: the row menu's actions — every item acts (the
-    // no-inert rule), and every mutation refetches the current directory
-    // page so the paint returns to the truth. The menu's own observable
-    // keys are the state's drive-menu:<fileId>:<action> strings.
-    const menuAction = String(state.lastAction ?? "");
-    if (menuAction.startsWith("drive-menu:") && menuAction !== seen.driveMenu) {
-      seen.driveMenu = menuAction;
-      const fileId = menuAction.slice("drive-menu:".length, menuAction.lastIndexOf(":"));
-      const action = menuAction.slice(menuAction.lastIndexOf(":") + 1);
-      if (action === "Download") {
-        void driveDownload(fileId);
-      } else if (action === "Start session") {
-        void driveStartSession(fileId, interactions, presentComposed);
-      } else if (action === "Index") {
-        void driveIndexDocument(fileId, interactions, presentComposed);
-      } else if (action === "Relaunch") {
-        void driveRelaunchIndexing(fileId, interactions, presentComposed);
-      } else if (action === "Delete confirmed") {
-        void driveDelete(fileId, interactions, presentComposed);
-      } else if (action.startsWith("Open in ")) {
-        const rows = Array.isArray(state.driveRows) ? state.driveRows : [];
-        const row = rows.find((entry) => entry.id === fileId);
-        if (row?.sourceUrl) {
-          stats().driveSourceOpens = (stats().driveSourceOpens ?? 0) + 1;
-          globalThis.open(row.sourceUrl, "_blank", "noopener");
-        }
-      }
-    }
-    // Drive slice 2: the rename commit — the one-shot observable calls
-    // actions.renameFile and refetches (the optimistic paint stays local
-    // until the truth lands).
-    const renameCommit = state.driveRenameCommitted;
-    if (
-      renameCommit?.fileId &&
-      renameCommit.name &&
-      `${renameCommit.fileId}:${renameCommit.name}` !== seen.driveRename
-    ) {
-      seen.driveRename = `${renameCommit.fileId}:${renameCommit.name}`;
-      void driveRename(
-        renameCommit.fileId,
-        renameCommit.name,
-        interactions,
-        presentComposed,
-      );
-    }
-    // Drive slice 3: the move picker's own browse — the published
-    // driveMove.nav trigger ({path|id, projectId?, seq}), the resolve
-    // lane scoped when a project root is in play.
-    const moveState = state.driveMove;
-    if (moveState?.nav && moveState.nav.seq != null) {
-      const nav = moveState.nav;
-      const key = `${nav.path ?? ""}:${nav.id ?? ""}:${nav.projectId ?? ""}:${nav.seq}`;
-      if (key !== seen.moveNav) {
-        seen.moveNav = key;
-        void fetchMoveDirectory(nav, interactions, presentComposed);
-      }
-    }
-    // The ensure lane: a project root the viewer never opened has no
-    // folder yet — ensureProjectRootFolder creates it, then the picker
-    // reads the new root in the project's namespace.
-    const moveEnsureAction = String(state.lastAction ?? "");
-    if (
-      moveEnsureAction.startsWith("drive-move-ensure:") &&
-      moveEnsureAction !== seen.moveEnsure
-    ) {
-      seen.moveEnsure = moveEnsureAction;
-      void driveEnsureProjectRoot(
-        moveEnsureAction.slice("drive-move-ensure:".length),
-        interactions,
-        presentComposed,
-      );
-    }
-    // The create-folder lane: the one-shot capture commit dials
-    // createFolder under the viewed folder and refetches the picker's
-    // page (React's dialog auto-selects the new folder; the destination
-    // follows the view here).
-    const moveCreateState = state.driveMoveCreate;
-    if (
-      moveCreateState?.parentId &&
-      moveCreateState.name &&
-      `${moveCreateState.parentId}:${moveCreateState.name}` !== seen.moveCreate
-    ) {
-      seen.moveCreate = `${moveCreateState.parentId}:${moveCreateState.name}`;
-      void driveCreateFolder(
-        moveCreateState.parentId,
-        moveCreateState.name,
-        interactions,
-        presentComposed,
-      );
-    }
-    // The move commit lane: moveFiles with the item and the destination,
-    // then the list refetches so the moved item leaves it.
-    const moveCommitAction = String(state.lastAction ?? "");
-    if (
-      moveCommitAction.startsWith("drive-move-commit:") &&
-      moveCommitAction !== seen.moveCommit
-    ) {
-      seen.moveCommit = moveCommitAction;
-      const moveRest = moveCommitAction.slice("drive-move-commit:".length);
-      const moveSeparator = moveRest.lastIndexOf(":");
-      const moveFileId = moveRest.slice(0, moveSeparator);
-      const moveDestination = moveRest.slice(moveSeparator + 1);
-      void driveMoveCommit(moveFileId, moveDestination, interactions, presentComposed);
-    }
-    // Drive slice 3: the Assistant delete flow's Move hand-off —
-    // delete-continue:{sessionId}:move hands the session's uploads to the
-    // Drive area's move-files surface (React's delete-session dialog
-    // routing the move choice there). The picker opens in its session
-    // mode and the uploads fill it through the same lane the delete
-    // check rides.
-    if (
-      lastAction.startsWith("delete-continue:") &&
-      lastAction.endsWith(":move") &&
-      lastAction !== seen.deleteMoveHandoff
-    ) {
-      seen.deleteMoveHandoff = lastAction;
-      void driveSessionMove(
-        lastAction.slice("delete-continue:".length, -":move".length),
-        interactions,
-        presentComposed,
-      );
-    }
-    // Drive slice 3: the share panel's lanes — the read trigger, the
-    // copy link, the role upsert, the revoke, the org scope save, and the
-    // invite commit; every mutation refetches the info so the panel
-    // returns to the truth (React's loadInfo rule).
-    const share = state.driveShare;
-    if (share?.readSeq != null && `${share.fileId}:${share.readSeq}` !== seen.shareRead) {
-      seen.shareRead = `${share.fileId}:${share.readSeq}`;
-      lastShareFileId = share.fileId;
-      void fetchSharingInfo(share.fileId, interactions, presentComposed);
-    }
-    if (
-      lastAction === "drive-share-copy-link" &&
-      lastAction !== seen.shareCopy
-    ) {
-      seen.shareCopy = lastAction;
-      void driveShareCopyLink(share?.copyLink ?? "");
-    }
-    if (
-      lastAction.startsWith("drive-share-role:") &&
-      lastAction !== seen.shareRole
-    ) {
-      seen.shareRole = lastAction;
-      const shareRoleParts = lastAction.slice("drive-share-role:".length).split(":");
-      void driveShareRole(shareRoleParts[0], shareRoleParts[1], interactions, presentComposed);
-    }
-    if (
-      lastAction.startsWith("drive-share-remove:") &&
-      lastAction !== seen.shareRemove
-    ) {
-      seen.shareRemove = lastAction;
-      void driveShareRemove(
-        lastAction.slice("drive-share-remove:".length),
-        interactions,
-        presentComposed,
-      );
-    }
-    if (
-      lastAction.startsWith("drive-share-org:") &&
-      lastAction !== seen.shareOrg
-    ) {
-      seen.shareOrg = lastAction;
-      void driveShareOrgScope(
-        lastAction.slice("drive-share-org:".length),
-        interactions,
-        presentComposed,
-      );
-    }
-    const shareInvite = state.shareInviteCommitted;
-    if (
-      shareInvite?.email &&
-      `${shareInvite.email}:${shareInvite.access}` !== seen.shareInvite
-    ) {
-      seen.shareInvite = `${shareInvite.email}:${shareInvite.access}`;
-      void driveShareInvite(
-        shareInvite.email,
-        shareInvite.access,
-        interactions,
-        presentComposed,
-      );
-    }
-    // Drive slice 4: the drive search — the published draft debounces
-    // (React's 300ms) into the /api/files/search read, the hits landing
-    // in the wasm state's suggestions.
-    const driveSearchState = state.driveSearch;
-    const driveSearchDraft = driveSearchState ? String(driveSearchState.draft ?? "") : null;
-    if (driveSearchDraft !== seen.driveSearchDraft) {
-        seen.driveSearchDraft = driveSearchDraft;
-        if (driveSearchTimer) clearTimeout(driveSearchTimer);
-        if (driveSearchDraft && driveSearchDraft.trim().length > 0) {
-            const generation = ++driveSearchGeneration;
-            driveSearchTimer = setTimeout(() => {
-                void fetchDriveSearch(driveSearchDraft, generation, interactions, presentComposed);
-            }, 300);
-        }
-    }
-    // Drive slice 6: the selection bar's bulk actions — the confirmed
-    // delete dials the delete action per id (React's Promise.all rule),
-    // Start session creates with every selected id attached, and the
-    // picker opens carrying the selection (the state's own arm). The list
-    // refetches after the deletes.
-    if (
-      lastAction.startsWith("drive-bar-delete:") &&
-      lastAction !== seen.driveBarDelete
-    ) {
-      seen.driveBarDelete = lastAction;
-      void driveBarDelete(
-        lastAction.slice("drive-bar-delete:".length).split(","),
-        interactions,
-        presentComposed,
-      );
-    }
-    if (
-      lastAction.startsWith("drive-bar-session:") &&
-      lastAction !== seen.driveBarSession
-    ) {
-      seen.driveBarSession = lastAction;
-      void driveBarSession(
-        lastAction.slice("drive-bar-session:".length).split(","),
-        interactions,
-        presentComposed,
-      );
-    }
-    // Drive slice 7: the header menu's actions — the create capture's
-    // commit dials createFolder under the viewed folder and refetches,
-    // Start session creates with the folder attached (the bridge's
-    // create-and-bind, the row-menu lane's own shape).
-    const driveCreateState = state.driveCreateCommitted;
-    if (
-      driveCreateState?.parentId &&
-      driveCreateState.name &&
-      `${driveCreateState.parentId}:${driveCreateState.name}` !== seen.driveCreate
-    ) {
-      seen.driveCreate = `${driveCreateState.parentId}:${driveCreateState.name}`;
-      void driveHeaderCreateFolder(
-        driveCreateState.parentId,
-        driveCreateState.name,
-        interactions,
-        presentComposed,
-      );
-    }
-    if (
-      lastAction.startsWith("drive-header-session:") &&
-      lastAction !== seen.driveHeaderSession
-    ) {
-      seen.driveHeaderSession = lastAction;
-      void driveHeaderSession(
-        lastAction.slice("drive-header-session:".length),
-        interactions,
-        presentComposed,
-      );
-    }
-    // Drive slice 8: the invite typeahead — the published invite draft
-    // (≥ the search floor) debounces into the organization people search,
-    // the matches landing in the panel's suggestions.
-    const inviteDraft = share ? String(share.invite ?? "") : null;
-    if (inviteDraft !== seen.inviteDraft) {
-        seen.inviteDraft = inviteDraft;
-        if (inviteTimer) clearTimeout(inviteTimer);
-        if (inviteDraft && inviteDraft.trim().length >= 3 && inviteDraft.includes("@")) {
-            const generation = ++inviteGeneration;
-            inviteTimer = setTimeout(() => {
-                void fetchInviteSuggestions(inviteDraft.trim(), generation, interactions, presentComposed);
-            }, 300);
-        }
-    }
-    // Drive slice 9: the header's Add files intent — the bridge's own
-    // multi-file input opens (raw File objects, the upload lane's bytes
-    // source; the chat's image input stays data-URL-scoped).
-    if (
-      lastAction === "drive-header-upload" &&
-      lastAction !== seen.driveHeaderUpload
-    ) {
-      seen.driveHeaderUpload = lastAction;
-      driveUploadInput(interactions, presentComposed);
-    }
+
     // A pending followup flushes the moment the turn ends.
     const live =
       state.sessionStatus === "waiting" ||
@@ -1508,15 +1579,6 @@ export async function attachNomicData({ interactions, presentComposed }) {
   return { stats: () => stats() };
 }
 
-    console.warn(`projects scan failed: ${error}`);
-      Date.now(),
-    );
-    if (adopted > 0) {
-      await presentComposed();
-    } else {
-      publish(interactions);
-    }
-  } catch (error) {
 // ── Drive slice 1: the drive directory lanes ────────────────────────────────
 // The drive area reads the React explorer's own server actions through the
 // invoker: readBrowserDirectory (the provider's every-navigation read) and,
@@ -1557,428 +1619,6 @@ export async function fetchDriveDirectory(nav, interactions, presentComposed) {
     stats().driveFetches = (stats().driveFetches ?? 0) + 1;
     const adopted = interactions.apply_drive_directory(
       JSON.stringify(page.value),
-    if (
-      lastAction.startsWith("row-menu-select:") &&
-      lastAction.endsWith(":Delete") &&
-      lastAction !== seen.rowDelete
-    ) {
-      seen.rowDelete = lastAction;
-      const sessionId = lastAction.slice("row-menu-select:".length, -":Delete".length);
-      stats().deletes = (stats().deletes ?? 0) + 1;
-      (async () => {
-        const actions = await loadServerActions();
-        if (actions) {
-          try {
-            const result = await actions.invoke("getSessionUploads", { sessionId });
-            if (result && result.uploads) {
-              interactions.open_delete_dialog(
-                JSON.stringify({ sessionId, uploads: result.uploads }),
-              );
-              presentComposed();
-              return;
-            }
-          } catch {
-            // The check is assistant-session-scoped; a v0 row (or an
-            // unserved action) deletes immediately.
-          }
-        }
-        deleteSession(sessionId, interactions, presentComposed);
-      })();
-      return;
-    }
-    // Round 13: the delete confirmation's outcomes — the destructive
-    // choice deletes; the move choice hands off to the Drive area's
-    // move-files surface (a reported blocker) and deletes nothing.
-    if (lastAction.startsWith("delete-confirm:") && lastAction !== seen.deleteConfirm) {
-      seen.deleteConfirm = lastAction;
-      deleteSession(lastAction.slice("delete-confirm:".length), interactions, presentComposed);
-      return;
-    }
-    if (lastAction.startsWith("delete-continue:") && lastAction.endsWith(":move") && lastAction !== seen.deleteMove) {
-      seen.deleteMove = lastAction;
-      // The Drive hand-off: the move-files dialog is the Drive area's
-      // surface (PR-lane blocker, reported). Nothing deletes here.
-      stats().moveHandoffs = (stats().moveHandoffs ?? 0) + 1;
-      return;
-    }
-    // Round 12: the Add-to-project card's selection — moveAssistantSession,
-    // then the authoritative refreshes (the moved chat leaves the home
-    // list; React drives the same sidebar refresh).
-    if (lastAction.startsWith("move-select:") && lastAction !== seen.moveSelect) {
-      seen.moveSelect = lastAction;
-      const parts = lastAction.split(":"); // move-select <sessionId> <projectId>
-      const sessionId = parts[1];
-      const projectId = parts[2] === "null" ? null : parts.slice(2).join(":");
-      (async () => {
-        const actions = await loadServerActions();
-        if (!actions) {
-          stats().movesSkipped = (stats().movesSkipped ?? 0) + 1;
-          return;
-        }
-        try {
-          await actions.invoke("moveAssistantSession", { sessionId, projectId });
-          stats().movesOk = (stats().movesOk ?? 0) + 1;
-          await refreshInteractive(interactions, presentComposed);
-          void fetchAgentList(interactions, presentComposed);
-        } catch {
-          stats().errors += 1;
-        }
-      })();
-      return;
-    }
-    // Round 7: the rename commit — the row already adopted the title
-    // optimistically; the server rename rides the drive-next invoker
-    // (renameAssistantSession — v0 update_agent changes sharing only,
-    // no title). A missing invoker skips the call (the title stays
-    // local until the list refetches); a failed call refetches so the
-    // row falls back to the truth.
-    const commit = state.renameCommitted;
-    if (
-      commit &&
-      commit.sessionId &&
-      commit.title &&
-      `${commit.sessionId}:${commit.title}` !== seen.rename
-    ) {
-      seen.rename = `${commit.sessionId}:${commit.title}`;
-      stats().renames = (stats().renames ?? 0) + 1;
-      (async () => {
-        const actions = await loadServerActions();
-        if (!actions) {
-          stats().renamesSkipped = (stats().renamesSkipped ?? 0) + 1;
-          return;
-        }
-        try {
-          await actions.invoke("renameAssistantSession", {
-            sessionId: commit.sessionId,
-            title: commit.title,
-          });
-          stats().renamesOk = (stats().renamesOk ?? 0) + 1;
-        } catch (error) {
-          console.warn(`rename via server action failed: ${error}`);
-          stats().errors += 1;
-          void fetchAgentList(interactions, presentComposed);
-        }
-      })();
-      return;
-    }
-    // Drive slice 1: the drive area's fetch trigger — the published
-    // driveNav ({path, seq}, or {id, seq} for the resolve lane). The
-    // dedup keys on path/id:seq, so a re-open or a re-tap retriggers the
-    // fetch (the pdfRequest seq pattern); the closed area publishes null
-    // and fetches nothing.
-    const driveNav = state.driveNav;
-    if (driveNav && driveNav.seq != null) {
-      const key = `${driveNav.path ?? ""}:${driveNav.id ?? ""}:${driveNav.seq}`;
-      if (key !== seen.driveNav) {
-        seen.driveNav = key;
-        void fetchDriveDirectory(driveNav, interactions, presentComposed);
-      }
-    }
-    // Drive slice 2: the row menu's actions — every item acts (the
-    // no-inert rule), and every mutation refetches the current directory
-    // page so the paint returns to the truth. The menu's own observable
-    // keys are the state's drive-menu:<fileId>:<action> strings.
-    const menuAction = String(state.lastAction ?? "");
-    if (menuAction.startsWith("drive-menu:") && menuAction !== seen.driveMenu) {
-      seen.driveMenu = menuAction;
-      const fileId = menuAction.slice("drive-menu:".length, menuAction.lastIndexOf(":"));
-      const action = menuAction.slice(menuAction.lastIndexOf(":") + 1);
-      if (action === "Download") {
-        void driveDownload(fileId);
-      } else if (action === "Start session") {
-        void driveStartSession(fileId, interactions, presentComposed);
-      } else if (action === "Index") {
-        void driveIndexDocument(fileId, interactions, presentComposed);
-      } else if (action === "Relaunch") {
-        void driveRelaunchIndexing(fileId, interactions, presentComposed);
-      } else if (action === "Delete confirmed") {
-        void driveDelete(fileId, interactions, presentComposed);
-      } else if (action.startsWith("Open in ")) {
-        const rows = Array.isArray(state.driveRows) ? state.driveRows : [];
-        const row = rows.find((entry) => entry.id === fileId);
-        if (row?.sourceUrl) {
-          stats().driveSourceOpens = (stats().driveSourceOpens ?? 0) + 1;
-          globalThis.open(row.sourceUrl, "_blank", "noopener");
-        }
-      }
-    }
-    // Drive slice 2: the rename commit — the one-shot observable calls
-    // actions.renameFile and refetches (the optimistic paint stays local
-    // until the truth lands).
-    const renameCommit = state.driveRenameCommitted;
-    if (
-      renameCommit?.fileId &&
-      renameCommit.name &&
-      `${renameCommit.fileId}:${renameCommit.name}` !== seen.driveRename
-    ) {
-      seen.driveRename = `${renameCommit.fileId}:${renameCommit.name}`;
-      void driveRename(
-        renameCommit.fileId,
-        renameCommit.name,
-        interactions,
-        presentComposed,
-      );
-    }
-    // Drive slice 3: the move picker's own browse — the published
-    // driveMove.nav trigger ({path|id, projectId?, seq}), the resolve
-    // lane scoped when a project root is in play.
-    const moveState = state.driveMove;
-    if (moveState?.nav && moveState.nav.seq != null) {
-      const nav = moveState.nav;
-      const key = `${nav.path ?? ""}:${nav.id ?? ""}:${nav.projectId ?? ""}:${nav.seq}`;
-      if (key !== seen.moveNav) {
-        seen.moveNav = key;
-        void fetchMoveDirectory(nav, interactions, presentComposed);
-      }
-    }
-    // The ensure lane: a project root the viewer never opened has no
-    // folder yet — ensureProjectRootFolder creates it, then the picker
-    // reads the new root in the project's namespace.
-    const moveEnsureAction = String(state.lastAction ?? "");
-    if (
-      moveEnsureAction.startsWith("drive-move-ensure:") &&
-      moveEnsureAction !== seen.moveEnsure
-    ) {
-      seen.moveEnsure = moveEnsureAction;
-      void driveEnsureProjectRoot(
-        moveEnsureAction.slice("drive-move-ensure:".length),
-        interactions,
-        presentComposed,
-      );
-    }
-    // The create-folder lane: the one-shot capture commit dials
-    // createFolder under the viewed folder and refetches the picker's
-    // page (React's dialog auto-selects the new folder; the destination
-    // follows the view here).
-    const moveCreateState = state.driveMoveCreate;
-    if (
-      moveCreateState?.parentId &&
-      moveCreateState.name &&
-      `${moveCreateState.parentId}:${moveCreateState.name}` !== seen.moveCreate
-    ) {
-      seen.moveCreate = `${moveCreateState.parentId}:${moveCreateState.name}`;
-      void driveCreateFolder(
-        moveCreateState.parentId,
-        moveCreateState.name,
-        interactions,
-        presentComposed,
-      );
-    }
-    // The move commit lane: moveFiles with the item and the destination,
-    // then the list refetches so the moved item leaves it.
-    const moveCommitAction = String(state.lastAction ?? "");
-    if (
-      moveCommitAction.startsWith("drive-move-commit:") &&
-      moveCommitAction !== seen.moveCommit
-    ) {
-      seen.moveCommit = moveCommitAction;
-      const moveRest = moveCommitAction.slice("drive-move-commit:".length);
-      const moveSeparator = moveRest.lastIndexOf(":");
-      const moveFileId = moveRest.slice(0, moveSeparator);
-      const moveDestination = moveRest.slice(moveSeparator + 1);
-      void driveMoveCommit(moveFileId, moveDestination, interactions, presentComposed);
-    }
-    // Drive slice 3: the Assistant delete flow's Move hand-off —
-    // delete-continue:{sessionId}:move hands the session's uploads to the
-    // Drive area's move-files surface (React's delete-session dialog
-    // routing the move choice there). The picker opens in its session
-    // mode and the uploads fill it through the same lane the delete
-    // check rides.
-    if (
-      lastAction.startsWith("delete-continue:") &&
-      lastAction.endsWith(":move") &&
-      lastAction !== seen.deleteMoveHandoff
-    ) {
-      seen.deleteMoveHandoff = lastAction;
-      void driveSessionMove(
-        lastAction.slice("delete-continue:".length, -":move".length),
-        interactions,
-        presentComposed,
-      );
-    }
-    // Drive slice 3: the share panel's lanes — the read trigger, the
-    // copy link, the role upsert, the revoke, the org scope save, and the
-    // invite commit; every mutation refetches the info so the panel
-    // returns to the truth (React's loadInfo rule).
-    const share = state.driveShare;
-    if (share?.readSeq != null && `${share.fileId}:${share.readSeq}` !== seen.shareRead) {
-      seen.shareRead = `${share.fileId}:${share.readSeq}`;
-      lastShareFileId = share.fileId;
-      void fetchSharingInfo(share.fileId, interactions, presentComposed);
-    }
-    if (
-      lastAction === "drive-share-copy-link" &&
-      lastAction !== seen.shareCopy
-    ) {
-      seen.shareCopy = lastAction;
-      void driveShareCopyLink(share?.copyLink ?? "");
-    }
-    if (
-      lastAction.startsWith("drive-share-role:") &&
-      lastAction !== seen.shareRole
-    ) {
-      seen.shareRole = lastAction;
-      const shareRoleParts = lastAction.slice("drive-share-role:".length).split(":");
-      void driveShareRole(shareRoleParts[0], shareRoleParts[1], interactions, presentComposed);
-    }
-    if (
-      lastAction.startsWith("drive-share-remove:") &&
-      lastAction !== seen.shareRemove
-    ) {
-      seen.shareRemove = lastAction;
-      void driveShareRemove(
-        lastAction.slice("drive-share-remove:".length),
-        interactions,
-        presentComposed,
-      );
-    }
-    if (
-      lastAction.startsWith("drive-share-org:") &&
-      lastAction !== seen.shareOrg
-    ) {
-      seen.shareOrg = lastAction;
-      void driveShareOrgScope(
-        lastAction.slice("drive-share-org:".length),
-        interactions,
-        presentComposed,
-      );
-    }
-    const shareInvite = state.shareInviteCommitted;
-    if (
-      shareInvite?.email &&
-      `${shareInvite.email}:${shareInvite.access}` !== seen.shareInvite
-    ) {
-      seen.shareInvite = `${shareInvite.email}:${shareInvite.access}`;
-      void driveShareInvite(
-        shareInvite.email,
-        shareInvite.access,
-        interactions,
-        presentComposed,
-      );
-    }
-    // Drive slice 4: the drive search — the published draft debounces
-    // (React's 300ms) into the /api/files/search read, the hits landing
-    // in the wasm state's suggestions.
-    const driveSearchState = state.driveSearch;
-    const driveSearchDraft = driveSearchState ? String(driveSearchState.draft ?? "") : null;
-    if (driveSearchDraft !== seen.driveSearchDraft) {
-        seen.driveSearchDraft = driveSearchDraft;
-        if (driveSearchTimer) clearTimeout(driveSearchTimer);
-        if (driveSearchDraft && driveSearchDraft.trim().length > 0) {
-            const generation = ++driveSearchGeneration;
-            driveSearchTimer = setTimeout(() => {
-                void fetchDriveSearch(driveSearchDraft, generation, interactions, presentComposed);
-            }, 300);
-        }
-    }
-    // Drive slice 6: the selection bar's bulk actions — the confirmed
-    // delete dials the delete action per id (React's Promise.all rule),
-    // Start session creates with every selected id attached, and the
-    // picker opens carrying the selection (the state's own arm). The list
-    // refetches after the deletes.
-    if (
-      lastAction.startsWith("drive-bar-delete:") &&
-      lastAction !== seen.driveBarDelete
-    ) {
-      seen.driveBarDelete = lastAction;
-      void driveBarDelete(
-        lastAction.slice("drive-bar-delete:".length).split(","),
-        interactions,
-        presentComposed,
-      );
-    }
-    if (
-      lastAction.startsWith("drive-bar-session:") &&
-      lastAction !== seen.driveBarSession
-    ) {
-      seen.driveBarSession = lastAction;
-      void driveBarSession(
-        lastAction.slice("drive-bar-session:".length).split(","),
-        interactions,
-        presentComposed,
-      );
-    }
-    // Drive slice 7: the header menu's actions — the create capture's
-    // commit dials createFolder under the viewed folder and refetches,
-    // Start session creates with the folder attached (the bridge's
-    // create-and-bind, the row-menu lane's own shape).
-    const driveCreateState = state.driveCreateCommitted;
-    if (
-      driveCreateState?.parentId &&
-      driveCreateState.name &&
-      `${driveCreateState.parentId}:${driveCreateState.name}` !== seen.driveCreate
-    ) {
-      seen.driveCreate = `${driveCreateState.parentId}:${driveCreateState.name}`;
-      void driveHeaderCreateFolder(
-        driveCreateState.parentId,
-        driveCreateState.name,
-        interactions,
-        presentComposed,
-      );
-    }
-    if (
-      lastAction.startsWith("drive-header-session:") &&
-      lastAction !== seen.driveHeaderSession
-    ) {
-      seen.driveHeaderSession = lastAction;
-      void driveHeaderSession(
-        lastAction.slice("drive-header-session:".length),
-        interactions,
-        presentComposed,
-      );
-    }
-    // Drive slice 8: the invite typeahead — the published invite draft
-    // (≥ the search floor) debounces into the organization people search,
-    // the matches landing in the panel's suggestions.
-    const inviteDraft = share ? String(share.invite ?? "") : null;
-    if (inviteDraft !== seen.inviteDraft) {
-        seen.inviteDraft = inviteDraft;
-        if (inviteTimer) clearTimeout(inviteTimer);
-        if (inviteDraft && inviteDraft.trim().length >= 3 && inviteDraft.includes("@")) {
-            const generation = ++inviteGeneration;
-            inviteTimer = setTimeout(() => {
-                void fetchInviteSuggestions(inviteDraft.trim(), generation, interactions, presentComposed);
-            }, 300);
-        }
-    }
-    // Drive slice 9: the header's Add files intent — the bridge's own
-    // multi-file input opens (raw File objects, the upload lane's bytes
-    // source; the chat's image input stays data-URL-scoped).
-    if (
-      lastAction === "drive-header-upload" &&
-      lastAction !== seen.driveHeaderUpload
-    ) {
-      seen.driveHeaderUpload = lastAction;
-      driveUploadInput(interactions, presentComposed);
-    }
-    // A pending followup flushes the moment the turn ends.
-    const live =
-      state.sessionStatus === "waiting" ||
-      state.sessionStatus === "running" ||
-      state.sessionStatus === "awaiting_tool";
-    if (!live) flushPendingFollowup();
-  }, 200);
-}
-
-export async function attachNomicData({ interactions, presentComposed }) {
-  presentComposed = makePresentComposed(interactions, presentComposed);
-  publish(interactions);
-  await fetchGreeting(interactions, presentComposed);
-  await fetchPersonalUploadsFolderId(interactions);
-  await fetchWritableProjects(interactions);
-  await fetchAgentList(interactions, presentComposed);
-  openListWatch(interactions, presentComposed);
-  wireCoreUse(interactions, presentComposed);
-  // Round 8: the five flags' attach-time loads (pins, picker rows,
-  // interactive history) — soft-skipped while the invoker is unserved.
-  void wireFlags(interactions, presentComposed);
-  globalThis.__luvatrixNomicDataBridge = {
-    driveUploadFiles,
-  };
-  return { stats: () => stats() };
-}
-
-    console.warn(`drive directory fetch failed: ${error}`);
       Date.now(),
     );
     if (adopted > 0) {
@@ -1987,32 +1627,11 @@ export async function attachNomicData({ interactions, presentComposed }) {
       publish(interactions);
     }
   } catch (error) {
-// ── Projects slice 1: the project detail lane ───────────────────────────────
-// A tapped project row fetches its detail through the invoker's
-// getProjectSessions (the project provider's own load — {allSessions,
-// sessions}, the same query shape the React project page renders) and feeds
-// the wasm state's apply_project_detail; the detail screen opens when the
-// data lands. Soft-degrading like every lane.
-export async function fetchProjectDetail(projectId, interactions, presentComposed) {
-  presentComposed = makePresentComposed(interactions, presentComposed);
-  try {
-    const actions = await loadServerActions();
-    if (!actions?.getProjectSessions) {
-      stats().projectDetailSkipped = (stats().projectDetailSkipped ?? 0) + 1;
-      return;
-    }
-    const detail = await actions.getProjectSessions(projectId);
-    stats().projectDetailFetches = (stats().projectDetailFetches ?? 0) + 1;
-    const adopted = interactions.apply_project_detail(
-      JSON.stringify(detail),
+    console.warn(`drive directory fetch failed: ${error}`);
     stats().errors += 1;
   }
 }
 
-    console.warn(`project detail failed: ${error}`);
-    stats().errors += 1;
-  }
-}
 // ── Drive slice 2: the row menu's write lanes ───────────────────────────────
 // The same actions the React row menu and its dialogs call, through the
 // invoker; every mutation refetches the current directory page (the
@@ -2259,10 +1878,14 @@ export async function fetchMoveDirectory(nav, interactions, presentComposed) {
     stats().moveFetches = (stats().moveFetches ?? 0) + 1;
     const adopted = interactions.apply_move_directory(
       JSON.stringify(page.value),
-    stats().errors += 1;
-  }
-}
-
+      Date.now(),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
     console.warn(`move directory fetch failed: ${error}`);
     stats().errors += 1;
   }
@@ -2829,4 +2452,133 @@ async function driveUploadFiles(files, interactions, presentComposed) {
   }
   await fetchAgentList(interactions, presentComposed);
   refetchDriveDirectory(interactions, presentComposed);
+}
+
+// ── Projects slice 1: the projects lanes (recovered from 7c3be3ea) ──────────
+
+export async function fetchProjects(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getProjectsPageData) {
+      stats().projectsSkipped = (stats().projectsSkipped ?? 0) + 1;
+      return;
+    }
+    const projects = await actions.getProjectsPageData();
+    stats().projectsFetches = (stats().projectsFetches ?? 0) + 1;
+    const adopted = interactions.apply_projects_page_data(
+      JSON.stringify(projects),
+      Date.now(),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`projects scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Projects slice 1: the project detail lane ───────────────────────────────
+// A tapped project row fetches its detail through the invoker's
+// getProjectSessions (the project provider's own load — {allSessions,
+// sessions}, the same query shape the React project page renders) and feeds
+// the wasm state's apply_project_detail; the detail screen opens when the
+// data lands. Soft-degrading like every lane.
+
+export async function fetchProjectDetail(projectId, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getProjectSessions) {
+      stats().projectDetailSkipped = (stats().projectDetailSkipped ?? 0) + 1;
+      return;
+    }
+    const detail = await actions.getProjectSessions(projectId);
+    stats().projectDetailFetches = (stats().projectDetailFetches ?? 0) + 1;
+    const adopted = interactions.apply_project_detail(
+      JSON.stringify(detail),
+      Date.now(),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`project detail failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Workflows parity: the workflows lanes ──────────────────────────────
+
+
+
+// ── Workflows parity: the scanned workflows list ────────────────────────────
+// The workflows surface reads the /workflows list through the invoker's
+// getWorkflowsPageData() (the /workflows page's server-rendered flight scan —
+// the same rows the React browse surface renders, normalized to the
+// workflows-page shape: {id, name, description, inputs, outputs,
+// workflowClass, isArchived, isAdmin, isOwner, hasReleasedVersion, isNomic,
+// lastActivityAt, projectId}) and feeds the wasm state's
+// apply_workflows_page_data. Soft-degrading like every lane: a missing
+// invoker or a failed scan leaves the painted surface alive.
+export async function fetchWorkflows(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getWorkflowsPageData) {
+      stats().workflowsSkipped = (stats().workflowsSkipped ?? 0) + 1;
+      return;
+    }
+    const workflows = await actions.getWorkflowsPageData();
+    stats().workflowsFetches = (stats().workflowsFetches ?? 0) + 1;
+    const adopted = interactions.apply_workflows_page_data(
+      JSON.stringify(workflows),
+      Date.now(),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`workflows scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Workflows parity: the archived browse mode's lazy lane ──────────────────
+// The Status filter's Archived selection switches the page into the
+// archived-only mode; React loads that list lazily (the archived hook's
+// read runs only while the mode is on). The lane dials the invoker's
+// listArchivedWorkflows and feeds the wasm state's
+// apply_archived_workflows_page_data — the same normalization the page
+// scan produces. Soft-degrading like every lane.
+export async function fetchArchivedWorkflows(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.listArchivedWorkflows) {
+      stats().archivedSkipped = (stats().archivedSkipped ?? 0) + 1;
+      return;
+    }
+    const archived = await actions.listArchivedWorkflows();
+    stats().archivedFetches = (stats().archivedFetches ?? 0) + 1;
+    const adopted = interactions.apply_archived_workflows_page_data(
+      JSON.stringify(archived),
+      Date.now(),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`archived workflows fetch failed: ${error}`);
+    stats().errors += 1;
+  }
 }

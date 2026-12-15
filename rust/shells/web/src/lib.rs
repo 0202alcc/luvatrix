@@ -1,6 +1,10 @@
 //! `luvatrix-web` — the wasm-bindgen shell for the Luvatrix runtime
 //! (RUST-12, milestone M4).
 //!
+// The ui_state literal is one flat json! object whose key chain grows
+// with the shell's published surface; serde_json's macro recurses per
+// key, so the crate carries the headroom explicitly.
+#![recursion_limit = "1024"]
 //! The same `luvatrix-runtime` headless renderer that draws on Metal and
 //! lavapipe compiles for `wasm32-unknown-unknown` and renders inside the
 //! browser: scene v0 JSON in, RGBA frames out. The D6 fallback chain
@@ -24,11 +28,6 @@
 //! [`app_interactions::AppInteractions`] interaction layer (Alec's Dec 13
 //! port commission) — the latter two compiled on every target so native
 //! tests exercise them.
-
-// The ui_state assembly's json! invocations are one deep literal; the
-// drive area's additions pushed the macro's expansion past serde_json's
-// default budget.
-#![recursion_limit = "256"]
 
 pub mod app_interactions;
 pub mod shell;

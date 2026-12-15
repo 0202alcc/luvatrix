@@ -462,6 +462,127 @@ def test_rust_boot_and_data_bridge_never_use_xhr():
         assert "fetch(" in source or "EventSource" in source, f"{name} uses async APIs"
 
 
+def test_data_bridge_carries_the_workflows_list_lane():
+    """Workflows parity: the data bridge exposes the scanned workflows-list
+    lane — a thin caller over the invoker's getWorkflowsPageData (the
+    /workflows page's server-rendered flight scan, the same rows the
+    React browse surface renders), feeding the wasm state's
+    apply_workflows_page_data when the shell's workflows screen opens,
+    soft-degrading when the invoker is absent (grep gate over the
+    shipped source; the behavioral contracts live in the bridge's own
+    wire tests and the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "getWorkflowsPageData" in bridge
+    ), "the list lane dials the invoker's page scan"
+    assert (
+        "apply_workflows_page_data" in bridge
+    ), "scanned rows feed the wasm state"
+    assert (
+        "export async function fetchWorkflows" in bridge
+    ), "the lane is exported"
+    # The soft-degradation contract: a missing invoker skips, it never throws.
+    assert re.search(
+        r"if\s*\(!actions\?\.getWorkflowsPageData\b", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+    # The observer wiring: the shell's workflows screen drives the fetch.
+    assert re.search(
+        r'screen === "workflows"[\s\S]{0,400}?fetchWorkflows', bridge
+    ), "opening the workflows screen drives the list fetch"
+
+
+def test_data_bridge_carries_the_workflow_delete_lane():
+    """Workflows parity: the confirmed delete — the one-shot
+    workflowDeleteCommitted observable invokes the already-bridged
+    deleteWorkflow and the authoritative refetch repaints; soft-degrading
+    when the invoker is absent (grep gate over the shipped source; the
+    confirm card's contract lives in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "workflowDeleteCommitted" in bridge
+    ), "the one-shot delete observable is observed"
+    assert "deleteWorkflow" in bridge, "the confirmed id deletes through the invoker"
+    assert re.search(
+        r"deleteWorkflow[\s\S]{0,400}?fetchWorkflows", bridge
+    ), "the list refetches so the deleted row leaves"
+    # The soft-degradation contract: a missing invoker still refetches (the
+    # row stays until the truth lands), it never throws.
+    assert re.search(
+        r"if\s*\(!actions\?\.deleteWorkflow\b", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+
+
+def test_data_bridge_carries_the_archived_lanes():
+    """Workflows parity: the archived browse mode's lazy lane — the
+    Status filter's Archived selection switches the page into the
+    archived-only mode and the bridge dials the invoker's
+    listArchivedWorkflows, feeding the wasm state's
+    apply_archived_workflows_page_data; the confirmed unarchive rides
+    the one-shot workflowUnarchiveCommitted observable through the
+    already-bridged unarchiveWorkflow and refetches both lists;
+    soft-degrading when the invoker is absent (grep gate over the
+    shipped source; the mode's behavioral contracts live in the wasm
+    state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "listArchivedWorkflows" in bridge
+    ), "the archived lane dials the invoker's lazy read"
+    assert (
+        "apply_archived_workflows_page_data" in bridge
+    ), "the archived rows feed the wasm state"
+    assert (
+        "export async function fetchArchivedWorkflows" in bridge
+    ), "the lane is exported"
+    assert re.search(
+        r"if\s*\(!actions\?\.listArchivedWorkflows\b", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+    assert (
+        "workflowsArchivedView" in bridge
+    ), "the mode flip drives the lazy fetch"
+    assert (
+        "workflowUnarchiveCommitted" in bridge
+    ), "the one-shot unarchive observable is observed"
+    assert "unarchiveWorkflow" in bridge, "the confirmed id unarchives"
+    assert re.search(
+        r"unarchiveWorkflow[\s\S]{0,600}?fetchArchivedWorkflows", bridge
+    ), "the unarchive refetches the archived list"
+    assert re.search(
+        r"unarchiveWorkflow[\s\S]{0,600}?fetchWorkflows", bridge
+    ), "the unarchive refetches the active list too"
+
+
+def test_rust_boot_registers_the_overlay_icon_assets():
+    """The icon-asset lane: the boot pre-registers the interactions
+    layer's own chrome glyphs from the runtime's icon dir before the
+    first present, and the build ships that dir (grep gate over the
+    shipped sources) — the vector assets carry React's icon sources,
+    never font bytes."""
+    boot = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-rust-boot.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "overlay_image_ids" in boot
+    ), "the boot asks the layer for the glyph ids it may paint"
+    assert re.search(
+        r"overlay_image_ids[\s\S]{0,400}?insert_asset", boot
+    ), "the boot registers each declared glyph's asset"
+    assert re.search(
+        r"runtime/icons/", boot
+    ), "the glyphs fetch from the runtime's own icon dir"
+    build = (ROOT / "luvatrix_core" / "platform" / "web" / "build.py").read_text(
+        encoding="utf-8"
+    )
+    assert (
+        'runtime" / "icons"' in build
+    ), "the build ships the runtime's icon dir into the bundle"
+
+
 def test_build_web_rust_mode_ships_fonts_from_explicit_dirs(tmp_path: Path, monkeypatch):
     """Fonts ride the FFL boundary: the Rust mode copies fonts from the
     explicit ``LUVATRIX_FONT_DIRS`` (app-embedded at build time, never
