@@ -2338,7 +2338,12 @@ def test_data_bridge_binds_the_pdf_page_rasters():
         r'await fetch\(\s*url,\s*\{\s*credentials: "omit"\s*\}\s*\)', bridge
     ), "the presigned url fetch carries no credentials (the signature authenticates)"
     assert re.search(
-        r"insertImageAsset\([\s\S]{0,300}?bind_page_raster", bridge
+        # Slice 7 parameterized the shared window's bind (the pdf dials
+        # are the default adapter; the parse lane passes its own) — the
+        # gate's intent is the flow order: the asset insert precedes the
+        # loop's bind call.
+        r"insertImageAsset\([\s\S]{0,400}?\bbind\(\s*versionId",
+        bridge,
     ), "the asset inserts before the bind"
     assert (
         "pdfRasterFailures" in bridge
@@ -2387,7 +2392,11 @@ def test_interactions_glue_maps_wheel_to_the_pdf_scroll():
         r'addEventListener\(\s*"wheel"', glue
     ), "the canvas owns the wheel gesture"
     assert re.search(
-        r'addEventListener\(\s*"wheel"[\s\S]{0,1200}?scroll_pdf', glue
+        # Slice 7's parse branch rides the same listener ahead of the pdf
+        # branch (the pointer-routed scroll_parse_at) — the window grew
+        # accordingly; the intent is unchanged: the wheel listener
+        # dispatches the pdf pane's scroll.
+        r'addEventListener\(\s*"wheel"[\s\S]{0,1500}?scroll_pdf', glue
     ), "the wheel dispatches the pane's scroll"
     assert re.search(
         r"wheel[\s\S]{0,400}?pdf\?\.open", glue
@@ -2588,6 +2597,22 @@ def test_data_bridge_carries_the_parse_lanes():
         r"set_parse_admin\(\s*docs\?\.\s*showAdminSettings\s*===\s*true\s*\)",
         bridge,
     ), "the flag reads the docs-session's showAdminSettings field"
+    # The viewer's lanes (slice 7): the document landing's one-shot
+    # drives the first render window; the window rides the pdf lane's
+    # render route and raster bind pointed at the parse dials.
+    assert "parsePagesRequest" in bridge, (
+        "the document landing's pages request drives the viewer's first window"
+    )
+    assert "apply_parse_pages" in bridge, (
+        "the render window's rows feed the parse state's viewer pages"
+    )
+    assert "bind_parse_page_raster" in bridge, (
+        "the decoded rasters bind to the parse viewer's pages"
+    )
+    assert re.search(
+        r"fetch\(\"/api/files/render-pages\"",
+        bridge,
+    ), "the render route is a plain same-origin POST"
     # Soft degradation: a failed parse lane never throws into the loop.
     assert re.search(
         r"catch \(error\) \{\s*\n\s*if \(", bridge
@@ -2640,6 +2665,24 @@ def test_interaction_glue_focus_branches_own_their_bodies():
     assert re.search(
         r'focus === "parse-edit"[\s\S]{0,200}?close_parse_edit', glue
     ), "the blur/Escape paths route the parse edit's close"
+
+
+def test_parse_viewer_wheel_routes_by_pointer_region():
+    """The parse surface's wheel routes by the pointer's frame x (the
+    slice-7 viewer): with a document loaded, the viewer's pane owns the
+    left region's wheel (React's Apryse viewer scrolls its own pane)
+    while the right region keeps scrolling the active tab's pane — the
+    glue passes the pointer's frame x beside the deltaY."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert "scroll_parse_at" in glue, (
+        "the parse wheel routes through the pointer-routed dial"
+    )
+    assert re.search(
+        r"const frameX = \(event\.clientX - rect\.left\) / scale",
+        glue,
+    ), "the wheel computes the pointer's frame x"
 
 
 @pytest.mark.skipif(not _node_available(), reason="node not installed")

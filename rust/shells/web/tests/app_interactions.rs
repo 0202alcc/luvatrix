@@ -16693,3 +16693,340 @@ fn dump_parse_proof_scenes() {
     let composed_c = d.compose(representative_desktop_base()).unwrap();
     std::fs::write(format!("{out_dir}/parse-result.json"), composed_c).unwrap();
 }
+
+// ── Parse slice 7: the left panel's viewer ──────────────────────────────────
+// React's ParseViewer mounts with the document (fileVersionId + fileName):
+// the document's pages render with one bbox annotation per result block,
+// colored by the block's type; a block tap selects it and scrolls the
+// results list to it; a results-block tap selects it and the viewer moves
+// to the block's page (React's focus/focusTrigger zoom). The pages ride
+// the pdf lane's render route (POST /api/files/render-pages) keyed to the
+// parse document's file version id.
+
+fn parse_pages_envelope() -> String {
+    // The render route's envelope: two rendered pages of the parse
+    // document (the statuses are the route's own).
+    r#"{
+        "results": [
+            {"page": 1, "status": "cached", "url": "https://raster.example/1.jpg"},
+            {"page": 2, "status": "rendered", "url": "https://raster.example/2.jpg"}
+        ]
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_parse_document_landing_publishes_the_pages_request() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    assert_eq!(
+        state(&mut d)["parse"]["parsePagesRequest"],
+        Value::Null,
+        "no request before a document"
+    );
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    let request = state(&mut d)["parse"]["parsePagesRequest"].clone();
+    assert_eq!(
+        request["fileVersionId"], "fv-doc-1",
+        "the request keys the loaded document's version"
+    );
+    let seq = request["seq"]
+        .as_u64()
+        .expect("the one-shot carries its seq");
+    // React's handleFileUploaded runs on every upload — each document
+    // state set republishes (a fresh upload is a fresh file version).
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    let republished = state(&mut d)["parse"]["parsePagesRequest"]["seq"]
+        .as_u64()
+        .expect("the republished request carries its seq");
+    assert!(
+        republished > seq,
+        "every document adopt republishes with a fresh seq"
+    );
+    // Leaving the surface clears it (the page's remount rule).
+    tap_menu_option(&mut d, "home-pill", "Home");
+    assert_eq!(
+        state(&mut d)["parse"]["parsePagesRequest"],
+        Value::Null,
+        "the leave clears the pending request"
+    );
+}
+
+#[test]
+fn the_parse_viewer_pages_adopt_with_the_version_guard() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    assert!(
+        d.apply_parse_pages_native("fv-doc-1", &parse_pages_envelope())
+            .is_err(),
+        "pages arrived with no loaded parse document"
+    );
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    let adopted = d
+        .apply_parse_pages_native("fv-doc-1", &parse_pages_envelope())
+        .expect("the window's rows adopt");
+    assert_eq!(adopted, 2, "both rendered pages adopt");
+    let pages = state(&mut d)["parse"]["viewer"]["pages"]
+        .as_array()
+        .expect("the viewer publishes its pages")
+        .clone();
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[0]["page"], 1);
+    assert_eq!(pages[0]["rasterDpi"], Value::Null, "no raster is bound yet");
+    assert!(
+        d.apply_parse_pages_native("fv-other", &parse_pages_envelope())
+            .is_err(),
+        "a foreign version's pages reject"
+    );
+    assert_eq!(
+        state(&mut d)["parse"]["viewer"]["pages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "the rejected adopt keeps the loaded pages"
+    );
+    // The pdf lane's rule: a raster belongs to its page until a new
+    // bind replaces it — a re-adopt never blanks a bound page.
+    d.bind_parse_page_raster_native("fv-doc-1", 1.0, "asset-1", 612.0, 792.0, 72.0)
+        .expect("the raster binds");
+    d.apply_parse_pages_native("fv-doc-1", &parse_pages_envelope())
+        .expect("the re-adopt succeeds");
+    assert_eq!(
+        state(&mut d)["parse"]["viewer"]["pages"][0]["rasterDpi"],
+        72.0,
+        "the re-adopt keeps the bound raster"
+    );
+}
+
+#[test]
+fn the_parse_raster_bind_keys_to_the_parse_document() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    assert!(
+        d.bind_parse_page_raster_native("fv-doc-1", 1.0, "asset-1", 612.0, 792.0, 72.0)
+            .is_err(),
+        "a raster bind with no loaded parse document rejects"
+    );
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    assert!(
+        d.bind_parse_page_raster_native("fv-other", 1.0, "asset-1", 612.0, 792.0, 72.0)
+            .is_err(),
+        "a foreign version's raster rejects"
+    );
+    assert!(
+        d.bind_parse_page_raster_native("fv-doc-1", 1.5, "asset-1", 612.0, 792.0, 72.0)
+            .is_err(),
+        "a fractional page number rejects"
+    );
+    assert!(
+        d.bind_parse_page_raster_native("fv-doc-1", 0.0, "asset-1", 612.0, 792.0, 72.0)
+            .is_err(),
+        "a non-1-based page number rejects"
+    );
+    d.apply_parse_pages_native("fv-doc-1", &parse_pages_envelope())
+        .expect("the pages adopt");
+    d.bind_parse_page_raster_native("fv-doc-1", 1.0, "asset-1", 612.0, 792.0, 72.0)
+        .expect("the raster binds");
+    let pages = state(&mut d)["parse"]["viewer"]["pages"]
+        .as_array()
+        .expect("the viewer publishes its pages")
+        .clone();
+    assert_eq!(pages[0]["rasterDpi"], 72.0, "the bind lands on its page");
+    assert_eq!(pages[1]["rasterDpi"], Value::Null, "the other page waits");
+}
+
+#[test]
+fn the_parse_viewer_paints_the_loaded_pages_and_the_bbox_highlights() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    d.apply_parse_pages_native("fv-doc-1", &parse_pages_envelope())
+        .expect("the pages adopt");
+    d.bind_parse_page_raster_native("fv-doc-1", 1.0, "asset-1", 612.0, 792.0, 72.0)
+        .expect("the raster binds");
+    let composed = d.compose(representative_desktop_base()).unwrap();
+    let nodes = composed_nodes(&composed);
+    // The bound raster paints inside the viewer's pane, aspect-fit at
+    // the page's shape (the Letter page's 612x792 raster).
+    let raster = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "asset-1")
+        .unwrap_or_else(|| panic!("the bound raster paints: {composed:?}"));
+    let (rw, rh) = (
+        raster["width"].as_f64().unwrap(),
+        raster["height"].as_f64().unwrap(),
+    );
+    assert!(
+        (rh / rw - 792.0 / 612.0).abs() < 0.01,
+        "the raster aspect-fits its card at the page's shape"
+    );
+    // The document alone paints no bbox highlights (the blocks come
+    // from the result — React's allBlocks).
+    let pre_result_washes = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "rounded_rect" && n["color_rgba"]["a"].as_f64().is_some_and(|a| a < 255.0)
+        })
+        .count();
+    let (rx, ry, rw2, rh2) = parse_control(&mut d, "tab-result");
+    d.tap(rx + rw2 / 2.0, ry + rh2 / 2.0);
+    d.apply_parse_result_native(&parse_result_envelope(), 1200.0)
+        .expect("the result adopts");
+    let composed = d.compose(representative_desktop_base()).unwrap();
+    let nodes = composed_nodes(&composed);
+    // The Title block's highlight rides the Title color (React's
+    // BLOCK_TYPE_RGB: 59,130,246) — its translucent wash paints over
+    // page one inside the viewer's pane.
+    let title_wash = nodes.iter().any(|n| {
+        n["type"] == "rounded_rect"
+            && n["color_rgba"][0] == 59
+            && n["color_rgba"][1] == 130
+            && n["color_rgba"][2] == 246
+            && n["color_rgba"][3].as_f64().is_some_and(|a| a < 255.0)
+    });
+    assert!(
+        title_wash,
+        "the Title block's highlight carries its type color: {composed:?}"
+    );
+    assert!(
+        nodes
+            .iter()
+            .filter(|n| {
+                n["type"] == "rounded_rect"
+                    && n["color_rgba"][3].as_f64().is_some_and(|a| a < 255.0)
+            })
+            .count()
+            > pre_result_washes,
+        "the result's blocks add their bbox highlights"
+    );
+}
+
+#[test]
+fn a_viewer_block_tap_selects_and_scrolls_the_results() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    d.apply_parse_pages_native("fv-doc-1", &parse_pages_envelope())
+        .expect("the pages adopt");
+    // A tall result (the pane overflows) whose blocks spread down the
+    // page one card at distinct bbox tops — each block's highlight is
+    // its own tap target.
+    let mut tall = String::from("{\"chunks\": [");
+    for index in 0..40 {
+        if index > 0 {
+            tall.push(',');
+        }
+        let top = 20 + index * 40;
+        tall.push_str(&format!(
+            "{{\"content\": \"row {index}\", \"blocks\": [{{\"type\": \"Text\", \"content\": \"row {index} text\", \"bbox\": {{\"left\": 10, \"top\": {top}, \"width\": 300, \"height\": 30, \"page\": 1}}, \"confidence\": 0.9}}]}}"
+        ));
+    }
+    tall.push_str("]}");
+    d.apply_parse_result_native(&tall, 1200.0)
+        .expect("the result adopts");
+    // The result opens the Result tab (React's flow); the viewer
+    // publishes its block rects beside the other controls.
+    let (tx, ty, tw, th) = parse_control(&mut d, "tab-result");
+    d.tap(tx + tw / 2.0, ty + th / 2.0);
+    let block = parse_control(&mut d, "viewer-block-0-0");
+    assert!(
+        block.2 > 0.0 && block.3 > 0.0,
+        "the viewer's block rect publishes"
+    );
+    let (rx, ry, rw, rh) = parse_control(&mut d, "result-block-0-0");
+    assert!(rw > 0.0 && rh > 0.0, "the results' block rect publishes");
+    let _ = (rx, ry);
+    // Tapping the viewer's eighth block (a visible highlight, whose
+    // results row sits deep enough that centering moves the pane)
+    // selects it and the results list scrolls so it centers (React's
+    // scrollIntoView center on the block's data-block-id anchor) — the
+    // first chunk's block sits at the pane's top, where centering
+    // clamps to the already-at-top offset.
+    let (vx, vy, vw, vh) = parse_control(&mut d, "viewer-block-7-0");
+    d.tap(vx + vw / 2.0, vy + vh / 2.0);
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "parse-block-select",
+        "the viewer's block tap selects"
+    );
+    let results_scroll = state(&mut d)["parse"]["resultsScroll"].as_f64().unwrap();
+    assert!(
+        results_scroll > 0.0,
+        "the viewer tap scrolled the results to the block"
+    );
+}
+
+#[test]
+fn a_result_block_tap_selects_and_scrolls_the_viewer() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    d.apply_parse_pages_native("fv-doc-1", &parse_pages_envelope())
+        .expect("the pages adopt");
+    d.bind_parse_page_raster_native("fv-doc-1", 1.0, "asset-1", 612.0, 792.0, 72.0)
+        .expect("the raster binds");
+    d.bind_parse_page_raster_native("fv-doc-1", 2.0, "asset-2", 612.0, 792.0, 72.0)
+        .expect("the raster binds");
+    d.apply_parse_result_native(&parse_result_envelope(), 1200.0)
+        .expect("the result adopts");
+    let (tx, ty, tw, th) = parse_control(&mut d, "tab-result");
+    d.tap(tx + tw / 2.0, ty + th / 2.0);
+    // The viewer starts at the top (page one fills the viewport).
+    assert_eq!(state(&mut d)["parse"]["viewer"]["center"], 1);
+    // Page two's block (the Table, chunk 1): tapping it selects and the
+    // viewer moves to the block's page (React's focus zoom analog).
+    let (rx, ry, rw, rh) = parse_control(&mut d, "result-block-1-0");
+    d.tap(rx + rw / 2.0, ry + rh / 2.0);
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "parse-block-select",
+        "the results' block tap selects"
+    );
+    assert!(
+        state(&mut d)["parse"]["viewer"]["center"].as_u64().unwrap() >= 2,
+        "the viewer moved to the selected block's page"
+    );
+}
+
+#[test]
+fn the_parse_viewer_wheel_routes_by_pointer_region() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Parse");
+    d.apply_parse_document_native("fv-doc-1", "Quarterly Report.pdf");
+    d.apply_parse_pages_native("fv-doc-1", &parse_pages_envelope())
+        .expect("the pages adopt");
+    d.bind_parse_page_raster_native("fv-doc-1", 1.0, "asset-1", 612.0, 792.0, 72.0)
+        .expect("the raster binds");
+    d.bind_parse_page_raster_native("fv-doc-1", 2.0, "asset-2", 612.0, 792.0, 72.0)
+        .expect("the raster binds");
+    // The left region's wheel scrolls the viewer (React's Apryse
+    // viewer owns its pane's wheel).
+    let left_x = state(&mut d)["parse"]["viewer"]["region"][0]
+        .as_f64()
+        .expect("the viewer publishes its pane region");
+    let before = state(&mut d)["parse"]["viewer"]["scroll"].as_f64().unwrap();
+    let outcome = d.scroll_parse_at_native(240.0, left_x + 10.0);
+    assert!(outcome > 0, "the viewer's wheel scrolls");
+    let after = state(&mut d)["parse"]["viewer"]["scroll"].as_f64().unwrap();
+    assert!(after > before, "the viewer's offset moved");
+    // The right region's wheel scrolls the active tab's pane (the
+    // settings content here — the admin stack is the tall one, the
+    // non-admin stack fits the pane and its wheel is a no-op).
+    d.set_parse_admin(true);
+    let right_x = parse_control(&mut d, "switch-figure").0;
+    let settings_before = state(&mut d)["parse"]["settingsScroll"].as_f64().unwrap();
+    let outcome = d.scroll_parse_at_native(240.0, right_x);
+    assert!(outcome > 0, "the right region's wheel scrolls the pane");
+    assert!(
+        state(&mut d)["parse"]["settingsScroll"].as_f64().unwrap() > settings_before,
+        "the right region's wheel moved the settings pane"
+    );
+}

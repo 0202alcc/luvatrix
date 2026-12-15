@@ -1101,6 +1101,12 @@ struct PdfLayout {
 /// One stacked page card in frame coordinates: (page, x, y, width,
 /// height), scroll-applied.
 type PdfCards = Vec<(u64, f64, f64, f64, f64)>;
+/// Slice 7 (the parse viewer): the page cards the stack lays out (the
+/// pdf lane's PdfCards shape, scoped to the parse document).
+type ParseViewerCards = Vec<(u64, f64, f64, f64, f64)>;
+/// The results pane's tappable block rows (chunk, block, rect) — the
+/// selection sync's geometry.
+type ParseBlockRects = Vec<(usize, usize, (f64, f64, f64, f64))>;
 
 /// One dispatched event's observable outcome.
 #[wasm_bindgen]
@@ -1562,6 +1568,10 @@ pub struct AppInteractions {
     /// file version id, the composed options, the monotonic seq.
     parse_request: Option<ParseRequestTrigger>,
     parse_seq: u64,
+    /// The pages request's own seq space (the viewer's one-shot is
+    /// independent of the run request's — a document adopt never
+    /// shifts the run request's seq contract).
+    parse_pages_seq: u64,
     /// The one-shot copy payload (the composed text the clipboard
     /// receives) and its seq.
     parse_copy: Option<(String, u64)>,
@@ -1569,6 +1579,14 @@ pub struct AppInteractions {
     parse_example_request: Option<(String, u64)>,
     /// The upload's in-flight state (React's drop zone's uploading).
     parse_uploading: bool,
+    /// Slice 7 (the viewer): the parse document's rendered pages (the
+    /// pdf lane's render route rows, keyed to the parse document's file
+    /// version id), the viewer pane's scroll offset over them, and the
+    /// one-shot pages request the document landing publishes (the
+    /// bridge fetches the first render window against it).
+    parse_pages: Vec<RenderedPage>,
+    parse_viewer_scroll: f64,
+    parse_pages_request: Option<(String, u64)>,
     /// PDF viewer phase 3 (Lane A): the open document and its rendered
     /// pages (None until a file-info adopt names one).
     pdf: Option<PdfDocument>,
@@ -5798,6 +5816,45 @@ impl AppInteractions {
         self.outcome(1)
     }
 
+    /// Adopt the parse viewer's render window (the pdf lane's render
+    /// route keyed to the parse document's file version id; the bridge's
+    /// viewer lanes feed it). A foreign version rejects; a re-adopt
+    /// keeps bound rasters.
+    pub fn apply_parse_pages(
+        &mut self,
+        file_version_id: String,
+        results_json: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_parse_pages_core(&file_version_id, &results_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Bind one decoded raster to a parse viewer page (the bridge's
+    /// asset seam; the f64 page must be a whole 1-based page).
+    pub fn bind_parse_page_raster(
+        &mut self,
+        file_version_id: String,
+        page: f64,
+        asset_id: String,
+        width: f64,
+        height: f64,
+        dpi: f64,
+    ) -> Result<u32, JsValue> {
+        self.bind_parse_page_raster_f64_core(&file_version_id, page, &asset_id, width, height, dpi)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// The wheel-routed scroll (the glue's parse branch passes the
+    /// pointer's frame x): a document's viewer owns the left region's
+    /// wheel; the right region scrolls the active tab's pane.
+    pub fn scroll_parse_at(&mut self, delta: f64, frame_x: f64) -> TapOutcome {
+        if self.scroll_parse_at_core(delta, frame_x) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
     /// Adopt the docs-session read's admin gate (React's isAdmin: the
     /// page's own `userInfo.role === 'admin'`, reported by the same
     /// endpoint the greeting lane already reads). An unset call keeps
@@ -6225,6 +6282,10 @@ impl AppInteractions {
             parse_copy: None,
             parse_example_request: None,
             parse_uploading: false,
+            parse_pages: Vec::new(),
+            parse_viewer_scroll: 0.0,
+            parse_pages_request: None,
+            parse_pages_seq: 0,
             row_menu: None,
             rename: None,
             rename_committed: None,
@@ -10838,6 +10899,10 @@ impl AppInteractions {
         self.parse_copy = None;
         self.parse_example_request = None;
         self.parse_uploading = false;
+        self.parse_pages = Vec::new();
+        self.parse_viewer_scroll = 0.0;
+        self.parse_pages_request = None;
+        self.parse_pages_seq = 0;
     }
 
     /// The portable core behind `apply_workflows_page_data` (String
@@ -21252,6 +21317,18 @@ impl AppInteractions {
                 Some((example_id, seq)) => json!({ "exampleId": example_id, "seq": seq }),
                 None => Value::Null,
             },
+            // The viewer's one-shot pages request (the document landing
+            // publishes; the bridge fetches the render window against
+            // it) and the viewer's own block (the center page the lazy
+            // ensure keys on, the pages' bind states, the scroll, and
+            // the pane's region).
+            "parsePagesRequest": match &self.parse_pages_request {
+                Some((file_version_id, seq)) => {
+                    json!({ "fileVersionId": file_version_id, "seq": seq })
+                }
+                None => Value::Null,
+            },
+            "viewer": self.parse_viewer_json(),
             // The active edit's draft (the glue seeds the hidden input
             // from it — the pdfEdit pattern) and its field id (the
             // Enter/blur routing differs: the YAML editor's Enter is a
@@ -21304,6 +21381,12 @@ impl AppInteractions {
                 ParseHit::ViewToggle => "view-toggle".to_string(),
                 ParseHit::ExampleCard(index) => format!("example-card-{index}"),
                 ParseHit::TryExample(index) => format!("try-example-{index}"),
+                ParseHit::ViewerBlock(chunk, block) => {
+                    format!("viewer-block-{chunk}-{block}")
+                }
+                ParseHit::ResultBlock(chunk, block) => {
+                    format!("result-block-{chunk}-{block}")
+                }
             }
         };
         Value::Array(
@@ -21321,6 +21404,33 @@ impl AppInteractions {
                 })
                 .collect(),
         )
+    }
+
+    /// The viewer's published block (the slice-7 pane's observable
+    /// state): the center page the lazy ensure keys on, the pages'
+    /// bind states, the scroll offset, and the pane's region — None
+    /// while no document is loaded (the viewer unmounted).
+    fn parse_viewer_json(&mut self) -> Value {
+        if self.parse_file_version_id.is_none() || self.parse_file_name.is_none() {
+            return Value::Null;
+        }
+        let content = self.parse_layout().left_content;
+        let center = self.parse_viewer_current_page(content);
+        json!({
+            "center": center,
+            "scroll": self.parse_viewer_scroll,
+            "region": [content.0, content.1, content.2, content.3],
+            "pages": self
+                .parse_pages
+                .iter()
+                .map(|page| {
+                    json!({
+                        "page": page.page,
+                        "rasterDpi": page.raster.as_ref().map(|raster| raster.dpi),
+                    })
+                })
+                .collect::<Vec<_>>(),
+        })
     }
 
     /// The adopted parse result as the published JSON (None until a
@@ -21370,7 +21480,7 @@ impl AppInteractions {
         }
         let changed = self.parse_file_version_id.as_deref() != Some(version.as_str())
             || self.parse_file_name.as_deref() != Some(name.as_str());
-        self.parse_file_version_id = Some(version);
+        self.parse_file_version_id = Some(version.clone());
         self.parse_file_name = Some(name);
         self.parse_result = None;
         self.parse_is_from_example = false;
@@ -21378,12 +21488,152 @@ impl AppInteractions {
         self.parse_is_parsing = false;
         self.parse_start_ms = None;
         self.parse_elapsed_ms = None;
+        // Slice 7 (the viewer): the document state set is a fresh
+        // document for the viewer — the pages clear, the scroll
+        // resets, and the pages request republishes (React's
+        // handleFileUploaded/handleExampleLoaded run on every upload;
+        // a fresh upload is a fresh file version).
+        self.parse_pages = Vec::new();
+        self.parse_viewer_scroll = 0.0;
+        self.parse_selected_block = None;
+        self.parse_pages_seq += 1;
+        self.parse_pages_request = Some((version, self.parse_pages_seq));
         changed
     }
 
     /// The native shim the tests drive (the wasm String surface).
     pub fn apply_parse_document_native(&mut self, file_version_id: &str, file_name: &str) -> bool {
         self.apply_parse_document_core(file_version_id, file_name)
+    }
+
+    /// The portable core behind `apply_parse_pages` (String errors):
+    /// the render route's rows adopt into the parse viewer's page list,
+    /// keyed to the loaded parse document's file version id (the pdf
+    /// lane's version-guard rule). A re-adopt keeps each bound raster
+    /// (a raster belongs to its page until a new bind replaces it).
+    fn apply_parse_pages_core(
+        &mut self,
+        file_version_id: &str,
+        results_json: &str,
+    ) -> Result<u32, String> {
+        let parsed = parse_render_pages(results_json)?;
+        let Some(loaded) = self.parse_file_version_id.as_deref() else {
+            return Err("parse pages arrived with no loaded parse document".to_string());
+        };
+        if loaded != file_version_id {
+            return Err(format!(
+                "parse pages are for a different file version (loaded {loaded}, results {file_version_id})"
+            ));
+        }
+        let mut adopted = 0u32;
+        for mut row in parsed {
+            adopted += 1;
+            match self
+                .parse_pages
+                .iter_mut()
+                .find(|page| page.page == row.page)
+            {
+                Some(existing) => {
+                    row.raster = existing.raster.take();
+                    *existing = row;
+                }
+                None => self.parse_pages.push(row),
+            }
+        }
+        Ok(adopted)
+    }
+
+    /// The native shim the tests drive (the wasm String surface).
+    pub fn apply_parse_pages_native(
+        &mut self,
+        file_version_id: &str,
+        results_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_parse_pages_core(file_version_id, results_json)
+    }
+
+    /// The portable core behind `bind_parse_page_raster` (String
+    /// errors): the decoded raster binds to its parse page — the same
+    /// whole-1-based-page rule the pdf lane's bind carries.
+    fn bind_parse_page_raster_core(
+        &mut self,
+        file_version_id: &str,
+        page: u64,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+        dpi: f64,
+    ) -> Result<u32, String> {
+        let asset_id = asset_id.trim();
+        if asset_id.is_empty() {
+            return Err("a raster bind requires its asset id".to_string());
+        }
+        if !(width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0) {
+            return Err("a raster bind requires positive finite dimensions".to_string());
+        }
+        // The dpi must sit inside the render route's own bounds — the
+        // raster claims a sharpness the route can actually produce.
+        if !(dpi.is_finite() && (36.0..=300.0).contains(&dpi)) {
+            return Err("a raster bind requires a dpi inside the route's 36–300".to_string());
+        }
+        let Some(loaded) = self.parse_file_version_id.as_deref() else {
+            return Err("a raster bind arrived with no loaded parse document".to_string());
+        };
+        if loaded != file_version_id {
+            return Err(format!(
+                "a raster bind is for a different file version (loaded {loaded}, bind {file_version_id})"
+            ));
+        }
+        match self
+            .parse_pages
+            .iter_mut()
+            .find(|candidate| candidate.page == page)
+        {
+            Some(row) => {
+                row.raster = Some(PdfRaster {
+                    asset_id: asset_id.to_string(),
+                    width,
+                    height,
+                    dpi,
+                });
+                Ok(1)
+            }
+            // A page the route never answered has no slot to bind into:
+            // fail soft (the next adopt re-syncs the page list).
+            None => Ok(0),
+        }
+    }
+
+    /// The f64 page number the wasm surface carries must be a whole
+    /// 1-based page before the u64 core sees it.
+    fn bind_parse_page_raster_f64_core(
+        &mut self,
+        file_version_id: &str,
+        page: f64,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+        dpi: f64,
+    ) -> Result<u32, String> {
+        if !page.is_finite() || page < 1.0 || page.fract() != 0.0 {
+            return Err(format!(
+                "a raster bind requires a whole 1-based page number, got {page}"
+            ));
+        }
+        self.bind_parse_page_raster_core(file_version_id, page as u64, asset_id, width, height, dpi)
+    }
+
+    /// The native shim the tests drive (the wasm f64 surface).
+    pub fn bind_parse_page_raster_native(
+        &mut self,
+        file_version_id: &str,
+        page: f64,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+        dpi: f64,
+    ) -> Result<u32, String> {
+        self.bind_parse_page_raster_f64_core(file_version_id, page, asset_id, width, height, dpi)
     }
 }
 
@@ -21433,6 +21683,12 @@ const PARSE_STRIP_H: f64 = PARSE_STRIP_HEADING_H + PARSE_EXAMPLE_CARD_H + 16.0;
 const PARSE_BORDER: Rgba = Rgba(225, 225, 225, 255);
 /// React's --warning (--yellow-600, oklch 55.4% 0.121 66 → sRGB).
 const PARSE_WARNING: Rgba = Rgba(161, 98, 7, 255);
+/// Slice 7 (the viewer): the page stack's gap between consecutive page
+/// cards (the pdf lane's continuous-stack gap) and the default page
+/// aspect (US Letter, 612x792 points — the pdf lane's own default)
+/// until a page's raster binds and reports the true shape.
+const PARSE_VIEWER_GAP: f64 = 24.0;
+const PARSE_VIEWER_PAGE_ASPECT: f64 = 612.0 / 792.0;
 /// React's --success (--teal-600, oklch 55.8% 0.068 169 → sRGB).
 const PARSE_SUCCESS: Rgba = Rgba(73, 129, 109, 255);
 /// React's --surface-subtle (gray-200) — the switch's unchecked track.
@@ -21998,6 +22254,11 @@ enum ParseHit {
     ViewToggle,
     ExampleCard(usize),
     TryExample(usize),
+    /// The viewer's bbox highlight (the chunk and the block indices —
+    /// slice 7's block↔results selection sync).
+    ViewerBlock(usize, usize),
+    /// The results list's block row (the ui view's markdown blocks).
+    ResultBlock(usize, usize),
 }
 
 /// The parse page's settings stack's computed boxes (the scrolled
@@ -22431,6 +22692,10 @@ impl AppInteractions {
                     z + 3,
                 ));
             }
+        } else {
+            // React's ParseViewer: the document's pages with one bbox
+            // annotation per result block (slice 7's raster chain).
+            self.paint_parse_viewer(&mut nodes, &layout, z);
         }
 
         // ── the right panel's tab row ──
@@ -24049,6 +24314,29 @@ impl AppInteractions {
                 ParseHit::RemoveDocument,
                 (layout.mid_x - 16.0 - 28.0, PARSE_ROW_TOP + 12.0, 28.0, 28.0),
             ));
+            // The viewer's bbox highlights (slice 7): each result
+            // block's mapped rect taps as its block (the result's
+            // blocks are the annotations — React's onBlockClick).
+            if let Some(result) = self.parse_result.clone() {
+                let (cards, _, _) = self.parse_viewer_stack(layout.left_content);
+                for (page, cx, cy, cw, ch) in cards {
+                    let raster = self
+                        .parse_pages
+                        .iter()
+                        .find(|candidate| candidate.page == page)
+                        .and_then(|candidate| candidate.raster.as_ref());
+                    for (chunk_index, chunk) in result.chunks.iter().enumerate() {
+                        for (block_index, block) in chunk.blocks.iter().enumerate() {
+                            if block.bbox.page as u64 != page {
+                                continue;
+                            }
+                            let rect =
+                                self.parse_viewer_block_rect((cx, cy, cw, ch), raster, block);
+                            hits.push((ParseHit::ViewerBlock(chunk_index, block_index), rect));
+                        }
+                    }
+                }
+            }
         } else {
             hits.push((ParseHit::UploadZone, layout.left_content));
         }
@@ -24117,6 +24405,14 @@ impl AppInteractions {
                     PARSE_SMALL_BUTTON_H,
                 ),
             ));
+            // The results list's block rows (the ui view only — the JSON
+            // panel has no per-block rows): each block taps as its
+            // block (React's onClick → setSelectedBlock).
+            if !self.parse_view_json {
+                for (chunk_index, block_index, rect) in self.parse_result_block_rects(layout) {
+                    hits.push((ParseHit::ResultBlock(chunk_index, block_index), rect));
+                }
+            }
         }
         // The action bar's primary button (disabled — not a hit target —
         // without a document; React's disabled affordance paints but
@@ -24302,7 +24598,8 @@ impl AppInteractions {
             ParseHit::RemoveDocument => {
                 // React's handleClearFile: the whole document state resets
                 // (the result, the selection, the clock, the example flag,
-                // the Settings tab).
+                // the Settings tab) — the viewer unmounts with the
+                // document, so its pages and scroll reset with it.
                 self.parse_file_version_id = None;
                 self.parse_file_name = None;
                 self.parse_result = None;
@@ -24311,6 +24608,8 @@ impl AppInteractions {
                 self.parse_elapsed_ms = None;
                 self.parse_is_from_example = false;
                 self.parse_tab = ParseTab::Settings;
+                self.parse_pages = Vec::new();
+                self.parse_viewer_scroll = 0.0;
                 self.last_action = "parse-document-clear".to_string();
                 true
             }
@@ -24405,7 +24704,69 @@ impl AppInteractions {
             ParseHit::ExampleCard(index) | ParseHit::TryExample(index) => {
                 self.execute_parse_example(index)
             }
+            ParseHit::ViewerBlock(chunk_index, block_index) => {
+                self.execute_parse_viewer_block(chunk_index, block_index)
+            }
+            ParseHit::ResultBlock(chunk_index, block_index) => {
+                self.execute_parse_result_block(chunk_index, block_index)
+            }
         }
+    }
+
+    /// The viewer's bbox tap (React's onBlockClick → handleBlockClick):
+    /// the block selects and the results list scrolls so the block
+    /// centers (the scrollIntoView center on the block's data-block-id
+    /// anchor).
+    fn execute_parse_viewer_block(&mut self, chunk_index: usize, block_index: usize) -> bool {
+        self.parse_selected_block = Some((chunk_index, block_index));
+        let layout = self.parse_layout();
+        let pane_height = layout.right_content.3;
+        // The rects carry their screen positions — the unscrolled
+        // offset re-adds the live scroll for the centering math.
+        let scroll = self.parse_results_scroll;
+        let rects = self.parse_result_block_rects(&layout);
+        if let Some((_, _, (_, by, _, bh))) = rects
+            .iter()
+            .find(|(chunk, block, _)| *chunk == chunk_index && *block == block_index)
+        {
+            let total = self.parse_results_total_height();
+            let max = (total - pane_height).max(0.0);
+            let center = (by + scroll) - pane_height / 2.0 + bh / 2.0;
+            self.parse_results_scroll = center.clamp(0.0, max);
+        }
+        self.last_action = "parse-block-select".to_string();
+        true
+    }
+
+    /// The results list's block tap (React's setSelectedBlock): the
+    /// block selects and the viewer moves to the block's page (the
+    /// focus/focusTrigger zoom's scroll analog — the page's top lands
+    /// at the viewport's top).
+    fn execute_parse_result_block(&mut self, chunk_index: usize, block_index: usize) -> bool {
+        self.parse_selected_block = Some((chunk_index, block_index));
+        let target_page = self
+            .parse_result
+            .as_ref()
+            .and_then(|result| result.chunks.get(chunk_index))
+            .and_then(|chunk| chunk.blocks.get(block_index))
+            .map(|block| block.bbox.page as u64);
+        if let Some(target_page) = target_page {
+            if self.parse_file_version_id.is_some() {
+                let content = self.parse_layout().left_content;
+                let scroll = self.parse_viewer_scroll;
+                let (cards, _, max_scroll) = self.parse_viewer_stack(content);
+                if let Some((_, _, page_top, _, _)) =
+                    cards.iter().find(|(page, _, _, _, _)| *page == target_page)
+                {
+                    // The cards carry their screen positions — the
+                    // unscrolled page top re-adds the live scroll.
+                    let offset = (page_top + scroll) - content.1;
+                    self.parse_viewer_scroll = offset.clamp(0.0, max_scroll);
+                }
+            }
+        }
+        self.last_action = "parse-block-select".to_string();
+        true
     }
 
     /// The Start/Stop Parse action (React's handleParse): a running parse
@@ -24679,6 +25040,11 @@ impl AppInteractions {
         let count = adopted.len() as u32;
         self.parse_result = Some(ParseResultData { chunks: adopted });
         self.parse_elapsed_ms = Some(elapsed_ms.max(0.0));
+        // The selection is React's selectedBlock OBJECT — a fresh result
+        // leaves the old object unmatched (indexOf → -1, no highlight).
+        // The shell stores indices, so a fresh adopt clears the stale
+        // index pair (the same visual rule).
+        self.parse_selected_block = None;
         Ok(count)
     }
 
@@ -24689,6 +25055,250 @@ impl AppInteractions {
         elapsed_ms: f64,
     ) -> Result<u32, String> {
         self.apply_parse_result_core(result_json, elapsed_ms)
+    }
+}
+
+// ── Parse slice 7: the left panel's viewer (the render-pages raster
+// chain) ─────────────────────────────────────────────────────────────────────
+// React's ParseViewer (AprysePdfViewer) renders the loaded document's
+// pages with one bbox annotation per result block, colored by the
+// block's type; the shell rides the pdf lane's render route and raster
+// bind for the pages and paints the highlights over them.
+impl AppInteractions {
+    /// The viewer's page stack (the pdf lane's pdf_stack analog scoped
+    /// to the parse document): the cards ordered by page, each sized by
+    /// its raster's aspect (the Letter default until a raster binds),
+    /// shifted up by the viewer's scroll. Returns the shifted cards
+    /// `(page, x, y, w, h)`, the stack's total height, and the max
+    /// scroll.
+    fn parse_viewer_stack(&self, content: (f64, f64, f64, f64)) -> (ParseViewerCards, f64, f64) {
+        let mut ordered: Vec<&RenderedPage> = self.parse_pages.iter().collect();
+        ordered.sort_by_key(|page| page.page);
+        let card_w = content.2;
+        let mut cards = Vec::with_capacity(ordered.len());
+        let mut cursor = content.1;
+        for page in ordered {
+            let aspect = page
+                .raster
+                .as_ref()
+                .map(|raster| raster.width / raster.height)
+                .unwrap_or(PARSE_VIEWER_PAGE_ASPECT);
+            let height = card_w / aspect;
+            cards.push((page.page, content.0, cursor, card_w, height));
+            cursor += height + PARSE_VIEWER_GAP;
+        }
+        let stack_height = if cards.is_empty() {
+            0.0
+        } else {
+            (cursor - PARSE_VIEWER_GAP) - content.1
+        };
+        let viewport_height = content.3;
+        let max_scroll = (stack_height - viewport_height).max(0.0);
+        let scroll = self.parse_viewer_scroll.clamp(0.0, max_scroll);
+        for card in &mut cards {
+            card.2 -= scroll;
+        }
+        (cards, stack_height, max_scroll)
+    }
+
+    /// The page currently in view (the pdf lane's pdf_current_page
+    /// analog): the last card whose top sits at or above the viewport's
+    /// top edge — in the stack's gaps, the page scrolled just past —
+    /// except at the stack's end, where the viewport cannot scroll
+    /// further and the LAST page is the one in view.
+    fn parse_viewer_current_page(&self, content: (f64, f64, f64, f64)) -> Option<u64> {
+        let (cards, _, max_scroll) = self.parse_viewer_stack(content);
+        if cards.is_empty() {
+            return None;
+        }
+        let at_end =
+            max_scroll > 0.0 && (self.parse_viewer_scroll - max_scroll).abs() <= f64::EPSILON;
+        if at_end {
+            return cards.last().map(|(page, ..)| *page);
+        }
+        let viewport_top = content.1;
+        cards
+            .iter()
+            .rev()
+            .find(|(_, _, y, ..)| *y <= viewport_top)
+            .or_else(|| cards.first())
+            .map(|(page, ..)| *page)
+    }
+
+    /// The viewer's wheel scroll core (a plain boolean): the offset
+    /// clamps to `[0, max_scroll]`; only a real move reports changed.
+    fn scroll_parse_viewer_core(&mut self, dy: f64) -> bool {
+        let content = self.parse_layout().left_content;
+        let (_, _, max_scroll) = self.parse_viewer_stack(content);
+        let next = (self.parse_viewer_scroll + dy).clamp(0.0, max_scroll);
+        let changed = (next - self.parse_viewer_scroll).abs() > f64::EPSILON;
+        if changed {
+            self.parse_viewer_scroll = next;
+        }
+        changed
+    }
+
+    /// The wheel-routed scroll's core: with a document loaded, the left
+    /// region's wheel (frame_x left of the panels' split) scrolls the
+    /// viewer; everything else routes to the active tab's pane (the
+    /// pre-slice behavior). React's panes each own their wheel where
+    /// the pointer sits.
+    fn scroll_parse_at_core(&mut self, delta: f64, frame_x: f64) -> bool {
+        let has_document = self.parse_file_version_id.is_some() && self.parse_file_name.is_some();
+        if has_document && frame_x < self.parse_layout().mid_x {
+            return self.scroll_parse_viewer_core(delta);
+        }
+        self.scroll_parse(delta).executed() > 0
+    }
+
+    /// One block's rect inside the page card (the bbox's page-point
+    /// space maps through the raster's scale — at the route's 72dpi the
+    /// raster's pixels are the page's points). No raster: the Letter
+    /// default's scale.
+    fn parse_viewer_block_rect(
+        &self,
+        card: (f64, f64, f64, f64),
+        raster: Option<&PdfRaster>,
+        block: &ParseBlockData,
+    ) -> (f64, f64, f64, f64) {
+        let (cx, cy, cw, _ch) = card;
+        let page_width = raster.map(|raster| raster.width).unwrap_or(612.0);
+        let scale = cw / page_width;
+        (
+            cx + block.bbox.left * scale,
+            cy + block.bbox.top * scale,
+            block.bbox.width * scale,
+            block.bbox.height * scale,
+        )
+    }
+
+    /// The viewer's paint: the page cards with their rasters (the pdf
+    /// lane's placeholder rule until a raster binds) and the result
+    /// blocks' bbox highlights in the blocks' type colors (the
+    /// selected block carries the stronger wash + border).
+    fn paint_parse_viewer(&mut self, nodes: &mut Vec<SceneNode>, layout: &ParseLayout, z: i64) {
+        let content = layout.left_content;
+        let result = self.parse_result.clone();
+        let selected = self.parse_selected_block;
+        let (cards, _, _) = self.parse_viewer_stack(content);
+        for (page, cx, cy, cw, ch) in cards {
+            nodes.push(rounded(
+                cx,
+                cy,
+                cw,
+                ch,
+                8.0,
+                COLOR_WHITE,
+                PARSE_BORDER,
+                1.0,
+                z + 2,
+            ));
+            let page_data = self
+                .parse_pages
+                .iter()
+                .find(|candidate| candidate.page == page);
+            match page_data.and_then(|candidate| candidate.raster.as_ref()) {
+                Some(raster) => {
+                    let scale = cw / raster.width;
+                    let (dw, dh) = (raster.width * scale, raster.height * scale);
+                    nodes.push(SceneNode::Image {
+                        image_id: raster.asset_id.clone(),
+                        x: cx,
+                        y: cy,
+                        width: dw,
+                        height: dh,
+                        z_index: z + 4,
+                    });
+                    if let Some(result) = &result {
+                        for (chunk_index, chunk) in result.chunks.iter().enumerate() {
+                            for (block_index, block) in chunk.blocks.iter().enumerate() {
+                                if block.bbox.page as u64 != page {
+                                    continue;
+                                }
+                                let (bx, by, bw, bh) = self.parse_viewer_block_rect(
+                                    (cx, cy, cw, ch),
+                                    Some(raster),
+                                    block,
+                                );
+                                let selected_block = selected == Some((chunk_index, block_index));
+                                let color = parse_block_type_color(&block.block_type);
+                                let alpha = if selected_block { 96 } else { 56 };
+                                nodes.push(rounded(
+                                    bx,
+                                    by,
+                                    bw,
+                                    bh,
+                                    3.0,
+                                    Rgba(color.0, color.1, color.2, alpha),
+                                    color,
+                                    if selected_block { 2.0 } else { 1.0 },
+                                    z + 5,
+                                ));
+                            }
+                        }
+                    }
+                }
+                None => {
+                    let label = match page_data.map(|candidate| candidate.status.as_str()) {
+                        Some("error") => page_data
+                            .and_then(|candidate| candidate.desc.clone())
+                            .unwrap_or_else(|| format!("Page {page} failed to render")),
+                        _ => format!("Page {page}"),
+                    };
+                    nodes.push(centered_text(
+                        &label,
+                        cx,
+                        cy,
+                        cw,
+                        ch,
+                        14.0,
+                        COLOR_MUTED,
+                        z + 5,
+                    ));
+                }
+            }
+        }
+    }
+
+    /// The results pane's block rows (the paint's own walk mirrored for
+    /// the taps and the selection sync): each block's rect
+    /// `(chunk_index, block_index, rect)` in the ui view at the live
+    /// scroll — computed for EVERY block (the selection sync centers a
+    /// block the pane has yet to scroll to; the taps themselves can
+    /// only land inside the visible pane). The JSON view carries none
+    /// (the mono panel has no per-block rows).
+    fn parse_result_block_rects(&mut self, layout: &ParseLayout) -> ParseBlockRects {
+        let Some(result) = self.parse_result.clone() else {
+            return Vec::new();
+        };
+        let (cx, cy, _cw, _ch) = layout.right_content;
+        let scroll = self.parse_results_scroll;
+        let card_width = (_cw - 16.0 * 2.0).max(80.0);
+        let card_x = cx + 8.0;
+        let inner_x = card_x + 64.0; // px-16
+        let inner_width = (card_width - 128.0).max(60.0);
+        let mut rects = Vec::new();
+        let mut y = cy - scroll;
+        for (chunk_index, chunk) in result.chunks.iter().enumerate() {
+            let card_h = 40.0 * 2.0
+                + chunk
+                    .blocks
+                    .iter()
+                    .map(|block| self.parse_block_height(block, inner_width))
+                    .sum::<f64>();
+            let mut block_y = y + 40.0;
+            for (block_index, block) in chunk.blocks.iter().enumerate() {
+                let height = self.parse_block_height(block, inner_width);
+                rects.push((
+                    chunk_index,
+                    block_index,
+                    (inner_x, block_y, inner_width, height),
+                ));
+                block_y += height;
+            }
+            y += card_h + 32.0;
+        }
+        rects
     }
 }
 
@@ -24802,6 +25412,11 @@ impl AppInteractions {
 
     pub fn scroll_parse_native(&mut self, delta: f64) -> u32 {
         self.scroll_parse(delta).executed()
+    }
+
+    /// The native shim the tests drive (the wasm f64 surface).
+    pub fn scroll_parse_at_native(&mut self, delta: f64, frame_x: f64) -> u32 {
+        self.scroll_parse_at(delta, frame_x).executed()
     }
 
     /// The result tab's blocks paint (the adopted result's chunk cards —

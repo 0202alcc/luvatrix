@@ -2110,6 +2110,49 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
       seen.parseExample = parseExample.seq;
       void loadParseExample(parseExample.exampleId, interactions, presentComposed);
     }
+    // Slice 7 (the viewer): the document landing's one-shot — the first
+    // render window rides the pdf lane's render route keyed to the
+    // parse document's file version id (deduped on fileVersionId:seq; a
+    // fresh upload is a fresh version).
+    const parsePagesRequest = state.parse?.parsePagesRequest;
+    if (parsePagesRequest?.fileVersionId && parsePagesRequest.seq != null) {
+      const pagesKey = `${parsePagesRequest.fileVersionId}:${parsePagesRequest.seq}`;
+      if (pagesKey !== seen.parsePagesRequest) {
+        seen.parsePagesRequest = pagesKey;
+        void fetchParseViewerPages(
+          parsePagesRequest.fileVersionId,
+          interactions,
+          presentComposed,
+          insertImageAsset,
+        );
+      }
+    }
+    // The viewer's lazy top-up: the center page moved (the wheel or the
+    // selection sync) — keep [center-2, center+3] rasterized (the
+    // ensure rule, deduped per version:center; skipped until the first
+    // window's rows land — the pages list is the truth it tops up
+    // from).
+    const parseViewer = state.parse?.viewer;
+    const parseVersion = state.parse?.fileVersionId;
+    if (
+      parseViewer?.center != null &&
+      parseVersion &&
+      Array.isArray(parseViewer.pages) &&
+      parseViewer.pages.length > 0
+    ) {
+      const ensureKey = `${parseVersion}:${parseViewer.center}`;
+      if (ensureKey !== seen.parseViewerEnsure) {
+        seen.parseViewerEnsure = ensureKey;
+        void ensureParseViewerPages(
+          parseVersion,
+          Number(parseViewer.center),
+          parseViewer.pages,
+          interactions,
+          presentComposed,
+          insertImageAsset,
+        );
+      }
+    }
   }, 200);
 }
 
@@ -2214,8 +2257,11 @@ const PDF_PAGE_WINDOW = 20;
 
 // One render window: POST the route for the page list at the dpi, adopt
 // the results, bind the decoded rasters, and present. Shared by the
-// first window (fetchPdfPages, 72dpi) and the lazy-render ensure lane
-// (the reader's window at the current zoom's dpi).
+// first window (fetchPdfPages, 72dpi), the lazy-render ensure lane
+// (the reader's window at the current zoom's dpi), and the parse
+// viewer's windows (slice 7 — the parse dials adopt into the parse
+// state instead of the pdf document; the stats counters stay the
+// route's own shared keys).
 async function renderPdfWindow(
   versionId,
   pages,
@@ -2223,7 +2269,13 @@ async function renderPdfWindow(
   interactions,
   presentComposed,
   insertImageAsset,
+  dials,
 ) {
+  const adopt = dials?.adopt
+    ?? ((id, json) => interactions.apply_render_pages(id, json));
+  const bind = dials?.bind
+    ?? ((id, page, synthetic, width, height, rasterDpi) =>
+      interactions.bind_page_raster(id, page, synthetic, width, height, rasterDpi));
   const renderResponse = await fetch("/api/files/render-pages", {
     method: "POST",
     credentials: "same-origin",
@@ -2240,10 +2292,7 @@ async function renderPdfWindow(
   }
   const envelope = await renderResponse.json();
   stats().pdfFetches = (stats().pdfFetches ?? 0) + 1;
-  const adopted = interactions.apply_render_pages(
-    versionId,
-    JSON.stringify(envelope),
-  );
+  const adopted = adopt(versionId, JSON.stringify(envelope));
   if (adopted > 0) {
     await presentComposed();
   } else {
@@ -2284,14 +2333,7 @@ async function renderPdfWindow(
         stats().pdfRasterFailures = (stats().pdfRasterFailures ?? 0) + 1;
         continue;
       }
-      interactions.bind_page_raster(
-        versionId,
-        page,
-        raster.synthetic,
-        raster.width,
-        raster.height,
-        dpi,
-      );
+      bind(versionId, page, raster.synthetic, raster.width, raster.height, dpi);
       bound += 1;
     } catch (error) {
       console.warn(`pdf raster failed: ${error}`);
@@ -3996,6 +4038,103 @@ async function parseUploadForExample(file, interactions) {
   }
   const complete = await completeResponse.json();
   return complete.fileVersionId;
+}
+
+// ── Parse slice 7: the left panel's viewer's lanes ──────────────────────────
+// React's ParseViewer renders the loaded document through the Apryse
+// viewer; the shell rides the pdf lane's render route (POST
+// /api/files/render-pages) keyed to the parse document's file version
+// id: the document landing's one-shot fetches the first window (the
+// pdf lane's 20-page first-window rule at the reader's 72dpi), and the
+// viewer's center-page moves top the window up ([center-2, center+3],
+// the ensure rule). Soft-degrading like every lane.
+
+/** The parse dials' render window adapter: the shared renderPdfWindow
+ * flow pointed at the parse state's adoption dials (the pdf lane's
+ * dials stay the default for its own callers). */
+function parseRenderDials(interactions) {
+  return {
+    adopt: (versionId, json) => interactions.apply_parse_pages(versionId, json),
+    bind: (versionId, page, synthetic, width, height, dpi) =>
+      interactions.bind_parse_page_raster(
+        versionId,
+        page,
+        synthetic,
+        width,
+        height,
+        dpi,
+      ),
+  };
+}
+
+/** The viewer's first render window (the document landing's one-shot). */
+async function fetchParseViewerPages(
+  versionId,
+  interactions,
+  presentComposed,
+  insertImageAsset,
+) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const id = String(versionId ?? "").trim();
+    if (!id) {
+      stats().parseSkipped = (stats().parseSkipped ?? 0) + 1;
+      return;
+    }
+    const pages = Array.from({ length: PDF_PAGE_WINDOW }, (_, index) => index + 1);
+    await renderPdfWindow(
+      id,
+      pages,
+      72,
+      interactions,
+      presentComposed,
+      insertImageAsset,
+      parseRenderDials(interactions),
+    );
+  } catch (error) {
+    console.warn(`parse viewer pages failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+/** The viewer's lazy top-up: the pages whose raster is missing inside
+ * the reader's window ([center-2, center+3]) — the ensure rule, deduped
+ * per (version, center) by the observer. */
+async function ensureParseViewerPages(
+  versionId,
+  center,
+  knownPages,
+  interactions,
+  presentComposed,
+  insertImageAsset,
+) {
+  try {
+    const from = Math.max(1, center - 2);
+    const to = center + 3;
+    if (to < from) return;
+    const missing = [];
+    for (let page = from; page <= to; page++) {
+      const row = Array.isArray(knownPages)
+        ? knownPages.find((candidate) => Number(candidate?.page) === page)
+        : null;
+      if (!row?.rasterDpi) {
+        missing.push(page);
+      }
+    }
+    if (missing.length === 0) return;
+    await renderPdfWindow(
+      versionId,
+      missing,
+      72,
+      interactions,
+      presentComposed,
+      insertImageAsset,
+      parseRenderDials(interactions),
+    );
+  } catch (error) {
+    console.warn(`parse viewer ensure failed: ${error}`);
+    stats().errors += 1;
+  }
 }
 
 // The timer's tick (React's Timer interval: 100ms while a parse runs —
