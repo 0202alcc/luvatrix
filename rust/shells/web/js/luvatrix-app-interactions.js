@@ -261,6 +261,14 @@ export function attachAppInteractions(env) {
     } else if (event.key === "Escape") {
       // Round 7: Escape abandons an open rename (a no-op otherwise).
       event.preventDefault();
+      // Global-search parity: Escape on the page's bar closes only the
+      // typeahead (React's rule — the field keeps its focus and value).
+      if (globalThis[STATE_KEY]?.searchPage?.suggestionsOpen) {
+        interactions.dismiss_search_suggestions();
+        publish();
+        presentComposed();
+        return;
+      }
       const outcome = interactions.cancel_rename();
       publish();
       if (outcome.executed() > 0) {

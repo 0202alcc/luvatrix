@@ -3714,3 +3714,54 @@ fn start_session_gates_react_way_in_the_selection_bar() {
         "the disabled control acts not"
     );
 }
+
+#[test]
+fn escape_closes_only_the_typeahead_and_keeps_the_field() {
+    // React's Escape on the bar: the suggestions close, the field keeps its
+    // focus and its value.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "deck");
+    tap_search_bar(&mut d);
+    type_into_bar(&mut d, "deck pla");
+    d.apply_search_suggestions_native(
+        r#"{"files": [{"id": "sug-1", "name": "Deck plan.pdf", "kind": "file",
+             "mimeType": "application/pdf", "size": 2048,
+             "capabilities": {"write": true, "admin": true, "download": {"kind": "allowed"}},
+             "integration": {"id": "int-upload", "service": "upload"},
+             "source": {"url": null, "ownerId": null, "uploader": null},
+             "storage": "stored"}]}"#,
+        SEARCH_NOW_MS,
+    )
+    .expect("the suggestions parse");
+
+    assert!(d.dismiss_search_suggestions(), "the dropdown dismisses");
+    let s = search(&mut d);
+    assert_eq!(s["suggestionsOpen"], Value::Bool(false));
+    assert_eq!(s["query"], "deck pla", "the field keeps its value");
+    assert_eq!(
+        s["barOpen"],
+        Value::Bool(true),
+        "the field keeps the capture"
+    );
+    // A second dismiss is a no-op (React's closed dropdown ignores Escape).
+    assert!(!d.dismiss_search_suggestions());
+}
+
+#[test]
+fn the_select_all_is_inert_while_the_page_loads() {
+    // React's header checkbox: disabled while loading (a refresh keeps the
+    // old rows visible under it).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    open_search(&mut d, "site");
+    d.apply_search_results_native(&search_page_envelope(), SEARCH_NOW_MS)
+        .expect("the envelope parses");
+    d.refresh_search();
+    assert_eq!(search(&mut d)["loading"], Value::Bool(true));
+    assert!(
+        !d.toggle_search_select_all(),
+        "the loading state's select-all acts not"
+    );
+    assert!(search(&mut d)["selected"].as_array().unwrap().is_empty());
+}

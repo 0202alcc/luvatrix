@@ -4096,16 +4096,26 @@ impl AppInteractions {
         self.outcome(if had { 1 } else { 0 })
     }
 
-    /// Close the typeahead's dropdown without touching the query (React's
-    /// blur-on-click rule: the suggestions close, the field keeps its
-    /// value).
-    fn close_search_suggestions(&mut self) {
-        if self.search_bar_open {
-            self.search_bar_open = false;
+    /// Close the typeahead's dropdown without touching the query or the
+    /// cached suggestions (React's Escape: the dropdown closes while the
+    /// field keeps its focus and value).
+    pub fn dismiss_search_suggestions(&mut self) -> bool {
+        if !self.search_suggestions_open && self.search_cursor.is_none() {
+            return false;
         }
         self.search_suggestions_open = false;
         self.search_cursor = None;
-        self.search_suggestions.clear();
+        self.search_suggestions_request = None;
+        true
+    }
+
+    /// Close the typeahead's dropdown without touching the query or the
+    /// cached suggestions (React's blur-on-click: the field blurs, the
+    /// list refocus shows).
+    fn close_search_suggestions(&mut self) {
+        self.search_bar_open = false;
+        self.search_suggestions_open = false;
+        self.search_cursor = None;
         self.search_suggestions_request = None;
     }
 
@@ -4188,9 +4198,10 @@ impl AppInteractions {
     }
 
     /// React's handleSelectAllChange: reflect and toggle only the selectable
-    /// rows currently in view; the shift anchor resets.
+    /// rows currently in view; the shift anchor resets. Inert while the
+    /// page loads (React's disabled header checkbox).
     pub fn toggle_search_select_all(&mut self) -> bool {
-        if !self.search_screen || self.search_rows.is_empty() {
+        if !self.search_screen || self.search_loading || self.search_rows.is_empty() {
             return false;
         }
         let selectable: Vec<String> = self
@@ -4793,6 +4804,25 @@ impl AppInteractions {
             self.last_action = "search-filter-menu-close".to_string();
             // The closing tap keeps dispatching (React's outside click
             // reaches what was under it).
+        }
+        // The typeahead's dropdown (React's listbox overlay): its rows take
+        // the taps while it is open.
+        if self.search_suggestions_open && !self.search_suggestions.is_empty() {
+            let (bar_x, bar_y, bar_w, _) = SEARCH_BAR_RECT;
+            let dropdown_top = bar_y + 32.0;
+            let rows = self.search_suggestions.len().min(6) as f64;
+            if y >= dropdown_top
+                && y <= dropdown_top + rows * 44.0
+                && x >= bar_x
+                && x <= bar_x + bar_w
+            {
+                let index = ((y - dropdown_top) / 44.0).floor() as usize;
+                if let Some(action) = self.open_search_suggestion(index) {
+                    self.last_action = action;
+                    return Some(self.outcome(1));
+                }
+                return Some(self.outcome(0));
+            }
         }
         // The selection bar (React's FileSelectionBar) routes before the
         // header bar: it overlays the header's band while rows are selected.
