@@ -132,6 +132,14 @@ export function attachAppInteractions(env) {
       input.focus({ preventScroll: true });
       input.value = state.pdfEdit?.draft || "";
       input.select();
+    } else if (state.focus === "parse-edit") {
+      // Parse parity: the parse form's edit context (the word limit +
+      // the YAML editor) takes the keyboard the same way — seeded from
+      // the published draft and SELECTED (typing replaces; the React
+      // controlled input's onFocus swap).
+      input.focus({ preventScroll: true });
+      input.value = state.parse?.editDraft || "";
+      input.select();
     } else if (state.searchPage?.barOpen) {
       // Global-search parity: the results page's header bar binds the
       // live query (React's controlled input).
@@ -432,14 +440,18 @@ export function attachAppInteractions(env) {
       if (!state?.pdf?.open) {
         // Parse parity: the parse surface's scrolled panes (the settings
         // content and the results content — React's overflow-auto
-        // regions) scroll with the wheel while the tool is open.
+        // regions) scroll with the wheel while the tool is open. Slice
+        // 7 (the viewer): with a document loaded the viewer's pane owns
+        // the left region's wheel (React's Apryse viewer), so the
+        // pointer's frame x routes the delta.
         if (state?.screen === "parse") {
           event.preventDefault();
           const rect = canvas.getBoundingClientRect();
           const frameWidth = state.geometry.frame.width;
           const scale = rect.width / frameWidth;
           const deltaY = event.deltaY / scale;
-          const outcome = interactions.scroll_parse(deltaY);
+          const frameX = (event.clientX - rect.left) / scale;
+          const outcome = interactions.scroll_parse_at(deltaY, frameX);
           globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
           if (outcome.executed() > 0) {
             presentComposed();
