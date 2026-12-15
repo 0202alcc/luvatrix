@@ -15726,3 +15726,72 @@ fn request_cad_only_dispatches_for_cad_mimes() {
         "the PDF's viewer entry never publishes a cad request"
     );
 }
+
+// ── CAD viewers parity: the entry dispatch ──────────────────────────────────
+// React mounts the DwgViewer by mime (file-explorer-view.tsx: isCad + a
+// latestFileVersionId); the shell's viewer entry dispatches by mime the same
+// way: a CAD file's open fires request_cad ONCE per open, a PDF's keeps
+// firing request_pdf, and neither disturbs the other.
+
+fn cad_drive_page() -> String {
+    r#"{"target": {"id": "up-1", "name": "My Uploads", "kind": "directory", "path": "/"}, "entries": [
+        {"id": "f-cad", "name": "Site plan.dwg", "kind": "file", "mimeType": "application/acad", "size": 2048},
+        {"id": "f-dxf", "name": "Elevation.dxf", "kind": "file", "mimeType": "image/vnd.dxf", "size": 4096}
+    ], "nextCursor": null}"#
+    .to_string()
+}
+
+#[test]
+fn a_cad_files_open_publishes_the_drawing_request() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&cad_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 0); // Site plan.dwg
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open the file page
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    let s = state(&mut d);
+    assert_eq!(
+        s["cadRequest"]["fileId"],
+        "f-cad",
+        "the open dispatches the drawing request (React's automatic viewer mount)"
+    );
+    assert_eq!(s["cadRequest"]["seq"], 1);
+    assert!(
+        s["pdfRequest"].is_null(),
+        "the CAD open never fires the PDF lane"
+    );
+    // The viewer entry is the file page's last painted row; its tap
+    // re-requests (the manual path after the automatic one) and keeps the
+    // drive area's own observable.
+    let rows = s["driveFilePage"].as_array().expect("rows publish").clone();
+    let entry_slot = rows
+        .iter()
+        .position(|row| row == "Open full viewer")
+        .expect("the viewer entry is among the painted rows");
+    let (x, y) = row_point(&d, entry_slot);
+    let outcome = d.tap(x, y);
+    assert_eq!(outcome.last_action(), "drive-viewer-entry:f-cad");
+    let s = state(&mut d);
+    assert_eq!(s["cadRequest"]["seq"], 2, "the entry tap bumps the seq");
+    assert_eq!(s["cadRequest"]["fileId"], "f-cad");
+}
+
+#[test]
+fn a_dxf_file_dispatches_the_cad_lane_too() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&cad_drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let (x, y) = row_point(&d, 1); // Elevation.dxf
+    let _ = d.tap(x, y); // select
+    let _ = d.double_tap(x, y); // open the file page
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+    let s = state(&mut d);
+    assert_eq!(s["cadRequest"]["fileId"], "f-dxf");
+    assert_eq!(s["cadRequest"]["seq"], 1);
+    assert!(s["pdfRequest"].is_null());
+}
