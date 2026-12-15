@@ -2387,13 +2387,17 @@ def test_interactions_glue_maps_wheel_to_the_pdf_scroll():
         r'addEventListener\(\s*"wheel"', glue
     ), "the canvas owns the wheel gesture"
     assert re.search(
-        r'addEventListener\(\s*"wheel"[\s\S]{0,600}?scroll_pdf', glue
+        # The window spans the dev page's own wheel branch (the open
+        # /dev document scrolls first); the pane's routing asserts after.
+        r'addEventListener\(\s*"wheel"[\s\S]{0,1400}?scroll_pdf', glue
     ), "the wheel dispatches the pane's scroll"
     assert re.search(
-        r"wheel[\s\S]{0,400}?pdf\?\.open", glue
+        # The window spans the dev branch; the pane's own gate (its open
+        # check) still routes the wheel.
+        r"wheel[\s\S]{0,1200}?pdf\?\.open", glue
     ), "the wheel only scrolls the open pdf pane"
     assert re.search(
-        r"wheel[\s\S]{0,700}?passive: false", glue
+        r"wheel[\s\S]{0,1600}?passive: false", glue
     ), "the wheel listener prevents the page's own scroll (passive: false)"
     assert re.search(
         r"deltaY[\s\S]{0,300}?scale", glue
@@ -2609,3 +2613,24 @@ def test_shipped_shell_js_modules_parse_as_es_modules():
             f"{name} does not parse as an ES module (the browser's load "
             f"goal): {completed.stderr.strip()[:400]}"
         )
+
+
+def test_interactions_glue_scrolls_the_dev_page():
+    """Developer slice: the open dev page is a ~2500px document in the
+    frame's viewport — the wheel scrolls it like React's own document
+    scroll (the pdf pane precedent's wheel lane, routed by the open
+    screen), clamped at both ends by the wasm state; the pane's own lane
+    keeps its pdf routing (grep gate over the shipped glue)."""
+    _bridge, glue = _dev_bridge_gates()
+    # The dev branch routes the wheel to the dev scroll when the screen
+    # is open, before the pane's own routing.
+    assert re.search(
+        r'screen\s*===\s*"dev"[\s\S]{0,600}?scroll_dev', glue
+    ), "the open dev page routes the wheel to its scroll"
+    assert re.search(
+        r"interactions\.scroll_dev\(deltaY\)", glue
+    ), "the scaled wheel delta drives the dev scroll"
+    # The pane's own lane keeps its routing.
+    assert re.search(
+        r"interactions\.scroll_pdf\(deltaY\)", glue
+    ), "the pdf pane's wheel lane keeps its routing"

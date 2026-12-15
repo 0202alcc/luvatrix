@@ -295,6 +295,22 @@ export function attachAppInteractions(env) {
     "wheel",
     (event) => {
       const state = globalThis[STATE_KEY];
+      // Developer parity: the /dev page is a ~2500px document in the
+      // frame's viewport — the wheel scrolls it like React's own
+      // document scroll (the pane precedent's wheel lane, routed by the
+      // open screen).
+      if (state?.screen === "dev") {
+        event.preventDefault();
+        const rect = canvas.getBoundingClientRect();
+        const scale = rect.width / state.geometry.frame.width;
+        const deltaY = event.deltaY / scale;
+        const scrolled = interactions.scroll_dev(deltaY);
+        globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+        if (scrolled) {
+          presentComposed();
+        }
+        return;
+      }
       if (!state?.pdf?.open) return;
       event.preventDefault();
       const rect = canvas.getBoundingClientRect();
