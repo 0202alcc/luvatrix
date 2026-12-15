@@ -16418,3 +16418,193 @@ fn a_drag_without_a_markup_tool_never_draws() {
             == 1
     );
 }
+
+// ── PDF viewer second pass: markup selection + the style bar ────────────────
+// React's select model: a Select-mode tap on a markup selects it (the
+// style bar appears; the React bar reads the FIRST selected markup's
+// style), a tap on empty page deselects. The bar carries the React
+// fields per the tool's kind (styleFields: fill for the filled shapes,
+// width for everything the text markups and highlights lack, dash for
+// the dashable shapes, font size for the text tools) and applies a
+// change to the selection. Delete removes the selection (WebViewer's
+// own Delete key; the glue's document-level key lane).
+
+#[test]
+fn a_select_tap_selects_a_markup_and_an_empty_tap_deselects() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    assert!(d.pdf_tool_native("rectangle"));
+    assert!(d.pdf_markup_begin_native(900.0, 200.0));
+    assert!(d.pdf_markup_extend_native(1000.0, 300.0));
+    assert!(d.pdf_markup_end_native());
+    let state_value = state(&mut d);
+    let id = state_value["pdf"]["markup"]["selected"].clone();
+    assert!(!id.is_null(), "the drawn markup selects");
+    // Select mode: a tap on the ALREADY-selected markup holds it (the
+    // React no-op); a tap on the page off the markup deselects.
+    assert!(d.pdf_tool_native("select"));
+    let outcome = d.tap(950.0, 250.0);
+    assert_eq!(
+        outcome.executed(),
+        0,
+        "the selected markup's re-tap is the React no-op"
+    );
+    assert_eq!(state(&mut d)["pdf"]["markup"]["selected"], id);
+    let outcome = d.tap(1200.0, 600.0);
+    assert_eq!(outcome.executed(), 1, "the empty page's tap dispatches");
+    assert_eq!(
+        state(&mut d)["pdf"]["markup"]["selected"],
+        Value::Null,
+        "an empty-page tap deselects (React's select model)"
+    );
+}
+
+#[test]
+fn the_style_bar_paints_the_selected_markup_s_react_fields() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // At rest (nothing selected) the bar never paints.
+    assert!(state(&mut d)["pdf"]["markup"]["styleBar"].is_null());
+    assert!(d.pdf_tool_native("rectangle"));
+    assert!(d.pdf_markup_begin_native(900.0, 200.0));
+    assert!(d.pdf_markup_extend_native(1000.0, 300.0));
+    assert!(d.pdf_markup_end_native());
+    // The bar (the React ApryseMarkupStyleBar): the subject paints;
+    // the field triggers paint their VALUES (the color's swatch, the
+    // formatted numbers) — the labels are the triggers' titles. The
+    // state carries the React fields per the tool's kind.
+    let bar = &state(&mut d)["pdf"]["markup"]["styleBar"];
+    assert_eq!(bar["subject"], "Rectangle");
+    assert_eq!(
+        bar["fields"],
+        serde_json::json!(["stroke", "fill", "opacity", "width", "dash"]),
+        "the rectangle's React fields (FILLED + DASHABLE, sized)"
+    );
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Rectangle"),
+        "the bar's subject paints"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "100%"),
+        "the opacity trigger paints its value"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "1 pt"),
+        "the width trigger paints its value"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Solid"),
+        "the dash trigger paints its value"
+    );
+    // A highlight carries Color and Opacity only (the React UNSIZED
+    // set: no width, no fill, no dash).
+    assert!(d.pdf_tool_native("highlight"));
+    assert!(d.pdf_markup_begin_native(900.0, 200.0));
+    assert!(d.pdf_markup_extend_native(1000.0, 300.0));
+    assert!(d.pdf_markup_end_native());
+    let bar = &state(&mut d)["pdf"]["markup"]["styleBar"];
+    assert_eq!(bar["subject"], "Highlight");
+    assert_eq!(
+        bar["fields"],
+        serde_json::json!(["stroke", "opacity"]),
+        "the highlight's React fields (the UNSIZED set)"
+    );
+    // A text box carries the text color, the fill, the opacity, and the
+    // font size (no width — the React UNSIZED set; the text fields').
+    assert!(d.pdf_tool_native("text"));
+    assert!(d.pdf_markup_begin_native(900.0, 200.0));
+    assert!(d.pdf_markup_end_native());
+    let bar = &state(&mut d)["pdf"]["markup"]["styleBar"];
+    assert_eq!(bar["subject"], "Text");
+    assert_eq!(
+        bar["fields"],
+        serde_json::json!(["stroke", "fill", "opacity", "fontSize"]),
+        "the text tool's React fields (FILLED + text, unsized)"
+    );
+}
+
+#[test]
+fn the_style_menus_apply_to_the_selection() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    assert!(d.pdf_tool_native("rectangle"));
+    assert!(d.pdf_markup_begin_native(900.0, 200.0));
+    assert!(d.pdf_markup_extend_native(1000.0, 300.0));
+    assert!(d.pdf_markup_end_native());
+    // The color menu: React's MARKUP_COLORS grid; Blue is its sixth
+    // swatch. Applying recolors the markup.
+    assert!(d.pdf_style_menu_native("stroke"), "the color menu opens");
+    assert!(d.pdf_markup_set_color_native(5), "the Blue swatch applies");
+    let state_value = state(&mut d);
+    let markup = &state_value["pdf"]["markups"].as_array().expect("markups")[0];
+    assert_eq!(
+        markup["stroke"],
+        serde_json::json!([0, 0, 255]),
+        "the selection restrokes Blue (React's MARKUP_COLORS[5])"
+    );
+    // The opacity menu: React's OPACITIES; index 3 = 0.5.
+    assert!(d.pdf_style_menu_native("opacity"));
+    assert!(d.pdf_markup_set_opacity_native(3));
+    let state_value = state(&mut d);
+    let markup = &state_value["pdf"]["markups"].as_array().expect("markups")[0];
+    assert_eq!(markup["opacity"], 0.5, "the selection's opacity applies");
+    // The width menu: React's LINE_WIDTHS; index 2 = 2pt.
+    assert!(d.pdf_style_menu_native("width"));
+    assert!(d.pdf_markup_set_width_native(2));
+    let state_value = state(&mut d);
+    let markup = &state_value["pdf"]["markups"].as_array().expect("markups")[0];
+    assert_eq!(markup["width"], 2.0, "the selection's width applies");
+    // No fill clears the fill (the React "No fill" item).
+    assert!(d.pdf_markup_set_fill_native(-1), "the no-fill item applies");
+    let state_value = state(&mut d);
+    let markup = &state_value["pdf"]["markups"].as_array().expect("markups")[0];
+    assert_eq!(markup["fill"], Value::Null, "the fill clears");
+}
+
+#[test]
+fn delete_removes_the_selected_markup() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    assert!(d.pdf_tool_native("rectangle"));
+    assert!(d.pdf_markup_begin_native(900.0, 200.0));
+    assert!(d.pdf_markup_extend_native(1000.0, 300.0));
+    assert!(d.pdf_markup_end_native());
+    assert!(d.pdf_delete_selected_native(), "the delete executes");
+    assert!(
+        state(&mut d)["pdf"]["markups"]
+            .as_array()
+            .expect("markups")
+            .is_empty(),
+        "the selection's delete removes the markup"
+    );
+    assert_eq!(
+        state(&mut d)["pdf"]["markup"]["selected"],
+        Value::Null,
+        "the selection clears with it"
+    );
+    assert!(
+        !d.pdf_delete_selected_native(),
+        "a delete with no selection is a no-op"
+    );
+}

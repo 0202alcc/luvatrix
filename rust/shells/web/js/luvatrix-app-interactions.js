@@ -585,6 +585,23 @@ export function attachAppInteractions(env) {
     presentComposed();
   });
 
+  // PDF viewer second pass: the selected markup's Delete key
+  // (WebViewer's own binding): a document-level keydown when no input
+  // context owns typing (the house guard: the hidden input focused or
+  // a state focus context means typing owns the key).
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Delete" && event.key !== "Backspace") return;
+    const state = globalThis[STATE_KEY];
+    if (!state?.pdf?.markup?.selected) return;
+    if (document.activeElement === input || state.focus) return;
+    event.preventDefault();
+    const outcome = interactions.pdf_delete_selected();
+    globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+    if (outcome.executed() > 0) {
+      presentComposed();
+    }
+  });
+
   // The caret blink: the composer is drawn in-canvas, so the blink is a
   // re-present driven here every 500ms while the composer is focused
   // (Rust owns the caret's position and phase; the page only ticks it).

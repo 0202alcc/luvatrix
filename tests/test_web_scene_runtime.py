@@ -2372,6 +2372,27 @@ def test_glue_fetches_the_pdf_producer_request():
     ), "the raster seam rides into the fetch"
 
 
+def test_interactions_glue_deletes_the_selected_markup_on_delete():
+    """PDF viewer second pass: WebViewer's own Delete key removes the
+    selected markup — the glue listens at the document level and dials
+    pdf_delete_selected only when no input context owns typing (the
+    house guard), re-presenting on the removal (grep gate over the
+    shipped glue; the delete contract lives in the wasm state's rust
+    tests)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r'document\.addEventListener\(\s*"keydown"[\s\S]{0,300}?"Delete"', glue
+    ), "the document-level key lane listens for Delete"
+    assert re.search(
+        r'markup\?\.selected[\s\S]{0,400}?pdf_delete_selected\(', glue
+    ), "the selected markup's Delete dials the delete"
+    assert re.search(
+        r'state\.focus\)[\s\S]{0,200}?pdf_delete_selected\(', glue
+    ), "the key never fires while an input context owns typing"
+
+
 def test_interactions_glue_draws_the_active_tools_markup_with_the_pointer():
     """PDF viewer second pass: with a markup tool active the pointer's
     down/move/up lane DRAWS (pdf_markup_begin/extend/end) instead of

@@ -911,6 +911,12 @@ fn icon_node(id: &str, rect: (f64, f64, f64, f64), z: i64) -> SceneNode {
     }
 }
 
+/// The style bar's geometry: the bar rect, then each trigger's
+/// `(field, rect)` in paint order.
+type PdfStyleBarLayout = ((f64, f64, f64, f64), Vec<(String, (f64, f64, f64, f64))>);
+/// The style bar's trigger list alone.
+type PdfStyleBarTriggers = Vec<(String, (f64, f64, f64, f64))>;
+
 /// One menu row's paint/hit geometry: the row, its full-row rect, and
 /// the pin zone's rect (`None` for the separators and the shortcuts
 /// row).
@@ -919,6 +925,56 @@ type PdfMenuRowRects = Vec<(
     (f64, f64, f64, f64),
     Option<(f64, f64, f64, f64)>,
 )>;
+
+/// React's `MARKUP_COLORS` (the markup palette, 5-column grid order).
+const PDF_MARKUP_COLORS: &[(&str, (u8, u8, u8))] = &[
+    ("Red", (255, 0, 0)),
+    ("Orange", (255, 128, 0)),
+    ("Yellow", (255, 255, 0)),
+    ("Green", (0, 176, 80)),
+    ("Cyan", (0, 176, 240)),
+    ("Blue", (0, 0, 255)),
+    ("Magenta", (255, 0, 255)),
+    ("Black", (0, 0, 0)),
+    ("Gray", (128, 128, 128)),
+    ("White", (255, 255, 255)),
+];
+/// React's `OPACITIES`, `LINE_WIDTHS`, and `FONT_SIZES` (the value
+/// menus' option lists).
+const PDF_OPACITIES: &[f64] = &[1.0, 0.8, 0.6, 0.5, 0.4, 0.2];
+const PDF_LINE_WIDTHS: &[f64] = &[0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0];
+const PDF_FONT_SIZES: &[f64] = &[8.0, 9.0, 10.0, 12.0, 14.0, 18.0, 24.0, 36.0];
+
+/// The style bar's fields per markup kind (the React `styleFields`
+/// sets, mechanical): fill for the filled shapes, the text color for
+/// the freetype tools, dash for the dashable shapes (a cloud's border
+/// is its Style — no dash), width for everything outside the UNSIZED
+/// set.
+fn pdf_style_fields(tool: &str) -> (&'static str, bool, bool, bool, bool) {
+    let filled = matches!(
+        tool,
+        "rectangle" | "ellipse" | "polygon" | "text" | "callout"
+    );
+    let text = matches!(tool, "text" | "callout");
+    let cloudy = matches!(tool, "cloud" | "cloudy-area");
+    let dashable = matches!(
+        tool,
+        "rectangle"
+            | "ellipse"
+            | "polygon"
+            | "polyline"
+            | "line"
+            | "distance"
+            | "perimeter"
+            | "area"
+            | "rectangle-area"
+    ) && !cloudy;
+    let not_sized = matches!(
+        tool,
+        "text" | "callout" | "highlight" | "underline" | "strikeout" | "squiggly"
+    );
+    ("stroke", filled, text, dashable, !not_sized)
+}
 
 /// The shortcuts dialog's rows: (label, hotkeys) per row, a section per
 /// group.
@@ -1956,6 +2012,8 @@ pub struct AppInteractions {
     pdf_markup_seq: u64,
     pdf_selected_markup: Option<u64>,
     pdf_markup_draw: Option<PdfMarkupDraw>,
+    /// The style bar's open menu (the React dropdowns' one-at-a-time).
+    pdf_style_menu_open: Option<String>,
 }
 
 /// The pill's pointer tools (React's `choosePointerTool`); Select is the
@@ -2570,6 +2628,66 @@ impl AppInteractions {
                         self.last_action = "pdf-shortcuts-close".to_string();
                         return self.outcome(1);
                     }
+                    // The open style menu routes first (the React
+                    // dropdown): an option applies and closes; an
+                    // outside tap closes (the house dismissal), with a
+                    // tap on the trigger absorbed.
+                    if self.pdf_style_menu_open.is_some() {
+                        let field = self.pdf_style_menu_open.clone().expect("checked above");
+                        let (bar, triggers) = self.pdf_style_bar_layout(&layout);
+                        let (mx, my, mw, mh) =
+                            self.pdf_style_menu_box(&field, bar, &triggers, layout.panel);
+                        if x >= mx && x <= mx + mw && y >= my && y <= my + mh {
+                            let applied = match field.as_str() {
+                                "stroke" => {
+                                    let col = (((x - mx - 8.0) / 30.0).floor() as usize).min(4);
+                                    let row = (((y - my - 8.0) / 30.0).floor() as usize).min(1);
+                                    self.pdf_markup_set_color_core(row * 5 + col)
+                                }
+                                "fill" => {
+                                    if y >= my + 8.0 + 60.0 + 2.0 {
+                                        self.pdf_markup_set_fill_core(-1)
+                                    } else {
+                                        let col = (((x - mx - 8.0) / 30.0).floor() as usize).min(4);
+                                        let row = (((y - my - 8.0) / 30.0).floor() as usize).min(1);
+                                        self.pdf_markup_set_fill_core((row * 5 + col) as i64)
+                                    }
+                                }
+                                "dash" => {
+                                    let index =
+                                        (((y - my - 4.0) / PDF_MENU_ROW_H).floor() as usize).min(1);
+                                    self.pdf_markup_set_dashed_core(index == 1)
+                                }
+                                "opacity" => {
+                                    let index = (((y - my - 4.0) / PDF_MENU_ROW_H).floor()
+                                        as usize)
+                                        .min(PDF_OPACITIES.len() - 1);
+                                    self.pdf_markup_set_opacity_core(index)
+                                }
+                                "width" => {
+                                    let index = (((y - my - 4.0) / PDF_MENU_ROW_H).floor()
+                                        as usize)
+                                        .min(PDF_LINE_WIDTHS.len() - 1);
+                                    self.pdf_markup_set_width_core(index)
+                                }
+                                "fontSize" => {
+                                    let index = (((y - my - 4.0) / PDF_MENU_ROW_H).floor()
+                                        as usize)
+                                        .min(PDF_FONT_SIZES.len() - 1);
+                                    self.pdf_markup_set_font_size_core(index)
+                                }
+                                _ => false,
+                            };
+                            return self.outcome(if applied { 1 } else { 0 });
+                        }
+                        self.pdf_style_menu_open = None;
+                        if triggers
+                            .iter()
+                            .any(|(name, rect)| *name == field && hits(*rect))
+                        {
+                            return self.outcome(1);
+                        }
+                    }
                     // The failed state's Retry: re-dispatches the
                     // producer's fetch (the glue re-runs it for the open
                     // document's file id).
@@ -2770,6 +2888,41 @@ impl AppInteractions {
                     }
                     for (tool, rect) in &layout.tool_btns {
                         if hits(*rect) && self.pdf_tool_core(tool) {
+                            return self.outcome(1);
+                        }
+                    }
+                    // The style bar's triggers (the React bar sits above
+                    // the pill while a markup is selected).
+                    if self.pdf_selected_markup.is_some() {
+                        let (bar, triggers) = self.pdf_style_bar_layout(&layout);
+                        if x >= bar.0 && x <= bar.0 + bar.2 && y >= bar.1 && y <= bar.1 + bar.3 {
+                            for (field, rect) in &triggers {
+                                if hits(*rect) && self.pdf_style_menu_core(field) {
+                                    return self.outcome(1);
+                                }
+                            }
+                            return self.outcome(0);
+                        }
+                    }
+                    // Select mode's markup taps (the React select
+                    // model): a markup under the pointer selects; an
+                    // empty tap deselects. The other modes leave the
+                    // selection alone (the tools own their clicks; pan
+                    // never selects).
+                    if self.pdf_pointer_tool == PdfPointerTool::Select
+                        && self.pdf_markup_tool.is_none()
+                    {
+                        if let Some(id) = self.pdf_markup_at(x, y) {
+                            if self.pdf_selected_markup != Some(id) {
+                                self.pdf_selected_markup = Some(id);
+                                self.last_action = format!("pdf-markup-select:{id}");
+                                return self.outcome(1);
+                            }
+                            return self.outcome(0);
+                        }
+                        if self.pdf_selected_markup.is_some() {
+                            self.pdf_selected_markup = None;
+                            self.last_action = "pdf-markup-deselect".to_string();
                             return self.outcome(1);
                         }
                     }
@@ -4987,6 +5140,43 @@ impl AppInteractions {
                         "menuScroll": self.pdf_tool_menu_scroll,
                         "shortcutsOpen": self.pdf_shortcuts_open,
                         "selected": self.pdf_selected_markup,
+                        "styleBar": match self
+                            .pdf_selected_markup
+                            .and_then(|id| {
+                                self.pdf_markups.iter().find(|m| m.id == id)
+                            }) {
+                            Some(markup) => {
+                                let (_, filled, text, dashable, sized) =
+                                    pdf_style_fields(&markup.tool);
+                                let mut fields = vec!["stroke"];
+                                if filled {
+                                    fields.push("fill");
+                                }
+                                fields.push("opacity");
+                                if sized {
+                                    fields.push("width");
+                                }
+                                if dashable {
+                                    fields.push("dash");
+                                }
+                                if text && markup.font_size.is_some() {
+                                    fields.push("fontSize");
+                                }
+                                json!({
+                                    "subject": pdf_tool_label(&markup.tool),
+                                    "fields": fields,
+                                    "style": {
+                                        "stroke": [markup.stroke.0, markup.stroke.1, markup.stroke.2],
+                                        "fill": markup.fill.map(|(r, g, b)| json!([r, g, b])),
+                                        "opacity": markup.opacity,
+                                        "width": markup.width,
+                                        "dashed": markup.dashed,
+                                        "fontSize": markup.font_size,
+                                    },
+                                })
+                            }
+                            None => Value::Null,
+                        },
                     },
                     "markups": self
                         .pdf_markups
@@ -5824,6 +6014,78 @@ impl AppInteractions {
     /// markup; a zero-span drag-tool draw cancels.
     pub fn pdf_markup_end(&mut self) -> TapOutcome {
         if self.pdf_markup_end_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Open (or toggle closed) the style bar's menu for one field; the
+    /// React dropdowns' one-at-a-time; an inapplicable field is a
+    /// blocked dispatch.
+    pub fn pdf_style_menu(&mut self, field: String) -> TapOutcome {
+        if self.pdf_style_menu_core(&field) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// The style setters (React's option lists, indexed): the color
+    /// menu's swatch, the fill's swatch (−1 = the No fill item), the
+    /// opacity/width/font-size rows, the dash's toggle. A missing
+    /// selection or an out-of-range index is a blocked dispatch.
+    pub fn pdf_markup_set_color(&mut self, index: u32) -> TapOutcome {
+        if self.pdf_markup_set_color_core(index as usize) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    pub fn pdf_markup_set_fill(&mut self, index: i64) -> TapOutcome {
+        if self.pdf_markup_set_fill_core(index) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    pub fn pdf_markup_set_opacity(&mut self, index: u32) -> TapOutcome {
+        if self.pdf_markup_set_opacity_core(index as usize) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    pub fn pdf_markup_set_width(&mut self, index: u32) -> TapOutcome {
+        if self.pdf_markup_set_width_core(index as usize) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    pub fn pdf_markup_set_dashed(&mut self, dashed: bool) -> TapOutcome {
+        if self.pdf_markup_set_dashed_core(dashed) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    pub fn pdf_markup_set_font_size(&mut self, index: u32) -> TapOutcome {
+        if self.pdf_markup_set_font_size_core(index as usize) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Delete the selected markup (WebViewer's own Delete key).
+    pub fn pdf_delete_selected(&mut self) -> TapOutcome {
+        if self.pdf_delete_selected_core() {
             self.outcome(1)
         } else {
             self.outcome(0)
@@ -6764,6 +7026,7 @@ impl AppInteractions {
             pdf_markup_seq: 0,
             pdf_selected_markup: None,
             pdf_markup_draw: None,
+            pdf_style_menu_open: None,
         }
     }
 }
@@ -6966,6 +7229,48 @@ impl AppInteractions {
     /// The markup draw's end with a plain boolean, for the native tests.
     pub fn pdf_markup_end_native(&mut self) -> bool {
         let outcome = self.pdf_markup_end();
+        outcome.executed() > 0
+    }
+
+    /// The style menu's open with a plain boolean, for the native tests.
+    pub fn pdf_style_menu_native(&mut self, field: &str) -> bool {
+        let outcome = self.pdf_style_menu(field.to_string());
+        outcome.executed() > 0
+    }
+
+    pub fn pdf_markup_set_color_native(&mut self, index: u32) -> bool {
+        let outcome = self.pdf_markup_set_color(index);
+        outcome.executed() > 0
+    }
+
+    pub fn pdf_markup_set_fill_native(&mut self, index: i64) -> bool {
+        let outcome = self.pdf_markup_set_fill(index);
+        outcome.executed() > 0
+    }
+
+    pub fn pdf_markup_set_opacity_native(&mut self, index: u32) -> bool {
+        let outcome = self.pdf_markup_set_opacity(index);
+        outcome.executed() > 0
+    }
+
+    pub fn pdf_markup_set_width_native(&mut self, index: u32) -> bool {
+        let outcome = self.pdf_markup_set_width(index);
+        outcome.executed() > 0
+    }
+
+    pub fn pdf_markup_set_dashed_native(&mut self, dashed: bool) -> bool {
+        let outcome = self.pdf_markup_set_dashed(dashed);
+        outcome.executed() > 0
+    }
+
+    pub fn pdf_markup_set_font_size_native(&mut self, index: u32) -> bool {
+        let outcome = self.pdf_markup_set_font_size(index);
+        outcome.executed() > 0
+    }
+
+    /// The delete with a plain boolean, for the native tests.
+    pub fn pdf_delete_selected_native(&mut self) -> bool {
+        let outcome = self.pdf_delete_selected();
         outcome.executed() > 0
     }
 
@@ -9357,7 +9662,7 @@ impl AppInteractions {
     /// sit in three columns on the desktop frame and stack on the phone
     /// (the React grid's collapse).
     fn pdf_shortcuts_box(&mut self, layout: &PdfLayout) -> (f64, f64, f64, f64) {
-        let (_, _, panel_w, panel_h) = layout.panel;
+        let (panel_x, panel_y, panel_w, panel_h) = layout.panel;
         let w = 720.0f64.min(panel_w - 24.0);
         let sections = pdf_shortcut_sections();
         let columns = if panel_w >= 720.0 { 3usize } else { 1 };
@@ -9374,11 +9679,161 @@ impl AppInteractions {
         };
         let height = 88.0 + rows_span * 20.0 + 24.0;
         (
-            panel_w / 2.0 - w / 2.0,
-            panel_h / 2.0 - height / 2.0,
+            panel_x + (panel_w - w) / 2.0,
+            panel_y + (panel_h - height) / 2.0,
             w,
             height,
         )
+    }
+
+    /// The style bar's geometry (the React ApryseMarkupStyleBar):
+    /// bottom-14 (56px) above the pane's bottom edge, centered in the
+    /// pane; the subject, then each applicable field's trigger. Returns
+    /// the bar rect and the trigger rects `(field, rect)` in paint
+    /// order.
+    fn pdf_style_bar_layout(&mut self, layout: &PdfLayout) -> PdfStyleBarLayout {
+        let (panel_x, _, panel_w, panel_h) = layout.panel;
+        let fields = self.pdf_style_bar_fields();
+        let subject = self
+            .pdf_selected_markup
+            .and_then(|id| self.pdf_markups.iter().find(|m| m.id == id))
+            .map(|markup| pdf_tool_label(&markup.tool).to_string())
+            .unwrap_or_default();
+        let subject_w = if subject.is_empty() {
+            0.0
+        } else {
+            self.measure_width(&subject) + 4.0
+        };
+        let mut triggers: Vec<(String, f64, String)> = Vec::new();
+        for field in &fields {
+            let label = self.pdf_style_trigger_label(field);
+            let w = match field.as_str() {
+                "stroke" | "fill" => 44.0,
+                _ => self.measure_width(&label) + 26.0,
+            };
+            triggers.push((field.clone(), w, label));
+        }
+        let content_w = subject_w
+            + 4.0
+            + triggers
+                .iter()
+                .map(|(_, w, _)| *w + PDF_PILL_GAP)
+                .sum::<f64>();
+        let w = 12.0 + content_w + 4.0;
+        let bar = (
+            panel_x + (panel_w - w) / 2.0,
+            panel_h - 56.0 - 36.0,
+            w,
+            36.0,
+        );
+        let mut x = bar.0 + 12.0 + subject_w + 4.0;
+        let positioned = triggers
+            .into_iter()
+            .map(|(field, tw, _label)| {
+                let rect = (x, bar.1 + 4.0, tw, 28.0);
+                x += tw + PDF_PILL_GAP;
+                (field, rect)
+            })
+            .collect();
+        (bar, positioned)
+    }
+
+    /// The bar's applicable fields for the selection (the state's own
+    /// list, the paint and the state share).
+    fn pdf_style_bar_fields(&self) -> Vec<String> {
+        let Some(markup) = self
+            .pdf_selected_markup
+            .and_then(|id| self.pdf_markups.iter().find(|m| m.id == id))
+        else {
+            return Vec::new();
+        };
+        let (_, filled, text, dashable, sized) = pdf_style_fields(&markup.tool);
+        let mut fields = vec!["stroke".to_string()];
+        if filled {
+            fields.push("fill".to_string());
+        }
+        fields.push("opacity".to_string());
+        if sized {
+            fields.push("width".to_string());
+        }
+        if dashable {
+            fields.push("dash".to_string());
+        }
+        if text && markup.font_size.is_some() {
+            fields.push("fontSize".to_string());
+        }
+        fields
+    }
+
+    /// A trigger's painted value (the React MenuTrigger's children): the
+    /// color fields show their swatch (the caret rides beside it); the
+    /// value fields show the formatted value.
+    fn pdf_style_trigger_label(&self, field: &str) -> String {
+        let Some(markup) = self
+            .pdf_selected_markup
+            .and_then(|id| self.pdf_markups.iter().find(|m| m.id == id))
+        else {
+            return String::new();
+        };
+        match field {
+            "opacity" => format!("{}%", (markup.opacity * 100.0).round()),
+            "width" => format!("{} pt", markup.width),
+            "dash" => {
+                if markup.dashed {
+                    "Dashed".to_string()
+                } else {
+                    "Solid".to_string()
+                }
+            }
+            "fontSize" => format!("{} pt", markup.font_size.unwrap_or(12.0)),
+            _ => String::new(),
+        }
+    }
+
+    /// The style menu's geometry for one open field: above the bar's
+    /// trigger (the React side="top"), clamped into the panel; the
+    /// color menu is the 5-column swatch grid (+ the No fill row for
+    /// the fill field), the value menus are option rows.
+    fn pdf_style_menu_box(
+        &mut self,
+        field: &str,
+        bar: (f64, f64, f64, f64),
+        triggers: &PdfStyleBarTriggers,
+        panel: (f64, f64, f64, f64),
+    ) -> (f64, f64, f64, f64) {
+        let (panel_x, _, panel_w, _) = panel;
+        let trigger = triggers
+            .iter()
+            .find(|(name, _)| name == field)
+            .map(|(_, rect)| *rect);
+        let Some((tx, _, tw, _)) = trigger else {
+            return (bar.0, bar.1 - 8.0 - 70.0, 168.0, 70.0);
+        };
+        let (w, h) = match field {
+            "stroke" => (5.0 * 24.0 + 4.0 * 6.0 + 16.0, 2.0 * 24.0 + 6.0 + 16.0),
+            "fill" => (
+                5.0 * 24.0 + 4.0 * 6.0 + 16.0,
+                2.0 * 24.0 + 6.0 + 16.0 + 29.0,
+            ),
+            _ => {
+                let options = match field {
+                    "opacity" => PDF_OPACITIES,
+                    "width" => PDF_LINE_WIDTHS,
+                    "fontSize" => PDF_FONT_SIZES,
+                    _ => &[] as &[f64],
+                };
+                let rows = match field {
+                    "dash" => 2usize,
+                    _ => options.len(),
+                };
+                (96.0, rows as f64 * PDF_MENU_ROW_H + 8.0)
+            }
+        };
+        let x = (tx + tw / 2.0 - w / 2.0).clamp(
+            panel_x + 8.0,
+            (panel_x + panel_w - w - 8.0).max(panel_x + 8.0),
+        );
+        (x, bar.1 - 8.0 - h, w, h)
     }
 
     /// The zoom set (the presets/fit paths and the native shim's shared
@@ -9591,6 +10046,178 @@ impl AppInteractions {
             });
             self.caret_on = true;
         }
+        true
+    }
+
+    /// The markup a frame point falls on (the Select mode's hit test):
+    /// the tool kinds' frame rect (the mapped bbox; the click tools'
+    /// anchor markers carry a fixed 24px target).
+    fn pdf_markup_at(&self, x: f64, y: f64) -> Option<u64> {
+        let panel = self.pdf_panel_rect()?;
+        let pdf_markups = self.pdf_markups.clone();
+        for markup in pdf_markups.iter().rev() {
+            let Some((bx, by, bw, bh)) = self.pdf_page_box(panel, markup.page) else {
+                continue;
+            };
+            let tool = markup.tool.as_str();
+            let (rect, hit) = if matches!(tool, "note" | "count") {
+                let (ax, ay) = (bx + markup.x * bw, by + markup.y * bh);
+                (
+                    (ax - 12.0, ay - 12.0, 24.0, 24.0),
+                    x >= ax - 12.0 && x <= ax + 12.0 && y >= ay - 12.0 && y <= ay + 12.0,
+                )
+            } else {
+                let mx = bx + markup.x * bw;
+                let my = by + markup.y * bh;
+                let mw = if markup.w > 0.0 { markup.w * bw } else { 24.0 };
+                let mh = if markup.h > 0.0 { markup.h * bh } else { 16.0 };
+                (
+                    (mx, my, mw, mh),
+                    x >= mx && x <= mx + mw && y >= my && y <= my + mh,
+                )
+            };
+            let _ = rect;
+            if hit {
+                return Some(markup.id);
+            }
+        }
+        None
+    }
+
+    /// Open (or toggle closed) the style bar's menu for one field; the
+    /// fields' names are the React controls': stroke, fill, opacity,
+    /// width, dash, fontSize. An inapplicable field fails closed.
+    fn pdf_style_menu_core(&mut self, field: &str) -> bool {
+        if field == "none" {
+            let had = self.pdf_style_menu_open.is_some();
+            self.pdf_style_menu_open = None;
+            return had;
+        }
+        let applicable = self
+            .pdf_selected_markup
+            .and_then(|id| self.pdf_markups.iter().find(|m| m.id == id))
+            .map(|markup| {
+                let (_, filled, text, dashable, sized) = pdf_style_fields(&markup.tool);
+                match field {
+                    "stroke" => true,
+                    "fill" => filled,
+                    "opacity" => true,
+                    "width" => sized,
+                    "dash" => dashable,
+                    "fontSize" => text && markup.font_size.is_some(),
+                    _ => false,
+                }
+            })
+            .unwrap_or(false);
+        if !applicable {
+            return false;
+        }
+        let same = self.pdf_style_menu_open.as_deref() == Some(field);
+        self.pdf_style_menu_open = if same { None } else { Some(field.to_string()) };
+        self.last_action = if same {
+            format!("pdf-style-menu-close:{field}")
+        } else {
+            format!("pdf-style-menu-open:{field}")
+        };
+        true
+    }
+
+    /// The selection's mutation guard: the style setters and the delete
+    /// run only on a live selection.
+    fn pdf_selected_markup_mut(&mut self) -> Option<&mut PdfMarkup> {
+        let id = self.pdf_selected_markup?;
+        self.pdf_markups.iter_mut().find(|markup| markup.id == id)
+    }
+
+    /// The style setters' cores: React's option lists indexed (the
+    /// menus' onSelect); fill's -1 is the "No fill" item.
+    fn pdf_markup_set_color_core(&mut self, index: usize) -> bool {
+        let Some((_, rgb)) = PDF_MARKUP_COLORS.get(index) else {
+            return false;
+        };
+        let Some(markup) = self.pdf_selected_markup_mut() else {
+            return false;
+        };
+        markup.stroke = *rgb;
+        self.pdf_style_menu_open = None;
+        self.last_action = format!("pdf-style:stroke:{index}");
+        true
+    }
+
+    fn pdf_markup_set_fill_core(&mut self, index: i64) -> bool {
+        let fill = if index < 0 {
+            None
+        } else {
+            PDF_MARKUP_COLORS.get(index as usize).map(|(_, rgb)| *rgb)
+        };
+        let Some(markup) = self.pdf_selected_markup_mut() else {
+            return false;
+        };
+        markup.fill = fill;
+        self.pdf_style_menu_open = None;
+        self.last_action = format!("pdf-style:fill:{index}");
+        true
+    }
+
+    fn pdf_markup_set_opacity_core(&mut self, index: usize) -> bool {
+        let Some(value) = PDF_OPACITIES.get(index) else {
+            return false;
+        };
+        let Some(markup) = self.pdf_selected_markup_mut() else {
+            return false;
+        };
+        markup.opacity = *value;
+        self.pdf_style_menu_open = None;
+        self.last_action = format!("pdf-style:opacity:{index}");
+        true
+    }
+
+    fn pdf_markup_set_width_core(&mut self, index: usize) -> bool {
+        let Some(value) = PDF_LINE_WIDTHS.get(index) else {
+            return false;
+        };
+        let Some(markup) = self.pdf_selected_markup_mut() else {
+            return false;
+        };
+        markup.width = *value;
+        self.pdf_style_menu_open = None;
+        self.last_action = format!("pdf-style:width:{index}");
+        true
+    }
+
+    fn pdf_markup_set_dashed_core(&mut self, dashed: bool) -> bool {
+        let Some(markup) = self.pdf_selected_markup_mut() else {
+            return false;
+        };
+        markup.dashed = dashed;
+        self.pdf_style_menu_open = None;
+        self.last_action = format!("pdf-style:dash:{dashed}");
+        true
+    }
+
+    fn pdf_markup_set_font_size_core(&mut self, index: usize) -> bool {
+        let Some(value) = PDF_FONT_SIZES.get(index) else {
+            return false;
+        };
+        let Some(markup) = self.pdf_selected_markup_mut() else {
+            return false;
+        };
+        markup.font_size = Some(*value);
+        self.pdf_style_menu_open = None;
+        self.last_action = format!("pdf-style:fontSize:{index}");
+        true
+    }
+
+    /// Delete the selected markup (WebViewer's own Delete key): the
+    /// markup leaves, the selection clears. Nothing selected is a no-op.
+    fn pdf_delete_selected_core(&mut self) -> bool {
+        let Some(id) = self.pdf_selected_markup else {
+            return false;
+        };
+        self.pdf_markups.retain(|markup| markup.id != id);
+        self.pdf_selected_markup = None;
+        self.pdf_style_menu_open = None;
+        self.last_action = format!("pdf-markup-delete:{id}");
         true
     }
 
@@ -13635,6 +14262,53 @@ impl AppInteractions {
                         }
                     }
                 }
+                // The selection's ring + corner handles (the React
+                // selected annotation's control handles).
+                if self.pdf_selected_markup == Some(markup.id) {
+                    let (mx, my, mw, mh) = if matches!(tool, "note" | "count") {
+                        let (ax, ay) = map(markup.x, markup.y);
+                        (ax - 12.0, ay - 12.0, 24.0, 24.0)
+                    } else if markup.w > 0.0 || markup.h > 0.0 {
+                        (
+                            bx + markup.x * bw,
+                            by + markup.y * bh,
+                            (markup.w * bw).max(4.0),
+                            (markup.h * bh).max(4.0),
+                        )
+                    } else {
+                        let (ax, ay) = map(markup.x, markup.y);
+                        (ax, ay, 24.0, 16.0)
+                    };
+                    nodes.push(rounded(
+                        mx - 2.0,
+                        my - 2.0,
+                        mw + 4.0,
+                        mh + 4.0,
+                        2.0,
+                        Rgba::TRANSPARENT,
+                        COLOR_RING,
+                        1.5,
+                        PDF_MARKUP_Z + 2,
+                    ));
+                    for (hx, hy) in [
+                        (mx - 3.5, my - 3.5),
+                        (mx + mw - 3.5, my - 3.5),
+                        (mx - 3.5, my + mh - 3.5),
+                        (mx + mw - 3.5, my + mh - 3.5),
+                    ] {
+                        nodes.push(rounded(
+                            hx,
+                            hy,
+                            7.0,
+                            7.0,
+                            1.0,
+                            COLOR_WHITE,
+                            COLOR_RING,
+                            1.0,
+                            PDF_MARKUP_Z + 3,
+                        ));
+                    }
+                }
             }
             // The zoom pill (the React ZoomControls): a bordered pill
             // floating 12px above the pane's bottom edge, centered in
@@ -14013,6 +14687,205 @@ impl AppInteractions {
                                         Z_OVERLAY + 11,
                                     ));
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+            // The style bar (the React ApryseMarkupStyleBar): a
+            // rounded-full toolbar above the pill while a markup is
+            // selected — the subject, then each applicable field's
+            // trigger (the color fields' swatch, the value fields' text,
+            // the caret stand-ins). The open menu (the React dropdown)
+            // paints its options above the trigger: the color menu is
+            // the 5-column swatch grid (+ the No fill row), the value
+            // menus are option rows.
+            if self.pdf_selected_markup.is_some() {
+                let (bar, triggers) = self.pdf_style_bar_layout(&layout);
+                nodes.push(rounded(
+                    bar.0,
+                    bar.1,
+                    bar.2,
+                    bar.3,
+                    bar.3 / 2.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 12,
+                ));
+                let subject = self
+                    .pdf_selected_markup
+                    .and_then(|id| self.pdf_markups.iter().find(|m| m.id == id))
+                    .map(|markup| pdf_tool_label(&markup.tool).to_string())
+                    .unwrap_or_default();
+                nodes.push(left_text(
+                    &subject,
+                    bar.0 + 12.0,
+                    bar.1 + 4.0,
+                    bar.2 - 16.0,
+                    28.0,
+                    12.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 13,
+                ));
+                for (field, rect) in &triggers {
+                    match field.as_str() {
+                        "stroke" | "fill" => {
+                            let color = if field == "fill" {
+                                self.pdf_selected_markup
+                                    .and_then(|id| self.pdf_markups.iter().find(|m| m.id == id))
+                                    .and_then(|markup| markup.fill)
+                            } else {
+                                self.pdf_selected_markup
+                                    .and_then(|id| self.pdf_markups.iter().find(|m| m.id == id))
+                                    .map(|markup| markup.stroke)
+                            };
+                            let (r, g, b) = color.unwrap_or((0, 0, 0));
+                            nodes.push(rounded(
+                                rect.0,
+                                rect.1 + 6.0,
+                                16.0,
+                                16.0,
+                                2.0,
+                                if color.is_some() {
+                                    Rgba(r, g, b, 255)
+                                } else {
+                                    COLOR_WHITE
+                                },
+                                COLOR_BORDER,
+                                1.0,
+                                Z_OVERLAY + 13,
+                            ));
+                            nodes.push(centered_text(
+                                "▾",
+                                rect.0 + 18.0,
+                                rect.1,
+                                16.0,
+                                28.0,
+                                10.0,
+                                COLOR_MUTED,
+                                Z_OVERLAY + 13,
+                            ));
+                        }
+                        _ => {
+                            let value = self.pdf_style_trigger_label(field);
+                            nodes.push(left_text(
+                                &value,
+                                rect.0 + 8.0,
+                                rect.1,
+                                rect.2 - 20.0,
+                                rect.3,
+                                12.0,
+                                COLOR_TEXT,
+                                Z_OVERLAY + 13,
+                            ));
+                            nodes.push(centered_text(
+                                "▾",
+                                rect.0 + rect.2 - 18.0,
+                                rect.1,
+                                16.0,
+                                rect.3,
+                                10.0,
+                                COLOR_MUTED,
+                                Z_OVERLAY + 13,
+                            ));
+                        }
+                    }
+                }
+                if let Some(field) = self.pdf_style_menu_open.clone() {
+                    let (_, _, panel_w, _) = layout.panel;
+                    let _ = panel_w;
+                    let (mx, my, mw, mh) =
+                        self.pdf_style_menu_box(&field, bar, &triggers, layout.panel);
+                    nodes.push(rounded(
+                        mx,
+                        my,
+                        mw,
+                        mh,
+                        10.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_OVERLAY + 14,
+                    ));
+                    match field.as_str() {
+                        "stroke" | "fill" => {
+                            for (index, (_, (r, g, b))) in PDF_MARKUP_COLORS.iter().enumerate() {
+                                let row = index / 5;
+                                let col = index % 5;
+                                nodes.push(rounded(
+                                    mx + 8.0 + col as f64 * 30.0,
+                                    my + 8.0 + row as f64 * 30.0,
+                                    24.0,
+                                    24.0,
+                                    2.0,
+                                    Rgba(*r, *g, *b, 255),
+                                    COLOR_BORDER,
+                                    1.0,
+                                    Z_OVERLAY + 15,
+                                ));
+                            }
+                            if field == "fill" {
+                                nodes.push(left_text(
+                                    "No fill",
+                                    mx + 8.0,
+                                    my + 8.0 + 60.0 + 2.0,
+                                    mw - 16.0,
+                                    25.0,
+                                    12.0,
+                                    COLOR_TEXT,
+                                    Z_OVERLAY + 15,
+                                ));
+                            }
+                        }
+                        _ => {
+                            let options: Vec<String> = match field.as_str() {
+                                "opacity" => PDF_OPACITIES
+                                    .iter()
+                                    .map(|value| format!("{}%", (value * 100.0).round()))
+                                    .collect(),
+                                "width" => PDF_LINE_WIDTHS
+                                    .iter()
+                                    .map(|value| format!("{} pt", value))
+                                    .collect(),
+                                "fontSize" => PDF_FONT_SIZES
+                                    .iter()
+                                    .map(|value| format!("{} pt", value))
+                                    .collect(),
+                                _ => vec!["Solid".to_string(), "Dashed".to_string()],
+                            };
+                            for (index, option) in options.iter().enumerate() {
+                                let current_label = match field.as_str() {
+                                    "opacity" => self.pdf_style_trigger_label("opacity"),
+                                    "width" => self.pdf_style_trigger_label("width"),
+                                    "fontSize" => self.pdf_style_trigger_label("fontSize"),
+                                    "dash" => {
+                                        let current = self
+                                            .pdf_selected_markup
+                                            .and_then(|id| {
+                                                self.pdf_markups.iter().find(|m| m.id == id)
+                                            })
+                                            .map(|m| m.dashed)
+                                            .unwrap_or(false);
+                                        if current {
+                                            "Dashed".to_string()
+                                        } else {
+                                            "Solid".to_string()
+                                        }
+                                    }
+                                    _ => String::new(),
+                                };
+                                let selected = *option == current_label;
+                                nodes.push(left_text(
+                                    option,
+                                    mx + 8.0,
+                                    my + 4.0 + index as f64 * PDF_MENU_ROW_H,
+                                    mw - 16.0,
+                                    PDF_MENU_ROW_H,
+                                    12.0,
+                                    if selected { COLOR_RING } else { COLOR_TEXT },
+                                    Z_OVERLAY + 15,
+                                ));
                             }
                         }
                     }
