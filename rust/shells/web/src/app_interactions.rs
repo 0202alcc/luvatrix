@@ -21106,6 +21106,500 @@ struct ParsedProjectSession {
     title: String,
     updated_at: Option<String>,
 }
+// ── Parse parity: the /developer/parse playground's state machine ───────────
+// React is the spec (apps/drive-next/src/components/parse/*): the tool loads
+// a document (the multipart upload's fileVersionId, or an example's), runs
+// POST /api/parse (the SSE stream's chunks), and renders the result as typed
+// blocks or JSON. The state machine owns the page's observable contract;
+// the bridge drives the endpoints.
+impl AppInteractions {
+    /// The parse block's published shape (the bridge's and the harnesses'
+    /// observable surface). Settings publish as their own sub-object —
+    /// React's ParseSettingsProvider is the single source of truth for
+    /// them, and the composed request options publish beside them.
+    fn parse_state_json(&mut self) -> Value {
+        json!({
+            "fileVersionId": self.parse_file_version_id,
+            "fileName": self.parse_file_name,
+            "tab": self.parse_tab.label(),
+            "isParsing": self.parse_is_parsing,
+            "elapsedMs": self.parse_elapsed_ms,
+            "isFromExample": self.parse_is_from_example,
+            "viewMode": if self.parse_view_json { "json" } else { "ui" },
+            "isAdmin": self.parse_is_admin,
+            "result": self.parse_result_json(),
+            "uploading": self.parse_uploading,
+            "settingsScroll": self.parse_settings_scroll,
+            "resultsScroll": self.parse_results_scroll,
+            "toast": match &self.parse_toast {
+                Some(toast) => json!({
+                    "kind": match toast.kind {
+                        ParseToastKind::Info => "info",
+                        ParseToastKind::Success => "success",
+                        ParseToastKind::Error => "error",
+                    },
+                    "title": toast.title,
+                    "description": toast.description,
+                }),
+                None => Value::Null,
+            },
+            "settings": {
+                "figureSummary": self.parse_figure_summary,
+                "tableSummary": self.parse_table_summary,
+                "summaryWordLimit": self.parse_word_limit,
+                "layoutModel": self.parse_layout_model,
+                "paddlePostprocessing": self.parse_paddle_postprocessing,
+                "ocrGuidedVision": self.parse_ocr_guided_vision,
+                "useAdditionalOptions": self.parse_use_additional_options,
+                "additionalOptions": self.parse_additional_options_text,
+                "additionalOptionsError": self.parse_additional_options_error,
+                "layoutMenuOpen": self.parse_layout_menu_open,
+            },
+            // The one-shot observables the bridge consumes (the same
+            // pattern the pdfRequest/driveNav triggers ride): the start
+            // request, the copy payload, the example load.
+            "parseRequest": match &self.parse_request {
+                Some(request) => json!({
+                    "fileVersionId": request.file_version_id,
+                    "options": request.options,
+                    "seq": request.seq,
+                }),
+                None => Value::Null,
+            },
+            "parseCopy": match &self.parse_copy {
+                Some((text, seq)) => json!({ "text": text, "seq": seq }),
+                None => Value::Null,
+            },
+            "parseExample": match &self.parse_example_request {
+                Some((example_id, seq)) => json!({ "exampleId": example_id, "seq": seq }),
+                None => Value::Null,
+            },
+            // The active edit's draft (the glue seeds the hidden input
+            // from it — the pdfEdit pattern) and its field id (the
+            // Enter/blur routing differs: the YAML editor's Enter is a
+            // newline, the word limit's ends the edit).
+            "editDraft": match &self.parse_edit {
+                Some(edit) => Value::from(edit.draft.clone()),
+                None => Value::Null,
+            },
+            "editField": match &self.parse_edit {
+                Some(edit) => Value::from(match edit.field {
+                    ParseEditField::WordLimit => "word-limit",
+                    ParseEditField::Yaml => "yaml",
+                }),
+                None => Value::Null,
+            },
+            // The surface's tappable rects (the workflowsTabs geometry
+            // pattern): the harnesses and the tests tap the painted
+            // geometry, never invented coordinates.
+            "parseControls": self.parse_controls_json(),
+        })
+    }
+
+    /// The parse surface's tappable rects as the published geometry (the
+    /// same layout pass the paint and the taps share).
+    fn parse_controls_json(&mut self) -> Value {
+        if !self.parse_screen || self.spec.name != "desktop" {
+            return Value::Array(Vec::new());
+        }
+        let layout = self.parse_layout();
+        let names = |hit: &ParseHit| -> String {
+            match hit {
+                ParseHit::Tab(label) => format!("tab-{}", label.to_lowercase()),
+                ParseHit::ApiAccess => "api-access".to_string(),
+                ParseHit::Docs => "docs".to_string(),
+                ParseHit::UploadZone => "upload-zone".to_string(),
+                ParseHit::RemoveDocument => "remove-document".to_string(),
+                ParseHit::SwitchFigure => "switch-figure".to_string(),
+                ParseHit::SwitchTable => "switch-table".to_string(),
+                ParseHit::WordLimit => "word-limit".to_string(),
+                ParseHit::LayoutSelect => "layout-select".to_string(),
+                ParseHit::PaddleCheckbox => "paddle-checkbox".to_string(),
+                ParseHit::SwitchPaddle => "switch-paddle".to_string(),
+                ParseHit::SwitchOcr => "switch-ocr".to_string(),
+                ParseHit::SwitchAdditional => "switch-additional".to_string(),
+                ParseHit::YamlEditor => "yaml-editor".to_string(),
+                ParseHit::ResetDefaults => "reset-defaults".to_string(),
+                ParseHit::UploadJson => "upload-json".to_string(),
+                ParseHit::StartParse => "start-parse".to_string(),
+                ParseHit::CopyOutputs => "copy-outputs".to_string(),
+                ParseHit::ViewToggle => "view-toggle".to_string(),
+                ParseHit::ExampleCard(index) => format!("example-card-{index}"),
+                ParseHit::TryExample(index) => format!("try-example-{index}"),
+            }
+        };
+        Value::Array(
+            self.parse_hit_rects(&layout)
+                .into_iter()
+                .filter(|(_, (_, _, w, h))| *w > 0.0 && *h > 0.0)
+                .map(|(hit, (x, y, w, h))| {
+                    json!({
+                        "id": names(&hit),
+                        "x": x,
+                        "y": y,
+                        "width": w,
+                        "height": h,
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    /// The adopted parse result as the published JSON (None until a
+    /// result lands; the blocks' full shape rides so the bridge and the
+    /// harnesses read the same truth the paint renders).
+    fn parse_result_json(&mut self) -> Value {
+        match &self.parse_result {
+            Some(result) => json!({
+                "status": "completed",
+                "chunks": result
+                    .chunks
+                    .iter()
+                    .map(|chunk| {
+                        json!({
+                            "content": chunk.content,
+                            "blocks": chunk.blocks.iter().map(|block| {
+                                let mut json = json!({
+                                    "type": block.block_type,
+                                    "content": block.content,
+                                    "bbox": {
+                                        "left": block.bbox.left,
+                                        "top": block.bbox.top,
+                                        "width": block.bbox.width,
+                                        "height": block.bbox.height,
+                                        "page": block.bbox.page,
+                                    },
+                                    "confidence": block.confidence,
+                                });
+                                if let Some(summary) = &block.summary {
+                                    json["summary"] = Value::from(summary.clone());
+                                }
+                                json
+                            }).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            }),
+            None => Value::Null,
+        }
+    }
+
+    /// Adopt the loaded document (the upload's or an example's response:
+    /// the file version id + the file name). React's handleFileUploaded:
+    /// the result drops, the example flag clears, the tab returns to
+    /// Settings. Returns whether the adopted document changed.
+    pub fn apply_parse_document(&mut self, file_version_id: String, file_name: String) -> bool {
+        self.apply_parse_document_core(&file_version_id, &file_name)
+    }
+
+    fn apply_parse_document_core(&mut self, file_version_id: &str, file_name: &str) -> bool {
+        let version = file_version_id.trim().to_string();
+        let name = file_name.trim().to_string();
+        if version.is_empty() || name.is_empty() {
+            return false;
+        }
+        let changed = self.parse_file_version_id.as_deref() != Some(version.as_str())
+            || self.parse_file_name.as_deref() != Some(name.as_str());
+        self.parse_file_version_id = Some(version);
+        self.parse_file_name = Some(name);
+        self.parse_result = None;
+        self.parse_is_from_example = false;
+        self.parse_tab = ParseTab::Settings;
+        self.parse_is_parsing = false;
+        self.parse_start_ms = None;
+        self.parse_elapsed_ms = None;
+        changed
+    }
+
+    /// The native shim the tests drive (the wasm String surface).
+    pub fn apply_parse_document_native(&mut self, file_version_id: &str, file_name: &str) -> bool {
+        self.apply_parse_document_core(file_version_id, file_name)
+    }
+
+    /// Adopt the docs-session read's admin gate (React's isAdmin: the
+    /// page's own `userInfo.role === 'admin'`, reported by the same
+    /// endpoint the greeting lane already reads). An unset call keeps
+    /// the false default.
+    pub fn set_parse_admin(&mut self, admin: bool) -> bool {
+        let changed = self.parse_is_admin != admin;
+        self.parse_is_admin = admin;
+        changed
+    }
+}
+
+// ── Parse parity: the playground's paint + taps ─────────────────────────────
+// React-derived geometry (no Figma frame carries the surface — the frozen
+// v3 snapshot's frames are the Assistant chat pages only). Every constant
+// below is derived from the React source's own Tailwind classes and the
+// shadcn primitives' classes (packages/components/src/ui/{switch,checkbox,
+// button}.tsx): the developer page's DeveloperToolHeader (px-6 py-3 border-b
+// with a 32px control row), the parse page client's two-panel flex row, the
+// drop zone's copy, the settings provider's cards (p-6, max-w-2xl), and the
+// results section's tabs/action bar. Mapped onto the desktop frame's main
+// column (x 276..1896) below the compiled app strip (y 0..52 — the app
+// chrome that stays, the /workflows and /search convention).
+//
+// React tokens (apps/drive-next/src/app/globals.css, converted from the
+// oklch primitives): --warning = yellow-600, --success = teal-600,
+// --border-default = #E1E1E1, --surface-subtle = gray-200. The house's
+// existing text/muted/primary/white constants already match React's
+// foreground/muted-foreground/primary/background tokens exactly.
+const PARSE_PAGE_X: f64 = 276.0;
+const PARSE_PAGE_RIGHT: f64 = 1896.0;
+/// The compiled app strip the parse chrome starts below.
+const PARSE_HEADER_TOP: f64 = 52.0;
+/// DeveloperToolHeader: py-3 (12+12) around a 32px control row, + 1px
+/// border-b → 57.
+const PARSE_HEADER_H: f64 = 57.0;
+/// The two-panel row's top (below the header band's border).
+const PARSE_ROW_TOP: f64 = PARSE_HEADER_TOP + PARSE_HEADER_H;
+/// The left panel's header (px-4 py-3 around a 20px text line, + 1px
+/// border-b → 53).
+const PARSE_LEFT_HEADER_H: f64 = 53.0;
+/// The tabs row (px-4 pt-4 pb-2 + the 2px underline → 46).
+const PARSE_TABS_ROW_H: f64 = 46.0;
+/// The bottom action bar (px-4 py-3 around a 32px button, + 1px border-t → 57).
+const PARSE_ACTION_BAR_H: f64 = 57.0;
+/// The examples strip's heading block (px-6 pt-4 pb-2 around a 20px line).
+const PARSE_STRIP_HEADING_H: f64 = 44.0;
+/// One example card's height (p-3 + the title row + the 2-line description
+/// + the full-width Try button).
+const PARSE_EXAMPLE_CARD_H: f64 = 144.0;
+/// The examples strip's total height (heading + cards + pb-4).
+const PARSE_STRIP_H: f64 = PARSE_STRIP_HEADING_H + PARSE_EXAMPLE_CARD_H + 16.0;
+/// React's --border-default (#E1E1E1) — the parse surface's own border
+/// token (the compiled chrome's COLOR_BORDER is the compiled capture's
+/// ink; this surface paints React's token).
+const PARSE_BORDER: Rgba = Rgba(225, 225, 225, 255);
+/// React's --warning (--yellow-600, oklch 55.4% 0.121 66 → sRGB).
+const PARSE_WARNING: Rgba = Rgba(161, 98, 7, 255);
+/// React's --success (--teal-600, oklch 55.8% 0.068 169 → sRGB).
+const PARSE_SUCCESS: Rgba = Rgba(73, 129, 109, 255);
+/// React's --surface-subtle (gray-200) — the switch's unchecked track.
+const PARSE_SURFACE_SUBTLE: Rgba = Rgba(225, 225, 225, 255);
+/// The action bar's bg-muted/50 (muted teal-600@8% composited on the
+/// background, then 50% over the page).
+const PARSE_BAR_FILL: Rgba = Rgba(243, 245, 244, 255);
+/// The JSON upload panel's bg-muted/30.
+const PARSE_PANEL_MUTED: Rgba = Rgba(244, 247, 246, 255);
+/// The layout-select menu's row pitch (the house menu idiom's row height).
+const PARSE_MENU_ROW_HEIGHT: f64 = 29.0;
+/// React's DocsButton href (DEVELOPER_DOCS.parse) — published for the
+/// bridge's link-out affordance.
+const PARSE_DOCS_URL: &str = "https://docs.nomic.ai/api/parse";
+/// React's API Access toast (the button's always-same info toast).
+const PARSE_API_ACCESS_TITLE: &str = "API access requires a Nomic API key";
+const PARSE_API_ACCESS_BODY: &str =
+    "Production API access is provisioned through Nomic-issued API keys. Contact Nomic for access.";
+
+/// The parse result's UI shape (React's types.ts + use-parse-session's
+/// conversion): the chunks with only their bbox-carrying blocks.
+#[derive(Clone)]
+struct ParseResultData {
+    chunks: Vec<ParseChunkData>,
+}
+
+/// The one-shot start-parse trigger (the bridge's POST /api/parse).
+#[derive(Clone)]
+struct ParseRequestTrigger {
+    file_version_id: String,
+    options: Value,
+    seq: u64,
+}
+
+#[derive(Clone)]
+struct ParseChunkData {
+    content: String,
+    blocks: Vec<ParseBlockData>,
+}
+
+#[derive(Clone)]
+struct ParseBlockData {
+    block_type: String,
+    content: String,
+    bbox: ParseBboxData,
+    confidence: Option<f64>,
+    summary: Option<String>,
+}
+
+#[derive(Clone)]
+struct ParseBboxData {
+    left: f64,
+    top: f64,
+    width: f64,
+    height: f64,
+    page: u32,
+}
+
+/// The painted toast card (React's sonner toast: a kind, a title, a
+/// description).
+#[derive(Clone)]
+struct ParseToast {
+    kind: ParseToastKind,
+    title: String,
+    description: String,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ParseToastKind {
+    Info,
+    Success,
+    Error,
+}
+
+/// One example card's data (React's sampleExamples — the copy verbatim).
+struct ParseExample {
+    id: &'static str,
+    title: &'static str,
+    subtitle: &'static str,
+    tags: &'static [&'static str],
+    description: &'static str,
+}
+
+const PARSE_EXAMPLES: &[ParseExample] = &[
+    ParseExample {
+        id: "oil-gas-texas",
+        title: "Oil & Gas Permits",
+        subtitle: "Texas Permit Reports",
+        tags: &["Forms", "Tables"],
+        description:
+            "Texas oil and gas permit reports with well data, operator information, and regulatory details.",
+    },
+    ParseExample {
+        id: "scientific-paper",
+        title: "Scientific Paper",
+        subtitle: "Research Paper",
+        tags: &["Academic", "ML"],
+        description: "Scientific paper with titles, tables, figures and text.",
+    },
+    ParseExample {
+        id: "perry-trail-bid-drawings",
+        title: "Construction Bid Drawings",
+        subtitle: "Trail Extension & Boardwalk",
+        tags: &["Engineering", "Drawings"],
+        description:
+            "Architectural bid drawings for a trail extension project with footbridge, boardwalk plans, and structural details.",
+    },
+];
+
+/// The parse page's computed geometry — every rect the paint draws and the
+/// taps hit, derived from the document state (the strip's presence and the
+/// action bar's position move with it).
+struct ParseLayout {
+    row_bottom: f64,
+    mid_x: f64,
+    /// The left content region (inset-3 inside the left panel).
+    left_content: (f64, f64, f64, f64),
+    /// The right content region (below the tabs row / result header, above
+    /// the action bar).
+    right_content: (f64, f64, f64, f64),
+    action_bar_y: f64,
+    strip_shown: bool,
+}
+
+impl AppInteractions {
+    /// The page's geometry, shared by the paint and the hit tests.
+    fn parse_layout(&mut self) -> ParseLayout {
+        let height = self.spec.height;
+        // React's strip rule: it paints only when no document AND no
+        // result stands (`{!hasDocument && !hasResult && ...}`).
+        let strip_shown = self.parse_file_version_id.is_none() && self.parse_result.is_none();
+        let row_bottom = if strip_shown {
+            height - PARSE_STRIP_H
+        } else {
+            height
+        };
+        let action_bar_y = row_bottom - PARSE_ACTION_BAR_H;
+        let mid_x = PARSE_PAGE_X + (PARSE_PAGE_RIGHT - PARSE_PAGE_X) / 2.0;
+        let left_header_bottom = PARSE_ROW_TOP + PARSE_LEFT_HEADER_H;
+        let tabs_bottom = PARSE_ROW_TOP + PARSE_TABS_ROW_H;
+        let right_content_top = if self.parse_tab == ParseTab::Result {
+            // The result tab's header band (px-4 py-3 around the heading +
+            // subheading + optional timer).
+            tabs_bottom + PARSE_RESULT_HEADER_H
+        } else {
+            tabs_bottom
+        };
+        ParseLayout {
+            row_bottom,
+            mid_x,
+            left_content: (
+                PARSE_PAGE_X + PARSE_CONTENT_INSET,
+                left_header_bottom + 1.0 + PARSE_CONTENT_INSET,
+                mid_x - PARSE_PAGE_X - 2.0 * PARSE_CONTENT_INSET - 1.0,
+                row_bottom - (left_header_bottom + 1.0 + PARSE_CONTENT_INSET) - PARSE_CONTENT_INSET,
+            ),
+            right_content: (
+                mid_x + 16.0,
+                right_content_top
+                    + if self.parse_tab == ParseTab::Settings {
+                        16.0
+                    } else {
+                        0.0
+                    },
+                PARSE_PAGE_RIGHT - 16.0 - (mid_x + 16.0),
+                action_bar_y
+                    - (right_content_top
+                        + if self.parse_tab == ParseTab::Settings {
+                            16.0
+                        } else {
+                            0.0
+                        }),
+            ),
+            action_bar_y,
+            strip_shown,
+        }
+    }
+
+    /// The tab row's per-label rect (the paint and the taps share it; the
+    /// labels measure through the runtime's layout pass). Public for the
+    /// tests (they read the geometry to place their taps).
+    pub fn parse_tab_rect(&mut self, label: String) -> Option<[f64; 4]> {
+        if !self.parse_screen || self.spec.name != "desktop" {
+            return None;
+        }
+        let mut x = PARSE_PAGE_X + 16.0;
+        for candidate in ["Settings", "Result"] {
+            let width = self.measure_width(candidate) + 2.0;
+            if candidate == label {
+                return Some([x, PARSE_ROW_TOP + 16.0, width, 30.0]);
+            }
+            x += width + 24.0;
+        }
+        None
+    }
+}
+
+/// The parse page's React-derived geometry constants (the vertical metrics
+/// the settings form stacks with).
+const PARSE_CONTENT_INSET: f64 = 12.0;
+/// The result tab's header band (px-4 py-3 around the heading block).
+const PARSE_RESULT_HEADER_H: f64 = 66.0;
+/// The settings card's padding (p-6) and the content column's width
+/// (max-w-2xl = 672px).
+const PARSE_CARD_PADDING: f64 = 24.0;
+const PARSE_CARD_WIDTH: f64 = 672.0;
+/// The settings rows' vertical metrics (the label/desc line heights and
+/// the space-y gaps).
+const PARSE_LABEL_LINE: f64 = 20.0;
+const PARSE_SMALL_LINE: f64 = 16.0;
+const PARSE_ROW_GAP: f64 = 16.0;
+/// The switches' geometry (shadcn default size: h-6 w-11, the 20px thumb).
+const PARSE_SWITCH_W: f64 = 44.0;
+const PARSE_SWITCH_H: f64 = 24.0;
+/// The checkbox's geometry (size-4, rounded-control).
+const PARSE_CHECKBOX_SIZE: f64 = 16.0;
+/// The input/select trigger's height (shadcn h-9).
+const PARSE_INPUT_H: f64 = 36.0;
+/// The button heights (shadcn default h-8; the h-7 overrides on the
+/// tab row's small buttons).
+const PARSE_BUTTON_H: f64 = 32.0;
+const PARSE_SMALL_BUTTON_H: f64 = 28.0;
+/// The word-limit input's width (w-24).
+const PARSE_WORD_INPUT_W: f64 = 96.0;
+/// The YAML editor's height (min-h-32).
+const PARSE_YAML_H: f64 = 128.0;
+
 // ── Projects slice 4: the list's search filter ──────────────────────────────
 // React's /projects search matches a project's name OR its project number,
 // case-insensitively; the matched rows are the table's visible ones.
