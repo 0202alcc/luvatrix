@@ -15534,4 +15534,3 @@ fn the_queue_panel_paints_above_the_composer_with_react_s_copy() {
         "the panel centers in the main column"
     );
 }
-
