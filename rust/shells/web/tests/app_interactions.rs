@@ -16021,3 +16021,66 @@ fn the_hub_survives_a_callout_reentry_with_a_fresh_view() {
     assert!(!d.open_onboarding_screen(), "the open hub stays open");
     assert_eq!(state(&mut d)["screen"], "onboarding");
 }
+
+/// The proof driver (the settings/admin lanes' recipe, env-gated so CI
+/// stays a no-op): the onboarding surfaces' own data-bearing states
+/// compose into their scene JSON under ONBOARDING_PROOF_DIR — the PR's
+/// side-by-sides' render half. Four scenes: the sidebar callout at rest
+/// (mid-progress, the hub closed — every dashboard page's sidebar), the
+/// hub's step-1 LearnBasics card, the mid-progress UpNext card + the
+/// task list, and the all-complete done card.
+#[test]
+fn dump_onboarding_proof_scenes() {
+    use std::env;
+    let out_dir = match env::var("ONBOARDING_PROOF_DIR") {
+        Ok(dir) => dir,
+        Err(_) => return,
+    };
+    let write_scene = |ix: &mut AppInteractions, name: &str| {
+        let composed = ix.compose(representative_desktop_base()).unwrap();
+        std::fs::write(format!("{out_dir}/{name}.json"), composed).unwrap();
+    };
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // The callout at rest: three of seven done, the guide enabled, the
+    // hub closed — the state every dashboard page's sidebar carries.
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(
+            &["learn-basics", "explore-files", "assistant-vs-workflow"],
+            Some("try-assistant"),
+        ),
+    );
+    write_scene(&mut d, "onboarding-callout");
+    // The hub step 1: nothing completed — the LearnBasics card owns the
+    // column and React hides the task list.
+    adopt_settings(&mut d, &getting_started_envelope(&[], None));
+    open_hub(&mut d);
+    write_scene(&mut d, "onboarding-hub-step1");
+    // The mid-progress hub: the UpNext card ("Step 4 of 7") + the list.
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(
+            &["learn-basics", "explore-files", "assistant-vs-workflow"],
+            Some("try-assistant"),
+        ),
+    );
+    write_scene(&mut d, "onboarding-hub-progress");
+    // The done hub: all seven complete — the done card + the full list.
+    adopt_settings(
+        &mut d,
+        &getting_started_envelope(
+            &[
+                "learn-basics",
+                "explore-files",
+                "assistant-vs-workflow",
+                "try-assistant",
+                "drawing-review",
+                "edit-workflow",
+                "get-help",
+            ],
+            Some("get-help"),
+        ),
+    );
+    write_scene(&mut d, "onboarding-hub-done");
+}
