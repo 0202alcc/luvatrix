@@ -2539,6 +2539,63 @@ def _node_available() -> bool:
     return completed.returncode == 0
 
 
+def test_interaction_glue_focus_branches_own_their_bodies():
+    """The seam gate (the Codes worker's wound class): every focus
+    branch in the interaction glue owns its own body — a branch's lines
+    never drift into the next branch's tail (the ladder's interleaving
+    stranded the search-dialog branch's body inside the pdf-edit
+    branch's tail, where the parse lane's own insertion then inherited
+    it; the branch shipped with an empty body while its lines acted on
+    the wrong context). The gate pins the branch structure: the
+    search-dialog branch carries its input lines, and the
+    searchDialog/query read appears exactly once — inside it. The
+    parse-edit pairs engage when the parse lane's focus branch is
+    present (repair v2's tree carries it; this tree picks the gate up
+    ahead of that lane)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert glue.count("state.searchDialog?.query") == 1, (
+        "the search-dialog input read appears exactly once"
+    )
+    assert re.search(
+        r'focus === "search-dialog"\)[\s\S]{0,220}?input\.focus[\s\S]{0,120}?'
+        r"input\.value = state\.searchDialog\?\.query",
+        glue,
+    ), "the search-dialog branch owns its body (focus + the dialog's query seed)"
+    # The edit-context branches each seed and select their OWN published
+    # draft — a later branch's seed never rides inside an earlier one.
+    for field, key in (
+        ("pdf-edit", "state.pdfEdit?.draft"),
+        ("parse-edit", "state.parse?.editDraft"),
+    ):
+        if field == "parse-edit" and 'state.focus === "parse-edit"' not in glue:
+            # The parse lane's focus branch is not on this tree yet (the
+            # routing hunks are; the branch itself rides the parse branch —
+            # the branch's test reads state.focus directly, the routing
+            # hunks read through the optional chain).
+            continue
+        assert glue.count(key) == 1, f"the {field} seed appears exactly once"
+        assert re.search(
+            rf'focus === "{field}"\)[\s\S]{{0,420}}?input\.select\(\)',
+            glue,
+        ), f"the {field} branch owns its seed-and-select body"
+    # The parse edit's keyboard routing: the word limit's Enter ends the
+    # edit (blur); the YAML editor's Enter re-seeds from the draft and
+    # keeps editing (React's textarea); the blur ends the context; the
+    # Escape cancels it. (Inert until the parse lane's branch lands.)
+    assert re.search(
+        r'before\?\.focus === "parse-edit" \? before\?\.parse\?\.editField',
+        glue,
+    ), "the Enter path reads the parse edit's field"
+    assert re.search(
+        r'parseEdit === "yaml"[\s\S]{0,120}?editDraft', glue
+    ), "the YAML editor's Enter re-seeds from the published draft"
+    assert re.search(
+        r'focus === "parse-edit"[\s\S]{0,200}?close_parse_edit', glue
+    ), "the blur/Escape paths route the parse edit's close"
+
+
 @pytest.mark.skipif(not _node_available(), reason="node not installed")
 def test_shipped_shell_js_modules_parse_as_es_modules():
     """Every shipped shell JS module parses under the ES-module goal —
