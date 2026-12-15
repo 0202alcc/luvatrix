@@ -15864,3 +15864,61 @@ fn project_pins_leave_the_at_rest_frame_untouched() {
         assert_eq!(&canonical_node(composed), &canonical_node(base));
     }
 }
+
+// ── Projects second pass: the destinations are exclusive ────────────────────
+// React navigates away: opening one destination's screen leaves the other
+// destinations' screens (the tags slice's own cross-clear is the model).
+// The projects opens — the home-pill menu's Projects option (and the
+// sidebar row when the capture lands) — clear the drive/workflows/search/
+// tags screens, and the drive/workflows opens clear the projects screens
+// the same way. Two flags true at once would publish one screen while two
+// surfaces paint the compiled region.
+
+#[test]
+fn the_projects_open_leaves_the_other_destinations() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    // Drive first, then Projects: the projects open must leave the drive
+    // screens (and the reverse order holds by the same rule).
+    tap(&mut d, "drive");
+    assert_eq!(state(&mut d)["screen"], "drive");
+    menu_tap(&mut d, "home-pill", "Projects");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "projects",
+        "the projects open wins the surface"
+    );
+    let s = state(&mut d);
+    assert!(
+        s["driveNav"].is_null() || s["driveNav"] == Value::Null,
+        "the drive fetch trigger drops with its screen"
+    );
+}
+
+#[test]
+fn the_drive_open_leaves_the_projects_screens() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    menu_tap(&mut d, "home-pill", "Projects");
+    let rect = d.control_rect("past-rows".to_string()).unwrap();
+    d.tap(rect[0] + 40.0, rect[1] + 10.0);
+    d.apply_project_detail_native(&project_detail_data(), NOW_MS)
+        .expect("adopt");
+    assert_eq!(state(&mut d)["screen"], "project-detail");
+
+    tap(&mut d, "drive");
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "drive", "the drive open wins the surface");
+    assert!(
+        s["projectDetail"].is_null(),
+        "the projects detail closes with its screen"
+    );
+    assert!(
+        s["selectedProjectId"].is_null(),
+        "the selection drops with it"
+    );
+}
