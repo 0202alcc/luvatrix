@@ -1196,6 +1196,18 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     // counter), so a repeat re-fetches after a Close — a bare selection
     // value could not distinguish it. The panel opens when the
     // document's data lands (the data-driven open).
+    // PDF viewer second pass: the failed pane's Retry re-dispatches the
+    // producer's fetch for the open document (the same fetchPdfPages
+    // lane the OPEN action uses; the load state returns to loading).
+    if (state.lastAction === "pdf-retry" && state.pdf?.open && seen.pdfRetry !== state.pdf?.fileId) {
+      seen.pdfRetry = state.pdf?.fileId;
+      void fetchPdfPages(
+        state.pdf.fileId,
+        interactions,
+        presentComposed,
+        insertImageAsset,
+      );
+    }
     const pdfRequest = state.pdfRequest;
     if (pdfRequest?.fileId) {
       const requestKey = `${pdfRequest.fileId}:${pdfRequest.seq}`;
@@ -1203,6 +1215,25 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
         seen.pdfRequest = requestKey;
         void fetchPdfPages(
           pdfRequest.fileId,
+          interactions,
+          presentComposed,
+          insertImageAsset,
+        );
+      }
+    }
+    // PDF viewer second pass: the page comparison's overlay fetch — the
+    // citation lane's producer names the comparison (the apply contract
+    // carries the React shape); the bridge renders the OVERLAY page
+    // through the same route, keyed per (version, page, openNonce) so a
+    // reopened comparison re-fetches and a same-key pass does not.
+    const comparison = state.pdf?.comparison;
+    if (comparison?.overlayFileVersionId) {
+      const comparisonKey = `${comparison.overlayFileVersionId}:${comparison.overlayPageNumber}:${comparison.openNonce ?? 0}`;
+      if (comparisonKey !== seen.pdfComparison) {
+        seen.pdfComparison = comparisonKey;
+        void fetchComparisonPage(
+          comparison.overlayFileVersionId,
+          comparison.overlayPageNumber,
           interactions,
           presentComposed,
           insertImageAsset,
@@ -2348,6 +2379,88 @@ async function renderPdfWindow(
   }
 }
 
+// PDF viewer second pass: the page comparison's overlay fetch — the
+// OVERLAY version's page renders through the same route (the React
+// comparison renders the overlay document through the viewer's own
+// worker). The observer dials it per (version, page, openNonce); the
+// overlay's render failure reads the React error status; the decoded
+// raster binds to the comparison (the paint places it at the
+// alignment).
+async function fetchComparisonPage(
+  fileVersionId,
+  page,
+  interactions,
+  presentComposed,
+  insertImageAsset,
+) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    if (!fileVersionId || !Number.isInteger(page) || page < 1) {
+      stats().pdfSkipped = (stats().pdfSkipped ?? 0) + 1;
+      return;
+    }
+    interactions.set_pdf_comparison_status("loading");
+    const response = await fetch("/api/files/render-pages", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fileVersionId, pages: [page], dpi: 72, format: "jpg" }),
+    });
+    if (response.status === 401) {
+      reAuth();
+      return;
+    }
+    if (!response.ok) {
+      stats().errors += 1;
+      interactions.set_pdf_comparison_status("error");
+      return;
+    }
+    const envelope = await response.json();
+    stats().pdfFetches = (stats().pdfFetches ?? 0) + 1;
+    const results = Array.isArray(envelope?.results) ? envelope.results : [];
+    const result = results.find((candidate) => Number(candidate?.page) === page);
+    const renderable =
+      result?.status === "rendered" || result?.status === "cached";
+    if (!renderable || typeof result.url !== "string") {
+      interactions.set_pdf_comparison_status("error");
+      return;
+    }
+    if (typeof insertImageAsset !== "function") {
+      return;
+    }
+    const rasterResponse = await fetch(result.url, { credentials: "omit" });
+    if (!rasterResponse.ok) {
+      stats().pdfRasterFailures = (stats().pdfRasterFailures ?? 0) + 1;
+      interactions.set_pdf_comparison_status("error");
+      return;
+    }
+    const bytes = await rasterResponse.arrayBuffer();
+    const raster = await insertImageAsset(bytes, `pdf-comp-${fileVersionId}-${page}`);
+    if (!raster) {
+      stats().pdfRasterFailures = (stats().pdfRasterFailures ?? 0) + 1;
+      interactions.set_pdf_comparison_status("error");
+      return;
+    }
+    const bound = interactions.bind_comparison_raster(
+      fileVersionId,
+      page,
+      raster.synthetic,
+      raster.width,
+      raster.height,
+      72,
+    );
+    if (bound > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`comparison overlay failed: ${error}`);
+    stats().errors += 1;
+    interactions.set_pdf_comparison_status("error");
+  }
+}
+
 export async function fetchPdfPages(
   fileId,
   interactions,
@@ -2361,6 +2474,10 @@ export async function fetchPdfPages(
       stats().pdfSkipped = (stats().pdfSkipped ?? 0) + 1;
       return;
     }
+    // The pipeline's phase (the React ViewerStatus analog): the pane
+    // reports loading while the fetch runs, failed when it fails, ready
+    // when the pages adopt.
+    interactions.set_pdf_load_state("loading");
     // 1. The document: the version id the render route keys on, the page
     // count the viewer paginates over, the permission view.
     const infoResponse = await fetch(
@@ -2379,6 +2496,7 @@ export async function fetchPdfPages(
     const versionId = String(info?.fileVersion?.id ?? "").trim();
     if (!versionId) {
       stats().errors += 1;
+      interactions.set_pdf_load_state("failed");
       return;
     }
     const opened = interactions.apply_file_info(id, JSON.stringify(info));

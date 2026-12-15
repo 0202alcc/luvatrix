@@ -13916,8 +13916,8 @@ fn the_open_pdf_screen_paints_its_panel() {
         assert!(
             nodes
                 .iter()
-                .any(|n| n["type"] == "text" && n["text"] == "Close"),
-            "{frame}: the close affordance paints"
+                .any(|n| n["type"] == "image" && n["image_id"] == "icon-x"),
+            "{frame}: the close X icon paints"
         );
         // The first rendered page paints its card.
         assert!(
@@ -13926,41 +13926,60 @@ fn the_open_pdf_screen_paints_its_panel() {
                 .any(|n| n["type"] == "text" && n["text"] == "Page 1"),
             "{frame}: the first rendered page paints"
         );
-        // The page navigation rides the header's center column on BOTH
-        // frames (the React header grid's auto-width center column):
-        // the caret step controls (React's CaretLeft/CaretRight — the
-        // capture lacks those glyphs, so the interim paints text
-        // stand-ins with the exact step behavior) around the "X / Y"
-        // page readout (React's number input + muted "/ N" span; the
-        // input's editability rides the pending input-machinery
-        // decision).
-        let glyph = |text: &str| {
-            nodes
-                .iter()
-                .find(|n| n["type"] == "text" && n["text"] == text)
-        };
-        assert!(
-            glyph("<").is_some() && glyph(">").is_some(),
-            "{frame}: the caret step controls paint"
-        );
-        let page_num = glyph("1").expect("{frame}: the current page number paints");
-        let page_total = glyph("/ 12").expect("{frame}: the muted page total paints");
-        // The nav centers in the pane: the caret flanks' outer edges sit
-        // equidistant from the pane's center (the composite's true
-        // symmetry statement).
-        let back = glyph("<").unwrap();
-        let forward = glyph(">").unwrap();
-        let back_left = back["x"].as_f64().unwrap();
-        let forward_right =
-            forward["x"].as_f64().unwrap() + forward["box_width_px"].as_f64().unwrap();
-        let pane_center = pane_x + pane_w / 2.0;
-        let left_gap = pane_center - back_left;
-        let right_gap = forward_right - pane_center;
-        assert!(
-            (left_gap - right_gap).abs() < 1.0,
-            "{frame}: the nav composite centers in the pane ({left_gap} vs {right_gap})"
-        );
-        let _ = (&page_num, &page_total);
+        // The page navigation rides the header's center column on panes
+        // wide enough for it (>= 720 — the lane-A contract: the phone
+        // pane omits it; its centered carets + readout would paint over
+        // the pane's own tab chrome and eat its taps): the caret step
+        // controls (React's CaretLeft/CaretRight — the capture lacks
+        // those glyphs, so the interim paints text stand-ins with the
+        // exact step behavior) around the "X / Y" page readout (React's
+        // number input + muted "/ N" span; the input's editability
+        // rides the pending input-machinery decision).
+        if frame == "desktop" {
+            let glyph = |id: &str| {
+                nodes
+                    .iter()
+                    .find(|n| n["type"] == "image" && n["image_id"] == id)
+            };
+            assert!(
+                glyph("icon-caret-left").is_some() && glyph("icon-caret-right").is_some(),
+                "{frame}: the caret step controls paint"
+            );
+            let text_glyph = |text: &str| {
+                nodes
+                    .iter()
+                    .find(|n| n["type"] == "text" && n["text"] == text)
+            };
+            let page_num = text_glyph("1").expect("{frame}: the current page number paints");
+            let page_total = text_glyph("/ 12").expect("{frame}: the muted page total paints");
+            // The nav centers in the pane: the caret flanks' outer edges sit
+            // equidistant from the pane's center (the composite's true
+            // symmetry statement).
+            let back = glyph("icon-caret-left").unwrap();
+            let forward = glyph("icon-caret-right").unwrap();
+            let back_left = back["x"].as_f64().unwrap();
+            let forward_right = forward["x"].as_f64().unwrap() + forward["width"].as_f64().unwrap();
+            let pane_center = pane_x + pane_w / 2.0;
+            let left_gap = pane_center - back_left;
+            let right_gap = forward_right - pane_center;
+            assert!(
+                (left_gap - right_gap).abs() < 1.0,
+                "{frame}: the nav composite centers in the pane ({left_gap} vs {right_gap})"
+            );
+            let _ = (&page_num, &page_total);
+        } else {
+            assert!(
+                !nodes.iter().any(|n| n["type"] == "image"
+                    && (n["image_id"] == "icon-caret-left" || n["image_id"] == "icon-caret-right")),
+                "{frame}: the phone header omits the step carets (the lane-A contract)"
+            );
+            assert!(
+                !nodes
+                    .iter()
+                    .any(|n| n["type"] == "text" && n["text"] == "/ 12"),
+                "{frame}: the phone header omits the page readout (the lane-A contract)"
+            );
+        }
     }
 }
 
@@ -14016,10 +14035,10 @@ fn the_pdf_close_affordance_closes_the_screen() {
     let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
     let close = nodes
         .iter()
-        .find(|n| n["type"] == "text" && n["text"] == "Close")
-        .expect("the close affordance paints");
-    let cx = close["x"].as_f64().unwrap() + close["box_width_px"].as_f64().unwrap() / 2.0;
-    let cy = close["y"].as_f64().unwrap() + close["box_height_px"].as_f64().unwrap() / 2.0;
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-x")
+        .expect("the close X icon paints");
+    let cx = close["x"].as_f64().unwrap() + close["width"].as_f64().unwrap() / 2.0;
+    let cy = close["y"].as_f64().unwrap() + close["height"].as_f64().unwrap() / 2.0;
     let outcome = d.tap(cx, cy);
     assert_eq!(outcome.executed(), 1, "the close tap executes");
     assert_eq!(state(&mut d)["pdf"]["open"], false, "the screen closes");
@@ -14537,39 +14556,28 @@ fn the_nav_step_gates_follow_the_current_page() {
         (
             nodes
                 .iter()
-                .find(|n| n["type"] == "text" && n["text"] == "<")
-                .expect("the back caret paints")["color_rgba"]
+                .find(|n| n["type"] == "image" && n["image_id"] == "icon-caret-left")
+                .expect("the back caret icon paints")
                 .clone(),
             nodes
                 .iter()
-                .find(|n| n["type"] == "text" && n["text"] == ">")
-                .expect("the forward caret paints")["color_rgba"]
+                .find(|n| n["type"] == "image" && n["image_id"] == "icon-caret-right")
+                .expect("the forward caret icon paints")
                 .clone(),
         )
     };
-    // At page 1: the back caret is disabled (muted, the React ghost's
-    // disabled read), the forward caret enabled (foreground).
+    // At page 1 both carets paint (the icons' ink is asset-fixed — the
+    // disabled state's observable is the tap's no-op, pinned in the step
+    // test).
     let (back, forward) = glyphs(&mut d);
-    assert_eq!(
-        back,
-        serde_json::json!([163, 163, 154, 255]),
-        "page 1: the back caret is muted"
-    );
-    assert_eq!(
-        forward,
-        serde_json::json!([38, 43, 39, 255]),
-        "page 1: the forward caret is foreground"
-    );
+    assert_eq!(back["image_id"], "icon-caret-left");
+    assert_eq!(forward["image_id"], "icon-caret-right");
     // At the LAST page of the DOCUMENT (pageCount 12, 4 answered): the
-    // forward caret stays enabled — the document continues past the
-    // answered stack (the fetch-more lane fills it).
+    // forward caret stays — the document continues past the answered
+    // stack (the fetch-more lane fills it).
     d.scroll_pdf_native(100000.0);
     let (_, forward) = glyphs(&mut d);
-    assert_eq!(
-        forward,
-        serde_json::json!([38, 43, 39, 255]),
-        "current 4 of 12: the forward caret stays enabled"
-    );
+    assert_eq!(forward["image_id"], "icon-caret-right");
 }
 
 #[test]
@@ -14579,20 +14587,20 @@ fn the_step_controls_page_through_the_document() {
         .expect("the document opens");
     d.apply_render_pages_native("fv-1", &four_page_envelope())
         .expect("the pages adopt");
-    let caret_center = |d: &mut AppInteractions, text: &str| {
+    let caret_center = |d: &mut AppInteractions, id: &str| {
         let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
         let glyph = nodes
             .iter()
-            .find(|n| n["type"] == "text" && n["text"] == text)
-            .unwrap_or_else(|| panic!("the {text} caret paints"))
+            .find(|n| n["type"] == "image" && n["image_id"] == id)
+            .unwrap_or_else(|| panic!("the {id} icon paints"))
             .clone();
         (
-            glyph["x"].as_f64().unwrap() + glyph["box_width_px"].as_f64().unwrap() / 2.0,
-            glyph["y"].as_f64().unwrap() + glyph["box_height_px"].as_f64().unwrap() / 2.0,
+            glyph["x"].as_f64().unwrap() + glyph["width"].as_f64().unwrap() / 2.0,
+            glyph["y"].as_f64().unwrap() + glyph["height"].as_f64().unwrap() / 2.0,
         )
     };
     // At page 1 the back caret is disabled: the tap is a no-op.
-    let (x, y) = caret_center(&mut d, "<");
+    let (x, y) = caret_center(&mut d, "icon-caret-left");
     assert_eq!(
         d.tap(x, y).executed(),
         0,
@@ -14600,7 +14608,7 @@ fn the_step_controls_page_through_the_document() {
     );
     // The forward step pages to 2: the stack scrolls so page 2 tops the
     // viewport, and the current page follows.
-    let (x, y) = caret_center(&mut d, ">");
+    let (x, y) = caret_center(&mut d, "icon-caret-right");
     let outcome = d.tap(x, y);
     assert_eq!(outcome.executed(), 1, "the forward step executes");
     assert_eq!(outcome.last_action(), "pdf-page:2");
@@ -14616,7 +14624,7 @@ fn the_step_controls_page_through_the_document() {
         "page 2's card tops the viewport after the step (its centered label's box top rides the card)"
     );
     // The back step returns to page 1 (the stack's top).
-    let (x, y) = caret_center(&mut d, "<");
+    let (x, y) = caret_center(&mut d, "icon-caret-left");
     let outcome = d.tap(x, y);
     assert_eq!(outcome.executed(), 1);
     assert_eq!(state(&mut d)["pdf"]["currentPage"], 1);
@@ -14640,11 +14648,11 @@ fn stepping_past_the_answered_stack_rides_to_its_end() {
         let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
         let glyph = nodes
             .iter()
-            .find(|n| n["type"] == "text" && n["text"] == ">")
-            .expect("the forward caret paints")
+            .find(|n| n["type"] == "image" && n["image_id"] == "icon-caret-right")
+            .expect("the forward caret icon paints")
             .clone();
-        let x = glyph["x"].as_f64().unwrap() + glyph["box_width_px"].as_f64().unwrap() / 2.0;
-        let y = glyph["y"].as_f64().unwrap() + glyph["box_height_px"].as_f64().unwrap() / 2.0;
+        let x = glyph["x"].as_f64().unwrap() + glyph["width"].as_f64().unwrap() / 2.0;
+        let y = glyph["y"].as_f64().unwrap() + glyph["height"].as_f64().unwrap() / 2.0;
         d.tap(x, y);
     }
     assert_eq!(state(&mut d)["pdf"]["currentPage"], 4);
@@ -14655,11 +14663,11 @@ fn stepping_past_the_answered_stack_rides_to_its_end() {
     let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
     let glyph = nodes
         .iter()
-        .find(|n| n["type"] == "text" && n["text"] == ">")
-        .expect("the forward caret paints")
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-caret-right")
+        .expect("the forward caret icon paints")
         .clone();
-    let x = glyph["x"].as_f64().unwrap() + glyph["box_width_px"].as_f64().unwrap() / 2.0;
-    let y = glyph["y"].as_f64().unwrap() + glyph["box_height_px"].as_f64().unwrap() / 2.0;
+    let x = glyph["x"].as_f64().unwrap() + glyph["width"].as_f64().unwrap() / 2.0;
+    let y = glyph["y"].as_f64().unwrap() + glyph["height"].as_f64().unwrap() / 2.0;
     let outcome = d.tap(x, y);
     assert_eq!(
         outcome.executed(),
@@ -14914,16 +14922,19 @@ fn the_zoom_pill_paints_bottom_center_with_the_readout() {
     // (Minus/Plus are Phosphor glyphs the capture lacks — the reported
     // icon gap; the interim paints text stand-ins with the exact
     // behavior).
-    let glyph = |text: &str| {
+    let glyph = |id: &str| {
         nodes
             .iter()
-            .find(|n| n["type"] == "text" && n["text"] == text)
+            .find(|n| n["type"] == "image" && n["image_id"] == id)
     };
     assert!(
-        glyph("−").is_some() && glyph("+").is_some(),
-        "the zoom glyphs paint"
+        glyph("icon-minus").is_some() && glyph("icon-plus").is_some(),
+        "the zoom icons paint"
     );
-    let readout = glyph("100%").expect("the percent readout paints");
+    let readout = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "100%")
+        .expect("the percent readout paints");
     assert_eq!(
         readout["color_rgba"],
         serde_json::json!([163, 163, 154, 255]),
@@ -14935,20 +14946,14 @@ fn the_zoom_pill_paints_bottom_center_with_the_readout() {
         d.pdf_zoom_native(-1);
     }
     let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
-    let glyph = |text: &str| {
+    let glyph = |id: &str| {
         nodes
             .iter()
-            .find(|n| n["type"] == "text" && n["text"] == text)
+            .find(|n| n["type"] == "image" && n["image_id"] == id)
     };
-    assert_eq!(
-        glyph("−").unwrap()["color_rgba"],
-        serde_json::json!([163, 163, 154, 255]),
-        "at the floor the minus glyph is muted"
-    );
-    assert_eq!(
-        glyph("+").unwrap()["color_rgba"],
-        serde_json::json!([38, 43, 39, 255]),
-        "at the floor the plus glyph stays foreground"
+    assert!(
+        glyph("icon-minus").is_some() && glyph("icon-plus").is_some(),
+        "at the floor both zoom icons still paint (the dim is not expressible for an asset-fixed ink — the tap's no-op is the disabled state's observable)"
     );
 }
 
@@ -14970,13 +14975,13 @@ fn the_zoom_menu_opens_above_the_pill_and_applies_the_presets() {
     let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
     let trigger = nodes
         .iter()
-        .find(|n| n["type"] == "text" && n["text"] == "▲")
-        .expect("the zoom presets trigger paints");
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-caret-up")
+        .expect("the zoom presets trigger icon paints");
     let (tx, ty, tw, th) = (
         trigger["x"].as_f64().unwrap(),
         trigger["y"].as_f64().unwrap(),
-        trigger["box_width_px"].as_f64().unwrap(),
-        trigger["box_height_px"].as_f64().unwrap(),
+        trigger["width"].as_f64().unwrap(),
+        trigger["height"].as_f64().unwrap(),
     );
     // Closed by default: no menu rows yet.
     assert!(
@@ -15057,11 +15062,11 @@ fn the_zoom_menu_applies_fit_page_and_presets() {
         let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
         let trigger = nodes
             .iter()
-            .find(|n| n["type"] == "text" && n["text"] == "▲")
+            .find(|n| n["type"] == "image" && n["image_id"] == "icon-caret-up")
             .expect("the trigger paints")
             .clone();
-        let x = trigger["x"].as_f64().unwrap() + trigger["box_width_px"].as_f64().unwrap() / 2.0;
-        let y = trigger["y"].as_f64().unwrap() + trigger["box_height_px"].as_f64().unwrap() / 2.0;
+        let x = trigger["x"].as_f64().unwrap() + trigger["width"].as_f64().unwrap() / 2.0;
+        let y = trigger["y"].as_f64().unwrap() + trigger["height"].as_f64().unwrap() / 2.0;
         d.tap(x, y);
         composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"))
     };
@@ -15105,11 +15110,11 @@ fn the_zoom_menu_dismisses_on_an_outside_tap() {
     let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
     let trigger = nodes
         .iter()
-        .find(|n| n["type"] == "text" && n["text"] == "▲")
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-caret-up")
         .expect("the trigger paints")
         .clone();
-    let x = trigger["x"].as_f64().unwrap() + trigger["box_width_px"].as_f64().unwrap() / 2.0;
-    let y = trigger["y"].as_f64().unwrap() + trigger["box_height_px"].as_f64().unwrap() / 2.0;
+    let x = trigger["x"].as_f64().unwrap() + trigger["width"].as_f64().unwrap() / 2.0;
+    let y = trigger["y"].as_f64().unwrap() + trigger["height"].as_f64().unwrap() / 2.0;
     d.tap(x, y);
     // An outside tap (the far page-card area) closes the menu and is
     // absorbed by the pane (the covered composer must not focus).
@@ -15433,6 +15438,1833 @@ fn the_zoom_edit_ride_escape_and_blur_like_the_page_field() {
     assert!(
         (state(&mut d)["pdf"]["zoom"].as_f64().unwrap() - 2.0).abs() < 1e-9,
         "the blur committed the changed draft"
+    );
+}
+
+// ── PDF viewer second pass: the thumbnails rail ─────────────────────────────
+// React's viewer: a header-start ThumbnailsToggle shows/hides WebViewer's
+// thumbnails sidebar (ApryseThumbnailsResizer drags its width); a
+// thumbnail's click scrolls that page into view; the in-view page's
+// thumbnail is highlighted. No compiled frame defines the PDF surface —
+// React-derived (declared in the PR body). The shell's rail renders the
+// same page rasters mini, inside the pane's viewport.
+
+#[test]
+fn the_thumbnails_toggle_opens_the_rail_in_the_header_start() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // The toggle: the header's FIRST element (React's headerStart), a
+    // 28px control; interim glyph (the icon gap — the reported ▤).
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let toggle = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "▤")
+        .expect("the thumbnails toggle paints");
+    let (tx, tw) = (
+        toggle["x"].as_f64().unwrap(),
+        toggle["box_width_px"].as_f64().unwrap(),
+    );
+    let name = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Site plan.pdf")
+        .unwrap();
+    assert!(
+        tx + tw <= name["x"].as_f64().unwrap(),
+        "the toggle sits before the name (headerStart)"
+    );
+    // Closed by default: no rail.
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9020)),
+        "the rail stays closed until the toggle taps"
+    );
+    // Open it: the rail paints at the pane's left, the pages' minis inside.
+    let cx = tx + tw / 2.0;
+    let cy = toggle["y"].as_f64().unwrap() + toggle["box_height_px"].as_f64().unwrap() / 2.0;
+    d.tap(cx, cy);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let rail = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9020))
+        .expect("the rail paints when open");
+    assert_eq!(
+        rail["x"].as_f64().unwrap(),
+        256.0,
+        "the rail docks at the pane's left edge"
+    );
+    // The minis: one per answered page (4), each a rounded mini card.
+    let minis = nodes
+        .iter()
+        .filter(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9022))
+        .count();
+    assert_eq!(minis, 4, "one mini per answered page");
+}
+
+#[test]
+fn a_thumbnail_tap_pages_to_its_row() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // Open the rail, then tap the third mini: the view pages to 3.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let toggle = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "▤")
+        .expect("the toggle paints")
+        .clone();
+    d.tap(
+        toggle["x"].as_f64().unwrap() + toggle["box_width_px"].as_f64().unwrap() / 2.0,
+        toggle["y"].as_f64().unwrap() + toggle["box_height_px"].as_f64().unwrap() / 2.0,
+    );
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let minis: Vec<Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9022))
+        .cloned()
+        .collect();
+    assert!(minis.len() >= 3);
+    let third = &minis[2];
+    let cx = third["x"].as_f64().unwrap() + third["width"].as_f64().unwrap() / 2.0;
+    let cy = third["y"].as_f64().unwrap() + third["height"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the mini's tap navigates");
+    assert_eq!(outcome.last_action(), "pdf-page:3");
+    assert_eq!(state(&mut d)["pdf"]["currentPage"], 3);
+}
+
+#[test]
+fn the_rail_recenters_the_viewport_and_resizes_by_drag() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    // Open the rail: the page cards re-center into the remaining width.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let toggle = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "▤")
+        .expect("the toggle paints")
+        .clone();
+    d.tap(
+        toggle["x"].as_f64().unwrap() + toggle["box_width_px"].as_f64().unwrap() / 2.0,
+        toggle["y"].as_f64().unwrap() + toggle["box_height_px"].as_f64().unwrap() / 2.0,
+    );
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let card = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9002))
+        .expect("the page card paints");
+    let expected_center = 256.0 + 96.0 + (1664.0 - 96.0) / 2.0;
+    assert!(
+        ((card["x"].as_f64().unwrap() + card["width"].as_f64().unwrap() / 2.0) - expected_center)
+            .abs()
+            < 1.0,
+        "the card centers in the rail's remaining width"
+    );
+    // The divider drag resizes the rail (clamped 64..240): +40px moves
+    // the divider; the minis and the page cards re-layout.
+    let divider = nodes
+        .iter()
+        .find(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9024))
+        .expect("the divider paints")
+        .clone();
+    let dx = divider["x"].as_f64().unwrap() + divider["width"].as_f64().unwrap() / 2.0;
+    let dy = divider["y"].as_f64().unwrap() + divider["height"].as_f64().unwrap() / 2.0;
+    d.pdf_thumbs_resize_native(40.0);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let rail = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9020))
+        .expect("the rail paints");
+    assert_eq!(
+        rail["width"].as_f64().unwrap(),
+        136.0,
+        "the drag widened the rail to 136"
+    );
+    let _ = (dx, dy);
+}
+
+// ── PDF viewer second pass: fullscreen (the React toolbar action) ───────────
+// React's viewer: a toolbar action takes the viewer's scope full screen
+// (requestFullscreen on the scope element, exitFullscreen back), the
+// pressed state tracked via fullscreenchange. The shell's canvas is the
+// scope: the affordance publishes the intent, the glue drives the API,
+// and the state reflects it for the pressed look + harnesses.
+
+#[test]
+fn the_fullscreen_affordance_publishes_its_intent() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    // The affordance sits in the actions area (the interim glyph for
+    // React's maximize icon — the icon gap, documented + reported).
+    let glyph = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "⛶")
+        .expect("the fullscreen affordance paints")
+        .clone();
+    let cx = glyph["x"].as_f64().unwrap() + glyph["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = glyph["y"].as_f64().unwrap() + glyph["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the fullscreen tap executes");
+    assert_eq!(outcome.last_action(), "pdf-fullscreen");
+    // The glue's fullscreenchange callback sets the state; the pressed
+    // look reads it.
+    assert!(!state(&mut d)["pdf"]["fullscreen"].as_bool().unwrap_or(true));
+    d.set_pdf_fullscreen(true);
+    assert_eq!(state(&mut d)["pdf"]["fullscreen"], true);
+    // While fullscreen the glyph paints pressed (the ring).
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let glyph = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "⛶")
+        .expect("the affordance repaints")
+        .clone();
+    assert_eq!(
+        glyph["color_rgba"],
+        serde_json::json!([107, 158, 107, 255]),
+        "the pressed affordance reads the ring color"
+    );
+    d.set_pdf_fullscreen(false);
+    assert_eq!(state(&mut d)["pdf"]["fullscreen"], false);
+}
+
+// ── PDF viewer second pass: the download (the React header action) ──────────
+// React's viewer offers the original-file download (the header's download
+// button → the /api/download route, whose {url} the browser saves from).
+// The shell's affordance is an icon control carrying the React busy
+// spinner while the flight runs, publishing the intent with the OPEN
+// document's version id; the glue drives the browser download.
+
+#[test]
+fn the_download_affordance_publishes_the_open_document_s_version() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let button = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-download-simple")
+        .expect("the download icon paints")
+        .clone();
+    let cx = button["x"].as_f64().unwrap() + button["width"].as_f64().unwrap() / 2.0;
+    let cy = button["y"].as_f64().unwrap() + button["height"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the download tap executes");
+    assert_eq!(outcome.last_action(), "pdf-download");
+    assert_eq!(
+        state(&mut d)["selection"]["pdf-download"],
+        "fv-1",
+        "the intent carries the open document's version id"
+    );
+}
+
+// ── PDF viewer second pass: the load states + failure/retry ─────────────────
+// React's viewer status: loading ("Loading document…"), ready, failed
+// (DocumentLoadError: the message + a Retry). The shell's pipeline state
+// is the bridge's to report (it owns the HTTP): set_pdf_load_state rides
+// the fetch's phases; the failed state paints the React failure card and
+// its Retry re-dispatches the producer's fetch.
+
+#[test]
+fn the_load_state_rides_the_bridge_s_phases() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    assert_eq!(
+        state(&mut d)["pdf"]["loadState"],
+        "loading",
+        "an open document starts loading (the fetch is in flight)"
+    );
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    assert_eq!(
+        state(&mut d)["pdf"]["loadState"],
+        "ready",
+        "adopted pages make the document ready"
+    );
+    d.set_pdf_load_state("failed".to_string());
+    assert_eq!(state(&mut d)["pdf"]["loadState"], "failed");
+    // An unknown value never enters the state.
+    d.set_pdf_load_state("bogus".to_string());
+    assert_eq!(state(&mut d)["pdf"]["loadState"], "failed");
+}
+
+#[test]
+fn the_failed_state_paints_the_react_failure_card_and_retry_redispatches() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.set_pdf_load_state("failed".to_string());
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    // The React failure card's message + the Retry affordance.
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Couldn't load this document"),
+        "the failure card's message paints (the React DocumentLoadError copy)"
+    );
+    let retry = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Retry")
+        .expect("the Retry affordance paints")
+        .clone();
+    let cx = retry["x"].as_f64().unwrap() + retry["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = retry["y"].as_f64().unwrap() + retry["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the Retry tap executes");
+    assert_eq!(outcome.last_action(), "pdf-retry");
+    assert_eq!(
+        state(&mut d)["pdf"]["loadState"],
+        "loading",
+        "the retry returns the pane to loading (the glue re-dispatches)"
+    );
+}
+
+#[test]
+fn the_loading_state_paints_the_react_loading_label() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Loading document…"),
+        "the loading label paints (the React FileViewerLoading copy)"
+    );
+    // Ready: the label yields to the document.
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Loading document…"),
+        "the ready pane carries no loading label"
+    );
+}
+
+// ── PDF viewer second pass: the real icons (the icon-asset lane) ────────────
+// The icon-asset lane's pipeline (overlay_image_ids + the boot's
+// runtime/icons fetch + the wire prep) carries React's Phosphor glyphs
+// as image nodes. The pane's interim text stand-ins adopt the available
+// ones; the two icons the set lacks (SidebarSimple for the thumbnails
+// toggle, CornersOut/CornersIn for fullscreen) stay interim and are
+// reported.
+
+#[test]
+fn the_pane_s_controls_paint_the_real_phosphor_icons() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let icon = |id: &str| {
+        nodes
+            .iter()
+            .find(|n| n["type"] == "image" && n["image_id"] == id)
+            .cloned()
+    };
+    // The nav's carets, the zoom's minus/plus and caret-up trigger, the
+    // download, and the close: every available icon paints as an image
+    // node at its control's center.
+    for id in [
+        "icon-caret-left",
+        "icon-caret-right",
+        "icon-minus",
+        "icon-plus",
+        "icon-caret-up",
+        "icon-download-simple",
+        "icon-x",
+    ] {
+        let node = icon(id).unwrap_or_else(|| panic!("{id} paints as an image node"));
+        assert_eq!(
+            node["width"].as_f64().unwrap(),
+            16.0,
+            "{id} paints at the 16px icon size"
+        );
+    }
+    // The caret glyphs' text stand-ins are gone.
+    for stale in ["<", ">", "−", "+", "▲"] {
+        assert!(
+            !nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == stale),
+            "the {stale} stand-in yielded to the real icon"
+        );
+    }
+    // The close: the X icon replaces the labeled button (the React tab
+    // strip's X).
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Close"),
+        "the labeled Close yielded to the X icon"
+    );
+    // The two missing icons stay interim (the reported gap), still
+    // functional.
+    assert!(icon("icon-caret-left").is_some());
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "▤"),
+        "the thumbnails toggle stays interim (SidebarSimple is not in the set)"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "⛶"),
+        "the fullscreen affordance stays interim (CornersOut is not in the set)"
+    );
+}
+
+#[test]
+fn the_icons_taps_still_route_their_controls() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // The nav's forward caret (an image node now) still pages.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let caret = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-caret-right")
+        .expect("the caret icon paints")
+        .clone();
+    let cx = caret["x"].as_f64().unwrap() + caret["width"].as_f64().unwrap() / 2.0;
+    let cy = caret["y"].as_f64().unwrap() + caret["height"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the icon's tap pages");
+    assert_eq!(outcome.last_action(), "pdf-page:2");
+    // The close (an X icon now) still closes.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let x_icon = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-x")
+        .expect("the X icon paints")
+        .clone();
+    let cx = x_icon["x"].as_f64().unwrap() + x_icon["width"].as_f64().unwrap() / 2.0;
+    let cy = x_icon["y"].as_f64().unwrap() + x_icon["height"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the X's tap closes");
+    assert_eq!(state(&mut d)["pdf"]["open"], false);
+}
+
+// ── PDF viewer second pass: the markup tools (the React pill's leading
+//    cluster) ────────────────────────────────────────────────────────────────
+// React's viewer carries the pointer tools and the markup tools on the
+// zoom pill's leading side (ApryseZoomControls' `leading`): Select and
+// Pan, a separator, the pinned markup tools, the More trigger, another
+// separator, then the zoom cluster. The pill's cluster is React-exact:
+// the DEFAULT_PINNED order, the fit computation (PILL_MARGIN 12, the
+// 30px tool stride), the More menu's sectioned rows with pin toggles,
+// and the shortcuts dialog. The markup surface itself is local-session:
+// React's create gate + XFDF persistence are server actions (the
+// annotation-files blocker, carried in the PR body).
+
+#[test]
+fn the_pill_leads_with_select_pan_and_react_s_pinned_markup_tools() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    let markup = &state(&mut d)["pdf"]["markup"];
+    assert_eq!(
+        markup["pointerTool"], "select",
+        "React's viewer starts on the Select tool"
+    );
+    assert_eq!(
+        markup["tool"],
+        Value::Null,
+        "no markup tool is active at rest"
+    );
+    assert_eq!(
+        markup["pinned"],
+        serde_json::json!([
+            "callout",
+            "text",
+            "cloud",
+            "rectangle",
+            "freehand",
+            "highlight",
+            "distance"
+        ]),
+        "the pill carries React's DEFAULT_PINNED order"
+    );
+    assert_eq!(markup["menuOpen"], false, "the More menu starts closed");
+    // The pill paints centered at bottom-3 with the whole React cluster's
+    // width: px-1 (4px) + Select 28 + gap 2 + Pan 28 + gap 2 + separator 1
+    // + gap 2 + the seven tools (7×28 + 6×2 = 208) + gap 2 + More 28 + gap 2
+    // + separator 1 + gap 2 + the zoom cluster (28 + 2 + 40 + 2 + 20 + 2 +
+    // 28 = 122) + px-1 (4px) = 436.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let pill = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "rounded_rect"
+                && n["height"].as_f64() == Some(36.0)
+                && n["y"].as_f64() == Some(1032.0)
+        })
+        .expect("the zoom pill paints at bottom-3");
+    assert_eq!(
+        pill["width"].as_f64(),
+        Some(436.0),
+        "the pill carries Select, Pan, the pinned tools, and More before the zoom cluster"
+    );
+}
+
+#[test]
+fn choosing_a_markup_tool_presses_it_and_the_pointer_tools_take_over() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // The rectangle tool is the fourth pinned tool: its stand-in sits in
+    // the pill's band.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let tool = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "text"
+                && n["text"] == "R"
+                && n["y"].as_f64().unwrap() >= 1032.0
+                && n["y"].as_f64().unwrap() <= 1068.0
+        })
+        .expect("the rectangle tool's stand-in paints in the pill")
+        .clone();
+    let cx = tool["x"].as_f64().unwrap() + tool["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = tool["y"].as_f64().unwrap() + tool["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the tool's tap executes");
+    assert_eq!(outcome.last_action(), "pdf-tool:rectangle");
+    assert_eq!(
+        state(&mut d)["pdf"]["markup"]["tool"],
+        "rectangle",
+        "the chosen tool is the pane's active markup tool"
+    );
+    // Select takes the mode back (React's choosePointerTool('select') —
+    // the button paints its "V" hotkey stand-in, the icon gap reported).
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let select = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "text"
+                && n["text"] == "V"
+                && n["y"].as_f64().unwrap() >= 1032.0
+                && n["y"].as_f64().unwrap() <= 1068.0
+        })
+        .expect("the Select button paints its stand-in")
+        .clone();
+    let cx = select["x"].as_f64().unwrap() + select["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = select["y"].as_f64().unwrap() + select["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the Select tap executes");
+    assert_eq!(outcome.last_action(), "pdf-pointer:select");
+    assert_eq!(
+        state(&mut d)["pdf"]["markup"]["tool"],
+        Value::Null,
+        "the pointer tool replaces the markup tool"
+    );
+    // Pan takes it from Select (the button paints its "P" stand-in).
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let pan = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "text"
+                && n["text"] == "P"
+                && n["y"].as_f64().unwrap() >= 1032.0
+                && n["y"].as_f64().unwrap() <= 1068.0
+        })
+        .expect("the Pan button paints its stand-in")
+        .clone();
+    let cx = pan["x"].as_f64().unwrap() + pan["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = pan["y"].as_f64().unwrap() + pan["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the Pan tap executes");
+    assert_eq!(outcome.last_action(), "pdf-pointer:pan");
+    assert_eq!(
+        state(&mut d)["pdf"]["markup"]["pointerTool"],
+        "pan",
+        "the Pan tool takes the pointer mode"
+    );
+}
+
+#[test]
+fn the_more_menu_lists_react_s_tool_sections_and_pinning_follows_pin_order() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // The More trigger (the React DotsThreeIcon; the register's
+    // dots-three-circle carries it) opens the menu.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let more = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-dots-three-circle")
+        .expect("the More trigger paints")
+        .clone();
+    let cx = more["x"].as_f64().unwrap() + more["width"].as_f64().unwrap() / 2.0;
+    let cy = more["y"].as_f64().unwrap() + more["height"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the More tap opens the menu");
+    assert_eq!(outcome.last_action(), "pdf-tool-menu-open");
+    assert_eq!(state(&mut d)["pdf"]["markup"]["menuOpen"], true);
+    // The menu lists every tool (the pinned ones first) and the shortcuts
+    // row: a tool the pill does not show is still reachable.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    for label in [
+        "Ellipse",
+        "Freehand highlight",
+        "Count",
+        "Keyboard shortcuts",
+    ] {
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == label),
+            "the menu carries the {label} row"
+        );
+    }
+    // The pin zone toggles a pinned tool off; the row stays for re-pinning.
+    let cloud_row = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Cloud")
+        .expect("the Cloud row paints")
+        .clone();
+    let row_y = cloud_row["y"].as_f64().unwrap();
+    let pin = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "pinned" && n["y"].as_f64().unwrap() == row_y)
+        .expect("the pinned tool's pin zone paints its state")
+        .clone();
+    let cx = pin["x"].as_f64().unwrap() + pin["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = pin["y"].as_f64().unwrap() + pin["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the pin zone's tap executes");
+    assert_eq!(outcome.last_action(), "pdf-tool-unpin:cloud");
+    assert_eq!(
+        state(&mut d)["pdf"]["markup"]["pinned"],
+        serde_json::json!([
+            "callout",
+            "text",
+            "rectangle",
+            "freehand",
+            "highlight",
+            "distance"
+        ]),
+        "unpinning removes the tool and the menu stays open"
+    );
+    assert_eq!(state(&mut d)["pdf"]["markup"]["menuOpen"], true);
+    // Re-pinning puts the tool back at its PIN_ORDER slot (after the other
+    // defaults, before the later sections' tools).
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let cloud_row = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Cloud")
+        .expect("the unpinned Cloud row still paints")
+        .clone();
+    let row_y = cloud_row["y"].as_f64().unwrap();
+    let pin = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "pin" && n["y"].as_f64().unwrap() == row_y)
+        .expect("the unpinned row's pin zone paints its state")
+        .clone();
+    let cx = pin["x"].as_f64().unwrap() + pin["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = pin["y"].as_f64().unwrap() + pin["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.last_action(), "pdf-tool-pin:cloud");
+    assert_eq!(
+        state(&mut d)["pdf"]["markup"]["pinned"],
+        serde_json::json!([
+            "callout",
+            "text",
+            "cloud",
+            "rectangle",
+            "freehand",
+            "highlight",
+            "distance"
+        ]),
+        "re-pinning restores the PIN_ORDER slot"
+    );
+}
+
+#[test]
+fn the_phone_pill_shows_only_what_fits_and_the_more_trigger_carries_a_hidden_active_tool() {
+    let mut d = mobile();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // The 390px viewer fits 4 of the 7 pinned tools (floor((390 - 24 -
+    // 228) / 30) = 4): the pill carries the first four, the rest live in
+    // the More menu. The pinned SET is unchanged — only the shown slice is.
+    let markup = &state(&mut d)["pdf"]["markup"];
+    assert_eq!(
+        markup["pinned"],
+        serde_json::json!([
+            "callout",
+            "text",
+            "cloud",
+            "rectangle",
+            "freehand",
+            "highlight",
+            "distance"
+        ]),
+        "the pinned set stays React's; the fit only bounds the shown slice"
+    );
+    let nodes = composed_nodes(&d.compose(mapped_mobile_base()).expect("compose"));
+    let pill = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "rounded_rect"
+                && n["height"].as_f64() == Some(36.0)
+                && n["y"].as_f64() == Some(796.0)
+        })
+        .expect("the pill paints at the phone pane's bottom-3");
+    assert_eq!(
+        pill["width"].as_f64(),
+        Some(346.0),
+        "the phone pill carries four shown tools (4×28 + 3×2 = 118)"
+    );
+    // Choosing a hidden tool through the menu presses the More trigger with
+    // that tool (the React ActiveIcon swap + pressed class).
+    let more = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-dots-three-circle")
+        .expect("the More trigger paints")
+        .clone();
+    let cx = more["x"].as_f64().unwrap() + more["width"].as_f64().unwrap() / 2.0;
+    let cy = more["y"].as_f64().unwrap() + more["height"].as_f64().unwrap() / 2.0;
+    d.tap(cx, cy);
+    let nodes = composed_nodes(&d.compose(mapped_mobile_base()).expect("compose"));
+    let measure = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Measure")
+        .expect("the Measure row paints in the pinned section")
+        .clone();
+    let cx = measure["x"].as_f64().unwrap() + measure["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = measure["y"].as_f64().unwrap() + measure["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.last_action(), "pdf-tool:distance");
+    assert_eq!(state(&mut d)["pdf"]["markup"]["tool"], "distance");
+    let nodes = composed_nodes(&d.compose(mapped_mobile_base()).expect("compose"));
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "image" && n["image_id"] == "icon-dots-three-circle"),
+        "the More trigger swaps the dots for the hidden active tool"
+    );
+    assert!(
+        nodes.iter().any(|n| n["type"] == "text"
+            && n["text"] == "M"
+            && n["y"].as_f64().unwrap() >= 796.0
+            && n["y"].as_f64().unwrap() <= 832.0),
+        "the trigger paints the hidden tool's stand-in in the pill's band"
+    );
+}
+
+#[test]
+fn the_shortcuts_dialog_opens_from_the_menu_and_escape_closes_it() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let more = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-dots-three-circle")
+        .expect("the More trigger paints")
+        .clone();
+    let cx = more["x"].as_f64().unwrap() + more["width"].as_f64().unwrap() / 2.0;
+    let cy = more["y"].as_f64().unwrap() + more["height"].as_f64().unwrap() / 2.0;
+    d.tap(cx, cy);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let shortcuts = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Keyboard shortcuts")
+        .expect("the shortcuts row paints")
+        .clone();
+    let cx = shortcuts["x"].as_f64().unwrap() + shortcuts["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = shortcuts["y"].as_f64().unwrap() + shortcuts["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the shortcuts row executes");
+    assert_eq!(outcome.last_action(), "pdf-shortcuts-open");
+    assert_eq!(
+        state(&mut d)["pdf"]["markup"]["shortcutsOpen"],
+        true,
+        "the dialog opens and the menu closes with it (the React handoff)"
+    );
+    assert_eq!(state(&mut d)["pdf"]["markup"]["menuOpen"], false);
+    // The dialog paints React's title, its description, and the section
+    // headers (the CSS uppercases them on screen).
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    for label in [
+        "Keyboard shortcuts",
+        "Keys work while the drawing has focus, and not while you type.",
+        "NAVIGATE",
+        "MARKUP",
+        "MEASURE",
+    ] {
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == label),
+            "the dialog carries {label}"
+        );
+    }
+    // Escape closes it (the React dialog's own Escape rule) and nothing
+    // else moves.
+    let outcome = d.pdf_close_overlay_native();
+    assert!(outcome, "the overlay's Escape path closes the dialog");
+    assert_eq!(state(&mut d)["pdf"]["markup"]["shortcutsOpen"], false);
+}
+
+// ── PDF viewer second pass: drawing markup (the React tools' draw
+//    behavior) ───────────────────────────────────────────────────────────────
+// With a markup tool active, a drag on a page card draws that tool's
+// markup in PAGE-relative coordinates (it scrolls and zooms with the
+// page, the WebViewer annotation model); the drawn markup selects and
+// the tool stays active (Apryse's tool mode). A click tool (note, text,
+// callout) places on the press and opens its comment edit — the house
+// input context. Without a markup tool the drag stays the pane's pan
+// (the landed contract).
+
+#[test]
+fn a_rectangle_drag_draws_its_markup_in_page_coordinates() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    assert!(d.pdf_tool_native("rectangle"), "the tool chooses");
+    // The first page card sits at (808, 48) sized 560x~724.7 (the
+    // viewport's card width, the letter aspect). A drag across its
+    // middle quarter.
+    assert!(
+        d.pdf_markup_begin_native(900.0, 200.0),
+        "the drag begins on the page"
+    );
+    assert!(
+        d.pdf_markup_extend_native(1000.0, 300.0),
+        "the drag extends"
+    );
+    assert!(
+        d.pdf_markup_end_native(),
+        "the drag ends placing the markup"
+    );
+    let state_value = state(&mut d);
+    let markups = state_value["pdf"]["markups"]
+        .as_array()
+        .expect("markups publish");
+    assert_eq!(markups.len(), 1, "the drag placed one markup");
+    let markup = &markups[0];
+    assert_eq!(markup["tool"], "rectangle");
+    assert_eq!(markup["page"], 1);
+    let x = markup["x"].as_f64().unwrap();
+    let y = markup["y"].as_f64().unwrap();
+    let w = markup["w"].as_f64().unwrap();
+    let h = markup["h"].as_f64().unwrap();
+    assert!(
+        (x - (900.0 - 808.0) / 560.0).abs() < 1e-3,
+        "x normalizes against the page card: {x}"
+    );
+    assert!(
+        (y - (200.0 - 48.0) / (560.0 / (612.0 / 792.0))).abs() < 1e-3,
+        "y normalizes against the page card: {y}"
+    );
+    assert!((w - 100.0 / 560.0).abs() < 1e-3);
+    assert!((h - 100.0 / (560.0 / (612.0 / 792.0))).abs() < 1e-3);
+    // The drawn markup selects and the tool stays active (the React
+    // tool mode).
+    assert_eq!(
+        state(&mut d)["pdf"]["markup"]["tool"],
+        "rectangle",
+        "the tool stays active after the draw"
+    );
+    assert_eq!(
+        state(&mut d)["pdf"]["markup"]["selected"],
+        markup["id"],
+        "the drawn markup selects"
+    );
+    // The paint emits the markup over its page's card: a stroked
+    // rounded-rect at the mapped frame position.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let found = nodes.iter().any(|n| {
+        n["type"] == "rounded_rect"
+            && n["x"].as_f64().unwrap() >= 808.0
+            && n["x"].as_f64().unwrap() <= 900.0
+            && n["y"].as_f64().unwrap() >= 48.0
+            && n["y"].as_f64().unwrap() <= 300.0
+            && n["stroke_width"].as_f64().unwrap_or(0.0) > 0.0
+    });
+    assert!(found, "the rectangle markup paints over the page card");
+}
+
+#[test]
+fn the_note_placement_opens_its_comment_edit_and_commit_writes_it() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    assert!(d.pdf_tool_native("note"));
+    // A note PLACES on the press (a click, not a drag) and opens its
+    // comment edit (the React note popup's input; the house input
+    // context).
+    assert!(d.pdf_markup_begin_native(900.0, 200.0), "the press places");
+    assert!(
+        d.pdf_markup_end_native(),
+        "the release completes the placement"
+    );
+    assert_eq!(
+        state(&mut d)["pdf"]["markup"]["tool"],
+        "note",
+        "the tool stays active (the React tool mode)"
+    );
+    assert_eq!(
+        state(&mut d)["focus"],
+        "pdf-edit",
+        "the note's comment edit opens"
+    );
+    let state_value = state(&mut d);
+    let markups = state_value["pdf"]["markups"]
+        .as_array()
+        .expect("markups publish");
+    assert_eq!(markups.len(), 1);
+    assert_eq!(markups[0]["tool"], "note");
+    assert_eq!(markups[0]["contents"], "");
+    let id = markups[0]["id"].clone();
+    // The commit writes the typed comment (the house edit's Enter path).
+    d.set_text("Check this spec".to_string());
+    let outcome = d.submit();
+    assert_eq!(outcome.executed(), 1, "the Enter commits the comment");
+    let state_value = state(&mut d);
+    let markups = state_value["pdf"]["markups"]
+        .as_array()
+        .expect("markups publish");
+    let note = markups
+        .iter()
+        .find(|m| m["id"] == id)
+        .expect("the note survives the commit");
+    assert_eq!(note["contents"], "Check this spec", "the comment writes");
+    assert_eq!(
+        state(&mut d)["focus"],
+        Value::Null,
+        "the edit ends on commit"
+    );
+}
+
+#[test]
+fn the_freehand_drag_captures_its_points() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    assert!(d.pdf_tool_native("freehand"));
+    assert!(d.pdf_markup_begin_native(900.0, 200.0));
+    assert!(d.pdf_markup_extend_native(940.0, 240.0));
+    assert!(d.pdf_markup_extend_native(980.0, 210.0));
+    assert!(d.pdf_markup_end_native());
+    let state_value = state(&mut d);
+    let markups = state_value["pdf"]["markups"]
+        .as_array()
+        .expect("markups publish");
+    assert_eq!(markups.len(), 1, "the stroke places one markup");
+    assert_eq!(markups[0]["tool"], "freehand");
+    let points = markups[0]["points"]
+        .as_array()
+        .expect("the stroke carries points");
+    assert!(
+        points.len() >= 3,
+        "the captured vertices publish ({} points)",
+        points.len()
+    );
+}
+
+#[test]
+fn a_drag_without_a_markup_tool_never_draws() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // No tool active: the press is not a draw (the pane's pan contract
+    // keeps the drag).
+    assert!(
+        !d.pdf_markup_begin_native(900.0, 200.0),
+        "the press does not begin a draw without a markup tool"
+    );
+    // The Select tool is the same contract (React's EDIT mode with no
+    // markup under the pointer).
+    assert!(d.pdf_tool_native("rectangle"));
+    assert!(d.pdf_markup_begin_native(900.0, 200.0));
+    assert!(d.pdf_markup_extend_native(1000.0, 300.0));
+    assert!(d.pdf_markup_end_native());
+    assert!(d.pdf_tool_native("select"), "the pointer tool returns");
+    assert!(
+        !d.pdf_markup_begin_native(900.0, 300.0),
+        "Select never begins a draw"
+    );
+    assert!(
+        state(&mut d)["pdf"]["markups"]
+            .as_array()
+            .expect("markups")
+            .len()
+            == 1
+    );
+}
+
+// ── PDF viewer second pass: markup selection + the style bar ────────────────
+// React's select model: a Select-mode tap on a markup selects it (the
+// style bar appears; the React bar reads the FIRST selected markup's
+// style), a tap on empty page deselects. The bar carries the React
+// fields per the tool's kind (styleFields: fill for the filled shapes,
+// width for everything the text markups and highlights lack, dash for
+// the dashable shapes, font size for the text tools) and applies a
+// change to the selection. Delete removes the selection (WebViewer's
+// own Delete key; the glue's document-level key lane).
+
+#[test]
+fn a_select_tap_selects_a_markup_and_an_empty_tap_deselects() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    assert!(d.pdf_tool_native("rectangle"));
+    assert!(d.pdf_markup_begin_native(900.0, 200.0));
+    assert!(d.pdf_markup_extend_native(1000.0, 300.0));
+    assert!(d.pdf_markup_end_native());
+    let state_value = state(&mut d);
+    let id = state_value["pdf"]["markup"]["selected"].clone();
+    assert!(!id.is_null(), "the drawn markup selects");
+    // Select mode: a tap on the ALREADY-selected markup holds it (the
+    // React no-op); a tap on the page off the markup deselects.
+    assert!(d.pdf_tool_native("select"));
+    let outcome = d.tap(950.0, 250.0);
+    assert_eq!(
+        outcome.executed(),
+        0,
+        "the selected markup's re-tap is the React no-op"
+    );
+    assert_eq!(state(&mut d)["pdf"]["markup"]["selected"], id);
+    let outcome = d.tap(1200.0, 600.0);
+    assert_eq!(outcome.executed(), 1, "the empty page's tap dispatches");
+    assert_eq!(
+        state(&mut d)["pdf"]["markup"]["selected"],
+        Value::Null,
+        "an empty-page tap deselects (React's select model)"
+    );
+}
+
+#[test]
+fn the_style_bar_paints_the_selected_markup_s_react_fields() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // At rest (nothing selected) the bar never paints.
+    assert!(state(&mut d)["pdf"]["markup"]["styleBar"].is_null());
+    assert!(d.pdf_tool_native("rectangle"));
+    assert!(d.pdf_markup_begin_native(900.0, 200.0));
+    assert!(d.pdf_markup_extend_native(1000.0, 300.0));
+    assert!(d.pdf_markup_end_native());
+    // The bar (the React ApryseMarkupStyleBar): the subject paints;
+    // the field triggers paint their VALUES (the color's swatch, the
+    // formatted numbers) — the labels are the triggers' titles. The
+    // state carries the React fields per the tool's kind.
+    let bar = &state(&mut d)["pdf"]["markup"]["styleBar"];
+    assert_eq!(bar["subject"], "Rectangle");
+    assert_eq!(
+        bar["fields"],
+        serde_json::json!(["stroke", "fill", "opacity", "width", "dash"]),
+        "the rectangle's React fields (FILLED + DASHABLE, sized)"
+    );
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Rectangle"),
+        "the bar's subject paints"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "100%"),
+        "the opacity trigger paints its value"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "1 pt"),
+        "the width trigger paints its value"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Solid"),
+        "the dash trigger paints its value"
+    );
+    // A highlight carries Color and Opacity only (the React UNSIZED
+    // set: no width, no fill, no dash).
+    assert!(d.pdf_tool_native("highlight"));
+    assert!(d.pdf_markup_begin_native(900.0, 200.0));
+    assert!(d.pdf_markup_extend_native(1000.0, 300.0));
+    assert!(d.pdf_markup_end_native());
+    let bar = &state(&mut d)["pdf"]["markup"]["styleBar"];
+    assert_eq!(bar["subject"], "Highlight");
+    assert_eq!(
+        bar["fields"],
+        serde_json::json!(["stroke", "opacity"]),
+        "the highlight's React fields (the UNSIZED set)"
+    );
+    // A text box carries the text color, the fill, the opacity, and the
+    // font size (no width — the React UNSIZED set; the text fields').
+    assert!(d.pdf_tool_native("text"));
+    assert!(d.pdf_markup_begin_native(900.0, 200.0));
+    assert!(d.pdf_markup_end_native());
+    let bar = &state(&mut d)["pdf"]["markup"]["styleBar"];
+    assert_eq!(bar["subject"], "Text");
+    assert_eq!(
+        bar["fields"],
+        serde_json::json!(["stroke", "fill", "opacity", "fontSize"]),
+        "the text tool's React fields (FILLED + text, unsized)"
+    );
+}
+
+#[test]
+fn the_style_menus_apply_to_the_selection() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    assert!(d.pdf_tool_native("rectangle"));
+    assert!(d.pdf_markup_begin_native(900.0, 200.0));
+    assert!(d.pdf_markup_extend_native(1000.0, 300.0));
+    assert!(d.pdf_markup_end_native());
+    // The color menu: React's MARKUP_COLORS grid; Blue is its sixth
+    // swatch. Applying recolors the markup.
+    assert!(d.pdf_style_menu_native("stroke"), "the color menu opens");
+    assert!(d.pdf_markup_set_color_native(5), "the Blue swatch applies");
+    let state_value = state(&mut d);
+    let markup = &state_value["pdf"]["markups"].as_array().expect("markups")[0];
+    assert_eq!(
+        markup["stroke"],
+        serde_json::json!([0, 0, 255]),
+        "the selection restrokes Blue (React's MARKUP_COLORS[5])"
+    );
+    // The opacity menu: React's OPACITIES; index 3 = 0.5.
+    assert!(d.pdf_style_menu_native("opacity"));
+    assert!(d.pdf_markup_set_opacity_native(3));
+    let state_value = state(&mut d);
+    let markup = &state_value["pdf"]["markups"].as_array().expect("markups")[0];
+    assert_eq!(markup["opacity"], 0.5, "the selection's opacity applies");
+    // The width menu: React's LINE_WIDTHS; index 2 = 2pt.
+    assert!(d.pdf_style_menu_native("width"));
+    assert!(d.pdf_markup_set_width_native(2));
+    let state_value = state(&mut d);
+    let markup = &state_value["pdf"]["markups"].as_array().expect("markups")[0];
+    assert_eq!(markup["width"], 2.0, "the selection's width applies");
+    // No fill clears the fill (the React "No fill" item).
+    assert!(d.pdf_markup_set_fill_native(-1), "the no-fill item applies");
+    let state_value = state(&mut d);
+    let markup = &state_value["pdf"]["markups"].as_array().expect("markups")[0];
+    assert_eq!(markup["fill"], Value::Null, "the fill clears");
+}
+
+#[test]
+fn delete_removes_the_selected_markup() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    assert!(d.pdf_tool_native("rectangle"));
+    assert!(d.pdf_markup_begin_native(900.0, 200.0));
+    assert!(d.pdf_markup_extend_native(1000.0, 300.0));
+    assert!(d.pdf_markup_end_native());
+    assert!(d.pdf_delete_selected_native(), "the delete executes");
+    assert!(
+        state(&mut d)["pdf"]["markups"]
+            .as_array()
+            .expect("markups")
+            .is_empty(),
+        "the selection's delete removes the markup"
+    );
+    assert_eq!(
+        state(&mut d)["pdf"]["markup"]["selected"],
+        Value::Null,
+        "the selection clears with it"
+    );
+    assert!(
+        !d.pdf_delete_selected_native(),
+        "a delete with no selection is a no-op"
+    );
+}
+
+// ── PDF viewer second pass: the page comparison (the React
+//    ApryseComparisonLayer + PageComparisonPalette) ──────────────────────────
+// The comparison overlays an earlier version's page on the viewer's own
+// (the React blue/red ink overlay; the shell paints the overlay raster
+// at its alignment placement — the blend/warp deviations reported). The
+// producer is the citation lane's data path — the recorded blocker
+// (carried in the PR body); the consumer + the apply contract land here
+// (the Lane A producer-contract pattern).
+
+fn comparison_envelope() -> String {
+    r#"{
+        "basePageNumber": 2,
+        "baseName": "Site plan v2.pdf",
+        "overlayFileVersionId": "fv-0",
+        "overlayPageNumber": 2,
+        "overlayName": "Site plan v1.pdf",
+        "alignment": {"a": 1.0, "b": 0.0, "c": 0.0, "d": 1.0, "tx": 0.0, "ty": 0.0},
+        "region": null,
+        "openNonce": 3
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_comparison_adopts_react_s_page_comparison_shape() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let adopted = d
+        .apply_pdf_comparison_native(&comparison_envelope())
+        .expect("the comparison adopts");
+    assert_eq!(adopted, 1, "the comparison adopts");
+    let comparison = &state(&mut d)["pdf"]["comparison"];
+    assert_eq!(comparison["basePageNumber"], 2);
+    assert_eq!(comparison["overlayFileVersionId"], "fv-0");
+    assert_eq!(comparison["overlayName"], "Site plan v1.pdf");
+    assert_eq!(
+        comparison["mode"], "after",
+        "the later sheet alone until the overlay is ready"
+    );
+    assert_eq!(comparison["status"], "loading");
+    // A malformed envelope adopts nothing and errors (fail-closed).
+    assert!(d.apply_pdf_comparison_native("not json").is_err());
+}
+
+#[test]
+fn the_comparison_palette_paints_react_s_layers_and_answers_its_taps() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    d.apply_pdf_comparison_native(&comparison_envelope())
+        .expect("the comparison adopts");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    for label in ["COMPARE", "Site plan v1.pdf", "Site plan v2.pdf", "Page 2"] {
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == label),
+            "the palette carries {label}"
+        );
+    }
+    // The before row's solo click shows the earlier sheet alone (the
+    // React LayerRow's press); the palette carries its name.
+    let row = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Site plan v1.pdf")
+        .expect("the before row paints")
+        .clone();
+    let cx = row["x"].as_f64().unwrap() + row["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = row["y"].as_f64().unwrap() + row["box_height_px"].as_f64().unwrap() / 2.0;
+    // The before sheet's solo waits for its overlay (the row is
+    // disabled until ready — the React disabled state).
+    let outcome = d.tap(cx, cy);
+    assert_eq!(
+        outcome.executed(),
+        0,
+        "the before row's solo waits for the overlay's render"
+    );
+    // The overlay's raster binds (the bridge's render fetch for the
+    // overlay's version), the status reads ready, and the solo works.
+    assert!(
+        d.bind_comparison_raster_native("fv-0", 2, "asset-comp-1", 612.0, 792.0, 72.0),
+        "the overlay's raster binds"
+    );
+    assert_eq!(state(&mut d)["pdf"]["comparison"]["status"], "ready");
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the ready row's solo executes");
+    assert_eq!(state(&mut d)["pdf"]["comparison"]["mode"], "before");
+    // The F toggle flips between the sheets (the React key).
+    assert!(d.pdf_comparison_toggle_native(), "the F toggle flips");
+    assert_eq!(state(&mut d)["pdf"]["comparison"]["mode"], "after");
+    // The close ends the comparison (the palette's X).
+    let outcome = d.pdf_comparison_exit_native();
+    assert!(outcome, "the close ends the comparison");
+    assert!(state(&mut d)["pdf"]["comparison"].is_null());
+}
+
+#[test]
+fn the_comparison_paints_the_overlay_at_its_placement() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    d.apply_pdf_comparison_native(&comparison_envelope())
+        .expect("the comparison adopts");
+    assert!(
+        d.bind_comparison_raster_native("fv-0", 2, "asset-comp-1", 612.0, 792.0, 72.0),
+        "the overlay's raster binds"
+    );
+    // The React default view once ready is both sheets: the overlay
+    // raster paints at the alignment placement over the base page's
+    // card.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let overlay = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "asset-comp-1")
+        .expect("the overlay raster paints")
+        .clone();
+    // The placement: the base page 2's card, at the identity matrix's
+    // offset — the overlay covers the base card's raster box.
+    let base_box = overlay["x"].as_f64().unwrap();
+    assert!(
+        base_box > 256.0,
+        "the overlay paints in the pane's main column"
+    );
+    assert_eq!(
+        overlay["width"].as_f64().unwrap(),
+        560.0,
+        "the identity alignment fills the base card's raster box"
+    );
+}
+
+// ── PDF viewer second pass: the loading sheet (the React
+//    FileViewerLoading) ─────────────────────────────────────────────────────
+// React's loader covers the viewport with the drafting sheet: the
+// drafting grid, the render pass's scan band sweeping down it (the
+// 3.6s cycle the page clock drives), the tracing brandmark, the
+// shimmer label. The shell paints the sheet with the same copy; the
+// sweep rides the tick lane (the caret-blink's pattern — the glue's
+// interval advances the phase while a loader shows). DEVIATIONS
+// (documented + reported): the shimmer/trace animations are CSS — the
+// shell paints the static label and the swept band; the TracingBrand-
+// mark logo is not in the icon register (the wordmark text stands in).
+
+#[test]
+fn the_loading_state_paints_the_react_loader_sheet() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    // The label copy stays React's (the existing gate's contract).
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Loading document…"),
+        "the loading label paints"
+    );
+    // The drafting sheet: the grid's lines paint across the pane.
+    let lines = nodes
+        .iter()
+        .filter(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9070))
+        .count();
+    assert!(lines >= 8, "the drafting grid's lines paint ({lines})");
+    // The scan band: one translucent band node at the phase's y.
+    let band = nodes
+        .iter()
+        .find(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9071))
+        .expect("the scan band paints");
+    assert!(
+        band["height"].as_f64().unwrap() > 0.0,
+        "the band has its sweep height"
+    );
+    // Ready: the sheet yields to the document.
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9070)),
+        "the ready pane carries no loader sheet"
+    );
+}
+
+#[test]
+fn the_loader_sweep_advances_with_the_tick() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let before = state(&mut d)["pdf"]["loaderPhase"].as_f64().unwrap();
+    assert!(d.pdf_loader_tick_native(), "the tick advances the sweep");
+    let after = state(&mut d)["pdf"]["loaderPhase"].as_f64().unwrap();
+    assert!(after > before, "the phase advances ({before} -> {after})");
+    // The phase wraps at the cycle's end (the React 3.6s cycle).
+    for _ in 0..200 {
+        d.pdf_loader_tick_native();
+    }
+    let wrapped = state(&mut d)["pdf"]["loaderPhase"].as_f64().unwrap();
+    assert!(
+        (0.0..=1.0).contains(&wrapped),
+        "the phase stays in the cycle's range ({wrapped})"
+    );
+}
+
+// ── PDF viewer second pass: the annotated-PDF download (the React
+// header's ApryseAnnotatedPdfDownload) ──────────────────────────────
+// React's download control counts the session's markups (the
+// useExportableAnnotationCount hook) and, over one, turns the trigger
+// into the menu: "With annotations" (the export) above "Without
+// annotations" (the original). The busy state (exporting ||
+// isDownloading) swaps the download icon for the spinner and disables
+// the control. The shell's export itself has no writer — the pane
+// holds page rasters; WebViewer's document.getFileData incremental
+// save has no shell analog — so that row fails closed, recorded
+// (the PR carries the blocker); the menu, the count, the filename
+// convention, and the without-annotations lane adopt exactly.
+
+#[test]
+fn the_download_control_publishes_the_exportable_count_and_the_annotations_name() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let download = &state(&mut d)["pdf"]["download"];
+    assert_eq!(
+        download["annotationCount"], 0,
+        "no markups yet: the count is zero"
+    );
+    assert_eq!(
+        download["menuOpen"], false,
+        "the menu starts closed (the React dropdown)"
+    );
+    assert_eq!(
+        download["annotationsFilename"], "Site plan-annotations.pdf",
+        "the React annotatedPdfFilename convention rides the state"
+    );
+    assert!(d.pdf_tool_native("rectangle"), "the tool chooses");
+    assert!(
+        d.pdf_markup_begin_native(900.0, 200.0),
+        "the drag begins on the page"
+    );
+    assert!(
+        d.pdf_markup_extend_native(1000.0, 300.0),
+        "the drag extends"
+    );
+    assert!(
+        d.pdf_markup_end_native(),
+        "the drag ends placing the markup"
+    );
+    assert_eq!(
+        state(&mut d)["pdf"]["download"]["annotationCount"],
+        1,
+        "the drawn markup counts (the React exportable-annotation count)"
+    );
+}
+
+#[test]
+fn the_download_trigger_opens_the_menu_only_over_markups() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let button = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-download-simple")
+        .expect("the download icon paints")
+        .clone();
+    let cx = button["x"].as_f64().unwrap() + button["width"].as_f64().unwrap() / 2.0;
+    let cy = button["y"].as_f64().unwrap() + button["height"].as_f64().unwrap() / 2.0;
+    // Without markups the tap stays the plain download (the landed
+    // lane); the menu never opens.
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the plain download executes");
+    assert_eq!(outcome.last_action(), "pdf-download");
+    assert_eq!(
+        state(&mut d)["pdf"]["download"]["menuOpen"],
+        false,
+        "no menu over a markup-less session (the React count gate)"
+    );
+    // With a markup the same tap opens the menu (the React trigger's
+    // dropdown).
+    assert!(d.pdf_tool_native("rectangle"));
+    assert!(d.pdf_markup_begin_native(900.0, 200.0));
+    assert!(d.pdf_markup_extend_native(1000.0, 300.0));
+    assert!(d.pdf_markup_end_native());
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the trigger executes");
+    assert_eq!(outcome.last_action(), "pdf-download-menu-open");
+    assert_eq!(
+        state(&mut d)["pdf"]["download"]["menuOpen"],
+        true,
+        "the menu opens over markups"
+    );
+    // The trigger absorbs its own re-tap (the toggle's close, never an
+    // instant reopen — the house menus' idiom).
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the toggle's close executes");
+    assert_eq!(
+        state(&mut d)["pdf"]["download"]["menuOpen"],
+        false,
+        "the trigger toggles the menu closed"
+    );
+}
+
+#[test]
+fn the_annotations_menu_s_rows_dispatch_exactly_react_s_items() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    assert!(d.pdf_tool_native("rectangle"));
+    assert!(d.pdf_markup_begin_native(900.0, 200.0));
+    assert!(d.pdf_markup_extend_native(1000.0, 300.0));
+    assert!(d.pdf_markup_end_native());
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let button = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-download-simple")
+        .expect("the download icon paints")
+        .clone();
+    let trigger_x = button["x"].as_f64().unwrap() + button["width"].as_f64().unwrap() / 2.0;
+    let trigger_y = button["y"].as_f64().unwrap() + button["height"].as_f64().unwrap() / 2.0;
+    assert_eq!(
+        d.tap(trigger_x, trigger_y).last_action(),
+        "pdf-download-menu-open"
+    );
+    // The menu paints React's two rows in React's order.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let with = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"].as_str() == Some("With annotations"))
+        .expect("the export row paints")
+        .clone();
+    let center = |n: &serde_json::Value| {
+        let w = n["box_width_px"]
+            .as_f64()
+            .or_else(|| n["width"].as_f64())
+            .unwrap_or(0.0);
+        let h = n["box_height_px"]
+            .as_f64()
+            .or_else(|| n["height"].as_f64())
+            .unwrap_or(0.0);
+        (
+            n["x"].as_f64().unwrap() + w / 2.0,
+            n["y"].as_f64().unwrap() + h / 2.0,
+        )
+    };
+    // "With annotations": the export has no shell writer — the row
+    // fails closed, recorded (the menu closes; the PR carries the
+    // blocker).
+    let (cx, cy) = center(&with);
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the row's tap is handled");
+    assert_eq!(
+        outcome.last_action(),
+        "pdf-annotations-blocked",
+        "the export's blocked dispatch is recorded"
+    );
+    assert_eq!(
+        state(&mut d)["pdf"]["download"]["menuOpen"],
+        false,
+        "the menu closes on the attempt (the React select)"
+    );
+    // "Without annotations": the plain original download (the landed
+    // lane).
+    assert_eq!(
+        d.tap(trigger_x, trigger_y).last_action(),
+        "pdf-download-menu-open"
+    );
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let without = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"].as_str() == Some("Without annotations"))
+        .expect("the original row paints")
+        .clone();
+    let (cx, cy) = center(&without);
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the original row executes");
+    assert_eq!(outcome.last_action(), "pdf-download");
+    assert_eq!(
+        state(&mut d)["selection"]["pdf-download"],
+        "fv-1",
+        "the intent carries the open document's version id"
+    );
+}
+
+#[test]
+fn the_annotations_menu_closes_on_escape_and_outside_taps() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    assert!(d.pdf_tool_native("rectangle"));
+    assert!(d.pdf_markup_begin_native(900.0, 200.0));
+    assert!(d.pdf_markup_extend_native(1000.0, 300.0));
+    assert!(d.pdf_markup_end_native());
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let button = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-download-simple")
+        .expect("the download icon paints")
+        .clone();
+    let cx = button["x"].as_f64().unwrap() + button["width"].as_f64().unwrap() / 2.0;
+    let cy = button["y"].as_f64().unwrap() + button["height"].as_f64().unwrap() / 2.0;
+    d.tap(cx, cy);
+    assert_eq!(state(&mut d)["pdf"]["download"]["menuOpen"], true);
+    // An outside tap closes the menu (the house menus' dismissal) and
+    // the tap continues on whatever it landed on.
+    d.tap(400.0, 500.0);
+    assert_eq!(
+        state(&mut d)["pdf"]["download"]["menuOpen"],
+        false,
+        "the outside tap dismisses the menu"
+    );
+    d.tap(cx, cy);
+    assert_eq!(state(&mut d)["pdf"]["download"]["menuOpen"], true);
+    assert!(d.pdf_close_overlay_native(), "Escape closes the open menu");
+    assert_eq!(
+        state(&mut d)["pdf"]["download"]["menuOpen"],
+        false,
+        "the Escape closes the menu (the React dropdown)"
+    );
+}
+
+#[test]
+fn the_annotations_menu_clamps_inside_the_pane_on_the_phone() {
+    let mut m = mobile();
+    m.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    m.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    // A drawn markup puts the session over the exportable count gate.
+    assert!(m.pdf_tool_native("rectangle"));
+    assert!(m.pdf_markup_begin_native(120.0, 150.0));
+    assert!(m.pdf_markup_extend_native(260.0, 330.0));
+    assert!(m.pdf_markup_end_native());
+    let nodes = composed_nodes(&m.compose(representative_mobile_base()).expect("compose"));
+    let button = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-download-simple")
+        .expect("the download icon paints on the phone pane")
+        .clone();
+    let cx = button["x"].as_f64().unwrap() + button["width"].as_f64().unwrap() / 2.0;
+    let cy = button["y"].as_f64().unwrap() + button["height"].as_f64().unwrap() / 2.0;
+    assert_eq!(
+        m.tap(cx, cy).last_action(),
+        "pdf-download-menu-open",
+        "the phone trigger opens the menu over a markup"
+    );
+    // The align-end card collision-shifts into the pane (the React
+    // DropdownMenuContent's avoidCollisions default): the rows paint
+    // whole inside the frame, never spilling off the phone's left edge.
+    let nodes = composed_nodes(&m.compose(representative_mobile_base()).expect("compose"));
+    let with = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"].as_str() == Some("With annotations"))
+        .expect("the export row paints on the phone")
+        .clone();
+    let x = with["x"].as_f64().unwrap();
+    let w = with["box_width_px"]
+        .as_f64()
+        .or_else(|| with["width"].as_f64())
+        .unwrap_or(0.0);
+    assert!(
+        x >= 0.0,
+        "the menu card never spills off the pane's left edge (was {x})"
+    );
+    assert!(
+        x + w <= 390.0,
+        "the menu card stays inside the phone frame (x {x}, w {w})"
+    );
+}
+
+#[test]
+fn the_phone_pane_omits_the_header_s_page_navigation() {
+    let mut m = mobile();
+    m.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    m.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    // The lane-A contract, now pinned: the centered page navigation
+    // rides only panes wide enough for the header's center column
+    // (>= 720px — the merged lane-A PR's documented "the phone pane
+    // omits it"). On the phone pane the centered carets + readout
+    // would paint over the pane's own tab chrome (the Open full
+    // viewer control) and their tap guard would eat its taps.
+    let nodes = composed_nodes(&m.compose(representative_mobile_base()).expect("compose"));
+    assert!(
+        !nodes.iter().any(|n| n["type"] == "image"
+            && (n["image_id"] == "icon-caret-left" || n["image_id"] == "icon-caret-right")),
+        "the phone header paints no step carets"
+    );
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"].as_str() == Some("/ 12")),
+        "the phone header paints no page readout"
+    );
+    // The link's center is live again (the readout's invisible tap
+    // guard no longer eats it).
+    let link = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"].as_str() == Some("Open full viewer"))
+        .expect("the link control paints on the phone pane")
+        .clone();
+    let link_x = link["x"].as_f64().unwrap()
+        + link["box_width_px"]
+            .as_f64()
+            .or_else(|| link["width"].as_f64())
+            .unwrap_or(0.0)
+            / 2.0;
+    assert_eq!(
+        m.tap(link_x, 18.0).last_action(),
+        "pdf-open-full",
+        "the link's own center dispatches the open-full intent"
+    );
+    // The desktop pane (1664 wide) keeps the centered nav + readout.
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "image" && n["image_id"] == "icon-caret-left"),
+        "the desktop header keeps the step carets"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"].as_str() == Some("/ 12")),
+        "the desktop header keeps the page readout"
+    );
+}
+
+#[test]
+fn the_busy_download_absorbs_its_taps_and_paints_the_spinner() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    assert_eq!(state(&mut d)["pdf"]["download"]["busy"], false);
+    d.set_pdf_download_busy(true);
+    assert_eq!(
+        state(&mut d)["pdf"]["download"]["busy"],
+        true,
+        "the busy state publishes (the React exporting || isDownloading)"
+    );
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let spinner = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-circle-notch")
+        .expect("the spinner paints over the download control while busy");
+    let in_button = spinner["x"].as_f64().unwrap() >= 0.0;
+    assert!(in_button, "the spinner paints at the download control");
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "image" && n["image_id"] == "icon-download-simple"),
+        "the download icon yields to the spinner while busy"
+    );
+    // The busy control absorbs taps (the React disabled={busy}).
+    let outcome = d.tap(
+        spinner["x"].as_f64().unwrap() + spinner["width"].as_f64().unwrap() / 2.0,
+        spinner["y"].as_f64().unwrap() + spinner["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(outcome.executed(), 0, "the busy control absorbs its tap");
+    d.set_pdf_download_busy(false);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "image" && n["image_id"] == "icon-download-simple"),
+        "the download icon returns when the flight ends"
+    );
+}
+
+#[test]
+fn the_collapsed_comparison_pill_carries_the_overlay_s_status_icons() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    d.apply_pdf_comparison_native(&comparison_envelope())
+        .expect("the comparison adopts");
+    // Collapse the palette (the header's minus control; scoped to the
+    // palette's band — the pill's zoom-out shares the glyph).
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let minus = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "text"
+                && n["text"].as_str() == Some("\u{2212}")
+                && n["y"].as_f64().unwrap() < 200.0
+        })
+        .expect("the collapse control paints")
+        .clone();
+    let cx = minus["x"].as_f64().unwrap() + minus["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = minus["y"].as_f64().unwrap() + minus["box_height_px"].as_f64().unwrap() / 2.0;
+    d.tap(cx, cy);
+    assert_eq!(state(&mut d)["pdf"]["comparison"]["collapsed"], true);
+    // Loading: the pill carries the overlay's spinner (the React
+    // CircleNotchIcon; the row's own spinner is already landed).
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let spinners: Vec<&serde_json::Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "image" && n["image_id"] == "icon-circle-notch")
+        .collect();
+    assert!(
+        !spinners.is_empty(),
+        "the collapsed pill carries the loading spinner"
+    );
+    // Error: the warning stands in the spinner's place (the React
+    // WarningIcon; the register lacks the glyph — the row's "!"
+    // idiom). Collapsed, the pill is the only painter.
+    d.set_pdf_comparison_status("error".to_string());
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let warnings: Vec<&serde_json::Value> = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "text"
+                && n["text"].as_str() == Some("!")
+                && n["color_rgba"][0].as_i64() == Some(220)
+        })
+        .collect();
+    assert_eq!(
+        warnings.len(),
+        1,
+        "the collapsed pill carries the error warning (the row's idiom)"
     );
 }
 

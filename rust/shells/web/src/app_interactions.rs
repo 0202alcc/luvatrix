@@ -905,6 +905,9 @@ struct PdfRaster {
 enum PdfEditField {
     Page,
     Zoom,
+    /// A placed note/text/callout's comment (the React popup's input;
+    /// the value is the markup's id).
+    Markup(u64),
 }
 
 #[derive(Clone)]
@@ -912,6 +915,205 @@ struct PdfEdit {
     field: PdfEditField,
     from: String,
     draft: String,
+}
+
+/// A control's centered Phosphor icon as an image node (the icon-asset
+/// lane's convention: the 16px box; an unregistered asset drops from the
+/// wire and the surface stays alive).
+fn icon_node(id: &str, rect: (f64, f64, f64, f64), z: i64) -> SceneNode {
+    let (rx, ry, rw, rh) = rect;
+    SceneNode::Image {
+        image_id: id.to_string(),
+        x: rx + (rw - 16.0) / 2.0,
+        y: ry + (rh - 16.0) / 2.0,
+        width: 16.0,
+        height: 16.0,
+        z_index: z,
+    }
+}
+
+/// The style bar's geometry: the bar rect, then each trigger's
+/// `(field, rect)` in paint order.
+type PdfStyleBarLayout = ((f64, f64, f64, f64), Vec<(String, (f64, f64, f64, f64))>);
+/// The style bar's trigger list alone.
+type PdfStyleBarTriggers = Vec<(String, (f64, f64, f64, f64))>;
+/// The comparison palette's geometry: the box, its tap targets
+/// `(name, rect)`, and the collapsed pill's expand target.
+type PdfPaletteHits = Vec<(&'static str, (f64, f64, f64, f64))>;
+type PdfPaletteGeometry = (
+    (f64, f64, f64, f64),
+    PdfPaletteHits,
+    Option<((f64, f64, f64, f64), (f64, f64, f64, f64))>,
+);
+
+/// One menu row's paint/hit geometry: the row, its full-row rect, and
+/// the pin zone's rect (`None` for the separators and the shortcuts
+/// row).
+type PdfMenuRowRects = Vec<(
+    PdfMenuRow,
+    (f64, f64, f64, f64),
+    Option<(f64, f64, f64, f64)>,
+)>;
+
+/// React's `MARKUP_COLORS` (the markup palette, 5-column grid order).
+const PDF_MARKUP_COLORS: &[(&str, (u8, u8, u8))] = &[
+    ("Red", (255, 0, 0)),
+    ("Orange", (255, 128, 0)),
+    ("Yellow", (255, 255, 0)),
+    ("Green", (0, 176, 80)),
+    ("Cyan", (0, 176, 240)),
+    ("Blue", (0, 0, 255)),
+    ("Magenta", (255, 0, 255)),
+    ("Black", (0, 0, 0)),
+    ("Gray", (128, 128, 128)),
+    ("White", (255, 255, 255)),
+];
+/// React's `OPACITIES`, `LINE_WIDTHS`, and `FONT_SIZES` (the value
+/// menus' option lists).
+const PDF_OPACITIES: &[f64] = &[1.0, 0.8, 0.6, 0.5, 0.4, 0.2];
+const PDF_LINE_WIDTHS: &[f64] = &[0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0];
+const PDF_FONT_SIZES: &[f64] = &[8.0, 9.0, 10.0, 12.0, 14.0, 18.0, 24.0, 36.0];
+
+/// The style bar's fields per markup kind (the React `styleFields`
+/// sets, mechanical): fill for the filled shapes, the text color for
+/// the freetype tools, dash for the dashable shapes (a cloud's border
+/// is its Style — no dash), width for everything outside the UNSIZED
+/// set.
+fn pdf_style_fields(tool: &str) -> (&'static str, bool, bool, bool, bool) {
+    let filled = matches!(
+        tool,
+        "rectangle" | "ellipse" | "polygon" | "text" | "callout"
+    );
+    let text = matches!(tool, "text" | "callout");
+    let cloudy = matches!(tool, "cloud" | "cloudy-area");
+    let dashable = matches!(
+        tool,
+        "rectangle"
+            | "ellipse"
+            | "polygon"
+            | "polyline"
+            | "line"
+            | "distance"
+            | "perimeter"
+            | "area"
+            | "rectangle-area"
+    ) && !cloudy;
+    let not_sized = matches!(
+        tool,
+        "text" | "callout" | "highlight" | "underline" | "strikeout" | "squiggly"
+    );
+    ("stroke", filled, text, dashable, !not_sized)
+}
+
+/// The shortcuts dialog's rows: (label, hotkeys) per row, a section per
+/// group.
+type PdfShortcutSections = Vec<(&'static str, Vec<(String, Vec<String>)>)>;
+
+/// The failed state's Retry hit-test: the same rect the paint emits (the
+/// failure card's centered Retry button).
+fn pdf_failed_retry(x: f64, y: f64, layout: &PdfLayout) -> bool {
+    let (fx, fy, fw_, fh_) = layout.first_card_frame(layout.panel);
+    let bx = fx + (fw_ - 120.0) / 2.0;
+    let by = fy + fh_ / 2.0 + 6.0;
+    x >= bx && x <= bx + 120.0 && y >= by && y <= by + 32.0
+}
+
+/// The pill's rounded-full button backdrop (the React ghost's pressed
+/// look: the active wash at its ~10% class alpha; transparent at rest).
+fn pill_button_wash(rect: (f64, f64, f64, f64), pressed: bool, z: i64) -> SceneNode {
+    let (x, y, w, h) = rect;
+    SceneNode::Circle {
+        cx: x + w / 2.0,
+        cy: y + h / 2.0,
+        radius: w / 2.0,
+        fill_rgba: if pressed {
+            COLOR_ROW_FILL
+        } else {
+            Rgba::TRANSPARENT
+        },
+        stroke_rgba: Rgba::TRANSPARENT,
+        stroke_width: 0.0,
+        stroke_align: StrokeAlign::Inside,
+        z_index: z,
+    }
+}
+
+/// React's `hotkeyLabel`: the shortcuts key reads `?`, escape reads
+/// `Esc`, and every other `+`-part capitalizes (`Shift+Alt+L`).
+fn hotkey_label(hotkey: &str) -> String {
+    if hotkey == "shift+/" {
+        return "?".to_string();
+    }
+    hotkey
+        .split('+')
+        .map(|part| {
+            if part == "escape" {
+                "Esc".to_string()
+            } else {
+                let mut chars = part.chars();
+                match chars.next() {
+                    Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                    None => String::new(),
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+/// One More-menu row in paint order (the React dropdown's structure).
+#[derive(Clone, Copy, PartialEq)]
+enum PdfMenuRow {
+    Tool(&'static str),
+    Separator,
+    Shortcuts,
+}
+
+/// The shortcuts dialog's sections (the React `SHORTCUT_SECTIONS`): the
+/// Navigate rows, the Markup tools' hotkey rows + the autosize command,
+/// and the Measure rows. A tool without a hotkey carries no row (the
+/// React flatMap).
+fn pdf_shortcut_sections() -> PdfShortcutSections {
+    let measure: [&str; 6] = [
+        "distance",
+        "perimeter",
+        "area",
+        "rectangle-area",
+        "cloudy-area",
+        "count",
+    ];
+    let navigate = vec![
+        (
+            "Select".to_string(),
+            vec!["v".to_string(), "escape".to_string()],
+        ),
+        ("Pan".to_string(), vec!["shift+v".to_string()]),
+        (
+            "Keyboard shortcuts".to_string(),
+            vec!["shift+/".to_string()],
+        ),
+    ];
+    let mut markup: Vec<(String, Vec<String>)> = PDF_MARKUP_TOOLS
+        .iter()
+        .filter(|tool| !measure.iter().any(|m| *m == **tool))
+        .filter_map(|tool| {
+            pdf_tool_hotkey(tool)
+                .map(|hotkey| (pdf_tool_label(tool).to_string(), vec![hotkey.to_string()]))
+        })
+        .collect();
+    markup.push(("Autosize text box".to_string(), vec!["alt+z".to_string()]));
+    let measure_rows: Vec<(String, Vec<String>)> = measure
+        .iter()
+        .filter_map(|tool| {
+            pdf_tool_hotkey(tool)
+                .map(|hotkey| (pdf_tool_label(tool).to_string(), vec![hotkey.to_string()]))
+        })
+        .collect();
+    vec![
+        ("Navigate", navigate),
+        ("Markup", markup),
+        ("Measure", measure_rows),
+    ]
 }
 
 /// React's `parseInt(text, 10)`: an optional sign, then leading digits —
@@ -976,6 +1178,140 @@ fn parse_float_react(text: &str) -> Option<f64> {
     digits.parse::<f64>().ok().map(|value| sign * value)
 }
 
+/// One markup the user drew (the React/Apryse annotation analog, the
+/// local session): the geometry in page-relative normalized coordinates
+/// (0..1 of the page's raster box — it scrolls and zooms with the page,
+/// the WebViewer annotation model), the style, and the text tools'
+/// contents.
+#[derive(Clone)]
+struct PdfMarkup {
+    id: u64,
+    tool: String,
+    /// 1-based page.
+    page: u64,
+    /// The bbox in normalized page coordinates.
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    /// The stroke tools' vertices (normalized).
+    points: Vec<(f64, f64)>,
+    stroke: (u8, u8, u8),
+    fill: Option<(u8, u8, u8)>,
+    opacity: f64,
+    /// The stroke's width in page points.
+    width: f64,
+    dashed: bool,
+    font_size: Option<f64>,
+    contents: String,
+}
+
+/// The in-flight draw (the pointer's drag state machine's wasm side):
+/// the tool, the page, and the normalized points captured so far.
+struct PdfMarkupDraw {
+    tool: String,
+    page: u64,
+    origin: (f64, f64),
+    last: (f64, f64),
+    points: Vec<(f64, f64)>,
+}
+
+/// A new markup's style defaults (Apryse's tool defaults, best-effort —
+/// React's defaults live in WebViewer's tools; the palette colors are
+/// React's MARKUP_COLORS): shapes stroke Red at 1pt, the highlight
+/// family fills Yellow at 0.5, the note carries Yellow's sticky, the
+/// text tools write Black at 12pt.
+/// A new markup's style defaults: (stroke, fill, opacity, width, font
+/// size).
+type PdfMarkupDefaults = (
+    Option<(u8, u8, u8)>,
+    Option<(u8, u8, u8)>,
+    f64,
+    f64,
+    Option<f64>,
+);
+
+fn pdf_markup_defaults(tool: &str) -> PdfMarkupDefaults {
+    let red = (255u8, 0u8, 0u8);
+    let yellow = (255u8, 255u8, 0u8);
+    let black = (0u8, 0u8, 0u8);
+    match tool {
+        "highlight" => (None, Some(yellow), 0.5, 1.0, None),
+        "freehand-highlight" => (Some(yellow), None, 0.5, 8.0, None),
+        "note" => (None, Some(yellow), 1.0, 1.0, None),
+        "text" | "callout" => (Some(black), None, 1.0, 1.0, Some(12.0)),
+        _ => (Some(red), None, 1.0, 1.0, None),
+    }
+}
+
+/// The pane's page comparison (the React `PageComparison`): an earlier
+/// version's page overlaid on the viewer's own. The palette's view
+/// (mode + area) and the overlay's render status ride with it.
+#[derive(Clone)]
+struct PdfComparison {
+    base_page: u64,
+    base_name: String,
+    overlay_file_version_id: String,
+    overlay_page: u64,
+    overlay_name: String,
+    /// The React PageDiff alignment's matrix terms.
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+    tx: f64,
+    ty: f64,
+    /// The cited change on the base page, normalized; None for a
+    /// whole-sheet citation.
+    region: Option<(f64, f64, f64, f64)>,
+    open_nonce: Option<u64>,
+    /// The palette's mode (the React view's mode: both/before/after).
+    mode: String,
+    /// The overlay's render status (loading/ready/error).
+    status: String,
+    /// The overlay page's bound raster (the render fetch's product).
+    raster: Option<PdfRaster>,
+    collapsed: bool,
+    /// The palette's compared area (cited/sheet) while both sheets show.
+    area: String,
+}
+
+#[derive(Clone, PartialEq)]
+enum PdfComparisonMode {
+    Both,
+    Before,
+    After,
+}
+
+impl PdfComparisonMode {
+    fn as_str(&self) -> &'static str {
+        match self {
+            PdfComparisonMode::Both => "both",
+            PdfComparisonMode::Before => "before",
+            PdfComparisonMode::After => "after",
+        }
+    }
+    fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "both" => Some(PdfComparisonMode::Both),
+            "before" => Some(PdfComparisonMode::Before),
+            "after" => Some(PdfComparisonMode::After),
+            _ => None,
+        }
+    }
+}
+
+/// The comparison palette's layer-row semantics (the React helpers):
+/// which sheets show, the solo/eye toggles' results.
+fn pdf_comparison_shown_sheet(mode: &PdfComparisonMode, sheet: &str) -> bool {
+    let other = if sheet == "before" {
+        PdfComparisonMode::After
+    } else {
+        PdfComparisonMode::Before
+    };
+    *mode != other
+}
+
 /// PDF viewer phase 3 (Lane A): the open PDF document — the file the
 /// Drive surface named (fileId), the version the render route keys on
 /// (fileVersionId), the page count the viewer paginates over, and the
@@ -994,6 +1330,10 @@ struct PdfDocument {
     view: Option<String>,
     open: bool,
     pages: Vec<RenderedPage>,
+    /// The pane's pipeline state (the React ViewerStatus analog): the
+    /// bridge reports loading/ready/failed through its own fetch phases;
+    /// a fresh document starts loading.
+    load_state: String,
 }
 
 // ── PDF viewer phase 3 (Lane A): the pages panel ────────────────────────────
@@ -1051,6 +1391,9 @@ const PDF_PILL_H: f64 = 36.0;
 const PDF_PILL_BOTTOM: f64 = 12.0;
 const PDF_PILL_PAD: f64 = 4.0;
 const PDF_PILL_GAP: f64 = 2.0;
+/// The room the pill leaves between itself and each side of the viewer
+/// (the React PILL_MARGIN — the fit computation's bound).
+const PDF_PILL_MARGIN: f64 = 12.0;
 const PDF_ZOOM_BTN: f64 = 28.0;
 const PDF_ZOOM_READOUT_W: f64 = 40.0;
 /// The presets dropdown's caret-up trigger (the React size-5 ghost,
@@ -1071,6 +1414,34 @@ const PDF_ZOOM_MENU_OPTIONS: &[&str] = &[
 ];
 const PDF_MENU_ROW_H: f64 = 29.0;
 const PDF_MENU_W: f64 = 128.0;
+
+// ── the thumbnails rail (the React ThumbnailsToggle + Resizer) ───────────────
+/// The rail's default width, and its resize clamp. React's rail is
+/// WebViewer's own (draggable via ApryseThumbnailsResizer); its default
+/// width is not readable from the components' code, so the shell's
+/// default is a sensible 96px — labeled as unverifiable-from-code in
+/// the PR body.
+const PDF_THUMBS_W: f64 = 96.0;
+const PDF_THUMBS_MIN: f64 = 64.0;
+const PDF_THUMBS_MAX: f64 = 240.0;
+const PDF_THUMBS_PAD: f64 = 8.0;
+const PDF_THUMBS_TOGGLE_LABEL: &str = "▤";
+const PDF_THUMBS_TOGGLE_SIZE: f64 = 28.0;
+/// The rail's z band (above the page cards, below the nav/pill).
+const PDF_THUMBS_RAIL_Z: i64 = 9020;
+const PDF_THUMBS_MINI_Z: i64 = 9022;
+const PDF_THUMBS_DIVIDER_Z: i64 = 9024;
+/// The markups' z band: over each page's raster (Z_OVERLAY+4) and its
+/// placeholder, under the pill.
+const PDF_MARKUP_Z: i64 = 9030;
+/// The comparison's z band: over the rasters, under the markups (the
+/// React layer sits between the page canvas and the annotation
+/// canvases).
+const PDF_COMPARISON_Z: i64 = 9028;
+const PDF_COMPARISON_PALETTE_Z: i64 = 9060;
+/// The loading sheet's z band (the React loader covers the viewport at
+/// z-50): the grid's lines, then the swept band above them.
+const PDF_LOADER_Z: i64 = 9070;
 /// Letter page aspect (width / height) until a page's own raster binds —
 /// the placeholder card keeps a page's shape.
 const PDF_PAGE_ASPECT: f64 = 612.0 / 792.0;
@@ -1079,7 +1450,204 @@ const PDF_LINK_W: f64 = 170.0;
 const PDF_CLOSE_W: f64 = 88.0;
 const PDF_BUTTON_H: f64 = 32.0;
 const PDF_OPEN_VIEWER_LABEL: &str = "Open full viewer";
-const PDF_CLOSE_LABEL: &str = "Close";
+
+// ── the markup tools (the React pill's leading cluster) ─────────────────────
+/// The pill's separator (the React `Separator` vertical: 1px wide, 16px
+/// tall, `mx-0.5`), vertically centered in the control row.
+const PDF_PILL_SEP_W: f64 = 1.0;
+const PDF_PILL_SEP_H: f64 = 16.0;
+/// The pinned tool row's 28px button and the pill's `gap-0.5` after it
+/// (the React TOOL_STRIDE).
+const PDF_PILL_TOOL_STRIDE: f64 = 30.0;
+/// The room the pill's fixed children (padding, Select, Pan, the
+/// separators, More, and the zoom cluster) take around the tools —
+/// constant, so the fit computation reads off the viewer's width alone
+/// (the React `useToolsThatFit` fixed point).
+const PDF_PILL_FIXED_W: f64 = 228.0;
+/// The markup tools (React's `MarkupTool` zod enum —
+/// apryse-markup-tool-names.ts), in enum order.
+const PDF_MARKUP_TOOLS: &[&str] = &[
+    "freehand",
+    "freehand-highlight",
+    "text",
+    "callout",
+    "note",
+    "highlight",
+    "underline",
+    "strikeout",
+    "squiggly",
+    "rectangle",
+    "ellipse",
+    "line",
+    "arrow",
+    "polyline",
+    "polygon",
+    "cloud",
+    "arc",
+    "distance",
+    "perimeter",
+    "area",
+    "rectangle-area",
+    "cloudy-area",
+    "count",
+];
+/// The tools' React labels (the `TOOLS` table's `label` fields).
+fn pdf_tool_label(tool: &str) -> &'static str {
+    match tool {
+        "freehand" => "Pen",
+        "freehand-highlight" => "Freehand highlight",
+        "text" => "Text",
+        "callout" => "Callout",
+        "note" => "Note",
+        "highlight" => "Highlight",
+        "underline" => "Underline",
+        "strikeout" => "Strikeout",
+        "squiggly" => "Squiggly",
+        "rectangle" => "Rectangle",
+        "ellipse" => "Ellipse",
+        "line" => "Line",
+        "arrow" => "Arrow",
+        "polyline" => "Polyline",
+        "polygon" => "Polygon",
+        "cloud" => "Cloud",
+        "arc" => "Arc",
+        "distance" => "Measure",
+        "perimeter" => "Perimeter",
+        "area" => "Area",
+        "rectangle-area" => "Rectangle area",
+        "cloudy-area" => "Cloudy area",
+        "count" => "Count",
+        _ => "Markup",
+    }
+}
+/// The annotated-PDF filename (React's `annotatedPdfFilename`): the
+/// document's name minus its last extension, plus the "-annotations"
+/// suffix.
+fn pdf_annotated_filename(name: &str) -> String {
+    let base = match name.rsplit_once('.') {
+        Some((base, _)) if !base.is_empty() => base,
+        _ => name,
+    };
+    format!("{base}-annotations.pdf")
+}
+/// The pill button's interim stand-in while the icon-asset register
+/// lacks the tool's Phosphor glyph (the same idiom the pane's other
+/// interim icons use; the missing set is reported in the PR body).
+/// The register DOES carry three of the glyphs, mapped honestly:
+/// Callout → icon-chat (React's ChatTextIcon), Pen → icon-pencil-simple
+/// (React's ScribbleIcon), and the More trigger → icon-dots-three-circle
+/// (React's DotsThreeIcon).
+enum PdfToolGlyph {
+    Image(&'static str),
+    Text(&'static str),
+}
+fn pdf_tool_glyph(tool: &str) -> PdfToolGlyph {
+    match tool {
+        "callout" => PdfToolGlyph::Image("icon-chat"),
+        "freehand" => PdfToolGlyph::Image("icon-pencil-simple"),
+        _ => PdfToolGlyph::Text(match tool {
+            "text" => "T",
+            "note" => "N",
+            "freehand-highlight" => "FH",
+            "highlight" => "H",
+            "underline" => "U",
+            "strikeout" => "S",
+            "squiggly" => "SQ",
+            "rectangle" => "R",
+            "ellipse" => "E",
+            "line" => "L",
+            "arrow" => "A",
+            "polyline" => "PL",
+            "polygon" => "PG",
+            "cloud" => "C",
+            "arc" => "ARC",
+            "distance" => "M",
+            "perimeter" => "PM",
+            "area" => "AREA",
+            "rectangle-area" => "RA",
+            "cloudy-area" => "CA",
+            "count" => "CT",
+            _ => "?",
+        }),
+    }
+}
+/// React's `DEFAULT_PINNED` (the tools on the pill until the user pins
+/// others).
+const PDF_TOOLS_DEFAULT_PINNED: &[&str] = &[
+    "callout",
+    "text",
+    "cloud",
+    "rectangle",
+    "freehand",
+    "highlight",
+    "distance",
+];
+/// React's `TOOL_SECTIONS` (the overflow menu's groups, a separator
+/// between sections).
+const PDF_TOOL_SECTIONS: &[&[&str]] = &[
+    &["callout", "text", "note"],
+    &["freehand", "freehand-highlight"],
+    &[
+        "cloud",
+        "rectangle",
+        "ellipse",
+        "line",
+        "arrow",
+        "polyline",
+        "polygon",
+        "arc",
+    ],
+    &["highlight", "underline", "strikeout", "squiggly"],
+    &[
+        "distance",
+        "perimeter",
+        "area",
+        "rectangle-area",
+        "cloudy-area",
+        "count",
+    ],
+];
+/// The order pinned tools sit in on the pill and atop the menu (the
+/// React `PIN_ORDER`: the defaults first, then every other tool in
+/// section order).
+fn pdf_tool_pin_order() -> Vec<&'static str> {
+    let mut order: Vec<&'static str> = PDF_TOOLS_DEFAULT_PINNED.to_vec();
+    for section in PDF_TOOL_SECTIONS {
+        for tool in *section {
+            if !order.contains(tool) {
+                order.push(tool);
+            }
+        }
+    }
+    order
+}
+/// A tool's Bluebeck hotkey (the `TOOLS` table's `hotkey`), as the menu
+/// rows and the shortcuts dialog show it.
+fn pdf_tool_hotkey(tool: &str) -> Option<&'static str> {
+    match tool {
+        "freehand" => Some("p"),
+        "text" => Some("t"),
+        "callout" => Some("q"),
+        "note" => Some("n"),
+        "highlight" => Some("h"),
+        "underline" => Some("u"),
+        "strikeout" => Some("d"),
+        "squiggly" => Some("shift+u"),
+        "rectangle" => Some("r"),
+        "ellipse" => Some("e"),
+        "line" => Some("l"),
+        "arrow" => Some("a"),
+        "polyline" => Some("shift+n"),
+        "polygon" => Some("shift+p"),
+        "cloud" => Some("c"),
+        "arc" => Some("shift+c"),
+        "distance" => Some("shift+alt+l"),
+        "perimeter" => Some("shift+alt+q"),
+        "area" => Some("shift+alt+a"),
+        "count" => Some("shift+alt+c"),
+        _ => None,
+    }
+}
 
 /// The open pages panel's geometry: the panel rect, the header's content
 /// row, the two affordance rects, and the page navigation's step rects.
@@ -1087,6 +1655,11 @@ const PDF_CLOSE_LABEL: &str = "Close";
 /// cards come from the stack helper.
 struct PdfLayout {
     panel: (f64, f64, f64, f64),
+    /// The header's centered page navigation rides only panes wide
+    /// enough for the center column (>= 720 — the lane-A contract: the
+    /// phone pane omits it, its centered carets + readout would paint
+    /// over the pane's own tab chrome).
+    nav_shown: bool,
     link: (f64, f64, f64, f64),
     close: (f64, f64, f64, f64),
     prev: (f64, f64, f64, f64),
@@ -1096,6 +1669,18 @@ struct PdfLayout {
     zoom_in: (f64, f64, f64, f64),
     page_readout: (f64, f64, f64, f64),
     zoom_readout: (f64, f64, f64, f64),
+    /// The markup cluster (the React pill's leading side): the Select
+    /// and Pan buttons, each shown pinned tool's button (tool id +
+    /// rect, in shown order), and the More trigger.
+    select_btn: (f64, f64, f64, f64),
+    pan_btn: (f64, f64, f64, f64),
+    tool_btns: Vec<(String, (f64, f64, f64, f64))>,
+    more_btn: (f64, f64, f64, f64),
+    thumbs_toggle: (f64, f64, f64, f64),
+    thumbs_rail: (f64, f64, f64, f64),
+    thumbs_divider: (f64, f64, f64, f64),
+    fullscreen: (f64, f64, f64, f64),
+    download: (f64, f64, f64, f64),
 }
 
 /// One stacked page card in frame coordinates: (page, x, y, width,
@@ -1107,6 +1692,21 @@ type ParseViewerCards = Vec<(u64, f64, f64, f64, f64)>;
 /// The results pane's tappable block rows (chunk, block, rect) — the
 /// selection sync's geometry.
 type ParseBlockRects = Vec<(usize, usize, (f64, f64, f64, f64))>;
+
+impl PdfLayout {
+    /// The state cards' (loading/failed) centered frame: the viewport's
+    /// card-width box at the pt-12 top.
+    fn first_card_frame(&self, panel: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+        let card_w = (panel.2 - 2.0 * PDF_VIEWPORT_INSET).min(PDF_PAGE_CARD_MAX_W);
+        let card_h = card_w / PDF_PAGE_ASPECT;
+        (
+            panel.0 + (panel.2 - card_w) / 2.0,
+            panel.1 + PDF_VIEWPORT_TOP,
+            card_w,
+            card_h,
+        )
+    }
+}
 
 /// One dispatched event's observable outcome.
 #[wasm_bindgen]
@@ -1606,6 +2206,51 @@ pub struct AppInteractions {
     /// The pane's inline edit (the page-number or the zoom percent
     /// field) — the house input context.
     pdf_edit: Option<PdfEdit>,
+    /// The thumbnails rail (the React ThumbnailsToggle's state) and its
+    /// width (the Resizer's drag).
+    pdf_thumbs_open: bool,
+    pdf_thumbs_width: f64,
+    /// The pane's fullscreen state (the glue's fullscreenchange
+    /// listener); the affordance's pressed look reads it.
+    pdf_fullscreen: bool,
+    /// The markup tools (the React pill's leading cluster): the pointer
+    /// mode (Select is React's default), the active markup tool, the
+    /// pinned set, the More menu's open flag + scroll, and the
+    /// shortcuts dialog.
+    pdf_pointer_tool: PdfPointerTool,
+    pdf_markup_tool: Option<String>,
+    pdf_pinned_tools: Vec<String>,
+    pdf_tool_menu_open: bool,
+    pdf_tool_menu_scroll: f64,
+    pdf_shortcuts_open: bool,
+    /// The drawn markups (the React annotations, local session) with
+    /// their id counter, the selection, and the in-flight draw.
+    pdf_markups: Vec<PdfMarkup>,
+    pdf_markup_seq: u64,
+    pdf_selected_markup: Option<u64>,
+    pdf_markup_draw: Option<PdfMarkupDraw>,
+    /// The style bar's open menu (the React dropdowns' one-at-a-time).
+    pdf_style_menu_open: Option<String>,
+    /// The page comparison (the React comparison layer's state).
+    pdf_comparison: Option<PdfComparison>,
+    /// The loading sheet's sweep phase (the React drafting-loader's
+    /// 3.6s cycle, 0..1; the glue's tick advances it while a loader
+    /// shows).
+    pdf_loader_phase: f64,
+    /// The annotated-PDF download control (the React
+    /// ApryseAnnotatedPdfDownload): the menu's open flag, and the
+    /// download/export flight's busy flag (the React exporting ||
+    /// isDownloading — the glue's route fetch sets it).
+    pdf_download_menu_open: bool,
+    pdf_download_busy: bool,
+}
+
+/// The pill's pointer tools (React's `choosePointerTool`); Select is the
+/// viewer's default mode.
+#[derive(Clone, Copy, PartialEq)]
+enum PdfPointerTool {
+    Select,
+    Pan,
 }
 
 /// One /search hit: the /api/files/search row the results table renders
@@ -2216,6 +2861,236 @@ impl AppInteractions {
                         let (rx, ry, rw, rh) = rect;
                         x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
                     };
+                    // The shortcuts dialog (the React modal): a tap
+                    // inside is absorbed, a tap outside closes it (the
+                    // React overlay's click) without acting on the pane.
+                    if self.pdf_shortcuts_open {
+                        let (dx, dy, dw, dh) = self.pdf_shortcuts_box(&layout);
+                        if x >= dx && x <= dx + dw && y >= dy && y <= dy + dh {
+                            return self.outcome(0);
+                        }
+                        self.pdf_shortcuts_open = false;
+                        self.last_action = "pdf-shortcuts-close".to_string();
+                        return self.outcome(1);
+                    }
+                    // The open style menu routes first (the React
+                    // dropdown): an option applies and closes; an
+                    // outside tap closes (the house dismissal), with a
+                    // tap on the trigger absorbed.
+                    if self.pdf_style_menu_open.is_some() {
+                        let field = self.pdf_style_menu_open.clone().expect("checked above");
+                        let (bar, triggers) = self.pdf_style_bar_layout(&layout);
+                        let (mx, my, mw, mh) =
+                            self.pdf_style_menu_box(&field, bar, &triggers, layout.panel);
+                        if x >= mx && x <= mx + mw && y >= my && y <= my + mh {
+                            let applied = match field.as_str() {
+                                "stroke" => {
+                                    let col = (((x - mx - 8.0) / 30.0).floor() as usize).min(4);
+                                    let row = (((y - my - 8.0) / 30.0).floor() as usize).min(1);
+                                    self.pdf_markup_set_color_core(row * 5 + col)
+                                }
+                                "fill" => {
+                                    if y >= my + 8.0 + 60.0 + 2.0 {
+                                        self.pdf_markup_set_fill_core(-1)
+                                    } else {
+                                        let col = (((x - mx - 8.0) / 30.0).floor() as usize).min(4);
+                                        let row = (((y - my - 8.0) / 30.0).floor() as usize).min(1);
+                                        self.pdf_markup_set_fill_core((row * 5 + col) as i64)
+                                    }
+                                }
+                                "dash" => {
+                                    let index =
+                                        (((y - my - 4.0) / PDF_MENU_ROW_H).floor() as usize).min(1);
+                                    self.pdf_markup_set_dashed_core(index == 1)
+                                }
+                                "opacity" => {
+                                    let index = (((y - my - 4.0) / PDF_MENU_ROW_H).floor()
+                                        as usize)
+                                        .min(PDF_OPACITIES.len() - 1);
+                                    self.pdf_markup_set_opacity_core(index)
+                                }
+                                "width" => {
+                                    let index = (((y - my - 4.0) / PDF_MENU_ROW_H).floor()
+                                        as usize)
+                                        .min(PDF_LINE_WIDTHS.len() - 1);
+                                    self.pdf_markup_set_width_core(index)
+                                }
+                                "fontSize" => {
+                                    let index = (((y - my - 4.0) / PDF_MENU_ROW_H).floor()
+                                        as usize)
+                                        .min(PDF_FONT_SIZES.len() - 1);
+                                    self.pdf_markup_set_font_size_core(index)
+                                }
+                                _ => false,
+                            };
+                            return self.outcome(if applied { 1 } else { 0 });
+                        }
+                        self.pdf_style_menu_open = None;
+                        if triggers
+                            .iter()
+                            .any(|(name, rect)| *name == field && hits(*rect))
+                        {
+                            return self.outcome(1);
+                        }
+                    }
+                    // The comparison palette's taps (the React
+                    // PageComparisonPalette): the collapsed pill's
+                    // expand, the collapse/close, the area radio, the
+                    // layer rows' solo + eye.
+                    if self.pdf_comparison.is_some() {
+                        let (palette, hits_list, _) = self.pdf_comparison_palette_boxes(&layout);
+                        if x >= palette.0
+                            && x <= palette.0 + palette.2
+                            && y >= palette.1
+                            && y <= palette.1 + palette.3
+                        {
+                            let routed = hits_list.iter().find(|(_, rect)| hits(*rect));
+                            if let Some((hit, _)) = routed {
+                                match *hit {
+                                    "expand" => {
+                                        if let Some(comparison) = self.pdf_comparison.as_mut() {
+                                            comparison.collapsed = false;
+                                            self.last_action = "pdf-comparison-expand".to_string();
+                                            return self.outcome(1);
+                                        }
+                                    }
+                                    "collapse" => {
+                                        if let Some(comparison) = self.pdf_comparison.as_mut() {
+                                            comparison.collapsed = true;
+                                            self.last_action =
+                                                "pdf-comparison-collapse".to_string();
+                                            return self.outcome(1);
+                                        }
+                                    }
+                                    "exit" => return self.pdf_comparison_exit(),
+                                    "area-cited" => {
+                                        if self.pdf_comparison_area_core("cited") {
+                                            return self.outcome(1);
+                                        }
+                                        return self.outcome(0);
+                                    }
+                                    "area-sheet" => {
+                                        if self.pdf_comparison_area_core("sheet") {
+                                            return self.outcome(1);
+                                        }
+                                        return self.outcome(0);
+                                    }
+                                    "solo-before" => {
+                                        if self.pdf_comparison_solo_core("before") {
+                                            return self.outcome(1);
+                                        }
+                                        return self.outcome(0);
+                                    }
+                                    "solo-after" => {
+                                        if self.pdf_comparison_solo_core("after") {
+                                            return self.outcome(1);
+                                        }
+                                        return self.outcome(0);
+                                    }
+                                    "eye-before" => {
+                                        if self.pdf_comparison_eye_core("before") {
+                                            return self.outcome(1);
+                                        }
+                                        return self.outcome(0);
+                                    }
+                                    "eye-after" => {
+                                        if self.pdf_comparison_eye_core("after") {
+                                            return self.outcome(1);
+                                        }
+                                        return self.outcome(0);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            return self.outcome(0);
+                        }
+                    }
+                    // The failed state's Retry: re-dispatches the
+                    // producer's fetch (the glue re-runs it for the open
+                    // document's file id).
+                    if pdf_failed_retry(x, y, &layout) {
+                        self.set_pdf_load_state("loading".to_string());
+                        self.last_action = "pdf-retry".to_string();
+                        return self.outcome(1);
+                    }
+                    // The thumbnails toggle: opens/closes the rail (the
+                    // React headerStart's toggle).
+                    if hits(layout.thumbs_toggle) {
+                        self.pdf_thumbs_open = !self.pdf_thumbs_open;
+                        self.last_action = if self.pdf_thumbs_open {
+                            "pdf-thumbs-open".to_string()
+                        } else {
+                            "pdf-thumbs-close".to_string()
+                        };
+                        return self.outcome(1);
+                    }
+                    // A thumbnail's tap pages to its row (the React
+                    // thumbnails' click).
+                    if self.pdf_thumbs_open {
+                        for (page, mx, my, mw_, mh) in self.pdf_thumb_rows(&layout) {
+                            if x >= mx && x <= mx + mw_ && y >= my && y <= my + mh {
+                                self.pdf_go_to_page_core(page);
+                                self.last_action = format!("pdf-page:{page}");
+                                return self.outcome(1);
+                            }
+                        }
+                    }
+                    // The open markup menu routes first: a tool row
+                    // chooses its tool (the menu closes), a pin zone
+                    // toggles the pin (the menu stays open — the React
+                    // pin button's stopPropagation), the shortcuts row
+                    // opens the dialog (the menu closes with it — the
+                    // React handoff); an outside tap closes (the house
+                    // menus' dismissal), with a tap on the More trigger
+                    // absorbed (the toggle's close, never an instant
+                    // reopen).
+                    if self.pdf_tool_menu_open {
+                        for (row, rect, pin) in self.pdf_tool_menu_row_rects(&layout) {
+                            let (rx, ry, rw, rh) = rect;
+                            if x < rx || x > rx + rw || y < ry || y > ry + rh {
+                                continue;
+                            }
+                            match row {
+                                PdfMenuRow::Tool(tool) => {
+                                    let in_pin = pin.is_some_and(|(px_, py_, pw_, ph_)| {
+                                        x >= px_ && x <= px_ + pw_ && y >= py_ && y <= py_ + ph_
+                                    });
+                                    if in_pin {
+                                        let was_pinned =
+                                            self.pdf_pinned_tools.iter().any(|p| p == tool);
+                                        self.toggle_pdf_tool_pin(tool);
+                                        self.last_action = format!(
+                                            "pdf-tool-{}:{tool}",
+                                            if was_pinned { "unpin" } else { "pin" }
+                                        );
+                                        return self.outcome(1);
+                                    }
+                                    self.pdf_tool_core(tool);
+                                    self.pdf_tool_menu_open = false;
+                                    self.pdf_tool_menu_scroll = 0.0;
+                                    return self.outcome(1);
+                                }
+                                PdfMenuRow::Shortcuts => {
+                                    self.pdf_tool_menu_open = false;
+                                    self.pdf_tool_menu_scroll = 0.0;
+                                    self.pdf_shortcuts_open = true;
+                                    self.last_action = "pdf-shortcuts-open".to_string();
+                                    return self.outcome(1);
+                                }
+                                PdfMenuRow::Separator => {}
+                            }
+                        }
+                        self.pdf_tool_menu_open = false;
+                        self.pdf_tool_menu_scroll = 0.0;
+                        if hits(layout.more_btn) {
+                            return self.outcome(1);
+                        }
+                    } else if hits(layout.more_btn) {
+                        self.pdf_tool_menu_open = true;
+                        self.pdf_tool_menu_scroll = 0.0;
+                        self.last_action = "pdf-tool-menu-open".to_string();
+                        return self.outcome(1);
+                    }
                     // The open zoom menu routes first: an option hit
                     // applies and closes; an outside tap closes (the
                     // house menus' dismissal), with a tap on the
@@ -2246,7 +3121,7 @@ impl AppInteractions {
                     // The readouts open their edit contexts (the house
                     // input pattern) when not already editing.
                     if self.pdf_edit.is_none() {
-                        if hits(layout.page_readout) {
+                        if layout.nav_shown && hits(layout.page_readout) {
                             if self.open_pdf_edit_core(PdfEditField::Page) {
                                 self.last_action = "pdf-edit-open".to_string();
                                 return self.outcome(1);
@@ -2260,6 +3135,71 @@ impl AppInteractions {
                             }
                             return self.outcome(0);
                         }
+                    }
+                    // The open download menu routes first (the house
+                    // menus' dismissal): "With annotations" fails closed
+                    // (the export needs a PDF writer — WebViewer's
+                    // document.getFileData incremental save has no shell
+                    // analog; the blocker reports in the PR), "Without
+                    // annotations" runs the plain original download; an
+                    // outside tap closes, the trigger's re-tap absorbed.
+                    if self.pdf_download_menu_open {
+                        let (mx, my, mw, mh) = self.pdf_download_menu_box(&layout);
+                        if x >= mx && x <= mx + mw && y >= my && y <= my + mh {
+                            let row = (((y - my) / PDF_MENU_ROW_H).floor() as usize).min(1);
+                            self.pdf_download_menu_open = false;
+                            if row == 0 {
+                                self.last_action = "pdf-annotations-blocked".to_string();
+                                return self.outcome(1);
+                            }
+                            let version_id = self
+                                .pdf
+                                .as_ref()
+                                .expect("layout implies the document")
+                                .file_version_id
+                                .clone();
+                            self.set_selection("pdf-download".to_string(), Value::from(version_id));
+                            self.last_action = "pdf-download".to_string();
+                            return self.outcome(1);
+                        }
+                        self.pdf_download_menu_open = false;
+                        if hits(layout.download) {
+                            return self.outcome(1);
+                        }
+                    } else if hits(layout.download) {
+                        if self.pdf_download_busy {
+                            // The React disabled={busy}: a download in
+                            // flight absorbs its taps.
+                            return self.outcome(0);
+                        }
+                        if !self.pdf_markups.is_empty() {
+                            // The React trigger: over markups the
+                            // control is the menu's dropdown (the
+                            // exportable count gates it).
+                            self.pdf_download_menu_open = true;
+                            self.last_action = "pdf-download-menu-open".to_string();
+                            return self.outcome(1);
+                        }
+                        // The intent carries the OPEN document's version
+                        // id; the glue drives the browser download (the
+                        // React /api/download lane).
+                        let version_id = self
+                            .pdf
+                            .as_ref()
+                            .expect("layout implies the document")
+                            .file_version_id
+                            .clone();
+                        self.set_selection("pdf-download".to_string(), Value::from(version_id));
+                        self.last_action = "pdf-download".to_string();
+                        return self.outcome(1);
+                    }
+                    if hits(layout.fullscreen) {
+                        // The intent is the glue's to execute (the
+                        // Fullscreen API on the canvas); the state's
+                        // pressed look rides the glue's
+                        // fullscreenchange callback.
+                        self.last_action = "pdf-fullscreen".to_string();
+                        return self.outcome(1);
                     }
                     if hits(layout.link) {
                         let file_id = self
@@ -2275,10 +3215,10 @@ impl AppInteractions {
                     if hits(layout.close) {
                         return self.close_pdf();
                     }
-                    if hits(layout.prev) {
+                    if layout.nav_shown && hits(layout.prev) {
                         return self.pdf_step_tap(-1);
                     }
-                    if hits(layout.next) {
+                    if layout.nav_shown && hits(layout.next) {
                         return self.pdf_step_tap(1);
                     }
                     if hits(layout.zoom_out) {
@@ -2294,6 +3234,57 @@ impl AppInteractions {
                             return self.outcome(1);
                         }
                         return self.outcome(0);
+                    }
+                    // The pill's markup cluster (the React leading
+                    // cluster): the pointer tools take the mode and
+                    // clear the markup tool; a pinned tool's tap chooses
+                    // it (a re-tap re-asserts the choice — the React
+                    // onSelect); the More trigger opens the menu.
+                    if hits(layout.select_btn) && self.pdf_tool_core("select") {
+                        return self.outcome(1);
+                    }
+                    if hits(layout.pan_btn) && self.pdf_tool_core("pan") {
+                        return self.outcome(1);
+                    }
+                    for (tool, rect) in &layout.tool_btns {
+                        if hits(*rect) && self.pdf_tool_core(tool) {
+                            return self.outcome(1);
+                        }
+                    }
+                    // The style bar's triggers (the React bar sits above
+                    // the pill while a markup is selected).
+                    if self.pdf_selected_markup.is_some() {
+                        let (bar, triggers) = self.pdf_style_bar_layout(&layout);
+                        if x >= bar.0 && x <= bar.0 + bar.2 && y >= bar.1 && y <= bar.1 + bar.3 {
+                            for (field, rect) in &triggers {
+                                if hits(*rect) && self.pdf_style_menu_core(field) {
+                                    return self.outcome(1);
+                                }
+                            }
+                            return self.outcome(0);
+                        }
+                    }
+                    // Select mode's markup taps (the React select
+                    // model): a markup under the pointer selects; an
+                    // empty tap deselects. The other modes leave the
+                    // selection alone (the tools own their clicks; pan
+                    // never selects).
+                    if self.pdf_pointer_tool == PdfPointerTool::Select
+                        && self.pdf_markup_tool.is_none()
+                    {
+                        if let Some(id) = self.pdf_markup_at(x, y) {
+                            if self.pdf_selected_markup != Some(id) {
+                                self.pdf_selected_markup = Some(id);
+                                self.last_action = format!("pdf-markup-select:{id}");
+                                return self.outcome(1);
+                            }
+                            return self.outcome(0);
+                        }
+                        if self.pdf_selected_markup.is_some() {
+                            self.pdf_selected_markup = None;
+                            self.last_action = "pdf-markup-deselect".to_string();
+                            return self.outcome(1);
+                        }
                     }
                     return self.outcome(0);
                 }
@@ -4563,10 +5554,123 @@ impl AppInteractions {
                     "pageCount": pdf.page_count,
                     "view": pdf.view,
                     "open": pdf.open,
+                    "loadState": pdf.load_state.clone(),
+                    "markup": {
+                        "pointerTool": match self.pdf_pointer_tool {
+                            PdfPointerTool::Select => "select",
+                            PdfPointerTool::Pan => "pan",
+                        },
+                        "tool": self.pdf_markup_tool.clone(),
+                        "pinned": self.pdf_pinned_tools.clone(),
+                        "menuOpen": self.pdf_tool_menu_open,
+                        "menuScroll": self.pdf_tool_menu_scroll,
+                        "shortcutsOpen": self.pdf_shortcuts_open,
+                        "selected": self.pdf_selected_markup,
+                        "styleBar": match self
+                            .pdf_selected_markup
+                            .and_then(|id| {
+                                self.pdf_markups.iter().find(|m| m.id == id)
+                            }) {
+                            Some(markup) => {
+                                let (_, filled, text, dashable, sized) =
+                                    pdf_style_fields(&markup.tool);
+                                let mut fields = vec!["stroke"];
+                                if filled {
+                                    fields.push("fill");
+                                }
+                                fields.push("opacity");
+                                if sized {
+                                    fields.push("width");
+                                }
+                                if dashable {
+                                    fields.push("dash");
+                                }
+                                if text && markup.font_size.is_some() {
+                                    fields.push("fontSize");
+                                }
+                                json!({
+                                    "subject": pdf_tool_label(&markup.tool),
+                                    "fields": fields,
+                                    "style": {
+                                        "stroke": [markup.stroke.0, markup.stroke.1, markup.stroke.2],
+                                        "fill": markup.fill.map(|(r, g, b)| json!([r, g, b])),
+                                        "opacity": markup.opacity,
+                                        "width": markup.width,
+                                        "dashed": markup.dashed,
+                                        "fontSize": markup.font_size,
+                                    },
+                                })
+                            }
+                            None => Value::Null,
+                        },
+                    },
+                    "markups": self
+                        .pdf_markups
+                        .iter()
+                        .map(|markup| {
+                            json!({
+                                "id": markup.id,
+                                "tool": markup.tool,
+                                "page": markup.page,
+                                "x": markup.x,
+                                "y": markup.y,
+                                "w": markup.w,
+                                "h": markup.h,
+                                "points": markup
+                                    .points
+                                    .iter()
+                                    .map(|(nx, ny)| json!([nx, ny]))
+                                    .collect::<Vec<_>>(),
+                                "stroke": [markup.stroke.0, markup.stroke.1, markup.stroke.2],
+                                "fill": markup
+                                    .fill
+                                    .map(|(r, g, b)| json!([r, g, b])),
+                                "opacity": markup.opacity,
+                                "width": markup.width,
+                                "dashed": markup.dashed,
+                                "fontSize": markup.font_size,
+                                "contents": markup.contents,
+                            })
+                        })
+                        .collect::<Vec<_>>(),
+                    // The annotated-PDF download control (the React
+                    // ApryseAnnotatedPdfDownload): the exportable count
+                    // (the session's markups — React counts its
+                    // XFDF-source annotations; the shell's delete
+                    // removes, so no deleted-markup population exists),
+                    // the menu, the flight's busy flag, and the React
+                    // annotatedPdfFilename convention.
+                    "download": {
+                        "menuOpen": self.pdf_download_menu_open,
+                        "annotationCount": self.pdf_markups.len(),
+                        "busy": self.pdf_download_busy,
+                        "annotationsFilename": pdf_annotated_filename(
+                            pdf.file_name.as_deref().unwrap_or(""),
+                        ),
+                    },
+                    "fullscreen": self.pdf_fullscreen,
+                    "thumbsOpen": self.pdf_thumbs_open,
+                    "thumbsWidth": self.pdf_thumbs_width,
+                    "thumbsDivider": self
+                        .pdf_panel_rect()
+                        .filter(|_| self.pdf_thumbs_open)
+                        .map(|(px, py, _pw, ph)| {
+                            let rail = self.pdf_thumbs_width.clamp(
+                                PDF_THUMBS_MIN,
+                                PDF_THUMBS_MAX,
+                            );
+                            json!({
+                                "x": px + rail - 1.0,
+                                "y": py + PDF_HEADER_H,
+                                "width": 2.0,
+                                "height": ph - PDF_HEADER_H,
+                            })
+                        }),
                     "scroll": pdf_scroll_value,
                     "scrollX": pdf_scroll_x_value,
                     "zoom": pdf_zoom_value,
                     "currentPage": pdf_current_page_value,
+                    "loaderPhase": self.pdf_loader_phase,
                     "pages": pdf
                         .pages
                         .iter()
@@ -4587,6 +5691,49 @@ impl AppInteractions {
                             })
                         })
                         .collect::<Vec<_>>(),
+                    "comparison": match &self.pdf_comparison {
+                        Some(comparison) => {
+                            let shown = if comparison.status == "ready" {
+                                PdfComparisonMode::from_str(&comparison.mode)
+                                    .unwrap_or(PdfComparisonMode::After)
+                            } else {
+                                PdfComparisonMode::After
+                            };
+                            json!({
+                                "basePageNumber": comparison.base_page,
+                                "baseName": comparison.base_name,
+                                "overlayFileVersionId": comparison.overlay_file_version_id,
+                                "overlayPageNumber": comparison.overlay_page,
+                                "overlayName": comparison.overlay_name,
+                                "alignment": {
+                                    "a": comparison.a,
+                                    "b": comparison.b,
+                                    "c": comparison.c,
+                                    "d": comparison.d,
+                                    "tx": comparison.tx,
+                                    "ty": comparison.ty,
+                                },
+                                "region": comparison.region.map(|(x, y, w, h)| json!({
+                                    "left": x,
+                                    "top": y,
+                                    "width": w,
+                                    "height": h,
+                                })),
+                                "openNonce": comparison.open_nonce,
+                                "mode": shown.as_str(),
+                                "status": comparison.status,
+                                "collapsed": comparison.collapsed,
+                                "area": comparison.area,
+                                "raster": comparison.raster.as_ref().map(|raster| json!({
+                                    "assetId": raster.asset_id,
+                                    "width": raster.width,
+                                    "height": raster.height,
+                                    "dpi": raster.dpi,
+                                })),
+                            })
+                        }
+                        None => Value::Null,
+                    },
                 })
             }),
             "pdfRequest": match &self.pdf_request {
@@ -4851,8 +5998,9 @@ impl AppInteractions {
             "pdfEdit": match &self.pdf_edit {
                 Some(edit) => json!({
                     "field": match edit.field {
-                        PdfEditField::Page => "page",
-                        PdfEditField::Zoom => "zoom",
+                        PdfEditField::Page => json!("page"),
+                        PdfEditField::Zoom => json!("zoom"),
+                        PdfEditField::Markup(id) => json!(["markup", id]),
                     },
                     "draft": edit.draft,
                     "from": edit.from,
@@ -5276,10 +6424,318 @@ impl AppInteractions {
         }
     }
 
+    /// The bridge reports the pipeline's phase (the React ViewerStatus
+    /// analog): loading (a fetch in flight), ready (the pages adopted),
+    /// failed (the resolve or the render failed). An unknown value never
+    /// enters the state.
+    pub fn set_pdf_load_state(&mut self, state: String) {
+        if !matches!(state.as_str(), "loading" | "ready" | "failed") {
+            return;
+        }
+        if let Some(pdf) = self.pdf.as_mut() {
+            pdf.load_state = state;
+        }
+    }
+
+    /// The glue's fullscreenchange listener sets the pane's fullscreen
+    /// state (the React pressed-look source; the harnesses observe it).
+    pub fn set_pdf_fullscreen(&mut self, fullscreen: bool) {
+        if self.pdf_fullscreen != fullscreen {
+            self.pdf_fullscreen = fullscreen;
+        }
+    }
+
+    /// The Escape path over the pane's overlays (the glue's Escape
+    /// chain's first pdf branch): the shortcuts dialog first, then the
+    /// tools menu; nothing open is a no-op (the React dialogs' Escape
+    /// rules).
+    pub fn pdf_close_overlay(&mut self) -> TapOutcome {
+        if self.pdf_close_overlay_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// The wheel over the open tools menu (the React dropdown's
+    /// overflow-y-auto); a closed menu never scrolls.
+    pub fn pdf_menu_scroll(&mut self, dy: f64) -> TapOutcome {
+        if self.pdf_menu_scroll_core(dy) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Choose the pane's active tool (the pill's taps, the menu's rows,
+    /// and the hotkey lane's shared core): a MarkupTool id sets the
+    /// markup tool; `select`/`pan` take the pointer mode; unknown ids
+    /// are blocked dispatches.
+    pub fn pdf_tool(&mut self, tool: String) -> TapOutcome {
+        if self.pdf_tool_core(&tool) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Begin a markup draw (the glue's pointerdown with a markup tool
+    /// active); a press off every page card or on the pane's chrome is
+    /// not a draw.
+    pub fn pdf_markup_begin(&mut self, x: f64, y: f64) -> TapOutcome {
+        if self.pdf_markup_begin_core(x, y) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Extend the in-flight draw (the glue's pointermove); no draw in
+    /// flight is a blocked dispatch.
+    pub fn pdf_markup_extend(&mut self, x: f64, y: f64) -> TapOutcome {
+        if self.pdf_markup_extend_core(x, y) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// End the in-flight draw (the glue's pointerup), placing the
+    /// markup; a zero-span drag-tool draw cancels.
+    pub fn pdf_markup_end(&mut self) -> TapOutcome {
+        if self.pdf_markup_end_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Open (or toggle closed) the style bar's menu for one field; the
+    /// React dropdowns' one-at-a-time; an inapplicable field is a
+    /// blocked dispatch.
+    pub fn pdf_style_menu(&mut self, field: String) -> TapOutcome {
+        if self.pdf_style_menu_core(&field) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// The style setters (React's option lists, indexed): the color
+    /// menu's swatch, the fill's swatch (−1 = the No fill item), the
+    /// opacity/width/font-size rows, the dash's toggle. A missing
+    /// selection or an out-of-range index is a blocked dispatch.
+    pub fn pdf_markup_set_color(&mut self, index: u32) -> TapOutcome {
+        if self.pdf_markup_set_color_core(index as usize) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    pub fn pdf_markup_set_fill(&mut self, index: i64) -> TapOutcome {
+        if self.pdf_markup_set_fill_core(index) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    pub fn pdf_markup_set_opacity(&mut self, index: u32) -> TapOutcome {
+        if self.pdf_markup_set_opacity_core(index as usize) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    pub fn pdf_markup_set_width(&mut self, index: u32) -> TapOutcome {
+        if self.pdf_markup_set_width_core(index as usize) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    pub fn pdf_markup_set_dashed(&mut self, dashed: bool) -> TapOutcome {
+        if self.pdf_markup_set_dashed_core(dashed) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    pub fn pdf_markup_set_font_size(&mut self, index: u32) -> TapOutcome {
+        if self.pdf_markup_set_font_size_core(index as usize) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Delete the selected markup (WebViewer's own Delete key).
+    pub fn pdf_delete_selected(&mut self) -> TapOutcome {
+        if self.pdf_delete_selected_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Adopt one page comparison (the citation lane's producer shape —
+    /// the React `PageComparison`): the overlay loads alongside the
+    /// base, the palette opens with the React view's defaults. A
+    /// malformed envelope adopts nothing and errors.
+    pub fn apply_pdf_comparison(&mut self, comparison_json: String) -> Result<u32, JsValue> {
+        self.apply_pdf_comparison_core(&comparison_json)
+            .map(|_| 1)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Bind one decoded overlay-page raster (the bridge's asset-table
+    /// entry) to the open comparison: version- and page-checked, the
+    /// status reads ready. A bind for anything else binds nothing
+    /// fail-soft.
+    pub fn bind_comparison_raster(
+        &mut self,
+        file_version_id: String,
+        page: f64,
+        asset_id: String,
+        width: f64,
+        height: f64,
+        dpi: f64,
+    ) -> Result<u32, JsValue> {
+        let page = if page.is_finite() && page >= 1.0 && page.fract() == 0.0 {
+            page as u64
+        } else {
+            return Err(JsValue::from_str(
+                "the comparison bind requires a whole 1-based page",
+            ));
+        };
+        if self.bind_comparison_raster_core(&file_version_id, page, &asset_id, width, height, dpi) {
+            Ok(1)
+        } else {
+            Ok(0)
+        }
+    }
+
+    /// The F toggle between the two sheets (the React key's flip: from
+    /// before to after, from anything else to before). Ready-only.
+    pub fn pdf_comparison_toggle(&mut self) -> TapOutcome {
+        if self.pdf_comparison_toggle_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// The bridge reports the overlay's phase (the React
+    /// PageComparisonStatus): loading (a fetch in flight), ready (the
+    /// raster bound), error (the render failed). An unknown value never
+    /// enters the state.
+    pub fn set_pdf_comparison_status(&mut self, status: String) {
+        if !matches!(status.as_str(), "loading" | "ready" | "error") {
+            return;
+        }
+        if let Some(comparison) = self.pdf_comparison.as_mut() {
+            comparison.status = status;
+        }
+    }
+
+    /// The loading sheet's sweep tick (the glue's interval while a
+    /// loader shows; the caret-blink's pattern).
+    pub fn pdf_loader_tick(&mut self) -> TapOutcome {
+        if self.pdf_loader_tick_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// The download flight's busy flag (the React exporting ||
+    /// isDownloading): the glue sets it around its route fetch; the
+    /// busy control paints the spinner and absorbs its taps.
+    pub fn set_pdf_download_busy(&mut self, busy: bool) {
+        self.pdf_download_busy = busy;
+    }
+
+    /// End the comparison (the palette's close; the React onExit).
+    pub fn pdf_comparison_exit(&mut self) -> TapOutcome {
+        if self.pdf_comparison.is_some() {
+            self.pdf_comparison = None;
+            self.last_action = "pdf-comparison-exit".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
     /// Cancel the open pdf edit (Escape): the draft discards, nothing
     /// applies.
     pub fn cancel_pdf_edit(&mut self) -> TapOutcome {
         if self.cancel_pdf_edit_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Scroll the open pane's page stack (the glue's wheel lane). A
+    /// closed or absent pane never scrolls; the offset clamps to the
+    /// stack's extent.
+    pub fn scroll_pdf(&mut self, dy: f64) -> TapOutcome {
+        if self.scroll_pdf_core(dy) {
+            self.last_action = "pdf-scroll".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Resize the thumbnails rail (the glue's divider-drag lane — the
+    /// React Resizer). The width clamps to [64, 240]; a closed rail
+    /// never resizes.
+    pub fn pdf_thumbs_resize(&mut self, dx: f64) -> TapOutcome {
+        if !self.pdf_thumbs_open {
+            return self.outcome(0);
+        }
+        let next = (self.pdf_thumbs_width + dx).clamp(PDF_THUMBS_MIN, PDF_THUMBS_MAX);
+        let changed = (next - self.pdf_thumbs_width).abs() > f64::EPSILON;
+        if changed {
+            self.pdf_thumbs_width = next;
+            self.last_action = "pdf-thumbs-resize".to_string();
+            return self.outcome(1);
+        }
+        self.outcome(0)
+    }
+
+    /// Pan the open pane horizontally (the glue's wheel deltaX lane —
+    /// the WebViewer pan over a zoomed document). A pane whose cards fit
+    /// (no overflow) never pans.
+    pub fn scroll_pdf_x(&mut self, dx: f64) -> TapOutcome {
+        if self.scroll_pdf_x_core(dx) {
+            self.last_action = "pdf-pan".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// The glue's deferred-jump lane: once a fetch-more window lands, the
+    /// glue completes a step's pending intent by jumping to the now-
+    /// answered page. The page must be a whole 1-based number — anything
+    /// else is a blocked dispatch (observable, the view never moves).
+    pub fn pdf_go_to_page(&mut self, page: f64) -> TapOutcome {
+        if !page.is_finite() || page < 1.0 || page.fract() != 0.0 {
+            self.last_action = "pdf-page-blocked".to_string();
+            return self.outcome(0);
+        }
+        let page = page as u64;
+        let before = self.pdf_scroll;
+        self.pdf_go_to_page_core(page);
+        let moved = (self.pdf_scroll - before).abs() > f64::EPSILON;
+        if moved {
+            self.last_action = format!("pdf-page:{page}");
             self.outcome(1)
         } else {
             self.outcome(0)
@@ -6383,6 +7839,27 @@ impl AppInteractions {
             pdf_scroll_x: 0.0,
             pdf_menu_open: false,
             pdf_edit: None,
+            pdf_thumbs_open: false,
+            pdf_thumbs_width: PDF_THUMBS_W,
+            pdf_fullscreen: false,
+            pdf_pointer_tool: PdfPointerTool::Select,
+            pdf_markup_tool: None,
+            pdf_pinned_tools: PDF_TOOLS_DEFAULT_PINNED
+                .iter()
+                .map(|tool| tool.to_string())
+                .collect(),
+            pdf_tool_menu_open: false,
+            pdf_tool_menu_scroll: 0.0,
+            pdf_shortcuts_open: false,
+            pdf_markups: Vec::new(),
+            pdf_markup_seq: 0,
+            pdf_selected_markup: None,
+            pdf_markup_draw: None,
+            pdf_style_menu_open: None,
+            pdf_comparison: None,
+            pdf_loader_phase: 0.0,
+            pdf_download_menu_open: false,
+            pdf_download_busy: false,
         }
     }
 }
@@ -6539,6 +8016,143 @@ impl AppInteractions {
     /// The horizontal pan with a plain boolean, for the native tests.
     pub fn scroll_pdf_x_native(&mut self, dx: f64) -> bool {
         self.scroll_pdf_x_core(dx)
+    }
+
+    /// The thumbnails resize with a plain boolean, for the native tests.
+    pub fn pdf_thumbs_resize_native(&mut self, dx: f64) -> bool {
+        let outcome = self.pdf_thumbs_resize(dx);
+        outcome.executed() > 0
+    }
+
+    /// The overlays' Escape path with a plain boolean, for the native
+    /// tests.
+    pub fn pdf_close_overlay_native(&mut self) -> bool {
+        let outcome = self.pdf_close_overlay();
+        outcome.executed() > 0
+    }
+
+    /// The tools menu's wheel scroll with a plain boolean, for the
+    /// native tests.
+    pub fn pdf_menu_scroll_native(&mut self, dy: f64) -> bool {
+        let outcome = self.pdf_menu_scroll(dy);
+        outcome.executed() > 0
+    }
+
+    /// The tool chooser with a plain boolean, for the native tests (and
+    /// the drawing tests' setup).
+    pub fn pdf_tool_native(&mut self, tool: &str) -> bool {
+        let outcome = self.pdf_tool(tool.to_string());
+        outcome.executed() > 0
+    }
+
+    /// The markup draw's begin with a plain boolean, for the native
+    /// tests.
+    pub fn pdf_markup_begin_native(&mut self, x: f64, y: f64) -> bool {
+        let outcome = self.pdf_markup_begin(x, y);
+        outcome.executed() > 0
+    }
+
+    /// The markup draw's extend with a plain boolean, for the native
+    /// tests.
+    pub fn pdf_markup_extend_native(&mut self, x: f64, y: f64) -> bool {
+        let outcome = self.pdf_markup_extend(x, y);
+        outcome.executed() > 0
+    }
+
+    /// The markup draw's end with a plain boolean, for the native tests.
+    pub fn pdf_markup_end_native(&mut self) -> bool {
+        let outcome = self.pdf_markup_end();
+        outcome.executed() > 0
+    }
+
+    /// The style menu's open with a plain boolean, for the native tests.
+    pub fn pdf_style_menu_native(&mut self, field: &str) -> bool {
+        let outcome = self.pdf_style_menu(field.to_string());
+        outcome.executed() > 0
+    }
+
+    pub fn pdf_markup_set_color_native(&mut self, index: u32) -> bool {
+        let outcome = self.pdf_markup_set_color(index);
+        outcome.executed() > 0
+    }
+
+    pub fn pdf_markup_set_fill_native(&mut self, index: i64) -> bool {
+        let outcome = self.pdf_markup_set_fill(index);
+        outcome.executed() > 0
+    }
+
+    pub fn pdf_markup_set_opacity_native(&mut self, index: u32) -> bool {
+        let outcome = self.pdf_markup_set_opacity(index);
+        outcome.executed() > 0
+    }
+
+    pub fn pdf_markup_set_width_native(&mut self, index: u32) -> bool {
+        let outcome = self.pdf_markup_set_width(index);
+        outcome.executed() > 0
+    }
+
+    pub fn pdf_markup_set_dashed_native(&mut self, dashed: bool) -> bool {
+        let outcome = self.pdf_markup_set_dashed(dashed);
+        outcome.executed() > 0
+    }
+
+    pub fn pdf_markup_set_font_size_native(&mut self, index: u32) -> bool {
+        let outcome = self.pdf_markup_set_font_size(index);
+        outcome.executed() > 0
+    }
+
+    /// The delete with a plain boolean, for the native tests.
+    pub fn pdf_delete_selected_native(&mut self) -> bool {
+        let outcome = self.pdf_delete_selected();
+        outcome.executed() > 0
+    }
+
+    /// The comparison's adopt with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_pdf_comparison_native(&mut self, comparison_json: &str) -> Result<u32, String> {
+        self.apply_pdf_comparison_core(comparison_json)
+    }
+
+    /// The overlay's raster bind with a plain boolean, for the native
+    /// tests.
+    pub fn bind_comparison_raster_native(
+        &mut self,
+        file_version_id: &str,
+        page: u64,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+        dpi: f64,
+    ) -> bool {
+        self.bind_comparison_raster(
+            file_version_id.to_string(),
+            page as f64,
+            asset_id.to_string(),
+            width,
+            height,
+            dpi,
+        )
+        .map(|bound| bound > 0)
+        .unwrap_or(false)
+    }
+
+    /// The F toggle with a plain boolean, for the native tests.
+    pub fn pdf_comparison_toggle_native(&mut self) -> bool {
+        let outcome = self.pdf_comparison_toggle();
+        outcome.executed() > 0
+    }
+
+    /// The comparison's exit with a plain boolean, for the native tests.
+    pub fn pdf_comparison_exit_native(&mut self) -> bool {
+        let outcome = self.pdf_comparison_exit();
+        outcome.executed() > 0
+    }
+
+    /// The loader's sweep tick with a plain boolean, for the native
+    /// tests.
+    pub fn pdf_loader_tick_native(&mut self) -> bool {
+        let outcome = self.pdf_loader_tick();
+        outcome.executed() > 0
     }
 
     /// The zoom step with the resulting zoom value, for the native tests.
@@ -8150,6 +9764,14 @@ impl AppInteractions {
             self.pdf_scroll = 0.0;
             self.pdf_scroll_x = 0.0;
             self.pdf_zoom = 1.0;
+            // The markups belong to the document they were drawn on (the
+            // React viewer's own annotation canvas): a different
+            // document starts with none.
+            self.pdf_markups.clear();
+            self.pdf_selected_markup = None;
+            // The comparison belongs to its citation's document pair:
+            // a different document ends it.
+            self.pdf_comparison = None;
             Vec::new()
         };
         let next = PdfDocument {
@@ -8161,6 +9783,7 @@ impl AppInteractions {
             // The adopt IS the open intent: the fetch happened because a
             // producer asked to view this document.
             open: true,
+            load_state: "loading".to_string(),
             pages: pages_kept,
         };
         let changed = match &self.pdf {
@@ -8221,6 +9844,10 @@ impl AppInteractions {
                 }
                 None => document.pages.push(row),
             }
+        }
+        // Adopted results end the loading phase (the pipeline answered).
+        if adopted > 0 {
+            document.load_state = "ready".to_string();
         }
         Ok(adopted)
     }
@@ -8329,6 +9956,21 @@ impl AppInteractions {
         })
     }
 
+    /// The thumbnails rail's effective width (0 when closed; clamped
+    /// when open).
+    fn pdf_thumbs_width(&self) -> f64 {
+        if !self.pdf_thumbs_open {
+            return 0.0;
+        }
+        self.pdf_thumbs_width.clamp(PDF_THUMBS_MIN, PDF_THUMBS_MAX)
+    }
+
+    /// The viewport's page-card base width (the pane's remaining width
+    /// after the thumbnails rail, inside the px-4 insets).
+    fn pdf_card_base(&self, panel: (f64, f64, f64, f64)) -> f64 {
+        (panel.2 - self.pdf_thumbs_width() - 2.0 * PDF_VIEWPORT_INSET).min(PDF_PAGE_CARD_MAX_W)
+    }
+
     /// The open pages panel's shared layout (the paint and the tap
     /// hit-testing's one source): the full-bleed panel rect, the two
     /// action rects, and the page navigation's step rects (measured —
@@ -8336,17 +9978,48 @@ impl AppInteractions {
     /// centered in the pane).
     fn pdf_layout(&mut self) -> Option<PdfLayout> {
         let (panel_x, panel_y, panel_w, panel_h) = self.pdf_panel_rect()?;
-        let link = (
-            panel_x + panel_w - PDF_LINK_W - PDF_HEADER_INSET,
+        let rail_w = self.pdf_thumbs_width();
+        // The thumbnails toggle: the header's FIRST element (the React
+        // headerStart), before the name.
+        let thumbs_toggle = (
+            panel_x + PDF_HEADER_INSET,
+            panel_y + (PDF_HEADER_H - PDF_THUMBS_TOGGLE_SIZE) / 2.0,
+            PDF_THUMBS_TOGGLE_SIZE,
+            PDF_THUMBS_TOGGLE_SIZE,
+        );
+        let rail = (
+            panel_x,
+            panel_y + PDF_HEADER_H,
+            rail_w,
+            panel_h - PDF_HEADER_H,
+        );
+        let divider = (panel_x + rail_w - 1.0, rail.1, 2.0, rail.3);
+        // The actions row, right to left: Close (the tab strip's X,
+        // mapped into the header's corner), the full-viewer link, the
+        // Download outline button, and the fullscreen icon control.
+        let close = (
+            panel_x + panel_w - PDF_CLOSE_W - PDF_HEADER_INSET,
             panel_y + (PDF_HEADER_H - PDF_BUTTON_H) / 2.0,
+            PDF_CLOSE_W,
+            PDF_BUTTON_H,
+        );
+        let link = (
+            close.0 - PDF_ACTION_GAP - PDF_LINK_W,
+            close.1,
             PDF_LINK_W,
             PDF_BUTTON_H,
         );
-        let close = (
+        let download = (
             link.0 - PDF_ACTION_GAP - PDF_CLOSE_W,
             link.1,
             PDF_CLOSE_W,
             PDF_BUTTON_H,
+        );
+        let fullscreen = (
+            download.0 - PDF_ACTION_GAP - PDF_THUMBS_TOGGLE_SIZE,
+            panel_y + (PDF_HEADER_H - PDF_THUMBS_TOGGLE_SIZE) / 2.0,
+            PDF_THUMBS_TOGGLE_SIZE,
+            PDF_THUMBS_TOGGLE_SIZE,
         );
         // The page navigation: the React ghost step buttons (28px
         // squares) around the page readout, the group centered in the
@@ -8367,7 +10040,7 @@ impl AppInteractions {
         };
         let group_w =
             PDF_NAV_BTN + PDF_NAV_GAP + num_w + PDF_NAV_GAP + count_w + PDF_NAV_GAP + PDF_NAV_BTN;
-        let group_x = panel_x + (panel_w - group_w) / 2.0;
+        let group_x = panel_x + rail_w + (panel_w - rail_w - group_w) / 2.0;
         let nav_y = panel_y + (PDF_HEADER_H - PDF_NAV_BTN) / 2.0;
         let prev = (group_x, nav_y, PDF_NAV_BTN, PDF_NAV_BTN);
         let next = (
@@ -8377,10 +10050,14 @@ impl AppInteractions {
             PDF_NAV_BTN,
         );
         // The zoom pill: bottom-3 above the pane's bottom edge, centered
-        // in the pane — [out][readout][caret-up trigger][in] with the
-        // pill's own padding and gaps. While the zoom field edits, its
-        // readout's box grows with the draft (the paint and the
-        // hit-testing share the same measure).
+        // in the pane — the React pill's full cluster: [Select][Pan][sep]
+        // [pinned tools…][More][sep][out][readout][caret-up trigger][in]
+        // with the pill's own padding and the uniform flex gaps. The
+        // shown slice of the pinned set is the React fit fixed point
+        // (PILL_MARGIN 12, the 30px tool stride, the rest of the pill a
+        // constant 228px). While the zoom field edits, its readout's box
+        // grows with the draft (the paint and the hit-testing share the
+        // same measure).
         let zoom_draft = self
             .pdf_edit
             .as_ref()
@@ -8390,26 +10067,53 @@ impl AppInteractions {
             Some(draft) => PDF_ZOOM_READOUT_W.max(self.measure_width(draft) + 8.0),
             None => PDF_ZOOM_READOUT_W,
         };
-        let pill_w = PDF_PILL_PAD
-            + PDF_ZOOM_BTN
-            + PDF_PILL_GAP
-            + zoom_readout_w
-            + PDF_PILL_GAP
-            + PDF_ZOOM_TRIGGER
-            + PDF_PILL_GAP
-            + PDF_ZOOM_BTN
-            + PDF_PILL_PAD;
-        let pill_x = panel_x + (panel_w - pill_w) / 2.0;
+        // The fit reads off the at-rest readout (the React measure's
+        // common case; an editing draft's transient growth is not a
+        // pinned observable).
+        let fit_room = panel_w - 2.0 * PDF_PILL_MARGIN - PDF_PILL_FIXED_W;
+        let fit =
+            ((fit_room / PDF_PILL_TOOL_STRIDE).floor() as usize).min(self.pdf_pinned_tools.len());
+        let shown: Vec<String> = self.pdf_pinned_tools.iter().take(fit).cloned().collect();
+        let tools_w = if fit == 0 {
+            0.0
+        } else {
+            fit as f64 * PDF_ZOOM_BTN + (fit as f64 - 1.0) * PDF_PILL_GAP
+        };
+        let pill_w = PDF_PILL_FIXED_W + tools_w + (zoom_readout_w - PDF_ZOOM_READOUT_W).max(0.0);
+        let pill_x = panel_x + rail_w + (panel_w - rail_w - pill_w) / 2.0;
         let pill_y = panel_y + panel_h - PDF_PILL_BOTTOM - PDF_PILL_H;
+        let row_y = pill_y + PDF_PILL_PAD;
+        let select_btn = (pill_x + PDF_PILL_PAD, row_y, PDF_ZOOM_BTN, PDF_ZOOM_BTN);
+        let pan_btn = (
+            select_btn.0 + PDF_ZOOM_BTN + PDF_PILL_GAP,
+            row_y,
+            PDF_ZOOM_BTN,
+            PDF_ZOOM_BTN,
+        );
+        let lead_sep_x = pan_btn.0 + PDF_ZOOM_BTN + PDF_PILL_GAP;
+        let mut tool_btns: Vec<(String, (f64, f64, f64, f64))> = Vec::with_capacity(shown.len());
+        let mut cursor_x = lead_sep_x + PDF_PILL_SEP_W + PDF_PILL_GAP;
+        for tool in &shown {
+            tool_btns.push((tool.clone(), (cursor_x, row_y, PDF_ZOOM_BTN, PDF_ZOOM_BTN)));
+            cursor_x += PDF_PILL_TOOL_STRIDE;
+        }
+        let more_btn = if fit == 0 {
+            // The empty tools block still owns its two flex gaps.
+            (cursor_x + PDF_PILL_GAP, row_y, PDF_ZOOM_BTN, PDF_ZOOM_BTN)
+        } else {
+            // The stride already carried the last tool's trailing gap.
+            (cursor_x, row_y, PDF_ZOOM_BTN, PDF_ZOOM_BTN)
+        };
+        let trail_sep_x = more_btn.0 + PDF_ZOOM_BTN + PDF_PILL_GAP;
         let zoom_out = (
-            pill_x + PDF_PILL_PAD,
-            pill_y + PDF_PILL_PAD,
+            trail_sep_x + PDF_PILL_SEP_W + PDF_PILL_GAP,
+            row_y,
             PDF_ZOOM_BTN,
             PDF_ZOOM_BTN,
         );
         let zoom_readout = (
             zoom_out.0 + PDF_ZOOM_BTN + PDF_PILL_GAP,
-            pill_y + PDF_PILL_PAD,
+            row_y,
             zoom_readout_w,
             PDF_ZOOM_BTN,
         );
@@ -8420,8 +10124,8 @@ impl AppInteractions {
             PDF_ZOOM_TRIGGER,
         );
         let zoom_in = (
-            pill_x + pill_w - PDF_PILL_PAD - PDF_ZOOM_BTN,
-            pill_y + PDF_PILL_PAD,
+            zoom_trigger.0 + PDF_ZOOM_TRIGGER + PDF_PILL_GAP,
+            row_y,
             PDF_ZOOM_BTN,
             PDF_ZOOM_BTN,
         );
@@ -8444,6 +10148,7 @@ impl AppInteractions {
         );
         Some(PdfLayout {
             panel: (panel_x, panel_y, panel_w, panel_h),
+            nav_shown: panel_w >= 720.0,
             link,
             close,
             prev,
@@ -8453,6 +10158,15 @@ impl AppInteractions {
             zoom_in,
             page_readout,
             zoom_readout,
+            select_btn,
+            pan_btn,
+            tool_btns,
+            more_btn,
+            thumbs_toggle,
+            thumbs_rail: rail,
+            thumbs_divider: divider,
+            fullscreen,
+            download,
         })
     }
 
@@ -8466,17 +10180,18 @@ impl AppInteractions {
         let Some(pdf) = self.pdf.as_ref() else {
             return (Vec::new(), 0.0, 0.0);
         };
-        let base_w = (panel.2 - 2.0 * PDF_VIEWPORT_INSET).min(PDF_PAGE_CARD_MAX_W);
+        let rail = self.pdf_thumbs_width();
+        let base_w = self.pdf_card_base(panel);
         let card_w = base_w * self.pdf_zoom;
-        let usable_w = panel.2 - 2.0 * PDF_VIEWPORT_INSET;
+        let usable_w = panel.2 - rail - 2.0 * PDF_VIEWPORT_INSET;
         let overflow = (card_w - usable_w).max(0.0);
         // Centered while the card fits; past fit-width the card's left
         // edge docks at the viewport's inset and the pan offset moves it
         // (the WebViewer pan).
         let base_x = if overflow > 0.0 {
-            panel.0 + PDF_VIEWPORT_INSET
+            panel.0 + rail + PDF_VIEWPORT_INSET
         } else {
-            panel.0 + (panel.2 - card_w) / 2.0
+            panel.0 + rail + (panel.2 - rail - card_w) / 2.0
         };
         let mut ordered: Vec<&RenderedPage> = pdf.pages.iter().collect();
         ordered.sort_by_key(|page| page.page);
@@ -8618,8 +10333,45 @@ impl AppInteractions {
         if self.pdf.is_none() {
             return 0.0;
         }
-        let card_w = (panel.2 - 2.0 * PDF_VIEWPORT_INSET).min(PDF_PAGE_CARD_MAX_W) * self.pdf_zoom;
-        (card_w - (panel.2 - 2.0 * PDF_VIEWPORT_INSET)).max(0.0)
+        let rail = self.pdf_thumbs_width();
+        let card_w = self.pdf_card_base(panel) * self.pdf_zoom;
+        (card_w - (panel.2 - rail - 2.0 * PDF_VIEWPORT_INSET)).max(0.0)
+    }
+
+    /// The thumbnails rail's mini rows in frame coordinates
+    /// `(page, x, y, w, h)` — the paint and the tap's shared source.
+    /// Each mini is its page's own aspect at the rail's inner width; the
+    /// current page's row is the paint's highlight.
+    fn pdf_thumb_rows(&self, layout: &PdfLayout) -> Vec<(u64, f64, f64, f64, f64)> {
+        let Some(pdf) = self.pdf.as_ref() else {
+            return Vec::new();
+        };
+        let rail_w = self.pdf_thumbs_width();
+        if rail_w <= 0.0 {
+            return Vec::new();
+        }
+        let mini_w = rail_w - 2.0 * PDF_THUMBS_PAD;
+        let mut ordered: Vec<&RenderedPage> = pdf.pages.iter().collect();
+        ordered.sort_by_key(|page| page.page);
+        let mut rows = Vec::with_capacity(ordered.len());
+        let mut y = layout.thumbs_rail.1 + PDF_THUMBS_PAD;
+        for page in ordered {
+            let aspect = page
+                .raster
+                .as_ref()
+                .map(|raster| raster.width / raster.height)
+                .unwrap_or(PDF_PAGE_ASPECT);
+            let h = mini_w / aspect;
+            rows.push((
+                page.page,
+                layout.thumbs_rail.0 + PDF_THUMBS_PAD,
+                y,
+                mini_w,
+                h,
+            ));
+            y += h + PDF_THUMBS_PAD;
+        }
+        rows
     }
 
     /// The zoom menu's box: anchored ABOVE the pill, centered on it (the
@@ -8632,6 +10384,436 @@ impl AppInteractions {
         let pill_top = layout.zoom_out.1 - PDF_PILL_PAD;
         let x = pill_center - PDF_MENU_W / 2.0;
         (x, pill_top - 8.0 - height, PDF_MENU_W, height)
+    }
+
+    /// The download menu's box (the React DropdownMenuContent's
+    /// align="end"): right-aligned under the download control, two
+    /// rows (With annotations / Without annotations).
+    fn pdf_download_menu_box(&self, layout: &PdfLayout) -> (f64, f64, f64, f64) {
+        let (bx, by, bw, bh) = layout.download;
+        // The align-end card collision-shifts into the pane (the React
+        // DropdownMenuContent's avoidCollisions default): the card keeps
+        // its right edge at the trigger's right until that would spill
+        // off a pane edge, then shifts the minimum back inside.
+        let x = (bx + bw - PDF_MENU_W)
+            .max(layout.panel.0)
+            .min(layout.panel.0 + layout.panel.2 - PDF_MENU_W);
+        (x, by + bh + 8.0, PDF_MENU_W, 2.0 * PDF_MENU_ROW_H + 1.0)
+    }
+
+    /// The Escape path's core: the shortcuts dialog first, then the
+    /// download menu, then the tools menu; false when nothing is open.
+    fn pdf_close_overlay_core(&mut self) -> bool {
+        if self.pdf_shortcuts_open {
+            self.pdf_shortcuts_open = false;
+            self.last_action = "pdf-shortcuts-close".to_string();
+            return true;
+        }
+        if self.pdf_download_menu_open {
+            self.pdf_download_menu_open = false;
+            self.last_action = "pdf-download-menu-close".to_string();
+            return true;
+        }
+        if self.pdf_tool_menu_open {
+            self.pdf_tool_menu_open = false;
+            self.pdf_tool_menu_scroll = 0.0;
+            self.last_action = "pdf-tool-menu-close".to_string();
+            return true;
+        }
+        false
+    }
+
+    /// The tools menu's wheel scroll core: clamped to the rows' overflow
+    /// past the clamped box; false (no re-present) when the menu is
+    /// closed or the scroll does not move.
+    fn pdf_menu_scroll_core(&mut self, dy: f64) -> bool {
+        if !self.pdf_tool_menu_open {
+            return false;
+        }
+        let Some(layout) = self.pdf_layout() else {
+            return false;
+        };
+        let (_, _, _, box_h) = self.pdf_tool_menu_box(&layout);
+        let natural: f64 = self
+            .pdf_tool_menu_rows()
+            .iter()
+            .map(|row| match row {
+                PdfMenuRow::Separator => 9.0,
+                _ => PDF_MENU_ROW_H,
+            })
+            .sum();
+        let max = (natural + 8.0 - box_h).max(0.0);
+        let next = (self.pdf_tool_menu_scroll + dy).clamp(0.0, max);
+        if (next - self.pdf_tool_menu_scroll).abs() <= f64::EPSILON {
+            return false;
+        }
+        self.pdf_tool_menu_scroll = next;
+        self.last_action = "pdf-tool-menu-scroll".to_string();
+        true
+    }
+
+    /// The React pin toggle's semantics: the pin puts the tool at its
+    /// PIN_ORDER slot, the unpin removes it, the rest of the set keeps
+    /// its order.
+    fn toggle_pdf_tool_pin(&mut self, tool: &str) {
+        let was_pinned = self.pdf_pinned_tools.iter().any(|p| p == tool);
+        let current: Vec<String> = self.pdf_pinned_tools.clone();
+        self.pdf_pinned_tools = pdf_tool_pin_order()
+            .into_iter()
+            .filter(|candidate| {
+                if *candidate == tool {
+                    !was_pinned
+                } else {
+                    current.iter().any(|p| p == candidate)
+                }
+            })
+            .map(|candidate| candidate.to_string())
+            .collect();
+    }
+
+    /// The More menu's rows in paint order: the pinned tools (their
+    /// PIN_ORDER slots), then each of React's sections carrying its
+    /// unpinned tools (a separator before every group after the first;
+    /// a fully-pinned section drops), then the shortcuts row.
+    fn pdf_tool_menu_rows(&self) -> Vec<PdfMenuRow> {
+        let order = pdf_tool_pin_order();
+        let pinned: Vec<&str> = order
+            .iter()
+            .copied()
+            .filter(|tool| self.pdf_pinned_tools.iter().any(|p| p == tool))
+            .collect();
+        let mut rows: Vec<PdfMenuRow> = pinned.iter().map(|tool| PdfMenuRow::Tool(tool)).collect();
+        for section in PDF_TOOL_SECTIONS {
+            let section: Vec<&str> = section
+                .iter()
+                .copied()
+                .filter(|tool| !pinned.contains(tool))
+                .collect();
+            if section.is_empty() {
+                continue;
+            }
+            rows.push(PdfMenuRow::Separator);
+            rows.extend(section.iter().map(|tool| PdfMenuRow::Tool(tool)));
+        }
+        rows.push(PdfMenuRow::Separator);
+        rows.push(PdfMenuRow::Shortcuts);
+        rows
+    }
+
+    /// The More menu's geometry: centered over the More trigger, its
+    /// bottom 8px above the pill, clamped into the panel; the width fits
+    /// the widest row (the stand-in, the label, the hotkey, and the pin
+    /// zone); the height clamps to the room above the pill (the React
+    /// dropdown's overflow — the wheel scrolls the rest).
+    fn pdf_tool_menu_box(&mut self, layout: &PdfLayout) -> (f64, f64, f64, f64) {
+        let rows = self.pdf_tool_menu_rows();
+        let mut widest: f64 = 240.0;
+        for row in &rows {
+            if let PdfMenuRow::Tool(tool) = row {
+                let label_w = self.measure_width(pdf_tool_label(tool));
+                let hotkey_w = pdf_tool_hotkey(tool)
+                    .map(|hotkey| self.measure_width(&hotkey_label(hotkey)))
+                    .unwrap_or(0.0);
+                let row_w =
+                    12.0 + PDF_ZOOM_BTN + 8.0 + label_w + 8.0 + hotkey_w + 8.0 + 40.0 + 12.0;
+                widest = widest.max(row_w);
+            }
+        }
+        let natural_h: f64 = rows
+            .iter()
+            .map(|row| match row {
+                PdfMenuRow::Separator => 9.0,
+                _ => PDF_MENU_ROW_H,
+            })
+            .sum();
+        let (panel_x, _, panel_w, _) = layout.panel;
+        let pill_top = layout.more_btn.1 - PDF_PILL_PAD;
+        let room = pill_top - 8.0 - (PDF_HEADER_H + 16.0);
+        let height = natural_h.min(room.max(PDF_MENU_ROW_H * 4.0));
+        let more_center = layout.more_btn.0 + layout.more_btn.2 / 2.0;
+        let x = (more_center - widest / 2.0).clamp(
+            panel_x + 8.0,
+            (panel_x + panel_w - widest - 8.0).max(panel_x + 8.0),
+        );
+        (x, pill_top - 8.0 - height, widest, height)
+    }
+
+    /// The menu's row rects in paint order, the menu's scroll applied —
+    /// the paint and the hit-testing share this one list. Returns the
+    /// row, its full-row rect, and the pin zone's rect (`None` for the
+    /// separators and the shortcuts row).
+    fn pdf_tool_menu_row_rects(&mut self, layout: &PdfLayout) -> PdfMenuRowRects {
+        let (mx, my, mw, _mh) = self.pdf_tool_menu_box(layout);
+        let rows = self.pdf_tool_menu_rows();
+        let mut rects = Vec::with_capacity(rows.len());
+        let mut y = my + 4.0 - self.pdf_tool_menu_scroll;
+        for row in rows {
+            let (h, pin) = match row {
+                PdfMenuRow::Separator => (9.0, None),
+                PdfMenuRow::Shortcuts => (PDF_MENU_ROW_H, None),
+                PdfMenuRow::Tool(_) => (
+                    PDF_MENU_ROW_H,
+                    Some((mx + mw - 40.0 - 4.0, y, 40.0, PDF_MENU_ROW_H)),
+                ),
+            };
+            rects.push((row, (mx, y, mw, h), pin));
+            y += h;
+        }
+        rects
+    }
+
+    /// The shortcuts dialog's geometry: centered in the pane (the React
+    /// `sm:max-w-3xl` modal), the height fitting its rows; the sections
+    /// sit in three columns on the desktop frame and stack on the phone
+    /// (the React grid's collapse).
+    fn pdf_shortcuts_box(&mut self, layout: &PdfLayout) -> (f64, f64, f64, f64) {
+        let (panel_x, panel_y, panel_w, panel_h) = layout.panel;
+        let w = 720.0f64.min(panel_w - 24.0);
+        let sections = pdf_shortcut_sections();
+        let columns = if panel_w >= 720.0 { 3usize } else { 1 };
+        let rows_span = if columns == 3 {
+            sections
+                .iter()
+                .map(|(_, rows)| rows.len() as f64 + 2.0)
+                .fold(0.0, f64::max)
+        } else {
+            sections
+                .iter()
+                .map(|(_, rows)| rows.len() as f64 + 2.0)
+                .sum::<f64>()
+        };
+        let height = 88.0 + rows_span * 20.0 + 24.0;
+        (
+            panel_x + (panel_w - w) / 2.0,
+            panel_y + (panel_h - height) / 2.0,
+            w,
+            height,
+        )
+    }
+
+    /// The style bar's geometry (the React ApryseMarkupStyleBar):
+    /// bottom-14 (56px) above the pane's bottom edge, centered in the
+    /// pane; the subject, then each applicable field's trigger. Returns
+    /// the bar rect and the trigger rects `(field, rect)` in paint
+    /// order.
+    fn pdf_style_bar_layout(&mut self, layout: &PdfLayout) -> PdfStyleBarLayout {
+        let (panel_x, _, panel_w, panel_h) = layout.panel;
+        let fields = self.pdf_style_bar_fields();
+        let subject = self
+            .pdf_selected_markup
+            .and_then(|id| self.pdf_markups.iter().find(|m| m.id == id))
+            .map(|markup| pdf_tool_label(&markup.tool).to_string())
+            .unwrap_or_default();
+        let subject_w = if subject.is_empty() {
+            0.0
+        } else {
+            self.measure_width(&subject) + 4.0
+        };
+        let mut triggers: Vec<(String, f64, String)> = Vec::new();
+        for field in &fields {
+            let label = self.pdf_style_trigger_label(field);
+            let w = match field.as_str() {
+                "stroke" | "fill" => 44.0,
+                _ => self.measure_width(&label) + 26.0,
+            };
+            triggers.push((field.clone(), w, label));
+        }
+        let content_w = subject_w
+            + 4.0
+            + triggers
+                .iter()
+                .map(|(_, w, _)| *w + PDF_PILL_GAP)
+                .sum::<f64>();
+        let w = 12.0 + content_w + 4.0;
+        let bar = (
+            panel_x + (panel_w - w) / 2.0,
+            panel_h - 56.0 - 36.0,
+            w,
+            36.0,
+        );
+        let mut x = bar.0 + 12.0 + subject_w + 4.0;
+        let positioned = triggers
+            .into_iter()
+            .map(|(field, tw, _label)| {
+                let rect = (x, bar.1 + 4.0, tw, 28.0);
+                x += tw + PDF_PILL_GAP;
+                (field, rect)
+            })
+            .collect();
+        (bar, positioned)
+    }
+
+    /// The bar's applicable fields for the selection (the state's own
+    /// list, the paint and the state share).
+    fn pdf_style_bar_fields(&self) -> Vec<String> {
+        let Some(markup) = self
+            .pdf_selected_markup
+            .and_then(|id| self.pdf_markups.iter().find(|m| m.id == id))
+        else {
+            return Vec::new();
+        };
+        let (_, filled, text, dashable, sized) = pdf_style_fields(&markup.tool);
+        let mut fields = vec!["stroke".to_string()];
+        if filled {
+            fields.push("fill".to_string());
+        }
+        fields.push("opacity".to_string());
+        if sized {
+            fields.push("width".to_string());
+        }
+        if dashable {
+            fields.push("dash".to_string());
+        }
+        if text && markup.font_size.is_some() {
+            fields.push("fontSize".to_string());
+        }
+        fields
+    }
+
+    /// A trigger's painted value (the React MenuTrigger's children): the
+    /// color fields show their swatch (the caret rides beside it); the
+    /// value fields show the formatted value.
+    fn pdf_style_trigger_label(&self, field: &str) -> String {
+        let Some(markup) = self
+            .pdf_selected_markup
+            .and_then(|id| self.pdf_markups.iter().find(|m| m.id == id))
+        else {
+            return String::new();
+        };
+        match field {
+            "opacity" => format!("{}%", (markup.opacity * 100.0).round()),
+            "width" => format!("{} pt", markup.width),
+            "dash" => {
+                if markup.dashed {
+                    "Dashed".to_string()
+                } else {
+                    "Solid".to_string()
+                }
+            }
+            "fontSize" => format!("{} pt", markup.font_size.unwrap_or(12.0)),
+            _ => String::new(),
+        }
+    }
+
+    /// The style menu's geometry for one open field: above the bar's
+    /// trigger (the React side="top"), clamped into the panel; the
+    /// color menu is the 5-column swatch grid (+ the No fill row for
+    /// the fill field), the value menus are option rows.
+    fn pdf_style_menu_box(
+        &mut self,
+        field: &str,
+        bar: (f64, f64, f64, f64),
+        triggers: &PdfStyleBarTriggers,
+        panel: (f64, f64, f64, f64),
+    ) -> (f64, f64, f64, f64) {
+        let (panel_x, _, panel_w, _) = panel;
+        let trigger = triggers
+            .iter()
+            .find(|(name, _)| name == field)
+            .map(|(_, rect)| *rect);
+        let Some((tx, _, tw, _)) = trigger else {
+            return (bar.0, bar.1 - 8.0 - 70.0, 168.0, 70.0);
+        };
+        let (w, h) = match field {
+            "stroke" => (5.0 * 24.0 + 4.0 * 6.0 + 16.0, 2.0 * 24.0 + 6.0 + 16.0),
+            "fill" => (
+                5.0 * 24.0 + 4.0 * 6.0 + 16.0,
+                2.0 * 24.0 + 6.0 + 16.0 + 29.0,
+            ),
+            _ => {
+                let options = match field {
+                    "opacity" => PDF_OPACITIES,
+                    "width" => PDF_LINE_WIDTHS,
+                    "fontSize" => PDF_FONT_SIZES,
+                    _ => &[] as &[f64],
+                };
+                let rows = match field {
+                    "dash" => 2usize,
+                    _ => options.len(),
+                };
+                (96.0, rows as f64 * PDF_MENU_ROW_H + 8.0)
+            }
+        };
+        let x = (tx + tw / 2.0 - w / 2.0).clamp(
+            panel_x + 8.0,
+            (panel_x + panel_w - w - 8.0).max(panel_x + 8.0),
+        );
+        (x, bar.1 - 8.0 - h, w, h)
+    }
+
+    /// The comparison palette's geometry (the React
+    /// PageComparisonPalette): right-4 top-11, w-60 (240px), rounded-xl;
+    /// the header row, the area radio (with a region), the two layer
+    /// rows (h-9), the footer. The collapsed pill: h-7.
+    fn pdf_comparison_palette_boxes(&self, layout: &PdfLayout) -> PdfPaletteGeometry {
+        let Some(comparison) = self.pdf_comparison.as_ref() else {
+            return ((0.0, 0.0, 0.0, 0.0), Vec::new(), None);
+        };
+        let (panel_x, panel_y, panel_w, _) = layout.panel;
+        if comparison.collapsed {
+            let pill = (
+                panel_x + panel_w - 16.0 - 208.0,
+                panel_y + 44.0,
+                208.0,
+                28.0,
+            );
+            return (pill, vec![("expand", pill)], None);
+        }
+        let has_region = comparison.region.is_some();
+        let rows_h = if has_region { 30.0 } else { 0.0 };
+        let h = 28.0 + rows_h + 2.0 * 37.0 + 28.0 + 8.0;
+        let box_ = (panel_x + panel_w - 16.0 - 240.0, panel_y + 44.0, 240.0, h);
+        let mut y = box_.1;
+        let header = (box_.0, y, box_.2, 28.0);
+        y += 28.0;
+        let area = if has_region {
+            let rect = (box_.0 + 4.0, y, box_.2 - 8.0, 30.0);
+            y += 30.0;
+            Some(rect)
+        } else {
+            None
+        };
+        let mut hits: PdfPaletteHits = Vec::new();
+        hits.push((
+            "collapse",
+            (box_.0 + box_.2 - 56.0, header.1 + 2.0, 24.0, 24.0),
+        ));
+        hits.push(("exit", (box_.0 + box_.2 - 30.0, header.1 + 2.0, 24.0, 24.0)));
+        if let Some(area_rect) = area {
+            hits.push((
+                "area-cited",
+                (area_rect.0, area_rect.1, area_rect.2 / 2.0, area_rect.3),
+            ));
+            hits.push((
+                "area-sheet",
+                (
+                    area_rect.0 + area_rect.2 / 2.0,
+                    area_rect.1,
+                    area_rect.2 / 2.0,
+                    area_rect.3,
+                ),
+            ));
+        }
+        for (index, sheet) in ["before", "after"].iter().enumerate() {
+            let row_y = y + index as f64 * 37.0;
+            hits.push((
+                if *sheet == "before" {
+                    "solo-before"
+                } else {
+                    "solo-after"
+                },
+                (box_.0 + 4.0, row_y, box_.2 - 8.0 - 28.0, 36.0),
+            ));
+            hits.push((
+                if *sheet == "before" {
+                    "eye-before"
+                } else {
+                    "eye-after"
+                },
+                (box_.0 + box_.2 - 4.0 - 28.0, row_y + 4.0, 28.0, 28.0),
+            ));
+        }
+        (box_, hits, None)
     }
 
     /// The zoom set (the presets/fit paths and the native shim's shared
@@ -8647,6 +10829,518 @@ impl AppInteractions {
         self.pdf_scroll_x = self.pdf_scroll_x.clamp(0.0, self.pdf_max_scroll_x(panel));
     }
 
+    /// The page's raster box (the aspect-fit rect inside its card): the
+    /// markup coordinates' frame anchor. A bound raster carries its own
+    /// aspect; an unanswered page keeps the letter card's.
+    fn pdf_page_box(&self, panel: (f64, f64, f64, f64), page: u64) -> Option<(f64, f64, f64, f64)> {
+        let (cards, _, _) = self.pdf_stack(panel);
+        let (_, cx, cy, cw, ch) = cards.into_iter().find(|(p, _, _, _, _)| *p == page)?;
+        let (box_w, box_h) = match self
+            .pdf
+            .as_ref()
+            .and_then(|pdf| pdf.pages.iter().find(|p| p.page == page))
+            .and_then(|p| p.raster.as_ref())
+        {
+            Some(raster) => (raster.width, raster.height),
+            None => (612.0, 792.0),
+        };
+        let scale = (cw / box_w).min(ch / box_h);
+        let (w, h) = (box_w * scale, box_h * scale);
+        Some((cx + (cw - w) / 2.0, cy + (ch - h) / 2.0, w, h))
+    }
+
+    /// The page card a frame point falls on, with its raster box.
+    fn pdf_page_at_point(
+        &self,
+        panel: (f64, f64, f64, f64),
+        x: f64,
+        y: f64,
+    ) -> Option<(u64, (f64, f64, f64, f64))> {
+        let (cards, _, _) = self.pdf_stack(panel);
+        for (page, cx, cy, cw, ch) in cards {
+            if x >= cx && x <= cx + cw && y >= cy && y <= cy + ch {
+                let box_ = self.pdf_page_box(panel, page)?;
+                return Some((page, box_));
+            }
+        }
+        None
+    }
+
+    /// The tool chooser's core (the pill's taps, the menu's rows, and
+    /// the native surface share it): the pointer tools clear the markup
+    /// tool; a MarkupTool id sets it. Unknown ids fail closed.
+    fn pdf_tool_core(&mut self, tool: &str) -> bool {
+        match tool {
+            "select" => {
+                self.pdf_pointer_tool = PdfPointerTool::Select;
+                self.pdf_markup_tool = None;
+                self.last_action = "pdf-pointer:select".to_string();
+            }
+            "pan" => {
+                self.pdf_pointer_tool = PdfPointerTool::Pan;
+                self.pdf_markup_tool = None;
+                self.last_action = "pdf-pointer:pan".to_string();
+            }
+            id if PDF_MARKUP_TOOLS.contains(&id) => {
+                self.pdf_markup_tool = Some(id.to_string());
+                self.last_action = format!("pdf-tool:{id}");
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Begin a markup draw (the glue's pointerdown with a markup tool
+    /// active): the press must fall on a page card's raster box and
+    /// outside the pane's chrome (the pill owns its rects). The draw
+    /// records the page and the normalized origin.
+    fn pdf_markup_begin_core(&mut self, x: f64, y: f64) -> bool {
+        let Some(tool) = self.pdf_markup_tool.clone() else {
+            return false;
+        };
+        let Some(panel) = self.pdf_panel_rect() else {
+            return false;
+        };
+        let Some(layout) = self.pdf_layout() else {
+            return false;
+        };
+        let pill_left = layout.select_btn.0 - PDF_PILL_PAD;
+        let pill_top = layout.select_btn.1 - PDF_PILL_PAD;
+        let pill_right = layout.zoom_in.0 + layout.zoom_in.2 + PDF_PILL_PAD;
+        if x >= pill_left && x <= pill_right && y >= pill_top && y <= pill_top + PDF_PILL_H {
+            return false;
+        }
+        let Some((page, (rx, ry, rw, rh))) = self.pdf_page_at_point(panel, x, y) else {
+            return false;
+        };
+        let nx = ((x - rx) / rw).clamp(0.0, 1.0);
+        let ny = ((y - ry) / rh).clamp(0.0, 1.0);
+        self.pdf_markup_draw = Some(PdfMarkupDraw {
+            tool,
+            page,
+            origin: (nx, ny),
+            last: (nx, ny),
+            points: vec![(nx, ny)],
+        });
+        true
+    }
+
+    /// Extend the in-flight draw (the glue's pointermove): the point
+    /// clamps to the draw's page's raster box; the stroke tools capture
+    /// vertices past a ~2px threshold.
+    fn pdf_markup_extend_core(&mut self, x: f64, y: f64) -> bool {
+        let Some(panel) = self.pdf_panel_rect() else {
+            return false;
+        };
+        let page = match self.pdf_markup_draw.as_ref() {
+            Some(draw) => draw.page,
+            None => return false,
+        };
+        let Some((rx, ry, rw, rh)) = self.pdf_page_box(panel, page) else {
+            return false;
+        };
+        let Some(draw) = self.pdf_markup_draw.as_mut() else {
+            return false;
+        };
+        let nx = ((x - rx) / rw).clamp(0.0, 1.0);
+        let ny = ((y - ry) / rh).clamp(0.0, 1.0);
+        draw.last = (nx, ny);
+        let capture = matches!(draw.tool.as_str(), "freehand" | "freehand-highlight");
+        if capture {
+            let last = *draw.points.last().expect("begin pushed the origin");
+            if (nx - last.0).abs() >= 0.002 || (ny - last.1).abs() >= 0.002 {
+                draw.points.push((nx, ny));
+            }
+        }
+        true
+    }
+
+    /// End the in-flight draw (the glue's pointerup): a drag tool needs
+    /// a real span (a zero-size draw cancels); a click tool (note,
+    /// text, callout, count) places on the press+release pair. The
+    /// placed markup selects, the tool stays active, and the text
+    /// tools' comment edit opens (the React popup).
+    fn pdf_markup_end_core(&mut self) -> bool {
+        let Some(draw) = self.pdf_markup_draw.take() else {
+            return false;
+        };
+        let click_tool = matches!(draw.tool.as_str(), "note" | "text" | "callout" | "count");
+        let moved = (draw.last.0 - draw.origin.0).abs() > 1e-9
+            || (draw.last.1 - draw.origin.1).abs() > 1e-9;
+        if !click_tool && !moved {
+            return false;
+        }
+        let (x, y, w, h) = if click_tool {
+            (draw.origin.0, draw.origin.1, 0.0, 0.0)
+        } else {
+            (
+                draw.origin.0.min(draw.last.0),
+                draw.origin.1.min(draw.last.1),
+                (draw.last.0 - draw.origin.0).abs(),
+                (draw.last.1 - draw.origin.1).abs(),
+            )
+        };
+        let points = if matches!(
+            draw.tool.as_str(),
+            "freehand"
+                | "freehand-highlight"
+                | "polyline"
+                | "polygon"
+                | "cloud"
+                | "line"
+                | "arrow"
+                | "distance"
+                | "perimeter"
+        ) {
+            draw.points.clone()
+        } else {
+            Vec::new()
+        };
+        let (stroke, fill, opacity, width, font_size) = pdf_markup_defaults(&draw.tool);
+        self.pdf_markup_seq += 1;
+        let id = self.pdf_markup_seq;
+        self.pdf_markups.push(PdfMarkup {
+            id,
+            tool: draw.tool.clone(),
+            page: draw.page,
+            x,
+            y,
+            w,
+            h,
+            points,
+            stroke: stroke.unwrap_or((0, 0, 0)),
+            fill,
+            opacity,
+            width,
+            dashed: false,
+            font_size,
+            contents: String::new(),
+        });
+        self.pdf_selected_markup = Some(id);
+        self.last_action = format!("pdf-markup:{}", draw.tool);
+        if matches!(draw.tool.as_str(), "note" | "text" | "callout") {
+            self.pdf_edit = Some(PdfEdit {
+                field: PdfEditField::Markup(id),
+                from: String::new(),
+                draft: String::new(),
+            });
+            self.caret_on = true;
+        }
+        true
+    }
+
+    /// The markup a frame point falls on (the Select mode's hit test):
+    /// the tool kinds' frame rect (the mapped bbox; the click tools'
+    /// anchor markers carry a fixed 24px target).
+    fn pdf_markup_at(&self, x: f64, y: f64) -> Option<u64> {
+        let panel = self.pdf_panel_rect()?;
+        let pdf_markups = self.pdf_markups.clone();
+        for markup in pdf_markups.iter().rev() {
+            let Some((bx, by, bw, bh)) = self.pdf_page_box(panel, markup.page) else {
+                continue;
+            };
+            let tool = markup.tool.as_str();
+            let (rect, hit) = if matches!(tool, "note" | "count") {
+                let (ax, ay) = (bx + markup.x * bw, by + markup.y * bh);
+                (
+                    (ax - 12.0, ay - 12.0, 24.0, 24.0),
+                    x >= ax - 12.0 && x <= ax + 12.0 && y >= ay - 12.0 && y <= ay + 12.0,
+                )
+            } else {
+                let mx = bx + markup.x * bw;
+                let my = by + markup.y * bh;
+                let mw = if markup.w > 0.0 { markup.w * bw } else { 24.0 };
+                let mh = if markup.h > 0.0 { markup.h * bh } else { 16.0 };
+                (
+                    (mx, my, mw, mh),
+                    x >= mx && x <= mx + mw && y >= my && y <= my + mh,
+                )
+            };
+            let _ = rect;
+            if hit {
+                return Some(markup.id);
+            }
+        }
+        None
+    }
+
+    /// Open (or toggle closed) the style bar's menu for one field; the
+    /// fields' names are the React controls': stroke, fill, opacity,
+    /// width, dash, fontSize. An inapplicable field fails closed.
+    fn pdf_style_menu_core(&mut self, field: &str) -> bool {
+        if field == "none" {
+            let had = self.pdf_style_menu_open.is_some();
+            self.pdf_style_menu_open = None;
+            return had;
+        }
+        let applicable = self
+            .pdf_selected_markup
+            .and_then(|id| self.pdf_markups.iter().find(|m| m.id == id))
+            .map(|markup| {
+                let (_, filled, text, dashable, sized) = pdf_style_fields(&markup.tool);
+                match field {
+                    "stroke" => true,
+                    "fill" => filled,
+                    "opacity" => true,
+                    "width" => sized,
+                    "dash" => dashable,
+                    "fontSize" => text && markup.font_size.is_some(),
+                    _ => false,
+                }
+            })
+            .unwrap_or(false);
+        if !applicable {
+            return false;
+        }
+        let same = self.pdf_style_menu_open.as_deref() == Some(field);
+        self.pdf_style_menu_open = if same { None } else { Some(field.to_string()) };
+        self.last_action = if same {
+            format!("pdf-style-menu-close:{field}")
+        } else {
+            format!("pdf-style-menu-open:{field}")
+        };
+        true
+    }
+
+    /// The selection's mutation guard: the style setters and the delete
+    /// run only on a live selection.
+    fn pdf_selected_markup_mut(&mut self) -> Option<&mut PdfMarkup> {
+        let id = self.pdf_selected_markup?;
+        self.pdf_markups.iter_mut().find(|markup| markup.id == id)
+    }
+
+    /// The style setters' cores: React's option lists indexed (the
+    /// menus' onSelect); fill's -1 is the "No fill" item.
+    fn pdf_markup_set_color_core(&mut self, index: usize) -> bool {
+        let Some((_, rgb)) = PDF_MARKUP_COLORS.get(index) else {
+            return false;
+        };
+        let Some(markup) = self.pdf_selected_markup_mut() else {
+            return false;
+        };
+        markup.stroke = *rgb;
+        self.pdf_style_menu_open = None;
+        self.last_action = format!("pdf-style:stroke:{index}");
+        true
+    }
+
+    fn pdf_markup_set_fill_core(&mut self, index: i64) -> bool {
+        let fill = if index < 0 {
+            None
+        } else {
+            PDF_MARKUP_COLORS.get(index as usize).map(|(_, rgb)| *rgb)
+        };
+        let Some(markup) = self.pdf_selected_markup_mut() else {
+            return false;
+        };
+        markup.fill = fill;
+        self.pdf_style_menu_open = None;
+        self.last_action = format!("pdf-style:fill:{index}");
+        true
+    }
+
+    fn pdf_markup_set_opacity_core(&mut self, index: usize) -> bool {
+        let Some(value) = PDF_OPACITIES.get(index) else {
+            return false;
+        };
+        let Some(markup) = self.pdf_selected_markup_mut() else {
+            return false;
+        };
+        markup.opacity = *value;
+        self.pdf_style_menu_open = None;
+        self.last_action = format!("pdf-style:opacity:{index}");
+        true
+    }
+
+    fn pdf_markup_set_width_core(&mut self, index: usize) -> bool {
+        let Some(value) = PDF_LINE_WIDTHS.get(index) else {
+            return false;
+        };
+        let Some(markup) = self.pdf_selected_markup_mut() else {
+            return false;
+        };
+        markup.width = *value;
+        self.pdf_style_menu_open = None;
+        self.last_action = format!("pdf-style:width:{index}");
+        true
+    }
+
+    fn pdf_markup_set_dashed_core(&mut self, dashed: bool) -> bool {
+        let Some(markup) = self.pdf_selected_markup_mut() else {
+            return false;
+        };
+        markup.dashed = dashed;
+        self.pdf_style_menu_open = None;
+        self.last_action = format!("pdf-style:dash:{dashed}");
+        true
+    }
+
+    fn pdf_markup_set_font_size_core(&mut self, index: usize) -> bool {
+        let Some(value) = PDF_FONT_SIZES.get(index) else {
+            return false;
+        };
+        let Some(markup) = self.pdf_selected_markup_mut() else {
+            return false;
+        };
+        markup.font_size = Some(*value);
+        self.pdf_style_menu_open = None;
+        self.last_action = format!("pdf-style:fontSize:{index}");
+        true
+    }
+
+    /// Delete the selected markup (WebViewer's own Delete key): the
+    /// markup leaves, the selection clears. Nothing selected is a no-op.
+    fn pdf_delete_selected_core(&mut self) -> bool {
+        let Some(id) = self.pdf_selected_markup else {
+            return false;
+        };
+        self.pdf_markups.retain(|markup| markup.id != id);
+        self.pdf_selected_markup = None;
+        self.pdf_style_menu_open = None;
+        self.last_action = format!("pdf-markup-delete:{id}");
+        true
+    }
+
+    /// The comparison's adopt core: the fail-closed parse, then the
+    /// state replaces (a new comparison starts fresh — the React key
+    /// remount).
+    fn apply_pdf_comparison_core(&mut self, comparison_json: &str) -> Result<u32, String> {
+        let parsed = parse_pdf_comparison(comparison_json)?;
+        self.pdf_comparison = Some(parsed);
+        self.last_action = "pdf-comparison-open".to_string();
+        Ok(1)
+    }
+
+    /// The overlay's raster bind core: version- and page-checked (the
+    /// bind_page_raster pattern); the ready status follows.
+    fn bind_comparison_raster_core(
+        &mut self,
+        file_version_id: &str,
+        page: u64,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+        dpi: f64,
+    ) -> bool {
+        let Some(comparison) = self.pdf_comparison.as_ref() else {
+            return false;
+        };
+        if comparison.overlay_file_version_id != file_version_id || comparison.overlay_page != page
+        {
+            return false;
+        }
+        if !(width.is_finite()
+            && width > 0.0
+            && height.is_finite()
+            && height > 0.0
+            && dpi.is_finite()
+            && dpi > 0.0)
+        {
+            return false;
+        }
+        let Some(comparison) = self.pdf_comparison.as_mut() else {
+            return false;
+        };
+        comparison.raster = Some(PdfRaster {
+            asset_id: asset_id.to_string(),
+            width,
+            height,
+            dpi,
+        });
+        comparison.status = "ready".to_string();
+        self.last_action = "pdf-comparison-ready".to_string();
+        true
+    }
+
+    /// The F toggle's core (the React toggled(): from before to after,
+    /// from anything else to before), ready-only.
+    fn pdf_comparison_toggle_core(&mut self) -> bool {
+        let Some(comparison) = self.pdf_comparison.as_mut() else {
+            return false;
+        };
+        if comparison.status != "ready" {
+            return false;
+        }
+        let mode = match comparison.mode.as_str() {
+            "before" => "after",
+            _ => "before",
+        };
+        comparison.mode = mode.to_string();
+        self.last_action = format!("pdf-comparison-mode:{mode}");
+        true
+    }
+
+    /// The loading sheet's sweep tick (the glue's interval while a
+    /// loader covers the pane): the phase advances one step and wraps
+    /// at the cycle's end (the React CYCLE_MS 3600 over a 60ms tick).
+    fn pdf_loader_tick_core(&mut self) -> bool {
+        let next = self.pdf_loader_phase + 1.0 / 60.0;
+        self.pdf_loader_phase = if next >= 1.0 { next - 1.0 } else { next };
+        self.last_action = "pdf-loader-tick".to_string();
+        true
+    }
+
+    /// The palette's layer-row semantics: the solo press and the eye
+    /// toggle (the React LayerRow's onModeChange results).
+    fn pdf_comparison_solo_core(&mut self, sheet: &str) -> bool {
+        let Some(comparison) = self.pdf_comparison.as_mut() else {
+            return false;
+        };
+        if comparison.status != "ready" {
+            return false;
+        }
+        let mode = if comparison.mode == sheet {
+            PdfComparisonMode::Both
+        } else if sheet == "before" {
+            PdfComparisonMode::Before
+        } else {
+            PdfComparisonMode::After
+        };
+        comparison.mode = mode.as_str().to_string();
+        self.last_action = format!("pdf-comparison-mode:{}", comparison.mode);
+        true
+    }
+
+    fn pdf_comparison_eye_core(&mut self, sheet: &str) -> bool {
+        let Some(comparison) = self.pdf_comparison.as_mut() else {
+            return false;
+        };
+        if comparison.status != "ready" {
+            return false;
+        }
+        let shown = PdfComparisonMode::from_str(&comparison.mode);
+        let visible = shown
+            .map(|mode| pdf_comparison_shown_sheet(&mode, sheet))
+            .unwrap_or(false);
+        let next = if visible {
+            // The eye hides it, leaving the other alone.
+            if sheet == "before" {
+                PdfComparisonMode::After
+            } else {
+                PdfComparisonMode::Before
+            }
+        } else {
+            PdfComparisonMode::Both
+        };
+        comparison.mode = next.as_str().to_string();
+        self.last_action = format!("pdf-comparison-mode:{}", comparison.mode);
+        true
+    }
+
+    fn pdf_comparison_area_core(&mut self, area: &str) -> bool {
+        let Some(comparison) = self.pdf_comparison.as_mut() else {
+            return false;
+        };
+        if area != "cited" && area != "sheet" {
+            return false;
+        }
+        comparison.area = area.to_string();
+        // Picking an area shows both sheets (the React setArea).
+        comparison.mode = "both".to_string();
+        self.last_action = format!("pdf-comparison-area:{area}");
+        true
+    }
+
     /// Apply one zoom menu option (the React dropdown's onSelect): the
     /// fit modes compute their zoom from the pane's own geometry; the
     /// presets are their own percent. Returns whether the zoom moved.
@@ -8654,7 +11348,8 @@ impl AppInteractions {
         let Some(panel) = self.pdf_panel_rect() else {
             return false;
         };
-        let usable_w = panel.2 - 2.0 * PDF_VIEWPORT_INSET;
+        let rail = self.pdf_thumbs_width();
+        let usable_w = panel.2 - rail - 2.0 * PDF_VIEWPORT_INSET;
         let base_w = usable_w.min(PDF_PAGE_CARD_MAX_W);
         let target = match option {
             "Fit width" => usable_w / base_w,
@@ -8685,6 +11380,11 @@ impl AppInteractions {
         match field {
             PdfEditField::Page => self.pdf_current_page().map(|page| page.to_string()),
             PdfEditField::Zoom => Some(format!("{}", (self.pdf_zoom * 100.0).round())),
+            PdfEditField::Markup(id) => self
+                .pdf_markups
+                .iter()
+                .find(|markup| markup.id == id)
+                .map(|markup| markup.contents.clone()),
         }
     }
 
@@ -8761,6 +11461,15 @@ impl AppInteractions {
                 self.pdf_zoom_set_core(percent / 100.0);
                 self.last_action = format!("pdf-zoom:{}%", (self.pdf_zoom * 100.0).round());
             }
+            PdfEditField::Markup(id) => {
+                // The note/text/callout's comment is free text (the
+                // React popup's textarea): no validation, the draft
+                // writes as typed.
+                if let Some(markup) = self.pdf_markups.iter_mut().find(|markup| markup.id == id) {
+                    markup.contents = edit.draft.clone();
+                }
+                self.last_action = format!("pdf-markup-edit:{id}");
+            }
         }
         true
     }
@@ -8773,30 +11482,6 @@ impl AppInteractions {
             true
         } else {
             false
-        }
-    }
-
-    /// Scroll the open pane's page stack (the glue's wheel lane). A
-    /// closed or absent pane never scrolls; the offset clamps to the
-    /// stack's extent.
-    pub fn scroll_pdf(&mut self, dy: f64) -> TapOutcome {
-        if self.scroll_pdf_core(dy) {
-            self.last_action = "pdf-scroll".to_string();
-            self.outcome(1)
-        } else {
-            self.outcome(0)
-        }
-    }
-
-    /// Pan the open pane horizontally (the glue's wheel deltaX lane —
-    /// the WebViewer pan over a zoomed document). A pane whose cards fit
-    /// (no overflow) never pans.
-    pub fn scroll_pdf_x(&mut self, dx: f64) -> TapOutcome {
-        if self.scroll_pdf_x_core(dx) {
-            self.last_action = "pdf-pan".to_string();
-            self.outcome(1)
-        } else {
-            self.outcome(0)
         }
     }
 
@@ -8848,26 +11533,6 @@ impl AppInteractions {
         self.outcome(1)
     }
 
-    /// The glue's deferred-jump lane: once a fetch-more window lands, the
-    /// glue completes a step's pending intent by jumping to the now-
-    /// answered page. The page must be a whole 1-based number — anything
-    /// else is a blocked dispatch (observable, the view never moves).
-    pub fn pdf_go_to_page(&mut self, page: f64) -> TapOutcome {
-        if !page.is_finite() || page < 1.0 || page.fract() != 0.0 {
-            self.last_action = "pdf-page-blocked".to_string();
-            return self.outcome(0);
-        }
-        let page = page as u64;
-        let before = self.pdf_scroll;
-        self.pdf_go_to_page_core(page);
-        let moved = (self.pdf_scroll - before).abs() > f64::EPSILON;
-        if moved {
-            self.last_action = format!("pdf-page:{page}");
-            self.outcome(1)
-        } else {
-            self.outcome(0)
-        }
-    }
     fn outcome(&self, executed: u32) -> TapOutcome {
         TapOutcome {
             executed,
@@ -12156,6 +14821,7 @@ impl AppInteractions {
                 .as_ref()
                 .expect("layout implies the document")
                 .clone();
+            let panel = layout.panel;
             let (px, py, pw, ph) = layout.panel;
             // The pane surface: the React split pane's own
             // bg-background — full-bleed, square corners, no floating
@@ -12177,15 +14843,105 @@ impl AppInteractions {
                 color_rgba: COLOR_BORDER,
                 z_index: Z_OVERLAY + 1,
             });
+            // The thumbnails toggle: the header's FIRST element (the
+            // React headerStart). DEVIATION (the icon gap, documented +
+            // reported): React paints a sidebar/thumbnails Phosphor
+            // icon — the interim paints the ▤ text stand-in with the
+            // exact toggle behavior; the icon-asset lane replaces it.
+            {
+                let (tx, ty, tw_, th_) = layout.thumbs_toggle;
+                nodes.push(centered_text(
+                    PDF_THUMBS_TOGGLE_LABEL,
+                    tx,
+                    ty,
+                    tw_,
+                    th_,
+                    14.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 4,
+                ));
+            }
+            // The thumbnails rail when open: the pages' minis (their
+            // rasters at the rail's scale, else their page labels), the
+            // current page's row ringed, the draggable divider at the
+            // rail's right edge (the React Resizer).
+            if self.pdf_thumbs_open {
+                let (rx, ry, rw_, rh) = layout.thumbs_rail;
+                nodes.push(rounded(
+                    rx,
+                    ry,
+                    rw_,
+                    rh,
+                    0.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    PDF_THUMBS_RAIL_Z,
+                ));
+                let current = self.pdf_current_page();
+                let mut ordered: Vec<&RenderedPage> = pdf.pages.iter().collect();
+                ordered.sort_by_key(|page| page.page);
+                let rows = self.pdf_thumb_rows(&layout);
+                for (page, mx, my, mw_, mh) in &rows {
+                    let is_current = current == Some(*page);
+                    let page_data = pdf.pages.iter().find(|candidate| candidate.page == *page);
+                    let stroke = if is_current { COLOR_RING } else { COLOR_BORDER };
+                    let stroke_w = if is_current { 2.0 } else { 1.0 };
+                    nodes.push(rounded(
+                        *mx,
+                        *my,
+                        *mw_,
+                        *mh,
+                        4.0,
+                        COLOR_WHITE,
+                        stroke,
+                        stroke_w,
+                        PDF_THUMBS_MINI_Z,
+                    ));
+                    match page_data.and_then(|candidate| candidate.raster.as_ref()) {
+                        Some(raster) => {
+                            nodes.push(SceneNode::Image {
+                                image_id: raster.asset_id.clone(),
+                                x: *mx,
+                                y: *my,
+                                width: *mw_,
+                                height: *mh,
+                                z_index: PDF_THUMBS_MINI_Z + 1,
+                            });
+                        }
+                        None => {
+                            nodes.push(centered_text(
+                                &format!("{page}"),
+                                *mx,
+                                *my,
+                                *mw_,
+                                *mh,
+                                11.0,
+                                COLOR_MUTED,
+                                PDF_THUMBS_MINI_Z + 1,
+                            ));
+                        }
+                    }
+                }
+                let (dvx, dvy, dvw_, dvh) = layout.thumbs_divider;
+                nodes.push(SceneNode::Rect {
+                    x: dvx,
+                    y: dvy,
+                    width: dvw_,
+                    height: dvh,
+                    color_rgba: COLOR_BORDER,
+                    z_index: PDF_THUMBS_DIVIDER_Z,
+                });
+            }
             // The name: the React header's text-xs label at the left,
             // truncating before the nearest center/right column (the
             // nav's step buttons on a narrow pane, else the actions).
             let name_edge = layout.prev.0.min(layout.close.0);
-            let name_max =
-                (name_edge - PDF_ACTION_GAP) - (px + PDF_HEADER_INSET) - PDF_HEADER_INSET;
+            let name_start = px + PDF_HEADER_INSET + PDF_THUMBS_TOGGLE_SIZE + 6.0;
+            let name_max = (name_edge - PDF_ACTION_GAP).max(name_start + 24.0) - name_start;
             nodes.push(text_node(
                 pdf.file_name.as_deref().unwrap_or("PDF"),
-                px + PDF_HEADER_INSET,
+                px + PDF_HEADER_INSET + PDF_THUMBS_TOGGLE_SIZE + 6.0,
                 py + (PDF_HEADER_H - 17.0) / 2.0,
                 12.0,
                 COLOR_TEXT,
@@ -12203,12 +14959,12 @@ impl AppInteractions {
             // current page in the foreground, "/ N" muted (the input's
             // editability rides the pending input-machinery decision).
             let current = self.pdf_current_page();
-            if let Some(current) = current {
+            if let Some(current) = current.filter(|_| layout.nav_shown) {
                 let page_count = pdf.page_count;
                 let count_text = page_count
                     .map(|count| format!("/ {count}"))
                     .unwrap_or_default();
-                let can_step_back = current > 1;
+                let _can_step_back = current > 1;
                 let can_step_forward = match page_count {
                     Some(count) => current < count,
                     None => pdf
@@ -12218,19 +14974,12 @@ impl AppInteractions {
                         .max()
                         .is_some_and(|last| current < last),
                 };
-                let step_color = |enabled| if enabled { COLOR_TEXT } else { COLOR_MUTED };
-                // The back caret.
-                let (bx, by, bw, bh) = layout.prev;
-                nodes.push(centered_text(
-                    "<",
-                    bx,
-                    by,
-                    bw,
-                    bh,
-                    14.0,
-                    step_color(can_step_back),
-                    Z_OVERLAY + 4,
-                ));
+                // The back caret: the real Phosphor icon (the
+                // icon-asset lane). The React ghost's disabled dim is
+                // not expressible for an asset-fixed ink — the
+                // disabled state's cue is the tap's no-op gate
+                // (documented deviation).
+                nodes.push(icon_node("icon-caret-left", layout.prev, Z_OVERLAY + 4));
                 // The readout: the number, then the muted "/ N" beside
                 // it — each in its measured box so the composite's
                 // geometry (and the hit-testing) read true. While the
@@ -12282,16 +15031,109 @@ impl AppInteractions {
                         Z_OVERLAY + 4,
                     ));
                 }
-                // The forward caret.
-                let (bx, by, bw, bh) = layout.next;
-                nodes.push(centered_text(
-                    ">",
+                // The forward caret: the real Phosphor icon.
+                nodes.push(icon_node("icon-caret-right", layout.next, Z_OVERLAY + 4));
+                let _ = can_step_forward;
+            }
+            // The download affordance (the React header's download
+            // action): the icon button — the icon-asset lane carries
+            // icon-download-simple (React's DownloadSimpleIcon). While
+            // the download/export flight runs the React busy state
+            // swaps the icon for its spinner (the register lacks the
+            // SpinnerGap glyph — the comparison row's circle-notch
+            // stands in, documented). Over markups the control is the
+            // menu's trigger: the caret appends (the register lacks
+            // CaretDown — the text stand-in idiom).
+            {
+                let (bx, by, bw, bh) = layout.download;
+                nodes.push(rounded(
                     bx,
                     by,
                     bw,
                     bh,
+                    8.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 3,
+                ));
+                if self.pdf_download_busy {
+                    nodes.push(icon_node(
+                        "icon-circle-notch",
+                        layout.download,
+                        Z_OVERLAY + 4,
+                    ));
+                } else {
+                    nodes.push(icon_node(
+                        "icon-download-simple",
+                        layout.download,
+                        Z_OVERLAY + 4,
+                    ));
+                    if !self.pdf_markups.is_empty() {
+                        nodes.push(centered_text(
+                            "\u{25BE}",
+                            bx + bw - 20.0,
+                            by,
+                            20.0,
+                            bh,
+                            10.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 4,
+                        ));
+                    }
+                }
+            }
+            // The open download menu (the React DropdownMenuContent,
+            // align="end"): the two rows in React's order.
+            if self.pdf_download_menu_open {
+                let (mx, my, mw, mh) = self.pdf_download_menu_box(&layout);
+                nodes.push(rounded(
+                    mx,
+                    my,
+                    mw,
+                    mh,
+                    10.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 10,
+                ));
+                for (index, label) in ["With annotations", "Without annotations"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let row_y = my + index as f64 * PDF_MENU_ROW_H;
+                    nodes.push(centered_text(
+                        label,
+                        mx,
+                        row_y,
+                        mw,
+                        PDF_MENU_ROW_H,
+                        12.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 11,
+                    ));
+                }
+            }
+            // The fullscreen affordance (the React toolbar's fullscreen
+            // action). DEVIATION (the icon gap, documented + reported):
+            // React paints the maximize Phosphor icon — the interim
+            // paints the ⛶ text stand-in; pressed (fullscreen) reads
+            // the ring color, the React PRESSED_CLASS analog.
+            {
+                let (fx, fy, fw_, fh_) = layout.fullscreen;
+                nodes.push(centered_text(
+                    "⛶",
+                    fx,
+                    fy,
+                    fw_,
+                    fh_,
                     14.0,
-                    step_color(can_step_forward),
+                    if self.pdf_fullscreen {
+                        COLOR_RING
+                    } else {
+                        COLOR_TEXT
+                    },
                     Z_OVERLAY + 4,
                 ));
             }
@@ -12300,10 +15142,25 @@ impl AppInteractions {
             // (Lane A's deliverable) and the close affordance (the
             // React tab strip's X, mapped to the shell's labeled
             // control).
-            for (rect, label) in [
-                (layout.link, PDF_OPEN_VIEWER_LABEL),
-                (layout.close, PDF_CLOSE_LABEL),
-            ] {
+            // The close: the X icon button (the React tab strip's X,
+            // the icon-asset lane's icon-x).
+            {
+                let (bx, by, bw, bh) = layout.close;
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    8.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 3,
+                ));
+                nodes.push(icon_node("icon-x", layout.close, Z_OVERLAY + 4));
+            }
+            {
+                let (rect, label) = (layout.link, PDF_OPEN_VIEWER_LABEL);
                 let (bx, by, bw, bh) = rect;
                 nodes.push(rounded(
                     bx,
@@ -12327,6 +15184,111 @@ impl AppInteractions {
                     Z_OVERLAY + 4,
                 ));
             }
+            // The pipeline states (the React ViewerStatus): loading
+            // paints the React FileViewerLoading copy; failed paints the
+            // React DocumentLoadError card with its Retry affordance (a
+            // tap re-dispatches the producer's fetch through the glue).
+            if pdf.load_state == "failed" {
+                let (fx, fy, fw_, fh_) = layout.first_card_frame(panel);
+                nodes.push(centered_text(
+                    "Couldn't load this document",
+                    fx,
+                    fy + fh_ / 2.0 - 30.0,
+                    fw_,
+                    30.0,
+                    14.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 6,
+                ));
+                let (bx, by, bw, bh) =
+                    (fx + (fw_ - 120.0) / 2.0, fy + fh_ / 2.0 + 6.0, 120.0, 32.0);
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    8.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 6,
+                ));
+                nodes.push(centered_text(
+                    "Retry",
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 7,
+                ));
+                return nodes;
+            }
+            if pdf.load_state == "loading" && pdf.pages.is_empty() {
+                // The React FileViewerLoading sheet: the drafting grid,
+                // the render pass's swept band, the brandmark, and the
+                // label. DEVIATIONS (documented + reported): the
+                // shimmer/trace animations are CSS (the shell paints
+                // the static label; the band's sweep rides the tick);
+                // the TracingBrandmark logo is not in the icon register
+                // (the wordmark text stands in).
+                let band_h = 80.0f64;
+                let mut yy = py + 48.0;
+                while yy < py + ph - 8.0 {
+                    nodes.push(SceneNode::Rect {
+                        x: px,
+                        y: yy,
+                        width: pw,
+                        height: 1.0,
+                        color_rgba: COLOR_TRACK,
+                        z_index: PDF_LOADER_Z,
+                    });
+                    yy += 48.0;
+                }
+                let mut xx = px + 48.0;
+                while xx < px + pw - 8.0 {
+                    nodes.push(SceneNode::Rect {
+                        x: xx,
+                        y: py,
+                        width: 1.0,
+                        height: ph,
+                        color_rgba: COLOR_TRACK,
+                        z_index: PDF_LOADER_Z,
+                    });
+                    xx += 48.0;
+                }
+                let band_y = py + self.pdf_loader_phase * (ph - band_h).max(0.0);
+                nodes.push(SceneNode::Rect {
+                    x: px,
+                    y: band_y,
+                    width: pw,
+                    height: band_h,
+                    color_rgba: Rgba(107, 158, 107, 26),
+                    z_index: PDF_LOADER_Z + 1,
+                });
+                nodes.push(centered_text(
+                    "Nomic.",
+                    px,
+                    py + ph / 2.0 - 30.0,
+                    pw,
+                    24.0,
+                    16.0,
+                    COLOR_TEXT,
+                    PDF_LOADER_Z + 2,
+                ));
+                nodes.push(centered_text(
+                    "Loading document…",
+                    px,
+                    py + ph / 2.0 + 2.0,
+                    pw,
+                    20.0,
+                    14.0,
+                    COLOR_MUTED,
+                    PDF_LOADER_Z + 2,
+                ));
+                return nodes;
+            }
             // The continuous stack: every answered page paints at its
             // stack position (the WebViewer continuous layout), the
             // canvas clipping what falls outside the frame. A
@@ -12334,22 +15296,22 @@ impl AppInteractions {
             // card; until then the card carries the page's own status
             // text.
             let (cards, _, _) = self.pdf_stack(layout.panel);
-            for (page, cx, cy, cw, ch) in cards {
+            for (page, cx, cy, cw, ch) in &cards {
                 nodes.push(rounded(
-                    cx,
-                    cy,
-                    cw,
-                    ch,
+                    *cx,
+                    *cy,
+                    *cw,
+                    *ch,
                     8.0,
                     COLOR_WHITE,
                     COLOR_BORDER,
                     1.0,
                     Z_OVERLAY + 2,
                 ));
-                let page_data = pdf.pages.iter().find(|candidate| candidate.page == page);
+                let page_data = pdf.pages.iter().find(|candidate| candidate.page == *page);
                 match page_data.and_then(|candidate| candidate.raster.as_ref()) {
                     Some(raster) => {
-                        let scale = (cw / raster.width).min(ch / raster.height);
+                        let scale = (*cw / raster.width).min(*ch / raster.height);
                         let (dw, dh) = (raster.width * scale, raster.height * scale);
                         nodes.push(SceneNode::Image {
                             image_id: raster.asset_id.clone(),
@@ -12369,10 +15331,10 @@ impl AppInteractions {
                         };
                         nodes.push(centered_text(
                             &label,
-                            cx,
-                            cy,
-                            cw,
-                            ch,
+                            *cx,
+                            *cy,
+                            *cw,
+                            *ch,
                             14.0,
                             COLOR_MUTED,
                             Z_OVERLAY + 5,
@@ -12380,25 +15342,353 @@ impl AppInteractions {
                     }
                 }
             }
+            // The markups (the React annotations, the local session):
+            // each paints over its page's raster box, mapped from the
+            // page-relative normalized geometry; the stroke's width
+            // scales page points to the box's current pixels. DEVIATIONS
+            // (the raster pane, documented + reported): the text
+            // markup's snapping needs the text layer a raster lacks —
+            // the area tools (underline/strikeout/squiggly/highlight)
+            // paint at the drawn rect; the scene graph has no path node
+            // — strokes chain thin rects, the arrow's head approximates
+            // as a tip dot, the cloud's scallop as the dashed-ish chain.
+            let pdf_markups = self.pdf_markups.clone();
+            for markup in &pdf_markups {
+                if !cards.iter().any(|(p, _, _, _, _)| *p == markup.page) {
+                    continue;
+                }
+                let Some((bx, by, bw, bh)) = self.pdf_page_box(layout.panel, markup.page) else {
+                    continue;
+                };
+                let page_pt_w = pdf
+                    .pages
+                    .iter()
+                    .find(|candidate| candidate.page == markup.page)
+                    .and_then(|candidate| candidate.raster.as_ref())
+                    .map(|raster| raster.width * 72.0 / raster.dpi)
+                    .unwrap_or(612.0);
+                let px_per_pt = bw / page_pt_w;
+                let stroke_px = (markup.width * px_per_pt).max(1.0);
+                let alpha = (markup.opacity * 255.0).round() as u8;
+                let stroke_rgba = Rgba(markup.stroke.0, markup.stroke.1, markup.stroke.2, alpha);
+                let fill_rgba = markup.fill.map(|(r, g, b)| Rgba(r, g, b, alpha));
+                let map = |nx: f64, ny: f64| (bx + nx * bw, by + ny * bh);
+                let tool = markup.tool.as_str();
+                match tool {
+                    "rectangle" => {
+                        nodes.push(rounded(
+                            bx + markup.x * bw,
+                            by + markup.y * bh,
+                            markup.w * bw,
+                            markup.h * bh,
+                            0.0,
+                            fill_rgba.unwrap_or(Rgba::TRANSPARENT),
+                            stroke_rgba,
+                            stroke_px,
+                            PDF_MARKUP_Z,
+                        ));
+                    }
+                    "highlight" => {
+                        nodes.push(rounded(
+                            bx + markup.x * bw,
+                            by + markup.y * bh,
+                            markup.w * bw,
+                            markup.h * bh,
+                            0.0,
+                            fill_rgba.unwrap_or(Rgba::TRANSPARENT),
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            PDF_MARKUP_Z,
+                        ));
+                    }
+                    "ellipse" => {
+                        nodes.push(SceneNode::Circle {
+                            cx: bx + (markup.x + markup.w / 2.0) * bw,
+                            cy: by + (markup.y + markup.h / 2.0) * bh,
+                            radius: (markup.w * bw).max(markup.h * bh) / 2.0,
+                            fill_rgba: fill_rgba.unwrap_or(Rgba::TRANSPARENT),
+                            stroke_rgba,
+                            stroke_width: stroke_px,
+                            stroke_align: StrokeAlign::Inside,
+                            z_index: PDF_MARKUP_Z,
+                        });
+                    }
+                    "note" => {
+                        let (ax, ay) = map(markup.x, markup.y);
+                        nodes.push(rounded(
+                            ax - 8.0,
+                            ay - 8.0,
+                            16.0,
+                            16.0,
+                            3.0,
+                            fill_rgba.unwrap_or(Rgba::TRANSPARENT),
+                            COLOR_BORDER,
+                            1.0,
+                            PDF_MARKUP_Z,
+                        ));
+                    }
+                    "text" => {
+                        let (ax, ay) = map(markup.x, markup.y);
+                        let box_w = if markup.w > 0.0 {
+                            markup.w * bw
+                        } else {
+                            self.measure_width(&markup.contents) + 8.0
+                        };
+                        let font = markup.font_size.unwrap_or(12.0) * px_per_pt;
+                        nodes.push(rounded(
+                            ax,
+                            ay,
+                            box_w.max(24.0),
+                            (font * 1.5).max(16.0),
+                            0.0,
+                            Rgba::TRANSPARENT,
+                            stroke_rgba,
+                            1.0,
+                            PDF_MARKUP_Z,
+                        ));
+                        if !markup.contents.is_empty() {
+                            nodes.push(left_text(
+                                &markup.contents,
+                                ax + 2.0,
+                                ay,
+                                box_w.max(24.0) - 4.0,
+                                (font * 1.5).max(16.0),
+                                font,
+                                stroke_rgba,
+                                PDF_MARKUP_Z + 1,
+                            ));
+                        }
+                    }
+                    "callout" => {
+                        let (ax, ay) = map(markup.x, markup.y);
+                        let box_w = if markup.w > 0.0 {
+                            markup.w * bw
+                        } else {
+                            self.measure_width(&markup.contents) + 8.0
+                        };
+                        let box_h = (markup.font_size.unwrap_or(12.0) * px_per_pt * 1.5).max(16.0);
+                        // The leader: the anchor joins the box's left
+                        // edge (the React drag's leader, approximated).
+                        let (lx1, ly1) = (ax, ay);
+                        let (lx2, ly2) = (ax + 12.0, ay + 12.0);
+                        nodes.push(SceneNode::Rect {
+                            x: lx1.min(lx2),
+                            y: ly1.min(ly2) + (ly2 - ly1).abs() / 2.0 - stroke_px / 2.0,
+                            width: (lx2 - lx1).abs().max(stroke_px),
+                            height: stroke_px,
+                            color_rgba: stroke_rgba,
+                            z_index: PDF_MARKUP_Z,
+                        });
+                        nodes.push(rounded(
+                            ax + 12.0,
+                            ay + 12.0,
+                            box_w.max(24.0),
+                            box_h,
+                            0.0,
+                            Rgba::TRANSPARENT,
+                            stroke_rgba,
+                            1.0,
+                            PDF_MARKUP_Z,
+                        ));
+                        if !markup.contents.is_empty() {
+                            nodes.push(left_text(
+                                &markup.contents,
+                                ax + 14.0,
+                                ay + 12.0,
+                                box_w.max(24.0) - 4.0,
+                                box_h,
+                                markup.font_size.unwrap_or(12.0) * px_per_pt,
+                                stroke_rgba,
+                                PDF_MARKUP_Z + 1,
+                            ));
+                        }
+                    }
+                    "underline" | "strikeout" | "squiggly" => {
+                        let ry = match tool {
+                            "underline" => markup.y + markup.h * 0.92,
+                            "strikeout" => markup.y + markup.h * 0.5,
+                            _ => markup.y + markup.h * 0.5,
+                        };
+                        let (_, py) = map(markup.x, ry);
+                        nodes.push(SceneNode::Rect {
+                            x: bx + markup.x * bw,
+                            y: py - stroke_px / 2.0,
+                            width: markup.w * bw,
+                            height: stroke_px,
+                            color_rgba: stroke_rgba,
+                            z_index: PDF_MARKUP_Z,
+                        });
+                        if tool == "squiggly" {
+                            // The squiggle's wave: short alternating
+                            // offsets under the line (the approximation).
+                            let segments = 6;
+                            for index in 0..segments {
+                                let offset = if index % 2 == 0 { 2.0 } else { -2.0 };
+                                nodes.push(SceneNode::Rect {
+                                    x: bx
+                                        + markup.x * bw
+                                        + (index as f64) * (markup.w * bw / segments as f64),
+                                    y: py - stroke_px / 2.0 + offset,
+                                    width: markup.w * bw / segments as f64,
+                                    height: stroke_px,
+                                    color_rgba: stroke_rgba,
+                                    z_index: PDF_MARKUP_Z,
+                                });
+                            }
+                        }
+                    }
+                    "count" => {
+                        let (ax, ay) = map(markup.x, markup.y);
+                        let ordinal = self
+                            .pdf_markups
+                            .iter()
+                            .filter(|candidate| {
+                                candidate.tool == "count" && candidate.page == markup.page
+                            })
+                            .position(|candidate| candidate.id == markup.id)
+                            .unwrap_or(0)
+                            + 1;
+                        nodes.push(SceneNode::Circle {
+                            cx: ax,
+                            cy: ay,
+                            radius: 9.0,
+                            fill_rgba: stroke_rgba,
+                            stroke_rgba: Rgba::TRANSPARENT,
+                            stroke_width: 0.0,
+                            stroke_align: StrokeAlign::Inside,
+                            z_index: PDF_MARKUP_Z,
+                        });
+                        nodes.push(centered_text(
+                            &ordinal.to_string(),
+                            ax - 9.0,
+                            ay - 9.0,
+                            18.0,
+                            18.0,
+                            10.0,
+                            COLOR_WHITE,
+                            PDF_MARKUP_Z + 1,
+                        ));
+                    }
+                    _ => {
+                        // The stroke and segment tools: chained thin
+                        // rects between consecutive vertices (the scene
+                        // graph's path-node gap, reported).
+                        let pts: Vec<(f64, f64)> = if markup.points.len() >= 2 {
+                            markup.points.iter().map(|(nx, ny)| map(*nx, *ny)).collect()
+                        } else {
+                            let (x1, y1) = map(markup.x, markup.y);
+                            let (x2, y2) = map(markup.x + markup.w, markup.y + markup.h);
+                            vec![(x1, y1), (x2, y2)]
+                        };
+                        for pair in pts.windows(2) {
+                            let (x1, y1) = pair[0];
+                            let (x2, y2) = pair[1];
+                            nodes.push(SceneNode::Rect {
+                                x: x1.min(x2),
+                                y: y1.min(y2),
+                                width: (x2 - x1).abs().max(stroke_px),
+                                height: (y2 - y1).abs().max(stroke_px),
+                                color_rgba: stroke_rgba,
+                                z_index: PDF_MARKUP_Z,
+                            });
+                        }
+                        if tool == "arrow" {
+                            if let Some(tip) = pts.last() {
+                                nodes.push(SceneNode::Circle {
+                                    cx: tip.0,
+                                    cy: tip.1,
+                                    radius: stroke_px * 1.5,
+                                    fill_rgba: stroke_rgba,
+                                    stroke_rgba: Rgba::TRANSPARENT,
+                                    stroke_width: 0.0,
+                                    stroke_align: StrokeAlign::Inside,
+                                    z_index: PDF_MARKUP_Z,
+                                });
+                            }
+                        }
+                        if tool == "polygon" || tool == "cloud" {
+                            if let (Some(first), Some(last)) = (pts.first(), pts.last()) {
+                                if (first.0 - last.0).abs() > f64::EPSILON
+                                    || (first.1 - last.1).abs() > f64::EPSILON
+                                {
+                                    nodes.push(SceneNode::Rect {
+                                        x: first.0.min(last.0),
+                                        y: first.1.min(last.1),
+                                        width: (first.0 - last.0).abs().max(stroke_px),
+                                        height: (first.1 - last.1).abs().max(stroke_px),
+                                        color_rgba: stroke_rgba,
+                                        z_index: PDF_MARKUP_Z,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                // The selection's ring + corner handles (the React
+                // selected annotation's control handles).
+                if self.pdf_selected_markup == Some(markup.id) {
+                    let (mx, my, mw, mh) = if matches!(tool, "note" | "count") {
+                        let (ax, ay) = map(markup.x, markup.y);
+                        (ax - 12.0, ay - 12.0, 24.0, 24.0)
+                    } else if markup.w > 0.0 || markup.h > 0.0 {
+                        (
+                            bx + markup.x * bw,
+                            by + markup.y * bh,
+                            (markup.w * bw).max(4.0),
+                            (markup.h * bh).max(4.0),
+                        )
+                    } else {
+                        let (ax, ay) = map(markup.x, markup.y);
+                        (ax, ay, 24.0, 16.0)
+                    };
+                    nodes.push(rounded(
+                        mx - 2.0,
+                        my - 2.0,
+                        mw + 4.0,
+                        mh + 4.0,
+                        2.0,
+                        Rgba::TRANSPARENT,
+                        COLOR_RING,
+                        1.5,
+                        PDF_MARKUP_Z + 2,
+                    ));
+                    for (hx, hy) in [
+                        (mx - 3.5, my - 3.5),
+                        (mx + mw - 3.5, my - 3.5),
+                        (mx - 3.5, my + mh - 3.5),
+                        (mx + mw - 3.5, my + mh - 3.5),
+                    ] {
+                        nodes.push(rounded(
+                            hx,
+                            hy,
+                            7.0,
+                            7.0,
+                            1.0,
+                            COLOR_WHITE,
+                            COLOR_RING,
+                            1.0,
+                            PDF_MARKUP_Z + 3,
+                        ));
+                    }
+                }
+            }
             // The zoom pill (the React ZoomControls): a bordered pill
             // floating 12px above the pane's bottom edge, centered in
-            // the pane — the zoom-out and zoom-in ghost controls around
-            // the muted percent readout. DEVIATION (the icon gap,
-            // documented + reported): React paints Phosphor
-            // MinusIcon/PlusIcon — the capture lacks those glyphs, so
-            // the interim paints text stand-ins ("−"/"+") with the
-            // exact step behavior; the icon-asset lane (PR #447)
-            // replaces them. React's leading Select/Pan/markup tool
-            // buttons are WebViewer tool-mode affordances with no
-            // raster-pane analog (panning IS the pane's scroll; a
-            // raster cannot take markup selection) and are omitted with
-            // that reason, not deferred.
+            // the pane — the React cluster's full width: Select and Pan,
+            // a separator, the shown pinned markup tools, the More
+            // trigger, another separator, then the zoom-out and zoom-in
+            // ghost controls around the muted percent readout.
+            // DEVIATION (the icon gap, documented + reported): React
+            // paints Phosphor MinusIcon/PlusIcon — the capture lacks
+            // those glyphs, so the interim paints text stand-ins
+            // ("−"/"+") with the exact step behavior; the icon-asset
+            // lane (PR #447) replaces them.
             {
                 let pill = (
-                    layout.zoom_out.0 - PDF_PILL_PAD,
-                    layout.zoom_out.1 - PDF_PILL_PAD,
+                    layout.select_btn.0 - PDF_PILL_PAD,
+                    layout.select_btn.1 - PDF_PILL_PAD,
                     (layout.zoom_in.0 + layout.zoom_in.2 + PDF_PILL_PAD)
-                        - (layout.zoom_out.0 - PDF_PILL_PAD),
+                        - (layout.select_btn.0 - PDF_PILL_PAD),
                     PDF_PILL_H,
                 );
                 nodes.push(rounded(
@@ -12412,21 +15702,139 @@ impl AppInteractions {
                     1.0,
                     Z_OVERLAY + 8,
                 ));
+                // The leading cluster: the pointer tools (Select is
+                // React's default mode), the separator, the shown pinned
+                // tools (the fit's slice), the More trigger, the
+                // trailing separator. Pressed = the React PRESSED_CLASS
+                // look: the active wash on the rounded-full button with
+                // the ring ink on the glyph. DEVIATION (the icon gap,
+                // documented + reported): the capture lacks most of the
+                // tool glyphs — text stand-ins paint with the exact
+                // behavior and the ui_state carries the React labels;
+                // the register's honest mappings (Callout → icon-chat,
+                // Pen → icon-pencil-simple, More → icon-dots-three-circle)
+                // paint as images.
+                let row_y = layout.zoom_out.1;
+                let select_pressed = self.pdf_pointer_tool == PdfPointerTool::Select
+                    && self.pdf_markup_tool.is_none();
+                nodes.push(pill_button_wash(
+                    layout.select_btn,
+                    select_pressed,
+                    Z_OVERLAY + 9,
+                ));
+                nodes.push(centered_text(
+                    "V",
+                    layout.select_btn.0,
+                    layout.select_btn.1,
+                    layout.select_btn.2,
+                    layout.select_btn.3,
+                    11.0,
+                    if select_pressed {
+                        COLOR_RING
+                    } else {
+                        COLOR_TEXT
+                    },
+                    Z_OVERLAY + 10,
+                ));
+                let pan_pressed =
+                    self.pdf_pointer_tool == PdfPointerTool::Pan && self.pdf_markup_tool.is_none();
+                nodes.push(pill_button_wash(layout.pan_btn, pan_pressed, Z_OVERLAY + 9));
+                nodes.push(centered_text(
+                    "P",
+                    layout.pan_btn.0,
+                    layout.pan_btn.1,
+                    layout.pan_btn.2,
+                    layout.pan_btn.3,
+                    11.0,
+                    if pan_pressed { COLOR_RING } else { COLOR_TEXT },
+                    Z_OVERLAY + 10,
+                ));
+                nodes.push(SceneNode::Rect {
+                    x: layout.pan_btn.0 + PDF_ZOOM_BTN + PDF_PILL_GAP,
+                    y: row_y + (PDF_ZOOM_BTN - PDF_PILL_SEP_H) / 2.0,
+                    width: PDF_PILL_SEP_W,
+                    height: PDF_PILL_SEP_H,
+                    color_rgba: COLOR_BORDER,
+                    z_index: Z_OVERLAY + 9,
+                });
+                for (tool, rect) in &layout.tool_btns {
+                    let pressed = self.pdf_markup_tool.as_deref() == Some(tool.as_str());
+                    nodes.push(pill_button_wash(*rect, pressed, Z_OVERLAY + 9));
+                    match pdf_tool_glyph(tool) {
+                        PdfToolGlyph::Image(id) => {
+                            nodes.push(icon_node(id, *rect, Z_OVERLAY + 10));
+                        }
+                        PdfToolGlyph::Text(glyph) => {
+                            nodes.push(centered_text(
+                                glyph,
+                                rect.0,
+                                rect.1,
+                                rect.2,
+                                rect.3,
+                                11.0,
+                                if pressed { COLOR_RING } else { COLOR_TEXT },
+                                Z_OVERLAY + 10,
+                            ));
+                        }
+                    }
+                }
+                // The More trigger: the React DotsThreeIcon; a tool the
+                // pill does not show swaps the dots for that tool's
+                // stand-in with the pressed wash (the React ActiveIcon
+                // swap + pressed class).
+                let hidden_active = self
+                    .pdf_markup_tool
+                    .as_deref()
+                    .is_some_and(|tool| !layout.tool_btns.iter().any(|(shown, _)| *shown == tool));
+                nodes.push(pill_button_wash(
+                    layout.more_btn,
+                    hidden_active,
+                    Z_OVERLAY + 9,
+                ));
+                if hidden_active {
+                    let tool = self
+                        .pdf_markup_tool
+                        .as_deref()
+                        .expect("hidden_active implies a tool");
+                    match pdf_tool_glyph(tool) {
+                        PdfToolGlyph::Image(id) => {
+                            nodes.push(icon_node(id, layout.more_btn, Z_OVERLAY + 10));
+                        }
+                        PdfToolGlyph::Text(glyph) => {
+                            nodes.push(centered_text(
+                                glyph,
+                                layout.more_btn.0,
+                                layout.more_btn.1,
+                                layout.more_btn.2,
+                                layout.more_btn.3,
+                                11.0,
+                                COLOR_RING,
+                                Z_OVERLAY + 10,
+                            ));
+                        }
+                    }
+                } else {
+                    nodes.push(icon_node(
+                        "icon-dots-three-circle",
+                        layout.more_btn,
+                        Z_OVERLAY + 10,
+                    ));
+                }
+                nodes.push(SceneNode::Rect {
+                    x: layout.more_btn.0 + PDF_ZOOM_BTN + PDF_PILL_GAP,
+                    y: row_y + (PDF_ZOOM_BTN - PDF_PILL_SEP_H) / 2.0,
+                    width: PDF_PILL_SEP_W,
+                    height: PDF_PILL_SEP_H,
+                    color_rgba: COLOR_BORDER,
+                    z_index: Z_OVERLAY + 9,
+                });
                 let zoom = self.pdf_zoom;
                 let can_out = zoom > PDF_ZOOM_MIN;
                 let can_in = zoom < PDF_ZOOM_MAX;
-                let zoom_color = |enabled| if enabled { COLOR_TEXT } else { COLOR_MUTED };
-                let (ox, oy, ow, oh) = layout.zoom_out;
-                nodes.push(centered_text(
-                    "−",
-                    ox,
-                    oy,
-                    ow,
-                    oh,
-                    14.0,
-                    zoom_color(can_out),
-                    Z_OVERLAY + 9,
-                ));
+                let _zoom_color = |enabled| if enabled { COLOR_TEXT } else { COLOR_MUTED };
+                let (_ox, _oy, _ow, _oh) = layout.zoom_out;
+                nodes.push(icon_node("icon-minus", layout.zoom_out, Z_OVERLAY + 9));
+                let _ = can_out;
                 let percent = if self
                     .pdf_edit
                     .as_ref()
@@ -12475,31 +15883,18 @@ impl AppInteractions {
                         z_index: Z_OVERLAY + 9,
                     });
                 }
-                let (ix_, iy, iw_, ih_) = layout.zoom_in;
-                nodes.push(centered_text(
-                    "+",
-                    ix_,
-                    iy,
-                    iw_,
-                    ih_,
-                    14.0,
-                    zoom_color(can_in),
-                    Z_OVERLAY + 9,
-                ));
+                let (_ix_, _iy, _iw_, _ih_) = layout.zoom_in;
+                nodes.push(icon_node("icon-plus", layout.zoom_in, Z_OVERLAY + 9));
+                let _ = can_in;
                 // The presets trigger (the React dropdown's caret-up, a
                 // size-5 ghost right of the readout). DEVIATION (the
                 // icon gap, documented + reported): CaretUpIcon is a
                 // Phosphor glyph the capture lacks — the interim paints
                 // the text stand-in with the exact open behavior.
-                let (tx, ty, tw, th) = layout.zoom_trigger;
-                nodes.push(centered_text(
-                    "▲",
-                    tx,
-                    ty,
-                    tw,
-                    th,
-                    10.0,
-                    COLOR_MUTED,
+                let (_tx, _ty, _tw, _th) = layout.zoom_trigger;
+                nodes.push(icon_node(
+                    "icon-caret-up",
+                    layout.zoom_trigger,
                     Z_OVERLAY + 9,
                 ));
                 // The open menu: the React dropdown's rows (the fit
@@ -12542,6 +15937,806 @@ impl AppInteractions {
                                 z_index: Z_OVERLAY + 11,
                             });
                         }
+                    }
+                }
+                // The markup tools' More menu (the React dropdown): a
+                // card above the More trigger, the pinned group first,
+                // then each section's unpinned tools, the shortcuts row
+                // last. A row paints its stand-in, its React label, its
+                // hotkey, and its pin zone (the React pin button's
+                // per-row affordance); the scroll (the React
+                // overflow-y-auto) offsets the rows.
+                if self.pdf_tool_menu_open {
+                    let (mx, my, mw, mh) = self.pdf_tool_menu_box(&layout);
+                    nodes.push(rounded(
+                        mx,
+                        my,
+                        mw,
+                        mh,
+                        10.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_OVERLAY + 10,
+                    ));
+                    for (row, rect, pin) in self.pdf_tool_menu_row_rects(&layout) {
+                        let (_, ry, rw, rh) = rect;
+                        match row {
+                            PdfMenuRow::Separator => {
+                                nodes.push(SceneNode::Rect {
+                                    x: mx,
+                                    y: ry + rh / 2.0,
+                                    width: rw,
+                                    height: 1.0,
+                                    color_rgba: COLOR_BORDER,
+                                    z_index: Z_OVERLAY + 11,
+                                });
+                            }
+                            PdfMenuRow::Shortcuts => {
+                                nodes.push(icon_node(
+                                    "icon-question",
+                                    (mx + 12.0, ry + (rh - 16.0) / 2.0, 16.0, 16.0),
+                                    Z_OVERLAY + 11,
+                                ));
+                                nodes.push(left_text(
+                                    "Keyboard shortcuts",
+                                    mx + 36.0,
+                                    ry,
+                                    rw - 48.0,
+                                    rh,
+                                    12.0,
+                                    COLOR_TEXT,
+                                    Z_OVERLAY + 11,
+                                ));
+                            }
+                            PdfMenuRow::Tool(tool) => {
+                                let active = self.pdf_markup_tool.as_deref() == Some(tool);
+                                match pdf_tool_glyph(tool) {
+                                    PdfToolGlyph::Image(id) => {
+                                        nodes.push(icon_node(
+                                            id,
+                                            (mx + 12.0, ry + (rh - 16.0) / 2.0, 16.0, 16.0),
+                                            Z_OVERLAY + 11,
+                                        ));
+                                    }
+                                    PdfToolGlyph::Text(glyph) => {
+                                        nodes.push(centered_text(
+                                            glyph,
+                                            mx + 12.0,
+                                            ry + (rh - 16.0) / 2.0,
+                                            16.0,
+                                            16.0,
+                                            10.0,
+                                            COLOR_MUTED,
+                                            Z_OVERLAY + 11,
+                                        ));
+                                    }
+                                }
+                                nodes.push(left_text(
+                                    pdf_tool_label(tool),
+                                    mx + 40.0,
+                                    ry,
+                                    rw - 96.0,
+                                    rh,
+                                    12.0,
+                                    if active { COLOR_RING } else { COLOR_TEXT },
+                                    Z_OVERLAY + 11,
+                                ));
+                                if let Some(hotkey) = pdf_tool_hotkey(tool) {
+                                    let label = hotkey_label(hotkey);
+                                    let label_w = self.measure_width(&label);
+                                    nodes.push(left_text(
+                                        &label,
+                                        mx + rw - 40.0 - 8.0 - label_w,
+                                        ry,
+                                        label_w,
+                                        rh,
+                                        10.0,
+                                        COLOR_MUTED,
+                                        Z_OVERLAY + 11,
+                                    ));
+                                }
+                                if let Some(pin_rect) = pin {
+                                    let pinned = self.pdf_pinned_tools.iter().any(|p| p == tool);
+                                    nodes.push(left_text(
+                                        if pinned { "pinned" } else { "pin" },
+                                        pin_rect.0,
+                                        pin_rect.1,
+                                        pin_rect.2,
+                                        pin_rect.3,
+                                        10.0,
+                                        if pinned { COLOR_RING } else { COLOR_MUTED },
+                                        Z_OVERLAY + 11,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // The style bar (the React ApryseMarkupStyleBar): a
+            // rounded-full toolbar above the pill while a markup is
+            // selected — the subject, then each applicable field's
+            // trigger (the color fields' swatch, the value fields' text,
+            // the caret stand-ins). The open menu (the React dropdown)
+            // paints its options above the trigger: the color menu is
+            // the 5-column swatch grid (+ the No fill row), the value
+            // menus are option rows.
+            if self.pdf_selected_markup.is_some() {
+                let (bar, triggers) = self.pdf_style_bar_layout(&layout);
+                nodes.push(rounded(
+                    bar.0,
+                    bar.1,
+                    bar.2,
+                    bar.3,
+                    bar.3 / 2.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 12,
+                ));
+                let subject = self
+                    .pdf_selected_markup
+                    .and_then(|id| self.pdf_markups.iter().find(|m| m.id == id))
+                    .map(|markup| pdf_tool_label(&markup.tool).to_string())
+                    .unwrap_or_default();
+                nodes.push(left_text(
+                    &subject,
+                    bar.0 + 12.0,
+                    bar.1 + 4.0,
+                    bar.2 - 16.0,
+                    28.0,
+                    12.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 13,
+                ));
+                for (field, rect) in &triggers {
+                    match field.as_str() {
+                        "stroke" | "fill" => {
+                            let color = if field == "fill" {
+                                self.pdf_selected_markup
+                                    .and_then(|id| self.pdf_markups.iter().find(|m| m.id == id))
+                                    .and_then(|markup| markup.fill)
+                            } else {
+                                self.pdf_selected_markup
+                                    .and_then(|id| self.pdf_markups.iter().find(|m| m.id == id))
+                                    .map(|markup| markup.stroke)
+                            };
+                            let (r, g, b) = color.unwrap_or((0, 0, 0));
+                            nodes.push(rounded(
+                                rect.0,
+                                rect.1 + 6.0,
+                                16.0,
+                                16.0,
+                                2.0,
+                                if color.is_some() {
+                                    Rgba(r, g, b, 255)
+                                } else {
+                                    COLOR_WHITE
+                                },
+                                COLOR_BORDER,
+                                1.0,
+                                Z_OVERLAY + 13,
+                            ));
+                            nodes.push(centered_text(
+                                "▾",
+                                rect.0 + 18.0,
+                                rect.1,
+                                16.0,
+                                28.0,
+                                10.0,
+                                COLOR_MUTED,
+                                Z_OVERLAY + 13,
+                            ));
+                        }
+                        _ => {
+                            let value = self.pdf_style_trigger_label(field);
+                            nodes.push(left_text(
+                                &value,
+                                rect.0 + 8.0,
+                                rect.1,
+                                rect.2 - 20.0,
+                                rect.3,
+                                12.0,
+                                COLOR_TEXT,
+                                Z_OVERLAY + 13,
+                            ));
+                            nodes.push(centered_text(
+                                "▾",
+                                rect.0 + rect.2 - 18.0,
+                                rect.1,
+                                16.0,
+                                rect.3,
+                                10.0,
+                                COLOR_MUTED,
+                                Z_OVERLAY + 13,
+                            ));
+                        }
+                    }
+                }
+                if let Some(field) = self.pdf_style_menu_open.clone() {
+                    let (_, _, panel_w, _) = layout.panel;
+                    let _ = panel_w;
+                    let (mx, my, mw, mh) =
+                        self.pdf_style_menu_box(&field, bar, &triggers, layout.panel);
+                    nodes.push(rounded(
+                        mx,
+                        my,
+                        mw,
+                        mh,
+                        10.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_OVERLAY + 14,
+                    ));
+                    match field.as_str() {
+                        "stroke" | "fill" => {
+                            for (index, (_, (r, g, b))) in PDF_MARKUP_COLORS.iter().enumerate() {
+                                let row = index / 5;
+                                let col = index % 5;
+                                nodes.push(rounded(
+                                    mx + 8.0 + col as f64 * 30.0,
+                                    my + 8.0 + row as f64 * 30.0,
+                                    24.0,
+                                    24.0,
+                                    2.0,
+                                    Rgba(*r, *g, *b, 255),
+                                    COLOR_BORDER,
+                                    1.0,
+                                    Z_OVERLAY + 15,
+                                ));
+                            }
+                            if field == "fill" {
+                                nodes.push(left_text(
+                                    "No fill",
+                                    mx + 8.0,
+                                    my + 8.0 + 60.0 + 2.0,
+                                    mw - 16.0,
+                                    25.0,
+                                    12.0,
+                                    COLOR_TEXT,
+                                    Z_OVERLAY + 15,
+                                ));
+                            }
+                        }
+                        _ => {
+                            let options: Vec<String> = match field.as_str() {
+                                "opacity" => PDF_OPACITIES
+                                    .iter()
+                                    .map(|value| format!("{}%", (value * 100.0).round()))
+                                    .collect(),
+                                "width" => PDF_LINE_WIDTHS
+                                    .iter()
+                                    .map(|value| format!("{} pt", value))
+                                    .collect(),
+                                "fontSize" => PDF_FONT_SIZES
+                                    .iter()
+                                    .map(|value| format!("{} pt", value))
+                                    .collect(),
+                                _ => vec!["Solid".to_string(), "Dashed".to_string()],
+                            };
+                            for (index, option) in options.iter().enumerate() {
+                                let current_label = match field.as_str() {
+                                    "opacity" => self.pdf_style_trigger_label("opacity"),
+                                    "width" => self.pdf_style_trigger_label("width"),
+                                    "fontSize" => self.pdf_style_trigger_label("fontSize"),
+                                    "dash" => {
+                                        let current = self
+                                            .pdf_selected_markup
+                                            .and_then(|id| {
+                                                self.pdf_markups.iter().find(|m| m.id == id)
+                                            })
+                                            .map(|m| m.dashed)
+                                            .unwrap_or(false);
+                                        if current {
+                                            "Dashed".to_string()
+                                        } else {
+                                            "Solid".to_string()
+                                        }
+                                    }
+                                    _ => String::new(),
+                                };
+                                let selected = *option == current_label;
+                                nodes.push(left_text(
+                                    option,
+                                    mx + 8.0,
+                                    my + 4.0 + index as f64 * PDF_MENU_ROW_H,
+                                    mw - 16.0,
+                                    PDF_MENU_ROW_H,
+                                    12.0,
+                                    if selected { COLOR_RING } else { COLOR_TEXT },
+                                    Z_OVERLAY + 15,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            // The page comparison (the React ApryseComparisonLayer): the
+            // overlay raster at its alignment placement over the base
+            // page's raster box; the veil washes the base while the
+            // overlay loads (the React 0.55 wash) or around the cited
+            // crop (the inverse frame — the scene graph has no clip).
+            // DEVIATIONS (documented + reported): the warp's rotation
+            // drops (the shell paints the overlay axis-aligned) and the
+            // React screen/darken ink blends have no scene-graph analog
+            // — the palette's ink strokes carry the red/blue semantics.
+            let pdf_comparison = self.pdf_comparison.clone();
+            if let Some(comparison) = pdf_comparison {
+                let status = comparison.status.as_str();
+                let mode = PdfComparisonMode::from_str(&comparison.mode)
+                    .unwrap_or(PdfComparisonMode::After);
+                // The React shownMode: the later sheet alone until the
+                // overlay is ready.
+                let shown = if status == "ready" {
+                    mode
+                } else {
+                    PdfComparisonMode::After
+                };
+                if let Some((bx, by, bw, bh)) =
+                    self.pdf_page_box(layout.panel, comparison.base_page)
+                {
+                    let crop = comparison
+                        .region
+                        .filter(|_| shown == PdfComparisonMode::Both && comparison.area == "cited")
+                        .map(|(rx, ry, rw_, rh)| {
+                            // The React CROP_PADDING 0.03, clamped to
+                            // the page.
+                            (
+                                (rx - 0.03).max(0.0),
+                                (ry - 0.03).max(0.0),
+                                (rx + rw_ + 0.03).min(1.0),
+                                (ry + rh + 0.03).min(1.0),
+                            )
+                        });
+                    let veiled = (status == "loading" && shown != PdfComparisonMode::After)
+                        || crop.is_some();
+                    if veiled {
+                        let alpha = (0.55f64 * 255.0).round() as u8;
+                        let veil = Rgba(255, 255, 255, alpha);
+                        match crop {
+                            None => nodes.push(SceneNode::Rect {
+                                x: bx,
+                                y: by,
+                                width: bw,
+                                height: bh,
+                                color_rgba: veil,
+                                z_index: PDF_COMPARISON_Z,
+                            }),
+                            Some((cl, ct, cr, cb)) => {
+                                let (lx, ty_, rx_, by_) =
+                                    (bx + cl * bw, by + ct * bh, bx + cr * bw, by + cb * bh);
+                                for rect in [
+                                    (bx, by, bw, ty_ - by),
+                                    (bx, by_, bw, (by + bh) - by_),
+                                    (bx, ty_, lx - bx, by_ - ty_),
+                                    (rx_, ty_, (bx + bw) - rx_, by_ - ty_),
+                                ] {
+                                    nodes.push(SceneNode::Rect {
+                                        x: rect.0,
+                                        y: rect.1,
+                                        width: rect.2,
+                                        height: rect.3,
+                                        color_rgba: veil,
+                                        z_index: PDF_COMPARISON_Z,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    if shown != PdfComparisonMode::After {
+                        if let Some(raster) = comparison.raster.as_ref() {
+                            let w =
+                                ((bw * comparison.a).powi(2) + (bh * comparison.c).powi(2)).sqrt();
+                            let ow = if w > 0.0 { w } else { bw };
+                            let oh = ow * (raster.height / raster.width);
+                            nodes.push(SceneNode::Image {
+                                image_id: raster.asset_id.clone(),
+                                x: bx + comparison.tx * bw,
+                                y: by + comparison.ty * bh,
+                                width: ow,
+                                height: oh,
+                                z_index: PDF_COMPARISON_Z + 1,
+                            });
+                        }
+                    }
+                }
+                // The palette (the React PageComparisonPalette): the
+                // floating toolbar right-4 top-11 — a row per sheet
+                // carrying its ink stroke, so the isolating control is
+                // also the legend.
+                let (palette, _, _) = self.pdf_comparison_palette_boxes(&layout);
+                if comparison.collapsed {
+                    nodes.push(rounded(
+                        palette.0,
+                        palette.1,
+                        palette.2,
+                        palette.3,
+                        14.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        PDF_COMPARISON_PALETTE_Z,
+                    ));
+                    for (index, ink) in [(220u8, 0u8, 0u8), (0u8, 70u8, 220u8)]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        nodes.push(rounded(
+                            palette.0 + 12.0,
+                            palette.1 + 6.0 + index as f64 * 5.0,
+                            14.0,
+                            3.0,
+                            1.5,
+                            Rgba(ink.0, ink.1, ink.2, 255),
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            PDF_COMPARISON_PALETTE_Z + 1,
+                        ));
+                    }
+                    let mode_name = match shown {
+                        PdfComparisonMode::Both => "Overlay".to_string(),
+                        PdfComparisonMode::Before => comparison.overlay_name.clone(),
+                        PdfComparisonMode::After => comparison.base_name.clone(),
+                    };
+                    // The collapsed pill carries the overlay's status
+                    // (the React pill: the spinner while the overlay
+                    // loads, the warning while it errored, nothing when
+                    // ready). The register lacks the Warning glyph — the
+                    // row's "!" stands in, documented.
+                    if status == "loading" {
+                        nodes.push(icon_node(
+                            "icon-circle-notch",
+                            (palette.0 + 32.0, palette.1 + 2.0, 24.0, 24.0),
+                            PDF_COMPARISON_PALETTE_Z + 1,
+                        ));
+                    } else if status == "error" {
+                        nodes.push(centered_text(
+                            "!",
+                            palette.0 + 32.0,
+                            palette.1 + 2.0,
+                            24.0,
+                            24.0,
+                            12.0,
+                            COLOR_DESTRUCTIVE,
+                            PDF_COMPARISON_PALETTE_Z + 1,
+                        ));
+                    }
+                    let name_x = if status == "ready" {
+                        palette.0 + 36.0
+                    } else {
+                        palette.0 + 60.0
+                    };
+                    nodes.push(left_text(
+                        &mode_name,
+                        name_x,
+                        palette.1,
+                        palette.0 + palette.2 - name_x - 8.0,
+                        palette.3,
+                        12.0,
+                        COLOR_TEXT,
+                        PDF_COMPARISON_PALETTE_Z + 1,
+                    ));
+                } else {
+                    nodes.push(rounded(
+                        palette.0,
+                        palette.1,
+                        palette.2,
+                        palette.3,
+                        12.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        PDF_COMPARISON_PALETTE_Z,
+                    ));
+                    nodes.push(left_text(
+                        "COMPARE",
+                        palette.0 + 10.0,
+                        palette.1 + 4.0,
+                        palette.2 - 60.0,
+                        28.0,
+                        10.0,
+                        COLOR_MUTED,
+                        PDF_COMPARISON_PALETTE_Z + 1,
+                    ));
+                    nodes.push(centered_text(
+                        "\u{2212}",
+                        palette.0 + palette.2 - 56.0,
+                        palette.1 + 2.0,
+                        24.0,
+                        24.0,
+                        12.0,
+                        COLOR_MUTED,
+                        PDF_COMPARISON_PALETTE_Z + 1,
+                    ));
+                    nodes.push(icon_node(
+                        "icon-x",
+                        (palette.0 + palette.2 - 30.0, palette.1 + 2.0, 24.0, 24.0),
+                        PDF_COMPARISON_PALETTE_Z + 1,
+                    ));
+                    if comparison.region.is_some() {
+                        let area_y = palette.1 + 32.0;
+                        nodes.push(rounded(
+                            palette.0 + 4.0,
+                            area_y,
+                            palette.2 - 8.0,
+                            30.0,
+                            8.0,
+                            COLOR_TRACK,
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            PDF_COMPARISON_PALETTE_Z + 1,
+                        ));
+                        for (index, (label, hit)) in
+                            [("Cited area", "area-cited"), ("Full sheet", "area-sheet")]
+                                .into_iter()
+                                .enumerate()
+                        {
+                            let active = comparison.area == hit;
+                            let half = (palette.2 - 8.0) / 2.0;
+                            nodes.push(rounded(
+                                palette.0 + 4.0 + index as f64 * half,
+                                area_y,
+                                half,
+                                30.0,
+                                6.0,
+                                if active {
+                                    COLOR_WHITE
+                                } else {
+                                    Rgba::TRANSPARENT
+                                },
+                                Rgba::TRANSPARENT,
+                                0.0,
+                                PDF_COMPARISON_PALETTE_Z + 2,
+                            ));
+                            nodes.push(centered_text(
+                                label,
+                                palette.0 + 4.0 + index as f64 * half,
+                                area_y,
+                                half,
+                                30.0,
+                                10.0,
+                                if active { COLOR_TEXT } else { COLOR_MUTED },
+                                PDF_COMPARISON_PALETTE_Z + 3,
+                            ));
+                        }
+                    }
+                    let rows_y = palette.1
+                        + 32.0
+                        + if comparison.region.is_some() {
+                            30.0
+                        } else {
+                            0.0
+                        };
+                    for (index, (ink, sheet, name, page)) in [
+                        (
+                            (220u8, 0u8, 0u8),
+                            "before",
+                            comparison.overlay_name.clone(),
+                            comparison.overlay_page,
+                        ),
+                        (
+                            (0u8, 70u8, 220u8),
+                            "after",
+                            comparison.base_name.clone(),
+                            comparison.base_page,
+                        ),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let row_y = rows_y + index as f64 * 37.0;
+                        let visible = pdf_comparison_shown_sheet(&shown, sheet);
+                        let row_status = if sheet == "before" { status } else { "ready" };
+                        nodes.push(rounded(
+                            palette.0 + 4.0,
+                            row_y,
+                            palette.2 - 8.0,
+                            36.0,
+                            8.0,
+                            if visible {
+                                COLOR_TRACK
+                            } else {
+                                Rgba::TRANSPARENT
+                            },
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            PDF_COMPARISON_PALETTE_Z + 1,
+                        ));
+                        nodes.push(rounded(
+                            palette.0 + 14.0,
+                            row_y + 16.5,
+                            14.0,
+                            3.0,
+                            1.5,
+                            Rgba(ink.0, ink.1, ink.2, 255),
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            PDF_COMPARISON_PALETTE_Z + 2,
+                        ));
+                        nodes.push(left_text(
+                            &name,
+                            palette.0 + 34.0,
+                            row_y + 3.0,
+                            palette.2 - 110.0,
+                            16.0,
+                            12.0,
+                            if visible { COLOR_TEXT } else { COLOR_MUTED },
+                            PDF_COMPARISON_PALETTE_Z + 2,
+                        ));
+                        let sub = if row_status == "error" {
+                            "Couldn't load".to_string()
+                        } else {
+                            format!("Page {page}")
+                        };
+                        nodes.push(left_text(
+                            &sub,
+                            palette.0 + 34.0,
+                            row_y + 18.0,
+                            palette.2 - 110.0,
+                            14.0,
+                            10.0,
+                            COLOR_MUTED,
+                            PDF_COMPARISON_PALETTE_Z + 2,
+                        ));
+                        if row_status == "loading" {
+                            nodes.push(icon_node(
+                                "icon-circle-notch",
+                                (palette.0 + palette.2 - 36.0, row_y + 6.0, 24.0, 24.0),
+                                PDF_COMPARISON_PALETTE_Z + 2,
+                            ));
+                        } else if row_status == "error" {
+                            nodes.push(centered_text(
+                                "!",
+                                palette.0 + palette.2 - 36.0,
+                                row_y + 6.0,
+                                24.0,
+                                24.0,
+                                12.0,
+                                COLOR_DESTRUCTIVE,
+                                PDF_COMPARISON_PALETTE_Z + 2,
+                            ));
+                        } else {
+                            nodes.push(icon_node(
+                                "icon-eye",
+                                (palette.0 + palette.2 - 36.0, row_y + 6.0, 24.0, 24.0),
+                                PDF_COMPARISON_PALETTE_Z + 2,
+                            ));
+                        }
+                    }
+                    if status == "ready" {
+                        let footer_y = rows_y + 2.0 * 37.0 + 4.0;
+                        nodes.push(left_text(
+                            "F",
+                            palette.0 + 12.0,
+                            footer_y,
+                            16.0,
+                            20.0,
+                            10.0,
+                            COLOR_TEXT,
+                            PDF_COMPARISON_PALETTE_Z + 1,
+                        ));
+                        nodes.push(left_text(
+                            "toggle between sheets",
+                            palette.0 + 32.0,
+                            footer_y,
+                            palette.2 - 40.0,
+                            20.0,
+                            10.0,
+                            COLOR_MUTED,
+                            PDF_COMPARISON_PALETTE_Z + 1,
+                        ));
+                    }
+                }
+            }
+            // The shortcuts dialog (the React ApryseShortcutsDialog): a
+            // centered modal carrying the title, the description, and the
+            // three sections (the desktop frame's three columns; the
+            // phone stacks them — the React grid's collapse). Each row
+            // paints its label and its hotkey chips; Escape and the
+            // close affordance dismiss it.
+            if self.pdf_shortcuts_open {
+                let (dx, dy, dw, dh) = self.pdf_shortcuts_box(&layout);
+                nodes.push(rounded(
+                    dx,
+                    dy,
+                    dw,
+                    dh,
+                    12.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 20,
+                ));
+                nodes.push(left_text(
+                    "Keyboard shortcuts",
+                    dx + 24.0,
+                    dy + 16.0,
+                    dw - 72.0,
+                    24.0,
+                    15.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 21,
+                ));
+                nodes.push(left_text(
+                    "Keys work while the drawing has focus, and not while you type.",
+                    dx + 24.0,
+                    dy + 42.0,
+                    dw - 48.0,
+                    18.0,
+                    12.0,
+                    COLOR_MUTED,
+                    Z_OVERLAY + 21,
+                ));
+                nodes.push(icon_node(
+                    "icon-x",
+                    (dx + dw - 36.0, dy + 12.0, 24.0, 24.0),
+                    Z_OVERLAY + 21,
+                ));
+                let sections = pdf_shortcut_sections();
+                let (_, _, panel_w, _) = layout.panel;
+                let columns = if panel_w >= 720.0 { 3usize } else { 1 };
+                let column_w = (dw - 48.0 - (columns as f64 - 1.0) * 24.0) / columns as f64;
+                let per_column = sections.len().div_ceil(columns);
+                for (column_index, chunk) in sections.chunks(per_column).enumerate() {
+                    let column_x = dx + 24.0 + column_index as f64 * (column_w + 24.0);
+                    let mut y = dy + 72.0;
+                    for (section_label, rows) in chunk {
+                        nodes.push(left_text(
+                            &section_label.to_uppercase(),
+                            column_x,
+                            y,
+                            column_w,
+                            18.0,
+                            10.0,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 21,
+                        ));
+                        y += 24.0;
+                        for (label, hotkeys) in rows {
+                            nodes.push(left_text(
+                                label,
+                                column_x,
+                                y,
+                                column_w / 2.0,
+                                18.0,
+                                12.0,
+                                COLOR_TEXT,
+                                Z_OVERLAY + 21,
+                            ));
+                            let mut chip_x = column_x + column_w - 8.0;
+                            for hotkey in hotkeys.iter().rev() {
+                                let label = hotkey_label(hotkey);
+                                let label_w = self.measure_width(&label);
+                                let chip_w = label_w + 12.0;
+                                chip_x -= chip_w;
+                                nodes.push(rounded(
+                                    chip_x,
+                                    y + 1.0,
+                                    chip_w,
+                                    16.0,
+                                    4.0,
+                                    COLOR_TRACK,
+                                    COLOR_BORDER,
+                                    1.0,
+                                    Z_OVERLAY + 21,
+                                ));
+                                nodes.push(centered_text(
+                                    &label,
+                                    chip_x,
+                                    y + 1.0,
+                                    chip_w,
+                                    16.0,
+                                    10.0,
+                                    COLOR_MUTED,
+                                    Z_OVERLAY + 22,
+                                ));
+                                chip_x -= 4.0;
+                            }
+                            y += 20.0;
+                        }
+                        y += 4.0;
                     }
                 }
             }
@@ -16337,6 +20532,40 @@ fn placeholder_styled_text(content: &str, x: f64, y: f64, color: Rgba, z: i64) -
     }
 }
 #[allow(clippy::too_many_arguments)]
+/// A left-aligned, vertically centered text in a box (the menu rows'
+/// label layout).
+fn left_text(
+    content: &str,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    size: f64,
+    color: Rgba,
+    z: i64,
+) -> SceneNode {
+    SceneNode::Text {
+        text: content.to_string(),
+        x,
+        y,
+        font_family: FONT_FAMILY.to_string(),
+        font_size_px: size,
+        color_rgba: color,
+        z_index: z,
+        max_width_px: None,
+        rotation_deg: 0.0,
+        cache_key: None,
+        line_height_px: None,
+        letter_spacing_px: 0.0,
+        font_weight: 400,
+        align_horizontal: AlignHorizontal::Left,
+        align_vertical: AlignVertical::Center,
+        box_width_px: Some(w),
+        box_height_px: Some(h),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn centered_text(
     content: &str,
     x: f64,
@@ -16577,6 +20806,66 @@ struct ParsedFileInfo {
 /// `{file: {…}, fileVersion: {id, pageCount, …}, pageImageUrl, view}`).
 /// The version id is the render route's key: an envelope without one is
 /// rejected wholesale (adopting nothing). A blank file id never opens.
+/// The comparison envelope's fail-closed parse (the React
+/// `PageComparison`'s shape): the base/overlay page numbers + names,
+/// the alignment matrix's terms, the optional cited region.
+fn parse_pdf_comparison(json: &str) -> Result<PdfComparison, String> {
+    let value: Value =
+        serde_json::from_str(json).map_err(|err| format!("invalid comparison envelope: {err}"))?;
+    let number = |key: &str| -> Result<u64, String> {
+        value
+            .get(key)
+            .and_then(Value::as_u64)
+            .filter(|page| *page >= 1)
+            .ok_or_else(|| format!("comparison requires a 1-based {key}"))
+    };
+    let text = |key: &str| -> Result<String, String> {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("comparison requires {key}"))
+    };
+    let alignment = value
+        .get("alignment")
+        .ok_or("comparison requires alignment")?;
+    let term = |key: &str| -> f64 { alignment.get(key).and_then(Value::as_f64).unwrap_or(0.0) };
+    let region = value
+        .get("region")
+        .filter(|region| !region.is_null())
+        .and_then(|region| {
+            Some((
+                region.get("left").and_then(Value::as_f64)?,
+                region.get("top").and_then(Value::as_f64)?,
+                region.get("width").and_then(Value::as_f64)?,
+                region.get("height").and_then(Value::as_f64)?,
+            ))
+        });
+    Ok(PdfComparison {
+        base_page: number("basePageNumber")?,
+        base_name: text("baseName")?,
+        overlay_file_version_id: text("overlayFileVersionId")?,
+        overlay_page: number("overlayPageNumber")?,
+        overlay_name: text("overlayName")?,
+        a: term("a"),
+        b: term("b"),
+        c: term("c"),
+        d: term("d"),
+        tx: term("tx"),
+        ty: term("ty"),
+        region,
+        open_nonce: value.get("openNonce").and_then(Value::as_u64),
+        // The React palette's view starts on both sheets (OPENED_VIEW);
+        // the DISPLAYED mode computes from the overlay's status (the
+        // later sheet alone until ready).
+        mode: "both".to_string(),
+        status: "loading".to_string(),
+        raster: None,
+        collapsed: false,
+        area: "cited".to_string(),
+    })
+}
+
 fn parse_file_info(file_id: &str, json: &str) -> Result<ParsedFileInfo, String> {
     let file_id = file_id.trim().to_string();
     if file_id.is_empty() {
