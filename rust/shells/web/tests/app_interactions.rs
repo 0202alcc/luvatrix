@@ -15734,3 +15734,77 @@ fn the_streaming_reveal_sets_the_in_flight_bubbles_text() {
     register_test_font(&mut d2);
     assert_eq!(d2.set_streaming_text("nothing".to_string()), 0);
 }
+
+// ── Round 22 (LPM-11): the sticky thinking effort ───────────────────────────
+// React's picker is a model+effort pair: the served rows carry
+// supportsThinkingEffort, the recommended list carries the effort each
+// row applies (getRecommendedPickerItems), a pick stores the model AND
+// the resolved effort (pickerThinkingEffort: a model without the
+// thinking knob resets to the default effort, a supporting model keeps
+// the stored one), and the sticky restore resolves through the same
+// gate. The vocabulary: low / medium / high / xhigh, default medium.
+
+#[test]
+fn a_picker_pick_resolves_the_effort_through_react_s_gate() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    assert!(d.set_model_options(
+        r#"{"models": [
+                {"value": "sonnet-4-5", "label": "Sonnet 4.5", "supportsThinkingEffort": true},
+                {"value": "haiku-4-5", "label": "Haiku 4.5", "supportsThinkingEffort": false}
+            ],
+            "recommended": [{"model": "sonnet-4-5", "effort": "high"}],
+            "defaultModel": "sonnet-4-5"}"#
+            .to_string()
+    ));
+
+    // Picking a RECOMMENDED row applies its effort (React's
+    // applyEffort).
+    let (x, y) = center(&d, "model");
+    d.tap(x, y); // opens the menu
+    let outcome = d.tap(x, y + 24.0 + 14.0); // the first option row
+    assert_eq!(outcome.executed(), 1);
+    let s = state(&mut d);
+    assert_eq!(s["selectedModel"], "sonnet-4-5");
+    assert_eq!(s["selectedEffort"], "high", "the recommended row's effort applies");
+
+    // Picking a supporting NON-recommended row keeps the current effort.
+    d.tap(x, y); // reopen
+    let outcome = d.tap(x, y + 24.0 + 14.0 + 29.0); // the second row
+    assert_eq!(outcome.executed(), 1);
+    // Haiku does not support the knob: the effort resets to the default.
+    assert_eq!(state(&mut d)["selectedEffort"], "medium");
+
+    // Picking Auto resets the effort too (Auto has none).
+    d.tap(x, y);
+    let outcome = d.tap(x, y + 24.0 + 14.0 - 29.0); // the Auto row
+    assert_eq!(outcome.executed(), 1);
+    assert_eq!(state(&mut d)["selectedEffort"], "medium");
+}
+
+#[test]
+fn the_stored_effort_restores_only_through_a_supporting_model() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.set_model_options(
+        r#"{"models": [{"value": "sonnet-4-5", "label": "Sonnet 4.5", "supportsThinkingEffort": true}], "defaultModel": "sonnet-4-5"}"#
+            .to_string()
+    ));
+
+    // The glue restores the model first, then the stored effort: the
+    // supporting model keeps it.
+    assert!(d.set_selected_model("sonnet-4-5".to_string()));
+    assert!(d.set_selected_effort("xhigh".to_string()));
+    assert_eq!(state(&mut d)["selectedEffort"], "xhigh");
+
+    // Switching to a non-supporting model resets the effort (the same
+    // gate the pick path runs).
+    assert!(d.set_selected_model("haiku-4-5".to_string()));
+    assert_eq!(state(&mut d)["selectedEffort"], "medium");
+
+    // Off-vocabulary values reject (React's thinkingEffortSchema).
+    assert!(!d.set_selected_effort("turbo".to_string()));
+    assert_eq!(state(&mut d)["selectedEffort"], "medium");
+}
