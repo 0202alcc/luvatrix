@@ -1584,3 +1584,43 @@ def test_data_bridge_carries_the_invite_typeahead_lane():
     assert re.search(
         r"apply_invite_suggestions\(", bridge
     ), "the matches feed the wasm state"
+
+
+def test_data_bridge_carries_the_upload_lane():
+    """Drive slice 9: the upload lane rides /api/upload's multipart S3
+    protocol directly (no invoker change — the route is same-origin):
+    the header's Add files intent opens the bridge's own multi-file input
+    (raw File objects, not the chat's data-URL reads), each file running
+    initiate → signPart → the PUT → complete with the viewed folder as
+    the base parent, and the list refetching when the files land (grep
+    gate over the shipped source; the wire envelopes are the contract)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"drive-header-upload[\s\S]{0,300}?driveUploadInput\(", bridge
+    ), "the Add files intent opens the bridge's file input"
+    assert re.search(
+        r"type\s*=\s*[\"']file[\"']", bridge
+    ), "the input takes files (raw File objects, not the chat's data URLs)"
+    assert re.search(
+        r"multiple", bridge
+    ), "the input takes several files (React's multi upload)"
+    assert "action: 'initiate'" in bridge or 'action: "initiate"' in bridge, (
+        "the multipart protocol's initiate rides the route"
+    )
+    assert "action: 'signPart'" in bridge or 'action: "signPart"' in bridge, (
+        "each part's URL comes from signPart"
+    )
+    assert "action: 'complete'" in bridge or 'action: "complete"' in bridge, (
+        "the complete carries the parts and the parent"
+    )
+    assert re.search(
+        r"method:\s*[\"']PUT[\"']", bridge
+    ), "the part bytes PUT to the signed URL"
+    assert re.search(
+        r"baseParentId", bridge
+    ), "the viewed folder rides the complete (React's baseParentId)"
+    assert re.search(
+        r"driveUpload[\s\S]{0,400}?refetchDriveDirectory", bridge
+    ), "the list refetches when the files land"

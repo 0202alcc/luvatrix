@@ -335,6 +335,7 @@ function wireCoreUse(interactions, presentComposed) {
     driveCreate: null,
     driveHeaderSession: null,
     inviteDraft: null,
+    driveHeaderUpload: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -863,6 +864,16 @@ function wireCoreUse(interactions, presentComposed) {
                 void fetchInviteSuggestions(inviteDraft.trim(), generation, interactions, presentComposed);
             }, 300);
         }
+    }
+    // Drive slice 9: the header's Add files intent — the bridge's own
+    // multi-file input opens (raw File objects, the upload lane's bytes
+    // source; the chat's image input stays data-URL-scoped).
+    if (
+      lastAction === "drive-header-upload" &&
+      lastAction !== seen.driveHeaderUpload
+    ) {
+      seen.driveHeaderUpload = lastAction;
+      driveUploadInput(interactions, presentComposed);
     }
     // A pending followup flushes the moment the turn ends.
     const live =
@@ -1638,4 +1649,105 @@ async function fetchInviteSuggestions(query, generation, interactions, presentCo
     console.warn(`invite search failed: ${error}`);
     stats().errors += 1;
   }
+}
+
+// ── Drive slice 9: the upload lane ──────────────────────────────────────────
+// React's upload flow rides /api/upload's multipart S3 protocol directly —
+// initiate → signPart → the PUT → complete — no invoker change (the route
+// is same-origin). One part per file (the whole file as part 1 — the S3
+// multipart's last-part rule makes a single part always valid).
+
+/** The bridge's own multi-file input (raw File objects — the chat's
+ * image input reads data URLs, the upload needs the bytes); the listener
+ * closes over the current interactions/presentComposed pair. */
+function driveUploadInput(interactions, presentComposed) {
+  let input = document.getElementById("luvatrix-drive-upload-input");
+  if (!input) {
+    input = document.createElement("input");
+    input.id = "luvatrix-drive-upload-input";
+    input.type = "file";
+    input.multiple = true;
+    input.style.display = "none";
+    document.body.appendChild(input);
+    input.addEventListener("change", () => {
+      const files = Array.from(input.files ?? []);
+      input.value = "";
+      if (files.length > 0) {
+        void driveUploadFiles(files, interactions, presentComposed);
+      }
+    });
+  }
+  input.click();
+}
+
+/** The multipart S3 protocol for the files: initiate → signPart → the
+ * PUT → complete with the viewed folder as the base parent (React's
+ * baseParentId rule — the server lands root uploads in the viewer's own
+ * uploads folder); the list refetches when the files land (React's
+ * handleUploadSuccess rule). */
+async function driveUploadFiles(files, interactions, presentComposed) {
+  const state = readState();
+  const baseParentId = state?.driveTarget?.id ?? undefined;
+  for (const file of files) {
+    try {
+      const initiateResponse = await fetch("/api/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ action: "initiate", fileName: file.name }),
+      });
+      if (!initiateResponse.ok) {
+        throw new Error(`initiate failed (${initiateResponse.status})`);
+      }
+      const session = await initiateResponse.json();
+
+      const signResponse = await fetch("/api/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          action: "signPart",
+          key: session.key,
+          uploadId: session.uploadId,
+          partNumber: 1,
+        }),
+      });
+      if (!signResponse.ok) {
+        throw new Error(`signPart failed (${signResponse.status})`);
+      }
+      const sign = await signResponse.json();
+
+      const putResponse = await fetch(sign.url, {
+        method: "PUT",
+        body: file,
+      });
+      if (!putResponse.ok) {
+        throw new Error(`part PUT failed (${putResponse.status})`);
+      }
+      const etag = putResponse.headers.get("ETag") ?? "";
+
+      const completeResponse = await fetch("/api/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          action: "complete",
+          key: session.key,
+          uploadId: session.uploadId,
+          parts: [{ PartNumber: 1, ETag: etag }],
+          fileName: file.name,
+          baseParentId,
+        }),
+      });
+      if (!completeResponse.ok) {
+        throw new Error(`complete failed (${completeResponse.status})`);
+      }
+      stats().driveUploads = (stats().driveUploads ?? 0) + 1;
+    } catch (error) {
+      console.warn(`upload failed: ${error}`);
+      stats().errors += 1;
+    }
+  }
+  await fetchAgentList(interactions, presentComposed);
+  refetchDriveDirectory(interactions, presentComposed);
 }

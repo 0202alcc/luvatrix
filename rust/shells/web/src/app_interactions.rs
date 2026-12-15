@@ -3830,7 +3830,7 @@ impl AppInteractions {
 
     fn drive_header_option_rects(&self) -> Vec<(String, f64, f64, f64, f64)> {
         let (bx, by, bw, _) = self.drive_header_menu_box();
-        vec!["Create folder", "Start session"]
+        vec!["Add files", "Create folder", "Start session"]
             .into_iter()
             .map(String::from)
             .enumerate()
@@ -3864,6 +3864,12 @@ impl AppInteractions {
             .unwrap_or_default();
         self.drive_header_menu = None;
         match option {
+            "Add files" => {
+                // React's bar's primary action: the file input opens (the
+                // bridge's own multi-file input — the upload lane's bytes
+                // flow is bridge-side).
+                self.last_action = "drive-header-upload".to_string();
+            }
             "Create folder" => {
                 if self.drive_create_draft.is_none() {
                     self.drive_create_draft = Some(String::new());

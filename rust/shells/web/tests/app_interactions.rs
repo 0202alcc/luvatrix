@@ -5567,7 +5567,11 @@ fn the_label_band_opens_the_header_menu_and_create_folder_captures() {
         .iter()
         .map(|o| o["label"].as_str().unwrap_or("").to_string())
         .collect();
-    assert_eq!(labels, vec!["Create folder", "Start session"]);
+    assert_eq!(
+        labels,
+        vec!["Add files", "Create folder", "Start session"],
+        "React's bar's action order — Add files first"
+    );
     // Create folder opens the capture (the composer owns the keystrokes;
     // the parent is the viewed folder).
     let create = options
@@ -5739,4 +5743,49 @@ fn the_invite_typeahead_lists_matches_and_a_row_tap_fills_the_draft() {
         .as_array()
         .unwrap()
         .is_empty());
+}
+
+// ── Drive slice 9: the header's Add files affordance (the upload lane's
+// shell side) ────────────────────────────────────────────────────────────────
+// React's bar's Add files is the header's primary action; its tap opens
+// the file input (the bridge's own multi-file input — the upload lane's
+// bytes flow is bridge-side, the multipart S3 protocol riding /api/upload
+// directly). The shell's observable carries the intent; the upload's
+// progress UI is React's bar's, the shell's interim is the refetch.
+
+#[test]
+fn the_header_menu_carries_add_files_and_its_tap_publishes_the_intent() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let _ = d.tap(18.0, 324.0);
+    let options = state(&mut d)["driveHeader"]
+        .as_array()
+        .expect("the header menu publishes")
+        .clone();
+    let labels: Vec<String> = options
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        labels,
+        vec!["Add files", "Create folder", "Start session"],
+        "React's bar's action order — Add files first (the upload lane's affordance)"
+    );
+    let add = options
+        .iter()
+        .find(|o| o["label"] == "Add files")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        add["x"].as_f64().unwrap() + add["width"].as_f64().unwrap() / 2.0,
+        add["y"].as_f64().unwrap() + add["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-header-upload",
+        "the intent the bridge's file input acts on"
+    );
 }
