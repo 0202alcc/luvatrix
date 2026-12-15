@@ -4676,3 +4676,70 @@ fn search_rows_carry_relative_time_stamps() {
         );
     }
 }
+
+// ── Round 19 (LUV-119 continuation): the sticky composer model ──────────────
+// React's sticky composer preferences persist the picker's selection
+// (model-preference-storage: drive-next:assistant:model-preference:{userId},
+// plus the concrete key for non-auto) and restore it onto new sessions,
+// validated by isPickable: "auto" is always pickable; a concrete model
+// must be a served picker VALUE. The shell's selection lived in memory
+// only — a reload lost it. The glue owns the storage (React's keys, the
+// userId harvested from the chat-history rows); Rust owns the
+// validation and the restore (set_selected_model).
+
+#[test]
+fn the_stored_model_preference_restores_when_pickable() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    assert!(d.set_model_options(
+        r#"{"models": [{"value": "sonnet-4-5", "label": "Sonnet 4.5"}, {"value": "opus-4-5", "label": "Opus 4.5"}], "defaultModel": "sonnet-4-5"}"#
+            .to_string()
+    ));
+
+    // The glue restores the stored VALUE: the selection and the chip
+    // label both come back.
+    assert!(d.set_selected_model("sonnet-4-5".to_string()));
+    assert_eq!(state(&mut d)["selectedModel"], "sonnet-4-5");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    assert!(
+        styled_text_nodes(&nodes, "Sonnet 4.5")
+            .iter()
+            .any(|n| n["z_index"].as_i64().unwrap_or(0) == 9),
+        "the restored model paints on the compiled chip"
+    );
+}
+
+#[test]
+fn auto_restores_even_without_served_options() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.set_selected_model("auto".to_string()));
+    assert_eq!(state(&mut d)["selectedModel"], "auto");
+}
+
+#[test]
+fn unpickable_values_reject_and_keep_the_prior_selection() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    assert!(d.set_model_options(
+        r#"{"models": [{"value": "sonnet-4-5", "label": "Sonnet 4.5"}], "defaultModel": "sonnet-4-5"}"#
+            .to_string()
+    ));
+    assert!(d.set_selected_model("sonnet-4-5".to_string()));
+
+    // A model the instance no longer serves: rejected, the prior
+    // selection stands (React's isPickable gate).
+    assert!(!d.set_selected_model("ghost-model".to_string()));
+    assert_eq!(state(&mut d)["selectedModel"], "sonnet-4-5");
+
+    // Without served options nothing concrete is pickable (the compiled
+    // demo rows are paint-only, not the served list).
+    let mut d2 = desktop();
+    register_test_font(&mut d2);
+    assert!(!d2.set_selected_model("sonnet-4-5".to_string()));
+    assert_eq!(state(&mut d2)["selectedModel"], "auto");
+}
