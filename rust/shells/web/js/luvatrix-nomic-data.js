@@ -281,6 +281,13 @@ class SessionWatch {
       "session.live",
       "session.status",
       "session.title",
+      // Round 20: the queued-list panel mirrors the server's queue —
+      // the canonical state rides the session stream's queue events.
+      "queue.added",
+      "queue.updated",
+      "queue.cancelled",
+      "queue.reordered",
+      "queue.reserved",
     ]) {
       source.addEventListener(name, (event) => this.ingest(event.data, name));
     }
@@ -540,6 +547,9 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     shareFile: null,
     userId: null,
     model: null,
+    queueSteer: null,
+    queueCancel: null,
+    queueCommit: null,
     pdfOpenFull: null,
     pdfRequest: null,
     pdfEnsure: null,
@@ -568,6 +578,24 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
         interactions,
         presentComposed,
       );
+      // Round 20: the session's pending queue — the queued-list panel's
+      // data, read once on open; the stream's queue events keep it live.
+      try {
+        const queueResponse = await fetch(
+          `/api/assistant/${encodeURIComponent(sessionId)}/queue`,
+          { credentials: "same-origin" },
+        );
+        if (queueResponse.ok) {
+          const queue = await queueResponse.json().catch(() => null);
+          if (interactions.apply_queue_snapshot(JSON.stringify(queue ?? {})) > 0) {
+            await presentComposed();
+          } else {
+            publish(interactions);
+          }
+        }
+      } catch {
+        stats().errors += 1;
+      }
     } catch (error) {
       console.warn(`open session failed: ${error}`);
       stats().errors += 1;
@@ -1352,6 +1380,100 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
       // The Drive hand-off: the move-files dialog is the Drive area's
       // surface (PR-lane blocker, reported). Nothing deletes here.
       stats().moveHandoffs = (stats().moveHandoffs ?? 0) + 1;
+      return;
+    }
+    // Round 20: the queued panel's actions ride the session's private
+    // queue endpoints (the server owns the state; each action's
+    // authoritative state returns through the same call).
+    if (lastAction.startsWith("queue-steer:") && lastAction !== seen.queueSteer) {
+      seen.queueSteer = lastAction;
+      const sessionId = state.activeSession;
+      const itemId = lastAction.slice("queue-steer:".length);
+      if (sessionId) {
+        (async () => {
+          try {
+            const response = await fetch(
+              `/api/assistant/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}/steer`,
+              { method: "POST", credentials: "same-origin" },
+            );
+            if (response.status === 401) {
+              reAuth();
+              return;
+            }
+            if (!response.ok) {
+              stats().errors += 1;
+            }
+          } catch {
+            stats().errors += 1;
+          }
+        })();
+      }
+      return;
+    }
+    if (lastAction.startsWith("queue-cancel:") && lastAction !== seen.queueCancel) {
+      seen.queueCancel = lastAction;
+      const sessionId = state.activeSession;
+      const itemId = lastAction.slice("queue-cancel:".length);
+      if (sessionId) {
+        (async () => {
+          try {
+            const response = await fetch(
+              `/api/assistant/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
+              { method: "DELETE", credentials: "same-origin" },
+            );
+            if (response.status === 401) {
+              reAuth();
+              return;
+            }
+            if (!response.ok) {
+              stats().errors += 1;
+            }
+          } catch {
+            stats().errors += 1;
+          }
+        })();
+      }
+      return;
+    }
+    if (lastAction.startsWith("queue-commit:") && lastAction !== seen.queueCommit) {
+      seen.queueCommit = lastAction;
+      const sessionId = state.activeSession;
+      const itemId = lastAction.slice("queue-commit:".length);
+      const commit = state.queueEditCommitted;
+      if (sessionId && commit && commit.id === itemId) {
+        (async () => {
+          try {
+            const response = await fetch(
+              `/api/assistant/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
+              {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({ text: commit.draft, rowVersion: commit.rowVersion }),
+              },
+            );
+            if (response.status === 401) {
+              reAuth();
+              return;
+            }
+            if (response.ok) {
+              const data = await response.json().catch(() => null);
+              const item = data?.item ?? data;
+              if (item) {
+                interactions.apply_queue_frame(
+                  "queue.updated",
+                  JSON.stringify({ item }),
+                );
+                presentComposed();
+              }
+            } else {
+              stats().errors += 1;
+            }
+          } catch {
+            stats().errors += 1;
+          }
+        })();
+      }
       return;
     }
     // Round 12: the Add-to-project card's selection — moveAssistantSession,

@@ -145,6 +145,10 @@ export function attachAppInteractions(env) {
         // row's current title as the draft.
         input.focus({ preventScroll: true });
         input.value = state.rename?.draft || "";
+      } else if (state.focus === "queue-edit") {
+        // Round 20: the queue row's inline editor takes the keyboard.
+        input.focus({ preventScroll: true });
+        input.value = state.queueEdit?.draft || "";
       } else if (state.focus === "search-dialog") {
         // Round 17: the search dialog's input takes the keyboard
         // (React's autoFocus).
