@@ -437,6 +437,10 @@ function wireCoreUse(interactions, presentComposed) {
     share: null,
     searchSelect: null,
     searchQuery: null,
+    searchQueryAt: 0,
+    searchFiredQuery: null,
+    searchInFlight: false,
+    searchRequestId: 0,
     moveSelect: null,
     deleteConfirm: null,
     deleteMove: null,
@@ -710,23 +714,44 @@ function wireCoreUse(interactions, presentComposed) {
     // search (searchSessionsAction through the invoker); the 200ms tick
     // is the debounce. An empty query lists recent chats, matching the
     // React modal.
-    if (state.searchOpen) {
-      const query = String(state.search ?? "");
+    // Round 17: the search dialog's query drives searchSessionsAction —
+    // React's 250ms debounce from the last keystroke, one request in
+    // flight, and only the latest request may commit (the out-of-order
+    // guard). An empty query lists recent chats, matching the modal.
+    if (state.searchDialog) {
+      const query = String(state.searchDialog.query ?? "");
       if (query !== seen.searchQuery) {
         seen.searchQuery = query;
+        seen.searchQueryAt = Date.now();
+        if (interactions.set_search_loading(true)) {
+          void presentComposed();
+        }
+      }
+      if (
+        query !== seen.searchFiredQuery &&
+        Date.now() - (seen.searchQueryAt ?? 0) >= 250 &&
+        !seen.searchInFlight
+      ) {
+        seen.searchFiredQuery = query;
+        seen.searchInFlight = true;
+        const requestId = (seen.searchRequestId = (seen.searchRequestId ?? 0) + 1);
         (async () => {
-          const actions = await loadServerActions();
-          if (!actions) return;
           try {
+            const actions = await loadServerActions();
+            if (!actions) return;
             const results = await actions.searchSessions(query);
-            const adopted = interactions.apply_search_results(
-              JSON.stringify(results ?? []),
-            );
-            if (adopted > 0) {
-              presentComposed();
-            }
+            if (seen.searchRequestId !== requestId) return; // a stale response
+            interactions.set_search_loading(false);
+            interactions.apply_search_results(JSON.stringify(results ?? []));
+            presentComposed();
           } catch {
+            if (seen.searchRequestId !== requestId) return;
+            interactions.set_search_loading(false);
+            interactions.apply_search_results("[]");
+            presentComposed();
             stats().errors += 1;
+          } finally {
+            seen.searchInFlight = false;
           }
         })();
       }

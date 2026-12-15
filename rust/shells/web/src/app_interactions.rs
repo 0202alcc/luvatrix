@@ -74,7 +74,7 @@ const PLACEHOLDER_LINE_HEIGHT: f64 = 20.0;
 const PLACEHOLDER_BOX: (f64, f64) = (135.0, 20.0);
 
 const PLACEHOLDER: &str = "Ask Nomic anything...";
-const SEARCH_PLACEHOLDER: &str = "Search...";
+const SEARCH_PLACEHOLDER: &str = "Search chats...";
 const WELCOME_PREFIX: &str = "Welcome fellow";
 const FONT_FAMILY: &str = "Switzer";
 
@@ -560,6 +560,24 @@ enum DeleteDialogAction {
     Continue,
 }
 
+/// Round 17: the chat search dialog's state — React's SearchChatsDialog:
+/// the typed query, the adopted results (searchSessionsAction), and the
+/// loading flag the glue reports while a search is in flight.
+#[derive(Clone)]
+struct SearchDialog {
+    query: String,
+    results: Vec<SearchRow>,
+    loading: bool,
+}
+
+/// One adopted search result. Round 18 adds the recency buckets and the
+/// live stamps; the rows paint titles only until then.
+#[derive(Clone)]
+struct SearchRow {
+    id: String,
+    title: String,
+}
+
 /// Round 14: the share surface — React's SessionShareView as a modal
 /// (the round-8 card rebuilt after the divergence check): the loaded
 /// sharing state, the General access select's open state, the
@@ -669,8 +687,9 @@ pub struct AppInteractions {
     session_status: Option<String>,
     menu: Option<usize>,
     selection: Vec<(String, Value)>,
-    search_open: bool,
-    search: Option<String>,
+    /// Round 17: the chat search surface — React's SearchChatsDialog (a
+    /// centered command palette; the sidebar's search button opens it).
+    search_dialog: Option<SearchDialog>,
     collapsed: bool,
     chip_label: Option<String>,
     last_action: String,
@@ -703,9 +722,6 @@ pub struct AppInteractions {
     /// Round 7: the last committed rename (id, title) — the glue's one
     /// observable for the server call. Cleared by the next list adopt.
     rename_committed: Option<(String, String)>,
-    /// Round 8: chat search results (searchSessionsAction), painted while
-    /// the search field is open.
-    search_results: Vec<SessionRow>,
     /// Round 8: the pinned section's rows (listPins — session pins only
     /// while the compile has no project-row region).
     pins: Vec<PinRow>,
@@ -969,15 +985,34 @@ impl AppInteractions {
             self.row_menu = None;
             dismissed = true;
         }
-        // Round 8: an open search panel's results route before the rows
-        // beneath them — a result tap opens that chat.
-        if self.search_open {
+        // Round 17: the open search dialog routes like the modals — a
+        // result tap opens that chat, New chat starts a fresh session,
+        // and an inside tap is swallowed.
+        if self.search_dialog.is_some() {
             if let Some(index) = self.search_result_at(x, y) {
-                let id = self.search_results[index].id.clone();
+                let id = self
+                    .search_dialog
+                    .as_ref()
+                    .map(|dialog| dialog.results[index].id.clone())
+                    .unwrap_or_default();
                 self.close_search();
                 self.last_action = format!("search-select:{id}");
                 return self.outcome(1);
             }
+            if self.search_new_chat_hit(x, y) {
+                self.close_search();
+                self.begin_new_session();
+                self.last_action = "search-new-chat".to_string();
+                return self.outcome(1);
+            }
+            let (dx, dy, dw, dh) = self.search_dialog_box();
+            if x >= dx && x <= dx + dw && y >= dy && y <= dy + dh {
+                return self.outcome(1);
+            }
+            self.close_search();
+            self.last_action = "search-close".to_string();
+            dismissed = true;
+            return self.outcome(if dismissed { 1 } else { 0 });
         }
         // Round 13: the open delete dialog is the topmost surface — a
         // choice row selects, the footer buttons confirm or cancel, an
@@ -1034,16 +1069,18 @@ impl AppInteractions {
                 continue;
             }
             // Tapping anywhere that is not the search control itself
-            // dismisses the open search field (real-app behavior). The
+            // dismisses the open dialog (real-app behavior). The
             // control hit itself reports executed=1, which re-presents.
-            if self.search_open && control.id != "sidebar-search" {
+            // (Unreachable while the modal is open — the dialog routes
+            // first and returns — kept for the control-loop's contract.)
+            if self.search_dialog.is_some() && control.id != "sidebar-search" {
                 self.close_search();
             }
             self.dispatch(index, x, y);
             return self.outcome(1);
         }
-        // A complete miss dismisses the open search field too.
-        if self.search_open {
+        // A complete miss dismisses the open dialog too.
+        if self.search_dialog.is_some() {
             self.close_search();
             self.last_action = "search-close".to_string();
             dismissed = true;
@@ -1071,10 +1108,11 @@ impl AppInteractions {
         if let Some(rename) = self.rename.as_mut() {
             rename.draft.push_str(&text);
             self.last_action = "rename-type".to_string();
-        } else if self.search_open {
-            let search = self.search.get_or_insert_with(String::new);
-            search.push_str(&text);
-            self.last_action = format!("search:{}", search);
+        } else if let Some(dialog) = self.search_dialog.as_mut() {
+            // Round 17: the dialog's input is the active field — the
+            // query takes the text (React's command input).
+            dialog.query.push_str(&text);
+            self.last_action = format!("search:{}", dialog.query);
         } else {
             self.text.push_str(&text);
             self.last_action = "type".to_string();
@@ -1087,9 +1125,9 @@ impl AppInteractions {
         if let Some(rename) = self.rename.as_mut() {
             rename.draft = text;
             self.last_action = "rename-type".to_string();
-        } else if self.search_open {
-            self.search = Some(text);
-            self.last_action = format!("search:{}", self.search.clone().unwrap_or_default());
+        } else if let Some(dialog) = self.search_dialog.as_mut() {
+            dialog.query = text;
+            self.last_action = format!("search:{}", dialog.query);
         } else {
             self.text = text;
             self.last_action = "type".to_string();
@@ -1203,6 +1241,10 @@ impl AppInteractions {
     /// Flag 1 — adopt `searchSessionsAction` results
     /// (`[{id, title, updatedAt}]`), painted while the search field is
     /// open. Returns the adopted count; garbage adopts nothing.
+    /// Flag 1 — adopt `searchSessionsAction`'s results
+    /// (`[{id, title, updatedAt}]`) into the open dialog. Returns the
+    /// adopted count; fail-closed: garbage adopts nothing and leaves the
+    /// prior list intact.
     pub fn apply_search_results(&mut self, results_json: String) -> u32 {
         let Ok(rows) = serde_json::from_str::<Value>(&results_json) else {
             return 0;
@@ -1210,7 +1252,7 @@ impl AppInteractions {
         let Some(items) = rows.as_array() else {
             return 0;
         };
-        let parsed: Vec<SessionRow> = items
+        let parsed: Vec<SearchRow> = items
             .iter()
             .filter_map(|item| {
                 let id = item.get("id")?.as_str()?.trim().to_string();
@@ -1223,27 +1265,28 @@ impl AppInteractions {
                     .map(|t| t.trim().to_string())
                     .filter(|t| !t.is_empty())
                     .unwrap_or_else(|| "New chat".to_string());
-                let status = item
-                    .get("sessionStatus")
-                    .or_else(|| item.get("status"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("finished")
-                    .to_string();
-                Some(SessionRow {
-                    id,
-                    title,
-                    status,
-                    // Search rows paint titles only — no relative-time
-                    // column in the results panel.
-                    subtitle: String::new(),
-                    kind: SessionKind::Interactive,
-                })
+                Some(SearchRow { id, title })
             })
             .collect();
         let count = parsed.len() as u32;
-        // The search cap matches the panel: eight rows render.
-        self.search_results = parsed.into_iter().take(8).collect();
+        // The dialog's list is bounded — React scrolls a 60vh list; the
+        // shell paints sixteen rows (the modal's visible band).
+        if let Some(dialog) = &mut self.search_dialog {
+            dialog.results = parsed.into_iter().take(16).collect();
+            dialog.loading = false;
+        }
         count
+    }
+
+    /// Round 17: the glue's search-in-flight flag — React shows
+    /// "Searching…" while a request runs with no results yet.
+    pub fn set_search_loading(&mut self, loading: bool) -> bool {
+        let Some(dialog) = self.search_dialog.as_mut() else {
+            return false;
+        };
+        let changed = dialog.loading != loading;
+        dialog.loading = loading;
+        changed
     }
 
     /// Flag 2 — adopt `listPins` results (session pins only; the compile
@@ -1773,6 +1816,10 @@ impl AppInteractions {
         }
         let focus = if self.rename.is_some() {
             Value::from("row-rename")
+        } else if self.search_dialog.is_some() {
+            // Round 17: the dialog's input autofocuses (React's
+            // autoFocus).
+            Value::from("search-dialog")
         } else {
             self.focus.then_some("composer").into()
         };
@@ -1947,6 +1994,42 @@ impl AppInteractions {
             }
             None => Value::Null,
         };
+        // The search dialog's value, built outside the big state macro
+        // (the recursion limit again).
+        let search_dialog_json = match &self.search_dialog {
+            Some(dialog) => {
+                let (dx, dy, dw, dh) = self.search_dialog_box();
+                let (ix, iy, iw, ih) = self.search_dialog_input_rect();
+                let (nx, ny, nw, nh) = self.search_new_chat_rect();
+                let results = self
+                    .search_result_rects()
+                    .into_iter()
+                    .zip(dialog.results.iter())
+                    .map(|((x, y, w, h), row)| {
+                        json!({
+                            "id": row.id,
+                            "title": row.title,
+                            "x": x,
+                            "y": y,
+                            "width": w,
+                            "height": h,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                json!({
+                    "query": dialog.query,
+                    "loading": dialog.loading,
+                    "input": {"x": ix, "y": iy, "width": iw, "height": ih},
+                    "newChat": {"x": nx, "y": ny, "width": nw, "height": nh},
+                    "results": results,
+                    "x": dx,
+                    "y": dy,
+                    "width": dw,
+                    "height": dh,
+                })
+            }
+            None => Value::Null,
+        };
         let state = json!({
             "frame": self.spec.name,
             "focus": focus,
@@ -1958,8 +2041,7 @@ impl AppInteractions {
             "menu": self.menu.map(|i| self.spec.controls[i].id),
             "menuOptions": self.menu_options_json(),
             "selection": selection,
-            "search": self.search,
-            "searchOpen": self.search_open,
+            "searchDialog": search_dialog_json,
             "collapsed": self.collapsed,
             "chip": self.chip_label,
             "thread": self
@@ -1982,18 +2064,6 @@ impl AppInteractions {
                 .filter(|name| !name.is_empty()),
             "sessions": self
                 .sessions
-                .iter()
-                .map(|s| json!({
-                    "id": s.id,
-                    "title": s.title,
-                    "status": s.status,
-                    "subtitle": s.subtitle,
-                    "kind": s.kind.as_str(),
-                }))
-                .collect::<Vec<_>>(),
-            // Round 8 (PLT-4026): the five flags' observable state.
-            "searchResults": self
-                .search_results
                 .iter()
                 .map(|s| json!({
                     "id": s.id,
@@ -2597,8 +2667,7 @@ impl AppInteractions {
             thread: Vec::new(),
             menu: None,
             selection: Vec::new(),
-            search_open: false,
-            search: None,
+            search_dialog: None,
             collapsed: false,
             chip_label: None,
             last_action: String::new(),
@@ -2615,7 +2684,6 @@ impl AppInteractions {
             row_menu: None,
             rename: None,
             rename_committed: None,
-            search_results: Vec::new(),
             pins: Vec::new(),
             pins_shown: PINS_PAGE_SIZE,
             footer_more_rect: None,
@@ -3131,24 +3199,60 @@ impl AppInteractions {
         )
     }
 
-    fn search_result_rects(&self) -> Vec<(f64, f64, f64, f64)> {
-        if !self.search_open || self.search_results.is_empty() {
-            return Vec::new();
+    /// The search dialog's rect — React's max-w-xl (576px) command
+    /// palette, centered in the frame. The height follows the content:
+    /// the input row, New chat, the results (sixteen-row paint cap), or
+    /// the loading/empty band.
+    fn search_dialog_box(&self) -> (f64, f64, f64, f64) {
+        let width = 576.0;
+        let Some(dialog) = &self.search_dialog else {
+            return (0.0, 0.0, width, 68.0);
+        };
+        let rows = dialog.results.len() as f64;
+        let band = if dialog.results.is_empty() { 48.0 } else { 0.0 };
+        let height = 12.0 + 48.0 + 8.0 + 36.0 + rows * 36.0 + band + 12.0;
+        let x = ((self.spec.width - width) / 2.0).max(8.0);
+        let y = ((self.spec.height - height) / 2.0).max(8.0);
+        (x, y, width, height)
+    }
+
+    /// The dialog's input row (the command input, autofocus).
+    fn search_dialog_input_rect(&self) -> (f64, f64, f64, f64) {
+        let (dx, dy, dw, _) = self.search_dialog_box();
+        (dx + 12.0, dy + 12.0, dw - 24.0, 48.0)
+    }
+
+    /// The leading New chat row's rect.
+    fn search_new_chat_rect(&self) -> (f64, f64, f64, f64) {
+        let (dx, _, dw, _) = self.search_dialog_box();
+        let (_, iy, _, ih) = self.search_dialog_input_rect();
+        (dx + 12.0, iy + ih + 8.0, dw - 24.0, 36.0)
+    }
+
+    fn search_new_chat_hit(&self, x: f64, y: f64) -> bool {
+        if self.search_dialog.is_none() {
+            return false;
         }
-        let Some(control) = self
-            .spec
-            .controls
-            .iter()
-            .find(|c| matches!(c.kind, Kind::Search))
-        else {
+        let (rx, ry, rw, rh) = self.search_new_chat_rect();
+        x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+    }
+
+    /// The adopted results' painted rows (inside the dialog, below New
+    /// chat).
+    fn search_result_rects(&self) -> Vec<(f64, f64, f64, f64)> {
+        let Some(dialog) = &self.search_dialog else {
             return Vec::new();
         };
-        let (x, y, _, h) = self.effective_rect(control);
-        let box_bottom = y + h + 6.0 + 40.0 + 6.0;
-        self.search_results
+        if dialog.results.is_empty() {
+            return Vec::new();
+        }
+        let (dx, _, dw, _) = self.search_dialog_box();
+        let (_, ny, _, nh) = self.search_new_chat_rect();
+        dialog
+            .results
             .iter()
             .enumerate()
-            .map(|(i, _)| (x, box_bottom + i as f64 * 29.0, 224.0, 29.0))
+            .map(|(i, _)| (dx + 12.0, ny + nh + i as f64 * 36.0, dw - 24.0, 36.0))
             .collect()
     }
 
@@ -3158,11 +3262,11 @@ impl AppInteractions {
             .position(|(rx, ry, rw, rh)| x >= *rx && x <= rx + rw && y >= *ry && y <= ry + rh)
     }
 
-    /// Close the search field and drop its results (every dismissal path).
+    /// Close the search dialog and drop its results (every dismissal
+    /// path); a fresh open starts empty (React resets the query on
+    /// open).
     fn close_search(&mut self) {
-        self.search_open = false;
-        self.search = None;
-        self.search_results.clear();
+        self.search_dialog = None;
     }
 
     /// The row menu options with rects, for ui_state (harness clicks).
@@ -3624,12 +3728,19 @@ impl AppInteractions {
                 self.last_action = format!("menu-open:{}", control.id);
             }
             Kind::Search => {
-                if self.search_open {
+                if self.search_dialog.is_some() {
                     self.close_search();
                     self.last_action = "search-close".to_string();
                 } else {
-                    self.search_open = true;
-                    self.search = Some(String::new());
+                    // Round 17: React's SearchChatsDialog — autofocus on
+                    // open (the glue takes the hidden native input).
+                    self.search_dialog = Some(SearchDialog {
+                        query: String::new(),
+                        results: Vec::new(),
+                        loading: false,
+                    });
+                    self.focus = true;
+                    self.caret_on = true;
                     self.last_action = "search-open".to_string();
                 }
             }
@@ -3903,43 +4014,6 @@ impl AppInteractions {
                 COLOR_TEXT,
                 Z_OVERLAY + 6,
             ));
-        }
-
-        // The search box.
-        if self.search_open {
-            if let Some(control) = self
-                .spec
-                .controls
-                .iter()
-                .find(|c| matches!(c.kind, Kind::Search))
-            {
-                let (x, y, _, h) = self.effective_rect(control);
-                let (bx, by, bw, bh) = (x, y + h + 6.0, 224.0, 40.0);
-                nodes.push(rounded(
-                    bx,
-                    by,
-                    bw,
-                    bh,
-                    10.0,
-                    COLOR_WHITE,
-                    Rgba::TRANSPARENT,
-                    0.0,
-                    Z_OVERLAY + 7,
-                ));
-                let (content, color) = match self.search.as_deref() {
-                    Some(s) if !s.is_empty() => (s.to_string(), COLOR_TEXT),
-                    _ => (SEARCH_PLACEHOLDER.to_string(), COLOR_MUTED),
-                };
-                nodes.push(text_node(
-                    &content,
-                    bx + 12.0,
-                    by + 10.0,
-                    16.0,
-                    color,
-                    Z_OVERLAY + 8,
-                    Some(bw - 24.0),
-                ));
-            }
         }
 
         // The collapsed-state expand affordance (the sidebar itself is
@@ -4397,47 +4471,116 @@ impl AppInteractions {
             }
         }
 
-        // Round 8: the chat search results — a panel under the open
-        // search box, titles in the compiled row style, one card behind.
-        let result_rects = self.search_result_rects();
-        if !result_rects.is_empty() {
-            let (first_x, first_y, _, _) = result_rects[0];
-            let panel_h = result_rects.len() as f64 * 29.0 + 8.0;
+        // Round 17: the search dialog — React's SearchChatsDialog built
+        // from React's UI (no compiled modal donor): the centered card,
+        // the command input (placeholder while empty; the caret at the
+        // query's end while focused), the leading New chat row, the
+        // "Searching…" / "No chats found." states, and the result rows.
+        // React's row icons (PlusIcon/ChatTextIcon) and the spinner are
+        // the icon lane's — the interim paints the labeled rows.
+        if let Some(dialog) = self.search_dialog.clone() {
+            let (dx, dy, dw, dh) = self.search_dialog_box();
             nodes.push(SceneNode::Shadow {
-                x: first_x,
-                y: first_y,
-                width: 224.0,
-                height: panel_h,
-                radius: 10.0,
+                x: dx,
+                y: dy,
+                width: dw,
+                height: dh,
+                radius: 16.0,
                 color_rgba: COLOR_SHADOW,
                 offset_x: 0.0,
-                offset_y: 6.0,
-                blur_radius: 24.0,
+                offset_y: 8.0,
+                blur_radius: 32.0,
                 spread: 0.0,
-                z_index: Z_OVERLAY + 60,
+                z_index: Z_DIALOG_BAND,
             });
             nodes.push(rounded(
-                first_x,
-                first_y,
-                224.0,
-                panel_h,
-                10.0,
+                dx,
+                dy,
+                dw,
+                dh,
+                16.0,
                 COLOR_WHITE,
                 Rgba::TRANSPARENT,
                 0.0,
-                Z_OVERLAY + 61,
+                Z_DIALOG_BAND + 1,
             ));
-            if let Some(donors) = self.session_donors.clone() {
-                for ((x, y, _, _), row) in result_rects.iter().zip(self.search_results.iter()) {
-                    nodes.push(clone_text_node(
-                        &donors.title,
-                        row.title.clone(),
-                        Some(x + 12.0),
-                        Some(y + 6.0),
-                        Some(200.0),
-                        Z_OVERLAY + 62,
-                    ));
-                }
+            let (ix, iy, iw, _ih) = self.search_dialog_input_rect();
+            let (content, color) = if dialog.query.is_empty() {
+                (SEARCH_PLACEHOLDER.to_string(), COLOR_MUTED)
+            } else {
+                (dialog.query.clone(), COLOR_TEXT)
+            };
+            nodes.push(text_node(
+                &content,
+                ix + 12.0,
+                iy + 14.0,
+                16.0,
+                color,
+                Z_DIALOG_BAND + 2,
+                Some(iw - 24.0),
+            ));
+            // The caret at the query's end while the dialog holds focus.
+            if self.focus && self.caret_on {
+                let advance = if dialog.query.is_empty() {
+                    0.0
+                } else {
+                    self.measure_width(&dialog.query)
+                };
+                nodes.push(SceneNode::Rect {
+                    x: (ix + 12.0 + advance).min(ix + iw - 8.0),
+                    y: iy + 14.0,
+                    width: 2.0,
+                    height: 20.0,
+                    color_rgba: COLOR_TEXT,
+                    z_index: Z_DIALOG_BAND + 3,
+                });
+            }
+            let (nx, ny, nw, nh) = self.search_new_chat_rect();
+            nodes.push(text_node(
+                "New chat",
+                nx + 16.0,
+                ny + 9.0,
+                13.0,
+                COLOR_TEXT,
+                Z_DIALOG_BAND + 2,
+                Some(nw - 32.0),
+            ));
+            if dialog.loading && dialog.results.is_empty() {
+                nodes.push(text_node(
+                    "Searching…",
+                    dx + 24.0,
+                    ny + nh + 16.0,
+                    13.0,
+                    COLOR_MUTED,
+                    Z_DIALOG_BAND + 2,
+                    Some(dw - 48.0),
+                ));
+            } else if dialog.results.is_empty() {
+                nodes.push(text_node(
+                    "No chats found.",
+                    dx + 24.0,
+                    ny + nh + 16.0,
+                    13.0,
+                    COLOR_MUTED,
+                    Z_DIALOG_BAND + 2,
+                    Some(dw - 48.0),
+                ));
+            }
+            for ((rx, ry, rw, rh), row) in self
+                .search_result_rects()
+                .into_iter()
+                .zip(dialog.results.iter())
+            {
+                nodes.push(text_node(
+                    &row.title,
+                    rx + 16.0,
+                    ry + 9.0,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_DIALOG_BAND + 2,
+                    Some(rw - 32.0),
+                ));
+                let _ = (rh, ry);
             }
         }
 

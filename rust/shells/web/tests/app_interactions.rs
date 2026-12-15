@@ -392,11 +392,18 @@ fn sidebar_search_opens_the_dialog_types_and_closes() {
     // resets the query on open).
     let outcome = d.tap(1087.0, 300.0);
     let s = state(&mut d);
-    assert!(s["searchDialog"].is_null(), "the outside tap closed the dialog");
+    assert!(
+        s["searchDialog"].is_null(),
+        "the outside tap closed the dialog"
+    );
     assert!(outcome.executed() > 0, "the dismissal re-presents");
 
     assert_eq!(tap(&mut d, "sidebar-search"), "search-open");
-    assert_eq!(state(&mut d)["searchDialog"]["query"], "", "a fresh open starts empty");
+    assert_eq!(
+        state(&mut d)["searchDialog"]["query"],
+        "",
+        "a fresh open starts empty"
+    );
 }
 
 #[test]
@@ -1009,8 +1016,9 @@ fn an_outside_tap_dismisses_the_open_search_dialog_and_repaints() {
         "the dismissal re-presents (executed > 0), else the canvas keeps showing the stale modal"
     );
 
-    // Re-open, then tap another control: the modal still dismisses and
-    // the control's own action still lands.
+    // Re-open, then tap another control: React's modal overlay swallows
+    // the outside click — the dialog closes and the control does NOT
+    // fire (the inline field's pass-through was the old behavior).
     tap(&mut d, "sidebar-search");
     assert!(state(&mut d)["searchDialog"].is_object());
     let outcome = d.tap(330.0, 26.0); // the Home pill
@@ -1019,7 +1027,10 @@ fn an_outside_tap_dismisses_the_open_search_dialog_and_repaints() {
         s["searchDialog"].is_null(),
         "tapping another control closes the open dialog"
     );
-    assert_eq!(s["lastAction"], "menu-open:home-pill");
+    assert_eq!(
+        s["lastAction"], "search-close",
+        "the modal swallows the outside click, React's overlay semantics"
+    );
     assert!(outcome.executed() > 0);
 }
 
@@ -2601,7 +2612,10 @@ fn search_results_adopt_paint_and_navigate() {
     assert_eq!(results_state.len(), 2);
     assert_eq!(results_state[0]["id"], "s-1");
     assert_eq!(results_state[0]["title"], "Quarterly planning");
-    assert_eq!(results_state[1]["title"], "New chat", "a null title falls back");
+    assert_eq!(
+        results_state[1]["title"], "New chat",
+        "a null title falls back"
+    );
 
     // The rows paint inside the dialog (the modal is the surface).
     let nodes = composed(&mut d, &mapped_desktop_base());
@@ -2621,14 +2635,14 @@ fn search_results_adopt_paint_and_navigate() {
 
     // Selecting a result emits the open intent and closes the dialog.
     let rect = s["searchDialog"]["results"][0].clone();
-    let outcome = d.tap(rect["x"].as_f64().unwrap() + 40.0, rect["y"].as_f64().unwrap() + 10.0);
+    let outcome = d.tap(
+        rect["x"].as_f64().unwrap() + 40.0,
+        rect["y"].as_f64().unwrap() + 10.0,
+    );
     assert_eq!(outcome.executed(), 1);
     let s = state(&mut d);
     assert_eq!(s["lastAction"], "search-select:s-1");
-    assert!(
-        s["searchDialog"].is_null(),
-        "selecting closes the dialog"
-    );
+    assert!(s["searchDialog"].is_null(), "selecting closes the dialog");
 
     // New chat: the dialog's leading row emits its intent and starts a
     // fresh session.
