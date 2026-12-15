@@ -2563,3 +2563,33 @@ def test_shipped_shell_js_modules_parse_as_es_modules():
             f"{name} does not parse as an ES module (the browser's load "
             f"goal): {completed.stderr.strip()[:400]}"
         )
+
+
+def test_interaction_glue_focus_branches_own_their_bodies():
+    """Every focus branch in the interaction glue owns its own body — a
+    branch's lines never drift into the next branch's tail. The ladder's
+    merge interleaving stranded the search-dialog branch's two input
+    lines inside the pdf-edit branch's tail (the branch shipped with an
+    empty body while its lines acted on the wrong context); the gate
+    pins the branch structure: the search-dialog branch carries its
+    input lines, and each edit-context branch seeds exactly its own
+    published draft — each key appears once, inside its own branch.
+    (Taken from the canonical repair's seam gate; the parse-edit tuple
+    belongs to the parse lane and is not part of main's glue.)"""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert glue.count("state.searchDialog?.query") == 1, (
+        "the search-dialog input read appears exactly once"
+    )
+    assert re.search(
+        r'focus === "search-dialog"\)[\s\S]{0,220}?input\.focus[\s\S]{0,120}?'
+        r"input\.value = state\.searchDialog\?\.query",
+        glue,
+    ), "the search-dialog branch owns its body (focus + the dialog's query seed)"
+    for field, key in (("pdf-edit", "state.pdfEdit?.draft"),):
+        assert glue.count(key) == 1, f"the {field} seed appears exactly once"
+        assert re.search(
+            rf'focus === "{field}"\)[\s\S]{{0,420}}?input\.select\(\)',
+            glue,
+        ), f"the {field} branch owns its seed-and-select body"

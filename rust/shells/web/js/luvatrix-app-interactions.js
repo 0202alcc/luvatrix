@@ -148,6 +148,8 @@ export function attachAppInteractions(env) {
       } else if (state.focus === "search-dialog") {
         // Round 17: the search dialog's input takes the keyboard
         // (React's autoFocus).
+        input.focus({ preventScroll: true });
+        input.value = state.searchDialog?.query || "";
       } else if (state.focus === "pdf-edit") {
         // PDF phase 3 (Lane A): the pdf fields' edit context (the house
         // input pattern) takes the keyboard, seeded from the published
@@ -155,8 +157,6 @@ export function attachAppInteractions(env) {
         input.focus({ preventScroll: true });
         input.value = state.pdfEdit?.draft || "";
         input.select();
-        input.focus({ preventScroll: true });
-        input.value = state.searchDialog?.query || "";
       } else if (state.searchPage?.barOpen) {
         // Global-search parity: the results page's header bar binds the
         // live query (React's controlled input).
