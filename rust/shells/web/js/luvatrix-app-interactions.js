@@ -102,7 +102,28 @@ export function attachAppInteractions(env) {
   async function dispatchTap(event) {
     const rect = canvas.getBoundingClientRect();
     const { x, y } = framePointWith(rect, event.clientX, event.clientY);
-    const outcome = interactions.tap(x, y);
+    const ctrl = event.ctrlKey || event.metaKey;
+    const shift = event.shiftKey;
+    let outcome;
+    const now = Date.now();
+    if (ctrl || shift) {
+      // A modifier-holding click rides the modifier-aware lane; it never
+      // participates in the double-tap detection (React's modifiers are
+      // their own selection gestures).
+      lastTap = null;
+      outcome = interactions.tap_with_modifiers(x, y, ctrl, shift);
+    } else if (
+      lastTap &&
+      now - lastTap.t <= DOUBLE_TAP_WINDOW_MS &&
+      Math.abs(lastTap.x - x) <= DOUBLE_TAP_SLOP_PX &&
+      Math.abs(lastTap.y - y) <= DOUBLE_TAP_SLOP_PX
+    ) {
+      lastTap = null;
+      outcome = interactions.double_tap(x, y);
+    } else {
+      lastTap = { x, y, t: now };
+      outcome = interactions.tap(x, y);
+    }
     // Publish even on no-ops: the state machine records blocked submits
     // and misses as observable state (harnesses assert on them).
     const state = JSON.parse(interactions.ui_state_json());
@@ -121,6 +142,15 @@ export function attachAppInteractions(env) {
         // The open search field takes the keyboard too.
         input.focus({ preventScroll: true });
         input.value = state.search || "";
+      } else if (state.searchPage?.barOpen) {
+        // Global-search parity: the results page's header bar binds the
+        // live query (React's controlled input).
+        input.focus({ preventScroll: true });
+        input.value = state.searchPage.query || "";
+      } else if (state.searchPage?.rename) {
+        // The page's row rename takes the keyboard the same way.
+        input.focus({ preventScroll: true });
+        input.value = state.searchPage.rename.draft || "";
       } else if (state.lastAction === "search-close") {
         input.blur();
       }
@@ -131,6 +161,13 @@ export function attachAppInteractions(env) {
       env.onMiss(x, y);
     }
   }
+
+  // The double-tap lane (the select/open model): the second tap of a
+  // double-click — the same point within React's dblclick window — dials
+  // the wasm surface's double_tap instead of a second tap.
+  const DOUBLE_TAP_WINDOW_MS = 500;
+  const DOUBLE_TAP_SLOP_PX = 8;
+  let lastTap = null;
 
   // Round 7 (PLT-4026): a LONG-PRESS (>= 450ms, < 8px drift) opens the
   // minimal row menu instead of tapping; right-click does the same on
@@ -196,6 +233,23 @@ export function attachAppInteractions(env) {
     presentComposed();
   });
   input.addEventListener("keydown", (event) => {
+    // Global-search parity: while the results page's typeahead owns the
+    // input (the bar focused with suggestions open), the arrows dial the
+    // wasm state's cursor mover and never reach the text — React's
+    // combobox rules.
+    const searchPage = globalThis[STATE_KEY]?.searchPage;
+    if (
+      searchPage?.barOpen &&
+      searchPage.suggestions?.length > 0 &&
+      (event.key === "ArrowDown" || event.key === "ArrowUp")
+    ) {
+      event.preventDefault();
+      interactions.move_search_cursor(event.key === "ArrowDown" ? 1 : -1);
+      const state = JSON.parse(interactions.ui_state_json());
+      globalThis[STATE_KEY] = state;
+      presentComposed();
+      return;
+    }
     if (event.key === "Enter") {
       event.preventDefault();
       const outcome = interactions.submit();
@@ -217,6 +271,11 @@ export function attachAppInteractions(env) {
   input.addEventListener("blur", () => {
     // Round 7: blurring mid-rename abandons the edit (the Rust layer's
     // blur path keeps the composer semantics for the composer itself).
+    // Global-search parity: the bar's blur closes the suggestions while
+    // the query stays (React's 200ms delayed close, collapsed to the
+    // blur's tick), and the page's row rename abandons like the session
+    // rename does.
+    interactions.cancel_search_capture();
     interactions.cancel_rename();
     interactions.blur_composer();
     publish();
@@ -228,7 +287,13 @@ export function attachAppInteractions(env) {
   // (Rust owns the caret's position and phase; the page only ticks it).
   setInterval(() => {
     const state = globalThis[STATE_KEY];
-    if (state && (state.focus === "composer" || state.focus === "row-rename")) {
+    if (
+      state &&
+      (state.focus === "composer" ||
+        state.focus === "row-rename" ||
+        state.searchPage?.barOpen ||
+        state.searchPage?.rename)
+    ) {
       interactions.toggle_caret();
       publish();
       presentComposed();

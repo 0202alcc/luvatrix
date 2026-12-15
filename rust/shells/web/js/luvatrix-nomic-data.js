@@ -315,6 +315,15 @@ function wireCoreUse(interactions, presentComposed) {
     row: null,
     rowDelete: null,
     rename: null,
+    searchSubmit: null,
+    searchRequest: null,
+    searchSuggestions: null,
+    searchOpenSession: null,
+    searchMenu: null,
+    searchRename: null,
+    searchBarDelete: null,
+    searchBarSession: null,
+    searchBarDownload: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -341,6 +350,164 @@ function wireCoreUse(interactions, presentComposed) {
       );
     } catch (error) {
       console.warn(`open session failed: ${error}`);
+      stats().errors += 1;
+    }
+  };
+
+  // ── Global-search parity: the /search results page lane ─────────────────
+  // React's /search page (the drive-search submit intent's consumer): the
+  // same-origin /api/files/search read React's SearchResults drives, at
+  // React's own page size (20), and the row actions dial the same
+  // server-action invoker the Drive slice's lanes use.
+
+  const searchDownload = async (fileId) => {
+    try {
+      const response = await fetch(`/api/download?fileId=${encodeURIComponent(fileId)}`, {
+        headers: { Accept: "application/json" },
+        credentials: "same-origin",
+      });
+      const body = await response.json().catch(() => null);
+      if (!response.ok) {
+        stats().errors += 1;
+        return;
+      }
+      if (!body?.url) {
+        stats().errors += 1;
+        return;
+      }
+      stats().searchDownloads = (stats().searchDownloads ?? 0) + 1;
+      const link = document.createElement("a");
+      link.href = body.url;
+      link.target = "_blank";
+      link.rel = "noopener";
+      document.body.append(link);
+      link.click();
+      link.remove();
+    } catch (error) {
+      console.warn(`search download failed: ${error}`);
+      stats().errors += 1;
+    }
+  };
+
+  const searchStartSession = async (fileId, interactions, presentComposed) => {
+    try {
+      const actions = await loadServerActions();
+      if (!actions?.createAssistantSession) {
+        stats().searchSkipped = (stats().searchSkipped ?? 0) + 1;
+        return;
+      }
+      const envelope = await actions.createAssistantSession({ fileIds: [fileId] });
+      const id = envelope?.data?.id;
+      if (!id) {
+        stats().errors += 1;
+        return;
+      }
+      stats().searchSessions = (stats().searchSessions ?? 0) + 1;
+      interactions.bind_session(id);
+      interactions.leave_search_screen();
+      await presentComposed();
+      await fetchAgentList(interactions, presentComposed);
+    } catch (error) {
+      console.warn(`search start session failed: ${error}`);
+      stats().errors += 1;
+    }
+  };
+
+  const searchIndex = async (action, fileId, interactions, presentComposed) => {
+    try {
+      const actions = await loadServerActions();
+      const dial =
+        action === "Relaunch" ? actions?.relaunchIndexing : actions?.indexDocument;
+      if (!dial) {
+        stats().searchSkipped = (stats().searchSkipped ?? 0) + 1;
+        return;
+      }
+      await dial(fileId);
+      stats().searchIndexJobs = (stats().searchIndexJobs ?? 0) + 1;
+      interactions.refresh_search();
+      await presentComposed();
+    } catch (error) {
+      console.warn(`search index failed: ${error}`);
+      stats().errors += 1;
+      interactions.refresh_search();
+      publish(interactions);
+    }
+  };
+
+  const searchDelete = async (fileId, interactions, presentComposed) => {
+    try {
+      const actions = await loadServerActions();
+      if (!actions?.deleteFile) {
+        stats().searchSkipped = (stats().searchSkipped ?? 0) + 1;
+        return;
+      }
+      const result = await actions.deleteFile(fileId);
+      if (result?.success === true || (result?.deletedCount ?? 0) > 0) {
+        stats().searchDeletes = (stats().searchDeletes ?? 0) + 1;
+        interactions.remove_search_selection_ids(JSON.stringify([fileId]));
+      }
+      interactions.refresh_search();
+      await presentComposed();
+    } catch (error) {
+      console.warn(`search delete failed: ${error}`);
+      stats().errors += 1;
+      interactions.refresh_search();
+      publish(interactions);
+    }
+  };
+
+  const searchBarDelete = async (fileIds, interactions, presentComposed) => {
+    try {
+      const actions = await loadServerActions();
+      if (!actions?.deleteFile) {
+        stats().searchSkipped = (stats().searchSkipped ?? 0) + 1;
+        return;
+      }
+      const deleted = [];
+      for (const fileId of fileIds) {
+        try {
+          const result = await actions.deleteFile(fileId);
+          if (result?.success === true || (result?.deletedCount ?? 0) > 0) {
+            deleted.push(fileId);
+          }
+        } catch {
+          // The per-id rule: one failure never abandons the rest.
+        }
+      }
+      stats().searchDeletes = (stats().searchDeletes ?? 0) + deleted.length;
+      if (deleted.length > 0) {
+        interactions.remove_search_selection_ids(JSON.stringify(deleted));
+      }
+      interactions.refresh_search();
+      await presentComposed();
+    } catch (error) {
+      console.warn(`search bulk delete failed: ${error}`);
+      stats().errors += 1;
+      interactions.refresh_search();
+      publish(interactions);
+    }
+  };
+
+  const searchBarStartSession = async (fileIds, interactions, presentComposed) => {
+    try {
+      const actions = await loadServerActions();
+      if (!actions?.createAssistantSession) {
+        stats().searchSkipped = (stats().searchSkipped ?? 0) + 1;
+        return;
+      }
+      const envelope = await actions.createAssistantSession({ fileIds });
+      const id = envelope?.data?.id;
+      if (!id) {
+        stats().errors += 1;
+        return;
+      }
+      stats().searchSessions = (stats().searchSessions ?? 0) + 1;
+      interactions.bind_session(id);
+      interactions.leave_search_screen();
+      await presentComposed();
+      await fetchAgentList(interactions, presentComposed);
+    } catch (error) {
+      console.warn(`search start session failed: ${error}`);
       stats().errors += 1;
     }
   };
@@ -564,6 +731,161 @@ function wireCoreUse(interactions, presentComposed) {
       })();
       return;
     }
+    // ── Global-search parity: the /search results page's consumers ──────
+    // The Drive slice's submit intent opens the page with the seeded query
+    // (React's /search?q=… contract).
+    if (
+      lastAction.startsWith("drive-search-submit:") &&
+      lastAction !== seen.searchSubmit
+    ) {
+      seen.searchSubmit = lastAction;
+      interactions.open_search_screen(
+        lastAction.slice("drive-search-submit:".length),
+      );
+      presentComposed();
+      return;
+    }
+    // The results fetch trigger (React's performSearch parameters); the
+    // dedup keys on the whole contract plus the seq, so a re-toggle or a
+    // refresh retriggers while identical state stays quiet.
+    const searchRequest = state.searchRequest;
+    if (searchRequest && searchRequest.seq != null) {
+      const key = [
+        searchRequest.query,
+        searchRequest.fileTypes,
+        searchRequest.statuses,
+        searchRequest.offset,
+        searchRequest.append,
+        searchRequest.seq,
+      ].join(":");
+      if (key !== seen.searchRequest) {
+        seen.searchRequest = key;
+        void fetchSearchPage(searchRequest, interactions, presentComposed);
+      }
+    }
+    // The typeahead's trigger rides the bridge's 300ms debounce (React's
+    // own delay); a stale generation's response is discarded.
+    const suggestionsRequest = state.searchSuggestionsRequest;
+    if (suggestionsRequest && suggestionsRequest.seq != null) {
+      const key = `${suggestionsRequest.query}:${suggestionsRequest.seq}`;
+      if (key !== seen.searchSuggestions) {
+        seen.searchSuggestions = key;
+        if (searchSuggestionsTimer) clearTimeout(searchSuggestionsTimer);
+        const generation = ++searchSuggestionsGeneration;
+        searchSuggestionsTimer = setTimeout(() => {
+          void fetchSearchSuggestions(
+            suggestionsRequest.query,
+            generation,
+            interactions,
+            presentComposed,
+          );
+        }, 300);
+      }
+    }
+    // A chat-upload hit's open: the session lane the sidebar rows ride.
+    const searchOpenSession = state.searchOpenSession;
+    if (
+      searchOpenSession?.sessionId &&
+      `${searchOpenSession.sessionId}:${searchOpenSession.seq}` !==
+        seen.searchOpenSession
+    ) {
+      seen.searchOpenSession = `${searchOpenSession.sessionId}:${searchOpenSession.seq}`;
+      void openSession(searchOpenSession.sessionId);
+    }
+    // The row menu's actions — every item acts (the no-invert rule): the
+    // menu's observable keys are the search-menu:<fileId>:<action> strings.
+    if (
+      lastAction.startsWith("search-menu:") &&
+      lastAction !== seen.searchMenu
+    ) {
+      seen.searchMenu = lastAction;
+      const searchRest = lastAction.slice("search-menu:".length);
+      const searchSeparator = searchRest.lastIndexOf(":");
+      const searchFileId = searchRest.slice(0, searchSeparator);
+      const searchAction = searchRest.slice(searchSeparator + 1);
+      if (searchAction === "Open in new tab") {
+        stats().searchOpens = (stats().searchOpens ?? 0) + 1;
+        globalThis.open(`/drive/${encodeURIComponent(searchFileId)}`, "_blank", "noopener");
+      } else if (searchAction.startsWith("Open in ")) {
+        const rows = Array.isArray(state.searchPage?.rows)
+          ? state.searchPage.rows
+          : [];
+        const row = rows.find((entry) => entry.id === searchFileId);
+        if (row?.sourceUrl) {
+          stats().searchSourceOpens = (stats().searchSourceOpens ?? 0) + 1;
+          globalThis.open(row.sourceUrl, "_blank", "noopener");
+        }
+      } else if (searchAction === "Download") {
+        void searchDownload(searchFileId);
+      } else if (searchAction === "Start session") {
+        void searchStartSession(searchFileId, interactions, presentComposed);
+      } else if (searchAction === "Index" || searchAction === "Relaunch") {
+        void searchIndex(searchAction, searchFileId, interactions, presentComposed);
+      } else if (searchAction === "Delete confirmed") {
+        void searchDelete(searchFileId, interactions, presentComposed);
+      }
+    }
+    // The row rename's commit — the invoker's renameFile, then the page
+    // refetches (the optimistic paint stays local until the truth lands).
+    const searchRename = state.searchPage?.renameCommitted;
+    if (
+      searchRename?.fileId &&
+      searchRename.name &&
+      `${searchRename.fileId}:${searchRename.name}` !== seen.searchRename
+    ) {
+      seen.searchRename = `${searchRename.fileId}:${searchRename.name}`;
+      (async () => {
+        const actions = await loadServerActions();
+        if (!actions?.renameFile) {
+          stats().searchSkipped = (stats().searchSkipped ?? 0) + 1;
+          interactions.refresh_search();
+          publish(interactions);
+          return;
+        }
+        try {
+          await actions.renameFile(searchRename.fileId, searchRename.name);
+          stats().searchRenames = (stats().searchRenames ?? 0) + 1;
+        } catch (error) {
+          console.warn(`search rename failed: ${error}`);
+          stats().errors += 1;
+        }
+        interactions.refresh_search();
+        publish(interactions);
+      })();
+      return;
+    }
+    // The selection bar's delete confirm and Start session.
+    if (
+      lastAction === "search-bar-delete-confirmed" &&
+      lastAction !== seen.searchBarDelete
+    ) {
+      seen.searchBarDelete = lastAction;
+      const selected = Array.isArray(state.searchPage?.selected)
+        ? state.searchPage.selected
+        : [];
+      void searchBarDelete(selected, interactions, presentComposed);
+      return;
+    }
+    if (
+      lastAction.startsWith("search-bar-start-session:") &&
+      lastAction !== seen.searchBarSession
+    ) {
+      seen.searchBarSession = lastAction;
+      const ids = lastAction
+        .slice("search-bar-start-session:".length)
+        .split(",")
+        .filter(Boolean);
+      void searchBarStartSession(ids, interactions, presentComposed);
+      return;
+    }
+    if (
+      lastAction.startsWith("search-bar-download:") &&
+      lastAction !== seen.searchBarDownload
+    ) {
+      seen.searchBarDownload = lastAction;
+      void searchDownload(lastAction.slice("search-bar-download:".length));
+      return;
+    }
     // A pending followup flushes the moment the turn ends.
     const live =
       state.sessionStatus === "waiting" ||
@@ -573,9 +895,104 @@ function wireCoreUse(interactions, presentComposed) {
   }, 200);
 }
 
+// ── Global-search parity: the /search page's reads ──────────────────────────
+// The same-origin /api/files/search read React's SearchResults and
+// FileSearchBar drive (the results page at React's page size 20, the
+// typeahead at its limit 10).
+
+const SEARCH_PAGE_SIZE = 20;
+const SEARCH_SUGGESTIONS_LIMIT = 10;
+let searchSuggestionsTimer = null;
+let searchSuggestionsGeneration = 0;
+
+/** The results page's fetch: React's performSearch parameters — the empty
+ * `query` is omitted (the API schema is min(1).optional(); `query=` 422s). */
+async function fetchSearchPage(request, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const params = new URLSearchParams({
+      limit: String(SEARCH_PAGE_SIZE),
+      offset: String(request.offset ?? 0),
+    });
+    if (request.query) params.set("query", request.query);
+    if (request.fileTypes) params.set("fileTypes", request.fileTypes);
+    if (request.statuses) params.set("statuses", request.statuses);
+    const response = await fetch(`/api/files/search?${params.toString()}`, {
+      credentials: "same-origin",
+    });
+    if (response.status === 401) {
+      reAuth();
+      return;
+    }
+    if (!response.ok) {
+      stats().errors += 1;
+      interactions.search_fetch_failed();
+      publish(interactions);
+      return;
+    }
+    const data = await response.json();
+    stats().searches = (stats().searches ?? 0) + 1;
+    interactions.apply_search_results(JSON.stringify(data), Date.now());
+    // The loading/skeleton transitions matter even on an empty page: always
+    // re-present.
+    await presentComposed();
+  } catch (error) {
+    console.warn(`search page failed: ${error}`);
+    stats().errors += 1;
+    interactions.search_fetch_failed();
+    publish(interactions);
+  }
+}
+
+/** The typeahead's read (React's FileSearchBar debounce effect). */
+async function fetchSearchSuggestions(query, generation, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const params = new URLSearchParams({
+      query,
+      limit: String(SEARCH_SUGGESTIONS_LIMIT),
+      includeBreadcrumbs: "true",
+    });
+    const response = await fetch(`/api/files/search?${params.toString()}`, {
+      credentials: "same-origin",
+    });
+    if (generation !== searchSuggestionsGeneration) return;
+    if (response.status === 401) {
+      reAuth();
+      return;
+    }
+    if (!response.ok) {
+      stats().errors += 1;
+      return;
+    }
+    const data = await response.json();
+    stats().searchTypeahead = (stats().searchTypeahead ?? 0) + 1;
+    interactions.apply_search_suggestions(JSON.stringify(data), Date.now());
+    await presentComposed();
+  } catch (error) {
+    console.warn(`search suggestions failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
 export async function attachNomicData({ interactions, presentComposed }) {
   presentComposed = makePresentComposed(interactions, presentComposed);
   publish(interactions);
+  // Global-search parity: the viewer's personal uploads folder id (the
+  // provider's own mount fetch; the row specials read it).
+  (async () => {
+    const actions = await loadServerActions();
+    if (!actions?.getPersonalUploadsFolderId) return;
+    try {
+      const id = await actions.getPersonalUploadsFolderId();
+      if (id && interactions.set_personal_uploads_folder_id(String(id))) {
+        presentComposed();
+      }
+    } catch (error) {
+      console.warn(`personal uploads id failed: ${error}`);
+      stats().errors += 1;
+    }
+  })();
   await fetchGreeting(interactions, presentComposed);
   await fetchAgentList(interactions, presentComposed);
   openListWatch(interactions, presentComposed);
