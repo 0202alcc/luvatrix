@@ -15435,3 +15435,134 @@ fn the_zoom_edit_ride_escape_and_blur_like_the_page_field() {
         "the blur committed the changed draft"
     );
 }
+
+// ── Round 23 (the shell drag-gestures PR): the pointer model's drag ─────────
+// React's queue rows (and every later draggable surface) reorder by
+// DRAG: press on a source, move over a drop target, release to drop.
+// The shell's pointer model owned tap and long-press only. This round
+// adds the GENERIC drag model — sources and drop zones registered in
+// frame coordinates by whichever surface owns them (the queue panel's
+// wiring is a later PR's commit; this PR ships the pointer model and
+// nothing on top):
+// - set_drag_sources / set_drop_zones adopt the frame-coordinate rects
+//   (fail-closed: garbage adopts nothing, a prior list survives);
+// - drag_begin captures the source under the point (0 when none);
+// - drag_move tracks the pointer and reports the drop zone under it;
+// - drag_end drops onto the zone under the point (the drop intent
+//   "drop:{source}:{target}") and cancels silently when released
+//   nowhere.
+// The glue's pointer wiring (down/move/up → the three calls, with the
+// tap and long-press suppressed while a drag runs) ships in the same
+// PR and is pinned by the shipped-glue grep gate.
+
+#[test]
+fn drag_begin_captures_the_source_under_the_point() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(
+        d.set_drag_sources(
+            r#"[{"id": "row-1", "x": 300, "y": 400, "width": 700, "height": 32},
+                {"id": "row-2", "x": 300, "y": 432, "width": 700, "height": 32}]"#
+                .to_string()
+        ),
+        2
+    );
+    assert_eq!(
+        d.set_drop_zones(
+            r#"[{"id": "slot-a", "x": 300, "y": 400, "width": 700, "height": 32},
+                {"id": "slot-b", "x": 300, "y": 432, "width": 700, "height": 32}]"#
+                .to_string()
+        ),
+        2
+    );
+
+    // A press on row-2 captures it; the drag state publishes.
+    assert_eq!(d.drag_begin(500.0, 448.0), 1);
+    let s = state(&mut d);
+    assert_eq!(s["drag"]["sourceId"], "row-2");
+    assert_eq!(s["drag"]["x"], 500.0);
+    assert_eq!(s["drag"]["y"], 448.0);
+    assert!(s["drag"]["overId"].is_null(), "no zone under the press yet");
+
+    // A press on no source captures nothing.
+    assert_eq!(d.drag_end(500.0, 448.0), 0, "the prior drag ends");
+    assert_eq!(d.drag_begin(100.0, 100.0), 0);
+    assert!(state(&mut d)["drag"].is_null(), "no drag session opens");
+}
+
+#[test]
+fn drag_move_tracks_the_pointer_and_reports_the_zone() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_drag_sources(
+        r#"[{"id": "row-1", "x": 300, "y": 400, "width": 700, "height": 32}]"#
+            .to_string(),
+    );
+    d.set_drop_zones(
+        r#"[{"id": "slot-a", "x": 300, "y": 400, "width": 700, "height": 32},
+            {"id": "slot-b", "x": 300, "y": 432, "width": 700, "height": 32}]"#
+            .to_string(),
+    );
+
+    assert_eq!(d.drag_begin(500.0, 416.0), 1);
+    // Over slot-b now.
+    assert_eq!(d.drag_move(500.0, 448.0), 1);
+    assert_eq!(state(&mut d)["drag"]["overId"], "slot-b");
+    // Back over slot-a.
+    assert_eq!(d.drag_move(500.0, 416.0), 1);
+    assert_eq!(state(&mut d)["drag"]["overId"], "slot-a");
+    // Off every zone: the hover clears.
+    assert_eq!(d.drag_move(1500.0, 416.0), 0);
+    assert!(state(&mut d)["drag"]["overId"].is_null());
+}
+
+#[test]
+fn drag_end_drops_on_the_zone_and_cancels_nowhere() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.set_drag_sources(
+        r#"[{"id": "row-1", "x": 300, "y": 400, "width": 700, "height": 32}]"#
+            .to_string(),
+    );
+    d.set_drop_zones(
+        r#"[{"id": "slot-b", "x": 300, "y": 432, "width": 700, "height": 32}]"#
+            .to_string(),
+    );
+
+    assert_eq!(d.drag_begin(500.0, 416.0), 1);
+    assert_eq!(d.drag_move(500.0, 448.0), 1);
+    assert_eq!(d.drag_end(500.0, 448.0), 1);
+    assert_eq!(state(&mut d)["lastAction"], "drop:row-1:slot-b");
+    assert!(state(&mut d)["drag"].is_null(), "the drag session closed");
+
+    // Released nowhere: a silent cancel, no intent.
+    assert_eq!(d.drag_begin(500.0, 416.0), 1);
+    assert_eq!(d.drag_move(1500.0, 416.0), 0);
+    assert_eq!(d.drag_end(1500.0, 416.0), 0);
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "drop:row-1:slot-b",
+        "the last intent stands; the cancel is silent"
+    );
+    assert!(state(&mut d)["drag"].is_null());
+}
+
+#[test]
+fn drag_adoption_fails_closed_and_survives_garbage() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(d.set_drag_sources("not json".to_string()), 0);
+    assert_eq!(d.set_drop_zones("also not json".to_string()), 0);
+
+    // A prior list survives a garbage re-adopt.
+    assert_eq!(
+        d.set_drag_sources(
+            r#"[{"id": "row-1", "x": 300, "y": 400, "width": 700, "height": 32}]"#
+                .to_string()
+        ),
+        1
+    );
+    assert_eq!(d.set_drag_sources("still not json".to_string()), 0);
+    assert_eq!(d.drag_begin(500.0, 416.0), 1, "the adopted source still drags");
+    assert_eq!(d.drag_end(500.0, 416.0), 0);
+}
