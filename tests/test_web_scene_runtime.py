@@ -1322,3 +1322,20 @@ def test_search_open_intents_reach_the_shell_lanes():
     assert re.search(
         r"search_open_hit", bridge_state
     ), "the Drive hit's open intent publishes (the Drive screen consumes it)"
+
+def test_search_bridge_parses_the_tab_scoped_submit_intent():
+    """The Drive lane's TAB form (`drive-search-submit:<query>\\t<slug>`) is
+    the scoped entry: the consumer splits at the LAST tab (a trimmed query
+    never ends in a tab, so the parse is unambiguous) and dials the scoped
+    open; an intent without a tab keeps today's plain open (the
+    backward-compatible rule)."""
+    bridge, _ = _search_bridge_gates()
+    assert re.search(
+        r'lastIndexOf\("\\t"\)', bridge
+    ), "the tab split is the scoped intent's parse"
+    assert re.search(
+        r"open_search_screen_scoped\(", bridge
+    ), "the scoped open seeds the page's integration state"
+    assert re.search(
+        r"open_search_screen\(", bridge
+    ), "the unscoped intent keeps today's plain open"

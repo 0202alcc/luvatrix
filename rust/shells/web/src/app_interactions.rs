@@ -598,6 +598,12 @@ pub struct AppInteractions {
     /// The viewer's personal uploads folder id (the provider's own mount
     /// fetch; the Drive slice adopts the same value).
     personal_uploads_folder_id: Option<String>,
+    /// React's `?integration=<slug>` scope: the page's provider scopes to
+    /// the integration (the producer's TAB-suffix intent seeds it). The
+    /// slug's integrationId cannot resolve without the
+    /// availableIntegrations lane, so React's own degraded rule applies:
+    /// the request contributes no integrationId.
+    search_integration_slug: Option<String>,
 }
 
 /// One /search hit: the /api/files/search row the results table renders
@@ -1681,6 +1687,7 @@ impl AppInteractions {
             search_open_session: None,
             search_bar_submitted: None,
             personal_uploads_folder_id: None,
+            search_integration_slug: None,
         }
     }
 }
@@ -3842,12 +3849,28 @@ impl AppInteractions {
     /// without a fetch: React's "empty query alone is not a search").
     /// Returns whether the screen changed.
     pub fn open_search_screen(&mut self, query: String) -> bool {
+        self.open_search_screen_core(&query, None)
+    }
+
+    /// The scoped entry (the producer's TAB-suffix intent:
+    /// `drive-search-submit:<query>\t<slug>`). An empty slug degrades to
+    /// the unscoped page.
+    pub fn open_search_screen_scoped(&mut self, query: String, slug: String) -> bool {
+        let trimmed_slug = slug.trim().to_string();
+        self.open_search_screen_core(&query, Some(trimmed_slug).filter(|s| !s.is_empty()))
+    }
+
+    fn open_search_screen_core(&mut self, query: &str, slug: Option<String>) -> bool {
         let trimmed = query.trim().to_string();
-        if self.search_screen && self.search_query == trimmed {
+        if self.search_screen
+            && self.search_query == trimmed
+            && self.search_integration_slug == slug
+        {
             return false;
         }
         self.search_screen = true;
         self.reset_search_page_state();
+        self.search_integration_slug = slug;
         self.search_query = trimmed;
         // The bar shows the query (React's input binds it); the field is not
         // auto-focused (React has no autofocus; the suggestions open on
@@ -3907,6 +3930,7 @@ impl AppInteractions {
         self.search_rename = None;
         self.search_rename_committed = None;
         self.search_bar_open = false;
+        self.search_integration_slug = None;
     }
 
     /// Whether React's performSearch would call the API at all: a trimmed
@@ -4911,7 +4935,11 @@ impl AppInteractions {
         // consumes it after the merge).
         let (select_x, select_y, select_w, select_h) = SEARCH_SELECT_RECT;
         if x >= select_x && x <= select_x + select_w && y >= select_y && y <= select_y + select_h {
-            self.last_action = "search-scope-select:all".to_string();
+            let scope = self
+                .search_integration_slug
+                .clone()
+                .unwrap_or_else(|| "all".to_string());
+            self.last_action = format!("search-scope-select:{scope}");
             return Some(self.outcome(1));
         }
         // The filter row's triggers and the Clear Filters control.
@@ -5237,6 +5265,7 @@ impl AppInteractions {
         };
         json!({
             "query": self.search_query,
+            "integrationSlug": self.search_integration_slug,
             "barOpen": self.search_bar_open,
             "suggestionsOpen": self.search_suggestions_open,
             "suggestions": suggestions,
@@ -5371,14 +5400,19 @@ impl AppInteractions {
             1.0,
             z(2),
         ));
+        let select_label = self
+            .search_integration_slug
+            .as_deref()
+            .and_then(search_integration_title)
+            .unwrap_or("All");
         nodes.push(text_node(
-            "All",
-            sel_x + 22.0,
+            select_label,
+            sel_x + 12.0,
             sel_y + 8.0,
             13.0,
             COLOR_TEXT,
             z(3),
-            None,
+            Some(sel_w - 16.0),
         ));
         // The FileSearchBar (h-8): the input, the filters trigger, the
         // magnifying-glass submit.

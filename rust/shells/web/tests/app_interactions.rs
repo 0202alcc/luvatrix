@@ -3794,3 +3794,68 @@ fn the_select_all_is_inert_while_the_page_loads() {
     );
     assert!(search(&mut d)["selected"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn the_scoped_intent_seeds_the_integration_scope_react_way() {
+    // React's /search?integration=<slug>: the page's provider scopes to the
+    // integration, the header select shows it (the trigger renders the
+    // integration's identity, not "All"), and the search runs — while the
+    // slug's integrationId cannot resolve without the availableIntegrations
+    // lane, React's own degraded rule applies: the request contributes no
+    // integrationId.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(
+        d.open_search_screen_scoped("spec deck".to_string(), "sharepoint".to_string()),
+        "the scoped entry opens"
+    );
+    let s = search(&mut d);
+    assert_eq!(s["integrationSlug"], "sharepoint");
+    assert_eq!(s["query"], "spec deck");
+    assert_eq!(s["request"]["query"], "spec deck");
+    assert_eq!(
+        s["request"]["statuses"], "",
+        "the scope alone never runs as a filter (React's rule)"
+    );
+    let texts = node_texts(&composed(&mut d, &mapped_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "SharePoint"),
+        "the scoped select paints the integration's title: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "All"),
+        "the unscoped All trigger yields while scoped: {texts:?}"
+    );
+
+    // The select's tap publishes the CURRENT scope (React's Select value).
+    d.tap(1454.0, 76.0);
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "search-scope-select:sharepoint",
+        "the drive area's navigation intent carries the scope"
+    );
+}
+
+#[test]
+fn the_scoped_empty_contract_still_exits_on_empty_submit() {
+    // React: "Do not count integration alone" — a scope without a query or
+    // a filter is not a search, and the empty submit still leaves.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.open_search_screen_scoped(String::new(), "sharepoint".to_string());
+    assert_eq!(search(&mut d)["request"], Value::Null);
+    tap_search_bar(&mut d);
+    type_into_bar(&mut d, "");
+    d.submit();
+    assert_eq!(state(&mut d)["screen"], "chat", "the empty submit exits");
+}
+
+#[test]
+fn an_empty_scope_degrades_to_the_unscoped_page() {
+    // The producer's defensive tail: an empty slug is no scope.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.open_search_screen_scoped("deck".to_string(), String::new());
+    assert_eq!(search(&mut d)["integrationSlug"], Value::Null);
+    assert_eq!(search(&mut d)["request"]["query"], "deck");
+}

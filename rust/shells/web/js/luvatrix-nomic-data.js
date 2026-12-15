@@ -733,15 +733,26 @@ function wireCoreUse(interactions, presentComposed) {
     }
     // ── Global-search parity: the /search results page's consumers ──────
     // The Drive slice's submit intent opens the page with the seeded query
-    // (React's /search?q=… contract).
+    // (React's /search?q=… contract). The TAB form carries the
+    // integration scope (`drive-search-submit:<query>\t<slug>`): the last
+    // tab splits the pair — a trimmed query never ends in a tab, so the
+    // parse is unambiguous — and an intent without a tab keeps the plain
+    // open (the backward-compatible rule).
     if (
       lastAction.startsWith("drive-search-submit:") &&
       lastAction !== seen.searchSubmit
     ) {
       seen.searchSubmit = lastAction;
-      interactions.open_search_screen(
-        lastAction.slice("drive-search-submit:".length),
-      );
+      const searchIntent = lastAction.slice("drive-search-submit:".length);
+      const searchTab = searchIntent.lastIndexOf("\t");
+      if (searchTab >= 0) {
+        interactions.open_search_screen_scoped(
+          searchIntent.slice(0, searchTab),
+          searchIntent.slice(searchTab + 1),
+        );
+      } else {
+        interactions.open_search_screen(searchIntent);
+      }
       presentComposed();
       return;
     }
