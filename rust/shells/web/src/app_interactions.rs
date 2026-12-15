@@ -2678,6 +2678,12 @@ impl AppInteractions {
         if let Some(row) = self.sessions.iter_mut().find(|row| row.id == session_id) {
             row.title = title.to_string();
         }
+        // Round 16: a pinned row paints the session's LIVE title (React's
+        // pinned rows read the chat history's live title) — the same
+        // update reaches the pin row the moment it lands.
+        if let Some(pin) = self.pins.iter_mut().find(|pin| pin.id == session_id) {
+            pin.title = title.to_string();
+        }
     }
 
     // ── Round 7 internals: the row menu + the inline rename ──────────────
