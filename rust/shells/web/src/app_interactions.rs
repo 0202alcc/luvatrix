@@ -17475,13 +17475,18 @@ impl AppInteractions {
 
     /// The sidebar pref (React's localStorage lane's writer — the callout
     /// unmounts while it is off, exactly like the hidden component).
-    pub fn set_onboarding_sidebar_pref(&mut self, visible: bool) {
+    /// Returns whether the painted truth changed.
+    pub fn set_onboarding_sidebar_pref(&mut self, visible: bool) -> bool {
+        if self.onboarding_sidebar_pref == visible {
+            return false;
+        }
         self.onboarding_sidebar_pref = visible;
         self.last_action = if visible {
             "onboarding-pref-on".to_string()
         } else {
             "onboarding-pref-off".to_string()
         };
+        true
     }
 
     /// The progress rows' shared geometry — the paint and the tap dispatch

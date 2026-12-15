@@ -532,6 +532,111 @@ def test_data_bridge_carries_the_tag_create_lane():
     ), "the list refetches so the new tag paints"
 
 
+def test_data_bridge_carries_the_getting_started_read_lane():
+    """Onboarding parity (LPM-13): the settings read lane — a thin caller
+    over the invoker's getGettingStartedSettings (action-first, the
+    /onboarding scan route) with the /onboarding page's server-rendered
+    scan (getOnboardingPageData) as the fallback for servers without the
+    read action, feeding the wasm state's apply_getting_started_settings;
+    soft-degrading when the invoker is absent (grep gate over the shipped
+    source; the behavioral contracts live in the wasm state's rust
+    tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "getGettingStartedSettings" in bridge
+    ), "the read lane dials the settings action"
+    assert (
+        "getOnboardingPageData" in bridge
+    ), "the page scan stays as the fallback"
+    assert (
+        "apply_getting_started_settings" in bridge
+    ), "the settings feed the wasm state"
+    assert (
+        "export async function fetchGettingStartedSettings" in bridge
+    ), "the read lane is exported"
+    # The soft-degradation contract: a missing invoker skips, it never throws.
+    assert re.search(
+        r"if\s*\(!actions\?\.getGettingStartedSettings",
+        bridge,
+    ), "the optional-chain skip keeps the surfaces alive without the invoker"
+    # Fallback order: the action first, the page scan only when it declines.
+    assert re.search(
+        r"getGettingStartedSettings\(\)[\s\S]{0,400}?getOnboardingPageData\(\)",
+        bridge,
+    ), "the action lane rides before the page-scan fallback"
+    # The observer's entry: the hub's screen entry fetches (the projects
+    # precedent).
+    assert re.search(
+        r'screen === "onboarding"[\s\S]{0,600}?fetchGettingStartedSettings',
+        bridge,
+    ), "entering the hub fetches the settings"
+
+
+def test_data_bridge_carries_the_getting_started_write_lanes():
+    """Onboarding parity (LPM-13): the write lanes — the shell's one-shot
+    observables (taskCommitted / taskStarted) invoke the real actions
+    (completeOnboardingTask / setCurrentOnboardingTask, the /onboarding
+    scan route), the returned truth re-adopts, and a missing invoker or a
+    failed call skips to the refetch (grep gate over the shipped source;
+    the local-apply semantics live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "taskCommitted" in bridge and "taskStarted" in bridge
+    ), "the one-shot write observables are observed"
+    assert re.search(
+        r"completeOnboardingTask\(\{\s*taskId\s*\}\)", bridge
+    ), "the complete call carries the taskId payload"
+    assert re.search(
+        r"setCurrentOnboardingTask\(\{\s*taskId\s*\}\)", bridge
+    ), "the start call carries the taskId payload"
+    assert re.search(
+        r"completeOnboardingTask[\s\S]{0,600}?adoptOnboardingSettings",
+        bridge,
+    ), "the returned settings re-adopt after the complete call"
+    assert re.search(
+        r"setCurrentOnboardingTask[\s\S]{0,600}?adoptOnboardingSettings",
+        bridge,
+    ), "the returned settings re-adopt after the start call"
+
+
+def test_data_bridge_carries_the_onboarding_pref_and_gallery_lanes():
+    """Onboarding parity (LPM-13): the sidebar pref lane rides React's
+    exact storage key and its two listeners (the custom change event and
+    the storage event), and the gallery's five PNGs ride the same-origin
+    fetch + the insertImageAsset registry under the stable ids the hub's
+    image nodes paint (the unloaded id drops, never fatal — grep gate)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        bridge.count('"getting-started-sidebar-visible"') == 1
+        or bridge.count("'getting-started-sidebar-visible'") == 1
+    ), "React's exact storage key rides the pref lane"
+    assert re.search(
+        r"addEventListener\?\.\(\s*\"storage\",\s*\(event\)",
+        bridge,
+    ), "the storage event listener rides the pref lane"
+    assert re.search(
+        r"getting-started-sidebar-visible-change", bridge
+    ), "the custom change event listener rides the pref lane"
+    for slug in (
+        "drawingreviews",
+        "specsanddrawings",
+        "codecompliance",
+        "proposals",
+        "submittals",
+    ):
+        assert slug in bridge, f"the gallery's {slug} id rides the registry lane"
+    assert re.search(
+        r'fetch\(`/onboarding/\$\{slug\}\.png`,\s*\{\s*credentials:\s*"same-origin"',
+        bridge,
+    ), "the gallery fetches same-origin only"
+
+
 def test_data_bridge_carries_the_workflows_list_lane():
     """Workflows parity: the data bridge exposes the scanned workflows-list
     lane — a thin caller over the invoker's getWorkflowsPageData (the

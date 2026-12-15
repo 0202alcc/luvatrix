@@ -486,6 +486,10 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     rename: null,
     tagRow: null,
     tagCreateCommit: null,
+    // Onboarding parity's keys (the one-shot writes; the hub's entry
+    // rides the shared screen key above).
+    onboardingTaskCommitted: null,
+    onboardingTaskStarted: null,
     searchSubmit: null,
     searchRequest: null,
     driveIntegrations: null,
@@ -1308,6 +1312,33 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
         }
       })();
     }
+    // Onboarding parity: the two write one-shots carry the real action
+    // calls (the shell's optimistic apply mirrors the server's semantics;
+    // the returned truth re-adopts — the workflowDelete precedent).
+    if (
+      state.onboarding?.taskCommitted &&
+      state.onboarding.taskCommitted !== seen.onboardingTaskCommitted
+    ) {
+      seen.onboardingTaskCommitted = state.onboarding.taskCommitted;
+      stats().onboardingWrites = (stats().onboardingWrites ?? 0) + 1;
+      void commitOnboardingTask(
+        state.onboarding.taskCommitted,
+        interactions,
+        presentComposed,
+      );
+    }
+    if (
+      state.onboarding?.taskStarted &&
+      state.onboarding.taskStarted !== seen.onboardingTaskStarted
+    ) {
+      seen.onboardingTaskStarted = state.onboarding.taskStarted;
+      stats().onboardingWrites = (stats().onboardingWrites ?? 0) + 1;
+      void startOnboardingTaskRemote(
+        state.onboarding.taskStarted,
+        interactions,
+        presentComposed,
+      );
+    }
     // Round 7: the row menu's Delete intent — v0 delete_agent, then the
     // authoritative refetch repaints (a failed delete keeps the row).
     if (
@@ -1889,10 +1920,18 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     if (state.screen !== seen.screen) {
       const enteredProjects =
         state.screen === "projects" && seen.screen !== "projects";
+      const enteredOnboarding =
+        state.screen === "onboarding" && seen.screen !== "onboarding";
       seen.screen = state.screen;
       if (enteredProjects) {
         stats().projectsFetches = (stats().projectsFetches ?? 0) + 1;
         void fetchProjects(interactions, presentComposed);
+      }
+      // Onboarding parity: entering the hub fetches the settings (the
+      // fresh truth on every entry, the projects precedent).
+      if (enteredOnboarding) {
+        stats().onboardingFetches = (stats().onboardingFetches ?? 0) + 1;
+        void fetchGettingStartedSettings(interactions, presentComposed);
       }
     }
     // Projects slice 1: a tapped project row fetches its detail — the
@@ -2378,6 +2417,13 @@ export async function attachNomicData({
   await fetchAgentList(interactions, presentComposed);
   openListWatch(interactions, presentComposed);
   wireCoreUse(interactions, presentComposed, insertImageAsset);
+  // Onboarding parity: the sidebar pref lane (React's localStorage
+  // listeners), the attach-time settings load (the callout renders on
+  // every dashboard page), and the gallery's PNG registry (the loaded-
+  // asset rule; the misses drop, never fatally).
+  wireOnboardingSidebarPref(interactions, presentComposed);
+  void fetchGettingStartedSettings(interactions, presentComposed);
+  void registerOnboardingGallery(insertImageAsset);
   // Round 8: the five flags' attach-time loads (pins, picker rows,
   // interactive history) — soft-skipped while the invoker is unserved.
   void wireFlags(interactions, presentComposed);
@@ -2395,6 +2441,191 @@ export async function attachNomicData({
 // ride the same invoker (createTag / addFilesToTag / toggleTagIndexed).
 // Soft-degrading like every lane: a missing invoker or a failed scan leaves
 // the painted surface alive.
+// ── Onboarding parity: the getting-started lanes (LPM-13) ───────────────────
+// The getting-started surfaces read the settings through the invoker's
+// getGettingStartedSettings() (action-first, scanRoutes ['/onboarding']),
+// falling back to the /onboarding page's server-rendered scan
+// (getOnboardingPageData) on servers without the read action yet, and feed
+// the wasm state's apply_getting_started_settings. The writes ride the
+// same invoker (completeOnboardingTask / setCurrentOnboardingTask); the
+// shell's optimistic local apply mirrors the server's semantics, the
+// one-shot observables carry the real calls, and the returned truth
+// re-adopts. Soft-degrading like every lane: a missing invoker or a
+// failed read leaves the painted surfaces alive.
+
+export async function fetchGettingStartedSettings(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getGettingStartedSettings && !actions?.getOnboardingPageData) {
+      stats().onboardingSkipped = (stats().onboardingSkipped ?? 0) + 1;
+      return;
+    }
+    let settings = null;
+    if (actions.getGettingStartedSettings) {
+      try {
+        settings = await actions.getGettingStartedSettings();
+      } catch {
+        // No resolved read id on this server yet — the page scan answers.
+      }
+    }
+    if (!settings && actions.getOnboardingPageData) {
+      settings = await actions.getOnboardingPageData();
+    }
+    if (!settings) {
+      stats().onboardingSkipped = (stats().onboardingSkipped ?? 0) + 1;
+      return;
+    }
+    stats().onboardingFetches = (stats().onboardingFetches ?? 0) + 1;
+    const adopted = interactions.apply_getting_started_settings(
+      JSON.stringify(settings),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`getting-started fetch failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+async function adoptOnboardingSettings(
+  settings,
+  interactions,
+  presentComposed,
+) {
+  if (!settings) {
+    void fetchGettingStartedSettings(interactions, presentComposed);
+    return;
+  }
+  const adopted = interactions.apply_getting_started_settings(
+    JSON.stringify(settings),
+  );
+  if (adopted > 0) {
+    await presentComposed();
+  } else {
+    publish(interactions);
+  }
+}
+
+// The learn-basics Continue (React's completeOnboardingTask): the real
+// action call, then the returned settings re-adopt (the server truth).
+async function commitOnboardingTask(taskId, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  const actions = await loadServerActions();
+  if (!actions?.completeOnboardingTask) {
+    stats().onboardingWritesSkipped = (stats().onboardingWritesSkipped ?? 0) + 1;
+    return;
+  }
+  try {
+    const settings = await actions.completeOnboardingTask({ taskId });
+    stats().onboardingWritesOk = (stats().onboardingWritesOk ?? 0) + 1;
+    await adoptOnboardingSettings(settings, interactions, presentComposed);
+  } catch (error) {
+    console.warn(`complete onboarding task failed: ${error}`);
+    stats().errors += 1;
+    void fetchGettingStartedSettings(interactions, presentComposed);
+  }
+}
+
+// A progress row's start (React's setCurrentOnboardingTask): the real
+// action call, then the returned settings re-adopt.
+async function startOnboardingTaskRemote(taskId, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  const actions = await loadServerActions();
+  if (!actions?.setCurrentOnboardingTask) {
+    stats().onboardingWritesSkipped = (stats().onboardingWritesSkipped ?? 0) + 1;
+    return;
+  }
+  try {
+    const settings = await actions.setCurrentOnboardingTask({ taskId });
+    stats().onboardingWritesOk = (stats().onboardingWritesOk ?? 0) + 1;
+    await adoptOnboardingSettings(settings, interactions, presentComposed);
+  } catch (error) {
+    console.warn(`start onboarding task failed: ${error}`);
+    stats().errors += 1;
+    void fetchGettingStartedSettings(interactions, presentComposed);
+  }
+}
+
+// Onboarding parity: the sidebar pref lane — React's
+// getting-started-sidebar-visibility (the exact storage key and the same
+// two listeners: the custom change event and the storage event).
+const GETTING_STARTED_SIDEBAR_VISIBLE_KEY = "getting-started-sidebar-visible";
+const GETTING_STARTED_SIDEBAR_VISIBLE_EVENT =
+  "getting-started-sidebar-visible-change";
+
+function readShowGuideInSidebar() {
+  try {
+    const storage = globalThis.localStorage;
+    const stored = storage?.getItem(GETTING_STARTED_SIDEBAR_VISIBLE_KEY);
+    if (stored === null || stored === undefined) {
+      storage?.setItem(GETTING_STARTED_SIDEBAR_VISIBLE_KEY, "true");
+      return true;
+    }
+    return stored !== "false";
+  } catch {
+    return true;
+  }
+}
+
+function wireOnboardingSidebarPref(interactions, presentComposed) {
+  const apply = () => {
+    if (interactions.set_onboarding_sidebar_pref(readShowGuideInSidebar())) {
+      presentComposed();
+    } else {
+      publish(interactions);
+    }
+  };
+  apply();
+  globalThis.addEventListener?.(
+    GETTING_STARTED_SIDEBAR_VISIBLE_EVENT,
+    apply,
+  );
+  globalThis.addEventListener?.("storage", (event) => {
+    if (event.key === GETTING_STARTED_SIDEBAR_VISIBLE_KEY) {
+      apply();
+    }
+  });
+}
+
+// The gallery's PNGs ride the same-origin fetch + the insertImageAsset
+// registry (the pdf-raster precedent): the image nodes carry stable ids
+// (onboarding-<slug>), an unloaded id drops at render — never fatal.
+const ONBOARDING_GALLERY_SLUGS = [
+  "drawingreviews",
+  "specsanddrawings",
+  "codecompliance",
+  "proposals",
+  "submittals",
+];
+
+async function registerOnboardingGallery(insertImageAsset) {
+  if (typeof insertImageAsset !== "function") {
+    return;
+  }
+  for (const slug of ONBOARDING_GALLERY_SLUGS) {
+    try {
+      const response = await fetch(`/onboarding/${slug}.png`, {
+        credentials: "same-origin",
+      });
+      if (!response.ok) {
+        stats().onboardingImageMisses =
+          (stats().onboardingImageMisses ?? 0) + 1;
+        continue;
+      }
+      const bytes = await response.arrayBuffer();
+      await insertImageAsset(bytes, `onboarding-${slug}`);
+      stats().onboardingImages = (stats().onboardingImages ?? 0) + 1;
+    } catch (error) {
+      console.warn(`onboarding image failed: ${error}`);
+      stats().errors += 1;
+    }
+  }
+}
+
 export async function fetchTags(interactions, presentComposed) {
   presentComposed = makePresentComposed(interactions, presentComposed);
   try {
