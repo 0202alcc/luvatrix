@@ -16692,6 +16692,20 @@ fn dump_parse_proof_scenes() {
     }
     let composed_c = d.compose(representative_desktop_base()).unwrap();
     std::fs::write(format!("{out_dir}/parse-result.json"), composed_c).unwrap();
+    // State D: the viewer (the document's rendered pages, the bbox
+    // washes, and a selected block) — the bridge's pages answer binds
+    // the rasters and a viewer block tap selects it (the stronger
+    // wash + border).
+    d.apply_parse_pages_native("fv-proof", &parse_pages_envelope())
+        .expect("the pages adopt");
+    d.bind_parse_page_raster_native("fv-proof", 1.0, "asset-1", 612.0, 792.0, 72.0)
+        .expect("the raster binds");
+    d.bind_parse_page_raster_native("fv-proof", 2.0, "asset-2", 612.0, 792.0, 72.0)
+        .expect("the raster binds");
+    let (vx, vy, vw, vh) = parse_control(&mut d, "viewer-block-0-0");
+    d.tap(vx + vw / 2.0, vy + vh / 2.0);
+    let composed_d = d.compose(representative_desktop_base()).unwrap();
+    std::fs::write(format!("{out_dir}/parse-viewer.json"), composed_d).unwrap();
 }
 
 // ── Parse slice 7: the left panel's viewer ──────────────────────────────────
