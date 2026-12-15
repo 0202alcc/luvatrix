@@ -15435,3 +15435,482 @@ fn the_zoom_edit_ride_escape_and_blur_like_the_page_field() {
         "the blur committed the changed draft"
     );
 }
+
+// ── Codes parity: the /codes destination joins the shell's screen chain ─────
+// React's /codes family is a standalone URL route group (`/codes`,
+// `/codes/jurisdictions`, `/codes/documents`, `/codes/model-codes`) sharing
+// one layout ("Codes Explorer" + four nav tabs); nothing in React's sidebar
+// or dev-tools chrome links into it — the URL is the entry. In the one-app
+// shell the same destination hangs off the home-pill destinations menu (the
+// shape the tags destination rides), the shell's Home and a new session
+// return to the chat, and the destinations stay exclusive (React navigates
+// away when a destination opens). The screen is state first: the published
+// ui_state carries `screen` ("codes") and the pages' data rides the bridge's
+// page scans; the paint follows (desktop first, like the workflows page).
+
+#[test]
+fn the_home_pill_reaches_the_codes_surface() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(
+        tap_menu_option(&mut d, "home-pill", "Codes"),
+        "menu-select:home-pill:Codes"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["screen"], "codes",
+        "the Codes destination opens the codes surface"
+    );
+    assert_eq!(
+        s["codes"]["page"], "explorer",
+        "the destination opens on the /codes Explorer page (the route's default)"
+    );
+}
+
+#[test]
+fn the_codes_destination_is_reachable_on_mobile_too() {
+    // The mobile compile has no sidebar items — the destinations hang off
+    // the home-pill menu (the same affordance the tags screen rides).
+    let mut m = mobile();
+    register_test_font(&mut m);
+    tap_menu_option(&mut m, "home-pill", "Codes");
+    assert_eq!(
+        state(&mut m)["screen"],
+        "codes",
+        "the destination exists on both frames (state-only paint on mobile)"
+    );
+}
+
+#[test]
+fn home_returns_from_the_codes_screen_to_the_chat() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    assert_eq!(state(&mut d)["screen"], "codes");
+    tap_pill_option(&mut d, "Home");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "the shell's Home returns to the chat surface"
+    );
+}
+
+#[test]
+fn a_new_session_leaves_the_codes_screen() {
+    // React parity: starting a new chat navigates back into the chat
+    // surface, wherever the viewer was.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    assert_eq!(state(&mut d)["screen"], "codes");
+    assert_eq!(tap(&mut d, "new-session"), "select:new-session");
+    assert_eq!(state(&mut d)["screen"], "chat");
+}
+
+#[test]
+fn entering_codes_leaves_the_other_destinations() {
+    // The destinations are exclusive (React navigates away): opening Codes
+    // unmounts the other screens' view state — the projects list's search
+    // query is the observable one (React's input unmounts with its page).
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_projects_page_data_native(&projects_page_data(), NOW_MS)
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Projects");
+    // The real input lane: the list's search input focuses on tap and the
+    // glue's insert_text carries the query (the same lane the projects
+    // slice's tests drive).
+    let (sx, sy) = d
+        .control_rect("projects-search".to_string())
+        .map(|r| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0))
+        .expect("the search control exists while the list owns the region");
+    assert_eq!(d.tap(sx, sy).last_action(), "projects-search-focus");
+    d.insert_text("reservoir".to_string());
+    assert_eq!(state(&mut d)["projectsQuery"], "reservoir");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    assert_eq!(state(&mut d)["screen"], "codes");
+    assert_eq!(
+        state(&mut d)["projectsQuery"],
+        "",
+        "the projects page's view state died with its screen (React's navigation)"
+    );
+}
+
+// ── Codes parity: the explorer page's scanned data ──────────────────────────
+// The bridge scans the served /codes page the way React renders it: the
+// CodesQueryExplorer client component's props serialize into the flight
+// stream as named keys (jurisdictions, codes, jurisdictionCodeYears,
+// codeFamilies, searchResult, selectedJurisdiction, selectedCodeYear,
+// selectedCodeFamily). The scan's params ride the URL exactly as React's
+// router.push builds them — the server re-runs the agent's own search and
+// the page carries the fresh result.
+
+fn codes_explorer_page_data() -> String {
+    r#"{
+        "jurisdictions": [
+            {"slug": "chicago", "name": "Chicago", "parentSlug": "illinois"},
+            {"slug": "illinois", "name": "Illinois", "parentSlug": null},
+            {"slug": "boston", "name": "Boston", "parentSlug": "massachusetts"}
+        ],
+        "codes": [
+            {"shortTitle": "IBC", "publisher": "icc", "longTitle": "International Building Code",
+             "family": "Building Code", "pubPrefix": "icc_ibc", "years": [2024, 2021]},
+            {"shortTitle": "IFC", "publisher": "icc", "longTitle": "International Fire Code",
+             "family": "Fire Code", "pubPrefix": "icc_ifc", "years": [2024]}
+        ],
+        "jurisdictionCodeYears": {"chicago": [2019, 2014], "illinois": [2021]},
+        "codeFamilies": ["Building Code", "Fire Code"],
+        "searchResult": null,
+        "selectedJurisdiction": null,
+        "selectedCodeYear": null,
+        "selectedCodeFamily": null
+    }"#
+    .to_string()
+}
+
+#[test]
+fn codes_explorer_page_data_adopts_the_scanned_props() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_codes_explorer_page_data_native(&codes_explorer_page_data())
+        .expect("the scanned props adopt");
+    assert_eq!(adopted, 3, "the three renderable jurisdictions publish");
+    let s = state(&mut d);
+    let explorer = &s["codes"]["explorer"];
+    let jurisdictions = explorer["jurisdictions"].as_array().unwrap();
+    assert_eq!(jurisdictions.len(), 3);
+    assert_eq!(jurisdictions[0]["slug"], "chicago");
+    assert_eq!(jurisdictions[0]["name"], "Chicago");
+    assert_eq!(jurisdictions[0]["parentSlug"], "illinois");
+    let codes = explorer["codes"].as_array().unwrap();
+    assert_eq!(codes.len(), 2);
+    assert_eq!(codes[0]["shortTitle"], "IBC");
+    assert_eq!(codes[0]["pubPrefix"], "icc_ibc");
+    assert_eq!(codes[0]["years"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        explorer["jurisdictionCodeYears"]["chicago"].as_array().unwrap(),
+        &[
+            serde_json::Value::from(2019),
+            serde_json::Value::from(2014)
+        ]
+    );
+    assert_eq!(
+        explorer["codeFamilies"].as_array().unwrap(),
+        &[
+            serde_json::Value::from("Building Code"),
+            serde_json::Value::from("Fire Code")
+        ]
+    );
+    assert_eq!(explorer["searchResult"], Value::Null);
+}
+
+#[test]
+fn codes_explorer_page_data_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    assert!(d.apply_codes_explorer_page_data_native("{ not json").is_err());
+    assert!(
+        d.apply_codes_explorer_page_data_native(r#"{"jurisdictions": 5}"#).is_err(),
+        "a non-object envelope adopts nothing"
+    );
+}
+
+#[test]
+fn codes_explorer_page_data_adopts_the_search_result() {
+    // The queried page: /codes?jurisdiction=chicago&codeYear=2019 — the
+    // server ran getCodesSearchData (the agent's own function) and the
+    // fresh result rides the same props.
+    let mut d = desktop();
+    let json = r#"{
+        "jurisdictions": [{"slug": "chicago", "name": "Chicago", "parentSlug": "illinois"}],
+        "codes": [{"shortTitle": "IBC", "publisher": "icc", "longTitle": null,
+                   "family": "Building Code", "pubPrefix": "icc_ibc", "years": [2024]}],
+        "jurisdictionCodeYears": {"chicago": [2019]},
+        "codeFamilies": ["Building Code"],
+        "searchResult": {
+            "fileVersionIds": ["fv-1", "fv-2", "fv-1"],
+            "relevantModelCodes": [
+                {"name": "IBC 2018", "state": "included", "inclusionReason": "code",
+                 "sourceJurisdiction": {"slug": "chicago", "name": "Chicago"},
+                 "pubPrefix": "icc_ibc", "codeVersionYear": 2018},
+                {"name": "IBC 2021", "state": "unprocessed", "inclusionReason": "parent",
+                 "sourceJurisdiction": {"slug": "illinois", "name": "Illinois"},
+                 "pubPrefix": "icc_ibc", "codeVersionYear": 2021}
+            ],
+            "relevantLegislation": [
+                {"name": "Chicago 2019 ordinance", "state": "missing", "inclusionReason": "code",
+                 "sourceJurisdiction": {"slug": "chicago", "name": "Chicago"},
+                 "document": {"hash": "abc123def456789a", "type": "NEW_ADOPTION",
+                              "url": "https://example.org/ordinance.pdf"}}
+            ]
+        },
+        "selectedJurisdiction": "chicago",
+        "selectedCodeYear": 2019,
+        "selectedCodeFamily": null
+    }"#;
+    d.apply_codes_explorer_page_data_native(json)
+        .expect("the queried scan adopts");
+    let s = state(&mut d);
+    let result = &s["codes"]["explorer"]["searchResult"];
+    assert_eq!(
+        result["fileVersionIds"].as_array().unwrap(),
+        &[
+            serde_json::Value::from("fv-1"),
+            serde_json::Value::from("fv-2")
+        ],
+        "the file version ids dedupe (React renders the joined list)"
+    );
+    let codes = result["relevantModelCodes"].as_array().unwrap();
+    assert_eq!(codes.len(), 2);
+    assert_eq!(codes[0]["state"], "included");
+    assert_eq!(codes[0]["inclusionReason"], "code");
+    assert_eq!(
+        codes[0]["sourceJurisdiction"], "Chicago",
+        "the badge grouping reads the source jurisdiction's name"
+    );
+    let docs = result["relevantLegislation"].as_array().unwrap();
+    assert_eq!(
+        docs[0]["hash"], "abc123def456789a",
+        "the doc hit's badge reads the hash (reduced flat shape)"
+    );
+    assert_eq!(docs[0]["type"], "NEW_ADOPTION");
+    assert_eq!(s["codes"]["explorer"]["selectedJurisdiction"], "chicago");
+    assert_eq!(s["codes"]["explorer"]["selectedCodeYear"], 2019);}
+
+// ── Codes parity: the documents page's scanned data ─────────────────────────
+// /codes/documents: the DocumentsFilter client component's props
+// (documents, jurisdictions, coverage) serialize as named keys; the
+// jurisdiction filter is pure client state (no refetch in React).
+
+fn codes_documents_page_data() -> String {
+    r#"{
+        "documents": [
+            {"hash": "abc123def456789a", "title": "Chicago building ordinance",
+             "type": "NEW_ADOPTION", "jurisdictionSlug": "chicago",
+             "effectiveDate": "2019-06-12T00:00:00.000Z",
+             "url": "https://example.org/ordinance.pdf",
+             "affectedCodes": [{"codeShortTitle": "IBC", "codeYear": 2018},
+                               {"codeShortTitle": "IFC", "codeYear": 2018},
+                               {"codeShortTitle": "IEBC", "codeYear": 2018},
+                               {"codeShortTitle": "IPC", "codeYear": 2018}]},
+            {"hash": "ffffffffffffffff", "title": "Illinois errata",
+             "type": "ERRATA", "jurisdictionSlug": "illinois",
+             "effectiveDate": null, "url": "https://example.org/errata.pdf",
+             "affectedCodes": []}
+        ],
+        "jurisdictions": [
+            {"slug": "chicago", "name": "Chicago", "parentSlug": "illinois"},
+            {"slug": "illinois", "name": "Illinois", "parentSlug": null}
+        ],
+        "coverage": {"abc123def456789a": {"hasFiles": true, "processed": true}}
+    }"#
+    .to_string()
+}
+
+#[test]
+fn codes_documents_page_data_adopts_the_scanned_props() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_codes_documents_page_data_native(&codes_documents_page_data())
+        .expect("the scanned props adopt");
+    assert_eq!(adopted, 2, "the two documents publish");
+    let s = state(&mut d);
+    let docs = s["codes"]["documents"]["documents"].as_array().unwrap();
+    assert_eq!(docs[0]["hash"], "abc123def456789a");
+    assert_eq!(docs[0]["title"], "Chicago building ordinance");
+    assert_eq!(docs[0]["type"], "NEW_ADOPTION");
+    assert_eq!(docs[0]["effectiveDate"], "2019-06-12T00:00:00.000Z");
+    assert_eq!(docs[0]["affectedCodes"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        s["codes"]["documents"]["coverage"]["abc123def456789a"]["processed"],
+        true
+    );
+    assert_eq!(
+        s["codes"]["documents"]["jurisdictions"].as_array().unwrap().len(),
+        2
+    );
+}
+
+#[test]
+fn codes_documents_page_data_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    assert!(d.apply_codes_documents_page_data_native("not json").is_err());
+}
+
+// ── Codes parity: the model-codes page's scanned data ───────────────────────
+// /codes/model-codes: the ModelCodesList client component's props
+// (codes, codeAdoptions, jurisdictions, availableYears) serialize as
+// named keys. The page's derived surfaces (processed items, the docs
+// JSON, the progress bar) recompute from the same data React uses.
+
+fn codes_model_codes_page_data() -> String {
+    r#"{
+        "codes": [
+            {"shortTitle": "IBC", "publisher": "icc", "longTitle": "International Building Code",
+             "family": "Building Code", "pubPrefix": "icc_ibc", "years": [2024, 2021]},
+            {"shortTitle": "IFC", "publisher": "icc", "longTitle": null,
+             "family": "Fire Code", "pubPrefix": "icc_ifc", "years": [2021]}
+        ],
+        "codeAdoptions": [
+            {"codeVersionCodeShortTitle": "IBC", "codeVersionYear": 2018,
+             "jurisdictionSlug": "chicago", "jurisdictionCodeYear": 2019,
+             "adoptionYear": 2019, "effectiveStartDate": "2019-06-12T00:00:00.000Z",
+             "effectiveEndDate": null, "adoptionState": "ADOPTED_WITHOUT_AMENDMENTS"},
+            {"codeVersionCodeShortTitle": "IFC", "codeVersionYear": 2021,
+             "jurisdictionSlug": "illinois", "jurisdictionCodeYear": null,
+             "adoptionYear": 2021, "effectiveStartDate": null,
+             "effectiveEndDate": null, "adoptionState": "ADOPTED_WITH_AMENDMENTS"}
+        ],
+        "jurisdictions": [
+            {"slug": "chicago", "name": "Chicago", "parentSlug": "illinois"},
+            {"slug": "illinois", "name": "Illinois", "parentSlug": null}
+        ],
+        "availableYears": {
+            "icc_ibc": {"2024": {"processed": true, "hasPdfs": true, "fileId": "f-24"},
+                        "2021": {"processed": false, "hasPdfs": true, "fileId": "f-21"}}
+        }
+    }"#
+    .to_string()
+}
+
+#[test]
+fn codes_model_codes_page_data_adopts_the_scanned_props() {
+    let mut d = desktop();
+    let adopted = d
+        .apply_codes_model_codes_page_data_native(&codes_model_codes_page_data())
+        .expect("the scanned props adopt");
+    assert_eq!(adopted, 2, "the two model codes publish");
+    let s = state(&mut d);
+    let page = &s["codes"]["modelCodes"];
+    let codes = page["codes"].as_array().unwrap();
+    assert_eq!(codes[0]["shortTitle"], "IBC");
+    assert_eq!(codes[0]["publisher"], "icc");
+    let adoptions = page["codeAdoptions"].as_array().unwrap();
+    assert_eq!(adoptions.len(), 2);
+    assert_eq!(adoptions[0]["adoptionState"], "ADOPTED_WITHOUT_AMENDMENTS");
+    assert_eq!(adoptions[0]["codeVersionYear"], 2018);
+    assert_eq!(
+        page["availableYears"]["icc_ibc"]["2024"]["processed"],
+        true
+    );
+    assert_eq!(
+        page["availableYears"]["icc_ibc"]["2024"]["fileId"],
+        "f-24"
+    );
+}
+
+#[test]
+fn codes_model_codes_page_data_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    assert!(d.apply_codes_model_codes_page_data_native("nope").is_err());
+}
+
+// ── Codes parity: the explorer's derived stats and the jurisdictions page ────
+// The explorer's stat cards and the jurisdictions page's table recompute
+// from the same data React derives them from — no extra scans, no
+// hand-carried columns.
+
+#[test]
+fn the_explorer_page_derives_reacts_stat_counts() {
+    let mut d = desktop();
+    d.apply_codes_explorer_page_data_native(&codes_explorer_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    let s = state(&mut d);
+    assert_eq!(
+        s["codes"]["explorer"]["stats"]["jurisdictions"], 3,
+        "the Jurisdictions card counts the scanned list (React's stats object)"
+    );
+    assert_eq!(
+        s["codes"]["explorer"]["stats"]["codes"], 2,
+        "the Model Codes card counts the scanned list"
+    );
+}
+
+#[test]
+fn the_jurisdictions_page_derives_the_table_columns() {
+    // React derives Children (the parentSlug tree) and Code Years (the
+    // adoptions' cycle years) from the same lists; the jurisdictions page
+    // carries no client props of its own, so the shell derives the columns
+    // from the explorer scan.
+    let mut d = desktop();
+    d.apply_codes_explorer_page_data_native(&codes_explorer_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "jurisdictions");
+    let rows = state(&mut d)["codes"]["jurisdictions"]["rows"]
+        .as_array()
+        .expect("the derived rows publish")
+        .clone();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["name"], "Chicago");
+    assert_eq!(rows[0]["parentSlug"], "illinois");
+    assert_eq!(
+        rows[0]["children"], 0,
+        "Chicago is a leaf: no jurisdiction declares it a parent"
+    );
+    let illinois = rows
+        .iter()
+        .find(|r| r["slug"] == "illinois")
+        .expect("illinois row");
+    assert_eq!(
+        illinois["children"], 1,
+        "Illinois parents Chicago (React's childCounts)"
+    );
+    let years = illinois["codeYears"].as_array().unwrap();
+    assert_eq!(
+        years,
+        &[serde_json::Value::from(2021)],
+        "the adoption's cycle years ride the explorer's jurisdictionCodeYears"
+    );
+}
+
+#[test]
+fn a_jurisdiction_year_badge_reaches_the_explorer_with_the_selection() {
+    // React's Code Years badge links to /codes?jurisdiction=slug&codeYear=y
+    // — the explorer opens with the selection applied and the agent's
+    // search runs against it.
+    let mut d = desktop();
+    d.apply_codes_explorer_page_data_native(&codes_explorer_page_data())
+        .expect("adopt");
+    tap_menu_option(&mut d, "home-pill", "Codes");
+    tap_codes_tab(&mut d, "jurisdictions");
+    let s = state(&mut d);
+    let badge = &s["codes"]["jurisdictions"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["slug"] == "illinois")
+        .unwrap()["yearBadges"];
+    let (bx, by, bw, bh) = (
+        badge[0]["x"].as_f64().unwrap(),
+        badge[0]["y"].as_f64().unwrap(),
+        badge[0]["width"].as_f64().unwrap(),
+        badge[0]["height"].as_f64().unwrap(),
+    );
+    d.tap(bx + bw / 2.0, by + bh / 2.0);
+    let s = state(&mut d);
+    assert_eq!(
+        s["codes"]["page"], "explorer",
+        "the badge navigates to the explorer (React's link)"
+    );
+    assert_eq!(
+        s["codes"]["explorer"]["selectedJurisdiction"], "illinois",
+        "the badge's jurisdiction rides the link"
+    );
+    assert_eq!(s["codes"]["explorer"]["selectedCodeYear"], 2021);
+}
+
+fn tap_codes_tab(ix: &mut AppInteractions, id: &str) -> String {
+    let s = state(ix);
+    let tab = &s["codes"]["tabs"]
+        .as_array()
+        .expect("the layout's nav tabs publish")
+        .iter()
+        .find(|t| t["id"] == id)
+        .unwrap_or_else(|| panic!("the {id} tab exists"));
+    let (x, y) = (
+        tab["x"].as_f64().unwrap() + tab["width"].as_f64().unwrap() / 2.0,
+        tab["y"].as_f64().unwrap() + tab["height"].as_f64().unwrap() / 2.0,
+    );
+    ix.tap(x, y).last_action()
+}

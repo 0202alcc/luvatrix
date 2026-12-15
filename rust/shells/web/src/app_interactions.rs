@@ -82,7 +82,7 @@ const PLUS_OPTIONS: &[&str] = &["Upload file", "Take photo", "Add from Drive"];
 const INTEGRATIONS_OPTIONS: &[&str] = &["Integrations/MCPs", "Connect MCP", "Manage tools"];
 const MODEL_OPTIONS: &[&str] = &["Sonnet 4.5", "Opus 4.5", "Haiku 4.5"];
 const HAMBURGER_OPTIONS: &[&str] = &["New chat", "Drive", "Search chats", "Settings", "Log out"];
-const HOME_OPTIONS: &[&str] = &["Home", "Projects", "Notifications", "Workflows", "Tags"];
+const HOME_OPTIONS: &[&str] = &["Home", "Projects", "Notifications", "Workflows", "Tags", "Codes"];
 const MENU_ROW_HEIGHT: f64 = 29.0;
 /// A (x, y, w, h) rect in frame coordinates.
 type Rect = (f64, f64, f64, f64);
@@ -1159,6 +1159,53 @@ pub struct AppInteractions {
     /// Tags slice 3: the adopted tag detail — Some while the detail
     /// sub-screen is open (the screen opens when its data lands).
     tag_detail: Option<TagDetail>,
+    /// Codes parity: the shell's screen — the home-pill's Codes
+    /// destination opens the codes family (the four /codes pages
+    /// React serves under one layout); Home and a new session return
+    /// to the chat surface. State first; the paint follows (desktop
+    /// first, like the workflows page).
+    codes_screen: bool,
+    /// Codes parity: the family's open page (React's route: the
+    /// layout's own nav tabs and the pages' links navigate between
+    /// them; the destination opens on the Explorer, the route's
+    /// default).
+    codes_page: CodesPage,
+    /// Codes parity: the explorer page's scanned props (the
+    /// /codes?params page's flight scan — the CodesQueryExplorer
+    /// client component's own props). None until the first scan
+    /// lands; the paint renders the chrome either way.
+    codes_explorer: Option<CodesExplorerData>,
+    /// Codes parity: the documents page's scanned props (the
+    /// /codes/documents page's flight scan — DocumentsFilter's props).
+    codes_documents: Option<CodesDocumentsData>,
+    /// Codes parity: the model-codes page's scanned props (the
+    /// /codes/model-codes page's flight scan — ModelCodesList's
+    /// props).
+    codes_model_codes: Option<CodesModelCodesData>,
+    /// Codes parity: the explorer select's open menu (React's Select's
+    /// dropdown: jurisdiction, code year, code family) — the anchor
+    /// keeps the opened select.
+    codes_select_open: Option<&'static str>,
+    /// Codes parity: the documents page's jurisdiction filter (React's
+    /// client state — no refetch; None is the "All jurisdictions"
+    /// placeholder value).
+    codes_documents_jurisdiction: Option<String>,
+    /// Codes parity: the documents filter select's open state.
+    codes_documents_select_open: bool,
+    /// Codes parity: the model-codes family multi-select's open state
+    /// and its inner search draft (React's MultiSelect: a search input
+    /// inside the dropdown, the same input-capture contract the rename
+    /// and project-create contexts ride).
+    codes_families_open: bool,
+    codes_family_search: Option<String>,
+    /// Codes parity: the model-codes accordion's open year entries
+    /// (React's single-collapsible accordion, keyed per code's
+    /// shortTitle + year).
+    codes_accordions_open: Vec<String>,
+    /// Codes parity: the processed-items copy's one-shot observable
+    /// (the glue writes React's clipboard payload; the state consumes
+    /// it on the next publish).
+    codes_copy_committed: bool,
     /// Workflows parity: the scanned /workflows page rows (the bridge's
     /// `getWorkflowsPageData()` output), last-used order as scanned.
     workflows: Vec<WorkflowRow>,
@@ -3647,6 +3694,11 @@ impl AppInteractions {
             None => Value::Null,
         };
 
+        // Codes parity: the destination's published block (the tab
+        // rects need the font measures, so it builds before the big
+        // literal).
+        let codes_json = self.codes_ui_state();
+
         // The delete confirmation's value, built outside the big state
         // macro (the nested json! depth would blow the recursion limit).
         let delete_dialog_json = match &self.delete_dialog {
@@ -4279,6 +4331,8 @@ impl AppInteractions {
                 "tag-detail"
             } else if self.tags_screen {
                 "tags"
+            } else if self.codes_screen {
+                "codes"
             } else if self.search_screen {
                 "search"
             } else {
@@ -4531,6 +4585,11 @@ impl AppInteractions {
                 Some(name) => Value::from(name.clone()),
                 None => Value::Null,
             },
+            // Codes parity: the /codes destination's pages (the open
+            // page, the layout's tabs, and each page's adopted data +
+            // derived surfaces; the pre-built block stays outside the
+            // big literal like the workflows rows).
+            "codes": codes_json,
             // Projects slice 4: the list's search query (React's input
             // value).
             "projectsQuery": self.projects_search,
@@ -5808,6 +5867,18 @@ impl AppInteractions {
             tag_detail: None,
             tag_create: None,
             tag_create_committed: None,
+            codes_screen: false,
+            codes_page: CodesPage::Explorer,
+            codes_explorer: None,
+            codes_documents: None,
+            codes_model_codes: None,
+            codes_select_open: None,
+            codes_documents_jurisdiction: None,
+            codes_documents_select_open: false,
+            codes_families_open: false,
+            codes_family_search: None,
+            codes_accordions_open: Vec::new(),
+            codes_copy_committed: false,
             workflows: Vec::new(),
             workflows_screen: false,
             selected_workflow: None,
@@ -8654,9 +8725,48 @@ impl AppInteractions {
             self.drive_last_selected_index = None;
             self.drive_bar_confirm = None;
         }
+        // Codes parity: the home-pill's Codes destination opens the codes
+        // family (React's /codes route group; nothing in React's chrome
+        // links into it — the URL is the entry, and the shell's menu is
+        // its affordance the way the tags destination rides the same
+        // menu). The destinations stay exclusive: opening Codes leaves
+        // the other screens' view state the way React's navigation does.
+        if id == "home-pill" && option == "Codes" {
+            self.enter_codes_screen();
+            self.leave_workflows_screen();
+            self.leave_search_screen();
+            self.tags_screen = false;
+            self.tag_detail = None;
+            self.tag_create = None;
+            self.tag_create_committed = None;
+            self.projects_screen = false;
+            self.project_detail = None;
+            self.project_create = None;
+            self.projects_search = String::new();
+            self.projects_search_focus = false;
+            self.drive_screen = false;
+            self.drive_nav = None;
+            self.drive_file = None;
+            self.drive_row_menu = None;
+            self.drive_rename = None;
+            self.drive_rename_committed = None;
+            self.move_picker = None;
+            self.move_root_menu = None;
+            self.move_create_committed = None;
+            self.share_panel = None;
+            self.drive_header_menu = None;
+            self.drive_create_draft = None;
+            self.drive_create_committed = None;
+            self.drive_selected.clear();
+            self.drive_last_selected_index = None;
+            self.drive_bar_confirm = None;
+        }
         if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
             self.tags_screen = false;
             self.tag_detail = None;
+            // Codes parity: the same navigation away leaves the codes
+            // destination (React's route navigation unmounts the page).
+            self.leave_codes_screen();
         }
         self.ring = Some(menu_index);
         self.last_action = format!("menu-select:{id}:{option}");
@@ -9380,6 +9490,9 @@ impl AppInteractions {
                     // chat surface, wherever the viewer was.
                     self.tags_screen = false;
                     self.tag_detail = None;
+                    // Codes parity: the same navigation away leaves the
+                    // codes destination (React's route navigation).
+                    self.leave_codes_screen();
                     // Projects slice 1: a new session navigates back into
                     // the chat surface, wherever the viewer was.
                     self.projects_screen = false;
@@ -20960,4 +21073,1112 @@ fn parse_workflows_page_data(json: &str) -> Result<Vec<ParsedWorkflow>, String> 
         });
     }
     Ok(workflows)
+}
+
+// ── Codes parity: the /codes destination and its four pages ─────────────────
+// React's /codes family is a standalone URL route group (`/codes`,
+// `/codes/jurisdictions`, `/codes/documents`, `/codes/model-codes`) under
+// one layout ("Codes Explorer" + four nav tabs); nothing in React's sidebar
+// or dev-tools chrome links into it. The bridge scans the served pages the
+// way React renders them (the pages' client components' props serialize as
+// named flight keys), and the shell adopts those props; every derived
+// surface (stat cards, the jurisdictions table's columns, the processed
+// items, the progress bars) recomputes from the same data React derives it
+// from. No Figma frames exist for any codes surface, so the chrome's
+// styles are React-derived (the workflows page's own convention).
+
+/// The codes family's four pages — React's route group; the layout's
+/// nav tabs name them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CodesPage {
+    Explorer,
+    Jurisdictions,
+    Documents,
+    ModelCodes,
+}
+impl CodesPage {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Explorer => "explorer",
+            Self::Jurisdictions => "jurisdictions",
+            Self::Documents => "documents",
+            Self::ModelCodes => "model-codes",
+        }
+    }
+    /// The layout tab's label (React's own link text).
+    fn label(self) -> &'static str {
+        match self {
+            Self::Explorer => "Explorer",
+            Self::Jurisdictions => "Jurisdictions",
+            Self::Documents => "Documents",
+            Self::ModelCodes => "Model Codes",
+        }
+    }
+    fn from_label(label: &str) -> Option<Self> {
+        Some(match label {
+            "Explorer" => Self::Explorer,
+            "Jurisdictions" => Self::Jurisdictions,
+            "Documents" => Self::Documents,
+            "Model Codes" => Self::ModelCodes,
+            _ => return None,
+        })
+    }
+}
+
+/// A hit's process state — search-data's own three states (the folder
+/// statuses' hasFiles/processed pair maps onto them).
+#[derive(Clone, Copy, PartialEq)]
+enum CodesEntryState {
+    Included,
+    Unprocessed,
+    Missing,
+}
+impl CodesEntryState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Included => "included",
+            Self::Unprocessed => "unprocessed",
+            Self::Missing => "missing",
+        }
+    }
+    fn parse(raw: Option<&str>) -> Option<Self> {
+        match raw {
+            Some("included") => Some(Self::Included),
+            Some("unprocessed") => Some(Self::Unprocessed),
+            Some("missing") => Some(Self::Missing),
+            _ => None,
+        }
+    }
+}
+
+/// React's badge-variant maps, verbatim from the two components
+/// (`getTypeBadgeVariant` in documents-filter.tsx; the adoption state's
+/// inline ternary in model-codes-list.tsx).
+fn codes_document_badge_kind(doc_type: &str) -> &'static str {
+    match doc_type {
+        "NEW_ADOPTION" => "default",
+        "ERRATA" => "secondary",
+        _ => "outline",
+    }
+}
+fn codes_adoption_badge_kind(state: &str) -> &'static str {
+    match state {
+        "ADOPTED_WITHOUT_AMENDMENTS" => "default",
+        "ADOPTED_WITH_AMENDMENTS" => "secondary",
+        _ => "outline",
+    }
+}
+
+/// One jurisdiction (React's zod-types.ts shape: slug, name, and the
+/// nullable parentSlug).
+#[derive(Clone)]
+struct CodesJurisdiction {
+    slug: String,
+    name: String,
+    parent_slug: Option<String>,
+}
+/// One model code (the Code schema's own fields).
+#[derive(Clone)]
+struct CodesCode {
+    short_title: String,
+    publisher: String,
+    long_title: Option<String>,
+    family: String,
+    pub_prefix: String,
+    years: Vec<i64>,
+}
+/// One "what the agent sees" model-code hit (search-data's
+/// RelevantModelCode, reduced to the fields the page renders: the badge
+/// reads pubPrefix_codeVersionYear, the state icon reads state, the
+/// grouping reads inclusionReason + sourceJurisdiction).
+#[derive(Clone)]
+struct CodesModelCodeHit {
+    pub_prefix: String,
+    code_version_year: Option<i64>,
+    state: CodesEntryState,
+    inclusion_reason: String,
+    source_jurisdiction: String,
+}
+/// One legislative-document hit (RelevantLegislation reduced to the
+/// rendered fields: the hash badge, the type badge, the name link).
+#[derive(Clone)]
+struct CodesLegislationHit {
+    doc_hash: String,
+    doc_type: String,
+    name: String,
+    state: CodesEntryState,
+    inclusion_reason: String,
+    source_jurisdiction: String,
+}
+/// The agent view's result (search-data's CodeSearchResult; the
+/// file-version ids dedupe the way React's rendered list does).
+#[derive(Clone)]
+struct CodesSearchResult {
+    file_version_ids: Vec<String>,
+    relevant_model_codes: Vec<CodesModelCodeHit>,
+    relevant_legislation: Vec<CodesLegislationHit>,
+}
+/// The explorer page's scanned props (CodesQueryExplorer's props, verbatim).
+#[derive(Clone)]
+struct CodesExplorerData {
+    jurisdictions: Vec<CodesJurisdiction>,
+    codes: Vec<CodesCode>,
+    jurisdiction_code_years: Vec<(String, Vec<i64>)>,
+    code_families: Vec<String>,
+    search_result: Option<CodesSearchResult>,
+    selected_jurisdiction: Option<String>,
+    selected_code_year: Option<i64>,
+    selected_code_family: Option<String>,
+}
+/// One legislative document (the LegislativeDocument schema).
+#[derive(Clone)]
+struct CodesDocument {
+    hash: String,
+    title: String,
+    doc_type: String,
+    jurisdiction_slug: String,
+    effective_date: Option<String>,
+    url: String,
+    affected_codes: Vec<(String, i64)>,
+}
+/// One coverage entry (getLegislativeDocCoverage's record value).
+#[derive(Clone)]
+struct CodesCoverageEntry {
+    hash: String,
+    has_files: bool,
+    processed: bool,
+}
+/// The documents page's scanned props (DocumentsFilter's props).
+#[derive(Clone)]
+struct CodesDocumentsData {
+    documents: Vec<CodesDocument>,
+    jurisdictions: Vec<CodesJurisdiction>,
+    coverage: Vec<CodesCoverageEntry>,
+}
+/// One adoption (the CodeAdoption schema's rendered fields).
+#[derive(Clone)]
+struct CodesAdoption {
+    code_version_code_short_title: String,
+    jurisdiction_slug: String,
+    code_version_year: Option<i64>,
+    jurisdiction_code_year: Option<i64>,
+    adoption_year: Option<i64>,
+    effective_start_date: Option<String>,
+    adoption_state: String,
+}
+/// One pubPrefix year's folder status (CodeYearInfo).
+#[derive(Clone)]
+struct CodesYearInfo {
+    year: i64,
+    processed: bool,
+    has_pdfs: bool,
+    file_id: Option<String>,
+}
+/// The model-codes page's scanned props (ModelCodesList's props).
+#[derive(Clone)]
+struct CodesModelCodesData {
+    codes: Vec<CodesCode>,
+    code_adoptions: Vec<CodesAdoption>,
+    jurisdictions: Vec<CodesJurisdiction>,
+    available_years: Vec<(String, Vec<CodesYearInfo>)>,
+}
+
+fn parse_json_object(json: &str, label: &str) -> Result<Map<String, Value>, String> {
+    let value: Value =
+        serde_json::from_str(json).map_err(|err| format!("invalid {label} envelope: {err}"))?;
+    value
+        .as_object()
+        .cloned()
+        .ok_or_else(|| format!("{label} page data is not an object"))
+}
+
+fn parse_codes_jurisdictions(value: Option<&Value>) -> Vec<CodesJurisdiction> {
+    value
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let slug = row.get("slug")?.as_str()?.trim().to_string();
+                    if slug.is_empty() {
+                        return None;
+                    }
+                    Some(CodesJurisdiction {
+                        slug,
+                        name: row
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        parent_slug: row
+                            .get("parentSlug")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_codes_codes(value: Option<&Value>) -> Vec<CodesCode> {
+    value
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let short_title = row.get("shortTitle")?.as_str()?.trim().to_string();
+                    if short_title.is_empty() {
+                        return None;
+                    }
+                    Some(CodesCode {
+                        short_title,
+                        publisher: row
+                            .get("publisher")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        long_title: row
+                            .get("longTitle")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        family: row
+                            .get("family")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        pub_prefix: row
+                            .get("pubPrefix")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        years: row
+                            .get("years")
+                            .and_then(Value::as_array)
+                            .map(|years| {
+                                years.iter().filter_map(Value::as_i64).collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_codes_entry_state(row: &Value) -> Option<CodesEntryState> {
+    CodesEntryState::parse(row.get("state").and_then(Value::as_str))
+}
+
+/// Parse the scanned explorer page (the bridge's normalized envelope of
+/// the /codes page's own client props). A non-object envelope is
+/// rejected wholesale; the props stay lenient the way the flight stream
+/// delivers them.
+fn parse_codes_explorer_page_data(json: &str) -> Result<CodesExplorerData, String> {
+    let object = parse_json_object(json, "codes explorer")?;
+    // The envelope's primary prop must exist and be an array — a foreign
+    // page's envelope (no codes props at all) adopts nothing, the same
+    // strictness the tags scan's missing-prop throw pins.
+    let jurisdictions_prop = object
+        .get("jurisdictions")
+        .ok_or_else(|| "codes explorer page data carries no jurisdictions prop".to_string())?;
+    if !jurisdictions_prop.is_array() {
+        return Err("codes explorer page data's jurisdictions prop is not an array".to_string());
+    }
+    let search_result = match object.get("searchResult") {
+        Some(Value::Null) | None => None,
+        Some(result) => {
+            let file_version_ids = result
+                .get("fileVersionIds")
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let relevant_model_codes = result
+                .get("relevantModelCodes")
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(|row| {
+                            Some(CodesModelCodeHit {
+                                pub_prefix: row
+                                    .get("pubPrefix")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                                code_version_year: row
+                                    .get("codeVersionYear")
+                                    .and_then(Value::as_i64),
+                                state: parse_codes_entry_state(row)?,
+                                inclusion_reason: row
+                                    .get("inclusionReason")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                                source_jurisdiction: row
+                                    .pointer("/sourceJurisdiction/name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let relevant_legislation = result
+                .get("relevantLegislation")
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(|row| {
+                            Some(CodesLegislationHit {
+                                doc_hash: row
+                                    .pointer("/document/hash")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                                doc_type: row
+                                    .pointer("/document/type")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                                name: row
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                                state: parse_codes_entry_state(row)?,
+                                inclusion_reason: row
+                                    .get("inclusionReason")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                                source_jurisdiction: row
+                                    .pointer("/sourceJurisdiction/name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string(),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            // The file version ids dedupe the way React renders the
+            // joined list (the Set around allFileVersionIds).
+            let mut seen = Vec::new();
+            let mut deduped = Vec::new();
+            for id in file_version_ids {
+                if !seen.contains(&id) {
+                    seen.push(id.clone());
+                    deduped.push(id);
+                }
+            }
+            Some(CodesSearchResult {
+                file_version_ids: deduped,
+                relevant_model_codes,
+                relevant_legislation,
+            })
+        }
+    };
+    Ok(CodesExplorerData {
+        jurisdictions: parse_codes_jurisdictions(object.get("jurisdictions")),
+        codes: parse_codes_codes(object.get("codes")),
+        jurisdiction_code_years: object
+            .get("jurisdictionCodeYears")
+            .and_then(Value::as_object)
+            .map(|map| {
+                map.iter()
+                    .map(|(slug, years)| {
+                        (
+                            slug.clone(),
+                            years
+                                .as_array()
+                                .map(|rows| rows.iter().filter_map(Value::as_i64).collect())
+                                .unwrap_or_default(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        code_families: object
+            .get("codeFamilies")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        search_result,
+        selected_jurisdiction: object
+            .get("selectedJurisdiction")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        selected_code_year: object.get("selectedCodeYear").and_then(Value::as_i64),
+        selected_code_family: object
+            .get("selectedCodeFamily")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
+}
+
+/// Parse the scanned documents page (DocumentsFilter's props).
+fn parse_codes_documents_page_data(json: &str) -> Result<CodesDocumentsData, String> {
+    let object = parse_json_object(json, "codes documents")?;
+    let documents_prop = object
+        .get("documents")
+        .ok_or_else(|| "codes documents page data carries no documents prop".to_string())?;
+    if !documents_prop.is_array() {
+        return Err("codes documents page data's documents prop is not an array".to_string());
+    }
+    let documents = object
+        .get("documents")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let hash = row.get("hash")?.as_str()?.trim().to_string();
+                    if hash.is_empty() {
+                        return None;
+                    }
+                    Some(CodesDocument {
+                        hash,
+                        title: row
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        doc_type: row
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        jurisdiction_slug: row
+                            .get("jurisdictionSlug")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        effective_date: row
+                            .get("effectiveDate")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        url: row
+                            .get("url")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        affected_codes: row
+                            .get("affectedCodes")
+                            .and_then(Value::as_array)
+                            .map(|rows| {
+                                rows.iter()
+                                    .filter_map(|ac| {
+                                        Some((
+                                            ac.get("codeShortTitle")?
+                                                .as_str()?
+                                                .trim()
+                                                .to_string(),
+                                            ac.get("codeYear")?.as_i64()?,
+                                        ))
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let coverage = object
+        .get("coverage")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .filter_map(|(hash, info)| {
+                    Some(CodesCoverageEntry {
+                        hash: hash.clone(),
+                        has_files: info.get("hasFiles")?.as_bool()?,
+                        processed: info.get("processed")?.as_bool()?,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(CodesDocumentsData {
+        documents,
+        jurisdictions: parse_codes_jurisdictions(object.get("jurisdictions")),
+        coverage,
+    })
+}
+
+/// Parse the scanned model-codes page (ModelCodesList's props).
+fn parse_codes_model_codes_page_data(json: &str) -> Result<CodesModelCodesData, String> {
+    let object = parse_json_object(json, "codes model codes")?;
+    let codes_prop = object
+        .get("codes")
+        .ok_or_else(|| "codes model-codes page data carries no codes prop".to_string())?;
+    if !codes_prop.is_array() {
+        return Err("codes model-codes page data's codes prop is not an array".to_string());
+    }
+    let code_adoptions = object
+        .get("codeAdoptions")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    Some(CodesAdoption {
+                        code_version_code_short_title: row
+                            .get("codeVersionCodeShortTitle")?
+                            .as_str()?
+                            .trim()
+                            .to_string(),
+                        jurisdiction_slug: row
+                            .get("jurisdictionSlug")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                        code_version_year: row.get("codeVersionYear").and_then(Value::as_i64),
+                        jurisdiction_code_year: row
+                            .get("jurisdictionCodeYear")
+                            .and_then(Value::as_i64),
+                        adoption_year: row.get("adoptionYear").and_then(Value::as_i64),
+                        effective_start_date: row
+                            .get("effectiveStartDate")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        adoption_state: row
+                            .get("adoptionState")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let available_years = object
+        .get("availableYears")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .map(|(pub_prefix, years)| {
+                    let rows = years
+                        .as_object()
+                        .map(|years| {
+                            years
+                                .iter()
+                                .filter_map(|(year, info)| {
+                                    Some(CodesYearInfo {
+                                        year: year.parse::<i64>().ok()?,
+                                        processed: info.get("processed")?.as_bool()?,
+                                        has_pdfs: info.get("hasPdfs")?.as_bool()?,
+                                        file_id: info
+                                            .get("fileId")
+                                            .and_then(Value::as_str)
+                                            .map(str::to_string),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    (pub_prefix.clone(), rows)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(CodesModelCodesData {
+        codes: parse_codes_codes(object.get("codes")),
+        code_adoptions,
+        jurisdictions: parse_codes_jurisdictions(object.get("jurisdictions")),
+        available_years,
+    })
+}
+
+impl AppInteractions {
+    /// Adopt the explorer page's scanned props (the bridge's
+    /// `/codes?params` flight scan — the CodesQueryExplorer client
+    /// component's own props). Returns the number of jurisdictions
+    /// adopted. A malformed envelope adopts nothing and errors.
+    pub fn apply_codes_explorer_page_data(&mut self, explorer_json: String) -> Result<u32, JsValue> {
+        self.apply_codes_explorer_page_data_core(&explorer_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+    /// The portable core behind `apply_codes_explorer_page_data` (String
+    /// errors, the native tests' seam).
+    pub fn apply_codes_explorer_page_data_native(&mut self, explorer_json: &str) -> Result<u32, String> {
+        self.apply_codes_explorer_page_data_core(explorer_json)
+    }
+    fn apply_codes_explorer_page_data_core(&mut self, explorer_json: &str) -> Result<u32, String> {
+        let parsed = parse_codes_explorer_page_data(explorer_json)?;
+        let count = parsed.jurisdictions.len() as u32;
+        self.codes_explorer = Some(parsed);
+        Ok(count)
+    }
+
+    /// Adopt the documents page's scanned props. Returns the number of
+    /// documents adopted. A malformed envelope adopts nothing and errors.
+    pub fn apply_codes_documents_page_data(&mut self, documents_json: String) -> Result<u32, JsValue> {
+        self.apply_codes_documents_page_data_core(&documents_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+    /// The portable core behind `apply_codes_documents_page_data`.
+    pub fn apply_codes_documents_page_data_native(&mut self, documents_json: &str) -> Result<u32, String> {
+        self.apply_codes_documents_page_data_core(documents_json)
+    }
+    fn apply_codes_documents_page_data_core(&mut self, documents_json: &str) -> Result<u32, String> {
+        let parsed = parse_codes_documents_page_data(documents_json)?;
+        let count = parsed.documents.len() as u32;
+        self.codes_documents = Some(parsed);
+        Ok(count)
+    }
+
+    /// Adopt the model-codes page's scanned props. Returns the number of
+    /// model codes adopted. A malformed envelope adopts nothing and errors.
+    pub fn apply_codes_model_codes_page_data(
+        &mut self,
+        model_codes_json: String,
+    ) -> Result<u32, JsValue> {
+        self.apply_codes_model_codes_page_data_core(&model_codes_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+    /// The portable core behind `apply_codes_model_codes_page_data`.
+    pub fn apply_codes_model_codes_page_data_native(
+        &mut self,
+        model_codes_json: &str,
+    ) -> Result<u32, String> {
+        self.apply_codes_model_codes_page_data_core(model_codes_json)
+    }
+    fn apply_codes_model_codes_page_data_core(&mut self, model_codes_json: &str) -> Result<u32, String> {
+        let parsed = parse_codes_model_codes_page_data(model_codes_json)?;
+        let count = parsed.codes.len() as u32;
+        self.codes_model_codes = Some(parsed);
+        Ok(count)
+    }
+
+    /// Open the codes destination the way React mounts the /codes route:
+    /// a fresh view state on the Explorer page (the route's default; the
+    /// selections live in the URL and come back only with the next
+    /// param'd scan). A no-op when the screen is already open.
+    fn enter_codes_screen(&mut self) {
+        if self.codes_screen {
+            return;
+        }
+        self.codes_screen = true;
+        self.codes_page = CodesPage::Explorer;
+        self.codes_select_open = None;
+        self.codes_documents_jurisdiction = None;
+        self.codes_documents_select_open = false;
+        self.codes_families_open = false;
+        self.codes_family_search = None;
+        self.codes_accordions_open.clear();
+        self.codes_copy_committed = false;
+        self.focus = false;
+        self.caret_on = false;
+    }
+
+    /// Leave the codes destination the way React navigates away: the
+    /// pages' view state dies with the screen (the scanned data stays
+    /// adopted — the glue refetches on the next open, React's route
+    /// data refetches on the next mount).
+    fn leave_codes_screen(&mut self) {
+        if !self.codes_screen {
+            return;
+        }
+        self.codes_screen = false;
+        self.codes_page = CodesPage::Explorer;
+        self.codes_select_open = None;
+        self.codes_documents_jurisdiction = None;
+        self.codes_documents_select_open = false;
+        self.codes_families_open = false;
+        self.codes_family_search = None;
+        self.codes_accordions_open.clear();
+        self.codes_copy_committed = false;
+    }
+
+    /// The layout's nav tabs, measured in the main column (React's
+    /// layout nav: flex gap-4 of same-styled links under the header —
+    /// React paints no active state, the page's own h1 tells where the
+    /// viewer is).
+    fn codes_tabs(&mut self) -> Vec<(&'static str, CodesPage, f64, f64, f64, f64)> {
+        let mut x = CODES_TAB_X;
+        let mut tabs = Vec::new();
+        for page in [
+            CodesPage::Explorer,
+            CodesPage::Jurisdictions,
+            CodesPage::Documents,
+            CodesPage::ModelCodes,
+        ] {
+            let width = self.measure_width(page.label()).max(24.0);
+            tabs.push((page.label(), page, x, CODES_TAB_Y, width, CODES_TAB_HEIGHT));
+            x += width + CODES_TAB_GAP;
+        }
+        tabs
+    }
+
+    /// The explorer page's stat counts (React's own `stats` object: the
+    /// two scanned lists' lengths).
+    fn codes_stats(&self) -> (usize, usize) {
+        match &self.codes_explorer {
+            Some(explorer) => (explorer.jurisdictions.len(), explorer.codes.len()),
+            None => (0, 0),
+        }
+    }
+
+    /// One jurisdiction's cycle years, from the explorer's
+    /// jurisdictionCodeYears (the adoptions' own derived map).
+    fn codes_jurisdiction_years(&self, slug: &str) -> Vec<i64> {
+        match &self.codes_explorer {
+            Some(explorer) => explorer
+                .jurisdiction_code_years
+                .iter()
+                .find(|(candidate, _)| candidate == slug)
+                .map(|(_, years)| years.clone())
+                .unwrap_or_default(),
+            None => Vec::new(),
+        }
+    }
+
+    /// The jurisdictions page's derived rows: React's columns are the
+    /// parentSlug tree (children counts) and the cycle years; the page
+    /// carries no client props of its own, so the explorer scan answers.
+    fn codes_jurisdiction_rows(&mut self) -> Vec<CodesJurisdictionRow> {
+        let explorer = match &self.codes_explorer {
+            Some(explorer) => explorer.clone(),
+            None => return Vec::new(),
+        };
+        explorer
+            .jurisdictions
+            .iter()
+            .enumerate()
+            .map(|(index, jurisdiction)| {
+                let children = explorer
+                    .jurisdictions
+                    .iter()
+                    .filter(|j| j.parent_slug.as_deref() == Some(jurisdiction.slug.as_str()))
+                    .count();
+                let years = self.codes_jurisdiction_years(&jurisdiction.slug);
+                let mut badges = Vec::new();
+                let mut x = CODES_JUR_YEARS_X;
+                for year in &years {
+                    let text = year.to_string();
+                    let width = 16.0 + self.measure_width(&text).max(8.0);
+                    badges.push((*year, x, Self::codes_jur_row_y(index), width, CODES_BADGE_HEIGHT));
+                    x += width + CODES_BADGE_GAP;
+                }
+                CodesJurisdictionRow {
+                    name: jurisdiction.name.clone(),
+                    slug: jurisdiction.slug.clone(),
+                    parent_slug: jurisdiction.parent_slug.clone(),
+                    children,
+                    code_years: years,
+                    year_badges: badges,
+                }
+            })
+            .collect()
+    }
+
+    /// One jurisdictions row's top y (the table's fixed rhythm).
+    fn codes_jur_row_y(index: usize) -> f64 {
+        CODES_JUR_ROWS_TOP + index as f64 * CODES_JUR_ROW_PITCH
+    }
+}
+
+/// One derived jurisdictions-table row plus its year badges' tap rects
+/// (the paint and the tap dispatch read the same derived geometry).
+#[derive(Clone)]
+struct CodesJurisdictionRow {
+    name: String,
+    slug: String,
+    parent_slug: Option<String>,
+    children: usize,
+    code_years: Vec<i64>,
+    year_badges: Vec<(i64, f64, f64, f64, f64)>,
+}
+
+/// The codes family's React-derived layout geometry (the layout's
+/// `container mx-auto p-6` mapped onto the desktop frame's main column;
+/// no Figma frames exist for these pages — the styles below are the
+/// React components' own tokens, the same rule the workflows page
+/// paints under).
+const CODES_PAGE_X: f64 = 276.0;
+const CODES_PAGE_RIGHT: f64 = 1896.0;
+const CODES_LAYOUT_TITLE_Y: f64 = 64.0;
+const CODES_LAYOUT_DESC_Y: f64 = 104.0;
+const CODES_TAB_X: f64 = 276.0;
+const CODES_TAB_Y: f64 = 132.0;
+const CODES_TAB_HEIGHT: f64 = 20.0;
+const CODES_TAB_GAP: f64 = 16.0;
+const CODES_PAGE_TOP: f64 = 172.0;
+/// The jurisdictions table's rhythm (the card's header, then the
+/// table's header row, then 44px rows; the Code Years column sits at
+/// its header's x).
+const CODES_JUR_CARD_TOP: f64 = 232.0;
+const CODES_JUR_CARD_TITLE_Y: f64 = 258.0;
+const CODES_JUR_HEADER_Y: f64 = 294.0;
+const CODES_JUR_ROWS_TOP: f64 = 334.0;
+const CODES_JUR_ROW_PITCH: f64 = 44.0;
+const CODES_JUR_YEARS_X: f64 = 1240.0;
+const CODES_BADGE_HEIGHT: f64 = 22.0;
+const CODES_BADGE_GAP: f64 = 4.0;
+
+impl AppInteractions {
+    /// The codes destination's published state block: the open page,
+    /// the layout's tab rects (the tap dispatch's seams), and each
+    /// page's adopted data plus its derived surfaces.
+    fn codes_ui_state(&mut self) -> Value {
+        let tabs = self.codes_tabs();
+        let tabs_json: Vec<Value> = tabs
+            .iter()
+            .map(|(label, page, x, y, width, height)| {
+                json!({
+                    "id": page.as_str(),
+                    "label": label,
+                    "x": x,
+                    "y": y,
+                    "width": width,
+                    "height": height,
+                })
+            })
+            .collect();
+        let (jurisdictions_count, codes_count) = self.codes_stats();
+        let explorer = match &self.codes_explorer {
+            Some(explorer) => {
+                let mut value = json!({
+                    "jurisdictions": explorer.jurisdictions.iter().map(|j| json!({
+                        "slug": j.slug,
+                        "name": j.name,
+                        "parentSlug": j.parent_slug,
+                    })).collect::<Vec<_>>(),
+                    "codes": explorer.codes.iter().map(|c| json!({
+                        "shortTitle": c.short_title,
+                        "publisher": c.publisher,
+                        "longTitle": c.long_title,
+                        "family": c.family,
+                        "pubPrefix": c.pub_prefix,
+                        "years": c.years,
+                    })).collect::<Vec<_>>(),
+                    "jurisdictionCodeYears": explorer.jurisdiction_code_years.iter().map(
+                        |(slug, years)| (slug.clone(), json!(years)),
+                    ).collect::<Map<String, Value>>(),
+                    "codeFamilies": explorer.code_families,
+                    "searchResult": match &explorer.search_result {
+                        Some(result) => json!({
+                            "fileVersionIds": result.file_version_ids,
+                            "relevantModelCodes": result.relevant_model_codes.iter().map(|mc| json!({
+                                "pubPrefix": mc.pub_prefix,
+                                "codeVersionYear": mc.code_version_year,
+                                "state": mc.state.as_str(),
+                                "inclusionReason": mc.inclusion_reason,
+                                "sourceJurisdiction": mc.source_jurisdiction,
+                            })).collect::<Vec<_>>(),
+                            "relevantLegislation": result.relevant_legislation.iter().map(|doc| json!({
+                                "hash": doc.doc_hash,
+                                "type": doc.doc_type,
+                                "name": doc.name,
+                                "state": doc.state.as_str(),
+                                "inclusionReason": doc.inclusion_reason,
+                                "sourceJurisdiction": doc.source_jurisdiction,
+                            })).collect::<Vec<_>>(),
+                        }),
+                        None => Value::Null,
+                    },
+                    "selectedJurisdiction": explorer.selected_jurisdiction,
+                    "selectedCodeYear": explorer.selected_code_year,
+                    "selectedCodeFamily": explorer.selected_code_family,
+                    "stats": {
+                        "jurisdictions": jurisdictions_count,
+                        "codes": codes_count,
+                    },
+                });
+                // The open select's options publish while it is open (the
+                // tap dispatch's menu rows; null while closed).
+                value["selectOptions"] = self.codes_select_options_json();
+                value
+            }
+            None => Value::Null,
+        };
+        let jurisdictions = self.codes_jurisdiction_rows();
+        let jurisdictions_json = json!({
+            "rows": jurisdictions.iter().map(|row| {
+                json!({
+                    "name": row.name,
+                    "slug": row.slug,
+                    "parentSlug": row.parent_slug,
+                    "children": row.children,
+                    "codeYears": row.code_years,
+                    "yearBadges": row.year_badges.iter().map(|(year, x, y, width, height)| {
+                        json!({"year": year, "x": x, "y": y, "width": width, "height": height})
+                    }).collect::<Vec<_>>(),
+                })
+            }).collect::<Vec<_>>(),
+        });
+        let documents = match &self.codes_documents {
+            Some(page) => json!({
+                "documents": page.documents.iter().map(|doc| json!({
+                    "hash": doc.hash,
+                    "title": doc.title,
+                    "type": doc.doc_type,
+                    "jurisdictionSlug": doc.jurisdiction_slug,
+                    "effectiveDate": doc.effective_date,
+                    "url": doc.url,
+                    "affectedCodes": doc.affected_codes.iter().map(|(title, year)| {
+                        json!({"codeShortTitle": title, "codeYear": year})
+                    }).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+                "jurisdictions": page.jurisdictions.iter().map(|j| json!({
+                    "slug": j.slug,
+                    "name": j.name,
+                })).collect::<Vec<_>>(),
+                "coverage": page.coverage.iter().map(|entry| (
+                    entry.hash.clone(),
+                    json!({"hasFiles": entry.has_files, "processed": entry.processed}),
+                )).collect::<Map<String, Value>>(),
+                "filterJurisdiction": self.codes_documents_jurisdiction,
+            }),
+            None => Value::Null,
+        };
+        let model_codes = match &self.codes_model_codes {
+            Some(page) => json!({
+                "codes": page.codes.iter().map(|c| json!({
+                    "shortTitle": c.short_title,
+                    "publisher": c.publisher,
+                    "longTitle": c.long_title,
+                    "family": c.family,
+                    "pubPrefix": c.pub_prefix,
+                    "years": c.years,
+                })).collect::<Vec<_>>(),
+                "codeAdoptions": page.code_adoptions.iter().map(|a| json!({
+                    "codeVersionCodeShortTitle": a.code_version_code_short_title,
+                    "jurisdictionSlug": a.jurisdiction_slug,
+                    "codeVersionYear": a.code_version_year,
+                    "jurisdictionCodeYear": a.jurisdiction_code_year,
+                    "adoptionYear": a.adoption_year,
+                    "effectiveStartDate": a.effective_start_date,
+                    "adoptionState": a.adoption_state,
+                })).collect::<Vec<_>>(),
+                "jurisdictions": page.jurisdictions.iter().map(|j| json!({
+                    "slug": j.slug,
+                    "name": j.name,
+                })).collect::<Vec<_>>(),
+                "availableYears": page.available_years.iter().map(|(pub_prefix, years)| (
+                    pub_prefix.clone(),
+                    json!(years.iter().map(|info| (
+                        info.year.to_string(),
+                        json!({
+                            "year": info.year,
+                            "processed": info.processed,
+                            "hasPdfs": info.has_pdfs,
+                            "fileId": info.file_id,
+                        })
+                    )).collect::<Map<String, Value>>()),
+                )).collect::<Map<String, Value>>(),
+                "familiesOpen": self.codes_families_open,
+                "accordions": self.codes_accordions_open,
+            }),
+            None => Value::Null,
+        };
+        json!({
+            "page": self.codes_page.as_str(),
+            "tabs": tabs_json,
+            "explorer": explorer,
+            "jurisdictions": jurisdictions_json,
+            "documents": documents,
+            "modelCodes": model_codes,
+        })
+    }
+
+    /// The open select's option rows (the jurisdiction select, the code
+    /// year select, the code family select) — null while none is open.
+    fn codes_select_options_json(&mut self) -> Value {
+        let Some(which) = self.codes_select_open else {
+            return Value::Null;
+        };
+        let options: Vec<(String, bool)> = match which {
+            "jurisdiction" => {
+                let selected = self
+                    .codes_explorer
+                    .as_ref()
+                    .and_then(|e| e.selected_jurisdiction.clone());
+                let mut rows = vec![("__none__".to_string(), selected.is_none())];
+                if let Some(explorer) = &self.codes_explorer {
+                    for j in &explorer.jurisdictions {
+                        rows.push((j.slug.clone(), selected.as_deref() == Some(j.slug.as_str())));
+                    }
+                }
+                rows
+            }
+            "codeYear" => {
+                let explorer = self.codes_explorer.as_ref();
+                let selected = explorer.and_then(|e| e.selected_code_year);
+                let available: Vec<i64> = explorer
+                    .and_then(|e| {
+                        let selected_slug = e.selected_jurisdiction.as_deref()?;
+                        e.jurisdiction_code_years
+                            .iter()
+                            .find(|(slug, _)| slug == selected_slug)
+                            .map(|(_, years)| years.clone())
+                    })
+                    .unwrap_or_default();
+                let mut rows = vec![("__none__".to_string(), selected.is_none())];
+                for year in available {
+                    rows.push((year.to_string(), selected == Some(year)));
+                }
+                rows
+            }
+            "codeFamily" => {
+                let selected = self
+                    .codes_explorer
+                    .as_ref()
+                    .and_then(|e| e.selected_code_family.clone());
+                let mut rows = vec![("__none__".to_string(), selected.is_none())];
+                if let Some(explorer) = &self.codes_explorer {
+                    for family in &explorer.code_families {
+                        rows.push((
+                            family.clone(),
+                            selected.as_deref() == Some(family.as_str()),
+                        ));
+                    }
+                }
+                rows
+            }
+            _ => Vec::new(),
+        };
+        json!(options
+            .iter()
+            .map(|(value, checked)| {
+                let label = if value == "__none__" {
+                    match which {
+                        "jurisdiction" => "Select jurisdiction",
+                        "codeYear" => "Most recent",
+                        _ => "All families",
+                    }
+                } else {
+                    value.as_str()
+                };
+                json!({"value": value, "label": label, "checked": checked})
+            })
+            .collect::<Vec<_>>())
+    }
 }
