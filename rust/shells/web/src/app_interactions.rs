@@ -893,6 +893,15 @@ struct PdfEdit {
     draft: String,
 }
 
+/// The failed state's Retry hit-test: the same rect the paint emits (the
+/// failure card's centered Retry button).
+fn pdf_failed_retry(x: f64, y: f64, layout: &PdfLayout) -> bool {
+    let (fx, fy, fw_, fh_) = layout.first_card_frame(layout.panel);
+    let bx = fx + (fw_ - 120.0) / 2.0;
+    let by = fy + fh_ / 2.0 + 6.0;
+    x >= bx && x <= bx + 120.0 && y >= by && y <= by + 32.0
+}
+
 /// React's `parseInt(text, 10)`: an optional sign, then leading digits —
 /// the parse stops at the first non-digit; no digits at all is NaN
 /// (None).
@@ -973,6 +982,10 @@ struct PdfDocument {
     view: Option<String>,
     open: bool,
     pages: Vec<RenderedPage>,
+    /// The pane's pipeline state (the React ViewerStatus analog): the
+    /// bridge reports loading/ready/failed through its own fetch phases;
+    /// a fresh document starts loading.
+    load_state: String,
 }
 
 // ── PDF viewer phase 3 (Lane A): the pages panel ────────────────────────────
@@ -1102,6 +1115,21 @@ struct PdfLayout {
 /// One stacked page card in frame coordinates: (page, x, y, width,
 /// height), scroll-applied.
 type PdfCards = Vec<(u64, f64, f64, f64, f64)>;
+
+impl PdfLayout {
+    /// The state cards' (loading/failed) centered frame: the viewport's
+    /// card-width box at the pt-12 top.
+    fn first_card_frame(&self, panel: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+        let card_w = (panel.2 - 2.0 * PDF_VIEWPORT_INSET).min(PDF_PAGE_CARD_MAX_W);
+        let card_h = card_w / PDF_PAGE_ASPECT;
+        (
+            panel.0 + (panel.2 - card_w) / 2.0,
+            panel.1 + PDF_VIEWPORT_TOP,
+            card_w,
+            card_h,
+        )
+    }
+}
 
 /// One dispatched event's observable outcome.
 #[wasm_bindgen]
@@ -2111,6 +2139,14 @@ impl AppInteractions {
                         let (rx, ry, rw, rh) = rect;
                         x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
                     };
+                    // The failed state's Retry: re-dispatches the
+                    // producer's fetch (the glue re-runs it for the open
+                    // document's file id).
+                    if pdf_failed_retry(x, y, &layout) {
+                        self.set_pdf_load_state("loading".to_string());
+                        self.last_action = "pdf-retry".to_string();
+                        return self.outcome(1);
+                    }
                     // The thumbnails toggle: opens/closes the rail (the
                     // React headerStart's toggle).
                     if hits(layout.thumbs_toggle) {
@@ -4436,6 +4472,7 @@ impl AppInteractions {
                     "pageCount": pdf.page_count,
                     "view": pdf.view,
                     "open": pdf.open,
+                    "loadState": pdf.load_state.clone(),
                     "fullscreen": self.pdf_fullscreen,
                     "thumbsOpen": self.pdf_thumbs_open,
                     "thumbsWidth": self.pdf_thumbs_width,
@@ -5159,6 +5196,19 @@ impl AppInteractions {
             self.outcome(1)
         } else {
             self.outcome(0)
+        }
+    }
+
+    /// The bridge reports the pipeline's phase (the React ViewerStatus
+    /// analog): loading (a fetch in flight), ready (the pages adopted),
+    /// failed (the resolve or the render failed). An unknown value never
+    /// enters the state.
+    pub fn set_pdf_load_state(&mut self, state: String) {
+        if !matches!(state.as_str(), "loading" | "ready" | "failed") {
+            return;
+        }
+        if let Some(pdf) = self.pdf.as_mut() {
+            pdf.load_state = state;
         }
     }
 
@@ -7813,6 +7863,7 @@ impl AppInteractions {
             // The adopt IS the open intent: the fetch happened because a
             // producer asked to view this document.
             open: true,
+            load_state: "loading".to_string(),
             pages: pages_kept,
         };
         let changed = match &self.pdf {
@@ -7873,6 +7924,10 @@ impl AppInteractions {
                 }
                 None => document.pages.push(row),
             }
+        }
+        // Adopted results end the loading phase (the pipeline answered).
+        if adopted > 0 {
+            document.load_state = "ready".to_string();
         }
         Ok(adopted)
     }
@@ -11782,6 +11837,7 @@ impl AppInteractions {
                 .as_ref()
                 .expect("layout implies the document")
                 .clone();
+            let panel = layout.panel;
             let (px, py, pw, ph) = layout.panel;
             // The pane surface: the React split pane's own
             // bg-background — full-bleed, square corners, no floating
@@ -12093,6 +12149,60 @@ impl AppInteractions {
                     COLOR_TEXT,
                     Z_OVERLAY + 4,
                 ));
+            }
+            // The pipeline states (the React ViewerStatus): loading
+            // paints the React FileViewerLoading copy; failed paints the
+            // React DocumentLoadError card with its Retry affordance (a
+            // tap re-dispatches the producer's fetch through the glue).
+            if pdf.load_state == "failed" {
+                let (fx, fy, fw_, fh_) = layout.first_card_frame(panel);
+                nodes.push(centered_text(
+                    "Couldn't load this document",
+                    fx,
+                    fy + fh_ / 2.0 - 30.0,
+                    fw_,
+                    30.0,
+                    14.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 6,
+                ));
+                let (bx, by, bw, bh) =
+                    (fx + (fw_ - 120.0) / 2.0, fy + fh_ / 2.0 + 6.0, 120.0, 32.0);
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    8.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 6,
+                ));
+                nodes.push(centered_text(
+                    "Retry",
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 7,
+                ));
+                return nodes;
+            }
+            if pdf.load_state == "loading" && pdf.pages.is_empty() {
+                nodes.push(centered_text(
+                    "Loading document…",
+                    panel.0,
+                    panel.1,
+                    panel.2,
+                    panel.3,
+                    14.0,
+                    COLOR_MUTED,
+                    Z_OVERLAY + 6,
+                ));
+                return nodes;
             }
             // The continuous stack: every answered page paints at its
             // stack position (the WebViewer continuous layout), the

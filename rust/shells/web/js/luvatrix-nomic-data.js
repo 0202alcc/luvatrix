@@ -1188,6 +1188,18 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     // counter), so a repeat re-fetches after a Close — a bare selection
     // value could not distinguish it. The panel opens when the
     // document's data lands (the data-driven open).
+    // PDF viewer second pass: the failed pane's Retry re-dispatches the
+    // producer's fetch for the open document (the same fetchPdfPages
+    // lane the OPEN action uses; the load state returns to loading).
+    if (state.lastAction === "pdf-retry" && state.pdf?.open && seen.pdfRetry !== state.pdf?.fileId) {
+      seen.pdfRetry = state.pdf?.fileId;
+      void fetchPdfPages(
+        state.pdf.fileId,
+        interactions,
+        presentComposed,
+        insertImageAsset,
+      );
+    }
     const pdfRequest = state.pdfRequest;
     if (pdfRequest?.fileId) {
       const requestKey = `${pdfRequest.fileId}:${pdfRequest.seq}`;
@@ -2137,6 +2149,10 @@ async function fetchSearchSuggestions(query, generation, interactions, presentCo
     await presentComposed();
   } catch (error) {
     console.warn(`search suggestions failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
 // ── PDF viewer phase 3 (Lane A): the render-pages lane ──────────────────────
 // The drive-next render route (POST /api/files/render-pages, #11357) is a
 // PLAIN same-origin API route — no server action, no invoker. The document
@@ -2259,6 +2275,10 @@ export async function fetchPdfPages(
       stats().pdfSkipped = (stats().pdfSkipped ?? 0) + 1;
       return;
     }
+    // The pipeline's phase (the React ViewerStatus analog): the pane
+    // reports loading while the fetch runs, failed when it fails, ready
+    // when the pages adopt.
+    interactions.set_pdf_load_state("loading");
     // 1. The document: the version id the render route keys on, the page
     // count the viewer paginates over, the permission view.
     const infoResponse = await fetch(
@@ -2277,6 +2297,7 @@ export async function fetchPdfPages(
     const versionId = String(info?.fileVersion?.id ?? "").trim();
     if (!versionId) {
       stats().errors += 1;
+      interactions.set_pdf_load_state("failed");
       return;
     }
     const opened = interactions.apply_file_info(id, JSON.stringify(info));
@@ -2419,6 +2440,10 @@ export async function fetchTags(interactions, presentComposed) {
     }
   } catch (error) {
     console.warn(`tags scan failed: ${error}`);
+
+    stats().errors += 1;
+  }
+}
 
 // ── Drive slice 1: the drive directory lanes ────────────────────────────────
 // The drive area reads the React explorer's own server actions through the

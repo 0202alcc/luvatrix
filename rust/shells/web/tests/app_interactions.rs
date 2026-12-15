@@ -15665,3 +15665,89 @@ fn the_download_affordance_publishes_the_open_document_s_version() {
         "the intent carries the open document's version id"
     );
 }
+
+// ── PDF viewer second pass: the load states + failure/retry ─────────────────
+// React's viewer status: loading ("Loading document…"), ready, failed
+// (DocumentLoadError: the message + a Retry). The shell's pipeline state
+// is the bridge's to report (it owns the HTTP): set_pdf_load_state rides
+// the fetch's phases; the failed state paints the React failure card and
+// its Retry re-dispatches the producer's fetch.
+
+#[test]
+fn the_load_state_rides_the_bridge_s_phases() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    assert_eq!(
+        state(&mut d)["pdf"]["loadState"],
+        "loading",
+        "an open document starts loading (the fetch is in flight)"
+    );
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    assert_eq!(
+        state(&mut d)["pdf"]["loadState"],
+        "ready",
+        "adopted pages make the document ready"
+    );
+    d.set_pdf_load_state("failed".to_string());
+    assert_eq!(state(&mut d)["pdf"]["loadState"], "failed");
+    // An unknown value never enters the state.
+    d.set_pdf_load_state("bogus".to_string());
+    assert_eq!(state(&mut d)["pdf"]["loadState"], "failed");
+}
+
+#[test]
+fn the_failed_state_paints_the_react_failure_card_and_retry_redispatches() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.set_pdf_load_state("failed".to_string());
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    // The React failure card's message + the Retry affordance.
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Couldn't load this document"),
+        "the failure card's message paints (the React DocumentLoadError copy)"
+    );
+    let retry = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Retry")
+        .expect("the Retry affordance paints")
+        .clone();
+    let cx = retry["x"].as_f64().unwrap() + retry["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = retry["y"].as_f64().unwrap() + retry["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the Retry tap executes");
+    assert_eq!(outcome.last_action(), "pdf-retry");
+    assert_eq!(
+        state(&mut d)["pdf"]["loadState"],
+        "loading",
+        "the retry returns the pane to loading (the glue re-dispatches)"
+    );
+}
+
+#[test]
+fn the_loading_state_paints_the_react_loading_label() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Loading document…"),
+        "the loading label paints (the React FileViewerLoading copy)"
+    );
+    // Ready: the label yields to the document.
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Loading document…"),
+        "the ready pane carries no loading label"
+    );
+}

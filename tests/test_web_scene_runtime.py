@@ -2507,3 +2507,54 @@ def test_interactions_glue_routes_the_pdf_edit_context():
     assert re.search(
         r'focus === "composer"[\s\S]{0,120}?"row-rename"[\s\S]{0,120}?"pdf-edit"', glue
     ), "the caret blink includes the pdf-edit focus"
+
+
+def test_shipped_js_parses_as_es_modules():
+    """Cross-area repair (the Parse worker's finding): the ladder's
+    textual merges left the shipped JS breaking AS ES MODULES while
+    plain script-goal ``node --check`` passed — the bridge's spliced
+    catch tails left exports inside unclosed blocks, and the glue's
+    merge duplicated consts and dropped a caret-condition arm. The
+    module-goal check is the real gate: every shipped JS file must
+    parse with ``node --input-type=module --check`` (subprocess, the
+    same invocation the Parse worker's CI gate adds)."""
+    import subprocess
+
+    for name in (
+        "luvatrix-nomic-data.js",
+        "luvatrix-app-interactions.js",
+        "luvatrix-rust-boot.js",
+        "luvatrix-scene-runtime.js",
+    ):
+        path = ROOT / "rust" / "shells" / "web" / "js" / name
+        result = subprocess.run(
+            ["node", "--input-type=module", "--check"],
+            stdin=open(path, "rb"),
+            capture_output=True,
+        )
+        assert result.returncode == 0, f"{name} fails as an ES module: {result.stderr.decode()[:400]}"
+
+
+def test_data_bridge_reports_the_pdf_load_states_and_retries():
+    """PDF viewer second pass: the bridge reports the pane's pipeline
+    phase (the React ViewerStatus analog) — loading on the fetch start,
+    failed when the resolve fails — and the failed pane's Retry
+    re-dispatches the producer's fetch for the open document (the same
+    fetchPdfPages lane), once per document until the state changes
+    (grep gate over the shipped source; the behavioral contracts live
+    in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        'interactions.set_pdf_load_state("loading")' in bridge
+    ), "the fetch start reports loading"
+    assert (
+        'interactions.set_pdf_load_state("failed")' in bridge
+    ), "the resolve failure reports failed"
+    assert re.search(
+        r"lastAction === \"pdf-retry\"[\s\S]{0,500}?fetchPdfPages", bridge
+    ), "the Retry re-dispatches the producer's fetch"
+    assert re.search(
+        r"seen\.pdfRetry !== state\.pdf\?\.fileId", bridge
+    ), "the retry dedups per document"
