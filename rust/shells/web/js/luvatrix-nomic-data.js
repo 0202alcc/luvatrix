@@ -3374,6 +3374,31 @@ export async function fetchProjectDetail(projectId, interactions, presentCompose
 // lastActivityAt, projectId}) and feeds the wasm state's
 // apply_workflows_page_data. Soft-degrading like every lane: a missing
 // invoker or a failed scan leaves the painted surface alive.
+export async function fetchNomicWorkflows(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getNomicWorkflows) {
+      stats().workflowsSkipped = (stats().workflowsSkipped ?? 0) + 1;
+      return;
+    }
+    const rows = await actions.getNomicWorkflows();
+    stats().workflowsFetches = (stats().workflowsFetches ?? 0) + 1;
+    const adopted = interactions.apply_nomic_workflows_page_data(
+      JSON.stringify(rows),
+      Date.now(),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`nomic gallery scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
 export async function fetchWorkflows(interactions, presentComposed) {
   presentComposed = makePresentComposed(interactions, presentComposed);
   try {

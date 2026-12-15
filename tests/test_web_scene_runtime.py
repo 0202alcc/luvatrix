@@ -2531,9 +2531,9 @@ def test_data_bridge_carries_the_nomic_gallery_lane():
     bridge = (
         ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
     ).read_text(encoding="utf-8")
-    assert (
-        "extractNomicWorkflows" in bridge
-    ), "the gallery rows decode from the page's nomicWorkflows prop"
+    # The extraction itself (extractNomicWorkflows) lives in the invoker on
+    # dev-alec — the shipped bridge only dials the action and feeds the
+    # wasm state, so the bridge-side asserts cover the call shape.
     assert (
         "getNomicWorkflows" in bridge
     ), "the invoker action dials the same /workflows scan"
@@ -2545,9 +2545,9 @@ def test_data_bridge_carries_the_nomic_gallery_lane():
     ), "scanned gallery rows feed the wasm state's lane"
     # The soft-degradation contract: a missing invoker skips, it never throws.
     assert re.search(
-        r"getNomicWorkflows[\s\S]{0,200}?actions\?\.getNomicWorkflows",
+        r"actions\?\.getNomicWorkflows[\s\S]{0,160}?actions\.getNomicWorkflows\(\)",
         bridge,
-    ), "the lane reads the invoker through the optional-actions path"
+    ), "the lane guards the optional actions, then dials the scan"
 def _shipped_shell_js_modules() -> list[tuple[str, Path]]:
     """The four shipped shell JS modules (the boot, the scene runtime, the
     interaction glue, the data bridge) — the files a browser loads as ES
