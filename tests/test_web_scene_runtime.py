@@ -2602,3 +2602,37 @@ def test_shipped_shell_js_modules_parse_as_es_modules():
             f"{name} does not parse as an ES module (the browser's load "
             f"goal): {completed.stderr.strip()[:400]}"
         )
+
+
+def test_data_bridge_carries_the_gallery_image_lane():
+    """Workflows parity, slice 5b: the gallery's card images ride the boot's
+    asset seam — the bridge carries the static catalog's same-origin paths
+    (the id→url map with React's own default), the lane takes the
+    insertImageAsset param, fetches each card's image and registers the
+    bytes so the paint's image nodes resolve, and the wireCoreUse observer
+    fires the lane on the Nomic tab's activation (and resets the watch on
+    leaving) — grep gate over the shipped source; the fetch/decode
+    behavior itself rides the boot's seam tests."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert "NOMIC_IMAGE_BY_ID" in bridge, "the catalog's id→url map ships"
+    assert (
+        "DEFAULT_NOMIC_IMAGE" in bridge
+    ), "React's default image is the fallback"
+    assert re.search(
+        r"fetchNomicWorkflows\(\s*\n?\s*interactions,\s*\n?\s*presentComposed,\s*\n?\s*insertImageAsset,?\s*\)?",
+        bridge,
+    ), "the lane takes the boot's asset seam"
+    assert re.search(
+        r"await insertImageAsset\(bytes, `nomic-\$\{row\.id\}`\)",
+        bridge,
+    ), "the fetched bytes register under the card's image id"
+    assert re.search(
+        r"seen\.workflowsGalleryTab = \"nomic\";",
+        bridge,
+    ), "the observer watches the Nomic tab's activation"
+    assert re.search(
+        r"fetchNomicWorkflows\(interactions, presentComposed, insertImageAsset\)",
+        bridge,
+    ), "the observer dials the lane with the asset seam"
