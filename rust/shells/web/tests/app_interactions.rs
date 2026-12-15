@@ -16608,3 +16608,138 @@ fn delete_removes_the_selected_markup() {
         "a delete with no selection is a no-op"
     );
 }
+
+// ── PDF viewer second pass: the page comparison (the React
+//    ApryseComparisonLayer + PageComparisonPalette) ──────────────────────────
+// The comparison overlays an earlier version's page on the viewer's own
+// (the React blue/red ink overlay; the shell paints the overlay raster
+// at its alignment placement — the blend/warp deviations reported). The
+// producer is the citation lane's data path — the recorded blocker
+// (carried in the PR body); the consumer + the apply contract land here
+// (the Lane A producer-contract pattern).
+
+fn comparison_envelope() -> String {
+    r#"{
+        "basePageNumber": 2,
+        "baseName": "Site plan v2.pdf",
+        "overlayFileVersionId": "fv-0",
+        "overlayPageNumber": 2,
+        "overlayName": "Site plan v1.pdf",
+        "alignment": {"a": 1.0, "b": 0.0, "c": 0.0, "d": 1.0, "tx": 0.0, "ty": 0.0},
+        "region": null,
+        "openNonce": 3
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_comparison_adopts_react_s_page_comparison_shape() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let adopted = d
+        .apply_pdf_comparison_native(&comparison_envelope())
+        .expect("the comparison adopts");
+    assert_eq!(adopted, 1, "the comparison adopts");
+    let comparison = &state(&mut d)["pdf"]["comparison"];
+    assert_eq!(comparison["basePageNumber"], 2);
+    assert_eq!(comparison["overlayFileVersionId"], "fv-0");
+    assert_eq!(comparison["overlayName"], "Site plan v1.pdf");
+    assert_eq!(
+        comparison["mode"], "after",
+        "the later sheet alone until the overlay is ready"
+    );
+    assert_eq!(comparison["status"], "loading");
+    // A malformed envelope adopts nothing and errors (fail-closed).
+    assert!(d.apply_pdf_comparison_native("not json").is_err());
+}
+
+#[test]
+fn the_comparison_palette_paints_react_s_layers_and_answers_its_taps() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    d.apply_pdf_comparison_native(&comparison_envelope())
+        .expect("the comparison adopts");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    for label in ["COMPARE", "Site plan v1.pdf", "Site plan v2.pdf", "Page 2"] {
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == label),
+            "the palette carries {label}"
+        );
+    }
+    // The before row's solo click shows the earlier sheet alone (the
+    // React LayerRow's press); the palette carries its name.
+    let row = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Site plan v1.pdf")
+        .expect("the before row paints")
+        .clone();
+    let cx = row["x"].as_f64().unwrap() + row["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = row["y"].as_f64().unwrap() + row["box_height_px"].as_f64().unwrap() / 2.0;
+    // The before sheet's solo waits for its overlay (the row is
+    // disabled until ready — the React disabled state).
+    let outcome = d.tap(cx, cy);
+    assert_eq!(
+        outcome.executed(),
+        0,
+        "the before row's solo waits for the overlay's render"
+    );
+    // The overlay's raster binds (the bridge's render fetch for the
+    // overlay's version), the status reads ready, and the solo works.
+    assert!(
+        d.bind_comparison_raster_native("fv-0", 2, "asset-comp-1", 612.0, 792.0, 72.0),
+        "the overlay's raster binds"
+    );
+    assert_eq!(state(&mut d)["pdf"]["comparison"]["status"], "ready");
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the ready row's solo executes");
+    assert_eq!(state(&mut d)["pdf"]["comparison"]["mode"], "before");
+    // The F toggle flips between the sheets (the React key).
+    assert!(d.pdf_comparison_toggle_native(), "the F toggle flips");
+    assert_eq!(state(&mut d)["pdf"]["comparison"]["mode"], "after");
+    // The close ends the comparison (the palette's X).
+    let outcome = d.pdf_comparison_exit_native();
+    assert!(outcome, "the close ends the comparison");
+    assert!(state(&mut d)["pdf"]["comparison"].is_null());
+}
+
+#[test]
+fn the_comparison_paints_the_overlay_at_its_placement() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    d.apply_pdf_comparison_native(&comparison_envelope())
+        .expect("the comparison adopts");
+    assert!(
+        d.bind_comparison_raster_native("fv-0", 2, "asset-comp-1", 612.0, 792.0, 72.0),
+        "the overlay's raster binds"
+    );
+    // The React default view once ready is both sheets: the overlay
+    // raster paints at the alignment placement over the base page's
+    // card.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let overlay = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "asset-comp-1")
+        .expect("the overlay raster paints")
+        .clone();
+    // The placement: the base page 2's card, at the identity matrix's
+    // offset — the overlay covers the base card's raster box.
+    let base_box = overlay["x"].as_f64().unwrap();
+    assert!(
+        base_box > 256.0,
+        "the overlay paints in the pane's main column"
+    );
+    assert_eq!(
+        overlay["width"].as_f64().unwrap(),
+        560.0,
+        "the identity alignment fills the base card's raster box"
+    );
+}

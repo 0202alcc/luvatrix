@@ -916,6 +916,14 @@ fn icon_node(id: &str, rect: (f64, f64, f64, f64), z: i64) -> SceneNode {
 type PdfStyleBarLayout = ((f64, f64, f64, f64), Vec<(String, (f64, f64, f64, f64))>);
 /// The style bar's trigger list alone.
 type PdfStyleBarTriggers = Vec<(String, (f64, f64, f64, f64))>;
+/// The comparison palette's geometry: the box, its tap targets
+/// `(name, rect)`, and the collapsed pill's expand target.
+type PdfPaletteHits = Vec<(&'static str, (f64, f64, f64, f64))>;
+type PdfPaletteGeometry = (
+    (f64, f64, f64, f64),
+    PdfPaletteHits,
+    Option<((f64, f64, f64, f64), (f64, f64, f64, f64))>,
+);
 
 /// One menu row's paint/hit geometry: the row, its full-row rect, and
 /// the pin zone's rect (`None` for the separators and the shortcuts
@@ -1215,6 +1223,74 @@ fn pdf_markup_defaults(tool: &str) -> PdfMarkupDefaults {
     }
 }
 
+/// The pane's page comparison (the React `PageComparison`): an earlier
+/// version's page overlaid on the viewer's own. The palette's view
+/// (mode + area) and the overlay's render status ride with it.
+#[derive(Clone)]
+struct PdfComparison {
+    base_page: u64,
+    base_name: String,
+    overlay_file_version_id: String,
+    overlay_page: u64,
+    overlay_name: String,
+    /// The React PageDiff alignment's matrix terms.
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+    tx: f64,
+    ty: f64,
+    /// The cited change on the base page, normalized; None for a
+    /// whole-sheet citation.
+    region: Option<(f64, f64, f64, f64)>,
+    open_nonce: Option<u64>,
+    /// The palette's mode (the React view's mode: both/before/after).
+    mode: String,
+    /// The overlay's render status (loading/ready/error).
+    status: String,
+    /// The overlay page's bound raster (the render fetch's product).
+    raster: Option<PdfRaster>,
+    collapsed: bool,
+    /// The palette's compared area (cited/sheet) while both sheets show.
+    area: String,
+}
+
+#[derive(Clone, PartialEq)]
+enum PdfComparisonMode {
+    Both,
+    Before,
+    After,
+}
+
+impl PdfComparisonMode {
+    fn as_str(&self) -> &'static str {
+        match self {
+            PdfComparisonMode::Both => "both",
+            PdfComparisonMode::Before => "before",
+            PdfComparisonMode::After => "after",
+        }
+    }
+    fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "both" => Some(PdfComparisonMode::Both),
+            "before" => Some(PdfComparisonMode::Before),
+            "after" => Some(PdfComparisonMode::After),
+            _ => None,
+        }
+    }
+}
+
+/// The comparison palette's layer-row semantics (the React helpers):
+/// which sheets show, the solo/eye toggles' results.
+fn pdf_comparison_shown_sheet(mode: &PdfComparisonMode, sheet: &str) -> bool {
+    let other = if sheet == "before" {
+        PdfComparisonMode::After
+    } else {
+        PdfComparisonMode::Before
+    };
+    *mode != other
+}
+
 /// PDF viewer phase 3 (Lane A): the open PDF document — the file the
 /// Drive surface named (fileId), the version the render route keys on
 /// (fileVersionId), the page count the viewer paginates over, and the
@@ -1337,6 +1413,11 @@ const PDF_THUMBS_DIVIDER_Z: i64 = 9024;
 /// The markups' z band: over each page's raster (Z_OVERLAY+4) and its
 /// placeholder, under the pill.
 const PDF_MARKUP_Z: i64 = 9030;
+/// The comparison's z band: over the rasters, under the markups (the
+/// React layer sits between the page canvas and the annotation
+/// canvases).
+const PDF_COMPARISON_Z: i64 = 9028;
+const PDF_COMPARISON_PALETTE_Z: i64 = 9060;
 /// Letter page aspect (width / height) until a page's own raster binds —
 /// the placeholder card keeps a page's shape.
 const PDF_PAGE_ASPECT: f64 = 612.0 / 792.0;
@@ -2014,6 +2095,8 @@ pub struct AppInteractions {
     pdf_markup_draw: Option<PdfMarkupDraw>,
     /// The style bar's open menu (the React dropdowns' one-at-a-time).
     pdf_style_menu_open: Option<String>,
+    /// The page comparison (the React comparison layer's state).
+    pdf_comparison: Option<PdfComparison>,
 }
 
 /// The pill's pointer tools (React's `choosePointerTool`); Select is the
@@ -2686,6 +2769,78 @@ impl AppInteractions {
                             .any(|(name, rect)| *name == field && hits(*rect))
                         {
                             return self.outcome(1);
+                        }
+                    }
+                    // The comparison palette's taps (the React
+                    // PageComparisonPalette): the collapsed pill's
+                    // expand, the collapse/close, the area radio, the
+                    // layer rows' solo + eye.
+                    if self.pdf_comparison.is_some() {
+                        let (palette, hits_list, _) = self.pdf_comparison_palette_boxes(&layout);
+                        if x >= palette.0
+                            && x <= palette.0 + palette.2
+                            && y >= palette.1
+                            && y <= palette.1 + palette.3
+                        {
+                            let routed = hits_list.iter().find(|(_, rect)| hits(*rect));
+                            if let Some((hit, _)) = routed {
+                                match *hit {
+                                    "expand" => {
+                                        if let Some(comparison) = self.pdf_comparison.as_mut() {
+                                            comparison.collapsed = false;
+                                            self.last_action = "pdf-comparison-expand".to_string();
+                                            return self.outcome(1);
+                                        }
+                                    }
+                                    "collapse" => {
+                                        if let Some(comparison) = self.pdf_comparison.as_mut() {
+                                            comparison.collapsed = true;
+                                            self.last_action =
+                                                "pdf-comparison-collapse".to_string();
+                                            return self.outcome(1);
+                                        }
+                                    }
+                                    "exit" => return self.pdf_comparison_exit(),
+                                    "area-cited" => {
+                                        if self.pdf_comparison_area_core("cited") {
+                                            return self.outcome(1);
+                                        }
+                                        return self.outcome(0);
+                                    }
+                                    "area-sheet" => {
+                                        if self.pdf_comparison_area_core("sheet") {
+                                            return self.outcome(1);
+                                        }
+                                        return self.outcome(0);
+                                    }
+                                    "solo-before" => {
+                                        if self.pdf_comparison_solo_core("before") {
+                                            return self.outcome(1);
+                                        }
+                                        return self.outcome(0);
+                                    }
+                                    "solo-after" => {
+                                        if self.pdf_comparison_solo_core("after") {
+                                            return self.outcome(1);
+                                        }
+                                        return self.outcome(0);
+                                    }
+                                    "eye-before" => {
+                                        if self.pdf_comparison_eye_core("before") {
+                                            return self.outcome(1);
+                                        }
+                                        return self.outcome(0);
+                                    }
+                                    "eye-after" => {
+                                        if self.pdf_comparison_eye_core("after") {
+                                            return self.outcome(1);
+                                        }
+                                        return self.outcome(0);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            return self.outcome(0);
                         }
                     }
                     // The failed state's Retry: re-dispatches the
@@ -5249,6 +5404,49 @@ impl AppInteractions {
                             })
                         })
                         .collect::<Vec<_>>(),
+                    "comparison": match &self.pdf_comparison {
+                        Some(comparison) => {
+                            let shown = if comparison.status == "ready" {
+                                PdfComparisonMode::from_str(&comparison.mode)
+                                    .unwrap_or(PdfComparisonMode::After)
+                            } else {
+                                PdfComparisonMode::After
+                            };
+                            json!({
+                                "basePageNumber": comparison.base_page,
+                                "baseName": comparison.base_name,
+                                "overlayFileVersionId": comparison.overlay_file_version_id,
+                                "overlayPageNumber": comparison.overlay_page,
+                                "overlayName": comparison.overlay_name,
+                                "alignment": {
+                                    "a": comparison.a,
+                                    "b": comparison.b,
+                                    "c": comparison.c,
+                                    "d": comparison.d,
+                                    "tx": comparison.tx,
+                                    "ty": comparison.ty,
+                                },
+                                "region": comparison.region.map(|(x, y, w, h)| json!({
+                                    "left": x,
+                                    "top": y,
+                                    "width": w,
+                                    "height": h,
+                                })),
+                                "openNonce": comparison.open_nonce,
+                                "mode": shown.as_str(),
+                                "status": comparison.status,
+                                "collapsed": comparison.collapsed,
+                                "area": comparison.area,
+                                "raster": comparison.raster.as_ref().map(|raster| json!({
+                                    "assetId": raster.asset_id,
+                                    "width": raster.width,
+                                    "height": raster.height,
+                                    "dpi": raster.dpi,
+                                })),
+                            })
+                        }
+                        None => Value::Null,
+                    },
                 })
             }),
             "pdfRequest": match &self.pdf_request {
@@ -6086,6 +6284,77 @@ impl AppInteractions {
     /// Delete the selected markup (WebViewer's own Delete key).
     pub fn pdf_delete_selected(&mut self) -> TapOutcome {
         if self.pdf_delete_selected_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// Adopt one page comparison (the citation lane's producer shape —
+    /// the React `PageComparison`): the overlay loads alongside the
+    /// base, the palette opens with the React view's defaults. A
+    /// malformed envelope adopts nothing and errors.
+    pub fn apply_pdf_comparison(&mut self, comparison_json: String) -> Result<u32, JsValue> {
+        self.apply_pdf_comparison_core(&comparison_json)
+            .map(|_| 1)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Bind one decoded overlay-page raster (the bridge's asset-table
+    /// entry) to the open comparison: version- and page-checked, the
+    /// status reads ready. A bind for anything else binds nothing
+    /// fail-soft.
+    pub fn bind_comparison_raster(
+        &mut self,
+        file_version_id: String,
+        page: f64,
+        asset_id: String,
+        width: f64,
+        height: f64,
+        dpi: f64,
+    ) -> Result<u32, JsValue> {
+        let page = if page.is_finite() && page >= 1.0 && page.fract() == 0.0 {
+            page as u64
+        } else {
+            return Err(JsValue::from_str(
+                "the comparison bind requires a whole 1-based page",
+            ));
+        };
+        if self.bind_comparison_raster_core(&file_version_id, page, &asset_id, width, height, dpi) {
+            Ok(1)
+        } else {
+            Ok(0)
+        }
+    }
+
+    /// The F toggle between the two sheets (the React key's flip: from
+    /// before to after, from anything else to before). Ready-only.
+    pub fn pdf_comparison_toggle(&mut self) -> TapOutcome {
+        if self.pdf_comparison_toggle_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// The bridge reports the overlay's phase (the React
+    /// PageComparisonStatus): loading (a fetch in flight), ready (the
+    /// raster bound), error (the render failed). An unknown value never
+    /// enters the state.
+    pub fn set_pdf_comparison_status(&mut self, status: String) {
+        if !matches!(status.as_str(), "loading" | "ready" | "error") {
+            return;
+        }
+        if let Some(comparison) = self.pdf_comparison.as_mut() {
+            comparison.status = status;
+        }
+    }
+
+    /// End the comparison (the palette's close; the React onExit).
+    pub fn pdf_comparison_exit(&mut self) -> TapOutcome {
+        if self.pdf_comparison.is_some() {
+            self.pdf_comparison = None;
+            self.last_action = "pdf-comparison-exit".to_string();
             self.outcome(1)
         } else {
             self.outcome(0)
@@ -7027,6 +7296,7 @@ impl AppInteractions {
             pdf_selected_markup: None,
             pdf_markup_draw: None,
             pdf_style_menu_open: None,
+            pdf_comparison: None,
         }
     }
 }
@@ -7271,6 +7541,47 @@ impl AppInteractions {
     /// The delete with a plain boolean, for the native tests.
     pub fn pdf_delete_selected_native(&mut self) -> bool {
         let outcome = self.pdf_delete_selected();
+        outcome.executed() > 0
+    }
+
+    /// The comparison's adopt with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_pdf_comparison_native(&mut self, comparison_json: &str) -> Result<u32, String> {
+        self.apply_pdf_comparison_core(comparison_json)
+    }
+
+    /// The overlay's raster bind with a plain boolean, for the native
+    /// tests.
+    pub fn bind_comparison_raster_native(
+        &mut self,
+        file_version_id: &str,
+        page: u64,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+        dpi: f64,
+    ) -> bool {
+        self.bind_comparison_raster(
+            file_version_id.to_string(),
+            page as f64,
+            asset_id.to_string(),
+            width,
+            height,
+            dpi,
+        )
+        .map(|bound| bound > 0)
+        .unwrap_or(false)
+    }
+
+    /// The F toggle with a plain boolean, for the native tests.
+    pub fn pdf_comparison_toggle_native(&mut self) -> bool {
+        let outcome = self.pdf_comparison_toggle();
+        outcome.executed() > 0
+    }
+
+    /// The comparison's exit with a plain boolean, for the native tests.
+    pub fn pdf_comparison_exit_native(&mut self) -> bool {
+        let outcome = self.pdf_comparison_exit();
         outcome.executed() > 0
     }
 
@@ -8888,6 +9199,9 @@ impl AppInteractions {
             // document starts with none.
             self.pdf_markups.clear();
             self.pdf_selected_markup = None;
+            // The comparison belongs to its citation's document pair:
+            // a different document ends it.
+            self.pdf_comparison = None;
             Vec::new()
         };
         let next = PdfDocument {
@@ -9836,6 +10150,81 @@ impl AppInteractions {
         (x, bar.1 - 8.0 - h, w, h)
     }
 
+    /// The comparison palette's geometry (the React
+    /// PageComparisonPalette): right-4 top-11, w-60 (240px), rounded-xl;
+    /// the header row, the area radio (with a region), the two layer
+    /// rows (h-9), the footer. The collapsed pill: h-7.
+    fn pdf_comparison_palette_boxes(&self, layout: &PdfLayout) -> PdfPaletteGeometry {
+        let Some(comparison) = self.pdf_comparison.as_ref() else {
+            return ((0.0, 0.0, 0.0, 0.0), Vec::new(), None);
+        };
+        let (panel_x, panel_y, panel_w, _) = layout.panel;
+        if comparison.collapsed {
+            let pill = (
+                panel_x + panel_w - 16.0 - 208.0,
+                panel_y + 44.0,
+                208.0,
+                28.0,
+            );
+            return (pill, vec![("expand", pill)], None);
+        }
+        let has_region = comparison.region.is_some();
+        let rows_h = if has_region { 30.0 } else { 0.0 };
+        let h = 28.0 + rows_h + 2.0 * 37.0 + 28.0 + 8.0;
+        let box_ = (panel_x + panel_w - 16.0 - 240.0, panel_y + 44.0, 240.0, h);
+        let mut y = box_.1;
+        let header = (box_.0, y, box_.2, 28.0);
+        y += 28.0;
+        let area = if has_region {
+            let rect = (box_.0 + 4.0, y, box_.2 - 8.0, 30.0);
+            y += 30.0;
+            Some(rect)
+        } else {
+            None
+        };
+        let mut hits: PdfPaletteHits = Vec::new();
+        hits.push((
+            "collapse",
+            (box_.0 + box_.2 - 56.0, header.1 + 2.0, 24.0, 24.0),
+        ));
+        hits.push(("exit", (box_.0 + box_.2 - 30.0, header.1 + 2.0, 24.0, 24.0)));
+        if let Some(area_rect) = area {
+            hits.push((
+                "area-cited",
+                (area_rect.0, area_rect.1, area_rect.2 / 2.0, area_rect.3),
+            ));
+            hits.push((
+                "area-sheet",
+                (
+                    area_rect.0 + area_rect.2 / 2.0,
+                    area_rect.1,
+                    area_rect.2 / 2.0,
+                    area_rect.3,
+                ),
+            ));
+        }
+        for (index, sheet) in ["before", "after"].iter().enumerate() {
+            let row_y = y + index as f64 * 37.0;
+            hits.push((
+                if *sheet == "before" {
+                    "solo-before"
+                } else {
+                    "solo-after"
+                },
+                (box_.0 + 4.0, row_y, box_.2 - 8.0 - 28.0, 36.0),
+            ));
+            hits.push((
+                if *sheet == "before" {
+                    "eye-before"
+                } else {
+                    "eye-after"
+                },
+                (box_.0 + box_.2 - 4.0 - 28.0, row_y + 4.0, 28.0, 28.0),
+            ));
+        }
+        (box_, hits, None)
+    }
+
     /// The zoom set (the presets/fit paths and the native shim's shared
     /// core): clamps to the route's bounds and re-clamps both scroll
     /// axes (the stack's extent changed with the zoom).
@@ -10218,6 +10607,136 @@ impl AppInteractions {
         self.pdf_selected_markup = None;
         self.pdf_style_menu_open = None;
         self.last_action = format!("pdf-markup-delete:{id}");
+        true
+    }
+
+    /// The comparison's adopt core: the fail-closed parse, then the
+    /// state replaces (a new comparison starts fresh — the React key
+    /// remount).
+    fn apply_pdf_comparison_core(&mut self, comparison_json: &str) -> Result<u32, String> {
+        let parsed = parse_pdf_comparison(comparison_json)?;
+        self.pdf_comparison = Some(parsed);
+        self.last_action = "pdf-comparison-open".to_string();
+        Ok(1)
+    }
+
+    /// The overlay's raster bind core: version- and page-checked (the
+    /// bind_page_raster pattern); the ready status follows.
+    fn bind_comparison_raster_core(
+        &mut self,
+        file_version_id: &str,
+        page: u64,
+        asset_id: &str,
+        width: f64,
+        height: f64,
+        dpi: f64,
+    ) -> bool {
+        let Some(comparison) = self.pdf_comparison.as_ref() else {
+            return false;
+        };
+        if comparison.overlay_file_version_id != file_version_id || comparison.overlay_page != page
+        {
+            return false;
+        }
+        if !(width.is_finite()
+            && width > 0.0
+            && height.is_finite()
+            && height > 0.0
+            && dpi.is_finite()
+            && dpi > 0.0)
+        {
+            return false;
+        }
+        let Some(comparison) = self.pdf_comparison.as_mut() else {
+            return false;
+        };
+        comparison.raster = Some(PdfRaster {
+            asset_id: asset_id.to_string(),
+            width,
+            height,
+            dpi,
+        });
+        comparison.status = "ready".to_string();
+        self.last_action = "pdf-comparison-ready".to_string();
+        true
+    }
+
+    /// The F toggle's core (the React toggled(): from before to after,
+    /// from anything else to before), ready-only.
+    fn pdf_comparison_toggle_core(&mut self) -> bool {
+        let Some(comparison) = self.pdf_comparison.as_mut() else {
+            return false;
+        };
+        if comparison.status != "ready" {
+            return false;
+        }
+        let mode = match comparison.mode.as_str() {
+            "before" => "after",
+            _ => "before",
+        };
+        comparison.mode = mode.to_string();
+        self.last_action = format!("pdf-comparison-mode:{mode}");
+        true
+    }
+
+    /// The palette's layer-row semantics: the solo press and the eye
+    /// toggle (the React LayerRow's onModeChange results).
+    fn pdf_comparison_solo_core(&mut self, sheet: &str) -> bool {
+        let Some(comparison) = self.pdf_comparison.as_mut() else {
+            return false;
+        };
+        if comparison.status != "ready" {
+            return false;
+        }
+        let mode = if comparison.mode == sheet {
+            PdfComparisonMode::Both
+        } else if sheet == "before" {
+            PdfComparisonMode::Before
+        } else {
+            PdfComparisonMode::After
+        };
+        comparison.mode = mode.as_str().to_string();
+        self.last_action = format!("pdf-comparison-mode:{}", comparison.mode);
+        true
+    }
+
+    fn pdf_comparison_eye_core(&mut self, sheet: &str) -> bool {
+        let Some(comparison) = self.pdf_comparison.as_mut() else {
+            return false;
+        };
+        if comparison.status != "ready" {
+            return false;
+        }
+        let shown = PdfComparisonMode::from_str(&comparison.mode);
+        let visible = shown
+            .map(|mode| pdf_comparison_shown_sheet(&mode, sheet))
+            .unwrap_or(false);
+        let next = if visible {
+            // The eye hides it, leaving the other alone.
+            if sheet == "before" {
+                PdfComparisonMode::After
+            } else {
+                PdfComparisonMode::Before
+            }
+        } else {
+            PdfComparisonMode::Both
+        };
+        comparison.mode = next.as_str().to_string();
+        self.last_action = format!("pdf-comparison-mode:{}", comparison.mode);
+        true
+    }
+
+    fn pdf_comparison_area_core(&mut self, area: &str) -> bool {
+        let Some(comparison) = self.pdf_comparison.as_mut() else {
+            return false;
+        };
+        if area != "cited" && area != "sheet" {
+            return false;
+        }
+        comparison.area = area.to_string();
+        // Picking an area shows both sheets (the React setArea).
+        comparison.mode = "both".to_string();
+        self.last_action = format!("pdf-comparison-area:{area}");
         true
     }
 
@@ -14891,6 +15410,355 @@ impl AppInteractions {
                     }
                 }
             }
+            // The page comparison (the React ApryseComparisonLayer): the
+            // overlay raster at its alignment placement over the base
+            // page's raster box; the veil washes the base while the
+            // overlay loads (the React 0.55 wash) or around the cited
+            // crop (the inverse frame — the scene graph has no clip).
+            // DEVIATIONS (documented + reported): the warp's rotation
+            // drops (the shell paints the overlay axis-aligned) and the
+            // React screen/darken ink blends have no scene-graph analog
+            // — the palette's ink strokes carry the red/blue semantics.
+            let pdf_comparison = self.pdf_comparison.clone();
+            if let Some(comparison) = pdf_comparison {
+                let status = comparison.status.as_str();
+                let mode = PdfComparisonMode::from_str(&comparison.mode)
+                    .unwrap_or(PdfComparisonMode::After);
+                // The React shownMode: the later sheet alone until the
+                // overlay is ready.
+                let shown = if status == "ready" {
+                    mode
+                } else {
+                    PdfComparisonMode::After
+                };
+                if let Some((bx, by, bw, bh)) =
+                    self.pdf_page_box(layout.panel, comparison.base_page)
+                {
+                    let crop = comparison
+                        .region
+                        .filter(|_| shown == PdfComparisonMode::Both && comparison.area == "cited")
+                        .map(|(rx, ry, rw_, rh)| {
+                            // The React CROP_PADDING 0.03, clamped to
+                            // the page.
+                            (
+                                (rx - 0.03).max(0.0),
+                                (ry - 0.03).max(0.0),
+                                (rx + rw_ + 0.03).min(1.0),
+                                (ry + rh + 0.03).min(1.0),
+                            )
+                        });
+                    let veiled = (status == "loading" && shown != PdfComparisonMode::After)
+                        || crop.is_some();
+                    if veiled {
+                        let alpha = (0.55f64 * 255.0).round() as u8;
+                        let veil = Rgba(255, 255, 255, alpha);
+                        match crop {
+                            None => nodes.push(SceneNode::Rect {
+                                x: bx,
+                                y: by,
+                                width: bw,
+                                height: bh,
+                                color_rgba: veil,
+                                z_index: PDF_COMPARISON_Z,
+                            }),
+                            Some((cl, ct, cr, cb)) => {
+                                let (lx, ty_, rx_, by_) =
+                                    (bx + cl * bw, by + ct * bh, bx + cr * bw, by + cb * bh);
+                                for rect in [
+                                    (bx, by, bw, ty_ - by),
+                                    (bx, by_, bw, (by + bh) - by_),
+                                    (bx, ty_, lx - bx, by_ - ty_),
+                                    (rx_, ty_, (bx + bw) - rx_, by_ - ty_),
+                                ] {
+                                    nodes.push(SceneNode::Rect {
+                                        x: rect.0,
+                                        y: rect.1,
+                                        width: rect.2,
+                                        height: rect.3,
+                                        color_rgba: veil,
+                                        z_index: PDF_COMPARISON_Z,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    if shown != PdfComparisonMode::After {
+                        if let Some(raster) = comparison.raster.as_ref() {
+                            let w =
+                                ((bw * comparison.a).powi(2) + (bh * comparison.c).powi(2)).sqrt();
+                            let ow = if w > 0.0 { w } else { bw };
+                            let oh = ow * (raster.height / raster.width);
+                            nodes.push(SceneNode::Image {
+                                image_id: raster.asset_id.clone(),
+                                x: bx + comparison.tx * bw,
+                                y: by + comparison.ty * bh,
+                                width: ow,
+                                height: oh,
+                                z_index: PDF_COMPARISON_Z + 1,
+                            });
+                        }
+                    }
+                }
+                // The palette (the React PageComparisonPalette): the
+                // floating toolbar right-4 top-11 — a row per sheet
+                // carrying its ink stroke, so the isolating control is
+                // also the legend.
+                let (palette, _, _) = self.pdf_comparison_palette_boxes(&layout);
+                if comparison.collapsed {
+                    nodes.push(rounded(
+                        palette.0,
+                        palette.1,
+                        palette.2,
+                        palette.3,
+                        14.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        PDF_COMPARISON_PALETTE_Z,
+                    ));
+                    for (index, ink) in [(220u8, 0u8, 0u8), (0u8, 70u8, 220u8)]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        nodes.push(rounded(
+                            palette.0 + 12.0,
+                            palette.1 + 6.0 + index as f64 * 5.0,
+                            14.0,
+                            3.0,
+                            1.5,
+                            Rgba(ink.0, ink.1, ink.2, 255),
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            PDF_COMPARISON_PALETTE_Z + 1,
+                        ));
+                    }
+                    let mode_name = match shown {
+                        PdfComparisonMode::Both => "Overlay".to_string(),
+                        PdfComparisonMode::Before => comparison.overlay_name.clone(),
+                        PdfComparisonMode::After => comparison.base_name.clone(),
+                    };
+                    nodes.push(left_text(
+                        &mode_name,
+                        palette.0 + 36.0,
+                        palette.1,
+                        palette.2 - 42.0,
+                        palette.3,
+                        12.0,
+                        COLOR_TEXT,
+                        PDF_COMPARISON_PALETTE_Z + 1,
+                    ));
+                } else {
+                    nodes.push(rounded(
+                        palette.0,
+                        palette.1,
+                        palette.2,
+                        palette.3,
+                        12.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        PDF_COMPARISON_PALETTE_Z,
+                    ));
+                    nodes.push(left_text(
+                        "COMPARE",
+                        palette.0 + 10.0,
+                        palette.1 + 4.0,
+                        palette.2 - 60.0,
+                        28.0,
+                        10.0,
+                        COLOR_MUTED,
+                        PDF_COMPARISON_PALETTE_Z + 1,
+                    ));
+                    nodes.push(centered_text(
+                        "\u{2212}",
+                        palette.0 + palette.2 - 56.0,
+                        palette.1 + 2.0,
+                        24.0,
+                        24.0,
+                        12.0,
+                        COLOR_MUTED,
+                        PDF_COMPARISON_PALETTE_Z + 1,
+                    ));
+                    nodes.push(icon_node(
+                        "icon-x",
+                        (palette.0 + palette.2 - 30.0, palette.1 + 2.0, 24.0, 24.0),
+                        PDF_COMPARISON_PALETTE_Z + 1,
+                    ));
+                    if comparison.region.is_some() {
+                        let area_y = palette.1 + 32.0;
+                        nodes.push(rounded(
+                            palette.0 + 4.0,
+                            area_y,
+                            palette.2 - 8.0,
+                            30.0,
+                            8.0,
+                            COLOR_TRACK,
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            PDF_COMPARISON_PALETTE_Z + 1,
+                        ));
+                        for (index, (label, hit)) in
+                            [("Cited area", "area-cited"), ("Full sheet", "area-sheet")]
+                                .into_iter()
+                                .enumerate()
+                        {
+                            let active = comparison.area == hit;
+                            let half = (palette.2 - 8.0) / 2.0;
+                            nodes.push(rounded(
+                                palette.0 + 4.0 + index as f64 * half,
+                                area_y,
+                                half,
+                                30.0,
+                                6.0,
+                                if active {
+                                    COLOR_WHITE
+                                } else {
+                                    Rgba::TRANSPARENT
+                                },
+                                Rgba::TRANSPARENT,
+                                0.0,
+                                PDF_COMPARISON_PALETTE_Z + 2,
+                            ));
+                            nodes.push(centered_text(
+                                label,
+                                palette.0 + 4.0 + index as f64 * half,
+                                area_y,
+                                half,
+                                30.0,
+                                10.0,
+                                if active { COLOR_TEXT } else { COLOR_MUTED },
+                                PDF_COMPARISON_PALETTE_Z + 3,
+                            ));
+                        }
+                    }
+                    let rows_y = palette.1
+                        + 32.0
+                        + if comparison.region.is_some() {
+                            30.0
+                        } else {
+                            0.0
+                        };
+                    for (index, (ink, sheet, name, page)) in [
+                        (
+                            (220u8, 0u8, 0u8),
+                            "before",
+                            comparison.overlay_name.clone(),
+                            comparison.overlay_page,
+                        ),
+                        (
+                            (0u8, 70u8, 220u8),
+                            "after",
+                            comparison.base_name.clone(),
+                            comparison.base_page,
+                        ),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let row_y = rows_y + index as f64 * 37.0;
+                        let visible = pdf_comparison_shown_sheet(&shown, sheet);
+                        let row_status = if sheet == "before" { status } else { "ready" };
+                        nodes.push(rounded(
+                            palette.0 + 4.0,
+                            row_y,
+                            palette.2 - 8.0,
+                            36.0,
+                            8.0,
+                            if visible {
+                                COLOR_TRACK
+                            } else {
+                                Rgba::TRANSPARENT
+                            },
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            PDF_COMPARISON_PALETTE_Z + 1,
+                        ));
+                        nodes.push(rounded(
+                            palette.0 + 14.0,
+                            row_y + 16.5,
+                            14.0,
+                            3.0,
+                            1.5,
+                            Rgba(ink.0, ink.1, ink.2, 255),
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            PDF_COMPARISON_PALETTE_Z + 2,
+                        ));
+                        nodes.push(left_text(
+                            &name,
+                            palette.0 + 34.0,
+                            row_y + 3.0,
+                            palette.2 - 110.0,
+                            16.0,
+                            12.0,
+                            if visible { COLOR_TEXT } else { COLOR_MUTED },
+                            PDF_COMPARISON_PALETTE_Z + 2,
+                        ));
+                        let sub = if row_status == "error" {
+                            "Couldn't load".to_string()
+                        } else {
+                            format!("Page {page}")
+                        };
+                        nodes.push(left_text(
+                            &sub,
+                            palette.0 + 34.0,
+                            row_y + 18.0,
+                            palette.2 - 110.0,
+                            14.0,
+                            10.0,
+                            COLOR_MUTED,
+                            PDF_COMPARISON_PALETTE_Z + 2,
+                        ));
+                        if row_status == "loading" {
+                            nodes.push(icon_node(
+                                "icon-circle-notch",
+                                (palette.0 + palette.2 - 36.0, row_y + 6.0, 24.0, 24.0),
+                                PDF_COMPARISON_PALETTE_Z + 2,
+                            ));
+                        } else if row_status == "error" {
+                            nodes.push(centered_text(
+                                "!",
+                                palette.0 + palette.2 - 36.0,
+                                row_y + 6.0,
+                                24.0,
+                                24.0,
+                                12.0,
+                                COLOR_DESTRUCTIVE,
+                                PDF_COMPARISON_PALETTE_Z + 2,
+                            ));
+                        } else {
+                            nodes.push(icon_node(
+                                "icon-eye",
+                                (palette.0 + palette.2 - 36.0, row_y + 6.0, 24.0, 24.0),
+                                PDF_COMPARISON_PALETTE_Z + 2,
+                            ));
+                        }
+                    }
+                    if status == "ready" {
+                        let footer_y = rows_y + 2.0 * 37.0 + 4.0;
+                        nodes.push(left_text(
+                            "F",
+                            palette.0 + 12.0,
+                            footer_y,
+                            16.0,
+                            20.0,
+                            10.0,
+                            COLOR_TEXT,
+                            PDF_COMPARISON_PALETTE_Z + 1,
+                        ));
+                        nodes.push(left_text(
+                            "toggle between sheets",
+                            palette.0 + 32.0,
+                            footer_y,
+                            palette.2 - 40.0,
+                            20.0,
+                            10.0,
+                            COLOR_MUTED,
+                            PDF_COMPARISON_PALETTE_Z + 1,
+                        ));
+                    }
+                }
+            }
             // The shortcuts dialog (the React ApryseShortcutsDialog): a
             // centered modal carrying the title, the description, and the
             // three sections (the desktop frame's three columns; the
@@ -19062,6 +19930,66 @@ struct ParsedFileInfo {
 /// `{file: {…}, fileVersion: {id, pageCount, …}, pageImageUrl, view}`).
 /// The version id is the render route's key: an envelope without one is
 /// rejected wholesale (adopting nothing). A blank file id never opens.
+/// The comparison envelope's fail-closed parse (the React
+/// `PageComparison`'s shape): the base/overlay page numbers + names,
+/// the alignment matrix's terms, the optional cited region.
+fn parse_pdf_comparison(json: &str) -> Result<PdfComparison, String> {
+    let value: Value =
+        serde_json::from_str(json).map_err(|err| format!("invalid comparison envelope: {err}"))?;
+    let number = |key: &str| -> Result<u64, String> {
+        value
+            .get(key)
+            .and_then(Value::as_u64)
+            .filter(|page| *page >= 1)
+            .ok_or_else(|| format!("comparison requires a 1-based {key}"))
+    };
+    let text = |key: &str| -> Result<String, String> {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("comparison requires {key}"))
+    };
+    let alignment = value
+        .get("alignment")
+        .ok_or("comparison requires alignment")?;
+    let term = |key: &str| -> f64 { alignment.get(key).and_then(Value::as_f64).unwrap_or(0.0) };
+    let region = value
+        .get("region")
+        .filter(|region| !region.is_null())
+        .and_then(|region| {
+            Some((
+                region.get("left").and_then(Value::as_f64)?,
+                region.get("top").and_then(Value::as_f64)?,
+                region.get("width").and_then(Value::as_f64)?,
+                region.get("height").and_then(Value::as_f64)?,
+            ))
+        });
+    Ok(PdfComparison {
+        base_page: number("basePageNumber")?,
+        base_name: text("baseName")?,
+        overlay_file_version_id: text("overlayFileVersionId")?,
+        overlay_page: number("overlayPageNumber")?,
+        overlay_name: text("overlayName")?,
+        a: term("a"),
+        b: term("b"),
+        c: term("c"),
+        d: term("d"),
+        tx: term("tx"),
+        ty: term("ty"),
+        region,
+        open_nonce: value.get("openNonce").and_then(Value::as_u64),
+        // The React palette's view starts on both sheets (OPENED_VIEW);
+        // the DISPLAYED mode computes from the overlay's status (the
+        // later sheet alone until ready).
+        mode: "both".to_string(),
+        status: "loading".to_string(),
+        raster: None,
+        collapsed: false,
+        area: "cited".to_string(),
+    })
+}
+
 fn parse_file_info(file_id: &str, json: &str) -> Result<ParsedFileInfo, String> {
     let file_id = file_id.trim().to_string();
     if file_id.is_empty() {

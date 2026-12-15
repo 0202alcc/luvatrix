@@ -2500,6 +2500,33 @@ def test_interactions_glue_pans_the_pdf_pane_by_drag():
     ), "a drag's release never double-dispatches as a tap"
 
 
+def test_data_bridge_fetches_the_comparison_overlay_page():
+    """PDF viewer second pass: the page comparison's overlay renders
+    through the same render route on the OVERLAY version (the React
+    comparison renders the overlay document through the viewer's own
+    worker) — the bridge observes the comparison's key (version, page,
+    openNonce), fetches its page, and binds the decoded raster; a failed
+    render reads the React error status (grep gate over the shipped
+    bridge; the comparison's state contracts live in the wasm state's
+    rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"function fetchComparisonPage\(", bridge
+    ), "the overlay's fetch lane exists"
+    assert re.search(
+        r"comparison\?\.overlayFileVersionId[\s\S]{0,500}?fetchComparisonPage\(",
+        bridge,
+    ), "the observer dials the overlay's fetch per comparison key"
+    assert re.search(
+        r"bind_comparison_raster\(", bridge
+    ), "the decoded raster binds to the comparison"
+    assert re.search(
+        r'set_pdf_comparison_status\("error"\)', bridge
+    ), "a failed overlay render reads the error status"
+
+
 def test_data_bridge_fetches_the_pdf_windows_as_the_reader_approaches():
     """PDF phase 3 (Lane A): React lazy-renders pages as the reader moves
     and re-renders at the zoom's sharpness. The bridge's shared
