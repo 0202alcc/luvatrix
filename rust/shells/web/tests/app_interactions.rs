@@ -15435,3 +15435,310 @@ fn the_zoom_edit_ride_escape_and_blur_like_the_page_field() {
         "the blur committed the changed draft"
     );
 }
+
+// ── Admin parity (LPM-15): the admin surface — the destinations entry, the
+// React-derived chrome (SurfaceSidebarHeader + the four nav groups), and the
+// Overview page's cards (banner, setup, usage limits, active users). Every
+// admin surface is React-derived (the compiled Figma snapshot carries no
+// admin frame — the call is documented per screen in the PR body).
+
+/// The admin Overview's server-rendered page data — the shape
+/// extractAdminOverviewPageData scans out of /admin's flight stream (the
+/// invoker lane's contract): the setup steps, the usage-limit metrics, the
+/// active-users chart block, the pending-requests banner count, and the
+/// nav gates.
+fn admin_overview_envelope() -> String {
+    r#"{
+      "steps": [
+        {"id": "connect-slack", "title": "Connect Slack", "description": "Link your workspace so Nomic can read channels.", "guideHref": "https://docs.nomic.ai/slack", "status": {"done": false, "summary": null, "proof": []}, "actions": [{"kind": "integration", "slug": "slack", "label": null, "href": null}]},
+        {"id": "invite-team", "title": "Invite your team", "description": "Bring your teammates into the organization.", "guideHref": "https://docs.nomic.ai/team", "status": {"done": true, "summary": "3 of 12 seats active", "proof": ["3 members joined"]}, "actions": []}
+      ],
+      "metrics": [
+        {"key": "seats", "label": "Seats", "used": 3, "total": 12, "percent": 25.0, "badge": {"label": "25% of seats", "variant": "default"}, "detail": "3 of 12 seats in use.", "showDollarSign": false, "showContactLink": false},
+        {"key": "ai_usage", "label": "AI usage", "used": 148, "total": 200, "percent": 74.0, "badge": null, "detail": "Credits consumed this cycle.", "showDollarSign": true, "showContactLink": true}
+      ],
+      "users": {
+        "data": [
+          {"date": "2026-11-16", "category": "all", "count": 4},
+          {"date": "2026-11-17", "category": "all", "count": 7},
+          {"date": "2026-11-18", "category": "all", "count": 5}
+        ],
+        "totals": {"period": 9, "last24h": 5, "last7d": 7, "last30d": 9},
+        "periodStart": "2026-11-16T00:00:00.000Z",
+        "periodEnd": "2026-12-15T00:00:00.000Z"
+      },
+      "count": 2,
+      "enabledGates": []
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_admin_destination_opens_the_admin_screen() {
+    let mut d = desktop();
+    let action = tap_menu_option(&mut d, "home-pill", "Admin");
+    assert_eq!(action, "menu-select:home-pill:Admin");
+    let s = state(&mut d);
+    assert_eq!(s["screen"], Value::String("admin".to_string()));
+    assert_eq!(s["admin"]["nav"], Value::String("overview".to_string()));
+    // React's Overview is the group's landing: it opens with no banner
+    // state and no expanded step until the page's own data lands.
+    assert_eq!(s["admin"]["bannerCount"], Value::Null);
+    assert_eq!(s["admin"]["bannerDismissed"], Value::Bool(false));
+}
+
+#[test]
+fn the_admin_screen_is_destinations_exclusive() {
+    let mut d = desktop();
+    // Entering admin leaves the tags screen open elsewhere (React
+    // navigates away from /tags when it lands on /admin).
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    assert_eq!(state(&mut d)["screen"], Value::String("tags".to_string()));
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    let s = state(&mut d);
+    assert_eq!(s["screen"], Value::String("admin".to_string()));
+    assert_eq!(s["tagsScreen"], Value::Bool(false));
+    // And the other direction: entering tags leaves the admin surface.
+    tap_menu_option(&mut d, "home-pill", "Tags");
+    let s = state(&mut d);
+    assert_eq!(s["screen"], Value::String("tags".to_string()));
+    assert_eq!(s["admin"]["nav"], Value::Null);
+}
+
+#[test]
+fn the_admin_screen_leaves_on_home_and_new_chat() {
+    let mut d = desktop();
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    assert_eq!(state(&mut d)["screen"], Value::String("admin".to_string()));
+    tap_menu_option(&mut d, "home-pill", "Home");
+    assert_eq!(state(&mut d)["screen"], Value::String("chat".to_string()));
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    tap_menu_option(&mut d, "hamburger", "New chat");
+    assert_eq!(state(&mut d)["screen"], Value::String("chat".to_string()));
+}
+
+#[test]
+fn the_admin_overview_paints_the_react_cards() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    d.apply_admin_overview_data_native(&admin_overview_envelope())
+        .expect("the overview adopts");
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let texts = node_texts(&nodes);
+    // The admin chrome: SurfaceSidebarHeader + the four groups' nav rows.
+    for expected in [
+        "Admin settings",
+        "Overview",
+        "Settings",
+        "Members",
+        "Requests",
+        "Integrations",
+        "MCPs",
+        "Implementation",
+        "Developer",
+        "Usage",
+        "Forecast",
+        "Analytics",
+        "Audit Logs",
+        "Billing",
+        "Budgets",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the admin chrome carries '{expected}'"
+        );
+    }
+    // The Overview page: the banner (count 2), the PageTitle, the setup
+    // card, the usage grid, and the active-users card.
+    for expected in [
+        "2 pending requests awaiting review",
+        "Members have requested access or spend-limit changes.",
+        "Review",
+        "Setup progress, seats and AI usage for your organization.",
+        "Organization setup",
+        "1 of 2",
+        "Connect Slack",
+        "Invite your team",
+        "Seats",
+        "3 of 12",
+        "3 of 12 seats in use.",
+        "25% of seats",
+        "AI usage",
+        "$148 / $200",
+        "Credits consumed this cycle.",
+        "Contact Nomic",
+        "Active users",
+        "9",
+        "Last 24h",
+        "Last 7d",
+        "Last 30d",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the admin overview carries '{expected}'"
+        );
+    }
+}
+
+#[test]
+fn the_admin_setup_step_expands_and_collapses() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    d.apply_admin_overview_data_native(&admin_overview_envelope())
+        .expect("the overview adopts");
+    // The first non-done step is selected by default (React's
+    // firstOpen): its panel paints the description + the action button
+    // + the Guide link; the done step stays collapsed.
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Link your workspace so Nomic can read channels."),
+        "the selected step's panel paints its description"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Set up Slack"),
+        "the integration action paints its Set up button"
+    );
+    assert!(texts.iter().any(|t| t == "Guide"));
+    // Tapping the selected step collapses it; tapping the done step
+    // expands it (its summary subtitle + its done proof line).
+    d.tap(640.0, 316.0); // the first step's row
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "Link your workspace so Nomic can read channels."),
+        "the collapsed step's panel yields"
+    );
+    d.tap(640.0, 316.0 + 30.0); // the second step's row
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "3 of 12 seats active"),
+        "the done step's panel paints its status summary"
+    );
+}
+
+#[test]
+fn the_admin_nav_rows_publish_intents() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    d.apply_admin_overview_data_native(&admin_overview_envelope())
+        .expect("the overview adopts");
+    // The Members row (the Manage group's first row): React navigates to
+    // /admin/members; the shell's unbuilt pages publish the nav intent
+    // and keep the surface (the projects row-tap precedent).
+    let action = d.tap(380.0, 214.0).last_action();
+    assert_eq!(action, "admin-nav-intent:members");
+    assert_eq!(state(&mut d)["screen"], Value::String("admin".to_string()));
+    // The Overview row navigates the built page (no intent; the surface
+    // stays the overview).
+    let action = d.tap(380.0, 148.0).last_action();
+    assert_eq!(action, "admin-nav:overview");
+}
+
+#[test]
+fn the_admin_banner_reviews_and_dismisses() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    d.apply_admin_overview_data_native(&admin_overview_envelope())
+        .expect("the overview adopts");
+    // Review navigates to the requests page (the intent, the unbuilt
+    // page's precedent).
+    let action = d.tap(1750.0, 66.0).last_action();
+    assert_eq!(action, "admin-nav-intent:action-requests");
+    // The X dismisses the banner for the session (React's local state).
+    d.tap(1820.0, 66.0);
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "2 pending requests awaiting review"),
+        "the dismissed banner yields"
+    );
+    assert_eq!(state(&mut d)["admin"]["bannerDismissed"], Value::Bool(true));
+}
+
+#[test]
+fn the_admin_outcomes_subitem_rides_the_gate() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    // No gates: the Outcomes sub-item hides (React's isVisible).
+    let nodes = composed(&mut d, &representative_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts.iter().any(|t| t == "Outcomes"),
+        "the ungated Outcomes sub-item hides"
+    );
+    // The gate resolves: the sub-item paints beside its siblings.
+    d.apply_admin_overview_data_native(
+        r#"{"steps": [], "metrics": [], "enabledGates": ["admin_outcomes_panel"]}"#,
+    )
+    .expect("the gates adopt");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "Outcomes"),
+        "the gated Outcomes sub-item paints"
+    );
+    // The Projects/Workflows/Parsing sub-items are ungated (they paint
+    // beside it).
+    for expected in ["Projects", "Workflows", "Parsing"] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "the analytics sub-item '{expected}' paints"
+        );
+    }
+}
+
+#[test]
+fn the_admin_welcome_and_composer_yield_while_open() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // At rest the welcome and the composer paint.
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("Welcome fellow, nice to see you")),
+        "the welcome paints at rest"
+    );
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains("Welcome fellow, nice to see you")),
+        "the welcome yields while the admin surface is open"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Ask Nomic anything..."),
+        "the composer card cluster yields while the admin surface is open"
+    );
+}
+
+#[test]
+fn the_usage_cards_render_the_unlimited_variant() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    // A total-less metric renders "N / Unlimited" (React's null-total
+    // branch) and its contact link keeps the trailing copy.
+    let mut envelope = admin_overview_envelope();
+    envelope = envelope.replace(
+        r#""used": 148, "total": 200, "percent": 74.0"#,
+        r#""used": 148, "total": null, "percent": null"#,
+    );
+    d.apply_admin_overview_data_native(&envelope)
+        .expect("the overview adopts");
+    let texts = node_texts(&composed(&mut d, &representative_desktop_base()));
+    assert!(
+        texts.iter().any(|t| t == "148 / Unlimited"),
+        "the null-total metric paints the unlimited variant"
+    );
+}
