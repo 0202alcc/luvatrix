@@ -5613,6 +5613,82 @@ impl AppInteractions {
             self.outcome(0)
         }
     }
+
+    /// Move the typeahead's keyboard highlight (React's combobox rules:
+    /// ArrowDown clamps at the last row, ArrowUp from the first clears).
+    /// Positive is down. Returns whether the highlight changed.
+    pub fn move_search_cursor(&mut self, delta: i64) -> bool {
+        if self.search_suggestions.is_empty() {
+            return false;
+        }
+        let count = self.search_suggestions.len() as i64;
+        let next = match self.search_cursor {
+            Some(current) if delta > 0 => (current as i64 + delta).min(count - 1) as usize,
+            Some(current) if delta < 0 => {
+                if current as i64 + delta < 0 {
+                    return self.search_cursor.take().is_some();
+                }
+                (current as i64 + delta) as usize
+            }
+            Some(current) => current,
+            None if delta > 0 => 0,
+            None => return false,
+        };
+        let changed = self.search_cursor != Some(next);
+        self.search_cursor = Some(next);
+        changed
+    }
+    /// Close the typeahead's dropdown without touching the query or the
+    /// cached suggestions (React's Escape: the dropdown closes while the
+    /// field keeps its focus and value).
+    pub fn dismiss_search_suggestions(&mut self) -> bool {
+        if !self.search_suggestions_open && self.search_cursor.is_none() {
+            return false;
+        }
+        self.search_suggestions_open = false;
+        self.search_cursor = None;
+        self.search_suggestions_request = None;
+        true
+    }
+    /// The blur path for the page's own captures (the glue's blur handler):
+    /// the bar's suggestions close while the query stays (React's rule),
+    /// the row rename abandons like the session rename does. A no-op when
+    /// neither capture is open.
+    pub fn cancel_search_capture(&mut self) -> TapOutcome {
+        let had = self.search_bar_open || self.search_rename.is_some();
+        self.search_bar_open = false;
+        self.search_suggestions_open = false;
+        self.search_cursor = None;
+        self.search_suggestions.clear();
+        self.search_suggestions_request = None;
+        if self.search_rename.take().is_some() {
+            self.last_action = "search-rename-cancel".to_string();
+        }
+        self.outcome(if had { 1 } else { 0 })
+    }
+
+    /// Pan the open pane horizontally (the glue's wheel deltaX lane —
+    /// the WebViewer pan over a zoomed document). A pane whose cards fit
+    /// (no overflow) never pans.
+    pub fn scroll_pdf_x(&mut self, dx: f64) -> TapOutcome {
+        if self.scroll_pdf_x_core(dx) {
+            self.last_action = "pdf-pan".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+    /// Scroll the open pane's page stack (the glue's wheel lane). A
+    /// closed or absent pane never scrolls; the offset clamps to the
+    /// stack's extent.
+    pub fn scroll_pdf(&mut self, dy: f64) -> TapOutcome {
+        if self.scroll_pdf_core(dy) {
+            self.last_action = "pdf-scroll".to_string();
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
 }
 impl AppInteractions {
     /// The portable core behind the wasm constructor (String errors, so
@@ -8468,30 +8544,6 @@ impl AppInteractions {
             true
         } else {
             false
-        }
-    }
-
-    /// Scroll the open pane's page stack (the glue's wheel lane). A
-    /// closed or absent pane never scrolls; the offset clamps to the
-    /// stack's extent.
-    pub fn scroll_pdf(&mut self, dy: f64) -> TapOutcome {
-        if self.scroll_pdf_core(dy) {
-            self.last_action = "pdf-scroll".to_string();
-            self.outcome(1)
-        } else {
-            self.outcome(0)
-        }
-    }
-
-    /// Pan the open pane horizontally (the glue's wheel deltaX lane —
-    /// the WebViewer pan over a zoomed document). A pane whose cards fit
-    /// (no overflow) never pans.
-    pub fn scroll_pdf_x(&mut self, dx: f64) -> TapOutcome {
-        if self.scroll_pdf_x_core(dx) {
-            self.last_action = "pdf-pan".to_string();
-            self.outcome(1)
-        } else {
-            self.outcome(0)
         }
     }
 
@@ -17353,36 +17405,6 @@ impl AppInteractions {
         true
     }
 
-    /// The blur path for the page's own captures (the glue's blur handler):
-    /// the bar's suggestions close while the query stays (React's rule),
-    /// the row rename abandons like the session rename does. A no-op when
-    /// neither capture is open.
-    pub fn cancel_search_capture(&mut self) -> TapOutcome {
-        let had = self.search_bar_open || self.search_rename.is_some();
-        self.search_bar_open = false;
-        self.search_suggestions_open = false;
-        self.search_cursor = None;
-        self.search_suggestions.clear();
-        self.search_suggestions_request = None;
-        if self.search_rename.take().is_some() {
-            self.last_action = "search-rename-cancel".to_string();
-        }
-        self.outcome(if had { 1 } else { 0 })
-    }
-
-    /// Close the typeahead's dropdown without touching the query or the
-    /// cached suggestions (React's Escape: the dropdown closes while the
-    /// field keeps its focus and value).
-    pub fn dismiss_search_suggestions(&mut self) -> bool {
-        if !self.search_suggestions_open && self.search_cursor.is_none() {
-            return false;
-        }
-        self.search_suggestions_open = false;
-        self.search_cursor = None;
-        self.search_suggestions_request = None;
-        true
-    }
-
     /// Close the typeahead's dropdown without touching the query or the
     /// cached suggestions (React's blur-on-click: the field blurs, the
     /// list refocus shows).
@@ -17391,31 +17413,6 @@ impl AppInteractions {
         self.search_suggestions_open = false;
         self.search_cursor = None;
         self.search_suggestions_request = None;
-    }
-
-    /// Move the typeahead's keyboard highlight (React's combobox rules:
-    /// ArrowDown clamps at the last row, ArrowUp from the first clears).
-    /// Positive is down. Returns whether the highlight changed.
-    pub fn move_search_cursor(&mut self, delta: i64) -> bool {
-        if self.search_suggestions.is_empty() {
-            return false;
-        }
-        let count = self.search_suggestions.len() as i64;
-        let next = match self.search_cursor {
-            Some(current) if delta > 0 => (current as i64 + delta).min(count - 1) as usize,
-            Some(current) if delta < 0 => {
-                if current as i64 + delta < 0 {
-                    return self.search_cursor.take().is_some();
-                }
-                (current as i64 + delta) as usize
-            }
-            Some(current) => current,
-            None if delta > 0 => 0,
-            None => return false,
-        };
-        let changed = self.search_cursor != Some(next);
-        self.search_cursor = Some(next);
-        changed
     }
 
     /// The scope's slug resolved against the adopted set (React's

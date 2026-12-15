@@ -2609,10 +2609,18 @@ def test_bridge_dials_live_in_the_wasm_bindgen_impl():
     src = (
         ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
     ).read_text(encoding="utf-8")
-    bridge = (
-        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
-    ).read_text(encoding="utf-8")
-    dialed = sorted(set(re.findall(r"interactions\.(\w+)\(", bridge)))
+    # The dials live in BOTH shipped JS files: the data bridge's lanes
+    # and the interaction glue's keyboard/blur/Escape routing. The
+    # glue's search dials (move_search_cursor, dismiss_search_suggestions,
+    # cancel_search_capture) were the seam gate's second catch — the
+    # bridge-only scan missed them.
+    dialed = set()
+    for js in (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js",
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js",
+    ):
+        dialed.update(re.findall(r"interactions\.(\w+)\(", js.read_text(encoding="utf-8")))
+    dialed = sorted(dialed)
     assert dialed, "the bridge dials the interactions surface"
 
     def skip_atom(src: str, i: int, n: int) -> int | None:
