@@ -145,6 +145,8 @@ export function attachAppInteractions(env) {
       } else if (state.focus === "search-dialog") {
         // Round 17: the search dialog's input takes the keyboard
         // (React's autoFocus).
+        input.focus({ preventScroll: true });
+        input.value = state.searchDialog?.query || "";
       } else if (state.focus === "pdf-edit") {
         // PDF phase 3 (Lane A): the pdf fields' edit context (the house
         // input pattern) takes the keyboard, seeded from the published
@@ -152,8 +154,14 @@ export function attachAppInteractions(env) {
         input.focus({ preventScroll: true });
         input.value = state.pdfEdit?.draft || "";
         input.select();
+      } else if (state.focus === "parse-edit") {
+        // Parse parity: the parse form's edit context (the word limit +
+        // the YAML editor) takes the keyboard the same way — seeded from
+        // the published draft and SELECTED (typing replaces; the React
+        // controlled input's onFocus swap).
         input.focus({ preventScroll: true });
-        input.value = state.searchDialog?.query || "";
+        input.value = state.parse?.editDraft || "";
+        input.select();
       } else if (state.searchPage?.barOpen) {
         // Global-search parity: the results page's header bar binds the
         // live query (React's controlled input).
@@ -365,6 +373,8 @@ export function attachAppInteractions(env) {
       event.preventDefault();
       const before = globalThis[STATE_KEY];
       const wasPdfEdit = before?.focus === "pdf-edit";
+      const parseEdit =
+        before?.focus === "parse-edit" ? before?.parse?.editField : null;
       const outcome = interactions.submit();
       publish();
       if (outcome.executed() > 0) {
@@ -372,6 +382,17 @@ export function attachAppInteractions(env) {
           // The React inputs' Enter: the commit ends the edit — the
           // field blurs (the blur path finds no edit and no-ops).
           input.blur();
+        } else if (parseEdit != null) {
+          // The parse form's fields: the word limit's Enter ends the
+          // edit (blur); the YAML editor's Enter was a NEWLINE (the
+          // wasm state appended it) — the input re-seeds from the
+          // published draft and keeps editing (React's textarea).
+          const state = globalThis[STATE_KEY];
+          if (parseEdit === "yaml") {
+            input.value = state?.parse?.editDraft || "";
+          } else {
+            input.blur();
+          }
         } else {
           input.value = "";
         }
@@ -393,7 +414,9 @@ export function attachAppInteractions(env) {
       const outcome =
         state?.focus === "pdf-edit"
           ? interactions.cancel_pdf_edit()
-          : interactions.cancel_rename();
+          : state?.focus === "parse-edit"
+            ? interactions.close_parse_edit()
+            : interactions.cancel_rename();
       publish();
       if (outcome.executed() > 0) {
         input.blur();
@@ -406,9 +429,13 @@ export function attachAppInteractions(env) {
     // blur path keeps the composer semantics for the composer itself).
     // The house input pattern: blurring a pdf edit COMMITS it (the
     // React useDraftInput contract — blur commits a changed draft).
+    // The parse form's fields: the value already applied live — the
+    // blur just ends the edit context.
     const state = globalThis[STATE_KEY];
     if (state?.focus === "pdf-edit") {
       interactions.commit_pdf_edit();
+    } else if (state?.focus === "parse-edit") {
+      interactions.close_parse_edit();
     } else {
       interactions.cancel_search_capture();
       interactions.cancel_rename();
