@@ -1999,6 +1999,98 @@ impl AppInteractions {
         self.apply_drive_search_results_core(&results_json, now_ms)
             .map_err(|err| JsValue::from_str(&err))
     }
+    /// Begin the drive uploads (the bridge's input change): the carried
+    /// names publish at 0.
+    pub fn begin_drive_uploads(&mut self, names_json: String) -> Result<u32, JsValue> {
+        self.begin_drive_uploads_core(&names_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Set one uploading file's percent (the bridge's part-PUT progress
+    /// events).
+    pub fn set_drive_upload_progress(&mut self, name: String, percent: u32) -> bool {
+        let percent = percent.clamp(0, 100);
+        let changed = self
+            .drive_uploads
+            .iter_mut()
+            .find(|upload| upload.name == name)
+            .is_some_and(|upload| {
+                if upload.percent == percent {
+                    false
+                } else {
+                    upload.percent = percent;
+                    true
+                }
+            });
+        changed
+    }
+
+    /// End the drive uploads (the last completion): the card leaves.
+    pub fn end_drive_uploads(&mut self) -> bool {
+        let had = !self.drive_uploads.is_empty();
+        self.drive_uploads.clear();
+        had
+    }
+
+    /// Move the invite typeahead's keyboard highlight (the glue forwards
+    /// the arrows while the capture owns the input). Positive is down;
+    /// the position clamps at the ends.
+    pub fn move_invite_cursor(&mut self, delta: i64) -> bool {
+        let Some(panel) = self.share_panel.as_mut() else {
+            return false;
+        };
+        if panel.suggestions.is_empty() {
+            return false;
+        }
+        let count = panel.suggestions.len() as i64;
+        let next = match panel.invite_cursor {
+            Some(current) => (current as i64 + delta).clamp(0, count - 1) as usize,
+            None if delta > 0 => 0,
+            None => (count - 1) as usize,
+        };
+        let changed = panel.invite_cursor != Some(next);
+        panel.invite_cursor = Some(next);
+        changed
+    }
+
+    /// Adopt the invite typeahead's matches (the bridge's
+    /// `searchOrganizationPeople()` output). Returns the number of
+    /// matches adopted; a malformed envelope adopts nothing and errors.
+    pub fn apply_invite_suggestions(&mut self, people_json: String) -> Result<u32, JsValue> {
+        self.apply_invite_suggestions_core(&people_json)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// The modifier-aware tap, for the native test surface.
+    pub fn tap_with_modifiers_native(
+        &mut self,
+        x: f64,
+        y: f64,
+        ctrl: bool,
+        shift: bool,
+    ) -> TapOutcome {
+        self.tap_with_modifiers(x, y, ctrl, shift)
+    }
+
+    /// The search-results parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_drive_search_results_native(
+        &mut self,
+        results_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_drive_search_results_core(results_json, now_ms)
+    }
+
+    /// The search cursor mover, for the native test surface.
+    pub fn move_drive_search_cursor_native(&mut self, delta: i64) -> bool {
+        self.move_drive_search_cursor(delta)
+    }
+
+    /// Cancel the drive search capture, for the native test surface.
+    pub fn cancel_drive_search_native(&mut self) -> TapOutcome {
+        self.cancel_drive_search()
+    }
 
     /// Move the search suggestions' keyboard highlight (the glue forwards
     /// the arrows while the capture owns the input). Positive is down;
@@ -2620,99 +2712,6 @@ impl AppInteractions {
     /// tests.
     pub fn request_pdf_native(&mut self, file_id: &str) -> Result<u32, String> {
         self.request_pdf_core(file_id)
-    }
-
-    /// Begin the drive uploads (the bridge's input change): the carried
-    /// names publish at 0.
-    pub fn begin_drive_uploads(&mut self, names_json: String) -> Result<u32, JsValue> {
-        self.begin_drive_uploads_core(&names_json)
-            .map_err(|err| JsValue::from_str(&err))
-    }
-
-    /// Set one uploading file's percent (the bridge's part-PUT progress
-    /// events).
-    pub fn set_drive_upload_progress(&mut self, name: String, percent: u32) -> bool {
-        let percent = percent.clamp(0, 100);
-        let changed = self
-            .drive_uploads
-            .iter_mut()
-            .find(|upload| upload.name == name)
-            .is_some_and(|upload| {
-                if upload.percent == percent {
-                    false
-                } else {
-                    upload.percent = percent;
-                    true
-                }
-            });
-        changed
-    }
-
-    /// End the drive uploads (the last completion): the card leaves.
-    pub fn end_drive_uploads(&mut self) -> bool {
-        let had = !self.drive_uploads.is_empty();
-        self.drive_uploads.clear();
-        had
-    }
-
-    /// Move the invite typeahead's keyboard highlight (the glue forwards
-    /// the arrows while the capture owns the input). Positive is down;
-    /// the position clamps at the ends.
-    pub fn move_invite_cursor(&mut self, delta: i64) -> bool {
-        let Some(panel) = self.share_panel.as_mut() else {
-            return false;
-        };
-        if panel.suggestions.is_empty() {
-            return false;
-        }
-        let count = panel.suggestions.len() as i64;
-        let next = match panel.invite_cursor {
-            Some(current) => (current as i64 + delta).clamp(0, count - 1) as usize,
-            None if delta > 0 => 0,
-            None => (count - 1) as usize,
-        };
-        let changed = panel.invite_cursor != Some(next);
-        panel.invite_cursor = Some(next);
-        changed
-    }
-
-    /// Adopt the invite typeahead's matches (the bridge's
-    /// `searchOrganizationPeople()` output). Returns the number of
-    /// matches adopted; a malformed envelope adopts nothing and errors.
-    pub fn apply_invite_suggestions(&mut self, people_json: String) -> Result<u32, JsValue> {
-        self.apply_invite_suggestions_core(&people_json)
-            .map_err(|err| JsValue::from_str(&err))
-    }
-
-    /// The modifier-aware tap, for the native test surface.
-    pub fn tap_with_modifiers_native(
-        &mut self,
-        x: f64,
-        y: f64,
-        ctrl: bool,
-        shift: bool,
-    ) -> TapOutcome {
-        self.tap_with_modifiers(x, y, ctrl, shift)
-    }
-
-    /// The search-results parse with plain error text, for the native
-    /// error-path tests.
-    pub fn apply_drive_search_results_native(
-        &mut self,
-        results_json: &str,
-        now_ms: f64,
-    ) -> Result<u32, String> {
-        self.apply_drive_search_results_core(results_json, now_ms)
-    }
-
-    /// The search cursor mover, for the native test surface.
-    pub fn move_drive_search_cursor_native(&mut self, delta: i64) -> bool {
-        self.move_drive_search_cursor(delta)
-    }
-
-    /// Cancel the drive search capture, for the native test surface.
-    pub fn cancel_drive_search_native(&mut self) -> TapOutcome {
-        self.cancel_drive_search()
     }
 
     /// The uploads-begin with plain error text, for the native test
