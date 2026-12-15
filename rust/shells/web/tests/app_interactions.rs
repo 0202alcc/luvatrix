@@ -15484,8 +15484,14 @@ fn drag_begin_captures_the_source_under_the_point() {
     assert_eq!(s["drag"]["y"], 448.0);
     assert!(s["drag"]["overId"].is_null(), "no zone under the press yet");
 
+    // The prior drag's pointer sits inside slot-b: the end drops there.
+    assert_eq!(
+        d.drag_end(500.0, 448.0),
+        1,
+        "the prior drag drops on the zone"
+    );
+    assert_eq!(state(&mut d)["lastAction"], "drop:row-2:slot-b");
     // A press on no source captures nothing.
-    assert_eq!(d.drag_end(500.0, 448.0), 0, "the prior drag ends");
     assert_eq!(d.drag_begin(100.0, 100.0), 0);
     assert!(state(&mut d)["drag"].is_null(), "no drag session opens");
 }
@@ -15495,8 +15501,7 @@ fn drag_move_tracks_the_pointer_and_reports_the_zone() {
     let mut d = desktop();
     register_test_font(&mut d);
     d.set_drag_sources(
-        r#"[{"id": "row-1", "x": 300, "y": 400, "width": 700, "height": 32}]"#
-            .to_string(),
+        r#"[{"id": "row-1", "x": 300, "y": 400, "width": 700, "height": 32}]"#.to_string(),
     );
     d.set_drop_zones(
         r#"[{"id": "slot-a", "x": 300, "y": 400, "width": 700, "height": 32},
@@ -15521,12 +15526,10 @@ fn drag_end_drops_on_the_zone_and_cancels_nowhere() {
     let mut d = desktop();
     register_test_font(&mut d);
     d.set_drag_sources(
-        r#"[{"id": "row-1", "x": 300, "y": 400, "width": 700, "height": 32}]"#
-            .to_string(),
+        r#"[{"id": "row-1", "x": 300, "y": 400, "width": 700, "height": 32}]"#.to_string(),
     );
     d.set_drop_zones(
-        r#"[{"id": "slot-b", "x": 300, "y": 432, "width": 700, "height": 32}]"#
-            .to_string(),
+        r#"[{"id": "slot-b", "x": 300, "y": 432, "width": 700, "height": 32}]"#.to_string(),
     );
 
     assert_eq!(d.drag_begin(500.0, 416.0), 1);
@@ -15557,12 +15560,15 @@ fn drag_adoption_fails_closed_and_survives_garbage() {
     // A prior list survives a garbage re-adopt.
     assert_eq!(
         d.set_drag_sources(
-            r#"[{"id": "row-1", "x": 300, "y": 400, "width": 700, "height": 32}]"#
-                .to_string()
+            r#"[{"id": "row-1", "x": 300, "y": 400, "width": 700, "height": 32}]"#.to_string()
         ),
         1
     );
     assert_eq!(d.set_drag_sources("still not json".to_string()), 0);
-    assert_eq!(d.drag_begin(500.0, 416.0), 1, "the adopted source still drags");
+    assert_eq!(
+        d.drag_begin(500.0, 416.0),
+        1,
+        "the adopted source still drags"
+    );
     assert_eq!(d.drag_end(500.0, 416.0), 0);
 }

@@ -590,6 +590,7 @@ impl SharePanel {
         let Some((target, _, _)) = &self.row_menu else {
             return Vec::new();
         };
+
         if target == "org" {
             if self.pending_org.is_some() {
                 return vec!["Cancel".to_string(), "Continue".to_string()];
@@ -752,6 +753,35 @@ enum DeleteDialogAction {
     Cancel,
     Continue,
 }
+/// Round 23: one draggable source and one drop zone, registered in
+/// frame coordinates by the surface that owns them (the queue panel's
+/// rows are the first consumer; this PR ships the model and nothing on
+/// top).
+#[derive(Clone, PartialEq)]
+struct DragRegion {
+    id: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+/// Round 23: the active drag session — the captured source, the
+/// pointer's last position, and the zone currently under it.
+#[derive(Clone)]
+struct DragSession {
+    source_id: String,
+    x: f64,
+    y: f64,
+    over_id: Option<String>,
+}
+
+impl DragRegion {
+    fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x && x <= self.x + self.width && y >= self.y && y <= self.y + self.height
+    }
+}
+
 /// Round 17: the chat search dialog's state — React's SearchChatsDialog:
 /// the typed query, the adopted results (searchSessionsAction), and the
 /// loading flag the glue reports while a search is in flight.
@@ -1119,6 +1149,11 @@ pub struct AppInteractions {
     /// Round 17: the chat search surface — React's SearchChatsDialog (a
     /// centered command palette; the sidebar's search button opens it).
     search_dialog: Option<SearchDialog>,
+    /// Round 23: the drag-gestures model — the registered sources and
+    /// drop zones, and the active drag session.
+    drag_sources: Vec<DragRegion>,
+    drop_zones: Vec<DragRegion>,
+    drag: Option<DragSession>,
     /// Round 18: the search clock — now and the viewer's LOCAL midnight
     /// (the glue feeds both; React groups days in the viewer's zone).
     search_now_ms: f64,
@@ -3868,6 +3903,15 @@ impl AppInteractions {
             "menu": self.menu.map(|i| self.spec.controls[i].id),
             "menuOptions": self.menu_options_json(),
             "selection": selection,
+            "drag": match &self.drag {
+                Some(drag) => json!({
+                    "sourceId": drag.source_id,
+                    "x": drag.x,
+                    "y": drag.y,
+                    "overId": drag.over_id,
+                }),
+                None => Value::Null,
+            },
             "searchDialog": search_dialog_json,
             "collapsed": self.collapsed,
             "chip": self.chip_label,
@@ -5790,6 +5834,9 @@ impl AppInteractions {
             menu: None,
             selection: Vec::new(),
             search_dialog: None,
+            drag_sources: Vec::new(),
+            drop_zones: Vec::new(),
+            drag: None,
             search_now_ms: f64::NAN,
             search_midnight_ms: 0.0,
             collapsed: false,
@@ -6719,6 +6766,103 @@ impl AppInteractions {
 
     /// The adopted results' painted rows (inside the dialog, below New
     /// chat; the group labels take their own bands between them).
+    // ── Round 23: the drag-gestures model — the registered sources and
+    // drop zones, and the press/move/release state machine. The surface
+    // that owns the regions publishes them (frame coordinates); the
+    // pointer PR ships the model and nothing on top.
+
+    /// Adopt the draggable sources (`[{id, x, y, width, height}]`, frame
+    /// coordinates). Returns the adopted count; fail-closed: garbage
+    /// adopts nothing and leaves the prior list intact.
+    pub fn set_drag_sources(&mut self, sources_json: String) -> u32 {
+        let Some(regions) = Self::parse_drag_regions(&sources_json) else {
+            return 0;
+        };
+        let count = regions.len() as u32;
+        self.drag_sources = regions;
+        count
+    }
+
+    /// Adopt the drop zones (the same shape). Returns the adopted
+    /// count; fail-closed like the sources.
+    pub fn set_drop_zones(&mut self, zones_json: String) -> u32 {
+        let Some(regions) = Self::parse_drag_regions(&zones_json) else {
+            return 0;
+        };
+        let count = regions.len() as u32;
+        self.drop_zones = regions;
+        count
+    }
+
+    fn parse_drag_regions(json: &str) -> Option<Vec<DragRegion>> {
+        let value = serde_json::from_str::<Value>(json).ok()?;
+        let items = value.as_array()?;
+        let regions = items
+            .iter()
+            .filter_map(|item| {
+                let id = item.get("id")?.as_str()?.trim().to_string();
+                if id.is_empty() {
+                    return None;
+                }
+                Some(DragRegion {
+                    id,
+                    x: item.get("x").and_then(Value::as_f64)?,
+                    y: item.get("y").and_then(Value::as_f64)?,
+                    width: item.get("width").and_then(Value::as_f64)?,
+                    height: item.get("height").and_then(Value::as_f64)?,
+                })
+            })
+            .collect();
+        Some(regions)
+    }
+
+    /// Pointer down: capture the source under the point (0 when none).
+    pub fn drag_begin(&mut self, x: f64, y: f64) -> u32 {
+        if self.drag.is_some() {
+            return 0;
+        }
+        let Some(source) = self.drag_sources.iter().find(|r| r.contains(x, y)) else {
+            return 0;
+        };
+        self.drag = Some(DragSession {
+            source_id: source.id.clone(),
+            x,
+            y,
+            over_id: None,
+        });
+        1
+    }
+
+    /// Pointer move: track the pointer; report the drop zone under it.
+    /// Returns 1 while over a zone, 0 otherwise (the hover clears).
+    pub fn drag_move(&mut self, x: f64, y: f64) -> u32 {
+        let Some(drag) = self.drag.as_mut() else {
+            return 0;
+        };
+        drag.x = x;
+        drag.y = y;
+        drag.over_id = self
+            .drop_zones
+            .iter()
+            .find(|zone| zone.contains(x, y))
+            .map(|zone| zone.id.clone());
+        u32::from(drag.over_id.is_some())
+    }
+
+    /// Pointer up: drop onto the zone under the point — the
+    /// `drop:{source}:{target}` intent — and close the session; a
+    /// release nowhere cancels silently (0, no intent).
+    pub fn drag_end(&mut self, x: f64, y: f64) -> u32 {
+        let Some(drag) = self.drag.take() else {
+            return 0;
+        };
+        let Some(zone) = self.drop_zones.iter().find(|zone| zone.contains(x, y)) else {
+            return 0;
+        };
+        self.last_action = format!("drop:{}:{}", drag.source_id, zone.id);
+        1
+    }
+
     fn search_result_rects(&self) -> Vec<(f64, f64, f64, f64)> {
         let Some(dialog) = &self.search_dialog else {
             return Vec::new();
