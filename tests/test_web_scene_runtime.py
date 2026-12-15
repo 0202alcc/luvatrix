@@ -2905,86 +2905,6 @@ def test_shipped_shell_js_modules_parse_as_es_modules():
             f"goal): {completed.stderr.strip()[:400]}"
         )
 
-def _wasm_glue_exports() -> list[str]:
-    """The generated wasm-bindgen glue's exported method names the data
-    bridge dials — the seam between the two surfaces."""
-    return [
-        "open_search_screen",
-        "open_search_screen_scoped",
-        "apply_search_page",
-        "apply_search_page_native",
-        "apply_search_suggestions",
-        "apply_search_suggestions_native",
-        "apply_search_integrations",
-        "apply_search_integrations_native",
-        "apply_search_status_envelope",
-        "apply_search_status_envelope_native",
-        "apply_palette_results",
-        "apply_palette_results_native",
-        "palette_fetch_failed",
-        "search_fetch_failed",
-        "refresh_search",
-        "toggle_file_palette",
-        "toggle_search_filter",
-        "toggle_search_bar_filter",
-        "clear_search_filters",
-        "toggle_search_select_all",
-        "execute_search_menu_option",
-        "execute_search_scope_option",
-        "move_search_cursor",
-        "move_search_cursor_native",
-        "move_search_selection",
-        "dismiss_search_suggestions",
-        "cancel_search_capture",
-        "remove_search_selection_ids",
-        "leave_search_screen",
-        "open_search_screen_scoped",
-    ]
-
-
-@pytest.mark.skipif(not _node_available(), reason="node not installed")
-def test_search_bridge_dials_are_wasm_exports():
-    """Every method the data bridge dials must be an exported wasm-bindgen
-    method — the seam the #449 merge wounded: adoption methods born in
-    plain impl blocks never reached the generated glue, so the bridge's
-    search adoption threw (swallowed by its catch) and results never
-    adopted, with every other gate green. The gate builds the bundle,
-    runs wasm-bindgen, and greps the generated glue for each export."""
-    import subprocess
-
-    rust_dir = ROOT / "rust"
-    built = rust_dir / "target" / "wasm32-unknown-unknown" / "release" / "luvatrix_web.wasm"
-    if not built.is_file():
-        subprocess.run(
-            [
-                "cargo", "build", "-p", "luvatrix-web",
-                "--target", "wasm32-unknown-unknown",
-                "--features", "webgl", "--release",
-            ],
-            cwd=rust_dir,
-            env={**os.environ, "RUSTUP_TOOLCHAIN": "1.95"},
-            check=True,
-            timeout=600,
-        )
-    glue_path = rust_dir / "target" / "wasm-bundle" / "luvatrix_web.js"
-    if not glue_path.is_file():
-        subprocess.run(
-            [
-                "wasm-bindgen", "--target", "web",
-                "--out-dir", "target/wasm-bundle",
-                "target/wasm32-unknown-unknown/release/luvatrix_web.wasm",
-            ],
-            cwd=rust_dir,
-            check=True,
-            timeout=300,
-        )
-    glue = glue_path.read_text(encoding="utf-8")
-    missing = [name for name in _wasm_glue_exports() if name not in glue]
-    assert not missing, (
-        "wasm-bindgen exports missing from the generated glue (the bridge's "
-        f"dials would throw): {missing}"
-    )
-
 
 
 
@@ -3138,6 +3058,160 @@ def test_parse_bridge_dials_live_in_the_wasm_bindgen_impl():
         "the parse lanes dial methods the generated glue never exports "
         f"(they sit outside the #[wasm_bindgen] impl): {missing}"
     )
+
+
+# ── Workflows parity, slice 5a: the Nomic gallery's data lane ────────────────
+# The gallery's rows are the /workflows page's second server-rendered flight
+# prop (nomicWorkflows — the seeded Nomic templates, the same
+# WorkflowClientInfo row shape the browse list normalizes). The scan already
+# decodes the page; the lane adds the second prop's extraction, the invoker
+# action, and the bridge's fetch lane.
+
+
+def test_data_bridge_carries_the_nomic_gallery_lane():
+    """Workflows parity: the data bridge exposes the Nomic gallery's data
+    lane — extractNomicWorkflows decodes the /workflows page's
+    nomicWorkflows flight prop (the seeded templates, the same row shape
+    the browse list carries), getNomicWorkflows is the invoker action,
+    and the bridge's fetchNomicWorkflows lane calls it and feeds the wasm
+    state's apply_nomic_workflows_page_data when the shell's gallery tab
+    opens. Soft-degrading when the invoker is absent (grep gate over the
+    shipped source; the behavioral contracts live in the bridge's own
+    wire tests and the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    # The extraction itself (extractNomicWorkflows) lives in the invoker on
+    # dev-alec — the shipped bridge only dials the action and feeds the
+    # wasm state, so the bridge-side asserts cover the call shape.
+    assert (
+        "getNomicWorkflows" in bridge
+    ), "the invoker action dials the same /workflows scan"
+    assert (
+        "export async function fetchNomicWorkflows" in bridge
+    ), "the lane is exported"
+    assert (
+        "apply_nomic_workflows_page_data" in bridge
+    ), "scanned gallery rows feed the wasm state's lane"
+    assert re.search(
+        r"actions\?\.getNomicWorkflows[\s\S]{0,160}?actions\.getNomicWorkflows\(\)",
+        bridge,
+    ), "the lane guards the optional actions, then dials the scan"
+
+
+def test_data_bridge_carries_the_gallery_image_lane():
+    """Workflows parity, slice 5b: the gallery's card images ride the boot's
+    asset seam — the bridge carries the static catalog's same-origin paths
+    (the id→url map with React's own default), the lane takes the
+    insertImageAsset param, fetches each card's image and registers the
+    bytes so the paint's image nodes resolve, and the wireCoreUse observer
+    fires the lane on the Nomic tab's activation (and resets the watch on
+    leaving) — grep gate over the shipped source; the fetch/decode
+    behavior itself rides the boot's seam tests."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert "NOMIC_IMAGE_BY_ID" in bridge, "the catalog's id→url map ships"
+    assert (
+        "DEFAULT_NOMIC_IMAGE" in bridge
+    ), "React's default image is the fallback"
+    assert re.search(
+        r"fetchNomicWorkflows\(\s*\n?\s*interactions,\s*\n?\s*presentComposed,\s*\n?\s*insertImageAsset,?\s*\)?",
+        bridge,
+    ), "the lane takes the boot's asset seam"
+    assert re.search(
+        r"await insertImageAsset\(bytes, `nomic-\$\{row\.id\}`\)",
+        bridge,
+    ), "the fetched bytes register under the card's image id"
+    assert re.search(
+        r"seen\.workflowsGalleryTab = \"nomic\";",
+        bridge,
+    ), "the observer watches the Nomic tab's activation"
+    assert re.search(
+        r"fetchNomicWorkflows\(interactions, presentComposed, insertImageAsset\)",
+        bridge,
+    ), "the observer dials the lane with the asset seam"
+
+def _wasm_glue_exports() -> list[str]:
+    """The generated wasm-bindgen glue's exported method names the data
+    bridge dials — the seam between the two surfaces."""
+    return [
+        "open_search_screen",
+        "open_search_screen_scoped",
+        "apply_search_page",
+        "apply_search_page_native",
+        "apply_search_suggestions",
+        "apply_search_suggestions_native",
+        "apply_search_integrations",
+        "apply_search_integrations_native",
+        "apply_search_status_envelope",
+        "apply_search_status_envelope_native",
+        "apply_palette_results",
+        "apply_palette_results_native",
+        "palette_fetch_failed",
+        "search_fetch_failed",
+        "refresh_search",
+        "toggle_file_palette",
+        "toggle_search_filter",
+        "toggle_search_bar_filter",
+        "clear_search_filters",
+        "toggle_search_select_all",
+        "execute_search_menu_option",
+        "execute_search_scope_option",
+        "move_search_cursor",
+        "move_search_cursor_native",
+        "move_search_selection",
+        "dismiss_search_suggestions",
+        "cancel_search_capture",
+        "remove_search_selection_ids",
+        "leave_search_screen",
+        "open_search_screen_scoped",
+    ]
+
+
+@pytest.mark.skipif(not _node_available(), reason="node not installed")
+def test_search_bridge_dials_are_wasm_exports():
+    """Every method the data bridge dials must be an exported wasm-bindgen
+    method — the seam the #449 merge wounded: adoption methods born in
+    plain impl blocks never reached the generated glue, so the bridge's
+    search adoption threw (swallowed by its catch) and results never
+    adopted, with every other gate green. The gate builds the bundle,
+    runs wasm-bindgen, and greps the generated glue for each export."""
+    import subprocess
+
+    rust_dir = ROOT / "rust"
+    built = rust_dir / "target" / "wasm32-unknown-unknown" / "release" / "luvatrix_web.wasm"
+    if not built.is_file():
+        subprocess.run(
+            [
+                "cargo", "build", "-p", "luvatrix-web",
+                "--target", "wasm32-unknown-unknown",
+                "--features", "webgl", "--release",
+            ],
+            cwd=rust_dir,
+            env={**os.environ, "RUSTUP_TOOLCHAIN": "1.95"},
+            check=True,
+            timeout=600,
+        )
+    glue_path = rust_dir / "target" / "wasm-bundle" / "luvatrix_web.js"
+    if not glue_path.is_file():
+        subprocess.run(
+            [
+                "wasm-bindgen", "--target", "web",
+                "--out-dir", "target/wasm-bundle",
+                "target/wasm32-unknown-unknown/release/luvatrix_web.wasm",
+            ],
+            cwd=rust_dir,
+            check=True,
+            timeout=300,
+        )
+    glue = glue_path.read_text(encoding="utf-8")
+    missing = [name for name in _wasm_glue_exports() if name not in glue]
+    assert not missing, (
+        "wasm-bindgen exports missing from the generated glue (the bridge's "
+        f"dials would throw): {missing}"
+    )
+
 
 
 def test_data_bridge_carries_the_cad_drawing_lane():
