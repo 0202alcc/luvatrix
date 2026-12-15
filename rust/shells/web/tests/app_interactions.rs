@@ -15633,3 +15633,35 @@ fn the_fullscreen_affordance_publishes_its_intent() {
     d.set_pdf_fullscreen(false);
     assert_eq!(state(&mut d)["pdf"]["fullscreen"], false);
 }
+
+// ── PDF viewer second pass: the download (the React header action) ──────────
+// React's viewer offers the original-file download (the header's download
+// button → /api/download?fileVersionId=…&format=pdf). The shell's
+// affordance is a labeled outline control (the icon gap: React's download
+// icon → the interim label), publishing the intent with the OPEN
+// document's version id; the glue drives the browser download.
+
+#[test]
+fn the_download_affordance_publishes_the_open_document_s_version() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let button = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Download")
+        .expect("the download affordance paints")
+        .clone();
+    let cx = button["x"].as_f64().unwrap() + button["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = button["y"].as_f64().unwrap() + button["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the download tap executes");
+    assert_eq!(outcome.last_action(), "pdf-download");
+    assert_eq!(
+        state(&mut d)["selection"]["pdf-download"],
+        "fv-1",
+        "the intent carries the open document's version id"
+    );
+}

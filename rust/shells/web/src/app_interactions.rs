@@ -1096,6 +1096,7 @@ struct PdfLayout {
     thumbs_rail: (f64, f64, f64, f64),
     thumbs_divider: (f64, f64, f64, f64),
     fullscreen: (f64, f64, f64, f64),
+    download: (f64, f64, f64, f64),
 }
 
 /// One stacked page card in frame coordinates: (page, x, y, width,
@@ -2176,6 +2177,20 @@ impl AppInteractions {
                             }
                             return self.outcome(0);
                         }
+                    }
+                    if hits(layout.download) {
+                        // The intent carries the OPEN document's version
+                        // id; the glue drives the browser download (the
+                        // React /api/download lane).
+                        let version_id = self
+                            .pdf
+                            .as_ref()
+                            .expect("layout implies the document")
+                            .file_version_id
+                            .clone();
+                        self.set_selection("pdf-download".to_string(), Value::from(version_id));
+                        self.last_action = "pdf-download".to_string();
+                        return self.outcome(1);
                     }
                     if hits(layout.fullscreen) {
                         // The intent is the glue's to execute (the
@@ -8004,27 +8019,32 @@ impl AppInteractions {
             panel_h - PDF_HEADER_H,
         );
         let divider = (panel_x + rail_w - 1.0, rail.1, 2.0, rail.3);
-        let fullscreen = (
-            panel_x + panel_w
-                - PDF_LINK_W
-                - PDF_HEADER_INSET
-                - PDF_ACTION_GAP
-                - PDF_THUMBS_TOGGLE_SIZE,
-            panel_y + (PDF_HEADER_H - PDF_THUMBS_TOGGLE_SIZE) / 2.0,
-            PDF_THUMBS_TOGGLE_SIZE,
-            PDF_THUMBS_TOGGLE_SIZE,
+        // The actions row, right to left: Close (the tab strip's X,
+        // mapped into the header's corner), the full-viewer link, the
+        // Download outline button, and the fullscreen icon control.
+        let close = (
+            panel_x + panel_w - PDF_CLOSE_W - PDF_HEADER_INSET,
+            panel_y + (PDF_HEADER_H - PDF_BUTTON_H) / 2.0,
+            PDF_CLOSE_W,
+            PDF_BUTTON_H,
         );
         let link = (
-            panel_x + panel_w - PDF_LINK_W - PDF_HEADER_INSET,
-            panel_y + (PDF_HEADER_H - PDF_BUTTON_H) / 2.0,
+            close.0 - PDF_ACTION_GAP - PDF_LINK_W,
+            close.1,
             PDF_LINK_W,
             PDF_BUTTON_H,
         );
-        let close = (
+        let download = (
             link.0 - PDF_ACTION_GAP - PDF_CLOSE_W,
             link.1,
             PDF_CLOSE_W,
             PDF_BUTTON_H,
+        );
+        let fullscreen = (
+            download.0 - PDF_ACTION_GAP - PDF_THUMBS_TOGGLE_SIZE,
+            panel_y + (PDF_HEADER_H - PDF_THUMBS_TOGGLE_SIZE) / 2.0,
+            PDF_THUMBS_TOGGLE_SIZE,
+            PDF_THUMBS_TOGGLE_SIZE,
         );
         // The page navigation: the React ghost step buttons (28px
         // squares) around the page readout, the group centered in the
@@ -8135,6 +8155,7 @@ impl AppInteractions {
             thumbs_rail: rail,
             thumbs_divider: divider,
             fullscreen,
+            download,
         })
     }
 
@@ -11987,6 +12008,35 @@ impl AppInteractions {
                     bh,
                     14.0,
                     step_color(can_step_forward),
+                    Z_OVERLAY + 4,
+                ));
+            }
+            // The download affordance (the React header's download
+            // action): a labeled outline control — DEVIATION (the icon
+            // gap, documented + reported): React paints a download
+            // icon; the interim is the labeled outline button (the
+            // React outline-sm precedent).
+            {
+                let (bx, by, bw, bh) = layout.download;
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    8.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 3,
+                ));
+                nodes.push(centered_text(
+                    "Download",
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    13.0,
+                    COLOR_TEXT,
                     Z_OVERLAY + 4,
                 ));
             }

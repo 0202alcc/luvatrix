@@ -170,6 +170,19 @@ export function attachAppInteractions(env) {
         input.blur();
       }
       await presentComposed();
+      } else if (state.lastAction === "pdf-download") {
+        // PDF viewer second pass: the download intent carries the OPEN
+        // document's version id; the browser download rides the same
+        // /api/download lane React's button uses.
+        const versionId = state.selection?.["pdf-download"];
+        if (versionId) {
+          const anchor = document.createElement("a");
+          anchor.href = `/api/download?fileVersionId=${encodeURIComponent(versionId)}&format=pdf`;
+          anchor.download = "";
+          document.body.appendChild(anchor);
+          anchor.click();
+          anchor.remove();
+        }
       } else if (state.lastAction === "pdf-fullscreen") {
         // PDF viewer second pass: the pane's fullscreen intent — the
         // Fullscreen API on the canvas (the React viewer's scope
