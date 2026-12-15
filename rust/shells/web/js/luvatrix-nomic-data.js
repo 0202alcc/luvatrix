@@ -332,6 +332,8 @@ function wireCoreUse(interactions, presentComposed) {
     driveSearchDraft: null,
     driveBarDelete: null,
     driveBarSession: null,
+    driveCreate: null,
+    driveHeaderSession: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -814,6 +816,35 @@ function wireCoreUse(interactions, presentComposed) {
       seen.driveBarSession = lastAction;
       void driveBarSession(
         lastAction.slice("drive-bar-session:".length).split(","),
+        interactions,
+        presentComposed,
+      );
+    }
+    // Drive slice 7: the header menu's actions — the create capture's
+    // commit dials createFolder under the viewed folder and refetches,
+    // Start session creates with the folder attached (the bridge's
+    // create-and-bind, the row-menu lane's own shape).
+    const driveCreateState = state.driveCreateCommitted;
+    if (
+      driveCreateState?.parentId &&
+      driveCreateState.name &&
+      `${driveCreateState.parentId}:${driveCreateState.name}` !== seen.driveCreate
+    ) {
+      seen.driveCreate = `${driveCreateState.parentId}:${driveCreateState.name}`;
+      void driveHeaderCreateFolder(
+        driveCreateState.parentId,
+        driveCreateState.name,
+        interactions,
+        presentComposed,
+      );
+    }
+    if (
+      lastAction.startsWith("drive-header-session:") &&
+      lastAction !== seen.driveHeaderSession
+    ) {
+      seen.driveHeaderSession = lastAction;
+      void driveHeaderSession(
+        lastAction.slice("drive-header-session:".length),
         interactions,
         presentComposed,
       );
@@ -1503,6 +1534,57 @@ async function driveBarSession(fileIds, interactions, presentComposed) {
     await fetchAgentList(interactions, presentComposed);
   } catch (error) {
     console.warn(`bulk session start failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Drive slice 7: the header bar's lanes ───────────────────────────────────
+// The header's Create folder dials createFolder under the viewed folder
+// (the same action the move picker's create rides) and refetches; Start
+// session creates with the folder attached.
+
+/** The header's create-folder commit: createFolder under the viewed
+ * folder, then the LIST refetches (the new folder lands in it — the
+ * picker's own create lane refetches the picker's page instead). */
+async function driveHeaderCreateFolder(parentId, name, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.createFolder) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    await actions.createFolder(parentId, name);
+    stats().driveCreates = (stats().driveCreates ?? 0) + 1;
+    refetchDriveDirectory(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`create folder failed: ${error}`);
+    stats().errors += 1;
+    refetchDriveDirectory(interactions, presentComposed);
+  }
+}
+
+/** The header's Start session: createAssistantSession with the folder
+ * attached (the row-menu lane's own shape), the created session binding
+ * into the chat the navigation already landed on. */
+async function driveHeaderSession(folderId, interactions, presentComposed) {
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.createAssistantSession) {
+      stats().driveSkipped = (stats().driveSkipped ?? 0) + 1;
+      return;
+    }
+    const envelope = await actions.createAssistantSession({ fileIds: [folderId] });
+    const id = envelope?.data?.id;
+    if (!id) {
+      stats().errors += 1;
+      return;
+    }
+    stats().driveSessions = (stats().driveSessions ?? 0) + 1;
+    interactions.bind_session(id);
+    await presentComposed();
+    await fetchAgentList(interactions, presentComposed);
+  } catch (error) {
+    console.warn(`header session start failed: ${error}`);
     stats().errors += 1;
   }
 }

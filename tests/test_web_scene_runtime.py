@@ -1540,3 +1540,27 @@ def test_data_bridge_carries_the_bulk_selection_lanes():
     assert re.search(
         r"fileIds:\s*selectedIds|fileIds:\s*ids|fileIds:\s*\[", bridge
     ), "the selection rides the create payload"
+
+
+def test_data_bridge_carries_the_header_lanes():
+    """Drive slice 7: the header menu's actions ride the invoker — the
+    create capture dials createFolder under the viewed folder and
+    refetches, Start session creates with the folder attached (grep gate
+    over the shipped source; the behavioral contracts live in the wasm
+    state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"driveCreateCommitted[\s\S]{0,400}?driveHeaderCreateFolder\(", bridge
+    ), "the create capture's commit drives the create lane"
+    assert re.search(
+        r"async function driveHeaderCreateFolder[\s\S]{0,300}?createFolder\(", bridge
+    ), "the create lane dials the create action"
+    assert re.search(
+        r"drive-header-session:[\s\S]{0,300}?driveHeaderSession\(", bridge
+    ), "the Start session branch drives the session lane"
+    assert re.search(
+        r"async function driveHeaderSession[\s\S]{0,400}?createAssistantSession\(",
+        bridge,
+    ), "the session lane creates with the folder attached"

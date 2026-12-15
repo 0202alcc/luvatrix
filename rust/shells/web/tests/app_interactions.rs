@@ -5540,3 +5540,82 @@ fn clear_empties_and_delete_confirms_then_fires_per_id() {
         "the confirmed delete's observable carries every selected id (React's per-id deletes)"
     );
 }
+
+// ── Drive slice 7: the header bar's actions (React's DriveHeaderBar) ────────
+// React's drive header carries Create folder and Start session above the
+// list (the upload flow's Add files is the upload lane's, follow-up). The
+// shell's mapping: the label band's tap — with NO selection — opens the
+// header menu (the same one-tap-deeper deviation the selection bar's
+// actions ride); Create folder opens the capture (the parent is the viewed
+// folder), Start session publishes the create-with-file observable.
+
+#[test]
+fn the_label_band_opens_the_header_menu_and_create_folder_captures() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    // The label band's tap (no selection): the header menu.
+    let outcome = d.tap(18.0, 324.0);
+    assert_eq!(outcome.last_action(), "drive-header-open");
+    let options = state(&mut d)["driveHeader"]
+        .as_array()
+        .expect("the header menu publishes")
+        .clone();
+    let labels: Vec<String> = options
+        .iter()
+        .map(|o| o["label"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(labels, vec!["Create folder", "Start session"]);
+    // Create folder opens the capture (the composer owns the keystrokes;
+    // the parent is the viewed folder).
+    let create = options
+        .iter()
+        .find(|o| o["label"] == "Create folder")
+        .unwrap()
+        .clone();
+    d.tap(
+        create["x"].as_f64().unwrap() + create["width"].as_f64().unwrap() / 2.0,
+        create["y"].as_f64().unwrap() + create["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(state(&mut d)["driveCreate"]["draft"], "");
+    d.set_text("Plans 2027".to_string());
+    d.submit();
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveCreateCommitted"]["parentId"], "up-1",
+        "the capture's commit carries the viewed folder as the parent"
+    );
+    assert_eq!(s["driveCreateCommitted"]["name"], "Plans 2027");
+}
+
+#[test]
+fn the_header_menu_start_session_publishes_the_target() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    let _ = d.tap(18.0, 324.0);
+    let options = state(&mut d)["driveHeader"].as_array().unwrap().clone();
+    let start = options
+        .iter()
+        .find(|o| o["label"] == "Start session")
+        .unwrap()
+        .clone();
+    let outcome = d.tap(
+        start["x"].as_f64().unwrap() + start["width"].as_f64().unwrap() / 2.0,
+        start["y"].as_f64().unwrap() + start["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(
+        outcome.last_action(),
+        "drive-header-session:up-1",
+        "the observable carries the viewed folder (React's sessionFolderId)"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "the navigation lands in the chat"
+    );
+}

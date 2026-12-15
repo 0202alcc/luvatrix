@@ -766,6 +766,11 @@ pub struct AppInteractions {
     /// delete's confirm step is the menu's second state) and its anchor.
     drive_bar_menu: Option<(f64, f64)>,
     drive_bar_confirm: Option<Vec<String>>,
+    /// Drive slice 7: the header menu (Create folder / Start session) and
+    /// the list-level create capture + its one-shot commit.
+    drive_header_menu: Option<(f64, f64)>,
+    drive_create_draft: Option<String>,
+    drive_create_committed: Option<(String, String)>,
     /// Drive slice 3: the open share panel (the Permissions surface).
     share_panel: Option<SharePanel>,
     share_seq: u64,
@@ -887,6 +892,18 @@ impl AppInteractions {
             self.cancel_drive_rename();
             return self.outcome(1);
         }
+        // Drive slice 7: the header menu — Create folder opens the
+        // capture, Start session publishes the create-with-file
+        // observable; a tap anywhere else closes it.
+        if self.drive_header_menu.is_some() {
+            if let Some(option) = self.drive_header_option_at(x, y) {
+                self.execute_drive_header_option(&option);
+                return self.outcome(1);
+            }
+            self.drive_header_menu = None;
+            self.last_action = "drive-header-close".to_string();
+            return self.outcome(1);
+        }
         // Drive slice 6: the selection bar's menu — a tap on an option
         // acts; the delete's choice lands as the confirm step (the menu's
         // second state, React's ConfirmationDialog semantics); a tap
@@ -978,9 +995,12 @@ impl AppInteractions {
             && self.drive_file.is_none()
             && self.move_picker.is_none()
             && self.share_panel.is_none()
-            && !self.drive_selected.is_empty()
             && self.drive_bar_menu.is_none()
+            && self.drive_header_menu.is_none()
         {
+            // The label band (React's bar replaces the title row either
+            // way): a selection opens the bar's menu, none opens the
+            // header's.
             if let Some(control) = self
                 .spec
                 .controls
@@ -989,8 +1009,13 @@ impl AppInteractions {
             {
                 let band_top = control.y - MENU_ROW_HEIGHT;
                 if y >= band_top && y <= control.y + 4.0 {
-                    self.drive_bar_menu = Some((x, y));
-                    self.last_action = "drive-bar-open".to_string();
+                    if self.drive_selected.is_empty() {
+                        self.drive_header_menu = Some((x, y));
+                        self.last_action = "drive-header-open".to_string();
+                    } else {
+                        self.drive_bar_menu = Some((x, y));
+                        self.last_action = "drive-bar-open".to_string();
+                    }
                     return self.outcome(1);
                 }
             }
@@ -1052,6 +1077,9 @@ impl AppInteractions {
                 .unwrap();
             draft.push_str(&text);
             self.last_action = "drive-share-invite-type".to_string();
+        } else if let Some(draft) = self.drive_create_draft.as_mut() {
+            draft.push_str(&text);
+            self.last_action = "drive-create-type".to_string();
         } else if let Some(search) = self.drive_search.as_mut() {
             search.draft.push_str(&text);
             self.last_action = format!("drive-search:{}", search.draft);
@@ -1098,6 +1126,9 @@ impl AppInteractions {
                 .unwrap();
             *draft = text;
             self.last_action = "drive-share-invite-type".to_string();
+        } else if let Some(draft) = self.drive_create_draft.as_mut() {
+            *draft = text;
+            self.last_action = "drive-create-type".to_string();
         } else if self.search_open {
             self.search = Some(text);
             self.last_action = format!("search:{}", self.search.clone().unwrap_or_default());
@@ -1168,6 +1199,26 @@ impl AppInteractions {
                 return self.outcome(1);
             };
             self.open_drive_hit(first);
+            return self.outcome(1);
+        }
+        // Drive slice 7: the list-level create capture owns Enter the same
+        // way — the commit (an empty draft cancels), the one-shot
+        // observable carrying the viewed folder as the parent.
+        self.drive_create_committed.take();
+        if let Some(draft) = self.drive_create_draft.take() {
+            let name = draft.trim().to_string();
+            self.focus = false;
+            if name.is_empty() {
+                self.last_action = "drive-create-cancel".to_string();
+                return self.outcome(1);
+            }
+            let parent = self
+                .drive_target
+                .as_ref()
+                .map(|target| target.id.clone())
+                .unwrap_or_default();
+            self.drive_create_committed = Some((parent, name));
+            self.last_action = "drive-create-commit".to_string();
             return self.outcome(1);
         }
         // Drive slice 3: the share panel's invite capture owns Enter the
@@ -1464,6 +1515,30 @@ impl AppInteractions {
                 .map(|id| Value::from(id.clone()))
                 .collect::<Vec<_>>(),
             "driveBar": self.drive_bar_options_json(),
+            // Drive slice 7: the header menu + the list-level create
+            // capture and its one-shot commit.
+            "driveHeader": match &self.drive_header_menu {
+                Some(_) => Value::from(
+                    self.drive_header_option_rects()
+                        .into_iter()
+                        .map(|(label, x, y, w, h)| {
+                            json!({"label": label, "x": x, "y": y, "width": w, "height": h})
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                None => Value::Null,
+            },
+            "driveCreate": match &self.drive_create_draft {
+                Some(draft) => json!({ "draft": draft }),
+                None => Value::Null,
+            },
+            "driveCreateCommitted": match &self.drive_create_committed {
+                Some((parent, name)) => json!({
+                    "parentId": parent,
+                    "name": name,
+                }),
+                None => Value::Null,
+            },
             "driveBarConfirm": match &self.drive_bar_confirm {
                 Some(_) => Value::from(
                     vec!["Continue", "Cancel"]
@@ -2398,6 +2473,9 @@ impl AppInteractions {
             drive_last_selected_index: None,
             drive_bar_menu: None,
             drive_bar_confirm: None,
+            drive_header_menu: None,
+            drive_create_draft: None,
+            drive_create_committed: None,
             share_panel: None,
             share_seq: 0,
             share_invite_committed: None,
@@ -3323,6 +3401,9 @@ impl AppInteractions {
             self.move_root_menu = None;
             self.move_create_committed = None;
             self.share_panel = None;
+            self.drive_header_menu = None;
+            self.drive_create_draft = None;
+            self.drive_create_committed = None;
             self.drive_selected.clear();
             self.drive_last_selected_index = None;
             self.drive_bar_confirm = None;
@@ -3659,6 +3740,88 @@ impl AppInteractions {
         let x = ax.clamp(8.0, max_x);
         let y = ay.clamp(8.0, (self.spec.height - height - 8.0).max(8.0));
         (x, y, width, height)
+    }
+
+    /// The header menu's box (the row menu's card idiom at the label
+    /// band's tap point).
+    fn drive_header_menu_box(&self) -> (f64, f64, f64, f64) {
+        let width = 140.0;
+        let height = 2.0 * MENU_ROW_HEIGHT + 12.0;
+        let Some((ax, ay)) = self.drive_header_menu else {
+            return (0.0, 0.0, width, height);
+        };
+        let sidebar = self.spec.sidebar_width;
+        let max_x = if sidebar > 0.0 {
+            (sidebar - width - 8.0).max(8.0)
+        } else {
+            (self.spec.width - width - 8.0).max(8.0)
+        };
+        let x = ax.clamp(8.0, max_x);
+        let y = ay.clamp(8.0, (self.spec.height - height - 8.0).max(8.0));
+        (x, y, width, height)
+    }
+
+    fn drive_header_option_rects(&self) -> Vec<(String, f64, f64, f64, f64)> {
+        let (bx, by, bw, _) = self.drive_header_menu_box();
+        vec!["Create folder", "Start session"]
+            .into_iter()
+            .map(String::from)
+            .enumerate()
+            .map(|(i, label)| {
+                (
+                    label,
+                    bx,
+                    by + 6.0 + i as f64 * MENU_ROW_HEIGHT,
+                    bw,
+                    MENU_ROW_HEIGHT,
+                )
+            })
+            .collect()
+    }
+
+    fn drive_header_option_at(&self, x: f64, y: f64) -> Option<String> {
+        self.drive_header_option_rects()
+            .into_iter()
+            .find(|(_, ox, oy, ow, oh)| x >= *ox && x <= ox + ow && y >= *oy && y <= oy + oh)
+            .map(|(label, _, _, _, _)| label)
+    }
+
+    /// Execute one header-menu option (the no-inert rule): Create folder
+    /// opens the capture (the parent is the viewed folder), Start session
+    /// publishes the create-with-file observable and lands in the chat.
+    fn execute_drive_header_option(&mut self, option: &str) {
+        let target_id = self
+            .drive_target
+            .as_ref()
+            .map(|target| target.id.clone())
+            .unwrap_or_default();
+        self.drive_header_menu = None;
+        match option {
+            "Create folder" => {
+                if self.drive_create_draft.is_none() {
+                    self.drive_create_draft = Some(String::new());
+                    self.focus = true;
+                    self.caret_on = true;
+                }
+                self.last_action = "drive-header-create-intent".to_string();
+            }
+            "Start session" => {
+                self.last_action = format!("drive-header-session:{target_id}");
+                // React's Start session routes to the chat surface with
+                // the folder attached (the bridge's create-and-bind).
+                self.drive_screen = false;
+                self.drive_nav = None;
+                self.drive_file = None;
+                self.drive_row_menu = None;
+                self.drive_rename = None;
+                self.drive_rename_committed = None;
+                self.drive_selected.clear();
+                self.drive_last_selected_index = None;
+            }
+            _ => {
+                self.last_action = "drive-header-close".to_string();
+            }
+        }
     }
 
     /// The bar menu's option rects.
@@ -5487,6 +5650,83 @@ impl AppInteractions {
         // state-only (no compiled list region), the same constraint the
         // sessions data layer documents. An empty page paints React's
         // empty-folder copy.
+        // Drive slice 7: the header menu's card + the create capture's
+        // edit card (the same idioms the bar/picker cards use).
+        if self.drive_header_menu.is_some() {
+            let (bx, by, bw, bh) = self.drive_header_menu_box();
+            nodes.push(SceneNode::Shadow {
+                x: bx,
+                y: by,
+                width: bw,
+                height: bh,
+                radius: 10.0,
+                color_rgba: COLOR_SHADOW,
+                offset_x: 0.0,
+                offset_y: 6.0,
+                blur_radius: 24.0,
+                spread: 0.0,
+                z_index: Z_OVERLAY + 45,
+            });
+            nodes.push(rounded(
+                bx,
+                by,
+                bw,
+                bh,
+                10.0,
+                COLOR_WHITE,
+                Rgba::TRANSPARENT,
+                0.0,
+                Z_OVERLAY + 46,
+            ));
+            for (label, ox, oy, ow, _) in self.drive_header_option_rects() {
+                nodes.push(text_node(
+                    &label,
+                    ox + 16.0,
+                    oy + 7.0,
+                    BUBBLE_FONT,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 47,
+                    Some(ow - 32.0),
+                ));
+            }
+        }
+        if let Some(draft) = self.drive_create_draft.clone() {
+            if let (Some(donors), true) = (self.session_donors.clone(), self.spec.name == "desktop")
+            {
+                let row_y = donors.first_title_y - 5.0;
+                nodes.push(rounded(
+                    18.0,
+                    row_y,
+                    (donors.dot_center.0 - 26.0).max(40.0),
+                    28.0,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 48,
+                ));
+                nodes.push(clone_text_node(
+                    &donors.title,
+                    draft.clone(),
+                    Some(24.0),
+                    Some(row_y + 5.0),
+                    Some((donors.dot_center.0 - 38.0).max(20.0)),
+                    Z_OVERLAY + 49,
+                ));
+                if self.focus && self.caret_on {
+                    let advance = self.measure_width(&draft);
+                    nodes.push(SceneNode::Rect {
+                        x: 24.0 + advance,
+                        y: row_y + 5.0,
+                        width: 2.0,
+                        height: 16.0,
+                        color_rgba: COLOR_TEXT,
+                        z_index: Z_OVERLAY + 50,
+                    });
+                }
+            }
+        }
+
         // Drive slice 6: the selection bar's menu — the card idiom at the
         // label band's tap point; the confirm step re-renders it with
         // Continue | Cancel.
