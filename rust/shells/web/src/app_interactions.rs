@@ -4875,6 +4875,25 @@ impl AppInteractions {
             .map_err(|err| JsValue::from_str(&err))
     }
 
+    /// The sidebar pref (React's localStorage lane's writer — the callout
+    /// unmounts while it is off, exactly like the hidden component).
+    /// Returns whether the painted truth changed. A wasm-bindgen dial:
+    /// the generated glue exports only this impl's methods, so the
+    /// bridge's pref lane dies silently if the writer sits in a plain
+    /// impl block (the 12-dial wound class).
+    pub fn set_onboarding_sidebar_pref(&mut self, visible: bool) -> bool {
+        if self.onboarding_sidebar_pref == visible {
+            return false;
+        }
+        self.onboarding_sidebar_pref = visible;
+        self.last_action = if visible {
+            "onboarding-pref-on".to_string()
+        } else {
+            "onboarding-pref-off".to_string()
+        };
+        true
+    }
+
     /// Adopt one tag's detail (the bridge's `getTagDetail(tagId)`
     /// output). The detail screen opens when its data lands — the same
     /// data-driven transition the chat surface rides when a
@@ -17470,22 +17489,6 @@ impl AppInteractions {
                 self.enter_workflows_screen();
             }
         }
-        true
-    }
-
-    /// The sidebar pref (React's localStorage lane's writer — the callout
-    /// unmounts while it is off, exactly like the hidden component).
-    /// Returns whether the painted truth changed.
-    pub fn set_onboarding_sidebar_pref(&mut self, visible: bool) -> bool {
-        if self.onboarding_sidebar_pref == visible {
-            return false;
-        }
-        self.onboarding_sidebar_pref = visible;
-        self.last_action = if visible {
-            "onboarding-pref-on".to_string()
-        } else {
-            "onboarding-pref-off".to_string()
-        };
         true
     }
 

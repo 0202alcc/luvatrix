@@ -637,6 +637,122 @@ def test_data_bridge_carries_the_onboarding_pref_and_gallery_lanes():
     ), "the gallery fetches same-origin only"
 
 
+def _onboarding_dial_name(name: str) -> bool:
+    """The onboarding lane's dial names — the getting-started settings
+    adopt and the sidebar pref's writer (the callout's unmount lane)."""
+    return "onboarding" in name or "getting_started" in name
+
+
+def _wasm_bindgen_impl_span(src: str) -> str:
+    """The ``#[wasm_bindgen] impl AppInteractions {`` span — the
+    generated glue exports only the methods inside it, so a JS-dialed
+    name implemented outside the span never reaches the browser."""
+    marker = "#[wasm_bindgen]\nimpl AppInteractions {"
+    start = src.index(marker) + len(marker)
+    i = start
+    depth = 1
+    n = len(src)
+
+    def skip_atom(at: int) -> int | None:
+        """The index past a comment, string, or char literal starting at
+        ``at`` — None when the byte is plain structure."""
+        ch = src[at]
+        nxt = src[at + 1] if at + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            end = src.find("\n", at)
+            return n if end < 0 else end + 1
+        if ch == "/" and nxt == "*":
+            end = src.find("*/", at)
+            return n if end < 0 else end + 2
+        if ch == '"':
+            # A raw string's prefix rides immediately before the quote
+            # (r"…", r#"…"#, br#"…"#).
+            k = at - 1
+            while k >= 0 and src[k] in "rb#":
+                k -= 1
+            prefix = src[k + 1 : at]
+            if "r" in prefix:
+                if "#" in prefix:
+                    end = src.find('"#', at + 1)
+                    return n if end < 0 else end + 2
+                j = at + 1
+                while j < n:
+                    if src[j] == "\\":
+                        j += 2
+                        continue
+                    if src[j] == '"':
+                        return j + 1
+                    j += 1
+                return n
+            j = at + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == '"':
+                    return j + 1
+                j += 1
+            return n
+        if ch == "'":
+            j = at + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == "'":
+                    return j + 1
+                j += 1
+            return n
+        return None
+
+    while i < n and depth > 0:
+        atom = skip_atom(i)
+        if atom is not None:
+            i = atom
+            continue
+        if src[i] == "{":
+            depth += 1
+        elif src[i] == "}":
+            depth -= 1
+        i += 1
+    return src[start : i - 1]
+
+
+def test_bridge_dials_live_in_the_wasm_bindgen_impl():
+    """Onboarding parity's seam gate (the 12-dial wound class): every
+    ``interactions.`` dial the shipped bridge and glue point at an
+    onboarding method must be exported by the generated wasm glue — the
+    glue exports only the ``#[wasm_bindgen]`` impl's methods, so a
+    dial whose implementation sits in a plain impl block throws
+    (swallowed) at runtime and the lane silently never applies, with
+    every local gate green. Scoped to the onboarding lane's dials: the
+    sibling lanes' dials are their lanes' repairs. The gate binds the
+    source's structure with the string/comment-aware brace walk: each
+    onboarding-dialed name appears as a ``pub fn`` inside the
+    ``#[wasm_bindgen]`` impl's span."""
+    src = (
+        ROOT / "rust" / "shells" / "web" / "src" / "app_interactions.rs"
+    ).read_text(encoding="utf-8")
+    dialed: set[str] = set()
+    for js_name in ("luvatrix-nomic-data.js", "luvatrix-app-interactions.js"):
+        js = (
+            ROOT / "rust" / "shells" / "web" / "js" / js_name
+        ).read_text(encoding="utf-8")
+        dialed.update(
+            name
+            for name in re.findall(r"interactions\.(\w+)\(", js)
+            if _onboarding_dial_name(name)
+        )
+    dialed = sorted(dialed)
+    assert dialed, "the shipped JS dials the onboarding surface"
+    span = _wasm_bindgen_impl_span(src)
+    missing = [name for name in dialed if not re.search(rf"pub fn {name}\(", span)]
+    assert not missing, (
+        "the bridge dials onboarding methods the generated glue never "
+        f"exports (they sit outside the #[wasm_bindgen] impl): {missing}"
+    )
+
+
 def test_data_bridge_carries_the_workflows_list_lane():
     """Workflows parity: the data bridge exposes the scanned workflows-list
     lane — a thin caller over the invoker's getWorkflowsPageData (the
