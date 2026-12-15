@@ -1445,3 +1445,24 @@ def test_data_bridge_carries_the_share_panel_lanes():
     assert re.search(
         r"async function driveShareCopyLink[\s\S]{0,300}?clipboard", bridge
     ), "the copy lane writes the clipboard (React's handleCopyLink)"
+
+
+def test_data_bridge_carries_the_drive_search_lane():
+    """Drive slice 4: the drive search rides the same-origin
+    /api/files/search lane React's FileSearchBar drives (query, limit 10,
+    breadcrumbs included), debounced on the published draft, landing in
+    the wasm state's suggestion hits (grep gate over the shipped source;
+    the behavioral contracts live in the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"driveSearch[\s\S]{0,300}?driveSearchDraft", bridge
+    ), "the published draft drives the debounce"
+    assert "/api/files/search" in bridge, "the same search endpoint React uses"
+    assert re.search(
+        r"includeBreadcrumbs", bridge
+    ), "the trails ride the query (React's own params)"
+    assert re.search(
+        r"apply_drive_search_results\(", bridge
+    ), "the hits feed the wasm state"

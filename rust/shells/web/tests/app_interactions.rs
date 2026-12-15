@@ -4958,3 +4958,138 @@ fn the_org_access_switch_confirms_the_narrowing() {
         "the confirmed scope change publishes (setFileGeneralAccess's null)"
     );
 }
+
+// ── Drive slice 4: the drive search bar ─────────────────────────────────────
+// React's FileSearchBar on the drive pages: the search field (the shell's
+// sidebar-search control while the drive screen owns it), the debounced
+// query riding GET /api/files/search (query, limit 10, breadcrumbs
+// included), the suggestion rows (the name, the trail, the status), and a
+// suggestion tap navigating to the hit (a folder opens into it, a file
+// opens its page). Enter selects the first suggestion when there is one;
+// the /search page routing is the Global-search area's surface.
+
+fn drive_search_hits() -> String {
+    r#"{
+        "files": [
+            {"id": "f-9", "name": "Spec draft.pdf", "kind": "file",
+             "mimeType": "application/pdf",
+             "breadcrumbs": [{"id": "up-1", "name": "My Uploads", "path": "/"},
+                             {"id": "f-1", "name": "Sites", "path": "/Sites"}],
+             "indexing": {"memberships": ["CHUNK_V2"], "operations": []}},
+            {"id": "f-8", "name": "Specs folder", "kind": "directory",
+             "path": "/Specs folder",
+             "breadcrumbs": [{"id": "up-1", "name": "My Uploads", "path": "/"}]}
+        ]
+    }"#
+    .to_string()
+}
+
+#[test]
+fn the_search_control_opens_the_drive_search_capture() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "drive");
+    assert_eq!(
+        tap(&mut d, "sidebar-search"),
+        "drive-search-open",
+        "the drive screen's search control opens the drive search capture"
+    );
+    // The drive screen's search capture owns the keystrokes (the composer
+    // input-context chain's drive-search slot), and the published draft is
+    // the bridge's debounce trigger.
+    d.insert_text("spec".to_string());
+    let s = state(&mut d);
+    assert_eq!(s["driveSearch"]["draft"], "spec");
+    assert_eq!(s["focus"], "composer", "the composer owns the keystrokes");
+    // The toggle closes; the explicit cancel (Escape) clears too.
+    tap(&mut d, "sidebar-search");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec".to_string());
+    let outcome = d.cancel_drive_search();
+    assert_eq!(outcome.executed(), 1, "the cancel is an executed dismissal");
+    assert!(state(&mut d)["driveSearch"].is_null());
+}
+
+#[test]
+fn the_search_results_adopt_and_their_taps_navigate() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec".to_string());
+    let adopted = d
+        .apply_drive_search_results_native(&drive_search_hits(), NOW_MS)
+        .expect("the hits adopt");
+    assert_eq!(adopted, 2, "both suggestions adopt");
+    let s = state(&mut d);
+    let hits = s["driveSearch"]["results"].as_array().unwrap();
+    assert_eq!(hits[0]["name"], "Spec draft.pdf");
+    assert_eq!(
+        hits[0]["trail"], "My Uploads / Sites",
+        "the suggestion's breadcrumb trail rides (React's Drive > ... line)"
+    );
+    assert_eq!(hits[0]["status"], "indexed");
+    assert_eq!(hits[1]["kind"], "directory");
+    // The paint: the results replace the list rows while the search is
+    // open (React's suggestion dropdown over the page).
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    assert!(
+        texts.iter().any(|t| t == "Spec draft.pdf"),
+        "the hit paints: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "My Uploads / Sites"),
+        "the trail paints in the stamp slot: {texts:?}"
+    );
+    // A file hit's tap opens its file page (the row's own open).
+    let (x, y) = row_point(&d, 0);
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-search-open:f-9",
+        "the hit's observable carries the file id"
+    );
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+}
+
+#[test]
+fn enter_selects_the_first_suggestion_and_a_folder_hit_navigates() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec".to_string());
+    d.apply_drive_search_results_native(&drive_search_hits(), NOW_MS)
+        .expect("the hits adopt");
+    // Enter selects the first suggestion (React's suggestion selection).
+    let outcome = d.submit();
+    assert_eq!(
+        outcome.last_action(),
+        "drive-search-open:f-9",
+        "the first hit opens (a file → its page)"
+    );
+    assert_eq!(state(&mut d)["screen"], "drive-file");
+
+    // A directory hit navigates INTO it.
+    d = desktop();
+    register_test_font(&mut d);
+    tap(&mut d, "drive");
+    tap(&mut d, "sidebar-search");
+    d.insert_text("spec".to_string());
+    d.apply_drive_search_results_native(&drive_search_hits(), NOW_MS)
+        .expect("the hits adopt");
+    let (x, y) = row_point(&d, 1); // the directory hit
+    let outcome = d.tap(x, y);
+    assert_eq!(
+        outcome.last_action(),
+        "drive-search-open:f-8",
+        "the suggestion's observable carries the hit's id"
+    );
+    let s = state(&mut d);
+    assert_eq!(
+        s["driveNav"]["path"], "/Specs folder",
+        "the folder hit navigates into itself (the row's own path)"
+    );
+    assert_eq!(s["driveNav"]["seq"], 2);
+}

@@ -329,6 +329,7 @@ function wireCoreUse(interactions, presentComposed) {
     shareOrg: null,
     shareInvite: null,
     shareCopy: null,
+    driveSearchDraft: null,
   };
   const pending = { followup: null, images: [] };
   let sessionWatch = null;
@@ -773,6 +774,21 @@ function wireCoreUse(interactions, presentComposed) {
         presentComposed,
       );
     }
+    // Drive slice 4: the drive search — the published draft debounces
+    // (React's 300ms) into the /api/files/search read, the hits landing
+    // in the wasm state's suggestions.
+    const driveSearchState = state.driveSearch;
+    const driveSearchDraft = driveSearchState ? String(driveSearchState.draft ?? "") : null;
+    if (driveSearchDraft !== seen.driveSearchDraft) {
+        seen.driveSearchDraft = driveSearchDraft;
+        if (driveSearchTimer) clearTimeout(driveSearchTimer);
+        if (driveSearchDraft && driveSearchDraft.trim().length > 0) {
+            const generation = ++driveSearchGeneration;
+            driveSearchTimer = setTimeout(() => {
+                void fetchDriveSearch(driveSearchDraft, generation, interactions, presentComposed);
+            }, 300);
+        }
+    }
     // A pending followup flushes the moment the turn ends.
     const live =
       state.sessionStatus === "waiting" ||
@@ -858,6 +874,11 @@ let lastDriveFetch = null;
 
 /** The move picker's current fetch (re-run after its mutations). */
 let lastMoveFetch = null;
+
+/** The drive search's debounce timer (React's 300ms) and its in-flight
+ * generation guard. */
+let driveSearchTimer = null;
+let driveSearchGeneration = 0;
 
 function refetchDriveDirectory(interactions, presentComposed) {
   if (!lastDriveFetch) return;
@@ -1357,5 +1378,44 @@ async function driveShareInvite(email, access, interactions, presentComposed) {
     console.warn(`invite failed: ${error}`);
     stats().errors += 1;
     refetchSharingInfo(interactions, presentComposed);
+  }
+}
+
+// ── Drive slice 4: the drive search lane ────────────────────────────────────
+// The same-origin /api/files/search read React's FileSearchBar drives.
+
+/** The drive search: the debounced query's hits land in the wasm state's
+ * suggestions; a stale generation's response is dropped (React's
+ * isCurrentSearch rule). */
+async function fetchDriveSearch(query, generation, interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const params = new URLSearchParams({
+      query,
+      limit: "10",
+      includeBreadcrumbs: "true",
+    });
+    const response = await fetch(`/api/files/search?${params.toString()}`, {
+      credentials: "same-origin",
+    });
+    if (generation !== driveSearchGeneration) return;
+    if (!response.ok) {
+      stats().errors += 1;
+      return;
+    }
+    const data = await response.json();
+    stats().driveSearches = (stats().driveSearches ?? 0) + 1;
+    const adopted = interactions.apply_drive_search_results(
+      JSON.stringify(data),
+      Date.now(),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`drive search failed: ${error}`);
+    stats().errors += 1;
   }
 }

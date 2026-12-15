@@ -562,6 +562,16 @@ impl SharePanel {
     }
 }
 
+/// Drive slice 4: the drive search capture — React's FileSearchBar on the
+/// drive pages: the draft (the bridge's debounce trigger), the adopted
+/// suggestion hits, and the seq. The results replace the list rows while
+/// the capture is open (React's suggestion dropdown over the page).
+struct DriveSearch {
+    draft: String,
+    results: Vec<DriveRow>,
+    seq: u64,
+}
+
 /// Drive slice 3: one writable project root (the move picker's root
 /// switcher rows — React's DriveRootBrowser dropdown): a null folder id
 /// means the project root gets created on first open (the picker then
@@ -733,6 +743,8 @@ pub struct AppInteractions {
     move_root_menu: Option<(f64, f64)>,
     move_create_committed: Option<(String, String)>,
     move_seq: u64,
+    /// Drive slice 4: the drive search capture (the FileSearchBar).
+    drive_search: Option<DriveSearch>,
     /// Drive slice 3: the open share panel (the Permissions surface).
     share_panel: Option<SharePanel>,
     share_seq: u64,
@@ -957,6 +969,9 @@ impl AppInteractions {
                 .unwrap();
             draft.push_str(&text);
             self.last_action = "drive-share-invite-type".to_string();
+        } else if let Some(search) = self.drive_search.as_mut() {
+            search.draft.push_str(&text);
+            self.last_action = format!("drive-search:{}", search.draft);
         } else if self.search_open {
             let search = self.search.get_or_insert_with(String::new);
             search.push_str(&text);
@@ -1058,6 +1073,18 @@ impl AppInteractions {
                 .unwrap_or_default();
             self.move_create_committed = Some((parent, name));
             self.last_action = "drive-move-create-commit".to_string();
+            return self.outcome(1);
+        }
+        // Drive slice 4: the drive search capture owns Enter — the first
+        // suggestion opens (React's suggestion selection); no results or
+        // an empty draft is a recorded no-op.
+        if let Some(search) = self.drive_search.take() {
+            self.focus = false;
+            let Some(first) = search.results.into_iter().next() else {
+                self.last_action = "drive-search-empty".to_string();
+                return self.outcome(1);
+            };
+            self.open_drive_hit(first);
             return self.outcome(1);
         }
         // Drive slice 3: the share panel's invite capture owns Enter the
@@ -1357,6 +1384,41 @@ impl AppInteractions {
                 .collect::<Vec<_>>(),
             "driveNextCursor": match &self.drive_next_cursor {
                 Some(cursor) => Value::from(cursor.clone()),
+                None => Value::Null,
+            },
+            // Drive slice 4: the drive search capture — the draft (the
+            // bridge's debounce trigger) and the adopted suggestion hits.
+            "driveSearch": match &self.drive_search {
+                Some(search) => {
+                    let mut json = json!({
+                        "draft": search.draft,
+                        "seq": search.seq,
+                    });
+                    json["results"] = Value::from(
+                        search
+                            .results
+                            .iter()
+                            .map(|row| {
+                                let mut json = json!({
+                                    "id": row.id,
+                                    "name": row.name,
+                                    "kind": match row.kind {
+                                        DriveKind::Directory => "directory",
+                                        DriveKind::File => "file",
+                                    },
+                                });
+                                if !row.stamp.is_empty() {
+                                    json["trail"] = Value::from(row.stamp.clone());
+                                }
+                                if let Some(status) = row.status {
+                                    json["status"] = Value::from(status.as_str());
+                                }
+                                json
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                    json
+                }
                 None => Value::Null,
             },
             "personalUploadsFolderId": match &self.personal_uploads_folder_id {
@@ -1666,6 +1728,30 @@ impl AppInteractions {
     pub fn apply_move_directory(&mut self, page_json: String, now_ms: f64) -> Result<u32, JsValue> {
         self.apply_move_directory_core(&page_json, now_ms)
             .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Replace the drive search's suggestion hits (the bridge's
+    /// `/api/files/search` output — the same fields the drive rows ride,
+    /// plus the breadcrumb trail). Returns the number of hits adopted. A
+    /// malformed envelope adopts nothing and errors.
+    pub fn apply_drive_search_results(
+        &mut self,
+        results_json: String,
+        now_ms: f64,
+    ) -> Result<u32, JsValue> {
+        self.apply_drive_search_results_core(&results_json, now_ms)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    /// Cancel the drive search capture (Escape / blur / the toggle). The
+    /// results clear with it.
+    pub fn cancel_drive_search(&mut self) -> TapOutcome {
+        if self.drive_search.take().is_none() {
+            return self.outcome(0);
+        }
+        self.focus = false;
+        self.last_action = "drive-search-close".to_string();
+        self.outcome(1)
     }
 
     /// Adopt the share panel's sharing info (the bridge's
@@ -2197,6 +2283,7 @@ impl AppInteractions {
             move_root_menu: None,
             move_create_committed: None,
             move_seq: 0,
+            drive_search: None,
             share_panel: None,
             share_seq: 0,
             share_invite_committed: None,
@@ -2239,6 +2326,21 @@ impl AppInteractions {
     /// tests.
     pub fn request_pdf_native(&mut self, file_id: &str) -> Result<u32, String> {
         self.request_pdf_core(file_id)
+    }
+
+    /// The search-results parse with plain error text, for the native
+    /// error-path tests.
+    pub fn apply_drive_search_results_native(
+        &mut self,
+        results_json: &str,
+        now_ms: f64,
+    ) -> Result<u32, String> {
+        self.apply_drive_search_results_core(results_json, now_ms)
+    }
+
+    /// Cancel the drive search capture, for the native test surface.
+    pub fn cancel_drive_search_native(&mut self) -> TapOutcome {
+        self.cancel_drive_search()
     }
 
     /// The sharing-info parse with plain error text, for the native
@@ -2648,6 +2750,133 @@ impl AppInteractions {
         }
         let count = projects.len() as u32;
         self.move_projects = projects;
+        Ok(count)
+    }
+
+    /// The portable core behind `apply_drive_search_results` (String
+    /// errors) — the hits parse through the same row parser, the trail
+    /// becoming the display stamp (React's Drive > ... suggestion line).
+    fn apply_drive_search_results_core(
+        &mut self,
+        results_json: &str,
+        _now_ms: f64,
+    ) -> Result<u32, String> {
+        let value: Value = serde_json::from_str(results_json)
+            .map_err(|err| format!("invalid search envelope: {err}"))?;
+        let rows = value
+            .get("files")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "search envelope has no files array".to_string())?;
+        let mut hits: Vec<DriveRow> = Vec::with_capacity(rows.len());
+        for row in rows {
+            let Some(id) = row.get("id").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if id.is_empty() {
+                continue;
+            }
+            let Some(name) = row.get("name").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let kind = match row.get("kind").and_then(Value::as_str) {
+                Some("file") => DriveKind::File,
+                Some("directory") => DriveKind::Directory,
+                _ => continue,
+            };
+            let mime_type = row
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let trail = row
+                .get("breadcrumbs")
+                .and_then(Value::as_array)
+                .map(|crumbs| {
+                    crumbs
+                        .iter()
+                        .filter_map(|crumb| crumb.get("name").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join(" / ")
+                })
+                .unwrap_or_default();
+            let status = drive_row_status(kind, mime_type.as_deref(), row.get("indexing"));
+            hits.push(DriveRow {
+                id: id.to_string(),
+                name: name.to_string(),
+                kind,
+                stamp: trail,
+                mime_type,
+                size: row.get("size").and_then(Value::as_i64),
+                updated_at: row
+                    .get("contentUpdatedAt")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                path: row.get("path").and_then(Value::as_str).map(str::to_string),
+                parent_id: row
+                    .get("parentId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                can_write: row
+                    .get("capabilities")
+                    .and_then(|caps| caps.get("write"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                can_admin: row
+                    .get("capabilities")
+                    .and_then(|caps| caps.get("admin"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                download: row
+                    .get("capabilities")
+                    .and_then(|caps| caps.get("download"))
+                    .and_then(|download| download.get("kind"))
+                    .and_then(Value::as_str)
+                    .and_then(|kind| match kind {
+                        "allowed" => Some(DownloadKind::Allowed),
+                        "connect" => Some(DownloadKind::Connect),
+                        "unavailable" => Some(DownloadKind::Unavailable),
+                        _ => None,
+                    }),
+                creator: row
+                    .get("source")
+                    .and_then(|source| source.get("uploader"))
+                    .and_then(|uploader| {
+                        uploader
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .filter(|name| !name.trim().is_empty())
+                            .or_else(|| uploader.get("email").and_then(Value::as_str))
+                    })
+                    .map(str::to_string),
+                source_service: row
+                    .get("integration")
+                    .and_then(|integration| integration.get("service"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                source_url: None,
+                status,
+                indexing_failed: row
+                    .get("indexing")
+                    .and_then(|indexing| indexing.get("operations"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|operations| {
+                        operations.iter().any(|operation| {
+                            is_badge_operation(
+                                operation
+                                    .get("operation")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default(),
+                            ) && operation.get("status").and_then(Value::as_str) == Some("FAILED")
+                        })
+                    }),
+            });
+        }
+        let count = hits.len() as u32;
+        if let Some(search) = self.drive_search.as_mut() {
+            search.results = hits;
+        }
         Ok(count)
     }
 
@@ -3061,6 +3290,42 @@ impl AppInteractions {
     /// picker browses from My Drive — the uploads root, the dialog's own
     /// default — and the fetch trigger carries the uploads slug for the
     /// bridge's resolve lane.
+    /// Open one search hit (React's suggestion selection): a file opens
+    /// its page (riding the list row's own data when present), a
+    /// directory navigates into it. The capture closes with the
+    /// navigation.
+    fn open_drive_hit(&mut self, hit: DriveRow) {
+        self.drive_search = None;
+        self.last_action = format!("drive-search-open:{}", hit.id);
+        if hit.kind == DriveKind::File {
+            let id = hit.id.clone();
+            let entry = self
+                .drive_rows
+                .iter()
+                .find(|row| row.id == id.as_str())
+                .cloned()
+                .unwrap_or(hit);
+            self.drive_file = Some(entry);
+            self.drive_screen = true;
+        } else {
+            self.drive_file = None;
+            self.drive_seq += 1;
+            let nav_id = hit.path.is_none().then_some(hit.id);
+            self.drive_nav = Some(DriveNav {
+                path: hit.path,
+                id: nav_id,
+                seq: self.drive_seq,
+            });
+        }
+    }
+
+    /// Close the drive search capture (the toggle, Escape, a navigation).
+    fn close_drive_search(&mut self) {
+        self.drive_search = None;
+        self.focus = false;
+        self.last_action = "drive-search-close".to_string();
+    }
+
     fn open_move_picker(&mut self, file_id: String) {
         self.move_picker = Some(MovePicker {
             file_ids: vec![file_id],
@@ -3227,6 +3492,25 @@ impl AppInteractions {
                 self.last_action = format!("menu-open:{}", control.id);
             }
             Kind::Search => {
+                // Drive slice 4: the drive screen's search control opens
+                // the DRIVE search capture (React's FileSearchBar on the
+                // drive pages); the chat surface's own search keeps its
+                // behavior.
+                if self.drive_screen || self.move_picker.is_some() {
+                    if self.drive_search.is_some() {
+                        self.close_drive_search();
+                    } else {
+                        self.drive_search = Some(DriveSearch {
+                            draft: String::new(),
+                            results: Vec::new(),
+                            seq: 1,
+                        });
+                        self.focus = true;
+                        self.caret_on = true;
+                        self.last_action = "drive-search-open".to_string();
+                    }
+                    return;
+                }
                 if self.search_open {
                     self.search_open = false;
                     self.search = None;
@@ -3277,6 +3561,20 @@ impl AppInteractions {
                     // while the drive screen owns the region — a folder
                     // navigates into the folder, a file opens the file
                     // page. The slots beyond the adopted rows are dead.
+                    // Drive slice 4: the search results' taps navigate to
+                    // the hits while the capture is open (React's
+                    // suggestion selection).
+                    if self.drive_search.is_some() {
+                        let hit = self
+                            .drive_search
+                            .as_ref()
+                            .and_then(|search| search.results.get(row as usize))
+                            .cloned();
+                        if let Some(hit) = hit {
+                            self.open_drive_hit(hit);
+                        }
+                        return;
+                    }
                     // Drive slice 3: the share panel's rows answer taps
                     // while the panel owns the region — the copy link
                     // copies, the general-access row and the collaborator
@@ -5133,6 +5431,59 @@ impl AppInteractions {
                         max_title_width,
                         Z_OVERLAY + 41,
                     ));
+                }
+            } else if self.drive_search.is_some() {
+                // The search results replace the list rows while the
+                // capture is open (React's suggestion dropdown over the
+                // page): the name in the title slot, the trail in the
+                // stamp slot, the status as the dot.
+                let hits = self
+                    .drive_search
+                    .as_ref()
+                    .map(|search| search.results.clone())
+                    .unwrap_or_default();
+                let stamp_donor_text = match &donors.stamp {
+                    SceneNode::Text { text, .. } => text.clone(),
+                    _ => String::new(),
+                };
+                let stamp_donor_x = match &donors.stamp {
+                    SceneNode::Text { x, .. } => *x,
+                    _ => 18.0,
+                };
+                let stamp_right_x = stamp_donor_x + self.measure_width(&stamp_donor_text).max(1.0);
+                for (index, row) in hits.into_iter().enumerate().take(donors.capacity) {
+                    let row_y = donors.first_title_y + index as f64 * donors.pitch;
+                    nodes.push(clone_text_node(
+                        &donors.title,
+                        row.name.clone(),
+                        None,
+                        Some(row_y),
+                        Some((donors.dot_center.0 - 26.0).max(40.0)),
+                        Z_OVERLAY + 41,
+                    ));
+                    if !row.stamp.is_empty() {
+                        let stamp_width = self.measure_width(&row.stamp).max(1.0);
+                        nodes.push(clone_text_node(
+                            &donors.stamp,
+                            row.stamp.clone(),
+                            Some((stamp_right_x - stamp_width).max(18.0)),
+                            Some(row_y),
+                            None,
+                            Z_OVERLAY + 42,
+                        ));
+                    }
+                    if let Some(status) = row.status {
+                        nodes.push(SceneNode::Circle {
+                            cx: donors.dot_center.0,
+                            cy: row_y + donors.dot_center.1,
+                            radius: donors.dot_radius,
+                            fill_rgba: drive_status_dot_color(status),
+                            stroke_rgba: Rgba::TRANSPARENT,
+                            stroke_width: 0.0,
+                            stroke_align: StrokeAlign::Inside,
+                            z_index: Z_OVERLAY + 43,
+                        });
+                    }
                 }
             } else {
                 // The breadcrumb trail paints as the region's prefix rows
