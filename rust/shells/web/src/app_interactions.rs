@@ -1103,7 +1103,6 @@ const PDF_LINK_W: f64 = 170.0;
 const PDF_CLOSE_W: f64 = 88.0;
 const PDF_BUTTON_H: f64 = 32.0;
 const PDF_OPEN_VIEWER_LABEL: &str = "Open full viewer";
-const PDF_CLOSE_LABEL: &str = "Close";
 
 /// The open pages panel's geometry: the panel rect, the header's content
 /// row, the two affordance rects, and the page navigation's step rects.
@@ -11995,7 +11994,7 @@ impl AppInteractions {
                 let count_text = page_count
                     .map(|count| format!("/ {count}"))
                     .unwrap_or_default();
-                let can_step_back = current > 1;
+                let _can_step_back = current > 1;
                 let can_step_forward = match page_count {
                     Some(count) => current < count,
                     None => pdf
@@ -12132,7 +12131,8 @@ impl AppInteractions {
                 ));
                 nodes.push(icon_node("icon-x", layout.close, Z_OVERLAY + 4));
             }
-            for (rect, label) in [(layout.link, PDF_OPEN_VIEWER_LABEL)] {
+            {
+                let (rect, label) = (layout.link, PDF_OPEN_VIEWER_LABEL);
                 let (bx, by, bw, bh) = rect;
                 nodes.push(rounded(
                     bx,
@@ -12298,13 +12298,9 @@ impl AppInteractions {
                 let zoom = self.pdf_zoom;
                 let can_out = zoom > PDF_ZOOM_MIN;
                 let can_in = zoom < PDF_ZOOM_MAX;
-                let zoom_color = |enabled| if enabled { COLOR_TEXT } else { COLOR_MUTED };
-                let (ox, oy, ow, oh) = layout.zoom_out;
-                nodes.push(icon_node(
-                    "icon-minus",
-                    layout.zoom_out,
-                    Z_OVERLAY + 9,
-                ));
+                let _zoom_color = |enabled| if enabled { COLOR_TEXT } else { COLOR_MUTED };
+                let (_ox, _oy, _ow, _oh) = layout.zoom_out;
+                nodes.push(icon_node("icon-minus", layout.zoom_out, Z_OVERLAY + 9));
                 let _ = can_out;
                 let percent = if self
                     .pdf_edit
@@ -12354,19 +12350,15 @@ impl AppInteractions {
                         z_index: Z_OVERLAY + 9,
                     });
                 }
-                let (ix_, iy, iw_, ih_) = layout.zoom_in;
-                nodes.push(icon_node(
-                    "icon-plus",
-                    layout.zoom_in,
-                    Z_OVERLAY + 9,
-                ));
+                let (_ix_, _iy, _iw_, _ih_) = layout.zoom_in;
+                nodes.push(icon_node("icon-plus", layout.zoom_in, Z_OVERLAY + 9));
                 let _ = can_in;
                 // The presets trigger (the React dropdown's caret-up, a
                 // size-5 ghost right of the readout). DEVIATION (the
                 // icon gap, documented + reported): CaretUpIcon is a
                 // Phosphor glyph the capture lacks — the interim paints
                 // the text stand-in with the exact open behavior.
-                let (tx, ty, tw, th) = layout.zoom_trigger;
+                let (_tx, _ty, _tw, _th) = layout.zoom_trigger;
                 nodes.push(icon_node(
                     "icon-caret-up",
                     layout.zoom_trigger,

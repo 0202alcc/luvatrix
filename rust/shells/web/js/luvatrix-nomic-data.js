@@ -2444,10 +2444,6 @@ export async function fetchTags(interactions, presentComposed) {
   }
 }
 
-    stats().errors += 1;
-  }
-}
-
 // ── Drive slice 1: the drive directory lanes ────────────────────────────────
 // The drive area reads the React explorer's own server actions through the
 // invoker: readBrowserDirectory (the provider's every-navigation read) and,

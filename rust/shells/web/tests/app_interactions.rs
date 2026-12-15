@@ -13916,8 +13916,8 @@ fn the_open_pdf_screen_paints_its_panel() {
         assert!(
             nodes
                 .iter()
-                .any(|n| n["type"] == "text" && n["text"] == "Close"),
-            "{frame}: the close affordance paints"
+                .any(|n| n["type"] == "image" && n["image_id"] == "icon-x"),
+            "{frame}: the close X icon paints"
         );
         // The first rendered page paints its card.
         assert!(
@@ -13934,25 +13934,29 @@ fn the_open_pdf_screen_paints_its_panel() {
         // page readout (React's number input + muted "/ N" span; the
         // input's editability rides the pending input-machinery
         // decision).
-        let glyph = |text: &str| {
+        let glyph = |id: &str| {
+            nodes
+                .iter()
+                .find(|n| n["type"] == "image" && n["image_id"] == id)
+        };
+        assert!(
+            glyph("icon-caret-left").is_some() && glyph("icon-caret-right").is_some(),
+            "{frame}: the caret step controls paint"
+        );
+        let text_glyph = |text: &str| {
             nodes
                 .iter()
                 .find(|n| n["type"] == "text" && n["text"] == text)
         };
-        assert!(
-            glyph("<").is_some() && glyph(">").is_some(),
-            "{frame}: the caret step controls paint"
-        );
-        let page_num = glyph("1").expect("{frame}: the current page number paints");
-        let page_total = glyph("/ 12").expect("{frame}: the muted page total paints");
+        let page_num = text_glyph("1").expect("{frame}: the current page number paints");
+        let page_total = text_glyph("/ 12").expect("{frame}: the muted page total paints");
         // The nav centers in the pane: the caret flanks' outer edges sit
         // equidistant from the pane's center (the composite's true
         // symmetry statement).
-        let back = glyph("<").unwrap();
-        let forward = glyph(">").unwrap();
+        let back = glyph("icon-caret-left").unwrap();
+        let forward = glyph("icon-caret-right").unwrap();
         let back_left = back["x"].as_f64().unwrap();
-        let forward_right =
-            forward["x"].as_f64().unwrap() + forward["box_width_px"].as_f64().unwrap();
+        let forward_right = forward["x"].as_f64().unwrap() + forward["width"].as_f64().unwrap();
         let pane_center = pane_x + pane_w / 2.0;
         let left_gap = pane_center - back_left;
         let right_gap = forward_right - pane_center;
@@ -14016,10 +14020,10 @@ fn the_pdf_close_affordance_closes_the_screen() {
     let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
     let close = nodes
         .iter()
-        .find(|n| n["type"] == "text" && n["text"] == "Close")
-        .expect("the close affordance paints");
-    let cx = close["x"].as_f64().unwrap() + close["box_width_px"].as_f64().unwrap() / 2.0;
-    let cy = close["y"].as_f64().unwrap() + close["box_height_px"].as_f64().unwrap() / 2.0;
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-x")
+        .expect("the close X icon paints");
+    let cx = close["x"].as_f64().unwrap() + close["width"].as_f64().unwrap() / 2.0;
+    let cy = close["y"].as_f64().unwrap() + close["height"].as_f64().unwrap() / 2.0;
     let outcome = d.tap(cx, cy);
     assert_eq!(outcome.executed(), 1, "the close tap executes");
     assert_eq!(state(&mut d)["pdf"]["open"], false, "the screen closes");
@@ -14537,39 +14541,28 @@ fn the_nav_step_gates_follow_the_current_page() {
         (
             nodes
                 .iter()
-                .find(|n| n["type"] == "text" && n["text"] == "<")
-                .expect("the back caret paints")["color_rgba"]
+                .find(|n| n["type"] == "image" && n["image_id"] == "icon-caret-left")
+                .expect("the back caret icon paints")
                 .clone(),
             nodes
                 .iter()
-                .find(|n| n["type"] == "text" && n["text"] == ">")
-                .expect("the forward caret paints")["color_rgba"]
+                .find(|n| n["type"] == "image" && n["image_id"] == "icon-caret-right")
+                .expect("the forward caret icon paints")
                 .clone(),
         )
     };
-    // At page 1: the back caret is disabled (muted, the React ghost's
-    // disabled read), the forward caret enabled (foreground).
+    // At page 1 both carets paint (the icons' ink is asset-fixed — the
+    // disabled state's observable is the tap's no-op, pinned in the step
+    // test).
     let (back, forward) = glyphs(&mut d);
-    assert_eq!(
-        back,
-        serde_json::json!([163, 163, 154, 255]),
-        "page 1: the back caret is muted"
-    );
-    assert_eq!(
-        forward,
-        serde_json::json!([38, 43, 39, 255]),
-        "page 1: the forward caret is foreground"
-    );
+    assert_eq!(back["image_id"], "icon-caret-left");
+    assert_eq!(forward["image_id"], "icon-caret-right");
     // At the LAST page of the DOCUMENT (pageCount 12, 4 answered): the
-    // forward caret stays enabled — the document continues past the
-    // answered stack (the fetch-more lane fills it).
+    // forward caret stays — the document continues past the answered
+    // stack (the fetch-more lane fills it).
     d.scroll_pdf_native(100000.0);
     let (_, forward) = glyphs(&mut d);
-    assert_eq!(
-        forward,
-        serde_json::json!([38, 43, 39, 255]),
-        "current 4 of 12: the forward caret stays enabled"
-    );
+    assert_eq!(forward["image_id"], "icon-caret-right");
 }
 
 #[test]
@@ -14579,20 +14572,20 @@ fn the_step_controls_page_through_the_document() {
         .expect("the document opens");
     d.apply_render_pages_native("fv-1", &four_page_envelope())
         .expect("the pages adopt");
-    let caret_center = |d: &mut AppInteractions, text: &str| {
+    let caret_center = |d: &mut AppInteractions, id: &str| {
         let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
         let glyph = nodes
             .iter()
-            .find(|n| n["type"] == "text" && n["text"] == text)
-            .unwrap_or_else(|| panic!("the {text} caret paints"))
+            .find(|n| n["type"] == "image" && n["image_id"] == id)
+            .unwrap_or_else(|| panic!("the {id} icon paints"))
             .clone();
         (
-            glyph["x"].as_f64().unwrap() + glyph["box_width_px"].as_f64().unwrap() / 2.0,
-            glyph["y"].as_f64().unwrap() + glyph["box_height_px"].as_f64().unwrap() / 2.0,
+            glyph["x"].as_f64().unwrap() + glyph["width"].as_f64().unwrap() / 2.0,
+            glyph["y"].as_f64().unwrap() + glyph["height"].as_f64().unwrap() / 2.0,
         )
     };
     // At page 1 the back caret is disabled: the tap is a no-op.
-    let (x, y) = caret_center(&mut d, "<");
+    let (x, y) = caret_center(&mut d, "icon-caret-left");
     assert_eq!(
         d.tap(x, y).executed(),
         0,
@@ -14600,7 +14593,7 @@ fn the_step_controls_page_through_the_document() {
     );
     // The forward step pages to 2: the stack scrolls so page 2 tops the
     // viewport, and the current page follows.
-    let (x, y) = caret_center(&mut d, ">");
+    let (x, y) = caret_center(&mut d, "icon-caret-right");
     let outcome = d.tap(x, y);
     assert_eq!(outcome.executed(), 1, "the forward step executes");
     assert_eq!(outcome.last_action(), "pdf-page:2");
@@ -14616,7 +14609,7 @@ fn the_step_controls_page_through_the_document() {
         "page 2's card tops the viewport after the step (its centered label's box top rides the card)"
     );
     // The back step returns to page 1 (the stack's top).
-    let (x, y) = caret_center(&mut d, "<");
+    let (x, y) = caret_center(&mut d, "icon-caret-left");
     let outcome = d.tap(x, y);
     assert_eq!(outcome.executed(), 1);
     assert_eq!(state(&mut d)["pdf"]["currentPage"], 1);
@@ -14640,11 +14633,11 @@ fn stepping_past_the_answered_stack_rides_to_its_end() {
         let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
         let glyph = nodes
             .iter()
-            .find(|n| n["type"] == "text" && n["text"] == ">")
-            .expect("the forward caret paints")
+            .find(|n| n["type"] == "image" && n["image_id"] == "icon-caret-right")
+            .expect("the forward caret icon paints")
             .clone();
-        let x = glyph["x"].as_f64().unwrap() + glyph["box_width_px"].as_f64().unwrap() / 2.0;
-        let y = glyph["y"].as_f64().unwrap() + glyph["box_height_px"].as_f64().unwrap() / 2.0;
+        let x = glyph["x"].as_f64().unwrap() + glyph["width"].as_f64().unwrap() / 2.0;
+        let y = glyph["y"].as_f64().unwrap() + glyph["height"].as_f64().unwrap() / 2.0;
         d.tap(x, y);
     }
     assert_eq!(state(&mut d)["pdf"]["currentPage"], 4);
@@ -14655,11 +14648,11 @@ fn stepping_past_the_answered_stack_rides_to_its_end() {
     let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
     let glyph = nodes
         .iter()
-        .find(|n| n["type"] == "text" && n["text"] == ">")
-        .expect("the forward caret paints")
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-caret-right")
+        .expect("the forward caret icon paints")
         .clone();
-    let x = glyph["x"].as_f64().unwrap() + glyph["box_width_px"].as_f64().unwrap() / 2.0;
-    let y = glyph["y"].as_f64().unwrap() + glyph["box_height_px"].as_f64().unwrap() / 2.0;
+    let x = glyph["x"].as_f64().unwrap() + glyph["width"].as_f64().unwrap() / 2.0;
+    let y = glyph["y"].as_f64().unwrap() + glyph["height"].as_f64().unwrap() / 2.0;
     let outcome = d.tap(x, y);
     assert_eq!(
         outcome.executed(),
@@ -14914,16 +14907,19 @@ fn the_zoom_pill_paints_bottom_center_with_the_readout() {
     // (Minus/Plus are Phosphor glyphs the capture lacks — the reported
     // icon gap; the interim paints text stand-ins with the exact
     // behavior).
-    let glyph = |text: &str| {
+    let glyph = |id: &str| {
         nodes
             .iter()
-            .find(|n| n["type"] == "text" && n["text"] == text)
+            .find(|n| n["type"] == "image" && n["image_id"] == id)
     };
     assert!(
-        glyph("−").is_some() && glyph("+").is_some(),
-        "the zoom glyphs paint"
+        glyph("icon-minus").is_some() && glyph("icon-plus").is_some(),
+        "the zoom icons paint"
     );
-    let readout = glyph("100%").expect("the percent readout paints");
+    let readout = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "100%")
+        .expect("the percent readout paints");
     assert_eq!(
         readout["color_rgba"],
         serde_json::json!([163, 163, 154, 255]),
@@ -14935,20 +14931,14 @@ fn the_zoom_pill_paints_bottom_center_with_the_readout() {
         d.pdf_zoom_native(-1);
     }
     let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
-    let glyph = |text: &str| {
+    let glyph = |id: &str| {
         nodes
             .iter()
-            .find(|n| n["type"] == "text" && n["text"] == text)
+            .find(|n| n["type"] == "image" && n["image_id"] == id)
     };
-    assert_eq!(
-        glyph("−").unwrap()["color_rgba"],
-        serde_json::json!([163, 163, 154, 255]),
-        "at the floor the minus glyph is muted"
-    );
-    assert_eq!(
-        glyph("+").unwrap()["color_rgba"],
-        serde_json::json!([38, 43, 39, 255]),
-        "at the floor the plus glyph stays foreground"
+    assert!(
+        glyph("icon-minus").is_some() && glyph("icon-plus").is_some(),
+        "at the floor both zoom icons still paint (the dim is not expressible for an asset-fixed ink — the tap's no-op is the disabled state's observable)"
     );
 }
 
@@ -14970,13 +14960,13 @@ fn the_zoom_menu_opens_above_the_pill_and_applies_the_presets() {
     let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
     let trigger = nodes
         .iter()
-        .find(|n| n["type"] == "text" && n["text"] == "▲")
-        .expect("the zoom presets trigger paints");
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-caret-up")
+        .expect("the zoom presets trigger icon paints");
     let (tx, ty, tw, th) = (
         trigger["x"].as_f64().unwrap(),
         trigger["y"].as_f64().unwrap(),
-        trigger["box_width_px"].as_f64().unwrap(),
-        trigger["box_height_px"].as_f64().unwrap(),
+        trigger["width"].as_f64().unwrap(),
+        trigger["height"].as_f64().unwrap(),
     );
     // Closed by default: no menu rows yet.
     assert!(
@@ -15057,11 +15047,11 @@ fn the_zoom_menu_applies_fit_page_and_presets() {
         let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
         let trigger = nodes
             .iter()
-            .find(|n| n["type"] == "text" && n["text"] == "▲")
+            .find(|n| n["type"] == "image" && n["image_id"] == "icon-caret-up")
             .expect("the trigger paints")
             .clone();
-        let x = trigger["x"].as_f64().unwrap() + trigger["box_width_px"].as_f64().unwrap() / 2.0;
-        let y = trigger["y"].as_f64().unwrap() + trigger["box_height_px"].as_f64().unwrap() / 2.0;
+        let x = trigger["x"].as_f64().unwrap() + trigger["width"].as_f64().unwrap() / 2.0;
+        let y = trigger["y"].as_f64().unwrap() + trigger["height"].as_f64().unwrap() / 2.0;
         d.tap(x, y);
         composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"))
     };
@@ -15105,11 +15095,11 @@ fn the_zoom_menu_dismisses_on_an_outside_tap() {
     let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
     let trigger = nodes
         .iter()
-        .find(|n| n["type"] == "text" && n["text"] == "▲")
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-caret-up")
         .expect("the trigger paints")
         .clone();
-    let x = trigger["x"].as_f64().unwrap() + trigger["box_width_px"].as_f64().unwrap() / 2.0;
-    let y = trigger["y"].as_f64().unwrap() + trigger["box_height_px"].as_f64().unwrap() / 2.0;
+    let x = trigger["x"].as_f64().unwrap() + trigger["width"].as_f64().unwrap() / 2.0;
+    let y = trigger["y"].as_f64().unwrap() + trigger["height"].as_f64().unwrap() / 2.0;
     d.tap(x, y);
     // An outside tap (the far page-card area) closes the menu and is
     // absorbed by the pane (the covered composer must not focus).
@@ -15651,11 +15641,11 @@ fn the_download_affordance_publishes_the_open_document_s_version() {
     let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
     let button = nodes
         .iter()
-        .find(|n| n["type"] == "text" && n["text"] == "Download")
-        .expect("the download affordance paints")
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-download-simple")
+        .expect("the download icon paints")
         .clone();
-    let cx = button["x"].as_f64().unwrap() + button["box_width_px"].as_f64().unwrap() / 2.0;
-    let cy = button["y"].as_f64().unwrap() + button["box_height_px"].as_f64().unwrap() / 2.0;
+    let cx = button["x"].as_f64().unwrap() + button["width"].as_f64().unwrap() / 2.0;
+    let cy = button["y"].as_f64().unwrap() + button["height"].as_f64().unwrap() / 2.0;
     let outcome = d.tap(cx, cy);
     assert_eq!(outcome.executed(), 1, "the download tap executes");
     assert_eq!(outcome.last_action(), "pdf-download");
