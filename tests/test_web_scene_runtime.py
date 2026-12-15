@@ -2563,3 +2563,81 @@ def test_shipped_shell_js_modules_parse_as_es_modules():
             f"{name} does not parse as an ES module (the browser's load "
             f"goal): {completed.stderr.strip()[:400]}"
         )
+
+
+def test_data_bridge_carries_the_codes_page_scan_lanes():
+    """Codes parity: the /codes destination's three page scans ride the
+    bridge — a thin caller over the invoker's page scans (the
+    CodesQueryExplorer / DocumentsFilter / ModelCodesList client
+    components' own flight props, the same pages React serves), feeding
+    the wasm state's apply_codes_*_page_data; the explorer's selection
+    request refetches with the URL params (React's router.push flow);
+    soft-degrading when the invoker is absent (grep gate over the
+    shipped source; the behavioral contracts live in the bridge's wire
+    tests and the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    for method in (
+        "getCodesExplorerPageData",
+        "getCodesDocumentsPageData",
+        "getCodesModelCodesPageData",
+    ):
+        assert method in bridge, f"the lane dials the invoker's {method}"
+    for apply in (
+        "apply_codes_explorer_page_data",
+        "apply_codes_documents_page_data",
+        "apply_codes_model_codes_page_data",
+    ):
+        assert apply in bridge, f"the scanned page feeds the wasm state's {apply}"
+    for lane in (
+        "export async function fetchCodesExplorerPage",
+        "export async function fetchCodesDocumentsPage",
+        "export async function fetchCodesModelCodesPage",
+    ):
+        assert lane in bridge, f"the lane is exported ({lane})"
+    # The soft-degradation contract: a missing invoker skips, it never throws.
+    for method in (
+        "getCodesExplorerPageData",
+        "getCodesDocumentsPageData",
+        "getCodesModelCodesPageData",
+    ):
+        assert re.search(
+            rf"if\s*\(!actions\?\.{method}\b", bridge
+        ), f"the optional-chain skip keeps the surface alive without {method}"
+    # The observer wiring: the screen watch drives the page's fetch, and a
+    # selection request refetches the explorer with the URL params.
+    assert re.search(
+        r'screen === "codes"[\s\S]{0,900}?fetchCodesExplorerPage', bridge
+    ), "opening the codes destination drives the explorer fetch"
+    assert re.search(
+        r"selectionRequest[\s\S]{0,900}?codesSelectionSeq", bridge
+    ), "the selection request's seq dedupes the refetch"
+    # React's URL flow: the params ride the route string (the null keys
+    # drop out of the query).
+    assert "codesExplorerRoute" in bridge, "the route builder rides the URL flow"
+    assert re.search(
+        r'params\.set\("jurisdiction"[\s\S]{0,200}?params\.set\("codeYear"[\s\S]{0,200}?params\.set\("codeFamily"',
+        bridge,
+    ), "the three params build React's query string"
+    # The Copy affordance's clipboard payload rides the one-shot seq.
+    assert re.search(
+        r"copySeq[\s\S]{0,300}?navigator\.clipboard\.writeText", bridge
+    ), "the copy's one-shot writes the clipboard payload"
+
+
+def test_data_bridge_codes_routes_match_reacts_url_flow():
+    """Codes parity: the explorer's route builder reproduces React's
+    updateParams — the placeholder values drop, the numbers stringify,
+    and the plain /codes route carries no query (grep gate)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    match = re.search(
+        r"function codesExplorerRoute\(request\) \{[\s\S]*?\n\}", bridge
+    )
+    assert match, "the route builder exists"
+    body = match.group(0)
+    assert 'params.set("jurisdiction", request.jurisdiction)' in body
+    assert 'String(request.codeYear)' in body, "the year stringifies like the URL"
+    assert 'return query ? `/codes?${query}` : "/codes";' in body

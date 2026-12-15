@@ -1210,9 +1210,9 @@ pub struct AppInteractions {
     /// shortTitle + year).
     codes_accordions_open: Vec<String>,
     /// Codes parity: the processed-items copy's one-shot observable
-    /// (the glue writes React's clipboard payload; the state consumes
-    /// it on the next publish).
-    codes_copy_committed: bool,
+    /// (a seq counter — the glue writes React's clipboard payload and
+    /// dedupes on the seq, the same shape the fetch triggers ride).
+    codes_copy_seq: u64,
     /// Workflows parity: the scanned /workflows page rows (the bridge's
     /// `getWorkflowsPageData()` output), last-used order as scanned.
     workflows: Vec<WorkflowRow>,
@@ -5933,7 +5933,7 @@ impl AppInteractions {
             codes_family_selected: Vec::new(),
             codes_selection_request_seq: 0,
             codes_accordions_open: Vec::new(),
-            codes_copy_committed: false,
+            codes_copy_seq: 0,
             workflows: Vec::new(),
             workflows_screen: false,
             selected_workflow: None,
@@ -21889,7 +21889,7 @@ impl AppInteractions {
         self.codes_families_open = false;
         self.codes_family_search = None;
         self.codes_accordions_open.clear();
-        self.codes_copy_committed = false;
+        self.codes_copy_seq = 0;
         self.focus = false;
         self.caret_on = false;
     }
@@ -21910,7 +21910,7 @@ impl AppInteractions {
         self.codes_families_open = false;
         self.codes_family_search = None;
         self.codes_accordions_open.clear();
-        self.codes_copy_committed = false;
+        self.codes_copy_seq = 0;
     }
 
     /// The layout's nav tabs, measured in the main column (React's
@@ -22339,6 +22339,14 @@ impl AppInteractions {
                 "height": CODES_COPY_H,
             }));
             model_codes.insert("processedJson".to_string(), Value::from(self.codes_processed_json()));
+            model_codes.insert(
+                "copySeq".to_string(),
+                json!(if self.codes_copy_seq > 0 {
+                    Value::from(self.codes_copy_seq)
+                } else {
+                    Value::Null
+                }),
+            );
             model_codes.insert("progress".to_string(), {
                 let (processed, unprocessed, empty, missing) = self.codes_model_progress();
                 json!({
@@ -22819,8 +22827,8 @@ impl AppInteractions {
         if x >= cx && x <= cx + CODES_COPY_W && y >= cy && y <= cy + CODES_COPY_H {
             // React's Copy button: the docs JSON rides the clipboard and
             // the label reads "Copied!" for 2s. The state publishes the
-            // one-shot; the glue writes the clipboard payload.
-            self.codes_copy_committed = true;
+            // one-shot seq; the glue writes the clipboard payload.
+            self.codes_copy_seq += 1;
             self.last_action = "codes-copy-processed-json".to_string();
             return Some(self.outcome(1));
         }
@@ -24646,7 +24654,7 @@ impl AppInteractions {
             z + 1,
         ));
         nodes.push(text_node(
-            if self.codes_copy_committed { "Copied!" } else { "Copy" },
+            if self.codes_copy_seq > 0 { "Copied!" } else { "Copy" },
             copy_x + 16.0,
             copy_y + 6.0,
             13.0,
