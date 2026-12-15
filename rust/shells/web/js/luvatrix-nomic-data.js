@@ -2423,8 +2423,8 @@ export async function fetchTags(interactions, presentComposed) {
     }
   } catch (error) {
     console.warn(`tags scan failed: ${error}`);
-      stats().errors += 1;
-    }
+    stats().errors += 1;
+  }
 }
 
 // ── Drive slice 1: the drive directory lanes ────────────────────────────────

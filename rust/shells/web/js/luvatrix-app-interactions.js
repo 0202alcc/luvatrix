@@ -432,8 +432,8 @@ export function attachAppInteractions(env) {
       (state.focus === "composer" ||
         state.focus === "row-rename" ||
         state.focus === "pdf-edit" ||
-        state.focus === "search-dialog" ||
-        state.searchPage?.barOpen)
+        state.searchPage?.barOpen ||
+        state.searchPage?.rename)
     ) {
       interactions.toggle_caret();
       publish();
