@@ -15641,6 +15641,32 @@ fn create_folder_captures_on_the_band_and_commits() {
     );
 }
 
+// ── Round 20 (LPM-11): the queued-list panel — React's QueuedListPanel ──────
+// FIGMA-FIRST CALL (documented per Alec's rule): the compiled Figma
+// frames (mobile 6492:42089 / desktop 2388:41817) carry no queued-panel
+// region, and the assistant Figma file's other frames cannot be
+// enumerated from this VM (no file key; the FIGMA_TOKEN is file-scoped
+// without projects scope) — the panel is REACT-DERIVED, and the frame
+// question is reported for the design-capture lane. React's panel: a
+// server-side pending-message queue rendered above the composer — a
+// "{count} Queued" header (collapsible past one item, chevron glyphs
+// reported missing), the paused notice ("Paused. Send a message to
+// continue."), 32px rows with the preview text and an action rail
+// (Edit / Remove / Send now — icon glyphs reported missing; the interim
+// paints labeled controls), and drag-to-reorder which the shell's
+// tap/long-press pointer model cannot express (a true blocker,
+// reported). Data rides the session SSE stream (queue.*) plus
+// /api/assistant/{sessionId}/queue — both exist backend-side.
+
+fn queue_items_json() -> String {
+    r#"{"items": [
+            {"id": "q-2", "assistantSessionId": "agent-1", "position": 1, "content": {"type": "user.query", "query": "Second queued question"}, "status": "pending", "rowVersion": 3},
+            {"id": "q-1", "assistantSessionId": "agent-1", "position": 0, "content": {"type": "user.query", "query": "First queued question"}, "status": "pending", "rowVersion": 1},
+            {"id": "q-3", "assistantSessionId": "agent-1", "position": 2, "content": {"type": "user.query", "query": "Cancelled one"}, "status": "cancelled", "rowVersion": 2}
+        ]}"#
+    .to_string()
+}
+
 // ── PDF viewer second pass: the thumbnails rail ─────────────────────────────
 // React's viewer: a header-start ThumbnailsToggle shows/hides WebViewer's
 // thumbnails sidebar (ApryseThumbnailsResizer drags its width); a
@@ -16845,6 +16871,79 @@ fn comparison_envelope() -> String {
         "openNonce": 3
     }"#
     .to_string()
+}
+
+#[test]
+fn the_queue_snapshot_adopts_pending_rows_in_position_order() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.bind_session("agent-1".to_string());
+
+    assert_eq!(
+        d.apply_queue_snapshot(queue_items_json()),
+        2,
+        "only pending rows adopt"
+    );
+    let s = state(&mut d);
+    let queue = &s["queue"];
+    assert_eq!(queue["ready"], true);
+    assert_eq!(queue["items"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        queue["items"][0]["id"], "q-1",
+        "position order wins over served order"
+    );
+    assert_eq!(queue["items"][1]["id"], "q-2");
+    assert_eq!(queue["items"][0]["text"], "First queued question");
+    assert_eq!(queue["items"][0]["rowVersion"], 1);
+    assert_eq!(queue["paused"], false);
+}
+
+#[test]
+fn the_queue_panel_paints_above_the_composer_with_react_s_copy() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_agent_list(v0_agent_list(), NOW_MS)
+        .expect("v0 envelope parses");
+    d.bind_session("agent-1".to_string());
+    d.apply_conversation(
+        r#"{"data": {"id": "agent-1", "title": "T", "messages": [{"id": "m1", "createdAt": "2026-12-14T01:58:00.000Z", "type": "user", "text": "hi"}, {"id": "m2", "createdAt": "2026-12-14T01:59:00.000Z", "type": "assistant", "text": "On it."}]}}"#
+            .to_string(),
+    )
+    .expect("conversation parses");
+    assert_eq!(d.apply_queue_snapshot(queue_items_json()), 2);
+
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let texts = node_texts(&nodes);
+    for copy in [
+        "2 Queued",
+        "First queued question",
+        "Second queued question",
+        "Edit",
+        "Remove",
+        "Send now",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == copy),
+            "`{copy}` paints: {texts:?}"
+        );
+    }
+
+    // The panel sits ABOVE the docked composer, centered in the main
+    // column at React's max-w-3xl.
+    let s = state(&mut d);
+    let panel = &s["queue"]["panel"];
+    let composer_top = s["geometry"]["dockTop"].as_f64().unwrap_or(0.0);
+    let panel_bottom = panel["y"].as_f64().unwrap() + panel["height"].as_f64().unwrap();
+    assert!(
+        panel_bottom <= composer_top,
+        "the panel floats above the composer: {panel:?} vs composer top {composer_top}"
+    );
+    assert!(
+        panel["x"].as_f64().unwrap() >= 256.0,
+        "the panel centers in the main column"
+    );
 }
 
 #[test]
