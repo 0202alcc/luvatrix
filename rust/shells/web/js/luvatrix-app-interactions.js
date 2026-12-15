@@ -177,13 +177,6 @@ export function attachAppInteractions(env) {
     }
   }
 
-  // The double-tap lane (the select/open model): the second tap of a
-  // double-click — the same point within React's dblclick window — dials
-  // the wasm surface's double_tap instead of a second tap.
-  const DOUBLE_TAP_WINDOW_MS = 500;
-  const DOUBLE_TAP_SLOP_PX = 8;
-  let lastTap = null;
-
   // Round 7 (PLT-4026): a LONG-PRESS (>= 450ms, < 8px drift) opens the
   // minimal row menu instead of tapping; right-click does the same on
   // desktop mice. The Rust layer owns what opens (it fails closed where
@@ -439,8 +432,7 @@ export function attachAppInteractions(env) {
       (state.focus === "composer" ||
         state.focus === "row-rename" ||
         state.focus === "pdf-edit" ||
-        state.searchPage?.barOpen ||
-        )
+        state.searchPage?.barOpen)
     ) {
       interactions.toggle_caret();
       publish();

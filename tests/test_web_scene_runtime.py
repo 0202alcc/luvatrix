@@ -2507,3 +2507,44 @@ def test_interactions_glue_routes_the_pdf_edit_context():
     assert re.search(
         r'focus === "composer"[\s\S]{0,120}?"row-rename"[\s\S]{0,120}?"pdf-edit"', glue
     ), "the caret blink includes the pdf-edit focus"
+
+
+# ── Workflows parity, slice 5a: the Nomic gallery's data lane ────────────────
+# The gallery's rows are the /workflows page's second server-rendered flight
+# prop (nomicWorkflows — the seeded Nomic templates, the same
+# WorkflowClientInfo row shape the browse list normalizes). The scan already
+# decodes the page; the lane adds the second prop's extraction, the invoker
+# action, and the bridge's fetch lane. The wasm state's apply lane and the
+# gallery surface ride the next slice (5b); this slice pins the data path.
+
+
+def test_data_bridge_carries_the_nomic_gallery_lane():
+    """Workflows parity: the data bridge exposes the Nomic gallery's data
+    lane — extractNomicWorkflows decodes the /workflows page's
+    nomicWorkflows flight prop (the seeded templates, the same row shape
+    the browse list carries), getNomicWorkflows is the invoker action,
+    and the bridge's fetchNomicWorkflows lane calls it and feeds the wasm
+    state's apply_nomic_workflows_page_data when slice 5b wires the
+    observer. Soft-degrading when the invoker is absent (grep gate over
+    the shipped source; the behavioral contracts live in the bridge's
+    own wire tests and the wasm state's rust tests)."""
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert (
+        "extractNomicWorkflows" in bridge
+    ), "the gallery rows decode from the page's nomicWorkflows prop"
+    assert (
+        "getNomicWorkflows" in bridge
+    ), "the invoker action dials the same /workflows scan"
+    assert (
+        "export async function fetchNomicWorkflows" in bridge
+    ), "the lane is exported"
+    assert (
+        "apply_nomic_workflows_page_data" in bridge
+    ), "scanned gallery rows feed the wasm state's lane"
+    # The soft-degradation contract: a missing invoker skips, it never throws.
+    assert re.search(
+        r"getNomicWorkflows[\s\S]{0,200}?actions\?\.getNomicWorkflows",
+        bridge,
+    ), "the lane reads the invoker through the optional-actions path"
