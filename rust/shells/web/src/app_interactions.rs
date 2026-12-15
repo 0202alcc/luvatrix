@@ -8583,6 +8583,29 @@ impl AppInteractions {
         if id == "home-pill" && option == "Projects" {
             self.projects_screen = true;
             self.project_detail = None;
+            // The destinations are exclusive (React navigates away):
+            // opening Projects leaves the other screens (the tags arm's
+            // own cross-clear is the model).
+            self.leave_workflows_screen();
+            self.leave_search_screen();
+            self.tags_screen = false;
+            self.tag_detail = None;
+            self.drive_screen = false;
+            self.drive_nav = None;
+            self.drive_file = None;
+            self.drive_row_menu = None;
+            self.drive_rename = None;
+            self.drive_rename_committed = None;
+            self.move_picker = None;
+            self.move_root_menu = None;
+            self.move_create_committed = None;
+            self.share_panel = None;
+            self.drive_header_menu = None;
+            self.drive_create_draft = None;
+            self.drive_create_committed = None;
+            self.drive_selected.clear();
+            self.drive_last_selected_index = None;
+            self.drive_bar_confirm = None;
         }
         if id == "home-pill" && option == "Home" {
             self.projects_screen = false;
@@ -8666,6 +8689,21 @@ impl AppInteractions {
         // drawer).
         if id == "hamburger" && option == "Drive" {
             self.open_drive_root();
+            // The destinations are exclusive (React navigates away):
+            // opening Drive leaves the projects screens.
+            self.projects_screen = false;
+            self.project_detail = None;
+            self.selected_project = None;
+            self.selected_project_session = None;
+            self.project_create = None;
+            self.project_create_committed = None;
+            self.projects_search = String::new();
+            self.projects_search_focus = false;
+            self.projects_filter_type = None;
+            self.projects_filter_created_on = None;
+            self.projects_filter_menu = None;
+            self.projects_type_menu_open = false;
+            self.projects_date_capture = None;
         }
         // Drive slice 1: the shell's Home (the home-pill) and a new
         // session (the hamburger) navigate back into the chat surface,
@@ -9406,6 +9444,21 @@ impl AppInteractions {
                     // Drive slice 1: the sidebar's Drive destination opens
                     // the drive area at its root — React's /drive.
                     self.open_drive_root();
+                    // The destinations are exclusive (React navigates
+                    // away): opening Drive leaves the projects screens.
+                    self.projects_screen = false;
+                    self.project_detail = None;
+                    self.selected_project = None;
+                    self.selected_project_session = None;
+                    self.project_create = None;
+                    self.project_create_committed = None;
+                    self.projects_search = String::new();
+                    self.projects_search_focus = false;
+                    self.projects_filter_type = None;
+                    self.projects_filter_created_on = None;
+                    self.projects_filter_menu = None;
+                    self.projects_type_menu_open = false;
+                    self.projects_date_capture = None;
                 }
                 // Global-search parity: the sidebar's destinations are
                 // exclusive (React navigates away from /search) — every
