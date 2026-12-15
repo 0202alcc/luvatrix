@@ -2372,6 +2372,39 @@ def test_glue_fetches_the_pdf_producer_request():
     ), "the raster seam rides into the fetch"
 
 
+def test_interactions_glue_closes_the_pdf_overlays_on_escape():
+    """PDF viewer second pass: the pane's overlays (the tools menu, the
+    shortcuts dialog) close on Escape — the glue's Escape chain routes
+    them FIRST (an open overlay owns the key before the edit contexts,
+    the React dialogs' own Escape rules) and re-presents (grep gate over
+    the shipped glue; the close contracts live in the wasm state's rust
+    tests)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r'event\.key === "Escape"[\s\S]{0,900}?pdf\?\.markup', glue
+    ), "the Escape chain reads the pdf pane's overlay state"
+    assert re.search(
+        r"Markup\?\.(?:shortcutsOpen|menuOpen)[\s\S]{0,300}?pdf_close_overlay\(",
+        glue,
+    ), "an open overlay's Escape closes it through pdf_close_overlay"
+
+
+def test_interactions_glue_scrolls_the_open_tools_menu_with_the_wheel():
+    """PDF viewer second pass: the React tools dropdown scrolls its
+    overflow (max-h + overflow-y-auto); the shell's wheel over the open
+    menu dispatches pdf_menu_scroll instead of the pane's scroll (grep
+    gate over the shipped glue; the scroll contracts live in the wasm
+    state's rust tests)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"markup\?\.menuOpen[\s\S]{0,300}?pdf_menu_scroll\(", glue
+    ), "the wheel over the open tools menu scrolls the menu"
+
+
 def test_interactions_glue_maps_wheel_to_the_pdf_scroll():
     """PDF phase 3 (Lane A): React's viewer scrolls the document with
     the wheel; the shell's canvas owns that gesture — the interactions
@@ -2387,7 +2420,7 @@ def test_interactions_glue_maps_wheel_to_the_pdf_scroll():
         r'addEventListener\(\s*"wheel"', glue
     ), "the canvas owns the wheel gesture"
     assert re.search(
-        r'addEventListener\(\s*"wheel"[\s\S]{0,1200}?scroll_pdf', glue
+        r'addEventListener\(\s*"wheel"[\s\S]{0,1600}?scroll_pdf', glue
     ), "the wheel dispatches the pane's scroll"
     assert re.search(
         r"wheel[\s\S]{0,400}?pdf\?\.open", glue

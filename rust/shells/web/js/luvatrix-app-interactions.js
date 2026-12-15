@@ -369,6 +369,17 @@ export function attachAppInteractions(env) {
       const scale = rect.width / frameWidth;
       const deltaY = event.deltaY / scale;
       const deltaX = event.deltaX / scale;
+      // PDF viewer second pass: the wheel over the open tools menu
+      // scrolls the menu (the React dropdown's overflow-y-auto), never
+      // the document underneath.
+      if (state.pdf?.markup?.menuOpen) {
+        const menuOutcome = interactions.pdf_menu_scroll(deltaY);
+        globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+        if (menuOutcome.executed() > 0) {
+          presentComposed();
+        }
+        return;
+      }
       const outcome = interactions.scroll_pdf(deltaY);
       if (deltaX !== 0) interactions.scroll_pdf_x(deltaX);
       globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
@@ -473,6 +484,16 @@ export function attachAppInteractions(env) {
         return;
       }
       const state = globalThis[STATE_KEY];
+      // PDF viewer second pass: the pane's overlays (the tools menu, the
+      // shortcuts dialog) close on Escape before the edit contexts
+      // (an open overlay owns the key — the React dialogs' rules).
+      const pdfMarkup = state?.pdf?.markup;
+      if (pdfMarkup?.shortcutsOpen || pdfMarkup?.menuOpen) {
+        interactions.pdf_close_overlay();
+        publish();
+        presentComposed();
+        return;
+      }
       const outcome =
         state?.focus === "pdf-edit"
           ? interactions.cancel_pdf_edit()

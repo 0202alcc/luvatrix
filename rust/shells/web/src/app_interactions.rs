@@ -908,6 +908,19 @@ fn icon_node(id: &str, rect: (f64, f64, f64, f64), z: i64) -> SceneNode {
     }
 }
 
+/// One menu row's paint/hit geometry: the row, its full-row rect, and
+/// the pin zone's rect (`None` for the separators and the shortcuts
+/// row).
+type PdfMenuRowRects = Vec<(
+    PdfMenuRow,
+    (f64, f64, f64, f64),
+    Option<(f64, f64, f64, f64)>,
+)>;
+
+/// The shortcuts dialog's rows: (label, hotkeys) per row, a section per
+/// group.
+type PdfShortcutSections = Vec<(&'static str, Vec<(String, Vec<String>)>)>;
+
 /// The failed state's Retry hit-test: the same rect the paint emits (the
 /// failure card's centered Retry button).
 fn pdf_failed_retry(x: f64, y: f64, layout: &PdfLayout) -> bool {
@@ -915,6 +928,104 @@ fn pdf_failed_retry(x: f64, y: f64, layout: &PdfLayout) -> bool {
     let bx = fx + (fw_ - 120.0) / 2.0;
     let by = fy + fh_ / 2.0 + 6.0;
     x >= bx && x <= bx + 120.0 && y >= by && y <= by + 32.0
+}
+
+/// The pill's rounded-full button backdrop (the React ghost's pressed
+/// look: the active wash at its ~10% class alpha; transparent at rest).
+fn pill_button_wash(rect: (f64, f64, f64, f64), pressed: bool, z: i64) -> SceneNode {
+    let (x, y, w, h) = rect;
+    SceneNode::Circle {
+        cx: x + w / 2.0,
+        cy: y + h / 2.0,
+        radius: w / 2.0,
+        fill_rgba: if pressed {
+            COLOR_ROW_FILL
+        } else {
+            Rgba::TRANSPARENT
+        },
+        stroke_rgba: Rgba::TRANSPARENT,
+        stroke_width: 0.0,
+        stroke_align: StrokeAlign::Inside,
+        z_index: z,
+    }
+}
+
+/// React's `hotkeyLabel`: the shortcuts key reads `?`, escape reads
+/// `Esc`, and every other `+`-part capitalizes (`Shift+Alt+L`).
+fn hotkey_label(hotkey: &str) -> String {
+    if hotkey == "shift+/" {
+        return "?".to_string();
+    }
+    hotkey
+        .split('+')
+        .map(|part| {
+            if part == "escape" {
+                "Esc".to_string()
+            } else {
+                let mut chars = part.chars();
+                match chars.next() {
+                    Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                    None => String::new(),
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+/// One More-menu row in paint order (the React dropdown's structure).
+#[derive(Clone, Copy, PartialEq)]
+enum PdfMenuRow {
+    Tool(&'static str),
+    Separator,
+    Shortcuts,
+}
+
+/// The shortcuts dialog's sections (the React `SHORTCUT_SECTIONS`): the
+/// Navigate rows, the Markup tools' hotkey rows + the autosize command,
+/// and the Measure rows. A tool without a hotkey carries no row (the
+/// React flatMap).
+fn pdf_shortcut_sections() -> PdfShortcutSections {
+    let measure: [&str; 6] = [
+        "distance",
+        "perimeter",
+        "area",
+        "rectangle-area",
+        "cloudy-area",
+        "count",
+    ];
+    let navigate = vec![
+        (
+            "Select".to_string(),
+            vec!["v".to_string(), "escape".to_string()],
+        ),
+        ("Pan".to_string(), vec!["shift+v".to_string()]),
+        (
+            "Keyboard shortcuts".to_string(),
+            vec!["shift+/".to_string()],
+        ),
+    ];
+    let mut markup: Vec<(String, Vec<String>)> = PDF_MARKUP_TOOLS
+        .iter()
+        .filter(|tool| !measure.iter().any(|m| *m == **tool))
+        .filter_map(|tool| {
+            pdf_tool_hotkey(tool)
+                .map(|hotkey| (pdf_tool_label(tool).to_string(), vec![hotkey.to_string()]))
+        })
+        .collect();
+    markup.push(("Autosize text box".to_string(), vec!["alt+z".to_string()]));
+    let measure_rows: Vec<(String, Vec<String>)> = measure
+        .iter()
+        .filter_map(|tool| {
+            pdf_tool_hotkey(tool)
+                .map(|hotkey| (pdf_tool_label(tool).to_string(), vec![hotkey.to_string()]))
+        })
+        .collect();
+    vec![
+        ("Navigate", navigate),
+        ("Markup", markup),
+        ("Measure", measure_rows),
+    ]
 }
 
 /// React's `parseInt(text, 10)`: an optional sign, then leading digits —
@@ -1058,6 +1169,9 @@ const PDF_PILL_H: f64 = 36.0;
 const PDF_PILL_BOTTOM: f64 = 12.0;
 const PDF_PILL_PAD: f64 = 4.0;
 const PDF_PILL_GAP: f64 = 2.0;
+/// The room the pill leaves between itself and each side of the viewer
+/// (the React PILL_MARGIN — the fit computation's bound).
+const PDF_PILL_MARGIN: f64 = 12.0;
 const PDF_ZOOM_BTN: f64 = 28.0;
 const PDF_ZOOM_READOUT_W: f64 = 40.0;
 /// The presets dropdown's caret-up trigger (the React size-5 ghost,
@@ -1104,6 +1218,194 @@ const PDF_CLOSE_W: f64 = 88.0;
 const PDF_BUTTON_H: f64 = 32.0;
 const PDF_OPEN_VIEWER_LABEL: &str = "Open full viewer";
 
+// ── the markup tools (the React pill's leading cluster) ─────────────────────
+/// The pill's separator (the React `Separator` vertical: 1px wide, 16px
+/// tall, `mx-0.5`), vertically centered in the control row.
+const PDF_PILL_SEP_W: f64 = 1.0;
+const PDF_PILL_SEP_H: f64 = 16.0;
+/// The pinned tool row's 28px button and the pill's `gap-0.5` after it
+/// (the React TOOL_STRIDE).
+const PDF_PILL_TOOL_STRIDE: f64 = 30.0;
+/// The room the pill's fixed children (padding, Select, Pan, the
+/// separators, More, and the zoom cluster) take around the tools —
+/// constant, so the fit computation reads off the viewer's width alone
+/// (the React `useToolsThatFit` fixed point).
+const PDF_PILL_FIXED_W: f64 = 228.0;
+/// The markup tools (React's `MarkupTool` zod enum —
+/// apryse-markup-tool-names.ts), in enum order.
+const PDF_MARKUP_TOOLS: &[&str] = &[
+    "freehand",
+    "freehand-highlight",
+    "text",
+    "callout",
+    "note",
+    "highlight",
+    "underline",
+    "strikeout",
+    "squiggly",
+    "rectangle",
+    "ellipse",
+    "line",
+    "arrow",
+    "polyline",
+    "polygon",
+    "cloud",
+    "arc",
+    "distance",
+    "perimeter",
+    "area",
+    "rectangle-area",
+    "cloudy-area",
+    "count",
+];
+/// The tools' React labels (the `TOOLS` table's `label` fields).
+fn pdf_tool_label(tool: &str) -> &'static str {
+    match tool {
+        "freehand" => "Pen",
+        "freehand-highlight" => "Freehand highlight",
+        "text" => "Text",
+        "callout" => "Callout",
+        "note" => "Note",
+        "highlight" => "Highlight",
+        "underline" => "Underline",
+        "strikeout" => "Strikeout",
+        "squiggly" => "Squiggly",
+        "rectangle" => "Rectangle",
+        "ellipse" => "Ellipse",
+        "line" => "Line",
+        "arrow" => "Arrow",
+        "polyline" => "Polyline",
+        "polygon" => "Polygon",
+        "cloud" => "Cloud",
+        "arc" => "Arc",
+        "distance" => "Measure",
+        "perimeter" => "Perimeter",
+        "area" => "Area",
+        "rectangle-area" => "Rectangle area",
+        "cloudy-area" => "Cloudy area",
+        "count" => "Count",
+        _ => "Markup",
+    }
+}
+/// The pill button's interim stand-in while the icon-asset register
+/// lacks the tool's Phosphor glyph (the same idiom the pane's other
+/// interim icons use; the missing set is reported in the PR body).
+/// The register DOES carry three of the glyphs, mapped honestly:
+/// Callout → icon-chat (React's ChatTextIcon), Pen → icon-pencil-simple
+/// (React's ScribbleIcon), and the More trigger → icon-dots-three-circle
+/// (React's DotsThreeIcon).
+enum PdfToolGlyph {
+    Image(&'static str),
+    Text(&'static str),
+}
+fn pdf_tool_glyph(tool: &str) -> PdfToolGlyph {
+    match tool {
+        "callout" => PdfToolGlyph::Image("icon-chat"),
+        "freehand" => PdfToolGlyph::Image("icon-pencil-simple"),
+        _ => PdfToolGlyph::Text(match tool {
+            "text" => "T",
+            "note" => "N",
+            "freehand-highlight" => "FH",
+            "highlight" => "H",
+            "underline" => "U",
+            "strikeout" => "S",
+            "squiggly" => "SQ",
+            "rectangle" => "R",
+            "ellipse" => "E",
+            "line" => "L",
+            "arrow" => "A",
+            "polyline" => "PL",
+            "polygon" => "PG",
+            "cloud" => "C",
+            "arc" => "ARC",
+            "distance" => "M",
+            "perimeter" => "PM",
+            "area" => "AREA",
+            "rectangle-area" => "RA",
+            "cloudy-area" => "CA",
+            "count" => "CT",
+            _ => "?",
+        }),
+    }
+}
+/// React's `DEFAULT_PINNED` (the tools on the pill until the user pins
+/// others).
+const PDF_TOOLS_DEFAULT_PINNED: &[&str] = &[
+    "callout",
+    "text",
+    "cloud",
+    "rectangle",
+    "freehand",
+    "highlight",
+    "distance",
+];
+/// React's `TOOL_SECTIONS` (the overflow menu's groups, a separator
+/// between sections).
+const PDF_TOOL_SECTIONS: &[&[&str]] = &[
+    &["callout", "text", "note"],
+    &["freehand", "freehand-highlight"],
+    &[
+        "cloud",
+        "rectangle",
+        "ellipse",
+        "line",
+        "arrow",
+        "polyline",
+        "polygon",
+        "arc",
+    ],
+    &["highlight", "underline", "strikeout", "squiggly"],
+    &[
+        "distance",
+        "perimeter",
+        "area",
+        "rectangle-area",
+        "cloudy-area",
+        "count",
+    ],
+];
+/// The order pinned tools sit in on the pill and atop the menu (the
+/// React `PIN_ORDER`: the defaults first, then every other tool in
+/// section order).
+fn pdf_tool_pin_order() -> Vec<&'static str> {
+    let mut order: Vec<&'static str> = PDF_TOOLS_DEFAULT_PINNED.to_vec();
+    for section in PDF_TOOL_SECTIONS {
+        for tool in *section {
+            if !order.contains(tool) {
+                order.push(tool);
+            }
+        }
+    }
+    order
+}
+/// A tool's Bluebeck hotkey (the `TOOLS` table's `hotkey`), as the menu
+/// rows and the shortcuts dialog show it.
+fn pdf_tool_hotkey(tool: &str) -> Option<&'static str> {
+    match tool {
+        "freehand" => Some("p"),
+        "text" => Some("t"),
+        "callout" => Some("q"),
+        "note" => Some("n"),
+        "highlight" => Some("h"),
+        "underline" => Some("u"),
+        "strikeout" => Some("d"),
+        "squiggly" => Some("shift+u"),
+        "rectangle" => Some("r"),
+        "ellipse" => Some("e"),
+        "line" => Some("l"),
+        "arrow" => Some("a"),
+        "polyline" => Some("shift+n"),
+        "polygon" => Some("shift+p"),
+        "cloud" => Some("c"),
+        "arc" => Some("shift+c"),
+        "distance" => Some("shift+alt+l"),
+        "perimeter" => Some("shift+alt+q"),
+        "area" => Some("shift+alt+a"),
+        "count" => Some("shift+alt+c"),
+        _ => None,
+    }
+}
+
 /// The open pages panel's geometry: the panel rect, the header's content
 /// row, the two affordance rects, and the page navigation's step rects.
 /// The paint and the tap hit-testing share this one layout; the page
@@ -1119,6 +1421,13 @@ struct PdfLayout {
     zoom_in: (f64, f64, f64, f64),
     page_readout: (f64, f64, f64, f64),
     zoom_readout: (f64, f64, f64, f64),
+    /// The markup cluster (the React pill's leading side): the Select
+    /// and Pan buttons, each shown pinned tool's button (tool id +
+    /// rect, in shown order), and the More trigger.
+    select_btn: (f64, f64, f64, f64),
+    pan_btn: (f64, f64, f64, f64),
+    tool_btns: Vec<(String, (f64, f64, f64, f64))>,
+    more_btn: (f64, f64, f64, f64),
     thumbs_toggle: (f64, f64, f64, f64),
     thumbs_rail: (f64, f64, f64, f64),
     thumbs_divider: (f64, f64, f64, f64),
@@ -1559,6 +1868,24 @@ pub struct AppInteractions {
     /// The pane's fullscreen state (the glue's fullscreenchange
     /// listener); the affordance's pressed look reads it.
     pdf_fullscreen: bool,
+    /// The markup tools (the React pill's leading cluster): the pointer
+    /// mode (Select is React's default), the active markup tool, the
+    /// pinned set, the More menu's open flag + scroll, and the
+    /// shortcuts dialog.
+    pdf_pointer_tool: PdfPointerTool,
+    pdf_markup_tool: Option<String>,
+    pdf_pinned_tools: Vec<String>,
+    pdf_tool_menu_open: bool,
+    pdf_tool_menu_scroll: f64,
+    pdf_shortcuts_open: bool,
+}
+
+/// The pill's pointer tools (React's `choosePointerTool`); Select is the
+/// viewer's default mode.
+#[derive(Clone, Copy, PartialEq)]
+enum PdfPointerTool {
+    Select,
+    Pan,
 }
 
 /// One /search hit: the /api/files/search row the results table renders
@@ -2153,6 +2480,18 @@ impl AppInteractions {
                         let (rx, ry, rw, rh) = rect;
                         x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
                     };
+                    // The shortcuts dialog (the React modal): a tap
+                    // inside is absorbed, a tap outside closes it (the
+                    // React overlay's click) without acting on the pane.
+                    if self.pdf_shortcuts_open {
+                        let (dx, dy, dw, dh) = self.pdf_shortcuts_box(&layout);
+                        if x >= dx && x <= dx + dw && y >= dy && y <= dy + dh {
+                            return self.outcome(0);
+                        }
+                        self.pdf_shortcuts_open = false;
+                        self.last_action = "pdf-shortcuts-close".to_string();
+                        return self.outcome(1);
+                    }
                     // The failed state's Retry: re-dispatches the
                     // producer's fetch (the glue re-runs it for the open
                     // document's file id).
@@ -2182,6 +2521,63 @@ impl AppInteractions {
                                 return self.outcome(1);
                             }
                         }
+                    }
+                    // The open markup menu routes first: a tool row
+                    // chooses its tool (the menu closes), a pin zone
+                    // toggles the pin (the menu stays open — the React
+                    // pin button's stopPropagation), the shortcuts row
+                    // opens the dialog (the menu closes with it — the
+                    // React handoff); an outside tap closes (the house
+                    // menus' dismissal), with a tap on the More trigger
+                    // absorbed (the toggle's close, never an instant
+                    // reopen).
+                    if self.pdf_tool_menu_open {
+                        for (row, rect, pin) in self.pdf_tool_menu_row_rects(&layout) {
+                            let (rx, ry, rw, rh) = rect;
+                            if x < rx || x > rx + rw || y < ry || y > ry + rh {
+                                continue;
+                            }
+                            match row {
+                                PdfMenuRow::Tool(tool) => {
+                                    let in_pin = pin.is_some_and(|(px_, py_, pw_, ph_)| {
+                                        x >= px_ && x <= px_ + pw_ && y >= py_ && y <= py_ + ph_
+                                    });
+                                    if in_pin {
+                                        let was_pinned =
+                                            self.pdf_pinned_tools.iter().any(|p| p == tool);
+                                        self.toggle_pdf_tool_pin(tool);
+                                        self.last_action = format!(
+                                            "pdf-tool-{}:{tool}",
+                                            if was_pinned { "unpin" } else { "pin" }
+                                        );
+                                        return self.outcome(1);
+                                    }
+                                    self.pdf_markup_tool = Some(tool.to_string());
+                                    self.pdf_tool_menu_open = false;
+                                    self.pdf_tool_menu_scroll = 0.0;
+                                    self.last_action = format!("pdf-tool:{tool}");
+                                    return self.outcome(1);
+                                }
+                                PdfMenuRow::Shortcuts => {
+                                    self.pdf_tool_menu_open = false;
+                                    self.pdf_tool_menu_scroll = 0.0;
+                                    self.pdf_shortcuts_open = true;
+                                    self.last_action = "pdf-shortcuts-open".to_string();
+                                    return self.outcome(1);
+                                }
+                                PdfMenuRow::Separator => {}
+                            }
+                        }
+                        self.pdf_tool_menu_open = false;
+                        self.pdf_tool_menu_scroll = 0.0;
+                        if hits(layout.more_btn) {
+                            return self.outcome(1);
+                        }
+                    } else if hits(layout.more_btn) {
+                        self.pdf_tool_menu_open = true;
+                        self.pdf_tool_menu_scroll = 0.0;
+                        self.last_action = "pdf-tool-menu-open".to_string();
+                        return self.outcome(1);
                     }
                     // The open zoom menu routes first: an option hit
                     // applies and closes; an outside tap closes (the
@@ -2283,6 +2679,30 @@ impl AppInteractions {
                             return self.outcome(1);
                         }
                         return self.outcome(0);
+                    }
+                    // The pill's markup cluster (the React leading
+                    // cluster): the pointer tools take the mode and
+                    // clear the markup tool; a pinned tool's tap chooses
+                    // it (a re-tap re-asserts the choice — the React
+                    // onSelect); the More trigger opens the menu.
+                    if hits(layout.select_btn) {
+                        self.pdf_pointer_tool = PdfPointerTool::Select;
+                        self.pdf_markup_tool = None;
+                        self.last_action = "pdf-pointer:select".to_string();
+                        return self.outcome(1);
+                    }
+                    if hits(layout.pan_btn) {
+                        self.pdf_pointer_tool = PdfPointerTool::Pan;
+                        self.pdf_markup_tool = None;
+                        self.last_action = "pdf-pointer:pan".to_string();
+                        return self.outcome(1);
+                    }
+                    for (tool, rect) in &layout.tool_btns {
+                        if hits(*rect) {
+                            self.pdf_markup_tool = Some(tool.to_string());
+                            self.last_action = format!("pdf-tool:{tool}");
+                            return self.outcome(1);
+                        }
                     }
                     return self.outcome(0);
                 }
@@ -4487,6 +4907,17 @@ impl AppInteractions {
                     "view": pdf.view,
                     "open": pdf.open,
                     "loadState": pdf.load_state.clone(),
+                    "markup": {
+                        "pointerTool": match self.pdf_pointer_tool {
+                            PdfPointerTool::Select => "select",
+                            PdfPointerTool::Pan => "pan",
+                        },
+                        "tool": self.pdf_markup_tool.clone(),
+                        "pinned": self.pdf_pinned_tools.clone(),
+                        "menuOpen": self.pdf_tool_menu_open,
+                        "menuScroll": self.pdf_tool_menu_scroll,
+                        "shortcutsOpen": self.pdf_shortcuts_open,
+                    },
                     "fullscreen": self.pdf_fullscreen,
                     "thumbsOpen": self.pdf_thumbs_open,
                     "thumbsWidth": self.pdf_thumbs_width,
@@ -5231,6 +5662,28 @@ impl AppInteractions {
     pub fn set_pdf_fullscreen(&mut self, fullscreen: bool) {
         if self.pdf_fullscreen != fullscreen {
             self.pdf_fullscreen = fullscreen;
+        }
+    }
+
+    /// The Escape path over the pane's overlays (the glue's Escape
+    /// chain's first pdf branch): the shortcuts dialog first, then the
+    /// tools menu; nothing open is a no-op (the React dialogs' Escape
+    /// rules).
+    pub fn pdf_close_overlay(&mut self) -> TapOutcome {
+        if self.pdf_close_overlay_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
+    /// The wheel over the open tools menu (the React dropdown's
+    /// overflow-y-auto); a closed menu never scrolls.
+    pub fn pdf_menu_scroll(&mut self, dy: f64) -> TapOutcome {
+        if self.pdf_menu_scroll_core(dy) {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
         }
     }
 
@@ -6155,6 +6608,15 @@ impl AppInteractions {
             pdf_thumbs_open: false,
             pdf_thumbs_width: PDF_THUMBS_W,
             pdf_fullscreen: false,
+            pdf_pointer_tool: PdfPointerTool::Select,
+            pdf_markup_tool: None,
+            pdf_pinned_tools: PDF_TOOLS_DEFAULT_PINNED
+                .iter()
+                .map(|tool| tool.to_string())
+                .collect(),
+            pdf_tool_menu_open: false,
+            pdf_tool_menu_scroll: 0.0,
+            pdf_shortcuts_open: false,
         }
     }
 }
@@ -6316,6 +6778,20 @@ impl AppInteractions {
     /// The thumbnails resize with a plain boolean, for the native tests.
     pub fn pdf_thumbs_resize_native(&mut self, dx: f64) -> bool {
         let outcome = self.pdf_thumbs_resize(dx);
+        outcome.executed() > 0
+    }
+
+    /// The overlays' Escape path with a plain boolean, for the native
+    /// tests.
+    pub fn pdf_close_overlay_native(&mut self) -> bool {
+        let outcome = self.pdf_close_overlay();
+        outcome.executed() > 0
+    }
+
+    /// The tools menu's wheel scroll with a plain boolean, for the
+    /// native tests.
+    pub fn pdf_menu_scroll_native(&mut self, dy: f64) -> bool {
+        let outcome = self.pdf_menu_scroll(dy);
         outcome.executed() > 0
     }
 
@@ -8206,10 +8682,14 @@ impl AppInteractions {
             PDF_NAV_BTN,
         );
         // The zoom pill: bottom-3 above the pane's bottom edge, centered
-        // in the pane — [out][readout][caret-up trigger][in] with the
-        // pill's own padding and gaps. While the zoom field edits, its
-        // readout's box grows with the draft (the paint and the
-        // hit-testing share the same measure).
+        // in the pane — the React pill's full cluster: [Select][Pan][sep]
+        // [pinned tools…][More][sep][out][readout][caret-up trigger][in]
+        // with the pill's own padding and the uniform flex gaps. The
+        // shown slice of the pinned set is the React fit fixed point
+        // (PILL_MARGIN 12, the 30px tool stride, the rest of the pill a
+        // constant 228px). While the zoom field edits, its readout's box
+        // grows with the draft (the paint and the hit-testing share the
+        // same measure).
         let zoom_draft = self
             .pdf_edit
             .as_ref()
@@ -8219,26 +8699,53 @@ impl AppInteractions {
             Some(draft) => PDF_ZOOM_READOUT_W.max(self.measure_width(draft) + 8.0),
             None => PDF_ZOOM_READOUT_W,
         };
-        let pill_w = PDF_PILL_PAD
-            + PDF_ZOOM_BTN
-            + PDF_PILL_GAP
-            + zoom_readout_w
-            + PDF_PILL_GAP
-            + PDF_ZOOM_TRIGGER
-            + PDF_PILL_GAP
-            + PDF_ZOOM_BTN
-            + PDF_PILL_PAD;
+        // The fit reads off the at-rest readout (the React measure's
+        // common case; an editing draft's transient growth is not a
+        // pinned observable).
+        let fit_room = panel_w - 2.0 * PDF_PILL_MARGIN - PDF_PILL_FIXED_W;
+        let fit =
+            ((fit_room / PDF_PILL_TOOL_STRIDE).floor() as usize).min(self.pdf_pinned_tools.len());
+        let shown: Vec<String> = self.pdf_pinned_tools.iter().take(fit).cloned().collect();
+        let tools_w = if fit == 0 {
+            0.0
+        } else {
+            fit as f64 * PDF_ZOOM_BTN + (fit as f64 - 1.0) * PDF_PILL_GAP
+        };
+        let pill_w = PDF_PILL_FIXED_W + tools_w + (zoom_readout_w - PDF_ZOOM_READOUT_W).max(0.0);
         let pill_x = panel_x + rail_w + (panel_w - rail_w - pill_w) / 2.0;
         let pill_y = panel_y + panel_h - PDF_PILL_BOTTOM - PDF_PILL_H;
+        let row_y = pill_y + PDF_PILL_PAD;
+        let select_btn = (pill_x + PDF_PILL_PAD, row_y, PDF_ZOOM_BTN, PDF_ZOOM_BTN);
+        let pan_btn = (
+            select_btn.0 + PDF_ZOOM_BTN + PDF_PILL_GAP,
+            row_y,
+            PDF_ZOOM_BTN,
+            PDF_ZOOM_BTN,
+        );
+        let lead_sep_x = pan_btn.0 + PDF_ZOOM_BTN + PDF_PILL_GAP;
+        let mut tool_btns: Vec<(String, (f64, f64, f64, f64))> = Vec::with_capacity(shown.len());
+        let mut cursor_x = lead_sep_x + PDF_PILL_SEP_W + PDF_PILL_GAP;
+        for tool in &shown {
+            tool_btns.push((tool.clone(), (cursor_x, row_y, PDF_ZOOM_BTN, PDF_ZOOM_BTN)));
+            cursor_x += PDF_PILL_TOOL_STRIDE;
+        }
+        let more_btn = if fit == 0 {
+            // The empty tools block still owns its two flex gaps.
+            (cursor_x + PDF_PILL_GAP, row_y, PDF_ZOOM_BTN, PDF_ZOOM_BTN)
+        } else {
+            // The stride already carried the last tool's trailing gap.
+            (cursor_x, row_y, PDF_ZOOM_BTN, PDF_ZOOM_BTN)
+        };
+        let trail_sep_x = more_btn.0 + PDF_ZOOM_BTN + PDF_PILL_GAP;
         let zoom_out = (
-            pill_x + PDF_PILL_PAD,
-            pill_y + PDF_PILL_PAD,
+            trail_sep_x + PDF_PILL_SEP_W + PDF_PILL_GAP,
+            row_y,
             PDF_ZOOM_BTN,
             PDF_ZOOM_BTN,
         );
         let zoom_readout = (
             zoom_out.0 + PDF_ZOOM_BTN + PDF_PILL_GAP,
-            pill_y + PDF_PILL_PAD,
+            row_y,
             zoom_readout_w,
             PDF_ZOOM_BTN,
         );
@@ -8249,8 +8756,8 @@ impl AppInteractions {
             PDF_ZOOM_TRIGGER,
         );
         let zoom_in = (
-            pill_x + pill_w - PDF_PILL_PAD - PDF_ZOOM_BTN,
-            pill_y + PDF_PILL_PAD,
+            zoom_trigger.0 + PDF_ZOOM_TRIGGER + PDF_PILL_GAP,
+            row_y,
             PDF_ZOOM_BTN,
             PDF_ZOOM_BTN,
         );
@@ -8282,6 +8789,10 @@ impl AppInteractions {
             zoom_in,
             page_readout,
             zoom_readout,
+            select_btn,
+            pan_btn,
+            tool_btns,
+            more_btn,
             thumbs_toggle,
             thumbs_rail: rail,
             thumbs_divider: divider,
@@ -8504,6 +9015,191 @@ impl AppInteractions {
         let pill_top = layout.zoom_out.1 - PDF_PILL_PAD;
         let x = pill_center - PDF_MENU_W / 2.0;
         (x, pill_top - 8.0 - height, PDF_MENU_W, height)
+    }
+
+    /// The Escape path's core: the shortcuts dialog first, then the
+    /// tools menu; false when nothing is open.
+    fn pdf_close_overlay_core(&mut self) -> bool {
+        if self.pdf_shortcuts_open {
+            self.pdf_shortcuts_open = false;
+            self.last_action = "pdf-shortcuts-close".to_string();
+            return true;
+        }
+        if self.pdf_tool_menu_open {
+            self.pdf_tool_menu_open = false;
+            self.pdf_tool_menu_scroll = 0.0;
+            self.last_action = "pdf-tool-menu-close".to_string();
+            return true;
+        }
+        false
+    }
+
+    /// The tools menu's wheel scroll core: clamped to the rows' overflow
+    /// past the clamped box; false (no re-present) when the menu is
+    /// closed or the scroll does not move.
+    fn pdf_menu_scroll_core(&mut self, dy: f64) -> bool {
+        if !self.pdf_tool_menu_open {
+            return false;
+        }
+        let Some(layout) = self.pdf_layout() else {
+            return false;
+        };
+        let (_, _, _, box_h) = self.pdf_tool_menu_box(&layout);
+        let natural: f64 = self
+            .pdf_tool_menu_rows()
+            .iter()
+            .map(|row| match row {
+                PdfMenuRow::Separator => 9.0,
+                _ => PDF_MENU_ROW_H,
+            })
+            .sum();
+        let max = (natural + 8.0 - box_h).max(0.0);
+        let next = (self.pdf_tool_menu_scroll + dy).clamp(0.0, max);
+        if (next - self.pdf_tool_menu_scroll).abs() <= f64::EPSILON {
+            return false;
+        }
+        self.pdf_tool_menu_scroll = next;
+        self.last_action = "pdf-tool-menu-scroll".to_string();
+        true
+    }
+
+    /// The React pin toggle's semantics: the pin puts the tool at its
+    /// PIN_ORDER slot, the unpin removes it, the rest of the set keeps
+    /// its order.
+    fn toggle_pdf_tool_pin(&mut self, tool: &str) {
+        let was_pinned = self.pdf_pinned_tools.iter().any(|p| p == tool);
+        let current: Vec<String> = self.pdf_pinned_tools.clone();
+        self.pdf_pinned_tools = pdf_tool_pin_order()
+            .into_iter()
+            .filter(|candidate| {
+                if *candidate == tool {
+                    !was_pinned
+                } else {
+                    current.iter().any(|p| p == candidate)
+                }
+            })
+            .map(|candidate| candidate.to_string())
+            .collect();
+    }
+
+    /// The More menu's rows in paint order: the pinned tools (their
+    /// PIN_ORDER slots), then each of React's sections carrying its
+    /// unpinned tools (a separator before every group after the first;
+    /// a fully-pinned section drops), then the shortcuts row.
+    fn pdf_tool_menu_rows(&self) -> Vec<PdfMenuRow> {
+        let order = pdf_tool_pin_order();
+        let pinned: Vec<&str> = order
+            .iter()
+            .copied()
+            .filter(|tool| self.pdf_pinned_tools.iter().any(|p| p == tool))
+            .collect();
+        let mut rows: Vec<PdfMenuRow> = pinned.iter().map(|tool| PdfMenuRow::Tool(tool)).collect();
+        for section in PDF_TOOL_SECTIONS {
+            let section: Vec<&str> = section
+                .iter()
+                .copied()
+                .filter(|tool| !pinned.contains(tool))
+                .collect();
+            if section.is_empty() {
+                continue;
+            }
+            rows.push(PdfMenuRow::Separator);
+            rows.extend(section.iter().map(|tool| PdfMenuRow::Tool(tool)));
+        }
+        rows.push(PdfMenuRow::Separator);
+        rows.push(PdfMenuRow::Shortcuts);
+        rows
+    }
+
+    /// The More menu's geometry: centered over the More trigger, its
+    /// bottom 8px above the pill, clamped into the panel; the width fits
+    /// the widest row (the stand-in, the label, the hotkey, and the pin
+    /// zone); the height clamps to the room above the pill (the React
+    /// dropdown's overflow — the wheel scrolls the rest).
+    fn pdf_tool_menu_box(&mut self, layout: &PdfLayout) -> (f64, f64, f64, f64) {
+        let rows = self.pdf_tool_menu_rows();
+        let mut widest: f64 = 240.0;
+        for row in &rows {
+            if let PdfMenuRow::Tool(tool) = row {
+                let label_w = self.measure_width(pdf_tool_label(tool));
+                let hotkey_w = pdf_tool_hotkey(tool)
+                    .map(|hotkey| self.measure_width(&hotkey_label(hotkey)))
+                    .unwrap_or(0.0);
+                let row_w =
+                    12.0 + PDF_ZOOM_BTN + 8.0 + label_w + 8.0 + hotkey_w + 8.0 + 40.0 + 12.0;
+                widest = widest.max(row_w);
+            }
+        }
+        let natural_h: f64 = rows
+            .iter()
+            .map(|row| match row {
+                PdfMenuRow::Separator => 9.0,
+                _ => PDF_MENU_ROW_H,
+            })
+            .sum();
+        let (panel_x, _, panel_w, _) = layout.panel;
+        let pill_top = layout.more_btn.1 - PDF_PILL_PAD;
+        let room = pill_top - 8.0 - (PDF_HEADER_H + 16.0);
+        let height = natural_h.min(room.max(PDF_MENU_ROW_H * 4.0));
+        let more_center = layout.more_btn.0 + layout.more_btn.2 / 2.0;
+        let x = (more_center - widest / 2.0).clamp(
+            panel_x + 8.0,
+            (panel_x + panel_w - widest - 8.0).max(panel_x + 8.0),
+        );
+        (x, pill_top - 8.0 - height, widest, height)
+    }
+
+    /// The menu's row rects in paint order, the menu's scroll applied —
+    /// the paint and the hit-testing share this one list. Returns the
+    /// row, its full-row rect, and the pin zone's rect (`None` for the
+    /// separators and the shortcuts row).
+    fn pdf_tool_menu_row_rects(&mut self, layout: &PdfLayout) -> PdfMenuRowRects {
+        let (mx, my, mw, _mh) = self.pdf_tool_menu_box(layout);
+        let rows = self.pdf_tool_menu_rows();
+        let mut rects = Vec::with_capacity(rows.len());
+        let mut y = my + 4.0 - self.pdf_tool_menu_scroll;
+        for row in rows {
+            let (h, pin) = match row {
+                PdfMenuRow::Separator => (9.0, None),
+                PdfMenuRow::Shortcuts => (PDF_MENU_ROW_H, None),
+                PdfMenuRow::Tool(_) => (
+                    PDF_MENU_ROW_H,
+                    Some((mx + mw - 40.0 - 4.0, y, 40.0, PDF_MENU_ROW_H)),
+                ),
+            };
+            rects.push((row, (mx, y, mw, h), pin));
+            y += h;
+        }
+        rects
+    }
+
+    /// The shortcuts dialog's geometry: centered in the pane (the React
+    /// `sm:max-w-3xl` modal), the height fitting its rows; the sections
+    /// sit in three columns on the desktop frame and stack on the phone
+    /// (the React grid's collapse).
+    fn pdf_shortcuts_box(&mut self, layout: &PdfLayout) -> (f64, f64, f64, f64) {
+        let (_, _, panel_w, panel_h) = layout.panel;
+        let w = 720.0f64.min(panel_w - 24.0);
+        let sections = pdf_shortcut_sections();
+        let columns = if panel_w >= 720.0 { 3usize } else { 1 };
+        let rows_span = if columns == 3 {
+            sections
+                .iter()
+                .map(|(_, rows)| rows.len() as f64 + 2.0)
+                .fold(0.0, f64::max)
+        } else {
+            sections
+                .iter()
+                .map(|(_, rows)| rows.len() as f64 + 2.0)
+                .sum::<f64>()
+        };
+        let height = 88.0 + rows_span * 20.0 + 24.0;
+        (
+            panel_w / 2.0 - w / 2.0,
+            panel_h / 2.0 - height / 2.0,
+            w,
+            height,
+        )
     }
 
     /// The zoom set (the presets/fit paths and the native shim's shared
@@ -12266,23 +12962,21 @@ impl AppInteractions {
             }
             // The zoom pill (the React ZoomControls): a bordered pill
             // floating 12px above the pane's bottom edge, centered in
-            // the pane — the zoom-out and zoom-in ghost controls around
-            // the muted percent readout. DEVIATION (the icon gap,
-            // documented + reported): React paints Phosphor
-            // MinusIcon/PlusIcon — the capture lacks those glyphs, so
-            // the interim paints text stand-ins ("−"/"+") with the
-            // exact step behavior; the icon-asset lane (PR #447)
-            // replaces them. React's leading Select/Pan/markup tool
-            // buttons are WebViewer tool-mode affordances with no
-            // raster-pane analog (panning IS the pane's scroll; a
-            // raster cannot take markup selection) and are omitted with
-            // that reason, not deferred.
+            // the pane — the React cluster's full width: Select and Pan,
+            // a separator, the shown pinned markup tools, the More
+            // trigger, another separator, then the zoom-out and zoom-in
+            // ghost controls around the muted percent readout.
+            // DEVIATION (the icon gap, documented + reported): React
+            // paints Phosphor MinusIcon/PlusIcon — the capture lacks
+            // those glyphs, so the interim paints text stand-ins
+            // ("−"/"+") with the exact step behavior; the icon-asset
+            // lane (PR #447) replaces them.
             {
                 let pill = (
-                    layout.zoom_out.0 - PDF_PILL_PAD,
-                    layout.zoom_out.1 - PDF_PILL_PAD,
+                    layout.select_btn.0 - PDF_PILL_PAD,
+                    layout.select_btn.1 - PDF_PILL_PAD,
                     (layout.zoom_in.0 + layout.zoom_in.2 + PDF_PILL_PAD)
-                        - (layout.zoom_out.0 - PDF_PILL_PAD),
+                        - (layout.select_btn.0 - PDF_PILL_PAD),
                     PDF_PILL_H,
                 );
                 nodes.push(rounded(
@@ -12296,6 +12990,132 @@ impl AppInteractions {
                     1.0,
                     Z_OVERLAY + 8,
                 ));
+                // The leading cluster: the pointer tools (Select is
+                // React's default mode), the separator, the shown pinned
+                // tools (the fit's slice), the More trigger, the
+                // trailing separator. Pressed = the React PRESSED_CLASS
+                // look: the active wash on the rounded-full button with
+                // the ring ink on the glyph. DEVIATION (the icon gap,
+                // documented + reported): the capture lacks most of the
+                // tool glyphs — text stand-ins paint with the exact
+                // behavior and the ui_state carries the React labels;
+                // the register's honest mappings (Callout → icon-chat,
+                // Pen → icon-pencil-simple, More → icon-dots-three-circle)
+                // paint as images.
+                let row_y = layout.zoom_out.1;
+                let select_pressed = self.pdf_pointer_tool == PdfPointerTool::Select
+                    && self.pdf_markup_tool.is_none();
+                nodes.push(pill_button_wash(
+                    layout.select_btn,
+                    select_pressed,
+                    Z_OVERLAY + 9,
+                ));
+                nodes.push(centered_text(
+                    "V",
+                    layout.select_btn.0,
+                    layout.select_btn.1,
+                    layout.select_btn.2,
+                    layout.select_btn.3,
+                    11.0,
+                    if select_pressed {
+                        COLOR_RING
+                    } else {
+                        COLOR_TEXT
+                    },
+                    Z_OVERLAY + 10,
+                ));
+                let pan_pressed =
+                    self.pdf_pointer_tool == PdfPointerTool::Pan && self.pdf_markup_tool.is_none();
+                nodes.push(pill_button_wash(layout.pan_btn, pan_pressed, Z_OVERLAY + 9));
+                nodes.push(centered_text(
+                    "P",
+                    layout.pan_btn.0,
+                    layout.pan_btn.1,
+                    layout.pan_btn.2,
+                    layout.pan_btn.3,
+                    11.0,
+                    if pan_pressed { COLOR_RING } else { COLOR_TEXT },
+                    Z_OVERLAY + 10,
+                ));
+                nodes.push(SceneNode::Rect {
+                    x: layout.pan_btn.0 + PDF_ZOOM_BTN + PDF_PILL_GAP,
+                    y: row_y + (PDF_ZOOM_BTN - PDF_PILL_SEP_H) / 2.0,
+                    width: PDF_PILL_SEP_W,
+                    height: PDF_PILL_SEP_H,
+                    color_rgba: COLOR_BORDER,
+                    z_index: Z_OVERLAY + 9,
+                });
+                for (tool, rect) in &layout.tool_btns {
+                    let pressed = self.pdf_markup_tool.as_deref() == Some(tool.as_str());
+                    nodes.push(pill_button_wash(*rect, pressed, Z_OVERLAY + 9));
+                    match pdf_tool_glyph(tool) {
+                        PdfToolGlyph::Image(id) => {
+                            nodes.push(icon_node(id, *rect, Z_OVERLAY + 10));
+                        }
+                        PdfToolGlyph::Text(glyph) => {
+                            nodes.push(centered_text(
+                                glyph,
+                                rect.0,
+                                rect.1,
+                                rect.2,
+                                rect.3,
+                                11.0,
+                                if pressed { COLOR_RING } else { COLOR_TEXT },
+                                Z_OVERLAY + 10,
+                            ));
+                        }
+                    }
+                }
+                // The More trigger: the React DotsThreeIcon; a tool the
+                // pill does not show swaps the dots for that tool's
+                // stand-in with the pressed wash (the React ActiveIcon
+                // swap + pressed class).
+                let hidden_active = self
+                    .pdf_markup_tool
+                    .as_deref()
+                    .is_some_and(|tool| !layout.tool_btns.iter().any(|(shown, _)| *shown == tool));
+                nodes.push(pill_button_wash(
+                    layout.more_btn,
+                    hidden_active,
+                    Z_OVERLAY + 9,
+                ));
+                if hidden_active {
+                    let tool = self
+                        .pdf_markup_tool
+                        .as_deref()
+                        .expect("hidden_active implies a tool");
+                    match pdf_tool_glyph(tool) {
+                        PdfToolGlyph::Image(id) => {
+                            nodes.push(icon_node(id, layout.more_btn, Z_OVERLAY + 10));
+                        }
+                        PdfToolGlyph::Text(glyph) => {
+                            nodes.push(centered_text(
+                                glyph,
+                                layout.more_btn.0,
+                                layout.more_btn.1,
+                                layout.more_btn.2,
+                                layout.more_btn.3,
+                                11.0,
+                                COLOR_RING,
+                                Z_OVERLAY + 10,
+                            ));
+                        }
+                    }
+                } else {
+                    nodes.push(icon_node(
+                        "icon-dots-three-circle",
+                        layout.more_btn,
+                        Z_OVERLAY + 10,
+                    ));
+                }
+                nodes.push(SceneNode::Rect {
+                    x: layout.more_btn.0 + PDF_ZOOM_BTN + PDF_PILL_GAP,
+                    y: row_y + (PDF_ZOOM_BTN - PDF_PILL_SEP_H) / 2.0,
+                    width: PDF_PILL_SEP_W,
+                    height: PDF_PILL_SEP_H,
+                    color_rgba: COLOR_BORDER,
+                    z_index: Z_OVERLAY + 9,
+                });
                 let zoom = self.pdf_zoom;
                 let can_out = zoom > PDF_ZOOM_MIN;
                 let can_in = zoom < PDF_ZOOM_MAX;
@@ -12405,6 +13225,230 @@ impl AppInteractions {
                                 z_index: Z_OVERLAY + 11,
                             });
                         }
+                    }
+                }
+                // The markup tools' More menu (the React dropdown): a
+                // card above the More trigger, the pinned group first,
+                // then each section's unpinned tools, the shortcuts row
+                // last. A row paints its stand-in, its React label, its
+                // hotkey, and its pin zone (the React pin button's
+                // per-row affordance); the scroll (the React
+                // overflow-y-auto) offsets the rows.
+                if self.pdf_tool_menu_open {
+                    let (mx, my, mw, mh) = self.pdf_tool_menu_box(&layout);
+                    nodes.push(rounded(
+                        mx,
+                        my,
+                        mw,
+                        mh,
+                        10.0,
+                        COLOR_WHITE,
+                        COLOR_BORDER,
+                        1.0,
+                        Z_OVERLAY + 10,
+                    ));
+                    for (row, rect, pin) in self.pdf_tool_menu_row_rects(&layout) {
+                        let (_, ry, rw, rh) = rect;
+                        match row {
+                            PdfMenuRow::Separator => {
+                                nodes.push(SceneNode::Rect {
+                                    x: mx,
+                                    y: ry + rh / 2.0,
+                                    width: rw,
+                                    height: 1.0,
+                                    color_rgba: COLOR_BORDER,
+                                    z_index: Z_OVERLAY + 11,
+                                });
+                            }
+                            PdfMenuRow::Shortcuts => {
+                                nodes.push(icon_node(
+                                    "icon-question",
+                                    (mx + 12.0, ry + (rh - 16.0) / 2.0, 16.0, 16.0),
+                                    Z_OVERLAY + 11,
+                                ));
+                                nodes.push(left_text(
+                                    "Keyboard shortcuts",
+                                    mx + 36.0,
+                                    ry,
+                                    rw - 48.0,
+                                    rh,
+                                    12.0,
+                                    COLOR_TEXT,
+                                    Z_OVERLAY + 11,
+                                ));
+                            }
+                            PdfMenuRow::Tool(tool) => {
+                                let active = self.pdf_markup_tool.as_deref() == Some(tool);
+                                match pdf_tool_glyph(tool) {
+                                    PdfToolGlyph::Image(id) => {
+                                        nodes.push(icon_node(
+                                            id,
+                                            (mx + 12.0, ry + (rh - 16.0) / 2.0, 16.0, 16.0),
+                                            Z_OVERLAY + 11,
+                                        ));
+                                    }
+                                    PdfToolGlyph::Text(glyph) => {
+                                        nodes.push(centered_text(
+                                            glyph,
+                                            mx + 12.0,
+                                            ry + (rh - 16.0) / 2.0,
+                                            16.0,
+                                            16.0,
+                                            10.0,
+                                            COLOR_MUTED,
+                                            Z_OVERLAY + 11,
+                                        ));
+                                    }
+                                }
+                                nodes.push(left_text(
+                                    pdf_tool_label(tool),
+                                    mx + 40.0,
+                                    ry,
+                                    rw - 96.0,
+                                    rh,
+                                    12.0,
+                                    if active { COLOR_RING } else { COLOR_TEXT },
+                                    Z_OVERLAY + 11,
+                                ));
+                                if let Some(hotkey) = pdf_tool_hotkey(tool) {
+                                    let label = hotkey_label(hotkey);
+                                    let label_w = self.measure_width(&label);
+                                    nodes.push(left_text(
+                                        &label,
+                                        mx + rw - 40.0 - 8.0 - label_w,
+                                        ry,
+                                        label_w,
+                                        rh,
+                                        10.0,
+                                        COLOR_MUTED,
+                                        Z_OVERLAY + 11,
+                                    ));
+                                }
+                                if let Some(pin_rect) = pin {
+                                    let pinned = self.pdf_pinned_tools.iter().any(|p| p == tool);
+                                    nodes.push(left_text(
+                                        if pinned { "pinned" } else { "pin" },
+                                        pin_rect.0,
+                                        pin_rect.1,
+                                        pin_rect.2,
+                                        pin_rect.3,
+                                        10.0,
+                                        if pinned { COLOR_RING } else { COLOR_MUTED },
+                                        Z_OVERLAY + 11,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // The shortcuts dialog (the React ApryseShortcutsDialog): a
+            // centered modal carrying the title, the description, and the
+            // three sections (the desktop frame's three columns; the
+            // phone stacks them — the React grid's collapse). Each row
+            // paints its label and its hotkey chips; Escape and the
+            // close affordance dismiss it.
+            if self.pdf_shortcuts_open {
+                let (dx, dy, dw, dh) = self.pdf_shortcuts_box(&layout);
+                nodes.push(rounded(
+                    dx,
+                    dy,
+                    dw,
+                    dh,
+                    12.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 20,
+                ));
+                nodes.push(left_text(
+                    "Keyboard shortcuts",
+                    dx + 24.0,
+                    dy + 16.0,
+                    dw - 72.0,
+                    24.0,
+                    15.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 21,
+                ));
+                nodes.push(left_text(
+                    "Keys work while the drawing has focus, and not while you type.",
+                    dx + 24.0,
+                    dy + 42.0,
+                    dw - 48.0,
+                    18.0,
+                    12.0,
+                    COLOR_MUTED,
+                    Z_OVERLAY + 21,
+                ));
+                nodes.push(icon_node(
+                    "icon-x",
+                    (dx + dw - 36.0, dy + 12.0, 24.0, 24.0),
+                    Z_OVERLAY + 21,
+                ));
+                let sections = pdf_shortcut_sections();
+                let (_, _, panel_w, _) = layout.panel;
+                let columns = if panel_w >= 720.0 { 3usize } else { 1 };
+                let column_w = (dw - 48.0 - (columns as f64 - 1.0) * 24.0) / columns as f64;
+                let per_column = sections.len().div_ceil(columns);
+                for (column_index, chunk) in sections.chunks(per_column).enumerate() {
+                    let column_x = dx + 24.0 + column_index as f64 * (column_w + 24.0);
+                    let mut y = dy + 72.0;
+                    for (section_label, rows) in chunk {
+                        nodes.push(left_text(
+                            &section_label.to_uppercase(),
+                            column_x,
+                            y,
+                            column_w,
+                            18.0,
+                            10.0,
+                            COLOR_MUTED,
+                            Z_OVERLAY + 21,
+                        ));
+                        y += 24.0;
+                        for (label, hotkeys) in rows {
+                            nodes.push(left_text(
+                                label,
+                                column_x,
+                                y,
+                                column_w / 2.0,
+                                18.0,
+                                12.0,
+                                COLOR_TEXT,
+                                Z_OVERLAY + 21,
+                            ));
+                            let mut chip_x = column_x + column_w - 8.0;
+                            for hotkey in hotkeys.iter().rev() {
+                                let label = hotkey_label(hotkey);
+                                let label_w = self.measure_width(&label);
+                                let chip_w = label_w + 12.0;
+                                chip_x -= chip_w;
+                                nodes.push(rounded(
+                                    chip_x,
+                                    y + 1.0,
+                                    chip_w,
+                                    16.0,
+                                    4.0,
+                                    COLOR_TRACK,
+                                    COLOR_BORDER,
+                                    1.0,
+                                    Z_OVERLAY + 21,
+                                ));
+                                nodes.push(centered_text(
+                                    &label,
+                                    chip_x,
+                                    y + 1.0,
+                                    chip_w,
+                                    16.0,
+                                    10.0,
+                                    COLOR_MUTED,
+                                    Z_OVERLAY + 22,
+                                ));
+                                chip_x -= 4.0;
+                            }
+                            y += 20.0;
+                        }
+                        y += 4.0;
                     }
                 }
             }
@@ -16194,6 +17238,40 @@ fn placeholder_styled_text(content: &str, x: f64, y: f64, color: Rgba, z: i64) -
         box_height_px: Some(PLACEHOLDER_BOX.1),
     }
 }
+#[allow(clippy::too_many_arguments)]
+/// A left-aligned, vertically centered text in a box (the menu rows'
+/// label layout).
+fn left_text(
+    content: &str,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    size: f64,
+    color: Rgba,
+    z: i64,
+) -> SceneNode {
+    SceneNode::Text {
+        text: content.to_string(),
+        x,
+        y,
+        font_family: FONT_FAMILY.to_string(),
+        font_size_px: size,
+        color_rgba: color,
+        z_index: z,
+        max_width_px: None,
+        rotation_deg: 0.0,
+        cache_key: None,
+        line_height_px: None,
+        letter_spacing_px: 0.0,
+        font_weight: 400,
+        align_horizontal: AlignHorizontal::Left,
+        align_vertical: AlignVertical::Center,
+        box_width_px: Some(w),
+        box_height_px: Some(h),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn centered_text(
     content: &str,

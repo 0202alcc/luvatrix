@@ -15849,3 +15849,376 @@ fn the_icons_taps_still_route_their_controls() {
     assert_eq!(outcome.executed(), 1, "the X's tap closes");
     assert_eq!(state(&mut d)["pdf"]["open"], false);
 }
+
+// ── PDF viewer second pass: the markup tools (the React pill's leading
+//    cluster) ────────────────────────────────────────────────────────────────
+// React's viewer carries the pointer tools and the markup tools on the
+// zoom pill's leading side (ApryseZoomControls' `leading`): Select and
+// Pan, a separator, the pinned markup tools, the More trigger, another
+// separator, then the zoom cluster. The pill's cluster is React-exact:
+// the DEFAULT_PINNED order, the fit computation (PILL_MARGIN 12, the
+// 30px tool stride), the More menu's sectioned rows with pin toggles,
+// and the shortcuts dialog. The markup surface itself is local-session:
+// React's create gate + XFDF persistence are server actions (the
+// annotation-files blocker, carried in the PR body).
+
+#[test]
+fn the_pill_leads_with_select_pan_and_react_s_pinned_markup_tools() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    let markup = &state(&mut d)["pdf"]["markup"];
+    assert_eq!(
+        markup["pointerTool"], "select",
+        "React's viewer starts on the Select tool"
+    );
+    assert_eq!(
+        markup["tool"],
+        Value::Null,
+        "no markup tool is active at rest"
+    );
+    assert_eq!(
+        markup["pinned"],
+        serde_json::json!([
+            "callout",
+            "text",
+            "cloud",
+            "rectangle",
+            "freehand",
+            "highlight",
+            "distance"
+        ]),
+        "the pill carries React's DEFAULT_PINNED order"
+    );
+    assert_eq!(markup["menuOpen"], false, "the More menu starts closed");
+    // The pill paints centered at bottom-3 with the whole React cluster's
+    // width: px-1 (4px) + Select 28 + gap 2 + Pan 28 + gap 2 + separator 1
+    // + gap 2 + the seven tools (7×28 + 6×2 = 208) + gap 2 + More 28 + gap 2
+    // + separator 1 + gap 2 + the zoom cluster (28 + 2 + 40 + 2 + 20 + 2 +
+    // 28 = 122) + px-1 (4px) = 436.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let pill = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "rounded_rect"
+                && n["height"].as_f64() == Some(36.0)
+                && n["y"].as_f64() == Some(1032.0)
+        })
+        .expect("the zoom pill paints at bottom-3");
+    assert_eq!(
+        pill["width"].as_f64(),
+        Some(436.0),
+        "the pill carries Select, Pan, the pinned tools, and More before the zoom cluster"
+    );
+}
+
+#[test]
+fn choosing_a_markup_tool_presses_it_and_the_pointer_tools_take_over() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // The rectangle tool is the fourth pinned tool: its stand-in sits in
+    // the pill's band.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let tool = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "text"
+                && n["text"] == "R"
+                && n["y"].as_f64().unwrap() >= 1032.0
+                && n["y"].as_f64().unwrap() <= 1068.0
+        })
+        .expect("the rectangle tool's stand-in paints in the pill")
+        .clone();
+    let cx = tool["x"].as_f64().unwrap() + tool["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = tool["y"].as_f64().unwrap() + tool["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the tool's tap executes");
+    assert_eq!(outcome.last_action(), "pdf-tool:rectangle");
+    assert_eq!(
+        state(&mut d)["pdf"]["markup"]["tool"],
+        "rectangle",
+        "the chosen tool is the pane's active markup tool"
+    );
+    // Select takes the mode back (React's choosePointerTool('select') —
+    // the button paints its "V" hotkey stand-in, the icon gap reported).
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let select = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "text"
+                && n["text"] == "V"
+                && n["y"].as_f64().unwrap() >= 1032.0
+                && n["y"].as_f64().unwrap() <= 1068.0
+        })
+        .expect("the Select button paints its stand-in")
+        .clone();
+    let cx = select["x"].as_f64().unwrap() + select["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = select["y"].as_f64().unwrap() + select["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the Select tap executes");
+    assert_eq!(outcome.last_action(), "pdf-pointer:select");
+    assert_eq!(
+        state(&mut d)["pdf"]["markup"]["tool"],
+        Value::Null,
+        "the pointer tool replaces the markup tool"
+    );
+    // Pan takes it from Select (the button paints its "P" stand-in).
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let pan = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "text"
+                && n["text"] == "P"
+                && n["y"].as_f64().unwrap() >= 1032.0
+                && n["y"].as_f64().unwrap() <= 1068.0
+        })
+        .expect("the Pan button paints its stand-in")
+        .clone();
+    let cx = pan["x"].as_f64().unwrap() + pan["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = pan["y"].as_f64().unwrap() + pan["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the Pan tap executes");
+    assert_eq!(outcome.last_action(), "pdf-pointer:pan");
+    assert_eq!(
+        state(&mut d)["pdf"]["markup"]["pointerTool"],
+        "pan",
+        "the Pan tool takes the pointer mode"
+    );
+}
+
+#[test]
+fn the_more_menu_lists_react_s_tool_sections_and_pinning_follows_pin_order() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // The More trigger (the React DotsThreeIcon; the register's
+    // dots-three-circle carries it) opens the menu.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let more = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-dots-three-circle")
+        .expect("the More trigger paints")
+        .clone();
+    let cx = more["x"].as_f64().unwrap() + more["width"].as_f64().unwrap() / 2.0;
+    let cy = more["y"].as_f64().unwrap() + more["height"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the More tap opens the menu");
+    assert_eq!(outcome.last_action(), "pdf-tool-menu-open");
+    assert_eq!(state(&mut d)["pdf"]["markup"]["menuOpen"], true);
+    // The menu lists every tool (the pinned ones first) and the shortcuts
+    // row: a tool the pill does not show is still reachable.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    for label in [
+        "Ellipse",
+        "Freehand highlight",
+        "Count",
+        "Keyboard shortcuts",
+    ] {
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == label),
+            "the menu carries the {label} row"
+        );
+    }
+    // The pin zone toggles a pinned tool off; the row stays for re-pinning.
+    let cloud_row = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Cloud")
+        .expect("the Cloud row paints")
+        .clone();
+    let row_y = cloud_row["y"].as_f64().unwrap();
+    let pin = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "pinned" && n["y"].as_f64().unwrap() == row_y)
+        .expect("the pinned tool's pin zone paints its state")
+        .clone();
+    let cx = pin["x"].as_f64().unwrap() + pin["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = pin["y"].as_f64().unwrap() + pin["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the pin zone's tap executes");
+    assert_eq!(outcome.last_action(), "pdf-tool-unpin:cloud");
+    assert_eq!(
+        state(&mut d)["pdf"]["markup"]["pinned"],
+        serde_json::json!([
+            "callout",
+            "text",
+            "rectangle",
+            "freehand",
+            "highlight",
+            "distance"
+        ]),
+        "unpinning removes the tool and the menu stays open"
+    );
+    assert_eq!(state(&mut d)["pdf"]["markup"]["menuOpen"], true);
+    // Re-pinning puts the tool back at its PIN_ORDER slot (after the other
+    // defaults, before the later sections' tools).
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let cloud_row = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Cloud")
+        .expect("the unpinned Cloud row still paints")
+        .clone();
+    let row_y = cloud_row["y"].as_f64().unwrap();
+    let pin = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "pin" && n["y"].as_f64().unwrap() == row_y)
+        .expect("the unpinned row's pin zone paints its state")
+        .clone();
+    let cx = pin["x"].as_f64().unwrap() + pin["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = pin["y"].as_f64().unwrap() + pin["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.last_action(), "pdf-tool-pin:cloud");
+    assert_eq!(
+        state(&mut d)["pdf"]["markup"]["pinned"],
+        serde_json::json!([
+            "callout",
+            "text",
+            "cloud",
+            "rectangle",
+            "freehand",
+            "highlight",
+            "distance"
+        ]),
+        "re-pinning restores the PIN_ORDER slot"
+    );
+}
+
+#[test]
+fn the_phone_pill_shows_only_what_fits_and_the_more_trigger_carries_a_hidden_active_tool() {
+    let mut d = mobile();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // The 390px viewer fits 4 of the 7 pinned tools (floor((390 - 24 -
+    // 228) / 30) = 4): the pill carries the first four, the rest live in
+    // the More menu. The pinned SET is unchanged — only the shown slice is.
+    let markup = &state(&mut d)["pdf"]["markup"];
+    assert_eq!(
+        markup["pinned"],
+        serde_json::json!([
+            "callout",
+            "text",
+            "cloud",
+            "rectangle",
+            "freehand",
+            "highlight",
+            "distance"
+        ]),
+        "the pinned set stays React's; the fit only bounds the shown slice"
+    );
+    let nodes = composed_nodes(&d.compose(mapped_mobile_base()).expect("compose"));
+    let pill = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "rounded_rect"
+                && n["height"].as_f64() == Some(36.0)
+                && n["y"].as_f64() == Some(796.0)
+        })
+        .expect("the pill paints at the phone pane's bottom-3");
+    assert_eq!(
+        pill["width"].as_f64(),
+        Some(346.0),
+        "the phone pill carries four shown tools (4×28 + 3×2 = 118)"
+    );
+    // Choosing a hidden tool through the menu presses the More trigger with
+    // that tool (the React ActiveIcon swap + pressed class).
+    let more = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-dots-three-circle")
+        .expect("the More trigger paints")
+        .clone();
+    let cx = more["x"].as_f64().unwrap() + more["width"].as_f64().unwrap() / 2.0;
+    let cy = more["y"].as_f64().unwrap() + more["height"].as_f64().unwrap() / 2.0;
+    d.tap(cx, cy);
+    let nodes = composed_nodes(&d.compose(mapped_mobile_base()).expect("compose"));
+    let measure = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Measure")
+        .expect("the Measure row paints in the pinned section")
+        .clone();
+    let cx = measure["x"].as_f64().unwrap() + measure["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = measure["y"].as_f64().unwrap() + measure["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.last_action(), "pdf-tool:distance");
+    assert_eq!(state(&mut d)["pdf"]["markup"]["tool"], "distance");
+    let nodes = composed_nodes(&d.compose(mapped_mobile_base()).expect("compose"));
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "image" && n["image_id"] == "icon-dots-three-circle"),
+        "the More trigger swaps the dots for the hidden active tool"
+    );
+    assert!(
+        nodes.iter().any(|n| n["type"] == "text"
+            && n["text"] == "M"
+            && n["y"].as_f64().unwrap() >= 796.0
+            && n["y"].as_f64().unwrap() <= 832.0),
+        "the trigger paints the hidden tool's stand-in in the pill's band"
+    );
+}
+
+#[test]
+fn the_shortcuts_dialog_opens_from_the_menu_and_escape_closes_it() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let more = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-dots-three-circle")
+        .expect("the More trigger paints")
+        .clone();
+    let cx = more["x"].as_f64().unwrap() + more["width"].as_f64().unwrap() / 2.0;
+    let cy = more["y"].as_f64().unwrap() + more["height"].as_f64().unwrap() / 2.0;
+    d.tap(cx, cy);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let shortcuts = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Keyboard shortcuts")
+        .expect("the shortcuts row paints")
+        .clone();
+    let cx = shortcuts["x"].as_f64().unwrap() + shortcuts["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = shortcuts["y"].as_f64().unwrap() + shortcuts["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the shortcuts row executes");
+    assert_eq!(outcome.last_action(), "pdf-shortcuts-open");
+    assert_eq!(
+        state(&mut d)["pdf"]["markup"]["shortcutsOpen"],
+        true,
+        "the dialog opens and the menu closes with it (the React handoff)"
+    );
+    assert_eq!(state(&mut d)["pdf"]["markup"]["menuOpen"], false);
+    // The dialog paints React's title, its description, and the section
+    // headers (the CSS uppercases them on screen).
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    for label in [
+        "Keyboard shortcuts",
+        "Keys work while the drawing has focus, and not while you type.",
+        "NAVIGATE",
+        "MARKUP",
+        "MEASURE",
+    ] {
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["type"] == "text" && n["text"] == label),
+            "the dialog carries {label}"
+        );
+    }
+    // Escape closes it (the React dialog's own Escape rule) and nothing
+    // else moves.
+    let outcome = d.pdf_close_overlay_native();
+    assert!(outcome, "the overlay's Escape path closes the dialog");
+    assert_eq!(state(&mut d)["pdf"]["markup"]["shortcutsOpen"], false);
+}
