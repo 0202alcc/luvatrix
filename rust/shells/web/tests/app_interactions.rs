@@ -15435,3 +15435,153 @@ fn the_zoom_edit_ride_escape_and_blur_like_the_page_field() {
         "the blur committed the changed draft"
     );
 }
+
+// ── PDF viewer second pass: the thumbnails rail ─────────────────────────────
+// React's viewer: a header-start ThumbnailsToggle shows/hides WebViewer's
+// thumbnails sidebar (ApryseThumbnailsResizer drags its width); a
+// thumbnail's click scrolls that page into view; the in-view page's
+// thumbnail is highlighted. No compiled frame defines the PDF surface —
+// React-derived (declared in the PR body). The shell's rail renders the
+// same page rasters mini, inside the pane's viewport.
+
+#[test]
+fn the_thumbnails_toggle_opens_the_rail_in_the_header_start() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // The toggle: the header's FIRST element (React's headerStart), a
+    // 28px control; interim glyph (the icon gap — the reported ▤).
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let toggle = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "▤")
+        .expect("the thumbnails toggle paints");
+    let (tx, tw) = (
+        toggle["x"].as_f64().unwrap(),
+        toggle["box_width_px"].as_f64().unwrap(),
+    );
+    let name = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "Site plan.pdf")
+        .unwrap();
+    assert!(
+        tx + tw <= name["x"].as_f64().unwrap(),
+        "the toggle sits before the name (headerStart)"
+    );
+    // Closed by default: no rail.
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9020)),
+        "the rail stays closed until the toggle taps"
+    );
+    // Open it: the rail paints at the pane's left, the pages' minis inside.
+    let cx = tx + tw / 2.0;
+    let cy = toggle["y"].as_f64().unwrap() + toggle["box_height_px"].as_f64().unwrap() / 2.0;
+    d.tap(cx, cy);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let rail = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9020))
+        .expect("the rail paints when open");
+    assert_eq!(
+        rail["x"].as_f64().unwrap(),
+        256.0,
+        "the rail docks at the pane's left edge"
+    );
+    // The minis: one per answered page (4), each a rounded mini card.
+    let minis = nodes
+        .iter()
+        .filter(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9022))
+        .count();
+    assert_eq!(minis, 4, "one mini per answered page");
+}
+
+#[test]
+fn a_thumbnail_tap_pages_to_its_row() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    // Open the rail, then tap the third mini: the view pages to 3.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let toggle = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "▤")
+        .expect("the toggle paints")
+        .clone();
+    d.tap(
+        toggle["x"].as_f64().unwrap() + toggle["box_width_px"].as_f64().unwrap() / 2.0,
+        toggle["y"].as_f64().unwrap() + toggle["box_height_px"].as_f64().unwrap() / 2.0,
+    );
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let minis: Vec<Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9022))
+        .cloned()
+        .collect();
+    assert!(minis.len() >= 3);
+    let third = &minis[2];
+    let cx = third["x"].as_f64().unwrap() + third["width"].as_f64().unwrap() / 2.0;
+    let cy = third["y"].as_f64().unwrap() + third["height"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the mini's tap navigates");
+    assert_eq!(outcome.last_action(), "pdf-page:3");
+    assert_eq!(state(&mut d)["pdf"]["currentPage"], 3);
+}
+
+#[test]
+fn the_rail_recenters_the_viewport_and_resizes_by_drag() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    // Open the rail: the page cards re-center into the remaining width.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let toggle = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "▤")
+        .expect("the toggle paints")
+        .clone();
+    d.tap(
+        toggle["x"].as_f64().unwrap() + toggle["box_width_px"].as_f64().unwrap() / 2.0,
+        toggle["y"].as_f64().unwrap() + toggle["box_height_px"].as_f64().unwrap() / 2.0,
+    );
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let card = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9002))
+        .expect("the page card paints");
+    let expected_center = 256.0 + 96.0 + (1664.0 - 96.0) / 2.0;
+    assert!(
+        ((card["x"].as_f64().unwrap() + card["width"].as_f64().unwrap() / 2.0) - expected_center)
+            .abs()
+            < 1.0,
+        "the card centers in the rail's remaining width"
+    );
+    // The divider drag resizes the rail (clamped 64..240): +40px moves
+    // the divider; the minis and the page cards re-layout.
+    let divider = nodes
+        .iter()
+        .find(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9024))
+        .expect("the divider paints")
+        .clone();
+    let dx = divider["x"].as_f64().unwrap() + divider["width"].as_f64().unwrap() / 2.0;
+    let dy = divider["y"].as_f64().unwrap() + divider["height"].as_f64().unwrap() / 2.0;
+    d.pdf_thumbs_resize_native(40.0);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let rail = nodes
+        .iter()
+        .find(|n| n["type"] == "rounded_rect" && n["z_index"].as_i64() == Some(9020))
+        .expect("the rail paints");
+    assert_eq!(
+        rail["width"].as_f64().unwrap(),
+        136.0,
+        "the drag widened the rail to 136"
+    );
+    let _ = (dx, dy);
+}

@@ -1050,6 +1050,23 @@ const PDF_ZOOM_MENU_OPTIONS: &[&str] = &[
 ];
 const PDF_MENU_ROW_H: f64 = 29.0;
 const PDF_MENU_W: f64 = 128.0;
+
+// ── the thumbnails rail (the React ThumbnailsToggle + Resizer) ───────────────
+/// The rail's default width, and its resize clamp. React's rail is
+/// WebViewer's own (draggable via ApryseThumbnailsResizer); its default
+/// width is not readable from the components' code, so the shell's
+/// default is a sensible 96px — labeled as unverifiable-from-code in
+/// the PR body.
+const PDF_THUMBS_W: f64 = 96.0;
+const PDF_THUMBS_MIN: f64 = 64.0;
+const PDF_THUMBS_MAX: f64 = 240.0;
+const PDF_THUMBS_PAD: f64 = 8.0;
+const PDF_THUMBS_TOGGLE_LABEL: &str = "▤";
+const PDF_THUMBS_TOGGLE_SIZE: f64 = 28.0;
+/// The rail's z band (above the page cards, below the nav/pill).
+const PDF_THUMBS_RAIL_Z: i64 = 9020;
+const PDF_THUMBS_MINI_Z: i64 = 9022;
+const PDF_THUMBS_DIVIDER_Z: i64 = 9024;
 /// Letter page aspect (width / height) until a page's own raster binds —
 /// the placeholder card keeps a page's shape.
 const PDF_PAGE_ASPECT: f64 = 612.0 / 792.0;
@@ -1075,6 +1092,9 @@ struct PdfLayout {
     zoom_in: (f64, f64, f64, f64),
     page_readout: (f64, f64, f64, f64),
     zoom_readout: (f64, f64, f64, f64),
+    thumbs_toggle: (f64, f64, f64, f64),
+    thumbs_rail: (f64, f64, f64, f64),
+    thumbs_divider: (f64, f64, f64, f64),
 }
 
 /// One stacked page card in frame coordinates: (page, x, y, width,
@@ -1488,6 +1508,10 @@ pub struct AppInteractions {
     /// The pane's inline edit (the page-number or the zoom percent
     /// field) — the house input context.
     pdf_edit: Option<PdfEdit>,
+    /// The thumbnails rail (the React ThumbnailsToggle's state) and its
+    /// width (the Resizer's drag).
+    pdf_thumbs_open: bool,
+    pdf_thumbs_width: f64,
 }
 
 /// One /search hit: the /api/files/search row the results table renders
@@ -2082,6 +2106,28 @@ impl AppInteractions {
                         let (rx, ry, rw, rh) = rect;
                         x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
                     };
+                    // The thumbnails toggle: opens/closes the rail (the
+                    // React headerStart's toggle).
+                    if hits(layout.thumbs_toggle) {
+                        self.pdf_thumbs_open = !self.pdf_thumbs_open;
+                        self.last_action = if self.pdf_thumbs_open {
+                            "pdf-thumbs-open".to_string()
+                        } else {
+                            "pdf-thumbs-close".to_string()
+                        };
+                        return self.outcome(1);
+                    }
+                    // A thumbnail's tap pages to its row (the React
+                    // thumbnails' click).
+                    if self.pdf_thumbs_open {
+                        for (page, mx, my, mw_, mh) in self.pdf_thumb_rows(&layout) {
+                            if x >= mx && x <= mx + mw_ && y >= my && y <= my + mh {
+                                self.pdf_go_to_page_core(page);
+                                self.last_action = format!("pdf-page:{page}");
+                                return self.outcome(1);
+                            }
+                        }
+                    }
                     // The open zoom menu routes first: an option hit
                     // applies and closes; an outside tap closes (the
                     // house menus' dismissal), with a tap on the
@@ -4363,6 +4409,23 @@ impl AppInteractions {
                     "pageCount": pdf.page_count,
                     "view": pdf.view,
                     "open": pdf.open,
+                    "thumbsOpen": self.pdf_thumbs_open,
+                    "thumbsWidth": self.pdf_thumbs_width,
+                    "thumbsDivider": self
+                        .pdf_panel_rect()
+                        .filter(|_| self.pdf_thumbs_open)
+                        .map(|(px, py, _pw, ph)| {
+                            let rail = self.pdf_thumbs_width.clamp(
+                                PDF_THUMBS_MIN,
+                                PDF_THUMBS_MAX,
+                            );
+                            json!({
+                                "x": px + rail - 1.0,
+                                "y": py + PDF_HEADER_H,
+                                "width": 2.0,
+                                "height": ph - PDF_HEADER_H,
+                            })
+                        }),
                     "scroll": pdf_scroll_value,
                     "scrollX": pdf_scroll_x_value,
                     "zoom": pdf_zoom_value,
@@ -5927,6 +5990,8 @@ impl AppInteractions {
             pdf_scroll_x: 0.0,
             pdf_menu_open: false,
             pdf_edit: None,
+            pdf_thumbs_open: false,
+            pdf_thumbs_width: PDF_THUMBS_W,
         }
     }
 }
@@ -6083,6 +6148,12 @@ impl AppInteractions {
     /// The horizontal pan with a plain boolean, for the native tests.
     pub fn scroll_pdf_x_native(&mut self, dx: f64) -> bool {
         self.scroll_pdf_x_core(dx)
+    }
+
+    /// The thumbnails resize with a plain boolean, for the native tests.
+    pub fn pdf_thumbs_resize_native(&mut self, dx: f64) -> bool {
+        let outcome = self.pdf_thumbs_resize(dx);
+        outcome.executed() > 0
     }
 
     /// The zoom step with the resulting zoom value, for the native tests.
@@ -7873,6 +7944,21 @@ impl AppInteractions {
         })
     }
 
+    /// The thumbnails rail's effective width (0 when closed; clamped
+    /// when open).
+    fn pdf_thumbs_width(&self) -> f64 {
+        if !self.pdf_thumbs_open {
+            return 0.0;
+        }
+        self.pdf_thumbs_width.clamp(PDF_THUMBS_MIN, PDF_THUMBS_MAX)
+    }
+
+    /// The viewport's page-card base width (the pane's remaining width
+    /// after the thumbnails rail, inside the px-4 insets).
+    fn pdf_card_base(&self, panel: (f64, f64, f64, f64)) -> f64 {
+        (panel.2 - self.pdf_thumbs_width() - 2.0 * PDF_VIEWPORT_INSET).min(PDF_PAGE_CARD_MAX_W)
+    }
+
     /// The open pages panel's shared layout (the paint and the tap
     /// hit-testing's one source): the full-bleed panel rect, the two
     /// action rects, and the page navigation's step rects (measured —
@@ -7880,6 +7966,22 @@ impl AppInteractions {
     /// centered in the pane).
     fn pdf_layout(&mut self) -> Option<PdfLayout> {
         let (panel_x, panel_y, panel_w, panel_h) = self.pdf_panel_rect()?;
+        let rail_w = self.pdf_thumbs_width();
+        // The thumbnails toggle: the header's FIRST element (the React
+        // headerStart), before the name.
+        let thumbs_toggle = (
+            panel_x + PDF_HEADER_INSET,
+            panel_y + (PDF_HEADER_H - PDF_THUMBS_TOGGLE_SIZE) / 2.0,
+            PDF_THUMBS_TOGGLE_SIZE,
+            PDF_THUMBS_TOGGLE_SIZE,
+        );
+        let rail = (
+            panel_x,
+            panel_y + PDF_HEADER_H,
+            rail_w,
+            panel_h - PDF_HEADER_H,
+        );
+        let divider = (panel_x + rail_w - 1.0, rail.1, 2.0, rail.3);
         let link = (
             panel_x + panel_w - PDF_LINK_W - PDF_HEADER_INSET,
             panel_y + (PDF_HEADER_H - PDF_BUTTON_H) / 2.0,
@@ -7911,7 +8013,7 @@ impl AppInteractions {
         };
         let group_w =
             PDF_NAV_BTN + PDF_NAV_GAP + num_w + PDF_NAV_GAP + count_w + PDF_NAV_GAP + PDF_NAV_BTN;
-        let group_x = panel_x + (panel_w - group_w) / 2.0;
+        let group_x = panel_x + rail_w + (panel_w - rail_w - group_w) / 2.0;
         let nav_y = panel_y + (PDF_HEADER_H - PDF_NAV_BTN) / 2.0;
         let prev = (group_x, nav_y, PDF_NAV_BTN, PDF_NAV_BTN);
         let next = (
@@ -7943,7 +8045,7 @@ impl AppInteractions {
             + PDF_PILL_GAP
             + PDF_ZOOM_BTN
             + PDF_PILL_PAD;
-        let pill_x = panel_x + (panel_w - pill_w) / 2.0;
+        let pill_x = panel_x + rail_w + (panel_w - rail_w - pill_w) / 2.0;
         let pill_y = panel_y + panel_h - PDF_PILL_BOTTOM - PDF_PILL_H;
         let zoom_out = (
             pill_x + PDF_PILL_PAD,
@@ -7997,6 +8099,9 @@ impl AppInteractions {
             zoom_in,
             page_readout,
             zoom_readout,
+            thumbs_toggle,
+            thumbs_rail: rail,
+            thumbs_divider: divider,
         })
     }
 
@@ -8010,17 +8115,18 @@ impl AppInteractions {
         let Some(pdf) = self.pdf.as_ref() else {
             return (Vec::new(), 0.0, 0.0);
         };
-        let base_w = (panel.2 - 2.0 * PDF_VIEWPORT_INSET).min(PDF_PAGE_CARD_MAX_W);
+        let rail = self.pdf_thumbs_width();
+        let base_w = self.pdf_card_base(panel);
         let card_w = base_w * self.pdf_zoom;
-        let usable_w = panel.2 - 2.0 * PDF_VIEWPORT_INSET;
+        let usable_w = panel.2 - rail - 2.0 * PDF_VIEWPORT_INSET;
         let overflow = (card_w - usable_w).max(0.0);
         // Centered while the card fits; past fit-width the card's left
         // edge docks at the viewport's inset and the pan offset moves it
         // (the WebViewer pan).
         let base_x = if overflow > 0.0 {
-            panel.0 + PDF_VIEWPORT_INSET
+            panel.0 + rail + PDF_VIEWPORT_INSET
         } else {
-            panel.0 + (panel.2 - card_w) / 2.0
+            panel.0 + rail + (panel.2 - rail - card_w) / 2.0
         };
         let mut ordered: Vec<&RenderedPage> = pdf.pages.iter().collect();
         ordered.sort_by_key(|page| page.page);
@@ -8162,8 +8268,45 @@ impl AppInteractions {
         if self.pdf.is_none() {
             return 0.0;
         }
-        let card_w = (panel.2 - 2.0 * PDF_VIEWPORT_INSET).min(PDF_PAGE_CARD_MAX_W) * self.pdf_zoom;
-        (card_w - (panel.2 - 2.0 * PDF_VIEWPORT_INSET)).max(0.0)
+        let rail = self.pdf_thumbs_width();
+        let card_w = self.pdf_card_base(panel) * self.pdf_zoom;
+        (card_w - (panel.2 - rail - 2.0 * PDF_VIEWPORT_INSET)).max(0.0)
+    }
+
+    /// The thumbnails rail's mini rows in frame coordinates
+    /// `(page, x, y, w, h)` — the paint and the tap's shared source.
+    /// Each mini is its page's own aspect at the rail's inner width; the
+    /// current page's row is the paint's highlight.
+    fn pdf_thumb_rows(&self, layout: &PdfLayout) -> Vec<(u64, f64, f64, f64, f64)> {
+        let Some(pdf) = self.pdf.as_ref() else {
+            return Vec::new();
+        };
+        let rail_w = self.pdf_thumbs_width();
+        if rail_w <= 0.0 {
+            return Vec::new();
+        }
+        let mini_w = rail_w - 2.0 * PDF_THUMBS_PAD;
+        let mut ordered: Vec<&RenderedPage> = pdf.pages.iter().collect();
+        ordered.sort_by_key(|page| page.page);
+        let mut rows = Vec::with_capacity(ordered.len());
+        let mut y = layout.thumbs_rail.1 + PDF_THUMBS_PAD;
+        for page in ordered {
+            let aspect = page
+                .raster
+                .as_ref()
+                .map(|raster| raster.width / raster.height)
+                .unwrap_or(PDF_PAGE_ASPECT);
+            let h = mini_w / aspect;
+            rows.push((
+                page.page,
+                layout.thumbs_rail.0 + PDF_THUMBS_PAD,
+                y,
+                mini_w,
+                h,
+            ));
+            y += h + PDF_THUMBS_PAD;
+        }
+        rows
     }
 
     /// The zoom menu's box: anchored ABOVE the pill, centered on it (the
@@ -8198,7 +8341,8 @@ impl AppInteractions {
         let Some(panel) = self.pdf_panel_rect() else {
             return false;
         };
-        let usable_w = panel.2 - 2.0 * PDF_VIEWPORT_INSET;
+        let rail = self.pdf_thumbs_width();
+        let usable_w = panel.2 - rail - 2.0 * PDF_VIEWPORT_INSET;
         let base_w = usable_w.min(PDF_PAGE_CARD_MAX_W);
         let target = match option {
             "Fit width" => usable_w / base_w,
@@ -8330,6 +8474,23 @@ impl AppInteractions {
         } else {
             self.outcome(0)
         }
+    }
+
+    /// Resize the thumbnails rail (the glue's divider-drag lane — the
+    /// React Resizer). The width clamps to [64, 240]; a closed rail
+    /// never resizes.
+    pub fn pdf_thumbs_resize(&mut self, dx: f64) -> TapOutcome {
+        if !self.pdf_thumbs_open {
+            return self.outcome(0);
+        }
+        let next = (self.pdf_thumbs_width + dx).clamp(PDF_THUMBS_MIN, PDF_THUMBS_MAX);
+        let changed = (next - self.pdf_thumbs_width).abs() > f64::EPSILON;
+        if changed {
+            self.pdf_thumbs_width = next;
+            self.last_action = "pdf-thumbs-resize".to_string();
+            return self.outcome(1);
+        }
+        self.outcome(0)
     }
 
     /// Pan the open pane horizontally (the glue's wheel deltaX lane —
@@ -11588,15 +11749,105 @@ impl AppInteractions {
                 color_rgba: COLOR_BORDER,
                 z_index: Z_OVERLAY + 1,
             });
+            // The thumbnails toggle: the header's FIRST element (the
+            // React headerStart). DEVIATION (the icon gap, documented +
+            // reported): React paints a sidebar/thumbnails Phosphor
+            // icon — the interim paints the ▤ text stand-in with the
+            // exact toggle behavior; the icon-asset lane replaces it.
+            {
+                let (tx, ty, tw_, th_) = layout.thumbs_toggle;
+                nodes.push(centered_text(
+                    PDF_THUMBS_TOGGLE_LABEL,
+                    tx,
+                    ty,
+                    tw_,
+                    th_,
+                    14.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 4,
+                ));
+            }
+            // The thumbnails rail when open: the pages' minis (their
+            // rasters at the rail's scale, else their page labels), the
+            // current page's row ringed, the draggable divider at the
+            // rail's right edge (the React Resizer).
+            if self.pdf_thumbs_open {
+                let (rx, ry, rw_, rh) = layout.thumbs_rail;
+                nodes.push(rounded(
+                    rx,
+                    ry,
+                    rw_,
+                    rh,
+                    0.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    PDF_THUMBS_RAIL_Z,
+                ));
+                let current = self.pdf_current_page();
+                let mut ordered: Vec<&RenderedPage> = pdf.pages.iter().collect();
+                ordered.sort_by_key(|page| page.page);
+                let rows = self.pdf_thumb_rows(&layout);
+                for (page, mx, my, mw_, mh) in &rows {
+                    let is_current = current == Some(*page);
+                    let page_data = pdf.pages.iter().find(|candidate| candidate.page == *page);
+                    let stroke = if is_current { COLOR_RING } else { COLOR_BORDER };
+                    let stroke_w = if is_current { 2.0 } else { 1.0 };
+                    nodes.push(rounded(
+                        *mx,
+                        *my,
+                        *mw_,
+                        *mh,
+                        4.0,
+                        COLOR_WHITE,
+                        stroke,
+                        stroke_w,
+                        PDF_THUMBS_MINI_Z,
+                    ));
+                    match page_data.and_then(|candidate| candidate.raster.as_ref()) {
+                        Some(raster) => {
+                            nodes.push(SceneNode::Image {
+                                image_id: raster.asset_id.clone(),
+                                x: *mx,
+                                y: *my,
+                                width: *mw_,
+                                height: *mh,
+                                z_index: PDF_THUMBS_MINI_Z + 1,
+                            });
+                        }
+                        None => {
+                            nodes.push(centered_text(
+                                &format!("{page}"),
+                                *mx,
+                                *my,
+                                *mw_,
+                                *mh,
+                                11.0,
+                                COLOR_MUTED,
+                                PDF_THUMBS_MINI_Z + 1,
+                            ));
+                        }
+                    }
+                }
+                let (dvx, dvy, dvw_, dvh) = layout.thumbs_divider;
+                nodes.push(SceneNode::Rect {
+                    x: dvx,
+                    y: dvy,
+                    width: dvw_,
+                    height: dvh,
+                    color_rgba: COLOR_BORDER,
+                    z_index: PDF_THUMBS_DIVIDER_Z,
+                });
+            }
             // The name: the React header's text-xs label at the left,
             // truncating before the nearest center/right column (the
             // nav's step buttons on a narrow pane, else the actions).
             let name_edge = layout.prev.0.min(layout.close.0);
-            let name_max =
-                (name_edge - PDF_ACTION_GAP) - (px + PDF_HEADER_INSET) - PDF_HEADER_INSET;
+            let name_start = px + PDF_HEADER_INSET + PDF_THUMBS_TOGGLE_SIZE + 6.0;
+            let name_max = (name_edge - PDF_ACTION_GAP).max(name_start + 24.0) - name_start;
             nodes.push(text_node(
                 pdf.file_name.as_deref().unwrap_or("PDF"),
-                px + PDF_HEADER_INSET,
+                px + PDF_HEADER_INSET + PDF_THUMBS_TOGGLE_SIZE + 6.0,
                 py + (PDF_HEADER_H - 17.0) / 2.0,
                 12.0,
                 COLOR_TEXT,

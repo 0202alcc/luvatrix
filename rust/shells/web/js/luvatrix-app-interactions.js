@@ -206,6 +206,23 @@ export function attachAppInteractions(env) {
     press = { t: Date.now(), x: event.clientX, y: event.clientY };
     const state = globalThis[STATE_KEY];
     if (state?.pdf?.open) {
+      const rect = canvas.getBoundingClientRect();
+      const scale = rect.width / state.geometry.frame.width;
+      const fx = (event.clientX - rect.left) / scale;
+      const fy = (event.clientY - rect.top) / scale;
+      const divider = state.pdf?.thumbsDivider;
+      if (
+        divider &&
+        fx >= divider.x &&
+        fx <= divider.x + divider.width &&
+        fy >= divider.y &&
+        fy <= divider.y + divider.height
+      ) {
+        // The divider's drag resizes the rail (the React Resizer); it
+        // never pans and never taps.
+        pdfDrag = { x: event.clientX, y: event.clientY, dragged: true, resize: true };
+        return;
+      }
       pdfDrag = { x: event.clientX, y: event.clientY, dragged: false };
     }
   });
@@ -221,11 +238,21 @@ export function attachAppInteractions(env) {
     const dx = (event.clientX - pdfDrag.x) / scale;
     const dy = (event.clientY - pdfDrag.y) / scale;
     if (dx === 0 && dy === 0) return;
-    pdfDrag = { x: event.clientX, y: event.clientY, dragged: true };
-    // The content follows the pointer: the scroll offsets move opposite
-    // the pointer's travel.
-    interactions.scroll_pdf_x(-dx);
-    interactions.scroll_pdf(-dy);
+    pdfDrag = {
+      x: event.clientX,
+      y: event.clientY,
+      dragged: true,
+      resize: pdfDrag.resize,
+    };
+    if (pdfDrag.resize) {
+      // The divider's drag widens/narrows the rail with the pointer.
+      interactions.pdf_thumbs_resize(dx);
+    } else {
+      // The content follows the pointer: the scroll offsets move
+      // opposite the pointer's travel.
+      interactions.scroll_pdf_x(-dx);
+      interactions.scroll_pdf(-dy);
+    }
     globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
     presentComposed();
   });
