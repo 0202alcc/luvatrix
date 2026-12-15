@@ -1634,6 +1634,11 @@ fn pdf_tool_hotkey(tool: &str) -> Option<&'static str> {
 /// cards come from the stack helper.
 struct PdfLayout {
     panel: (f64, f64, f64, f64),
+    /// The header's centered page navigation rides only panes wide
+    /// enough for the center column (>= 720 — the lane-A contract: the
+    /// phone pane omits it, its centered carets + readout would paint
+    /// over the pane's own tab chrome).
+    nav_shown: bool,
     link: (f64, f64, f64, f64),
     close: (f64, f64, f64, f64),
     prev: (f64, f64, f64, f64),
@@ -2982,7 +2987,7 @@ impl AppInteractions {
                     // The readouts open their edit contexts (the house
                     // input pattern) when not already editing.
                     if self.pdf_edit.is_none() {
-                        if hits(layout.page_readout) {
+                        if layout.nav_shown && hits(layout.page_readout) {
                             if self.open_pdf_edit_core(PdfEditField::Page) {
                                 self.last_action = "pdf-edit-open".to_string();
                                 return self.outcome(1);
@@ -3076,10 +3081,10 @@ impl AppInteractions {
                     if hits(layout.close) {
                         return self.close_pdf();
                     }
-                    if hits(layout.prev) {
+                    if layout.nav_shown && hits(layout.prev) {
                         return self.pdf_step_tap(-1);
                     }
-                    if hits(layout.next) {
+                    if layout.nav_shown && hits(layout.next) {
                         return self.pdf_step_tap(1);
                     }
                     if hits(layout.zoom_out) {
@@ -9687,6 +9692,7 @@ impl AppInteractions {
         );
         Some(PdfLayout {
             panel: (panel_x, panel_y, panel_w, panel_h),
+            nav_shown: panel_w >= 720.0,
             link,
             close,
             prev,
@@ -14364,7 +14370,7 @@ impl AppInteractions {
             // current page in the foreground, "/ N" muted (the input's
             // editability rides the pending input-machinery decision).
             let current = self.pdf_current_page();
-            if let Some(current) = current {
+            if let Some(current) = current.filter(|_| layout.nav_shown) {
                 let page_count = pdf.page_count;
                 let count_text = page_count
                     .map(|count| format!("/ {count}"))

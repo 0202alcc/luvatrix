@@ -13926,45 +13926,60 @@ fn the_open_pdf_screen_paints_its_panel() {
                 .any(|n| n["type"] == "text" && n["text"] == "Page 1"),
             "{frame}: the first rendered page paints"
         );
-        // The page navigation rides the header's center column on BOTH
-        // frames (the React header grid's auto-width center column):
-        // the caret step controls (React's CaretLeft/CaretRight — the
-        // capture lacks those glyphs, so the interim paints text
-        // stand-ins with the exact step behavior) around the "X / Y"
-        // page readout (React's number input + muted "/ N" span; the
-        // input's editability rides the pending input-machinery
-        // decision).
-        let glyph = |id: &str| {
-            nodes
-                .iter()
-                .find(|n| n["type"] == "image" && n["image_id"] == id)
-        };
-        assert!(
-            glyph("icon-caret-left").is_some() && glyph("icon-caret-right").is_some(),
-            "{frame}: the caret step controls paint"
-        );
-        let text_glyph = |text: &str| {
-            nodes
-                .iter()
-                .find(|n| n["type"] == "text" && n["text"] == text)
-        };
-        let page_num = text_glyph("1").expect("{frame}: the current page number paints");
-        let page_total = text_glyph("/ 12").expect("{frame}: the muted page total paints");
-        // The nav centers in the pane: the caret flanks' outer edges sit
-        // equidistant from the pane's center (the composite's true
-        // symmetry statement).
-        let back = glyph("icon-caret-left").unwrap();
-        let forward = glyph("icon-caret-right").unwrap();
-        let back_left = back["x"].as_f64().unwrap();
-        let forward_right = forward["x"].as_f64().unwrap() + forward["width"].as_f64().unwrap();
-        let pane_center = pane_x + pane_w / 2.0;
-        let left_gap = pane_center - back_left;
-        let right_gap = forward_right - pane_center;
-        assert!(
-            (left_gap - right_gap).abs() < 1.0,
-            "{frame}: the nav composite centers in the pane ({left_gap} vs {right_gap})"
-        );
-        let _ = (&page_num, &page_total);
+        // The page navigation rides the header's center column on panes
+        // wide enough for it (>= 720 — the lane-A contract: the phone
+        // pane omits it; its centered carets + readout would paint over
+        // the pane's own tab chrome and eat its taps): the caret step
+        // controls (React's CaretLeft/CaretRight — the capture lacks
+        // those glyphs, so the interim paints text stand-ins with the
+        // exact step behavior) around the "X / Y" page readout (React's
+        // number input + muted "/ N" span; the input's editability
+        // rides the pending input-machinery decision).
+        if frame == "desktop" {
+            let glyph = |id: &str| {
+                nodes
+                    .iter()
+                    .find(|n| n["type"] == "image" && n["image_id"] == id)
+            };
+            assert!(
+                glyph("icon-caret-left").is_some() && glyph("icon-caret-right").is_some(),
+                "{frame}: the caret step controls paint"
+            );
+            let text_glyph = |text: &str| {
+                nodes
+                    .iter()
+                    .find(|n| n["type"] == "text" && n["text"] == text)
+            };
+            let page_num = text_glyph("1").expect("{frame}: the current page number paints");
+            let page_total = text_glyph("/ 12").expect("{frame}: the muted page total paints");
+            // The nav centers in the pane: the caret flanks' outer edges sit
+            // equidistant from the pane's center (the composite's true
+            // symmetry statement).
+            let back = glyph("icon-caret-left").unwrap();
+            let forward = glyph("icon-caret-right").unwrap();
+            let back_left = back["x"].as_f64().unwrap();
+            let forward_right = forward["x"].as_f64().unwrap() + forward["width"].as_f64().unwrap();
+            let pane_center = pane_x + pane_w / 2.0;
+            let left_gap = pane_center - back_left;
+            let right_gap = forward_right - pane_center;
+            assert!(
+                (left_gap - right_gap).abs() < 1.0,
+                "{frame}: the nav composite centers in the pane ({left_gap} vs {right_gap})"
+            );
+            let _ = (&page_num, &page_total);
+        } else {
+            assert!(
+                !nodes.iter().any(|n| n["type"] == "image"
+                    && (n["image_id"] == "icon-caret-left" || n["image_id"] == "icon-caret-right")),
+                "{frame}: the phone header omits the step carets (the lane-A contract)"
+            );
+            assert!(
+                !nodes
+                    .iter()
+                    .any(|n| n["type"] == "text" && n["text"] == "/ 12"),
+                "{frame}: the phone header omits the page readout (the lane-A contract)"
+            );
+        }
     }
 }
 
@@ -17087,6 +17102,70 @@ fn the_annotations_menu_clamps_inside_the_pane_on_the_phone() {
     assert!(
         x + w <= 390.0,
         "the menu card stays inside the phone frame (x {x}, w {w})"
+    );
+}
+
+#[test]
+fn the_phone_pane_omits_the_header_s_page_navigation() {
+    let mut m = mobile();
+    m.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    m.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    // The lane-A contract, now pinned: the centered page navigation
+    // rides only panes wide enough for the header's center column
+    // (>= 720px — the merged lane-A PR's documented "the phone pane
+    // omits it"). On the phone pane the centered carets + readout
+    // would paint over the pane's own tab chrome (the Open full
+    // viewer control) and their tap guard would eat its taps.
+    let nodes = composed_nodes(&m.compose(representative_mobile_base()).expect("compose"));
+    assert!(
+        !nodes.iter().any(|n| n["type"] == "image"
+            && (n["image_id"] == "icon-caret-left" || n["image_id"] == "icon-caret-right")),
+        "the phone header paints no step carets"
+    );
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"].as_str() == Some("/ 12")),
+        "the phone header paints no page readout"
+    );
+    // The link's center is live again (the readout's invisible tap
+    // guard no longer eats it).
+    let link = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"].as_str() == Some("Open full viewer"))
+        .expect("the link control paints on the phone pane")
+        .clone();
+    let link_x = link["x"].as_f64().unwrap()
+        + link["box_width_px"]
+            .as_f64()
+            .or_else(|| link["width"].as_f64())
+            .unwrap_or(0.0)
+            / 2.0;
+    assert_eq!(
+        m.tap(link_x, 18.0).last_action(),
+        "pdf-open-full",
+        "the link's own center dispatches the open-full intent"
+    );
+    // The desktop pane (1664 wide) keeps the centered nav + readout.
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "image" && n["image_id"] == "icon-caret-left"),
+        "the desktop header keeps the step carets"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"].as_str() == Some("/ 12")),
+        "the desktop header keeps the page readout"
     );
 }
 
