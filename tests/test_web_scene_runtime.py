@@ -2539,6 +2539,37 @@ def _node_available() -> bool:
     return completed.returncode == 0
 
 
+def test_interaction_glue_focus_branches_own_their_bodies():
+    """The seam gate (the Codes worker's wound class): every focus
+    branch in the interaction glue owns its own body — a branch's lines
+    never drift into the next branch's tail (the ladder's interleaving
+    stranded the search-dialog branch's body inside the pdf-edit
+    branch's tail; the branch shipped with an empty body while its
+    lines acted on the wrong context). The gate pins the branch
+    structure: the search-dialog branch carries its input lines, and
+    the searchDialog/query read appears exactly once — inside it."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert glue.count("state.searchDialog?.query") == 1, (
+        "the search-dialog input read appears exactly once"
+    )
+    assert re.search(
+        r'focus === "search-dialog"\)[\s\S]{0,220}?input\.focus[\s\S]{0,120}?'
+        r"input\.value = state\.searchDialog\?\.query",
+        glue,
+    ), "the search-dialog branch owns its body (focus + the dialog's query seed)"
+    # The edit-context branches each seed and select their OWN published
+    # draft — a later branch's seed never rides inside an earlier one.
+    assert glue.count("state.pdfEdit?.draft") == 1, (
+        "the pdf-edit seed appears exactly once"
+    )
+    assert re.search(
+        r'focus === "pdf-edit"\)[\s\S]{0,420}?input\.select\(\)',
+        glue,
+    ), "the pdf-edit branch owns its seed-and-select body"
+
+
 @pytest.mark.skipif(not _node_available(), reason="node not installed")
 def test_shipped_shell_js_modules_parse_as_es_modules():
     """Every shipped shell JS module parses under the ES-module goal —
