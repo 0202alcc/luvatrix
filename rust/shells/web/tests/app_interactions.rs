@@ -15435,3 +15435,104 @@ fn the_zoom_edit_ride_escape_and_blur_like_the_page_field() {
         "the blur committed the changed draft"
     );
 }
+
+// ── Developer parity: the /dev tools screen navigation ──────────────────────
+// React's Developer area (apps/drive-next/src/app/dev/**) is the sysadmin
+// tools surface: its own full-bleed layout (container mx-auto p-6) with NO
+// dashboard sidebar and no composer — React reaches it by URL. In the one-app
+// shell the destination hangs off the home-pill destinations menu's
+// "Developer" option (both frames), the shell's Home and a new session
+// return to the chat surface, and the destinations are exclusive: entering
+// the dev screen leaves every other screen (React navigates away from them).
+#[test]
+fn the_home_pill_reaches_the_dev_surface() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(
+        menu_tap(&mut d, "home-pill", "Developer"),
+        "menu-select:home-pill:Developer",
+        "the Developer destination exists in the home-pill menu"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "dev",
+        "the Developer destination opens the dev screen"
+    );
+}
+
+#[test]
+fn the_dev_screen_is_reachable_on_mobile_too() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    menu_tap(&mut m, "home-pill", "Developer");
+    assert_eq!(
+        state(&mut m)["screen"],
+        "dev",
+        "the mobile home-pill carries the same destination"
+    );
+}
+
+#[test]
+fn entering_the_dev_screen_leaves_the_other_screens() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // Every other screen opens first, some with adopted state.
+    menu_tap(&mut d, "home-pill", "Workflows");
+    menu_tap(&mut d, "home-pill", "Tags");
+    menu_tap(&mut d, "home-pill", "Projects");
+    // The desktop's Drive destination is the sidebar's Drive item (the
+    // mobile drawer carries the hamburger's Drive entry).
+    tap(&mut d, "drive");
+    d.open_search_screen("cache".to_string());
+    // The Developer destination is exclusive (React navigates away).
+    menu_tap(&mut d, "home-pill", "Developer");
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "dev", "the dev screen owns the shell");
+    assert_eq!(
+        s["workflowsQuery"], Value::Null,
+        "the workflows browse state unmounts with the screen"
+    );
+    assert_eq!(
+        s["driveFile"], Value::Null,
+        "the drive surfaces unmount with the screen"
+    );
+    assert_eq!(
+        s["tagDetail"], Value::Null,
+        "the tag detail unmounts with the screen"
+    );
+    assert_eq!(
+        s["projectDetail"], Value::Null,
+        "the project detail unmounts with the screen"
+    );
+}
+
+#[test]
+fn home_and_new_chat_leave_the_dev_screen() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    menu_tap(&mut d, "home-pill", "Developer");
+    menu_tap(&mut d, "home-pill", "Home");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "the shell's Home returns to the chat surface"
+    );
+    menu_tap(&mut d, "home-pill", "Developer");
+    // The desktop's new-session item IS React's New Session (the sidebar's
+    // first nav row); the mobile hamburger carries the same New chat.
+    tap(&mut d, "new-session");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "a new session returns to the chat surface"
+    );
+    let mut m = mobile();
+    register_test_font(&mut m);
+    menu_tap(&mut m, "home-pill", "Developer");
+    menu_tap(&mut m, "hamburger", "New chat");
+    assert_eq!(
+        state(&mut m)["screen"],
+        "chat",
+        "the mobile new chat returns to the chat surface"
+    );
+}

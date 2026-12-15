@@ -82,7 +82,14 @@ const PLUS_OPTIONS: &[&str] = &["Upload file", "Take photo", "Add from Drive"];
 const INTEGRATIONS_OPTIONS: &[&str] = &["Integrations/MCPs", "Connect MCP", "Manage tools"];
 const MODEL_OPTIONS: &[&str] = &["Sonnet 4.5", "Opus 4.5", "Haiku 4.5"];
 const HAMBURGER_OPTIONS: &[&str] = &["New chat", "Drive", "Search chats", "Settings", "Log out"];
-const HOME_OPTIONS: &[&str] = &["Home", "Projects", "Notifications", "Workflows", "Tags"];
+const HOME_OPTIONS: &[&str] = &[
+    "Home",
+    "Projects",
+    "Notifications",
+    "Workflows",
+    "Tags",
+    "Developer",
+];
 const MENU_ROW_HEIGHT: f64 = 29.0;
 /// A (x, y, w, h) rect in frame coordinates.
 type Rect = (f64, f64, f64, f64);
@@ -1391,6 +1398,13 @@ pub struct AppInteractions {
     /// Round 14: the instance's self-serve mode — the ORG copy's source,
     /// adopted from the served flight stream (dedicated until it lands).
     self_serve: bool,
+    // ── Developer parity: the /dev tools screen (React's spec) ───────────────
+    /// The screen flag: drive-next's /dev route group is the sysadmin
+    /// tools surface, a full-bleed layout with NO dashboard sidebar and
+    /// no composer — while it is open the compiled app chrome yields the
+    /// whole frame (the paint follows). Home and a new session return to
+    /// the chat surface.
+    dev_screen: bool,
     // ── Global-search parity: the /search results page (the drive-search
     // submit intent's consumer; React is the spec) ───────────────────────────
     /// The screen flag: the /search results page owns the main column the
@@ -4261,7 +4275,9 @@ impl AppInteractions {
             // destination opens the drive area; Home and a new session
             // return to the chat surface. The drive fetch trigger rides
             // beside it ({path, seq}; null while the area is closed).
-            "screen": if self.workflows_screen {
+            "screen": if self.dev_screen {
+                "dev"
+            } else if self.workflows_screen {
                 "workflows"
             } else if self.share_panel.is_some() {
                 "drive-share"
@@ -5887,6 +5903,7 @@ impl AppInteractions {
             selected_model: "auto".to_string(),
             share_dialog: None,
             self_serve: false,
+            dev_screen: false,
             search_screen: false,
             search_query: String::new(),
             search_bar_open: false,
@@ -8658,6 +8675,18 @@ impl AppInteractions {
             self.tags_screen = false;
             self.tag_detail = None;
         }
+        // Developer parity: the shell's screen follows its destinations —
+        // the home-pill's Developer entry opens the /dev tools surface
+        // (React's sysadmin route group), the same menu's Home and a new
+        // session return to the chat surface. Entering is
+        // destinations-exclusive: the dev surface replaces the app chrome
+        // entirely (React's own layout), so every other screen leaves.
+        if id == "home-pill" && option == "Developer" {
+            self.enter_dev_screen();
+        }
+        if (id == "home-pill" && option == "Home") || (id == "hamburger" && option == "New chat") {
+            self.leave_dev_screen();
+        }
         self.ring = Some(menu_index);
         self.last_action = format!("menu-select:{id}:{option}");
         // Drive slice 1: the drive area opens from the sidebar's Drive
@@ -9387,6 +9416,9 @@ impl AppInteractions {
                     self.project_create = None;
                     self.projects_search = String::new();
                     self.projects_search_focus = false;
+                    // Developer parity: a new session navigates back into
+                    // the chat surface, wherever the viewer was.
+                    self.leave_dev_screen();
                     self.text = String::new();
                     self.focus = true;
                     // Drive slice 1: a new session navigates back into the
@@ -16937,6 +16969,53 @@ impl AppInteractions {
     /// The scoped entry (the producer's TAB-suffix intent:
     /// `drive-search-submit:<query>\t<slug>`). An empty slug degrades to
     /// the unscoped page.
+    // ── Developer parity: the /dev tools screen ──────────────────────────────
+    /// Open the dev screen the way React mounts /dev: a fresh page view,
+    /// the composer unfocused (the page has neither a sidebar nor a
+    /// composer). The destinations are exclusive — entering leaves every
+    /// other screen the way React's navigation leaves them (the Tags
+    /// destination's own rule, applied to the full replacement surface).
+    fn enter_dev_screen(&mut self) {
+        if self.dev_screen {
+            return;
+        }
+        self.leave_workflows_screen();
+        self.leave_search_screen();
+        self.projects_screen = false;
+        self.project_detail = None;
+        self.project_create = None;
+        self.projects_search = String::new();
+        self.projects_search_focus = false;
+        self.drive_screen = false;
+        self.drive_nav = None;
+        self.drive_file = None;
+        self.drive_row_menu = None;
+        self.drive_rename = None;
+        self.drive_rename_committed = None;
+        self.move_picker = None;
+        self.move_root_menu = None;
+        self.move_create_committed = None;
+        self.share_panel = None;
+        self.drive_header_menu = None;
+        self.drive_create_draft = None;
+        self.drive_create_committed = None;
+        self.drive_selected.clear();
+        self.drive_last_selected_index = None;
+        self.drive_bar_confirm = None;
+        self.tags_screen = false;
+        self.tag_detail = None;
+        self.tag_create = None;
+        self.tag_create_committed = None;
+        self.dev_screen = true;
+        self.focus = false;
+        self.caret_on = false;
+    }
+
+    /// Leave the dev screen (React's navigation away unmounts the page).
+    fn leave_dev_screen(&mut self) {
+        self.dev_screen = false;
+    }
+
     pub fn open_search_screen_scoped(&mut self, query: String, slug: String) -> bool {
         let trimmed_slug = slug.trim().to_string();
         self.open_search_screen_core(&query, Some(trimmed_slug).filter(|s| !s.is_empty()))
