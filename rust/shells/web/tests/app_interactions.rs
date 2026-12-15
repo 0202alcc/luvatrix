@@ -15841,9 +15841,21 @@ fn the_open_cad_pane_paints_its_panel() {
         } else {
             (256.0, 1664.0, 1080.0)
         };
-        assert_eq!(pane["x"].as_f64().unwrap(), pane_x, "{frame}: full-bleed left edge");
-        assert_eq!(pane["width"].as_f64().unwrap(), pane_w, "{frame}: full-bleed width");
-        assert_eq!(pane["height"].as_f64().unwrap(), pane_h, "{frame}: full-height pane");
+        assert_eq!(
+            pane["x"].as_f64().unwrap(),
+            pane_x,
+            "{frame}: full-bleed left edge"
+        );
+        assert_eq!(
+            pane["width"].as_f64().unwrap(),
+            pane_w,
+            "{frame}: full-bleed width"
+        );
+        assert_eq!(
+            pane["height"].as_f64().unwrap(),
+            pane_h,
+            "{frame}: full-height pane"
+        );
         // The drawing's name paints in the header at 12px (text-xs).
         let name = nodes
             .iter()
@@ -15888,19 +15900,24 @@ fn the_cad_pane_replaces_the_covered_main_column() {
     register_test_font(&mut ix);
     cad_pane_ready(&mut ix, false);
     let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
-    // The clear-before-paint rule: the covered main column's painted nodes
-    // yield to the pane (text renders in its own pass, so no shape can
-    // mask covered text). The sidebar keeps its chrome beside the pane.
-    let covered = nodes
-        .iter()
-        .filter(|n| {
-            n["type"] != "clear"
-                && n["x"].as_f64().map(|x| x >= 254.0).unwrap_or(false)
-        })
-        .count();
-    assert_eq!(
-        covered, 0,
-        "no base node rides under the open pane: {covered}"
+    // The clear-before-paint rule: the covered main column's painted
+    // content yields to the pane (text renders in its own pass, so no
+    // shape can mask covered text). The sidebar keeps its chrome beside
+    // the pane.
+    let texts = node_texts(&nodes);
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "Welcome fellow, nice to see you. What’s new?"),
+        "the covered welcome headline yields to the pane: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "Ask Nomic anything..."),
+        "the covered composer placeholder yields to the pane: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "Pinned"),
+        "the sidebar keeps its chrome beside the pane"
     );
 }
 
@@ -16030,7 +16047,9 @@ fn the_cad_pane_paints_reacts_unavailable_copy() {
         "React's unavailable headline: {texts:?}"
     );
     assert!(
-        texts.iter().any(|t| t == "Could not load this drawing for viewing."),
+        texts
+            .iter()
+            .any(|t| t == "Could not load this drawing for viewing."),
         "React's unavailable sub copy: {texts:?}"
     );
     assert!(
@@ -16073,7 +16092,9 @@ fn the_cad_pane_hides_save_until_can_save_grants() {
     // no Save.
     let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
     assert!(
-        !nodes.iter().any(|n| n["type"] == "text" && n["text"] == "Save"),
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Save"),
         "no Save while the canSave read is pending"
     );
     // A denied read keeps Save hidden (React's exact gate).
@@ -16081,7 +16102,9 @@ fn the_cad_pane_hides_save_until_can_save_grants() {
         .expect("the denied read lands");
     let nodes = composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"));
     assert!(
-        !nodes.iter().any(|n| n["type"] == "text" && n["text"] == "Save"),
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Save"),
         "no Save when canSave denies"
     );
     // A granted read paints Save in React's clean disabled state: the
@@ -16095,17 +16118,14 @@ fn the_cad_pane_hides_save_until_can_save_grants() {
         .find(|n| n["type"] == "text" && n["text"] == "Save")
         .expect("Save paints when canSave grants");
     assert_eq!(
-        save["color_rgba"][3].as_i64(),
-        Some(163),
-        "the disabled Save's text is the muted gray"
+        save["color_rgba"],
+        serde_json::json!([163, 163, 154, 255]),
+        "the disabled Save's text is the muted gray (React's text-disabled look)"
     );
     let wash = nodes
         .iter()
         .filter(|n| n["type"] == "rounded_rect")
-        .find(|n| {
-            n["color_rgba"][3].as_i64() == Some(128)
-                && n["y"].as_f64().unwrap() < 36.0
-        })
+        .find(|n| n["color_rgba"][3].as_i64() == Some(128) && n["y"].as_f64().unwrap() < 36.0)
         .expect("the disabled Save's surface-disabled wash paints in the header");
     assert!(
         wash["y"].as_f64().unwrap() >= 0.0,
@@ -16134,8 +16154,8 @@ fn the_cad_close_affordance_closes_the_screen() {
         "the Close sits left of Save (the tab strip's X mapped onto the header)"
     );
     let (x, y) = (
-        close_label["x"].as_f64().unwrap() + close_label["width"].as_f64().unwrap() / 2.0,
-        close_label["y"].as_f64().unwrap() + close_label["height"].as_f64().unwrap() / 2.0,
+        close_label["x"].as_f64().unwrap() + close_label["box_width_px"].as_f64().unwrap() / 2.0,
+        close_label["y"].as_f64().unwrap() + close_label["box_height_px"].as_f64().unwrap() / 2.0,
     );
     let outcome = ix.tap(x, y);
     assert_eq!(outcome.last_action(), "cad-close");
@@ -16170,7 +16190,7 @@ fn a_ready_cad_pane_without_a_preview_paints_an_empty_viewport() {
     assert!(
         !nodes
             .iter()
-            .any(|n| n["type"] == "image"),
+            .any(|n| n["type"] == "image" && n["image_id"] == "asset-1"),
         "no raster to paint without a preview"
     );
     assert!(

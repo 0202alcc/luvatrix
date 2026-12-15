@@ -1077,6 +1077,40 @@ struct PdfLayout {
     zoom_readout: (f64, f64, f64, f64),
 }
 
+// ── CAD viewers parity: the drawing pane's chrome ───────────────────────────
+// The pane is FileViewerContainer (packages/components/src/
+// file-viewer-container.tsx) with the DwgFreeViewer viewportClassName:
+// the same 36px header band (h-9) with px-3 (12px) side insets, but the
+// viewport's own class is px-0 overflow-hidden pt-[35px] — the drawing
+// area is full-bleed under a 35px top inset (the pdf pane's pt-12/px-4
+// does not apply here). The header actions are the React size-xs row
+// (h-7, 28px): the Save button (rendered only when canSave grants) and
+// the shell's labeled Close (the React tab strip's X mapped the pdf
+// lane's way), 8px apart (the pdf lane's action gap). The xs buttons
+// carry fixed widths (the pdf lane's measured-vs-fixed tradeoff: the
+// fixed widths keep the tap targets testable without a font).
+const CAD_HEADER_H: f64 = 36.0;
+const CAD_HEADER_INSET: f64 = 12.0;
+const CAD_VIEWPORT_TOP: f64 = 35.0;
+const CAD_ACTION_GAP: f64 = 8.0;
+const CAD_BUTTON_H: f64 = 28.0;
+const CAD_CLOSE_W: f64 = 88.0;
+const CAD_SAVE_W: f64 = 88.0;
+/// The disabled Save's surface-disabled wash (React's
+/// `disabled:bg-surface-disabled`): the muted gray at half alpha over the
+/// white header, with the border transparent (the disabled outline's own
+/// override) and the muted text (text-disabled).
+const COLOR_SAVE_DISABLED_WASH: Rgba = Rgba(163, 163, 154, 128);
+
+/// The CAD pane's shared layout (the paint and the tap hit-testing's one
+/// source): the full-bleed panel rect, the Save affordance when canSave
+/// grants, and the Close control.
+struct CadLayout {
+    panel: (f64, f64, f64, f64),
+    save: Option<(f64, f64, f64, f64)>,
+    close: (f64, f64, f64, f64),
+}
+
 /// One stacked page card in frame coordinates: (page, x, y, width,
 /// height), scroll-applied.
 type PdfCards = Vec<(u64, f64, f64, f64, f64)>;
@@ -2072,6 +2106,32 @@ impl AppInteractions {
                     } else {
                         format!("select-workflow-row:{index}")
                     };
+                }
+            }
+        }
+        // CAD viewers parity: the open drawing pane owns the area it
+        // covers (the pdf pane's rule) — the Close control closes (the
+        // pane's own exit), the disabled Save executes nothing (React's
+        // disabled button), and every other covered tap is swallowed.
+        // Outside the pane (the desktop sidebar) the shell's own
+        // controls keep working, like the React split view.
+        if self.cad.as_ref().is_some_and(|cad| cad.open) {
+            if let Some(layout) = self.cad_layout() {
+                let (px, py, pw, ph) = layout.panel;
+                if x >= px && x <= px + pw && y >= py && y <= py + ph {
+                    let hits = |rect: (f64, f64, f64, f64)| {
+                        let (rx, ry, rw, rh) = rect;
+                        x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+                    };
+                    if hits(layout.close) {
+                        return self.close_cad();
+                    }
+                    if let Some(save) = layout.save {
+                        if hits(save) {
+                            return self.outcome(0);
+                        }
+                    }
+                    return self.outcome(0);
                 }
             }
         }
@@ -5730,8 +5790,12 @@ impl AppInteractions {
         // pass, so no shape can mask covered text). The sidebar keeps its
         // chrome and rows beside the panel, like the React split view.
         let pdf_screen_open = self.pdf.as_ref().is_some_and(|pdf| pdf.open);
+        // CAD viewers parity: the drawing pane masks like the pdf pane
+        // (the clear-before-paint rule covers both panes — one pane is
+        // open at a time, the destinations-exclusive lifecycle).
+        let cad_screen_open = self.cad.as_ref().is_some_and(|cad| cad.open);
         for node in document.frame.nodes.iter() {
-            if pdf_screen_open && !matches!(node, SceneNode::Clear { .. }) {
+            if (pdf_screen_open || cad_screen_open) && !matches!(node, SceneNode::Clear { .. }) {
                 if self.spec.sidebar_width == 0.0 {
                     continue;
                 }
@@ -7874,11 +7938,16 @@ impl AppInteractions {
             // same rule the fresh-scan adopt applies to stale
             // selections). A landing document also FULFILLS whatever
             // producer request was pending (the fetch pipeline it
-            // triggered is done).
+            // triggered is done) and closes the cad drawing pane — one
+            // file page carries one file area (the destinations-exclusive
+            // lifecycle; React mounts the current file's viewer).
             self.menu = None;
             self.row_menu = None;
             self.search_dialog = None;
             self.pdf_request = None;
+            if let Some(cad) = &mut self.cad {
+                cad.open = false;
+            }
             self.pdf = Some(next);
         }
         Ok(if changed { 1 } else { 0 })
@@ -8062,11 +8131,16 @@ impl AppInteractions {
             // dialog are the previous surface's transient state (the pdf
             // adopt's rule). A landing document also FULFILLS whatever
             // producer request was pending (the fetch pipeline it
-            // triggered is done).
+            // triggered is done) and closes the pdf pane — one file page
+            // carries one file area (the destinations-exclusive
+            // lifecycle; React mounts the current file's viewer).
             self.menu = None;
             self.row_menu = None;
             self.search_dialog = None;
             self.cad_request = None;
+            if let Some(pdf) = &mut self.pdf {
+                pdf.open = false;
+            }
             self.cad = Some(next);
         }
         Ok(if changed { 1 } else { 0 })
@@ -8200,6 +8274,67 @@ impl AppInteractions {
             )
         } else {
             (0.0, 0.0, frame_w, frame_h)
+        })
+    }
+
+    /// The open drawing pane's full-bleed panel rect (the pdf lane's
+    /// geometry, read off the cad document).
+    fn cad_panel_rect(&self) -> Option<(f64, f64, f64, f64)> {
+        let cad = self.cad.as_ref()?;
+        if !cad.open {
+            return None;
+        }
+        let (frame_w, frame_h) = (self.spec.width, self.spec.height);
+        Some(if self.spec.sidebar_width > 0.0 {
+            (
+                self.spec.sidebar_width,
+                0.0,
+                frame_w - self.spec.sidebar_width,
+                frame_h,
+            )
+        } else {
+            (0.0, 0.0, frame_w, frame_h)
+        })
+    }
+
+    /// The open drawing pane's shared layout (the paint and the tap
+    /// hit-testing's one source): the full-bleed panel rect and the
+    /// header's action rects — the canSave-gated Save (the React xs
+    /// button, the row's rightmost action like React's headerActions)
+    /// and the Close control left of it (the tab strip's X side), 8px
+    /// apart (the pdf lane's action gap).
+    fn cad_layout(&self) -> Option<CadLayout> {
+        let (panel_x, panel_y, panel_w, panel_h) = self.cad_panel_rect()?;
+        let _ = panel_h;
+        let save_granted = self
+            .cad
+            .as_ref()
+            .is_some_and(|cad| cad.can_save == Some(true));
+        let action_y = panel_y + (CAD_HEADER_H - CAD_BUTTON_H) / 2.0;
+        let save = if save_granted {
+            Some((
+                panel_x + panel_w - CAD_HEADER_INSET - CAD_SAVE_W,
+                action_y,
+                CAD_SAVE_W,
+                CAD_BUTTON_H,
+            ))
+        } else {
+            None
+        };
+        let close_right_edge = match &save {
+            Some(save) => save.0 - CAD_ACTION_GAP,
+            None => panel_x + panel_w - CAD_HEADER_INSET,
+        };
+        let close = (
+            close_right_edge - CAD_CLOSE_W,
+            action_y,
+            CAD_CLOSE_W,
+            CAD_BUTTON_H,
+        );
+        Some(CadLayout {
+            panel: (panel_x, panel_y, panel_w, panel_h),
+            save,
+            close,
         })
     }
 
@@ -11892,6 +12027,187 @@ impl AppInteractions {
 
     fn overlay_nodes(&mut self) -> Vec<SceneNode> {
         let mut nodes: Vec<SceneNode> = Vec::new();
+
+        // CAD viewers parity: the open drawing pane replaces the chat
+        // overlays wholesale (the pdf pane's rule — the pane is the
+        // surface now, and the chat's transient overlays return when the
+        // pane closes). Painted before the pdf pane so the two never
+        // interleave when both carry data: the pdf pane owns the frame
+        // whenever it is open (the destinations-exclusive lifecycle keeps
+        // one pane open).
+        if let Some(layout) = self.cad_layout() {
+            let cad = self
+                .cad
+                .as_ref()
+                .expect("layout implies the document")
+                .clone();
+            let (px, py, pw, ph) = layout.panel;
+            // The pane surface: the React FileViewerContainer's own
+            // bg-background — full-bleed, square corners, no floating
+            // shadow (the pane docks; it does not float).
+            nodes.push(SceneNode::Rect {
+                x: px,
+                y: py,
+                width: pw,
+                height: ph,
+                color_rgba: COLOR_WHITE,
+                z_index: Z_OVERLAY,
+            });
+            // The header band's border-b (the React header's own border).
+            nodes.push(SceneNode::Rect {
+                x: px,
+                y: py + CAD_HEADER_H,
+                width: pw,
+                height: 1.0,
+                color_rgba: COLOR_BORDER,
+                z_index: Z_OVERLAY + 1,
+            });
+            // The name: the React header's text-xs label at the left,
+            // truncating before the actions.
+            let name_max =
+                (layout.close.0 - CAD_ACTION_GAP) - (px + CAD_HEADER_INSET) - CAD_HEADER_INSET;
+            nodes.push(text_node(
+                cad.file_name.as_deref().unwrap_or("Drawing"),
+                px + CAD_HEADER_INSET,
+                py + (CAD_HEADER_H - 17.0) / 2.0,
+                12.0,
+                COLOR_TEXT,
+                Z_OVERLAY + 4,
+                Some(name_max),
+            ));
+            // The actions at the right: the canSave-gated Save in React's
+            // clean disabled state (the shell cannot edit the drawing, so
+            // dirty stays false — the outline variant's disabled look:
+            // the surface-disabled wash, the transparent border, the
+            // text-disabled label), then the Close control left of it.
+            if let Some(save) = layout.save {
+                let (bx, by, bw, bh) = save;
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    6.0,
+                    COLOR_SAVE_DISABLED_WASH,
+                    COLOR_SAVE_DISABLED_WASH,
+                    0.0,
+                    Z_OVERLAY + 3,
+                ));
+                nodes.push(centered_text(
+                    "Save",
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    14.0,
+                    COLOR_MUTED,
+                    Z_OVERLAY + 4,
+                ));
+            }
+            {
+                let (bx, by, bw, bh) = layout.close;
+                nodes.push(rounded(
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    6.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 3,
+                ));
+                nodes.push(centered_text(
+                    "Close",
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    13.0,
+                    COLOR_TEXT,
+                    Z_OVERLAY + 4,
+                ));
+            }
+            // The viewport: bg-background (the pane's white), px-0 with
+            // the pt-[35px] top inset — the DwgFreeViewer's own
+            // viewportClassName. The phase paints the content.
+            let viewport = (px, py + CAD_VIEWPORT_TOP, pw, ph - CAD_VIEWPORT_TOP);
+            match cad.phase {
+                CadPhase::Loading => {
+                    // React's FileViewerLoading covers the viewport with
+                    // the drafting-sheet loader and its text-sm muted
+                    // shimmer label; the shell paints the label (the
+                    // brandmark/scan animation is the icon-asset lane's
+                    // gap, documented like the other glyph deviations).
+                    let (vx, vy, vw, vh) = viewport;
+                    nodes.push(centered_text(
+                        "Loading drawing…",
+                        vx,
+                        vy,
+                        vw,
+                        vh,
+                        14.0,
+                        COLOR_MUTED,
+                        Z_OVERLAY + 5,
+                    ));
+                }
+                CadPhase::Ready => {
+                    // The drawing's own embedded preview, aspect-fit and
+                    // centered in the viewport (the pdf rasters' fit
+                    // rule). A ready pane without a preview paints the
+                    // empty viewport (the DXF case — reported).
+                    if let Some(preview) = &cad.preview {
+                        let (vx, vy, vw, vh) = viewport;
+                        let scale = (vw / preview.width).min(vh / preview.height);
+                        let (dw, dh) = (preview.width * scale, preview.height * scale);
+                        nodes.push(SceneNode::Image {
+                            image_id: preview.asset_id.clone(),
+                            x: vx + (vw - dw) / 2.0,
+                            y: vy + (vh - dh) / 2.0,
+                            width: dw,
+                            height: dh,
+                            z_index: Z_OVERLAY + 4,
+                        });
+                    }
+                }
+                CadPhase::Unavailable | CadPhase::Error => {
+                    // React's load-state copy: the centered max-w-md
+                    // block — the WarningCircle duotone, the unavailable
+                    // headline, the state's own sub copy (space-y-3).
+                    // The shell paints the text pair centered (the icon
+                    // is the documented glyph gap; without it the pair
+                    // centers as one block).
+                    let (vx, vy, vw, vh) = viewport;
+                    let sub = match cad.phase {
+                        CadPhase::Unavailable => "Could not load this drawing for viewing.",
+                        _ => "An unexpected error stopped us from opening this DWG.",
+                    };
+                    let block_h = 20.0 + 12.0 + 20.0;
+                    let block_top = vy + (vh - block_h) / 2.0;
+                    nodes.push(centered_text(
+                        "This drawing is unavailable",
+                        vx,
+                        block_top,
+                        vw,
+                        20.0,
+                        14.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 5,
+                    ));
+                    nodes.push(centered_text(
+                        sub,
+                        vx,
+                        block_top + 32.0,
+                        vw,
+                        20.0,
+                        14.0,
+                        COLOR_MUTED,
+                        Z_OVERLAY + 5,
+                    ));
+                }
+            }
+            return nodes;
+        }
 
         // PDF phase 3 (Lane A): the open pages panel replaces the chat
         // overlays wholesale — the panel is the surface now, and the
