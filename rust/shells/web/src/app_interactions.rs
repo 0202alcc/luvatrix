@@ -1418,6 +1418,9 @@ const PDF_MARKUP_Z: i64 = 9030;
 /// canvases).
 const PDF_COMPARISON_Z: i64 = 9028;
 const PDF_COMPARISON_PALETTE_Z: i64 = 9060;
+/// The loading sheet's z band (the React loader covers the viewport at
+/// z-50): the grid's lines, then the swept band above them.
+const PDF_LOADER_Z: i64 = 9070;
 /// Letter page aspect (width / height) until a page's own raster binds —
 /// the placeholder card keeps a page's shape.
 const PDF_PAGE_ASPECT: f64 = 612.0 / 792.0;
@@ -2097,6 +2100,10 @@ pub struct AppInteractions {
     pdf_style_menu_open: Option<String>,
     /// The page comparison (the React comparison layer's state).
     pdf_comparison: Option<PdfComparison>,
+    /// The loading sheet's sweep phase (the React drafting-loader's
+    /// 3.6s cycle, 0..1; the glue's tick advances it while a loader
+    /// shows).
+    pdf_loader_phase: f64,
 }
 
 /// The pill's pointer tools (React's `choosePointerTool`); Select is the
@@ -5384,6 +5391,7 @@ impl AppInteractions {
                     "scrollX": pdf_scroll_x_value,
                     "zoom": pdf_zoom_value,
                     "currentPage": pdf_current_page_value,
+                    "loaderPhase": self.pdf_loader_phase,
                     "pages": pdf
                         .pages
                         .iter()
@@ -6350,6 +6358,16 @@ impl AppInteractions {
         }
     }
 
+    /// The loading sheet's sweep tick (the glue's interval while a
+    /// loader shows; the caret-blink's pattern).
+    pub fn pdf_loader_tick(&mut self) -> TapOutcome {
+        if self.pdf_loader_tick_core() {
+            self.outcome(1)
+        } else {
+            self.outcome(0)
+        }
+    }
+
     /// End the comparison (the palette's close; the React onExit).
     pub fn pdf_comparison_exit(&mut self) -> TapOutcome {
         if self.pdf_comparison.is_some() {
@@ -7297,6 +7315,7 @@ impl AppInteractions {
             pdf_markup_draw: None,
             pdf_style_menu_open: None,
             pdf_comparison: None,
+            pdf_loader_phase: 0.0,
         }
     }
 }
@@ -7582,6 +7601,13 @@ impl AppInteractions {
     /// The comparison's exit with a plain boolean, for the native tests.
     pub fn pdf_comparison_exit_native(&mut self) -> bool {
         let outcome = self.pdf_comparison_exit();
+        outcome.executed() > 0
+    }
+
+    /// The loader's sweep tick with a plain boolean, for the native
+    /// tests.
+    pub fn pdf_loader_tick_native(&mut self) -> bool {
+        let outcome = self.pdf_loader_tick();
         outcome.executed() > 0
     }
 
@@ -10676,6 +10702,16 @@ impl AppInteractions {
         };
         comparison.mode = mode.to_string();
         self.last_action = format!("pdf-comparison-mode:{mode}");
+        true
+    }
+
+    /// The loading sheet's sweep tick (the glue's interval while a
+    /// loader covers the pane): the phase advances one step and wraps
+    /// at the cycle's end (the React CYCLE_MS 3600 over a 60ms tick).
+    fn pdf_loader_tick_core(&mut self) -> bool {
+        let next = self.pdf_loader_phase + 1.0 / 60.0;
+        self.pdf_loader_phase = if next >= 1.0 { next - 1.0 } else { next };
+        self.last_action = "pdf-loader-tick".to_string();
         true
     }
 
@@ -14434,15 +14470,66 @@ impl AppInteractions {
                 return nodes;
             }
             if pdf.load_state == "loading" && pdf.pages.is_empty() {
+                // The React FileViewerLoading sheet: the drafting grid,
+                // the render pass's swept band, the brandmark, and the
+                // label. DEVIATIONS (documented + reported): the
+                // shimmer/trace animations are CSS (the shell paints
+                // the static label; the band's sweep rides the tick);
+                // the TracingBrandmark logo is not in the icon register
+                // (the wordmark text stands in).
+                let band_h = 80.0f64;
+                let mut yy = py + 48.0;
+                while yy < py + ph - 8.0 {
+                    nodes.push(SceneNode::Rect {
+                        x: px,
+                        y: yy,
+                        width: pw,
+                        height: 1.0,
+                        color_rgba: COLOR_TRACK,
+                        z_index: PDF_LOADER_Z,
+                    });
+                    yy += 48.0;
+                }
+                let mut xx = px + 48.0;
+                while xx < px + pw - 8.0 {
+                    nodes.push(SceneNode::Rect {
+                        x: xx,
+                        y: py,
+                        width: 1.0,
+                        height: ph,
+                        color_rgba: COLOR_TRACK,
+                        z_index: PDF_LOADER_Z,
+                    });
+                    xx += 48.0;
+                }
+                let band_y = py + self.pdf_loader_phase * (ph - band_h).max(0.0);
+                nodes.push(SceneNode::Rect {
+                    x: px,
+                    y: band_y,
+                    width: pw,
+                    height: band_h,
+                    color_rgba: Rgba(107, 158, 107, 26),
+                    z_index: PDF_LOADER_Z + 1,
+                });
+                nodes.push(centered_text(
+                    "Nomic.",
+                    px,
+                    py + ph / 2.0 - 30.0,
+                    pw,
+                    24.0,
+                    16.0,
+                    COLOR_TEXT,
+                    PDF_LOADER_Z + 2,
+                ));
                 nodes.push(centered_text(
                     "Loading document…",
-                    panel.0,
-                    panel.1,
-                    panel.2,
-                    panel.3,
+                    px,
+                    py + ph / 2.0 + 2.0,
+                    pw,
+                    20.0,
                     14.0,
                     COLOR_MUTED,
-                    Z_OVERLAY + 6,
+                    PDF_LOADER_Z + 2,
                 ));
                 return nodes;
             }

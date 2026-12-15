@@ -623,6 +623,18 @@ export function attachAppInteractions(env) {
     }
   }, 500);
 
+  // PDF viewer second pass: the loading sheet's sweep (the React
+  // drafting loader's 3.6s cycle) — the tick advances the phase while
+  // a loader covers the pane (the caret-blink's pattern).
+  setInterval(() => {
+    const state = globalThis[STATE_KEY];
+    if (state?.pdf?.open && state.pdf.loadState === "loading") {
+      interactions.pdf_loader_tick();
+      publish();
+      presentComposed();
+    }
+  }, 60);
+
   // PDF viewer second pass: the pane's fullscreen action drives the
   // Fullscreen API on the canvas (the React viewer's scope analog);
   // fullscreenchange reflects the state back for the pressed look.

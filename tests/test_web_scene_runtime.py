@@ -2372,6 +2372,20 @@ def test_glue_fetches_the_pdf_producer_request():
     ), "the raster seam rides into the fetch"
 
 
+def test_interactions_glue_advances_the_loader_sweep():
+    """PDF viewer second pass: the React drafting loader's render pass
+    sweeps the sheet (the 3.6s cycle on the page clock) — the glue's
+    interval advances the wasm phase while the loader covers the pane,
+    re-presenting per tick (grep gate over the shipped glue; the sweep's
+    contract lives in the wasm state's rust tests)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r'loadState === "loading"[\s\S]{0,200}?pdf_loader_tick\(', glue
+    ), "the sweep ticks while the loader shows"
+
+
 def test_interactions_glue_deletes_the_selected_markup_on_delete():
     """PDF viewer second pass: WebViewer's own Delete key removes the
     selected markup — the glue listens at the document level and dials

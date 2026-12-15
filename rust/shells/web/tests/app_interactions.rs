@@ -16743,3 +16743,75 @@ fn the_comparison_paints_the_overlay_at_its_placement() {
         "the identity alignment fills the base card's raster box"
     );
 }
+
+// ── PDF viewer second pass: the loading sheet (the React
+//    FileViewerLoading) ─────────────────────────────────────────────────────
+// React's loader covers the viewport with the drafting sheet: the
+// drafting grid, the render pass's scan band sweeping down it (the
+// 3.6s cycle the page clock drives), the tracing brandmark, the
+// shimmer label. The shell paints the sheet with the same copy; the
+// sweep rides the tick lane (the caret-blink's pattern — the glue's
+// interval advances the phase while a loader shows). DEVIATIONS
+// (documented + reported): the shimmer/trace animations are CSS — the
+// shell paints the static label and the swept band; the TracingBrand-
+// mark logo is not in the icon register (the wordmark text stands in).
+
+#[test]
+fn the_loading_state_paints_the_react_loader_sheet() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    // The label copy stays React's (the existing gate's contract).
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "text" && n["text"] == "Loading document…"),
+        "the loading label paints"
+    );
+    // The drafting sheet: the grid's lines paint across the pane.
+    let lines = nodes
+        .iter()
+        .filter(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9070))
+        .count();
+    assert!(lines >= 8, "the drafting grid's lines paint ({lines})");
+    // The scan band: one translucent band node at the phase's y.
+    let band = nodes
+        .iter()
+        .find(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9071))
+        .expect("the scan band paints");
+    assert!(
+        band["height"].as_f64().unwrap() > 0.0,
+        "the band has its sweep height"
+    );
+    // Ready: the sheet yields to the document.
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "rect" && n["z_index"].as_i64() == Some(9070)),
+        "the ready pane carries no loader sheet"
+    );
+}
+
+#[test]
+fn the_loader_sweep_advances_with_the_tick() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    let before = state(&mut d)["pdf"]["loaderPhase"].as_f64().unwrap();
+    assert!(d.pdf_loader_tick_native(), "the tick advances the sweep");
+    let after = state(&mut d)["pdf"]["loaderPhase"].as_f64().unwrap();
+    assert!(after > before, "the phase advances ({before} -> {after})");
+    // The phase wraps at the cycle's end (the React 3.6s cycle).
+    for _ in 0..200 {
+        d.pdf_loader_tick_native();
+    }
+    let wrapped = state(&mut d)["pdf"]["loaderPhase"].as_f64().unwrap();
+    assert!(
+        (0.0..=1.0).contains(&wrapped),
+        "the phase stays in the cycle's range ({wrapped})"
+    );
+}
