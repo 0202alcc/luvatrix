@@ -21095,9 +21095,18 @@ impl AppInteractions {
                 None => Value::Null,
             },
             // The active edit's draft (the glue seeds the hidden input
-            // from it — the pdfEdit pattern).
+            // from it — the pdfEdit pattern) and its field id (the
+            // Enter/blur routing differs: the YAML editor's Enter is a
+            // newline, the word limit's ends the edit).
             "editDraft": match &self.parse_edit {
                 Some(edit) => Value::from(edit.draft.clone()),
+                None => Value::Null,
+            },
+            "editField": match &self.parse_edit {
+                Some(edit) => Value::from(match edit.field {
+                    ParseEditField::WordLimit => "word-limit",
+                    ParseEditField::Yaml => "yaml",
+                }),
                 None => Value::Null,
             },
             // The surface's tappable rects (the workflowsTabs geometry
