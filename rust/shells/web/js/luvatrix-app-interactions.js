@@ -170,7 +170,16 @@ export function attachAppInteractions(env) {
         input.blur();
       }
       await presentComposed();
-    } else if (env.onMiss) {
+      } else if (state.lastAction === "pdf-fullscreen") {
+        // PDF viewer second pass: the pane's fullscreen intent — the
+        // Fullscreen API on the canvas (the React viewer's scope
+        // analog); fullscreenchange reflects the pressed state back.
+        if (globalThis.document.fullscreenElement === canvas) {
+          globalThis.document.exitFullscreen().catch(() => {});
+        } else {
+          canvas.requestFullscreen().catch(() => {});
+        }
+      } else if (env.onMiss) {
       // A tap outside every app control: the page decides (the prototype
       // replay lane, in the demo).
       env.onMiss(x, y);
@@ -474,6 +483,17 @@ export function attachAppInteractions(env) {
       presentComposed();
     }
   }, 500);
+
+  // PDF viewer second pass: the pane's fullscreen action drives the
+  // Fullscreen API on the canvas (the React viewer's scope analog);
+  // fullscreenchange reflects the state back for the pressed look.
+  globalThis.document.addEventListener("fullscreenchange", () => {
+    interactions.set_pdf_fullscreen(
+      globalThis.document.fullscreenElement === canvas,
+    );
+    publish();
+    presentComposed();
+  });
 
   publish();
   return {

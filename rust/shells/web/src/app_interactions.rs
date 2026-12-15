@@ -1095,6 +1095,7 @@ struct PdfLayout {
     thumbs_toggle: (f64, f64, f64, f64),
     thumbs_rail: (f64, f64, f64, f64),
     thumbs_divider: (f64, f64, f64, f64),
+    fullscreen: (f64, f64, f64, f64),
 }
 
 /// One stacked page card in frame coordinates: (page, x, y, width,
@@ -1512,6 +1513,9 @@ pub struct AppInteractions {
     /// width (the Resizer's drag).
     pdf_thumbs_open: bool,
     pdf_thumbs_width: f64,
+    /// The pane's fullscreen state (the glue's fullscreenchange
+    /// listener); the affordance's pressed look reads it.
+    pdf_fullscreen: bool,
 }
 
 /// One /search hit: the /api/files/search row the results table renders
@@ -2172,6 +2176,14 @@ impl AppInteractions {
                             }
                             return self.outcome(0);
                         }
+                    }
+                    if hits(layout.fullscreen) {
+                        // The intent is the glue's to execute (the
+                        // Fullscreen API on the canvas); the state's
+                        // pressed look rides the glue's
+                        // fullscreenchange callback.
+                        self.last_action = "pdf-fullscreen".to_string();
+                        return self.outcome(1);
                     }
                     if hits(layout.link) {
                         let file_id = self
@@ -4409,6 +4421,7 @@ impl AppInteractions {
                     "pageCount": pdf.page_count,
                     "view": pdf.view,
                     "open": pdf.open,
+                    "fullscreen": self.pdf_fullscreen,
                     "thumbsOpen": self.pdf_thumbs_open,
                     "thumbsWidth": self.pdf_thumbs_width,
                     "thumbsDivider": self
@@ -5131,6 +5144,14 @@ impl AppInteractions {
             self.outcome(1)
         } else {
             self.outcome(0)
+        }
+    }
+
+    /// The glue's fullscreenchange listener sets the pane's fullscreen
+    /// state (the React pressed-look source; the harnesses observe it).
+    pub fn set_pdf_fullscreen(&mut self, fullscreen: bool) {
+        if self.pdf_fullscreen != fullscreen {
+            self.pdf_fullscreen = fullscreen;
         }
     }
 
@@ -5992,6 +6013,7 @@ impl AppInteractions {
             pdf_edit: None,
             pdf_thumbs_open: false,
             pdf_thumbs_width: PDF_THUMBS_W,
+            pdf_fullscreen: false,
         }
     }
 }
@@ -7982,6 +8004,16 @@ impl AppInteractions {
             panel_h - PDF_HEADER_H,
         );
         let divider = (panel_x + rail_w - 1.0, rail.1, 2.0, rail.3);
+        let fullscreen = (
+            panel_x + panel_w
+                - PDF_LINK_W
+                - PDF_HEADER_INSET
+                - PDF_ACTION_GAP
+                - PDF_THUMBS_TOGGLE_SIZE,
+            panel_y + (PDF_HEADER_H - PDF_THUMBS_TOGGLE_SIZE) / 2.0,
+            PDF_THUMBS_TOGGLE_SIZE,
+            PDF_THUMBS_TOGGLE_SIZE,
+        );
         let link = (
             panel_x + panel_w - PDF_LINK_W - PDF_HEADER_INSET,
             panel_y + (PDF_HEADER_H - PDF_BUTTON_H) / 2.0,
@@ -8102,6 +8134,7 @@ impl AppInteractions {
             thumbs_toggle,
             thumbs_rail: rail,
             thumbs_divider: divider,
+            fullscreen,
         })
     }
 
@@ -11954,6 +11987,28 @@ impl AppInteractions {
                     bh,
                     14.0,
                     step_color(can_step_forward),
+                    Z_OVERLAY + 4,
+                ));
+            }
+            // The fullscreen affordance (the React toolbar's fullscreen
+            // action). DEVIATION (the icon gap, documented + reported):
+            // React paints the maximize Phosphor icon — the interim
+            // paints the ⛶ text stand-in; pressed (fullscreen) reads
+            // the ring color, the React PRESSED_CLASS analog.
+            {
+                let (fx, fy, fw_, fh_) = layout.fullscreen;
+                nodes.push(centered_text(
+                    "⛶",
+                    fx,
+                    fy,
+                    fw_,
+                    fh_,
+                    14.0,
+                    if self.pdf_fullscreen {
+                        COLOR_RING
+                    } else {
+                        COLOR_TEXT
+                    },
                     Z_OVERLAY + 4,
                 ));
             }

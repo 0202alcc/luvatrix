@@ -15585,3 +15585,51 @@ fn the_rail_recenters_the_viewport_and_resizes_by_drag() {
     );
     let _ = (dx, dy);
 }
+
+// ── PDF viewer second pass: fullscreen (the React toolbar action) ───────────
+// React's viewer: a toolbar action takes the viewer's scope full screen
+// (requestFullscreen on the scope element, exitFullscreen back), the
+// pressed state tracked via fullscreenchange. The shell's canvas is the
+// scope: the affordance publishes the intent, the glue drives the API,
+// and the state reflects it for the pressed look + harnesses.
+
+#[test]
+fn the_fullscreen_affordance_publishes_its_intent() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    // The affordance sits in the actions area (the interim glyph for
+    // React's maximize icon — the icon gap, documented + reported).
+    let glyph = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "⛶")
+        .expect("the fullscreen affordance paints")
+        .clone();
+    let cx = glyph["x"].as_f64().unwrap() + glyph["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = glyph["y"].as_f64().unwrap() + glyph["box_height_px"].as_f64().unwrap() / 2.0;
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the fullscreen tap executes");
+    assert_eq!(outcome.last_action(), "pdf-fullscreen");
+    // The glue's fullscreenchange callback sets the state; the pressed
+    // look reads it.
+    assert!(!state(&mut d)["pdf"]["fullscreen"].as_bool().unwrap_or(true));
+    d.set_pdf_fullscreen(true);
+    assert_eq!(state(&mut d)["pdf"]["fullscreen"], true);
+    // While fullscreen the glyph paints pressed (the ring).
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let glyph = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"] == "⛶")
+        .expect("the affordance repaints")
+        .clone();
+    assert_eq!(
+        glyph["color_rgba"],
+        serde_json::json!([107, 158, 107, 255]),
+        "the pressed affordance reads the ring color"
+    );
+    d.set_pdf_fullscreen(false);
+    assert_eq!(state(&mut d)["pdf"]["fullscreen"], false);
+}
