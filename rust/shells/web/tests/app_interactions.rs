@@ -3338,7 +3338,9 @@ fn a_raster_bind_rejects_fractional_or_pageless_numbers() {
 
 // ── PDF viewer phase 3 (Lane A): the producer contract ──────────────────────
 // The Drive file row (the Drive slice's surface) is the pages panel's
-// producer: its tap dispatches request_pdf(fileId) — a DEDICATED
+// producer: its OPEN action dispatches request_pdf(fileId) — under the
+// strict React parity that is a DOUBLE TAP or the row menu's Open item
+// (a single tap selects; nothing in this lane fires) — a DEDICATED
 // observable, not a selection key, because a re-tap of the SAME file must
 // retrigger the fetch after a Close (a bare selection value cannot
 // distinguish a repeat; the monotonic seq can).

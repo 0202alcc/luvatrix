@@ -777,7 +777,9 @@ pub struct AppInteractions {
     /// pages (None until a file-info adopt names one).
     pdf: Option<PdfDocument>,
     /// PDF viewer phase 3 (Lane A): the producer's pending request (the
-    /// Drive file row's tap). The landing document fulfills it.
+    /// Drive file row's OPEN action — a double tap or the row menu's
+    /// Open item under the strict React parity; a single tap selects and
+    /// publishes nothing here). The landing document fulfills it.
     pdf_request: Option<PdfRequest>,
     /// The request seq's counter — monotonic for the state's lifetime,
     /// so a re-tap of the same file always reads as a new request.
@@ -1279,7 +1281,8 @@ impl AppInteractions {
                 })
             }),
             // PDF viewer phase 3 (Lane A): the producer's pending request
-            // (the Drive file row's tap) — the glue's fetch trigger.
+            // (the Drive file row's OPEN action — a double tap or the
+            // row menu's Open item) — the glue's fetch trigger.
             "pdfRequest": match &self.pdf_request {
                 Some(request) => json!({
                     "fileId": request.file_id,
