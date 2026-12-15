@@ -16068,3 +16068,102 @@ fn the_error_page_carries_the_details_box_and_retry() {
     d.tap(tx2, ty2);
     assert_eq!(state(&mut d)["misc"]["detailsOpen"], true);
 }
+
+// ── Misc parity: the proof driver ───────────────────────────────────────────
+
+/// Compose one full-frame page's state into its own scene document and
+/// write it for the proof lane's rasterizer (the scene-png bin renders
+/// each into the side-by-side artifacts; the repo's gates stay
+/// numeric/text, so the pixels ride outside them).
+fn dump_misc_scene(dir: &std::path::Path, name: &str, build: impl FnOnce(&mut AppInteractions)) {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    build(&mut d);
+    let document = d
+        .compose(representative_desktop_base())
+        .expect("the page's state composes");
+    std::fs::write(dir.join(format!("{name}.json")), document).expect("the composed scene writes");
+}
+
+/// The misc area's proof driver: every full-frame page's own states,
+/// one scene JSON each (env-gated — the CI suite runs it as a no-op;
+/// the proof lane sets MISC_PROOF_DIR and renders with scene-png).
+#[test]
+fn dump_misc_proof_scenes() {
+    let Ok(dir) = std::env::var("MISC_PROOF_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the proof dir creates");
+
+    let welcome_data = r#"{"isAdmin":true,"setupCompleted":false,"integrationsNeedingConnection":2,"termsUrl":"https://www.nomic.ai/terms-of-service","privacyUrl":"https://www.nomic.ai/privacy-policy"}"#;
+    dump_misc_scene(&dir, "welcome", |d| {
+        d.apply_misc_page_data_native("welcome", welcome_data)
+            .expect("the welcome page adopts");
+    });
+    // The accepted card: the checkbox toggled, the button enabled.
+    dump_misc_scene(&dir, "welcome-accepted", |d| {
+        d.apply_misc_page_data_native("welcome", welcome_data)
+            .expect("the welcome page adopts");
+        let nodes = composed_nodes(&d.compose(representative_desktop_base()).unwrap());
+        let (cx, cy) = find_checkbox(&nodes).expect("the checkbox paints");
+        assert_eq!(d.tap(cx, cy).last_action(), "welcome-policies-accept");
+    });
+    dump_misc_scene(&dir, "unauthorized-sandbox", |d| {
+        d.apply_misc_page_data_native("unauthorized", r#"{"isSandbox":true}"#)
+            .expect("the gate adopts");
+    });
+    dump_misc_scene(&dir, "unauthorized-enterprise", |d| {
+        d.apply_misc_page_data_native("unauthorized", r#"{"isSandbox":false}"#)
+            .expect("the gate adopts");
+    });
+    dump_misc_scene(&dir, "waiting", |d| {
+        d.apply_misc_page_data_native(
+            "waiting",
+            r#"{"email":"alec@nomic.ai","pendingRequest":false,"admins":[{"name":"Alec Rivera","email":"alec@nomic.ai"},{"name":"Support","email":"support@nomic.ai"}],"more":1}"#,
+        )
+        .expect("the gate adopts");
+    });
+    dump_misc_scene(&dir, "waiting-pending", |d| {
+        d.apply_misc_page_data_native(
+            "waiting",
+            r#"{"email":"alec@nomic.ai","pendingRequest":true,"admins":[{"name":"Alec Rivera","email":"alec@nomic.ai"},{"name":"Support","email":"support@nomic.ai"}],"more":1}"#,
+        )
+        .expect("the gate adopts");
+    });
+    dump_misc_scene(&dir, "disabled-org", |d| {
+        d.apply_misc_page_data_native(
+            "disabled",
+            r#"{"reason":"orgDisabled","email":"alec@nomic.ai","pendingRequest":false}"#,
+        )
+        .expect("the gate adopts");
+    });
+    dump_misc_scene(&dir, "disabled-sandbox", |d| {
+        d.apply_misc_page_data_native(
+            "disabled",
+            r#"{"reason":"sandboxIneligible","email":"alec@nomic.ai","pendingRequest":false}"#,
+        )
+        .expect("the gate adopts");
+    });
+    dump_misc_scene(&dir, "org-switch", |d| {
+        d.apply_misc_page_data_native(
+            "org-switch",
+            r#"{"memberships":[{"organizationId":"org-1","name":"Acme Corp","roleSlug":"admin"},{"organizationId":"org-2","name":"Wayne LLC","roleSlug":null}],"invite":null,"sandbox":false}"#,
+        )
+        .expect("the chooser adopts");
+    });
+    dump_misc_scene(&dir, "setup", |d| {
+        d.apply_misc_page_data_native("setup", r#"{}"#)
+            .expect("the bare page adopts");
+    });
+    dump_misc_scene(&dir, "not-found", |d| {
+        assert!(d.open_misc_screen_native("not-found"));
+    });
+    // The error boundary's stamp reads the glue's fed clock (the search
+    // clock); the fixed boundary gives the render a deterministic stamp.
+    dump_misc_scene(&dir, "error", |d| {
+        d.set_search_day_boundary(1_700_000_000_000.0, 0.0);
+        assert!(d.open_misc_screen_native("error"));
+        d.set_misc_error(false, r#"{"ref":"a1b2c3d4"}"#.to_string());
+    });
+}
