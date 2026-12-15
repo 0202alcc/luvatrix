@@ -16150,3 +16150,70 @@ fn the_usage_cards_render_the_unlimited_variant() {
         "the null-total metric paints the unlimited variant"
     );
 }
+
+/// The proof driver (the parse/misc/settings lanes' recipe, env-gated so
+/// CI stays a no-op): every admin page's own state composes into its
+/// scene JSON under ADMIN_PROOF_DIR — the PR's side-by-sides' render
+/// half. The Overview composes with the scanned page data (the envelope
+/// the invoker lane dials); the remaining pages compose their own
+/// while-streaming and zero-data bodies (the server-component data has
+/// no shell lane yet — React's own fallbacks, never invented rows); the
+/// gated Outcomes page composes last (its gate rides the overview
+/// envelope, which the adoption replaces).
+#[test]
+fn dump_admin_proof_scenes() {
+    use std::env;
+    let out_dir = match env::var("ADMIN_PROOF_DIR") {
+        Ok(dir) => dir,
+        Err(_) => return,
+    };
+    let mut d = desktop();
+    register_test_font(&mut d);
+    tap_menu_option(&mut d, "home-pill", "Admin");
+    let write_scene = |d: &mut AppInteractions, name: &str| {
+        let composed = d.compose(representative_desktop_base()).unwrap();
+        std::fs::write(format!("{out_dir}/{name}.json"), composed).unwrap();
+    };
+    // Every page routes through the Overview row first (the tests' own
+    // routing — the rail's rows ride the computed chain; the Overview
+    // row resets it before each row's tap).
+    let open_page = |d: &mut AppInteractions, row_y: f64| {
+        d.tap(380.0, 104.0);
+        if (row_y - 104.0).abs() > f64::EPSILON {
+            d.tap(380.0, row_y);
+        }
+    };
+    d.apply_admin_overview_data_native(&admin_overview_envelope())
+        .expect("the overview adopts");
+    write_scene(&mut d, "admin-overview");
+    for (name, row_y) in [
+        ("admin-settings", 134.0),
+        ("admin-members", 214.0),
+        ("admin-action-requests", 238.0),
+        ("admin-integrations", 268.0),
+        ("admin-mcp", 298.0),
+        ("admin-implementation", 328.0),
+        ("admin-developer", 358.0),
+        ("admin-usage", 432.0),
+        ("admin-forecast", 462.0),
+        ("admin-analytics", 492.0),
+        ("admin-analytics-projects", 522.0),
+        ("admin-analytics-workflows", 552.0),
+        ("admin-analytics-parsing", 582.0),
+        ("admin-audit-logs", 612.0),
+        ("admin-billing", 686.0),
+        ("admin-budgets", 716.0),
+    ] {
+        open_page(&mut d, row_y);
+        write_scene(&mut d, name);
+    }
+    // The gated Outcomes page: the gate rides the overview envelope
+    // (which replaces the scanned data), so it composes last — the
+    // Outcomes sub-row takes the Analytics group's first slot.
+    d.apply_admin_overview_data_native(
+        r#"{"steps": [], "metrics": [], "enabledGates": ["admin_outcomes_panel"]}"#,
+    )
+    .expect("the gates adopt");
+    open_page(&mut d, 523.0);
+    write_scene(&mut d, "admin-analytics-outcomes");
+}
