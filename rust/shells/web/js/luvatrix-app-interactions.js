@@ -180,16 +180,43 @@ export function attachAppInteractions(env) {
       await presentComposed();
       } else if (state.lastAction === "pdf-download") {
         // PDF viewer second pass: the download intent carries the OPEN
-        // document's version id; the browser download rides the same
-        // /api/download lane React's button uses.
+        // document's version id; the browser download rides React's
+        // /api/download lane exactly — the route answers {url} (the
+        // use-file-download startDownload flow), the browser saves
+        // from it, and the flight's busy flag paints the control's
+        // spinner (the React isDownloading).
         const versionId = state.selection?.["pdf-download"];
-        if (versionId) {
-          const anchor = document.createElement("a");
-          anchor.href = `/api/download?fileVersionId=${encodeURIComponent(versionId)}&format=pdf`;
-          anchor.download = "";
-          document.body.appendChild(anchor);
-          anchor.click();
-          anchor.remove();
+        if (versionId && !state.pdf?.download?.busy) {
+          interactions.set_pdf_download_busy(true);
+          globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+          await presentComposed();
+          try {
+            const response = await fetch(
+              `/api/download?fileVersionId=${encodeURIComponent(versionId)}`,
+              {
+                headers: { Accept: "application/json" },
+                credentials: "same-origin",
+              },
+            );
+            const body = await response.json().catch(() => null);
+            if (response.ok && body && typeof body.url === "string" && body.url) {
+              const anchor = document.createElement("a");
+              anchor.href = body.url;
+              anchor.target = "_blank";
+              anchor.rel = "noopener";
+              document.body.appendChild(anchor);
+              anchor.click();
+              anchor.remove();
+            }
+          } catch (error) {
+            // React toasts the failure; the shell has no toast
+            // vocabulary — the flight clears and nothing downloads
+            // (fail-soft, the house style).
+          } finally {
+            interactions.set_pdf_download_busy(false);
+            globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+            await presentComposed();
+          }
         }
       } else if (state.lastAction === "pdf-fullscreen") {
         // PDF viewer second pass: the pane's fullscreen intent — the

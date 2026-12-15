@@ -2386,6 +2386,38 @@ def test_interactions_glue_advances_the_loader_sweep():
     ), "the sweep ticks while the loader shows"
 
 
+def test_interactions_glue_downloads_through_react_s_route_with_the_busy_flight():
+    """PDF viewer second pass: the download rides React's exact
+    use-file-download flow — the /api/download route answers {url} for
+    the JSON accept header, the browser saves from the returned url
+    (target _blank, rel noopener — React's startBrowserDownload), and
+    the flight's busy flag brackets the fetch (the React isDownloading
+    that paints the control's spinner; grep gate over the shipped
+    glue; the busy contract lives in the wasm state's rust tests)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r'lastAction === "pdf-download"[\s\S]{0,1200}?api/download\?fileVersionId=',
+        glue,
+    ), "the download intent rides the React /api/download route"
+    assert re.search(
+        r'api/download\?fileVersionId=[\s\S]{0,200}?Accept:\s*"application/json"',
+        glue,
+    ), "the route fetch asks for the JSON answer (React's startDownload)"
+    assert re.search(
+        r'credentials:\s*"same-origin"', glue
+    ), "the fetch is same-origin (React's startDownload)"
+    assert re.search(
+        r'body\.url[\s\S]{0,300}?anchor\.target = "_blank"[\s\S]{0,120}?anchor\.rel = "noopener"',
+        glue,
+    ), "the browser saves from the route's returned url (React's anchor)"
+    assert re.search(
+        r'set_pdf_download_busy\(true\)[\s\S]{0,1600}?set_pdf_download_busy\(false\)',
+        glue,
+    ), "the busy flag brackets the flight (the spinner's window)"
+
+
 def test_interactions_glue_deletes_the_selected_markup_on_delete():
     """PDF viewer second pass: WebViewer's own Delete key removes the
     selected markup — the glue listens at the document level and dials
@@ -2743,13 +2775,15 @@ def test_wasm_bundle_exports_every_wasm_call_the_glue_makes():
         ).read_text(encoding="utf-8")
         called.update(re.findall(r"interactions\.([a-z_]+)\(", source))
     # The gate scopes to THIS lane's pdf reading surface (the pdf_*
-    # family and the scroll lanes) — the other lanes' methods ride their
-    # own PRs (the cross-lane findings relayed: the search/parse/
-    # drive-move surfaces share the wound class on main).
+    # family, the scroll lanes, and the set_pdf_* state dials the glue
+    # drives) — the other lanes' methods ride their own PRs (the
+    # cross-lane findings relayed: the search/parse/drive-move surfaces
+    # share the wound class on main).
     mine = sorted(
         name
         for name in called
-        if name.startswith("pdf_") or name in ("scroll_pdf", "scroll_pdf_x")
+        if name.startswith(("pdf_", "set_pdf_"))
+        or name in ("scroll_pdf", "scroll_pdf_x")
     )
     missing = sorted(name for name in mine if glue.count(f"appinteractions_{name}(") == 0)
     assert not missing, (

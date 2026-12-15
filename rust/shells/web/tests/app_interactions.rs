@@ -15626,9 +15626,9 @@ fn the_fullscreen_affordance_publishes_its_intent() {
 
 // ── PDF viewer second pass: the download (the React header action) ──────────
 // React's viewer offers the original-file download (the header's download
-// button → /api/download?fileVersionId=…&format=pdf). The shell's
-// affordance is a labeled outline control (the icon gap: React's download
-// icon → the interim label), publishing the intent with the OPEN
+// button → the /api/download route, whose {url} the browser saves from).
+// The shell's affordance is an icon control carrying the React busy
+// spinner while the flight runs, publishing the intent with the OPEN
 // document's version id; the glue drives the browser download.
 
 #[test]
@@ -16813,5 +16813,329 @@ fn the_loader_sweep_advances_with_the_tick() {
     assert!(
         (0.0..=1.0).contains(&wrapped),
         "the phase stays in the cycle's range ({wrapped})"
+    );
+}
+
+// ── PDF viewer second pass: the annotated-PDF download (the React
+// header's ApryseAnnotatedPdfDownload) ──────────────────────────────
+// React's download control counts the session's markups (the
+// useExportableAnnotationCount hook) and, over one, turns the trigger
+// into the menu: "With annotations" (the export) above "Without
+// annotations" (the original). The busy state (exporting ||
+// isDownloading) swaps the download icon for the spinner and disables
+// the control. The shell's export itself has no writer — the pane
+// holds page rasters; WebViewer's document.getFileData incremental
+// save has no shell analog — so that row fails closed, recorded
+// (the PR carries the blocker); the menu, the count, the filename
+// convention, and the without-annotations lane adopt exactly.
+
+#[test]
+fn the_download_control_publishes_the_exportable_count_and_the_annotations_name() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let download = &state(&mut d)["pdf"]["download"];
+    assert_eq!(
+        download["annotationCount"], 0,
+        "no markups yet: the count is zero"
+    );
+    assert_eq!(
+        download["menuOpen"], false,
+        "the menu starts closed (the React dropdown)"
+    );
+    assert_eq!(
+        download["annotationsFilename"], "Site plan-annotations.pdf",
+        "the React annotatedPdfFilename convention rides the state"
+    );
+    assert!(d.pdf_tool_native("rectangle"), "the tool chooses");
+    assert!(
+        d.pdf_markup_begin_native(900.0, 200.0),
+        "the drag begins on the page"
+    );
+    assert!(
+        d.pdf_markup_extend_native(1000.0, 300.0),
+        "the drag extends"
+    );
+    assert!(
+        d.pdf_markup_end_native(),
+        "the drag ends placing the markup"
+    );
+    assert_eq!(
+        state(&mut d)["pdf"]["download"]["annotationCount"],
+        1,
+        "the drawn markup counts (the React exportable-annotation count)"
+    );
+}
+
+#[test]
+fn the_download_trigger_opens_the_menu_only_over_markups() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let button = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-download-simple")
+        .expect("the download icon paints")
+        .clone();
+    let cx = button["x"].as_f64().unwrap() + button["width"].as_f64().unwrap() / 2.0;
+    let cy = button["y"].as_f64().unwrap() + button["height"].as_f64().unwrap() / 2.0;
+    // Without markups the tap stays the plain download (the landed
+    // lane); the menu never opens.
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the plain download executes");
+    assert_eq!(outcome.last_action(), "pdf-download");
+    assert_eq!(
+        state(&mut d)["pdf"]["download"]["menuOpen"],
+        false,
+        "no menu over a markup-less session (the React count gate)"
+    );
+    // With a markup the same tap opens the menu (the React trigger's
+    // dropdown).
+    assert!(d.pdf_tool_native("rectangle"));
+    assert!(d.pdf_markup_begin_native(900.0, 200.0));
+    assert!(d.pdf_markup_extend_native(1000.0, 300.0));
+    assert!(d.pdf_markup_end_native());
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the trigger executes");
+    assert_eq!(outcome.last_action(), "pdf-download-menu-open");
+    assert_eq!(
+        state(&mut d)["pdf"]["download"]["menuOpen"],
+        true,
+        "the menu opens over markups"
+    );
+    // The trigger absorbs its own re-tap (the toggle's close, never an
+    // instant reopen — the house menus' idiom).
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the toggle's close executes");
+    assert_eq!(
+        state(&mut d)["pdf"]["download"]["menuOpen"],
+        false,
+        "the trigger toggles the menu closed"
+    );
+}
+
+#[test]
+fn the_annotations_menu_s_rows_dispatch_exactly_react_s_items() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    assert!(d.pdf_tool_native("rectangle"));
+    assert!(d.pdf_markup_begin_native(900.0, 200.0));
+    assert!(d.pdf_markup_extend_native(1000.0, 300.0));
+    assert!(d.pdf_markup_end_native());
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let button = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-download-simple")
+        .expect("the download icon paints")
+        .clone();
+    let trigger_x = button["x"].as_f64().unwrap() + button["width"].as_f64().unwrap() / 2.0;
+    let trigger_y = button["y"].as_f64().unwrap() + button["height"].as_f64().unwrap() / 2.0;
+    assert_eq!(
+        d.tap(trigger_x, trigger_y).last_action(),
+        "pdf-download-menu-open"
+    );
+    // The menu paints React's two rows in React's order.
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let with = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"].as_str() == Some("With annotations"))
+        .expect("the export row paints")
+        .clone();
+    let center = |n: &serde_json::Value| {
+        let w = n["box_width_px"]
+            .as_f64()
+            .or_else(|| n["width"].as_f64())
+            .unwrap_or(0.0);
+        let h = n["box_height_px"]
+            .as_f64()
+            .or_else(|| n["height"].as_f64())
+            .unwrap_or(0.0);
+        (
+            n["x"].as_f64().unwrap() + w / 2.0,
+            n["y"].as_f64().unwrap() + h / 2.0,
+        )
+    };
+    // "With annotations": the export has no shell writer — the row
+    // fails closed, recorded (the menu closes; the PR carries the
+    // blocker).
+    let (cx, cy) = center(&with);
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the row's tap is handled");
+    assert_eq!(
+        outcome.last_action(),
+        "pdf-annotations-blocked",
+        "the export's blocked dispatch is recorded"
+    );
+    assert_eq!(
+        state(&mut d)["pdf"]["download"]["menuOpen"],
+        false,
+        "the menu closes on the attempt (the React select)"
+    );
+    // "Without annotations": the plain original download (the landed
+    // lane).
+    assert_eq!(
+        d.tap(trigger_x, trigger_y).last_action(),
+        "pdf-download-menu-open"
+    );
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let without = nodes
+        .iter()
+        .find(|n| n["type"] == "text" && n["text"].as_str() == Some("Without annotations"))
+        .expect("the original row paints")
+        .clone();
+    let (cx, cy) = center(&without);
+    let outcome = d.tap(cx, cy);
+    assert_eq!(outcome.executed(), 1, "the original row executes");
+    assert_eq!(outcome.last_action(), "pdf-download");
+    assert_eq!(
+        state(&mut d)["selection"]["pdf-download"],
+        "fv-1",
+        "the intent carries the open document's version id"
+    );
+}
+
+#[test]
+fn the_annotations_menu_closes_on_escape_and_outside_taps() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    assert!(d.pdf_tool_native("rectangle"));
+    assert!(d.pdf_markup_begin_native(900.0, 200.0));
+    assert!(d.pdf_markup_extend_native(1000.0, 300.0));
+    assert!(d.pdf_markup_end_native());
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let button = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-download-simple")
+        .expect("the download icon paints")
+        .clone();
+    let cx = button["x"].as_f64().unwrap() + button["width"].as_f64().unwrap() / 2.0;
+    let cy = button["y"].as_f64().unwrap() + button["height"].as_f64().unwrap() / 2.0;
+    d.tap(cx, cy);
+    assert_eq!(state(&mut d)["pdf"]["download"]["menuOpen"], true);
+    // An outside tap closes the menu (the house menus' dismissal) and
+    // the tap continues on whatever it landed on.
+    d.tap(400.0, 500.0);
+    assert_eq!(
+        state(&mut d)["pdf"]["download"]["menuOpen"],
+        false,
+        "the outside tap dismisses the menu"
+    );
+    d.tap(cx, cy);
+    assert_eq!(state(&mut d)["pdf"]["download"]["menuOpen"], true);
+    assert!(d.pdf_close_overlay_native(), "Escape closes the open menu");
+    assert_eq!(
+        state(&mut d)["pdf"]["download"]["menuOpen"],
+        false,
+        "the Escape closes the menu (the React dropdown)"
+    );
+}
+
+#[test]
+fn the_busy_download_absorbs_its_taps_and_paints_the_spinner() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &render_pages_envelope())
+        .expect("the pages adopt");
+    assert_eq!(state(&mut d)["pdf"]["download"]["busy"], false);
+    d.set_pdf_download_busy(true);
+    assert_eq!(
+        state(&mut d)["pdf"]["download"]["busy"],
+        true,
+        "the busy state publishes (the React exporting || isDownloading)"
+    );
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let spinner = nodes
+        .iter()
+        .find(|n| n["type"] == "image" && n["image_id"] == "icon-circle-notch")
+        .expect("the spinner paints over the download control while busy");
+    let in_button = spinner["x"].as_f64().unwrap() >= 0.0;
+    assert!(in_button, "the spinner paints at the download control");
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["type"] == "image" && n["image_id"] == "icon-download-simple"),
+        "the download icon yields to the spinner while busy"
+    );
+    // The busy control absorbs taps (the React disabled={busy}).
+    let outcome = d.tap(
+        spinner["x"].as_f64().unwrap() + spinner["width"].as_f64().unwrap() / 2.0,
+        spinner["y"].as_f64().unwrap() + spinner["height"].as_f64().unwrap() / 2.0,
+    );
+    assert_eq!(outcome.executed(), 0, "the busy control absorbs its tap");
+    d.set_pdf_download_busy(false);
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["type"] == "image" && n["image_id"] == "icon-download-simple"),
+        "the download icon returns when the flight ends"
+    );
+}
+
+#[test]
+fn the_collapsed_comparison_pill_carries_the_overlay_s_status_icons() {
+    let mut d = desktop();
+    d.apply_file_info_native("f-1", &file_info_envelope())
+        .expect("the document opens");
+    d.apply_render_pages_native("fv-1", &four_page_envelope())
+        .expect("the pages adopt");
+    d.apply_pdf_comparison_native(&comparison_envelope())
+        .expect("the comparison adopts");
+    // Collapse the palette (the header's minus control; scoped to the
+    // palette's band — the pill's zoom-out shares the glyph).
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let minus = nodes
+        .iter()
+        .find(|n| {
+            n["type"] == "text"
+                && n["text"].as_str() == Some("\u{2212}")
+                && n["y"].as_f64().unwrap() < 200.0
+        })
+        .expect("the collapse control paints")
+        .clone();
+    let cx = minus["x"].as_f64().unwrap() + minus["box_width_px"].as_f64().unwrap() / 2.0;
+    let cy = minus["y"].as_f64().unwrap() + minus["box_height_px"].as_f64().unwrap() / 2.0;
+    d.tap(cx, cy);
+    assert_eq!(state(&mut d)["pdf"]["comparison"]["collapsed"], true);
+    // Loading: the pill carries the overlay's spinner (the React
+    // CircleNotchIcon; the row's own spinner is already landed).
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let spinners: Vec<&serde_json::Value> = nodes
+        .iter()
+        .filter(|n| n["type"] == "image" && n["image_id"] == "icon-circle-notch")
+        .collect();
+    assert!(
+        !spinners.is_empty(),
+        "the collapsed pill carries the loading spinner"
+    );
+    // Error: the warning stands in the spinner's place (the React
+    // WarningIcon; the register lacks the glyph — the row's "!"
+    // idiom). Collapsed, the pill is the only painter.
+    d.set_pdf_comparison_status("error".to_string());
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let warnings: Vec<&serde_json::Value> = nodes
+        .iter()
+        .filter(|n| {
+            n["type"] == "text"
+                && n["text"].as_str() == Some("!")
+                && n["color_rgba"][0].as_i64() == Some(220)
+        })
+        .collect();
+    assert_eq!(
+        warnings.len(),
+        1,
+        "the collapsed pill carries the error warning (the row's idiom)"
     );
 }

@@ -1499,6 +1499,16 @@ fn pdf_tool_label(tool: &str) -> &'static str {
         _ => "Markup",
     }
 }
+/// The annotated-PDF filename (React's `annotatedPdfFilename`): the
+/// document's name minus its last extension, plus the "-annotations"
+/// suffix.
+fn pdf_annotated_filename(name: &str) -> String {
+    let base = match name.rsplit_once('.') {
+        Some((base, _)) if !base.is_empty() => base,
+        _ => name,
+    };
+    format!("{base}-annotations.pdf")
+}
 /// The pill button's interim stand-in while the icon-asset register
 /// lacks the tool's Phosphor glyph (the same idiom the pane's other
 /// interim icons use; the missing set is reported in the PR body).
@@ -2104,6 +2114,12 @@ pub struct AppInteractions {
     /// 3.6s cycle, 0..1; the glue's tick advances it while a loader
     /// shows).
     pdf_loader_phase: f64,
+    /// The annotated-PDF download control (the React
+    /// ApryseAnnotatedPdfDownload): the menu's open flag, and the
+    /// download/export flight's busy flag (the React exporting ||
+    /// isDownloading — the glue's route fetch sets it).
+    pdf_download_menu_open: bool,
+    pdf_download_busy: bool,
 }
 
 /// The pill's pointer tools (React's `choosePointerTool`); Select is the
@@ -2981,7 +2997,50 @@ impl AppInteractions {
                             return self.outcome(0);
                         }
                     }
-                    if hits(layout.download) {
+                    // The open download menu routes first (the house
+                    // menus' dismissal): "With annotations" fails closed
+                    // (the export needs a PDF writer — WebViewer's
+                    // document.getFileData incremental save has no shell
+                    // analog; the blocker reports in the PR), "Without
+                    // annotations" runs the plain original download; an
+                    // outside tap closes, the trigger's re-tap absorbed.
+                    if self.pdf_download_menu_open {
+                        let (mx, my, mw, mh) = self.pdf_download_menu_box(&layout);
+                        if x >= mx && x <= mx + mw && y >= my && y <= my + mh {
+                            let row = (((y - my) / PDF_MENU_ROW_H).floor() as usize).min(1);
+                            self.pdf_download_menu_open = false;
+                            if row == 0 {
+                                self.last_action = "pdf-annotations-blocked".to_string();
+                                return self.outcome(1);
+                            }
+                            let version_id = self
+                                .pdf
+                                .as_ref()
+                                .expect("layout implies the document")
+                                .file_version_id
+                                .clone();
+                            self.set_selection("pdf-download".to_string(), Value::from(version_id));
+                            self.last_action = "pdf-download".to_string();
+                            return self.outcome(1);
+                        }
+                        self.pdf_download_menu_open = false;
+                        if hits(layout.download) {
+                            return self.outcome(1);
+                        }
+                    } else if hits(layout.download) {
+                        if self.pdf_download_busy {
+                            // The React disabled={busy}: a download in
+                            // flight absorbs its taps.
+                            return self.outcome(0);
+                        }
+                        if !self.pdf_markups.is_empty() {
+                            // The React trigger: over markups the
+                            // control is the menu's dropdown (the
+                            // exportable count gates it).
+                            self.pdf_download_menu_open = true;
+                            self.last_action = "pdf-download-menu-open".to_string();
+                            return self.outcome(1);
+                        }
                         // The intent carries the OPEN document's version
                         // id; the glue drives the browser download (the
                         // React /api/download lane).
@@ -5369,6 +5428,21 @@ impl AppInteractions {
                             })
                         })
                         .collect::<Vec<_>>(),
+                    // The annotated-PDF download control (the React
+                    // ApryseAnnotatedPdfDownload): the exportable count
+                    // (the session's markups — React counts its
+                    // XFDF-source annotations; the shell's delete
+                    // removes, so no deleted-markup population exists),
+                    // the menu, the flight's busy flag, and the React
+                    // annotatedPdfFilename convention.
+                    "download": {
+                        "menuOpen": self.pdf_download_menu_open,
+                        "annotationCount": self.pdf_markups.len(),
+                        "busy": self.pdf_download_busy,
+                        "annotationsFilename": pdf_annotated_filename(
+                            pdf.file_name.as_deref().unwrap_or(""),
+                        ),
+                    },
                     "fullscreen": self.pdf_fullscreen,
                     "thumbsOpen": self.pdf_thumbs_open,
                     "thumbsWidth": self.pdf_thumbs_width,
@@ -6368,6 +6442,13 @@ impl AppInteractions {
         }
     }
 
+    /// The download flight's busy flag (the React exporting ||
+    /// isDownloading): the glue sets it around its route fetch; the
+    /// busy control paints the spinner and absorbs its taps.
+    pub fn set_pdf_download_busy(&mut self, busy: bool) {
+        self.pdf_download_busy = busy;
+    }
+
     /// End the comparison (the palette's close; the React onExit).
     pub fn pdf_comparison_exit(&mut self) -> TapOutcome {
         if self.pdf_comparison.is_some() {
@@ -7316,6 +7397,8 @@ impl AppInteractions {
             pdf_style_menu_open: None,
             pdf_comparison: None,
             pdf_loader_phase: 0.0,
+            pdf_download_menu_open: false,
+            pdf_download_busy: false,
         }
     }
 }
@@ -9841,12 +9924,30 @@ impl AppInteractions {
         (x, pill_top - 8.0 - height, PDF_MENU_W, height)
     }
 
+    /// The download menu's box (the React DropdownMenuContent's
+    /// align="end"): right-aligned under the download control, two
+    /// rows (With annotations / Without annotations).
+    fn pdf_download_menu_box(&self, layout: &PdfLayout) -> (f64, f64, f64, f64) {
+        let (bx, by, bw, bh) = layout.download;
+        (
+            bx + bw - PDF_MENU_W,
+            by + bh + 8.0,
+            PDF_MENU_W,
+            2.0 * PDF_MENU_ROW_H + 1.0,
+        )
+    }
+
     /// The Escape path's core: the shortcuts dialog first, then the
-    /// tools menu; false when nothing is open.
+    /// download menu, then the tools menu; false when nothing is open.
     fn pdf_close_overlay_core(&mut self) -> bool {
         if self.pdf_shortcuts_open {
             self.pdf_shortcuts_open = false;
             self.last_action = "pdf-shortcuts-close".to_string();
+            return true;
+        }
+        if self.pdf_download_menu_open {
+            self.pdf_download_menu_open = false;
+            self.last_action = "pdf-download-menu-close".to_string();
             return true;
         }
         if self.pdf_tool_menu_open {
@@ -14339,7 +14440,13 @@ impl AppInteractions {
             }
             // The download affordance (the React header's download
             // action): the icon button — the icon-asset lane carries
-            // icon-download-simple (React's DownloadSimpleIcon).
+            // icon-download-simple (React's DownloadSimpleIcon). While
+            // the download/export flight runs the React busy state
+            // swaps the icon for its spinner (the register lacks the
+            // SpinnerGap glyph — the comparison row's circle-notch
+            // stands in, documented). Over markups the control is the
+            // menu's trigger: the caret appends (the register lacks
+            // CaretDown — the text stand-in idiom).
             {
                 let (bx, by, bw, bh) = layout.download;
                 nodes.push(rounded(
@@ -14353,11 +14460,63 @@ impl AppInteractions {
                     1.0,
                     Z_OVERLAY + 3,
                 ));
-                nodes.push(icon_node(
-                    "icon-download-simple",
-                    layout.download,
-                    Z_OVERLAY + 4,
+                if self.pdf_download_busy {
+                    nodes.push(icon_node(
+                        "icon-circle-notch",
+                        layout.download,
+                        Z_OVERLAY + 4,
+                    ));
+                } else {
+                    nodes.push(icon_node(
+                        "icon-download-simple",
+                        layout.download,
+                        Z_OVERLAY + 4,
+                    ));
+                    if !self.pdf_markups.is_empty() {
+                        nodes.push(centered_text(
+                            "\u{25BE}",
+                            bx + bw - 20.0,
+                            by,
+                            20.0,
+                            bh,
+                            10.0,
+                            COLOR_TEXT,
+                            Z_OVERLAY + 4,
+                        ));
+                    }
+                }
+            }
+            // The open download menu (the React DropdownMenuContent,
+            // align="end"): the two rows in React's order.
+            if self.pdf_download_menu_open {
+                let (mx, my, mw, mh) = self.pdf_download_menu_box(&layout);
+                nodes.push(rounded(
+                    mx,
+                    my,
+                    mw,
+                    mh,
+                    10.0,
+                    COLOR_WHITE,
+                    COLOR_BORDER,
+                    1.0,
+                    Z_OVERLAY + 10,
                 ));
+                for (index, label) in ["With annotations", "Without annotations"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let row_y = my + index as f64 * PDF_MENU_ROW_H;
+                    nodes.push(centered_text(
+                        label,
+                        mx,
+                        row_y,
+                        mw,
+                        PDF_MENU_ROW_H,
+                        12.0,
+                        COLOR_TEXT,
+                        Z_OVERLAY + 11,
+                    ));
+                }
             }
             // The fullscreen affordance (the React toolbar's fullscreen
             // action). DEVIATION (the icon gap, documented + reported):
@@ -15624,11 +15783,39 @@ impl AppInteractions {
                         PdfComparisonMode::Before => comparison.overlay_name.clone(),
                         PdfComparisonMode::After => comparison.base_name.clone(),
                     };
+                    // The collapsed pill carries the overlay's status
+                    // (the React pill: the spinner while the overlay
+                    // loads, the warning while it errored, nothing when
+                    // ready). The register lacks the Warning glyph — the
+                    // row's "!" stands in, documented.
+                    if status == "loading" {
+                        nodes.push(icon_node(
+                            "icon-circle-notch",
+                            (palette.0 + 32.0, palette.1 + 2.0, 24.0, 24.0),
+                            PDF_COMPARISON_PALETTE_Z + 1,
+                        ));
+                    } else if status == "error" {
+                        nodes.push(centered_text(
+                            "!",
+                            palette.0 + 32.0,
+                            palette.1 + 2.0,
+                            24.0,
+                            24.0,
+                            12.0,
+                            COLOR_DESTRUCTIVE,
+                            PDF_COMPARISON_PALETTE_Z + 1,
+                        ));
+                    }
+                    let name_x = if status == "ready" {
+                        palette.0 + 36.0
+                    } else {
+                        palette.0 + 60.0
+                    };
                     nodes.push(left_text(
                         &mode_name,
-                        palette.0 + 36.0,
+                        name_x,
                         palette.1,
-                        palette.2 - 42.0,
+                        palette.0 + palette.2 - name_x - 8.0,
                         palette.3,
                         12.0,
                         COLOR_TEXT,
