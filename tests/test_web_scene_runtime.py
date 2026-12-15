@@ -2509,6 +2509,54 @@ def test_interactions_glue_routes_the_pdf_edit_context():
     ), "the caret blink includes the pdf-edit focus"
 
 
+def test_interaction_glue_focus_branches_own_their_bodies():
+    """The seam gate (the Codes worker's wound class): every focus
+    branch in the interaction glue owns its own body — a branch's lines
+    never drift into the next branch's tail (the ladder's interleaving
+    stranded the search-dialog branch's body inside the pdf-edit
+    branch's tail, where the parse lane's own insertion then inherited
+    it; the branch shipped with an empty body while its lines acted on
+    the wrong context). The gate pins the branch structure: the
+    search-dialog branch carries its input lines, and the
+    searchDialog/query read appears exactly once — inside it."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert glue.count("state.searchDialog?.query") == 1, (
+        "the search-dialog input read appears exactly once"
+    )
+    assert re.search(
+        r'focus === "search-dialog"\)[\s\S]{0,220}?input\.focus[\s\S]{0,120}?'
+        r"input\.value = state\.searchDialog\?\.query",
+        glue,
+    ), "the search-dialog branch owns its body (focus + the dialog's query seed)"
+    # The edit-context branches each seed and select their OWN published
+    # draft — a later branch's seed never rides inside an earlier one.
+    for field, key in (
+        ("pdf-edit", "state.pdfEdit?.draft"),
+        ("parse-edit", "state.parse?.editDraft"),
+    ):
+        assert glue.count(key) == 1, f"the {field} seed appears exactly once"
+        assert re.search(
+            rf'focus === "{field}"\)[\s\S]{{0,420}}?input\.select\(\)',
+            glue,
+        ), f"the {field} branch owns its seed-and-select body"
+    # The parse edit's keyboard routing: the word limit's Enter ends the
+    # edit (blur); the YAML editor's Enter re-seeds from the draft and
+    # keeps editing (React's textarea); the blur ends the context; the
+    # Escape cancels it.
+    assert re.search(
+        r'before\?\.focus === "parse-edit" \? before\?\.parse\?\.editField',
+        glue,
+    ), "the Enter path reads the parse edit's field"
+    assert re.search(
+        r'parseEdit === "yaml"[\s\S]{0,120}?editDraft', glue
+    ), "the YAML editor's Enter re-seeds from the published draft"
+    assert re.search(
+        r'focus === "parse-edit"[\s\S]{0,200}?close_parse_edit', glue
+    ), "the blur/Escape paths route the parse edit's close"
+
+
 def _shipped_shell_js_modules() -> list[tuple[str, Path]]:
     """The four shipped shell JS modules (the boot, the scene runtime, the
     interaction glue, the data bridge) — the files a browser loads as ES
