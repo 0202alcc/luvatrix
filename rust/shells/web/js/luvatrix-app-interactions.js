@@ -106,6 +106,54 @@ export function attachAppInteractions(env) {
   const DOUBLE_TAP_SLOP_PX = 8;
   let lastTap = null;
 
+  // The hidden input's focus routing (the shared body): the state's
+  // focus context takes the keyboard, seeded per context — the tap path
+  // and the markup draw's placement (a text tool's opened comment edit)
+  // both call it, so a context's seed lives in exactly one branch.
+  function focusInputForState(state) {
+    if (state.focus === "composer") {
+      // The hidden native input is what opens the iOS soft keyboard.
+      input.focus({ preventScroll: true });
+      input.value = state.text;
+    } else if (state.focus === "row-rename") {
+      // Round 7: the inline rename takes the keyboard, seeded with the
+      // row's current title as the draft.
+      input.focus({ preventScroll: true });
+      input.value = state.rename?.draft || "";
+    } else if (state.focus === "search-dialog") {
+      // Round 17: the search dialog's input takes the keyboard
+      // (React's autoFocus).
+      input.focus({ preventScroll: true });
+      input.value = state.searchDialog?.query || "";
+    } else if (state.focus === "pdf-edit") {
+      // PDF phase 3 (Lane A): the pdf fields' edit context (the house
+      // input pattern) takes the keyboard, seeded from the published
+      // draft and SELECTED — typing replaces, the React onFocus swap.
+      input.focus({ preventScroll: true });
+      input.value = state.pdfEdit?.draft || "";
+      input.select();
+    } else if (state.focus === "parse-edit") {
+      // Parse parity: the parse form's edit context (the word limit +
+      // the YAML editor) takes the keyboard the same way — seeded from
+      // the published draft and SELECTED (typing replaces; the React
+      // controlled input's onFocus swap).
+      input.focus({ preventScroll: true });
+      input.value = state.parse?.editDraft || "";
+      input.select();
+    } else if (state.searchPage?.barOpen) {
+      // Global-search parity: the results page's header bar binds the
+      // live query (React's controlled input).
+      input.focus({ preventScroll: true });
+      input.value = state.searchPage.query || "";
+    } else if (state.searchPage?.rename) {
+      // The page's row rename takes the keyboard the same way.
+      input.focus({ preventScroll: true });
+      input.value = state.searchPage.rename.draft || "";
+    } else if (state.lastAction === "search-close") {
+      input.blur();
+    }
+  }
+
   async function dispatchTap(event) {
     const rect = canvas.getBoundingClientRect();
     const { x, y } = framePointWith(rect, event.clientX, event.clientY);
@@ -136,49 +184,58 @@ export function attachAppInteractions(env) {
     const state = JSON.parse(interactions.ui_state_json());
     globalThis[STATE_KEY] = state;
     if (outcome.executed() > 0) {
-      if (state.focus === "composer") {
-        // The hidden native input is what opens the iOS soft keyboard.
-        input.focus({ preventScroll: true });
-        input.value = state.text;
-      } else if (state.focus === "row-rename") {
-        // Round 7: the inline rename takes the keyboard, seeded with the
-        // row's current title as the draft.
-        input.focus({ preventScroll: true });
-        input.value = state.rename?.draft || "";
-      } else if (state.focus === "search-dialog") {
-        // Round 17: the search dialog's input takes the keyboard
-        // (React's autoFocus).
-        input.focus({ preventScroll: true });
-        input.value = state.searchDialog?.query || "";
-      } else if (state.focus === "pdf-edit") {
-        // PDF phase 3 (Lane A): the pdf fields' edit context (the house
-        // input pattern) takes the keyboard, seeded from the published
-        // draft and SELECTED — typing replaces, the React onFocus swap.
-        input.focus({ preventScroll: true });
-        input.value = state.pdfEdit?.draft || "";
-        input.select();
-      } else if (state.focus === "parse-edit") {
-        // Parse parity: the parse form's edit context (the word limit +
-        // the YAML editor) takes the keyboard the same way — seeded from
-        // the published draft and SELECTED (typing replaces; the React
-        // controlled input's onFocus swap).
-        input.focus({ preventScroll: true });
-        input.value = state.parse?.editDraft || "";
-        input.select();
-      } else if (state.searchPage?.barOpen) {
-        // Global-search parity: the results page's header bar binds the
-        // live query (React's controlled input).
-        input.focus({ preventScroll: true });
-        input.value = state.searchPage.query || "";
-      } else if (state.searchPage?.rename) {
-        // The page's row rename takes the keyboard the same way.
-        input.focus({ preventScroll: true });
-        input.value = state.searchPage.rename.draft || "";
-      } else if (state.lastAction === "search-close") {
-        input.blur();
-      }
+      focusInputForState(state);
       await presentComposed();
-    } else if (env.onMiss) {
+      } else if (state.lastAction === "pdf-download") {
+        // PDF viewer second pass: the download intent carries the OPEN
+        // document's version id; the browser download rides React's
+        // /api/download lane exactly — the route answers {url} (the
+        // use-file-download startDownload flow), the browser saves
+        // from it, and the flight's busy flag paints the control's
+        // spinner (the React isDownloading).
+        const versionId = state.selection?.["pdf-download"];
+        if (versionId && !state.pdf?.download?.busy) {
+          interactions.set_pdf_download_busy(true);
+          globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+          await presentComposed();
+          try {
+            const response = await fetch(
+              `/api/download?fileVersionId=${encodeURIComponent(versionId)}`,
+              {
+                headers: { Accept: "application/json" },
+                credentials: "same-origin",
+              },
+            );
+            const body = await response.json().catch(() => null);
+            if (response.ok && body && typeof body.url === "string" && body.url) {
+              const anchor = document.createElement("a");
+              anchor.href = body.url;
+              anchor.target = "_blank";
+              anchor.rel = "noopener";
+              document.body.appendChild(anchor);
+              anchor.click();
+              anchor.remove();
+            }
+          } catch (error) {
+            // React toasts the failure; the shell has no toast
+            // vocabulary — the flight clears and nothing downloads
+            // (fail-soft, the house style).
+          } finally {
+            interactions.set_pdf_download_busy(false);
+            globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+            await presentComposed();
+          }
+        }
+      } else if (state.lastAction === "pdf-fullscreen") {
+        // PDF viewer second pass: the pane's fullscreen intent — the
+        // Fullscreen API on the canvas (the React viewer's scope
+        // analog); fullscreenchange reflects the pressed state back.
+        if (globalThis.document.fullscreenElement === canvas) {
+          globalThis.document.exitFullscreen().catch(() => {});
+        } else {
+          canvas.requestFullscreen().catch(() => {});
+        }
+      } else if (env.onMiss) {
       // A tap outside every app control: the page decides (the prototype
       // replay lane, in the demo).
       env.onMiss(x, y);
@@ -196,6 +253,11 @@ export function attachAppInteractions(env) {
   // open pans the stack (both axes, the content following the pointer);
   // the release dispatches nothing — a drag is not a tap.
   let pdfDrag = null;
+  // PDF viewer second pass: the markup tools' DRAW lane — a pointer
+  // that begins on a page while a markup tool is active draws that
+  // tool's markup (begin/extend/end) instead of panning or tapping;
+  // the release never double-dispatches as a tap.
+  let pdfDraw = false;
   canvas.addEventListener("pointerdown", (event) => {
     // Only the primary button taps or long-presses — the right button
     // owns the contextmenu path below, and its pointerup must never
@@ -207,12 +269,56 @@ export function attachAppInteractions(env) {
     press = { t: Date.now(), x: event.clientX, y: event.clientY };
     const state = globalThis[STATE_KEY];
     if (state?.pdf?.open) {
+      const rect = canvas.getBoundingClientRect();
+      const scale = rect.width / state.geometry.frame.width;
+      const fx = (event.clientX - rect.left) / scale;
+      const fy = (event.clientY - rect.top) / scale;
+      const divider = state.pdf?.thumbsDivider;
+      if (
+        divider &&
+        fx >= divider.x &&
+        fx <= divider.x + divider.width &&
+        fy >= divider.y &&
+        fy <= divider.y + divider.height
+      ) {
+        // The divider's drag resizes the rail (the React Resizer); it
+        // never pans and never taps.
+        pdfDrag = { x: event.clientX, y: event.clientY, dragged: true, resize: true };
+        return;
+      }
+      if (state.pdf?.markup?.tool) {
+        // The draw lane: the press begins the markup draw when the
+        // wasm accepts it (a page card under the pointer, no chrome);
+        // a rejected press keeps the pan/tap lanes.
+        const drawOutcome = interactions.pdf_markup_begin(fx, fy);
+        if (drawOutcome.executed() > 0) {
+          pdfDraw = true;
+          globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+          return;
+        }
+      }
       pdfDrag = { x: event.clientX, y: event.clientY, dragged: false };
     }
   });
   canvas.addEventListener("pointermove", (event) => {
-    if (pdfDrag === null) return;
     const state = globalThis[STATE_KEY];
+    if (pdfDraw) {
+      // The draw's extension: the pointer's frame point feeds the
+      // in-flight markup (the stroke tools capture vertices).
+      if (!state?.pdf?.open) {
+        pdfDraw = false;
+        return;
+      }
+      const rect = canvas.getBoundingClientRect();
+      const scale = rect.width / state.geometry.frame.width;
+      const fx = (event.clientX - rect.left) / scale;
+      const fy = (event.clientY - rect.top) / scale;
+      interactions.pdf_markup_extend(fx, fy);
+      globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+      presentComposed();
+      return;
+    }
+    if (pdfDrag === null) return;
     if (!state?.pdf?.open) {
       pdfDrag = null;
       return;
@@ -222,16 +328,44 @@ export function attachAppInteractions(env) {
     const dx = (event.clientX - pdfDrag.x) / scale;
     const dy = (event.clientY - pdfDrag.y) / scale;
     if (dx === 0 && dy === 0) return;
-    pdfDrag = { x: event.clientX, y: event.clientY, dragged: true };
-    // The content follows the pointer: the scroll offsets move opposite
-    // the pointer's travel.
-    interactions.scroll_pdf_x(-dx);
-    interactions.scroll_pdf(-dy);
+    pdfDrag = {
+      x: event.clientX,
+      y: event.clientY,
+      dragged: true,
+      resize: pdfDrag.resize,
+    };
+    if (pdfDrag.resize) {
+      // The divider's drag widens/narrows the rail with the pointer.
+      interactions.pdf_thumbs_resize(dx);
+    } else {
+      // The content follows the pointer: the scroll offsets move
+      // opposite the pointer's travel.
+      interactions.scroll_pdf_x(-dx);
+      interactions.scroll_pdf(-dy);
+    }
     globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
     presentComposed();
   });
   canvas.addEventListener("pointerup", (event) => {
     if (event.button !== 0) return;
+    if (pdfDraw) {
+      // The draw's release: the markup places (a zero-span drag-tool
+      // draw cancels), the tap never dispatches (a draw is not a tap),
+      // and a text tool's opened comment edit takes the hidden input.
+      pdfDraw = false;
+      press = null;
+      const endOutcome = interactions.pdf_markup_end();
+      const state = JSON.parse(interactions.ui_state_json());
+      globalThis[STATE_KEY] = state;
+      // A text tool's placement opened its comment edit — the shared
+      // focus routing takes the hidden input, seeded and selected.
+      focusInputForState(state);
+      if (endOutcome.executed() > 0) {
+        presentComposed();
+      }
+      event.preventDefault();
+      return;
+    }
     const p = press;
     press = null;
     const drag = pdfDrag;
@@ -319,13 +453,45 @@ export function attachAppInteractions(env) {
         }
         return;
       }
-      if (!state?.pdf?.open) return;
+      if (!state?.pdf?.open) {
+        // Parse parity: the parse surface's scrolled panes (the settings
+        // content and the results content — React's overflow-auto
+        // regions) scroll with the wheel while the tool is open. Slice
+        // 7 (the viewer): with a document loaded the viewer's pane owns
+        // the left region's wheel (React's Apryse viewer), so the
+        // pointer's frame x routes the delta.
+        if (state?.screen === "parse") {
+          event.preventDefault();
+          const rect = canvas.getBoundingClientRect();
+          const frameWidth = state.geometry.frame.width;
+          const scale = rect.width / frameWidth;
+          const deltaY = event.deltaY / scale;
+          const frameX = (event.clientX - rect.left) / scale;
+          const outcome = interactions.scroll_parse_at(deltaY, frameX);
+          globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+          if (outcome.executed() > 0) {
+            presentComposed();
+          }
+        }
+        return;
+      }
       event.preventDefault();
       const rect = canvas.getBoundingClientRect();
       const frameWidth = state.geometry.frame.width;
       const scale = rect.width / frameWidth;
       const deltaY = event.deltaY / scale;
       const deltaX = event.deltaX / scale;
+      // PDF viewer second pass: the wheel over the open tools menu
+      // scrolls the menu (the React dropdown's overflow-y-auto), never
+      // the document underneath.
+      if (state.pdf?.markup?.menuOpen) {
+        const menuOutcome = interactions.pdf_menu_scroll(deltaY);
+        globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+        if (menuOutcome.executed() > 0) {
+          presentComposed();
+        }
+        return;
+      }
       const outcome = interactions.scroll_pdf(deltaY);
       if (deltaX !== 0) interactions.scroll_pdf_x(deltaX);
       globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
@@ -430,6 +596,16 @@ export function attachAppInteractions(env) {
         return;
       }
       const state = globalThis[STATE_KEY];
+      // PDF viewer second pass: the pane's overlays (the tools menu, the
+      // shortcuts dialog) close on Escape before the edit contexts
+      // (an open overlay owns the key — the React dialogs' rules).
+      const pdfMarkup = state?.pdf?.markup;
+      if (pdfMarkup?.shortcutsOpen || pdfMarkup?.menuOpen) {
+        interactions.pdf_close_overlay();
+        publish();
+        presentComposed();
+        return;
+      }
       const outcome =
         state?.focus === "pdf-edit"
           ? interactions.cancel_pdf_edit()
@@ -464,6 +640,23 @@ export function attachAppInteractions(env) {
     presentComposed();
   });
 
+  // PDF viewer second pass: the selected markup's Delete key
+  // (WebViewer's own binding): a document-level keydown when no input
+  // context owns typing (the house guard: the hidden input focused or
+  // a state focus context means typing owns the key).
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Delete" && event.key !== "Backspace") return;
+    const state = globalThis[STATE_KEY];
+    if (!state?.pdf?.markup?.selected) return;
+    if (document.activeElement === input || state.focus) return;
+    event.preventDefault();
+    const outcome = interactions.pdf_delete_selected();
+    globalThis[STATE_KEY] = JSON.parse(interactions.ui_state_json());
+    if (outcome.executed() > 0) {
+      presentComposed();
+    }
+  });
+
   // The caret blink: the composer is drawn in-canvas, so the blink is a
   // re-present driven here every 500ms while the composer is focused
   // (Rust owns the caret's position and phase; the page only ticks it).
@@ -475,6 +668,7 @@ export function attachAppInteractions(env) {
       (state.focus === "composer" ||
         state.focus === "row-rename" ||
         state.focus === "pdf-edit" ||
+        state.focus === "parse-edit" ||
         state.searchPage?.barOpen ||
         state.searchPage?.rename)
     ) {
@@ -483,6 +677,29 @@ export function attachAppInteractions(env) {
       presentComposed();
     }
   }, 500);
+
+  // PDF viewer second pass: the loading sheet's sweep (the React
+  // drafting loader's 3.6s cycle) — the tick advances the phase while
+  // a loader covers the pane (the caret-blink's pattern).
+  setInterval(() => {
+    const state = globalThis[STATE_KEY];
+    if (state?.pdf?.open && state.pdf.loadState === "loading") {
+      interactions.pdf_loader_tick();
+      publish();
+      presentComposed();
+    }
+  }, 60);
+
+  // PDF viewer second pass: the pane's fullscreen action drives the
+  // Fullscreen API on the canvas (the React viewer's scope analog);
+  // fullscreenchange reflects the state back for the pressed look.
+  globalThis.document.addEventListener("fullscreenchange", () => {
+    interactions.set_pdf_fullscreen(
+      globalThis.document.fullscreenElement === canvas,
+    );
+    publish();
+    presentComposed();
+  });
 
   publish();
   return {
