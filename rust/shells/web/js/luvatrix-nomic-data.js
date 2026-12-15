@@ -650,6 +650,7 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
     workflowDelete: null,
     workflowsArchivedView: null,
     workflowUnarchive: null,
+    workflowsGalleryTab: null,
     driveNav: null,
     driveMenu: null,
     driveRename: null,
@@ -2351,6 +2352,26 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
         }
         void fetchWorkflows(interactions, presentComposed);
       })();
+    }
+
+    // Workflows parity: the gallery tab's activation fetches the seeded
+    // templates (the cards' content and their same-origin catalog
+    // images); every tab-(re)open refetches (the React page refetches on
+    // navigation); leaving the tab or the screen resets the watch so a
+    // return refetches too.
+    if (
+      state.screen === "workflows" &&
+      state.workflowsVisibility === "nomic" &&
+      seen.workflowsGalleryTab !== "nomic"
+    ) {
+      seen.workflowsGalleryTab = "nomic";
+      void fetchNomicWorkflows(interactions, presentComposed, insertImageAsset);
+    } else if (
+      (state.screen !== "workflows" ||
+        state.workflowsVisibility !== "nomic") &&
+      seen.workflowsGalleryTab !== null
+    ) {
+      seen.workflowsGalleryTab = null;
     }
 
     // Workflows parity: opening the workflows screen fetches the scanned
@@ -4289,6 +4310,79 @@ export async function fetchProjectDetail(projectId, interactions, presentCompose
 // lastActivityAt, projectId}) and feeds the wasm state's
 // apply_workflows_page_data. Soft-degrading like every lane: a missing
 // invoker or a failed scan leaves the painted surface alive.
+// The card image per Nomic workflow id, from the shell's copy of the
+// static catalog (NOMIC_WORKFLOW_IMAGE_BY_SLUG + the id→slug pairs):
+// same-origin paths under /nomic-workflows, with React's own default for
+// anything unlisted.
+const NOMIC_IMAGE_BY_ID = {
+  "019e6b0e-fad9-77b5-a872-6ff377369cc3": "/nomic-workflows/rfi-anticipator.png",
+  "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d": "/nomic-workflows/submittal-log-generator.png",
+  "019ddaf1-23b4-760f-9252-e66aa29cfc4d": "/nomic-workflows/drawing-revision-analysis.png",
+  "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e": "/nomic-workflows/rfp-response-drafter.png",
+  "8b4f9c2e-1d3a-4f7e-9c2b-0e1f2a3b4c5d": "/nomic-workflows/invoice-processing-automation.jpg",
+  "53ed1aca-f8d3-4e41-9e18-edd1fd5b73c7": "/nomic-workflows/submittal-review.png",
+  "c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f": "/nomic-workflows/rfi-response.png",
+  "d4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f80": "/nomic-workflows/drawing-standards-creation.png",
+  "ac91467a-0da4-4c1b-883f-d418fd9764b2": "/nomic-workflows/drawing-standards-review.png",
+  "ada3a8ca-a75f-4fec-a77f-b619282c8072": "/nomic-workflows/drawing-review.jpg",
+  "e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8091": "/nomic-workflows/document-extractor.jpg",
+};
+const DEFAULT_NOMIC_IMAGE = "/onboarding/specsanddrawings.png";
+function nomicImageUrl(templateId) {
+  return NOMIC_IMAGE_BY_ID[templateId] ?? DEFAULT_NOMIC_IMAGE;
+}
+
+export async function fetchNomicWorkflows(
+  interactions,
+  presentComposed,
+  insertImageAsset,
+) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getNomicWorkflows) {
+      stats().workflowsSkipped = (stats().workflowsSkipped ?? 0) + 1;
+      return;
+    }
+    const rows = await actions.getNomicWorkflows();
+    stats().workflowsFetches = (stats().workflowsFetches ?? 0) + 1;
+    const adopted = interactions.apply_nomic_workflows_page_data(
+      JSON.stringify(rows),
+      Date.now(),
+    );
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+    // The cards' images: the static catalog's same-origin paths, fetched
+    // and registered through the boot's asset seam so the paint's image
+    // nodes find their bytes. A failed fetch counts an error and leaves
+    // the muted block; the lane itself never throws.
+    if (typeof insertImageAsset === "function") {
+      for (const row of rows) {
+        try {
+          const response = await fetch(nomicImageUrl(row.id), {
+            credentials: "same-origin",
+          });
+          if (!response.ok) {
+            stats().errors += 1;
+            continue;
+          }
+          const bytes = await response.arrayBuffer();
+          await insertImageAsset(bytes, `nomic-${row.id}`);
+        } catch (error) {
+          console.warn(`nomic gallery image failed: ${error}`);
+          stats().errors += 1;
+        }
+      }
+    }
+  } catch (error) {
+    console.warn(`nomic gallery scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
 export async function fetchWorkflows(interactions, presentComposed) {
   presentComposed = makePresentComposed(interactions, presentComposed);
   try {
