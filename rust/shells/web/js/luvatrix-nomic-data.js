@@ -893,6 +893,9 @@ export async function attachNomicData({ interactions, presentComposed }) {
   await fetchAgentList(interactions, presentComposed);
   openListWatch(interactions, presentComposed);
   wireCoreUse(interactions, presentComposed);
+  globalThis.__luvatrixNomicDataBridge = {
+    driveUploadFiles,
+  };
   return { stats: () => stats() };
 }
 

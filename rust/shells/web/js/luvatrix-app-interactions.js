@@ -214,6 +214,20 @@ export function attachAppInteractions(env) {
   // the user-gesture handler; this makes touch behavior uniform. The
   // glue reads pointerup, so suppressing the touchend default (synthetic
   // clicks/focus) has no other effect.
+  // Drive slice 10: the drop target (the probe's verdict — the canvas
+  // hosts it without any new wasm capability): the dropped files ride the
+  // SAME upload lane the input change does.
+  canvas.addEventListener("dragover", (event) => {
+    // preventDefault: the browser's file-open guard.
+    event.preventDefault();
+  });
+  canvas.addEventListener("drop", (event) => {
+    event.preventDefault();
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    if (files.length > 0 && env.onDriveDrop) {
+      env.onDriveDrop(files);
+    }
+  });
   canvas.addEventListener("touchend", (event) => event.preventDefault(), {
     passive: false,
   });

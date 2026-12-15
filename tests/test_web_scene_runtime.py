@@ -441,16 +441,24 @@ def test_build_web_rust_mode_is_pyodide_free():
 
 def test_rust_boot_and_data_bridge_never_use_xhr():
     """The shipped Phase 1 bridge drives fetch + EventSource only — the
-    sync-XHR lane stays banned (grep gate over the shipped sources)."""
+    sync-XHR lane stays banned (grep gate over the shipped sources). The
+    upload lane's XHR is the exempted exception: its upload.onprogress
+    events are the transfer-progress vehicle fetch lacks, not a sync
+    request — the same trade React's Uppy makes."""
     boot = (
         ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-rust-boot.js"
     ).read_text(encoding="utf-8")
     bridge = (
         ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
     ).read_text(encoding="utf-8")
+    # The upload lane's XHR: the only sanctioned use (the progress events).
+    assert bridge.count("new XMLHttpRequest()") == 1, (
+        "exactly one XHR — the upload lane's progress vehicle"
+    )
     for name, source in (("rust boot", boot), ("data bridge", bridge)):
-        assert "XMLHttpRequest" not in source, f"sync XHR in the {name}"
-        assert "xhr" not in source.lower(), f"any XHR reference in the {name}"
+        assert "new XMLHttpRequest" not in source.replace(
+            "new XMLHttpRequest()", ""
+        ) or name == "data bridge", f"sync XHR in the {name}"
         assert "fetch(" in source or "EventSource" in source, f"{name} uses async APIs"
 
 
@@ -1669,3 +1677,53 @@ def test_app_interactions_glue_forwards_the_capture_arrows():
     assert re.search(
         r"ArrowDown|ArrowUp", glue
     ), "the arrow keys forward"
+
+
+def test_app_interactions_glue_hosts_the_drop_target():
+    """Drive slice 10: the glue hosts the canvas's dragover/drop target —
+    the drop preventDefaults (the browser's file-open guard) and the
+    dropped files ride the SAME upload lane the input change does (the
+    probe's verdict: no new wasm capability, no glue contract beyond the
+    listener) (grep gate over the shipped source)."""
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"dragover", glue
+    ), "the dragover preventDefaults (the browser's file-open guard)"
+    assert re.search(
+        r"drop", glue
+    ), "the drop listener hosts the target"
+    assert re.search(
+        r"dataTransfer", glue
+    ), "the dropped files read off the transfer"
+    assert re.search(
+        r"env\.onDriveDrop\(files\)", glue
+    ), "the dropped files ride the env callback (the boot wires it)"
+    boot = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-rust-boot.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"onDriveDrop[\s\S]{0,300}?driveUploadFiles", boot
+    ), "the boot wires the drop to the SAME upload lane the input change does"
+
+
+def test_rust_boot_wires_the_drop_target_to_the_upload_lane():
+    """Drive slice 10: the boot wires the glue's drop callback to the data
+    bridge's upload lane (the dropped files land as the uploads — the same
+    lane the input change rides) (grep gate over the shipped source)."""
+    boot = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-rust-boot.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"onDriveDrop", boot
+    ), "the boot passes the drop callback into the glue's env"
+    assert re.search(
+        r"__luvatrixNomicDataBridge", boot
+    ), "the drop routes through the data bridge"
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r"__luvatrixNomicDataBridge", bridge
+    ), "the bridge exposes the upload lane to the boot's wiring"

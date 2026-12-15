@@ -5938,3 +5938,30 @@ fn the_typeaheads_arrows_move_the_highlight_and_enter_selects_it() {
     d.move_invite_cursor_native(-1);
     assert_eq!(state(&mut d)["driveShare"]["inviteCursor"], 0, "clamped");
 }
+
+// ── Drive slice 10: the drag-drop drop target (the probe-first verdict) ─────
+// The probe: the glue's canvas listeners can host dragover/drop without any
+// new wasm capability — the dropped files ride the SAME upload lane the
+// input change does (the DataTransfer's files → driveUploadFiles). The
+// drop's contract: the canvas accepts the drop (preventDefault on
+// dragover), the files land in the current folder.
+
+#[test]
+fn the_shell_holds_the_drop_lane_contract() {
+    // The shell-side contract: the dropped files land as the uploads (the
+    // same lane the input change rides — the names publishing at 0). The
+    // glue's drop listener is gated by its own test; this pins the wasm
+    // surface the glue's drop handler calls.
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_drive_directory_native(&drive_page(), NOW_MS)
+        .expect("the directory page adopts");
+    tap(&mut d, "drive");
+    d.begin_drive_uploads_native(r#"["Dropped.pdf"]"#)
+        .expect("the dropped files begin");
+    let s = state(&mut d);
+    let uploads = s["driveUploads"].as_array().expect("the uploads publish");
+    assert_eq!(uploads.len(), 1);
+    assert_eq!(uploads[0]["name"], "Dropped.pdf");
+    assert_eq!(uploads[0]["percent"], 0);
+}
