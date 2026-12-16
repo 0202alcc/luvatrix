@@ -2354,6 +2354,16 @@ function wireCoreUse(interactions, presentComposed, insertImageAsset) {
       })();
     }
 
+    // Developer parity: entering the dev screen fetches the /dev
+    // landing's scan — the cards' counts ride the page's own render
+    // (the fresh truth on every entry, like the projects entry);
+    // leaving the screen resets the watch so a return refetches too.
+    if (state.screen === "dev" && seen.devScreen !== "dev") {
+      seen.devScreen = "dev";
+      void fetchDevPageData(interactions, presentComposed);
+    } else if (state.screen !== "dev" && seen.devScreen !== null) {
+      seen.devScreen = null;
+    }
     // Workflows parity: the gallery tab's activation fetches the seeded
     // templates (the cards' content and their same-origin catalog
     // images); every tab-(re)open refetches (the React page refetches on
@@ -3359,6 +3369,38 @@ export async function fetchTags(interactions, presentComposed) {
     }
   } catch (error) {
     console.warn(`tags scan failed: ${error}`);
+    stats().errors += 1;
+  }
+}
+
+// ── Developer parity: the /dev tools landing's scan lane ────────────────────
+// The landing (apps/drive-next/src/app/dev/(tools)/page.tsx) is
+// sysadmin-gated and renders its stats INLINE — the component's own
+// getStats() prisma counts, no named flight prop, no list action, no API
+// route. The invoker's getDevPageData() reads the page's own flight scan
+// (extractDevPageData) and this lane feeds the wasm state's
+// apply_dev_page_data; the paint follows (the chrome paints React's own
+// loading shape until the scan lands). Soft-degrading like every lane: a
+// missing invoker or a failed scan leaves the surface alive, and the
+// shared reAuth handles an expired session.
+export async function fetchDevPageData(interactions, presentComposed) {
+  presentComposed = makePresentComposed(interactions, presentComposed);
+  try {
+    const actions = await loadServerActions();
+    if (!actions?.getDevPageData) {
+      stats().devSkipped = (stats().devSkipped ?? 0) + 1;
+      return;
+    }
+    const page = await actions.getDevPageData();
+    stats().devFetches = (stats().devFetches ?? 0) + 1;
+    const adopted = interactions.apply_dev_page_data(JSON.stringify(page));
+    if (adopted > 0) {
+      await presentComposed();
+    } else {
+      publish(interactions);
+    }
+  } catch (error) {
+    console.warn(`dev landing scan failed: ${error}`);
     stats().errors += 1;
   }
 }

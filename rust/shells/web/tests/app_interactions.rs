@@ -15443,6 +15443,30 @@ fn the_zoom_edit_ride_escape_and_blur_like_the_page_field() {
     );
 }
 
+// ── Developer parity: the /dev tools screen navigation ──────────────────────
+// React's Developer area (apps/drive-next/src/app/dev/**) is the sysadmin
+// tools surface: its own full-bleed layout (container mx-auto p-6) with NO
+// dashboard sidebar and no composer — React reaches it by URL. In the one-app
+// shell the destination hangs off the home-pill destinations menu's
+// "Developer" option (both frames), the shell's Home and a new session
+// return to the chat surface, and the destinations are exclusive: entering
+// the dev screen leaves every other screen (React navigates away from them).
+#[test]
+fn the_home_pill_reaches_the_dev_surface() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(
+        menu_tap(&mut d, "home-pill", "Developer"),
+        "menu-select:home-pill:Developer",
+        "the Developer destination exists in the home-pill menu"
+    );
+    assert_eq!(
+        state(&mut d)["screen"],
+        "dev",
+        "the Developer destination opens the dev screen"
+    );
+}
+
 // ── Round 23 (the shell drag-gestures PR): the pointer model's drag ─────────
 // React's queue rows (and every later draggable surface) reorder by
 // DRAG: press on a source, move over a drop target, release to drop.
@@ -15853,6 +15877,55 @@ fn the_row_menu_offers_move_and_permissions_the_drive_lanes_unblocked() {
 }
 
 #[test]
+fn the_dev_screen_is_reachable_on_mobile_too() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    menu_tap(&mut m, "home-pill", "Developer");
+    assert_eq!(
+        state(&mut m)["screen"],
+        "dev",
+        "the mobile home-pill carries the same destination"
+    );
+}
+
+#[test]
+fn entering_the_dev_screen_leaves_the_other_screens() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // Every other screen opens first, some with adopted state.
+    menu_tap(&mut d, "home-pill", "Workflows");
+    menu_tap(&mut d, "home-pill", "Tags");
+    menu_tap(&mut d, "home-pill", "Projects");
+    // The desktop's Drive destination is the sidebar's Drive item (the
+    // mobile drawer carries the hamburger's Drive entry).
+    tap(&mut d, "drive");
+    d.open_search_screen("cache".to_string());
+    // The Developer destination is exclusive (React navigates away).
+    menu_tap(&mut d, "home-pill", "Developer");
+    let s = state(&mut d);
+    assert_eq!(s["screen"], "dev", "the dev screen owns the shell");
+    assert_eq!(
+        s["workflowsQuery"],
+        Value::Null,
+        "the workflows browse state unmounts with the screen"
+    );
+    assert_eq!(
+        s["driveFile"],
+        Value::Null,
+        "the drive surfaces unmount with the screen"
+    );
+    assert_eq!(
+        s["tagDetail"],
+        Value::Null,
+        "the tag detail unmounts with the screen"
+    );
+    assert_eq!(
+        s["projectDetail"],
+        Value::Null,
+        "the project detail unmounts with the screen"
+    );
+}
+
 fn move_opens_the_drive_move_picker_carrying_the_row() {
     // React's handleMove: the MoveFilesDialog opens with the row's id — the
     // Drive slice's picker sub-screen, the same surface the drive rows use.
@@ -15870,6 +15943,713 @@ fn move_opens_the_drive_move_picker_carrying_the_row() {
 }
 
 #[test]
+fn home_and_new_chat_leave_the_dev_screen() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    menu_tap(&mut d, "home-pill", "Developer");
+    menu_tap(&mut d, "home-pill", "Home");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "chat",
+        "the shell's Home returns to the chat surface"
+    );
+    menu_tap(&mut d, "home-pill", "Developer");
+    // The dev page owns the whole frame — the covered chrome (the
+    // sidebar's new-session item, the mobile hamburger) does not answer
+    // through it (React's /dev renders none of it); the home-pill menu
+    // is the shell's one live navigation affordance.
+    tap(&mut d, "new-session");
+    assert_eq!(
+        state(&mut d)["screen"],
+        "dev",
+        "the covered new-session control never answers through the page"
+    );
+    menu_tap(&mut d, "home-pill", "Home");
+    assert_eq!(state(&mut d)["screen"], "chat", "Home leaves the page");
+    let mut m = mobile();
+    register_test_font(&mut m);
+    menu_tap(&mut m, "home-pill", "Developer");
+    tap(&mut m, "hamburger");
+    assert_eq!(
+        state(&mut m)["screen"],
+        "dev",
+        "the covered mobile hamburger never answers through the page"
+    );
+    menu_tap(&mut m, "home-pill", "Home");
+    assert_eq!(
+        state(&mut m)["screen"],
+        "chat",
+        "the mobile Home returns to the chat surface"
+    );
+}
+
+// ── Developer parity: the /dev landing's data layer ─────────────────────────
+// The landing's scanned state rides the bridge's getDevPageData() (the
+// page's own server-rendered render: inline stats, no named prop, no
+// action, no API route). The scan fails closed: a field the scan could
+// not read structurally publishes null (a visible gap), never a guessed
+// zero; a real zero publishes zero.
+fn dev_page_envelope() -> String {
+    serde_json::json!({
+        "sandbox": true,
+        "counts": {
+            "folderCount": 41,
+            "mcpConnectionCount": 2,
+            "driveSyncCount": 0,
+            "indexFileRequestCount": 9,
+            "permissionSetCount": 4,
+            "workflowCount": 12,
+            "artifactCount": 0,
+            "tagCount": 3,
+            "projectCount": 7,
+            "integrationCount": 1,
+            "spendEventCount": 88,
+            "poolCount": 2
+        },
+        "build": {
+            "namespace": "acme-prod",
+            "buildSource": "Production Build",
+            "gitCommitSha": "a1b2c3d4e5f6",
+            "environment": "production"
+        }
+    })
+    .to_string()
+}
+
+#[test]
+fn the_dev_landing_scans_adopt_the_rendered_state() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert_eq!(state(&mut d)["devPage"], Value::Null, "no page at rest");
+    let adopted = d
+        .apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    assert_eq!(adopted, 1, "a valid landing adopts");
+    let s = state(&mut d);
+    let page = &s["devPage"];
+    assert_eq!(page["sandbox"], true);
+    assert_eq!(page["counts"]["folderCount"], 41);
+    assert_eq!(page["counts"]["artifactCount"], 0, "a real zero stays zero");
+    assert_eq!(page["counts"]["tagCount"], 3);
+    assert_eq!(page["build"]["namespace"], "acme-prod");
+    assert_eq!(page["build"]["buildSource"], "Production Build");
+    assert_eq!(page["build"]["gitCommitSha"], "a1b2c3d4e5f6");
+    assert_eq!(page["build"]["environment"], "production");
+}
+
+#[test]
+fn the_dev_scan_fails_closed_on_unreadable_fields() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    // A count the scan could not read publishes null — a visible gap,
+    // never a guessed zero (React renders a number there; the shell's
+    // gap tells the truth about the scan).
+    let envelope = serde_json::json!({
+        "sandbox": false,
+        "counts": {"folderCount": "not-a-number", "tagCount": 3},
+        "build": {"namespace": null}
+    })
+    .to_string();
+    d.apply_dev_page_data_native(&envelope)
+        .expect("the landing still adopts");
+    let s = state(&mut d);
+    assert_eq!(s["devPage"]["counts"]["folderCount"], Value::Null);
+    assert_eq!(s["devPage"]["counts"]["tagCount"], 3);
+    assert_eq!(s["devPage"]["build"]["namespace"], Value::Null);
+    assert_eq!(s["devPage"]["sandbox"], false);
+}
+
+#[test]
+fn the_dev_scan_rejects_malformed_envelopes() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    assert!(d.apply_dev_page_data_native("[]").is_err());
+    assert!(d.apply_dev_page_data_native("\"page\"").is_err());
+    assert!(d.apply_dev_page_data_native("not json").is_err());
+    assert_eq!(
+        state(&mut d)["devPage"],
+        Value::Null,
+        "a rejected envelope adopts nothing"
+    );
+}
+
+#[test]
+fn the_dev_landing_leaves_the_at_rest_frame_untouched() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    let before = d.compose(representative_desktop_base()).expect("composes");
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let after = d.compose(representative_desktop_base()).expect("composes");
+    assert_eq!(
+        before, after,
+        "the scanned landing never touches the at-rest frame while the screen is closed"
+    );
+}
+
+// ── Developer parity: the /dev screen's paint ───────────────────────────────
+// React's /dev page (dev/(tools)/page.tsx + DevToolsChrome) is the spec:
+// a full-bleed `container mx-auto p-6` page with NO dashboard chrome —
+// while the dev screen owns the shell's frame the compiled app chrome
+// yields entirely (the clear-before-paint rule), the page paints React's
+// own layout (the v3 Figma snapshot carries no Developer-area frames —
+// the React-derived call, documented), and the loading shape is React's
+// own Suspense skeleton (the layout's h-screen Skeleton) until a scan
+// lands.
+fn dev_open_desktop() -> AppInteractions {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    menu_tap(&mut d, "home-pill", "Developer");
+    d
+}
+
+#[test]
+fn the_dev_screen_yields_the_compiled_chrome_while_open() {
+    let mut d = dev_open_desktop();
+    let base = mapped_desktop_base();
+    let nodes = composed_nodes(&d.compose(base).expect("compose"));
+    assert!(
+        !nodes.iter().any(|n| n["text"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("Welcome fellow"))),
+        "the compiled welcome yields while the dev screen owns the frame"
+    );
+    // Home hands the frame back: the compiled chrome returns byte-stable.
+    menu_tap(&mut d, "home-pill", "Home");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes.iter().any(|n| n["text"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("Welcome fellow"))),
+        "the compiled welcome returns when the dev screen leaves"
+    );
+}
+
+#[test]
+fn the_dev_screen_paints_reacts_loading_shape_until_the_scan_lands() {
+    let mut d = dev_open_desktop();
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    // React's layout Suspense fallback: one full-height Skeleton block
+    // (bg-accent, rounded-md) — the whole page, chrome included.
+    let skeleton = nodes
+        .iter()
+        .find(|n| n["type"] == "rect" && n["z_index"].as_i64() >= Some(9400))
+        .expect("the loading skeleton paints");
+    assert_eq!(skeleton["x"].as_f64().unwrap(), 0.0, "full-bleed left");
+    assert_eq!(
+        skeleton["width"].as_f64().unwrap(),
+        1920.0,
+        "full-bleed width"
+    );
+    assert_eq!(skeleton["height"].as_f64().unwrap(), 1080.0, "h-screen");
+    assert!(
+        !nodes
+            .iter()
+            .any(|n| n["text"].as_str() == Some("Development Tools")),
+        "the chrome does not paint while the page is loading"
+    );
+    // The scan landing replaces the skeleton with the page.
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["text"].as_str() == Some("Development Tools")),
+        "the chrome paints once the scan lands"
+    );
+    assert!(
+        !nodes.iter().any(|n| n["type"] == "rect"
+            && n["z_index"].as_i64() >= Some(9400)
+            && n["fill"].is_string()),
+        "the skeleton yields once the page paints"
+    );
+}
+
+#[test]
+fn the_dev_screen_paints_reacts_tools_chrome() {
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    let title = nodes
+        .iter()
+        .find(|n| n["text"].as_str() == Some("Development Tools"))
+        .expect("the header link paints");
+    assert_eq!(
+        title["font_size_px"].as_f64().unwrap(),
+        30.0,
+        "React's text-3xl"
+    );
+    assert_eq!(
+        title["font_weight"].as_i64().unwrap(),
+        700,
+        "React's font-bold"
+    );
+    assert_eq!(
+        title["x"].as_f64().unwrap(),
+        216.0,
+        "the container's p-6 inset inside the centered 1536 container"
+    );
+    assert_eq!(
+        title["y"].as_f64().unwrap(),
+        24.0,
+        "the page's p-6 top padding"
+    );
+    let subtitle = nodes
+        .iter()
+        .find(|n| n["text"].as_str() == Some("Internal debugging and data exploration tools"))
+        .expect("the subtitle paints");
+    assert_eq!(subtitle["font_size_px"].as_f64().unwrap(), 16.0);
+    // The link rail: React's 27 tool links in order, teal ink, wrapped.
+    let first_link = nodes
+        .iter()
+        .find(|n| {
+            n["text"].as_str() == Some("Drive Explorer") && n["z_index"].as_i64() >= Some(9400)
+        })
+        .expect("the rail's first link paints");
+    assert_eq!(
+        first_link["color_rgba"][0].as_f64().unwrap(),
+        105.0,
+        "React's text-primary (teal-500) ink"
+    );
+    for label in [
+        "Operations",
+        "Background Tasks",
+        "Agent Traces",
+        "Trace Replay",
+        "Workflows",
+        "Skills",
+        "Agent Role Play",
+        "Artifacts",
+        "Drive Syncs",
+        "Temporary Files",
+        "Permissions",
+        "Projects",
+        "Organizations",
+        "Billing Debug",
+        "Test Spend",
+        "Spend Pools",
+        "Contracts",
+        "Stripe",
+        "Integrations",
+        "MCP Usage",
+        "Usage",
+        "Onboarding",
+        "Announcements",
+    ] {
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n["text"].as_str() == Some(label) && n["z_index"].as_i64() >= Some(9400)),
+            "the rail carries React's {label} link"
+        );
+    }
+}
+
+#[test]
+fn the_dev_screen_absorbs_taps_like_reacts_page() {
+    let mut d = dev_open_desktop();
+    // A tap over the main column (the compiled composer's spot) must not
+    // focus the composer through the page.
+    d.tap(1000.0, 550.0);
+    let s = state(&mut d);
+    assert_eq!(s["focus"], Value::Null, "the page owns the tap");
+    assert_eq!(
+        s["lastAction"], "dev-surface",
+        "the absorbed tap records its owner"
+    );
+}
+
+#[test]
+fn the_dev_screen_paints_on_mobile_too() {
+    let mut m = mobile();
+    register_test_font(&mut m);
+    menu_tap(&mut m, "home-pill", "Developer");
+    m.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let nodes = composed_nodes(&m.compose(mapped_mobile_base()).expect("compose"));
+    let title = nodes
+        .iter()
+        .find(|n| n["text"].as_str() == Some("Development Tools"))
+        .expect("the mobile page paints React's chrome");
+    assert_eq!(
+        title["x"].as_f64().unwrap(),
+        24.0,
+        "the 390 frame's p-6 inset"
+    );
+    assert_eq!(title["y"].as_f64().unwrap(), 24.0);
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["text"].as_str() == Some("Internal debugging and data exploration tools")),
+        "the mobile subtitle paints"
+    );
+}
+
+// ── Developer parity: the dev page's own affordances ────────────────────────
+// React's Links (the rail, the header's title link, the cards' buttons)
+// navigate; the shell publishes each route as the dev-tool intent (the
+// tool pages are follow-up slices). The sandbox-gated analytics surfaces
+// publish only while the scanned page is sandbox — React renders them
+// only then.
+fn tap_dev_target(ix: &mut AppInteractions, key: &str, index: usize) -> String {
+    let target = state(ix)["devTargets"][key]
+        .as_array()
+        .unwrap()
+        .get(index)
+        .unwrap_or_else(|| panic!("the {key}[{index}] target publishes"))
+        .clone();
+    ix.tap(
+        target["x"].as_f64().unwrap() + target["width"].as_f64().unwrap() / 2.0,
+        target["y"].as_f64().unwrap() + target["height"].as_f64().unwrap() / 2.0,
+    )
+    .last_action()
+}
+
+fn first_button_index(ix: &mut AppInteractions, href: &str) -> usize {
+    state(ix)["devTargets"]["buttons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|button| button["href"].as_str() == Some(href))
+        .unwrap_or_else(|| panic!("the {href} button publishes"))
+}
+
+#[test]
+fn the_dev_cards_buttons_publish_their_tool_intents() {
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let index = first_button_index(&mut d, "/dev/drive");
+    assert_eq!(
+        tap_dev_target(&mut d, "buttons", index),
+        "dev-tool-intent:/dev/drive",
+        "the Drive Explorer card's button publishes React's route"
+    );
+    assert_eq!(
+        state(&mut d)["selection"]["dev-tool-intent"],
+        "/dev/drive",
+        "the intent publishes in the selection map"
+    );
+}
+
+#[test]
+fn the_dev_rail_links_publish_their_tool_intents() {
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let trace_replay = state(&mut d)["devTargets"]["rail"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|link| link["label"].as_str() == Some("Trace Replay"))
+        .expect("the rail carries React's Trace Replay link");
+    assert_eq!(
+        tap_dev_target(&mut d, "rail", trace_replay),
+        "dev-tool-intent:/dev/trace-replay",
+        "the rail link publishes React's route"
+    );
+}
+
+#[test]
+fn the_dev_header_link_publishes_the_landing_intent() {
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    // The title's band below the (kept-live) home-pill's own rect:
+    // the pill's overlap zone is the pill's tap.
+    d.tap(240.0, 50.0);
+    assert_eq!(
+        state(&mut d)["lastAction"],
+        "dev-tool-intent:/dev",
+        "the header's Development Tools link publishes the landing route"
+    );
+}
+
+#[test]
+fn the_dev_sandbox_surfaces_publish_only_when_sandbox() {
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let targets = state(&mut d)["devTargets"].clone();
+    assert!(
+        targets["rail"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|link| link["label"].as_str() == Some("Self-serve Analytics")),
+        "the sandbox page carries the analytics link"
+    );
+    assert!(
+        targets["buttons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|button| button["href"].as_str() == Some("/dev/analytics")),
+        "the sandbox page carries the analytics card's button"
+    );
+    // A non-sandbox page renders neither.
+    let envelope = serde_json::json!({
+        "sandbox": false,
+        "counts": {"tagCount": 3},
+        "build": {}
+    })
+    .to_string();
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&envelope)
+        .expect("the landing adopts");
+    let state_after = state(&mut d);
+    let targets = state_after["devTargets"].clone();
+    assert!(
+        !targets["rail"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|link| link["label"].as_str() == Some("Self-serve Analytics")),
+        "the dedicated page renders no analytics link"
+    );
+    assert!(
+        !targets["buttons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|button| button["href"].as_str() == Some("/dev/analytics")),
+        "the dedicated page renders no analytics card"
+    );
+}
+
+// ── Developer parity: the landing's tail cards ──────────────────────────────
+// The Build Information card reads the scanned build strings; the
+// Development Tools card is React's own static three-column copy; the
+// three variable cards paint React's OWN server-rendered state (their
+// loading skeleton — the client components fetch after hydration; the
+// variables lane is the follow-up slice that fills them).
+#[test]
+fn the_build_information_card_paints_the_scanned_build() {
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["text"].as_str() == Some("Build Information")),
+        "the build card paints"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["text"].as_str() == Some("Environment Information")),
+        "the build card's own heading paints"
+    );
+    for (label, value) in [
+        ("Namespace:", "acme-prod"),
+        ("Build Source:", "Production Build"),
+        ("Git Commit SHA:", "a1b2c3d4e5f6"),
+        ("Environment:", "production"),
+    ] {
+        assert!(
+            nodes.iter().any(|n| n["text"].as_str() == Some(label)),
+            "the build card carries the {label} label"
+        );
+        assert!(
+            nodes.iter().any(|n| n["text"].as_str() == Some(value)),
+            "the build card carries the scanned {value}"
+        );
+    }
+    // React's GitHub link rides the SHA only when it looks like one
+    // (the /^[0-9a-f]{7}/ rule); the scanned SHA matches, so the intent
+    // affordance publishes.
+    let state_now = state(&mut d);
+    let sha = state_now["devTargets"]["rail"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|link| link["label"].as_str() == Some("(View on GitHub)"))
+        .expect("the GitHub link publishes for a commit-shaped SHA");
+    assert_eq!(
+        sha["href"],
+        "https://github.com/nomic-ai/drive-next/commit/a1b2c3d4e5f6"
+    );
+}
+
+#[test]
+fn the_build_card_skips_the_github_link_for_a_non_commit_sha() {
+    let mut d = dev_open_desktop();
+    let envelope = serde_json::json!({
+        "sandbox": false,
+        "counts": {},
+        "build": {"namespace": "dev", "buildSource": "Development Mode",
+                  "gitCommitSha": "Dev mode (no commit tracking)", "environment": "development"}
+    })
+    .to_string();
+    d.apply_dev_page_data_native(&envelope)
+        .expect("the landing adopts");
+    let targets = state(&mut d)["devTargets"].clone();
+    assert!(
+        !targets["rail"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|link| link["label"].as_str() == Some("(View on GitHub)")),
+        "React's own /^[0-9a-f]{{7}}/ rule gates the link"
+    );
+}
+
+#[test]
+fn the_development_tools_card_paints_reacts_three_columns() {
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    for heading in ["Drive Explorer", "File Management", "Database Exploration"] {
+        assert!(
+            nodes
+                .iter()
+                .filter(|n| n["text"].as_str() == Some(heading))
+                .count()
+                >= 1,
+            "the tools card carries React's {heading} column"
+        );
+    }
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["text"].as_str() == Some("• View file IDs and version IDs")),
+        "the tools card carries React's own bullet copy"
+    );
+}
+
+#[test]
+fn the_variable_cards_paint_reacts_loading_shape() {
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let nodes = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["text"].as_str() == Some("Organization Settings")),
+        "the organization card paints"
+    );
+    assert!(
+        nodes.iter().any(|n| n["text"].as_str()
+            == Some("Manage configuration variables scoped to a single organization")),
+        "the organization card paints React's own description"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["text"].as_str() == Some("General Settings")),
+        "the general instance card paints"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["text"].as_str() == Some("Dev configuration")),
+        "the dev instance card paints"
+    );
+}
+
+// ── Developer parity: the dev page's scroll ─────────────────────────────────
+// React's /dev page is a ~2500px document in a 1080 viewport: the wheel
+// scrolls it (the pane precedent's wheel lane, routed by the open
+// screen), the content shifts under a fixed page background, and the
+// scroll clamps at both ends like the browser's own.
+#[test]
+fn the_dev_page_scrolls_like_reacts_document() {
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    let title_y = |ix: &mut AppInteractions| -> f64 {
+        composed_nodes(&ix.compose(mapped_desktop_base()).expect("compose"))
+            .iter()
+            .find(|n| n["text"].as_str() == Some("Development Tools"))
+            .and_then(|n| n["y"].as_f64())
+            .expect("the chrome paints")
+    };
+    assert!(
+        (title_y(&mut d) - 24.0).abs() < 0.01,
+        "at rest the page is at its top"
+    );
+    // The wheel scrolls the content up under the fixed background.
+    assert!(d.scroll_dev(300.0), "the scroll applies");
+    assert!(
+        (title_y(&mut d) - (24.0 - 300.0)).abs() < 0.01,
+        "the content shifted"
+    );
+    // Clamped at the content's bottom (the page never over-scrolls).
+    assert!(d.scroll_dev(100000.0), "the bottom clamp applies");
+    let bottom = title_y(&mut d);
+    d.scroll_dev(500.0);
+    assert!(
+        (title_y(&mut d) - bottom).abs() < 0.01,
+        "the scroll holds at the content's bottom"
+    );
+    // Clamped at the top.
+    assert!(d.scroll_dev(-100000.0), "the top clamp applies");
+    assert!(
+        (title_y(&mut d) - 24.0).abs() < 0.01,
+        "the page is back at its top"
+    );
+}
+
+#[test]
+fn the_dev_scroll_resets_with_the_screen() {
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    d.scroll_dev(400.0);
+    menu_tap(&mut d, "home-pill", "Home");
+    menu_tap(&mut d, "home-pill", "Developer");
+    let title_y = composed_nodes(&d.compose(mapped_desktop_base()).expect("compose"))
+        .iter()
+        .find(|n| n["text"].as_str() == Some("Development Tools"))
+        .and_then(|n| n["y"].as_f64())
+        .expect("the chrome paints");
+    assert!(
+        (title_y - 24.0).abs() < 0.01,
+        "a fresh page opens at its top (React's remount rule)"
+    );
+}
+
+#[test]
+fn the_scrolled_dev_targets_stay_hittable() {
+    let mut d = dev_open_desktop();
+    d.apply_dev_page_data_native(&dev_page_envelope())
+        .expect("the landing adopts");
+    // The published rects move with the scroll (the tap dispatch
+    // hit-tests what the paint drew): a 300px wheel turns every rect's
+    // y down by exactly 300.
+    let before = state(&mut d)["devTargets"]["buttons"][0]["y"]
+        .as_f64()
+        .expect("the buttons publish");
+    d.scroll_dev(300.0);
+    let after = state(&mut d)["devTargets"]["buttons"][0]["y"]
+        .as_f64()
+        .expect("the buttons publish");
+    assert!(
+        (after - (before - 300.0)).abs() < 0.01,
+        "the rects ride the scroll"
+    );
+    // At the bottom clamp the grid's targets have scrolled off (React's
+    // own page shows the tail cards there — the scroll carried them up
+    // and out), and the rail with them: the rects track the document.
+    d.scroll_dev(100000.0);
+    let targets = state(&mut d)["devTargets"].clone();
+    let rail_top = targets["rail"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|link| link["y"].as_f64().unwrap_or(0.0))
+        .fold(f64::MAX, f64::min);
+    assert!(
+        rail_top < 0.0,
+        "the bottom clamp carries the rail off the viewport, rects included"
+    );
+}
+
 fn permissions_opens_the_drive_share_panel() {
     // React's canShare → the FolderShareDialog — the Drive slice's share
     // panel sub-screen with its own read lane.

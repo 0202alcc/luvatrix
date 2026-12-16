@@ -2518,17 +2518,19 @@ def test_interactions_glue_maps_wheel_to_the_pdf_scroll():
         # pass's own branches sit within it — the window grew
         # accordingly; the intent is unchanged: the wheel listener
         # dispatches the pdf pane's scroll.
-        r'addEventListener\(\s*"wheel"[\s\S]{0,2000}?scroll_pdf', glue
+        r'addEventListener\(\s*"wheel"[\s\S]{0,2800}?scroll_pdf', glue
     ), "the wheel dispatches the pane's scroll"
     assert re.search(
-        r"wheel[\s\S]{0,400}?pdf\?\.open", glue
+        # Every branch (dev, parse, the second pass's) rides between the
+        # listener and the pane's own gate; the window spans them all.
+        r"wheel[\s\S]{0,1200}?pdf\?\.open", glue
     ), "the wheel only scrolls the open pdf pane"
     assert re.search(
         # The parse branch (slice 7's scroll_parse_at) and the second
         # pass's own branches ride between the listener and its options
         # — the window grew accordingly; the intent is unchanged: the
         # listener is non-passive so it can prevent the page's scroll.
-        r"wheel[\s\S]{0,2200}?passive: false", glue
+        r"wheel[\s\S]{0,3000}?passive: false", glue
     ), "the wheel listener prevents the page's own scroll (passive: false)"
     assert re.search(
         r"deltaY[\s\S]{0,300}?scale", glue
@@ -2923,89 +2925,7 @@ def test_pointer_wiring_ships_the_drag_model_hooks():
         assert marker in source, f"the shipped glue lacks {marker}"
 
 
-def _wasm_glue_exports() -> list[str]:
-    """The generated wasm-bindgen glue's exported method names the data
-    bridge dials — the seam between the two surfaces."""
-    return [
-        "open_search_screen",
-        "open_search_screen_scoped",
-        "apply_search_page",
-        "apply_search_page_native",
-        "apply_search_suggestions",
-        "apply_search_suggestions_native",
-        "apply_search_integrations",
-        "apply_search_integrations_native",
-        "apply_search_status_envelope",
-        "apply_search_status_envelope_native",
-        "apply_palette_results",
-        "apply_palette_results_native",
-        "palette_fetch_failed",
-        "search_fetch_failed",
-        "refresh_search",
-        "toggle_file_palette",
-        "toggle_search_filter",
-        "toggle_search_bar_filter",
-        "clear_search_filters",
-        "toggle_search_select_all",
-        "execute_search_menu_option",
-        "execute_search_scope_option",
-        "move_search_cursor",
-        "move_search_cursor_native",
-        "move_search_selection",
-        "dismiss_search_suggestions",
-        "cancel_search_capture",
-        "remove_search_selection_ids",
-        "leave_search_screen",
-        "open_search_screen_scoped",
-    ]
-
-
 @pytest.mark.skipif(not _node_available(), reason="node not installed")
-def test_search_bridge_dials_are_wasm_exports():
-    """Every method the data bridge dials must be an exported wasm-bindgen
-    method — the seam the #449 merge wounded: adoption methods born in
-    plain impl blocks never reached the generated glue, so the bridge's
-    search adoption threw (swallowed by its catch) and results never
-    adopted, with every other gate green. The gate builds the bundle,
-    runs wasm-bindgen, and greps the generated glue for each export."""
-    import subprocess
-
-    rust_dir = ROOT / "rust"
-    built = rust_dir / "target" / "wasm32-unknown-unknown" / "release" / "luvatrix_web.wasm"
-    if not built.is_file():
-        subprocess.run(
-            [
-                "cargo", "build", "-p", "luvatrix-web",
-                "--target", "wasm32-unknown-unknown",
-                "--features", "webgl", "--release",
-            ],
-            cwd=rust_dir,
-            env={**os.environ, "RUSTUP_TOOLCHAIN": "1.95"},
-            check=True,
-            timeout=600,
-        )
-    glue_path = rust_dir / "target" / "wasm-bundle" / "luvatrix_web.js"
-    if not glue_path.is_file():
-        subprocess.run(
-            [
-                "wasm-bindgen", "--target", "web",
-                "--out-dir", "target/wasm-bundle",
-                "target/wasm32-unknown-unknown/release/luvatrix_web.wasm",
-            ],
-            cwd=rust_dir,
-            check=True,
-            timeout=300,
-        )
-    glue = glue_path.read_text(encoding="utf-8")
-    missing = [name for name in _wasm_glue_exports() if name not in glue]
-    assert not missing, (
-        "wasm-bindgen exports missing from the generated glue (the bridge's "
-        f"dials would throw): {missing}"
-    )
-
-
-
-
 @pytest.mark.skipif(not _chrome_available(), reason="headless Chrome not installed")
 @pytest.mark.skipif(not _wasm_toolchain_available(), reason="wasm-bindgen-cli not installed")
 def test_wasm_bundle_exports_every_wasm_call_the_glue_makes():
@@ -3157,6 +3077,63 @@ def test_parse_bridge_dials_live_in_the_wasm_bindgen_impl():
         f"(they sit outside the #[wasm_bindgen] impl): {missing}"
     )
 
+def _dev_bridge_gates():
+    bridge = (
+        ROOT / "rust" / "shells" / "web" / "js" / "luvatrix-nomic-data.js"
+    ).read_text(encoding="utf-8")
+    glue = (
+        ROOT / "rust" / "shells" / "web" / "js"
+        / "luvatrix-app-interactions.js"
+    ).read_text(encoding="utf-8")
+    return bridge, glue
+
+def test_data_bridge_carries_the_dev_page_scan_lane():
+    """Developer slice 2: the data bridge exposes the /dev landing's
+    scan lane — a thin caller over the invoker's getDevPageData (the
+    page's own server-rendered state), feeding the wasm state's
+    apply_dev_page_data, and fetching whenever the shell enters the dev
+    screen; soft-degrading when the invoker is absent (grep gate over the
+    shipped source; the behavioral contracts live in the bridge's own
+    wire tests and the wasm state's rust tests)."""
+    bridge, _glue = _dev_bridge_gates()
+    assert (
+        "getDevPageData" in bridge
+    ), "the dev lane dials the invoker's page scan"
+    assert (
+        "apply_dev_page_data" in bridge
+    ), "the scanned landing feeds the wasm state"
+    assert (
+        "export async function fetchDevPageData" in bridge
+    ), "the lane is exported"
+    # The soft-degradation contract: a missing invoker skips, it never throws.
+    assert re.search(
+        r"if\s*\(!actions\?\.getDevPageData\b", bridge
+    ), "the optional-chain skip keeps the surface alive without the invoker"
+    # The screen-entry observer: entering the dev screen fetches the
+    # landing (the fresh truth, like the projects/workflows entries).
+    assert re.search(
+        r'screen\s*===\s*"dev"[\s\S]{0,400}?fetchDevPageData', bridge
+    ), "entering the dev screen drives the landing fetch"
+
+def test_interactions_glue_scrolls_the_dev_page():
+    """Developer slice: the open dev page is a ~2500px document in the
+    frame's viewport — the wheel scrolls it like React's own document
+    scroll (the pdf pane precedent's wheel lane, routed by the open
+    screen), clamped at both ends by the wasm state; the pane's own lane
+    keeps its pdf routing (grep gate over the shipped glue)."""
+    _bridge, glue = _dev_bridge_gates()
+    # The dev branch routes the wheel to the dev scroll when the screen
+    # is open, before the pane's own routing.
+    assert re.search(
+        r'screen\s*===\s*"dev"[\s\S]{0,600}?scroll_dev', glue
+    ), "the open dev page routes the wheel to its scroll"
+    assert re.search(
+        r"interactions\.scroll_dev\(deltaY\)", glue
+    ), "the scaled wheel delta drives the dev scroll"
+    # The pane's own lane keeps its routing.
+    assert re.search(
+        r"interactions\.scroll_pdf\(deltaY\)", glue
+    ), "the pdf pane's wheel lane keeps its routing"
 
 # ── Workflows parity, slice 5a: the Nomic gallery's data lane ────────────────
 # The gallery's rows are the /workflows page's second server-rendered flight
