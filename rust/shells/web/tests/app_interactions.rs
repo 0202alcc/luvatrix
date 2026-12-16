@@ -27431,3 +27431,61 @@ fn the_learn_basics_team_cards_paint_reacts_tile_glyphs() {
     }
     assert_icons_declared(&d, &nodes);
 }
+
+// The codes lane's fixed-ink variants (#472 owns the paint sites; the
+// icon lane owns the variants): React's year badges trail a white
+// ArrowSquareOut (h-3 w-3) and lead a missing year with a muted X; the
+// documents Status badge's missing state leads with a muted WarningCircle;
+// the coverage legends (h-4 w-4) and the agent view's per-jurisdiction
+// states (h-3 w-3) ink Check / Clock / FolderOpen / WarningCircle in
+// emerald-500 / amber-500 / slate-400 / rose-500.
+
+#[test]
+fn overlay_image_ids_carries_the_codes_ink_variants() {
+    let d = desktop();
+    let ids = d.overlay_image_ids();
+    for id in [
+        "icon-arrow-square-out-white",
+        "icon-x-muted",
+        "icon-warning-circle-muted",
+        "icon-check-emerald",
+        "icon-clock-amber",
+        "icon-folder-open-slate",
+        "icon-warning-circle-rose",
+    ] {
+        assert!(ids.contains(&id.to_string()), "the {id} variant is declared: {ids:?}");
+    }
+}
+
+// The workflows page (unowned; both glyphs already on the register):
+// React's "Create workflow" Button (size sm) leads with the white PlusIcon
+// (px-3, gap-2), and its SearchBar leads with the muted MagnifyingGlass
+// (the input group's inline-start add-on, the query after it).
+
+#[test]
+fn the_workflows_page_paints_reacts_plus_and_search_glyphs() {
+    let mut d = desktop();
+    register_test_font(&mut d);
+    d.apply_workflows_page_data_native(&workflows_page_data(), WORKFLOWS_NOW_MS)
+        .expect("adopt");
+    tap(&mut d, "workflows");
+    let nodes = composed(&mut d, &mapped_desktop_base());
+    let create = text_node_of(&nodes, "Create workflow");
+    let plus = icon_node_of(&nodes, "icon-plus");
+    assert_eq!(num(create, "x"), num(plus, "x") + 24.0, "the label follows gap-2");
+    assert_eq!(num(plus, "x"), 1896.0 - 140.0 + 12.0, "the button's px-3");
+    assert_eq!(num(plus, "y"), 60.0 + (36.0 - 16.0) / 2.0);
+    let search = state(&mut d)["workflowsSearch"].clone();
+    let glass = icon_node_of(&nodes, "icon-magnifying-glass");
+    assert_eq!(num(glass, "x"), num(&search, "x") + 12.0);
+    assert_eq!(
+        num(glass, "y"),
+        num(&search, "y") + (num(&search, "height") - 16.0) / 2.0
+    );
+    assert_eq!(
+        num(text_node_of(&nodes, "Search workflows"), "x"),
+        num(&search, "x") + 36.0,
+        "the placeholder rides after the add-on"
+    );
+    assert_icons_declared(&d, &nodes);
+}

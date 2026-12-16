@@ -4660,3 +4660,29 @@ def test_rust_boot_fetches_the_overlay_icons_concurrently():
         "the overlay glyphs fetch + decode as one concurrent settled batch"
     )
     assert "skipping unloaded overlay asset" in boot, "a failed glyph still drops, never fatal"
+
+
+def test_codes_ink_variants_carry_reacts_tailwind_inks_and_sizes():
+    """The variant naming convention (``icon-<phosphor-name>[-<weight>][-<ink>]``;
+    no ink suffix = the foreground #262b27) for the codes lane's badges,
+    legends, and per-jurisdiction states: each asset carries the ink the
+    codes lane paints beside it — emerald-500 / amber-500 / slate-400 /
+    rose-500 as the shell's CODES_COLOR_* constants, white on the colored
+    pills, the register's muted — and React's size (h-3 = 12, h-4 = 16; the
+    legend glyphs serve the agent view's h-3 slots scaled down)."""
+    icons_dir = ROOT / "luvatrix_core" / "platform" / "web" / "runtime_assets" / "icons"
+    expected = {
+        "icon-arrow-square-out-white": ("#ffffff", 12),
+        "icon-x-muted": ("#a3a39a", 12),
+        "icon-warning-circle-muted": ("#a3a39a", 12),
+        "icon-check-emerald": ("#10b981", 16),
+        "icon-clock-amber": ("#f59e0b", 16),
+        "icon-folder-open-slate": ("#94a3b8", 16),
+        "icon-warning-circle-rose": ("#f43f5e", 16),
+    }
+    for icon_id, (fill, size) in expected.items():
+        path = icons_dir / f"{icon_id}.svg"
+        assert path.is_file(), f"{icon_id} ships its asset"
+        text = path.read_text(encoding="utf-8")
+        assert f'fill="{fill}"' in text, f"{icon_id} carries React's ink {fill}"
+        assert f'width="{size}" height="{size}"' in text, f"{icon_id} rasters at {size}px"
